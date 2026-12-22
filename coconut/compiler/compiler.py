@@ -281,12 +281,13 @@ from coconut.compiler.util import (
     is_lambda_expr,
     split_display,
     split_tail_expr,
+    split_none_aware_lambda,
+    stored_lambda_regex,
     is_bool_expr,
     block_code,
     stores_scope,
     expr_bound_names,
     word_regex,
-    lambda_regex,
     in_lambda,
     is_called_at,
     is_plain_positional_args,
@@ -4559,7 +4560,10 @@ else:
         """Get the indices, among the function's references to itself in the given (compiled) expression that it returns,
         of the ones that are tail calls (whether or not tail recursion elimination was done on them)."""
         op, pieces = split_tail_expr(expr)
-        if op is None:
+        none_aware_lambda = split_none_aware_lambda(expr)
+        if none_aware_lambda is not None:
+            return self.tail_call_refs(none_aware_lambda[0], tre_return_grammar, self_ref_regex)
+        elif op is None:
             return set([0]) if self.tre_transform(tre_return_grammar, "return " + expr) is not None else set()
         tail_calls = set()
         num_refs = 0
@@ -4675,15 +4679,30 @@ else:
                     return tco_base, False
             return None, False
 
-        def tail_transform_expr(expr, num_refs, tre_ref_inds, in_bool_op=False):
+        def tail_transform_expr(expr, num_refs, tre_ref_inds, is_inner=False):
             """Apply TRE or TCO to the tail calls in returning the given expression.
 
             num_refs is how many of the function's references to itself come before the expression in its line (if
-            self_ref_regex), tre_ref_inds is the set to add the indices of those that TRE is done on to, and in_bool_op is
-            whether the expression is part of an or or and that's being transformed.
+            self_ref_regex), tre_ref_inds is the set to add the indices of those that TRE is done on to, and is_inner is
+            whether the expression is part of an or, and, or None-aware operator that's being transformed.
 
             Returns (the transformed code, or None if there are no tail calls to transform, whether it needs a temporary
-            variable for an operand of an or or and, which type checkers shouldn't see)."""
+            variable for an operand of one of those, which type checkers shouldn't see)."""
+            def hide_temp_var(code):
+                """Have type checkers see the original expression, since they wouldn't narrow any types based on a temporary
+                variable, or use the function's return type to infer the type of one."""
+                return code if is_inner else block_code("if TYPE_CHECKING", "return " + expr) + block_code("else", code)
+
+            # what None-aware operators compile to when they can't use an assignment expression to only evaluate x once,
+            #  as in 'return (lambda _coconut_x: (f(n - 1) if _coconut_x is None else _coconut_x))(x())'
+            none_aware_lambda = split_none_aware_lambda(expr)
+            if none_aware_lambda is not None:
+                body, value = none_aware_lambda
+                body_code, _ = tail_transform_expr(body, num_refs, tre_ref_inds, is_inner=True)
+                if body_code is None:
+                    return None, False
+                return hide_temp_var(none_coalesce_var + " = (" + value + ")\n" + body_code), is_inner
+
             op, pieces = split_tail_expr(expr)
             if op is None:
                 new_base, did_tre = tail_transform("return " + expr)
@@ -4697,10 +4716,10 @@ else:
             last_num_refs = num_refs
             if self_ref_regex is not None:
                 last_num_refs += sum(len(self_ref_regex.findall(piece)) for piece in pieces[:-1])
-            last_code, needs_temp_var = tail_transform_expr(pieces[-1], last_num_refs, tre_ref_inds, in_bool_op or op != "if")
+            last_code, needs_temp_var = tail_transform_expr(pieces[-1], last_num_refs, tre_ref_inds, is_inner or op != "if")
             if op == "if":
                 if_true, cond, if_false = pieces
-                if_true_code, if_true_needs_temp_var = tail_transform_expr(if_true, num_refs, tre_ref_inds, in_bool_op)
+                if_true_code, if_true_needs_temp_var = tail_transform_expr(if_true, num_refs, tre_ref_inds, is_inner)
                 if if_true_code is None and last_code is None:
                     return None, False
                 code = block_code("if " + cond, if_true_code or "return " + if_true) + (last_code or "return " + if_false)
@@ -4713,11 +4732,9 @@ else:
                 code += operand_code
                 needs_temp_var = needs_temp_var or operand_needs_temp_var
             code += last_code
-            # (type checkers see the or or and itself, since they wouldn't narrow any types based on a temporary variable, or
-            #  use the function's return type to infer the type of one)
-            if needs_temp_var and not in_bool_op:
-                return block_code("if TYPE_CHECKING", "return " + expr) + block_code("else", code), False
-            return code, needs_temp_var
+            if needs_temp_var:
+                code = hide_temp_var(code)
+            return code, needs_temp_var and is_inner
 
         # normalize_indent_markers is required for ..._until_level to work
         norm_lines = list(normalize_indent_markers(raw_lines))
@@ -4775,7 +4792,7 @@ else:
             # check if there is anything that stores a scope reference, and if so,
             #  disable TRE, since it can't handle that
             if attempt_tre and stores_scope(base, partial(self.is_known_builtin, name_targets)):
-                tre_stopped_by = ("lambda" if lambda_regex.search(base) else "generator expression", line_ln)
+                tre_stopped_by = ("lambda" if stored_lambda_regex.search(base) else "generator expression", line_ln)
                 attempt_tre = False
 
             # attempt tco/tre/async universalization

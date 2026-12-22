@@ -143,6 +143,7 @@ from coconut.constants import (
     incremental_use_hybrid,
     test_computation_graph_pickling,
     gen_expr_consuming_builtins,
+    none_coalesce_var,
 )
 from coconut.exceptions import (
     CoconutException,
@@ -2948,6 +2949,24 @@ def split_tail_expr(inputstr):
     return op, [inputstr[start:end].strip() for start, end in zip(starts, ends)]
 
 
+# (the start of the lambda that None-aware operators on anything other than a name compile to where they can't use an assignment
+#  expression, as in (lambda _coconut_x: (y if _coconut_x is None else _coconut_x))(x()), which is always called right there)
+none_aware_lambda_start = "(lambda " + none_coalesce_var + ": "
+
+
+def split_none_aware_lambda(inputstr):
+    """If the given (compiled) expression is a call of the lambda of a None-aware operator, split it into (the body of the
+    lambda, the value that it's called with), and otherwise return None."""
+    inputstr = strip_enclosing_parens(inputstr)
+    if not inputstr.startswith(none_aware_lambda_start):
+        return None
+    _, body_end = split_at_top_level(inputstr, "", start=1, stop_at=close_chars)
+    _, value_end = split_at_top_level(inputstr, "", start=body_end + 2, stop_at=close_chars)
+    if inputstr[body_end:body_end + 2] != ")(" or value_end != len(inputstr) - 1:
+        return None
+    return inputstr[len(none_aware_lambda_start):body_end], inputstr[body_end + 2:value_end]
+
+
 def is_bool_expr(inputstr):
     """Whether the given (compiled) expression, which split_tail_expr can't split, can only be True or False, whatever the
     objects in it are: a not, or a comparison that only uses is, is not, in, and not in."""
@@ -2962,7 +2981,9 @@ def is_bool_expr(inputstr):
 
 
 # (the brackets and keywords that decide whether a line of compiled code stores its scope)
-stores_scope_token_regex = lazy_compile_regex(r"[()\[\]{}]|\b(?:lambda|for)\b", options=re.U)
+#  (other than the lambdas of None-aware operators, which don't last any longer than the operators do)
+stored_lambda_regex_str = r"\blambda\b(?! " + none_coalesce_var + r":)"
+stores_scope_token_regex = lazy_compile_regex(r"[()\[\]{}]|\bfor\b|" + stored_lambda_regex_str, options=re.U)
 # what comes right before the parentheses of a call that uses up the generator expressions it's given before it returns
 #  (including a built-in in parentheses, which is what piping into it compiles to, the calls that set and dict comprehensions
 #  compile to on targets that need them, and any join method, since that could only be wrong for an object that isn't a string
@@ -3087,12 +3108,14 @@ def stores_scope(line, is_builtin):
 
 
 lambda_regex = lazy_compile_regex(r"\blambda\b")
+stored_lambda_regex = lazy_compile_regex(stored_lambda_regex_str)
 
 
 def in_lambda(line, index, body_only=False):
-    """Determine whether the given index in a line of compiled code is inside of a lambda, or, if body_only, inside of what
-    a lambda does when it's called (rather than in the defaults of its parameters, which are evaluated outside of it)."""
-    for lambda_match in lambda_regex.finditer(line, 0, index):
+    """Determine whether the given index in a line of compiled code is inside of a lambda (other than that of a None-aware
+    operator), or, if body_only, inside of what any lambda does when it's called (rather than in the defaults of its
+    parameters, which are evaluated outside of it)."""
+    for lambda_match in (lambda_regex if body_only else stored_lambda_regex).finditer(line, 0, index):
         depth = 0
         in_body = False
         for c in line[lambda_match.end():index]:
