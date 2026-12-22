@@ -241,8 +241,12 @@ class _coconut{object}:{COMMENT.EVERYTHING_HERE_MUST_BE_COPIED_TO_STUB_FILE}
         """The _replace of a data type, which gets its fields without going through its __iter__ (which namedtuple's goes through)."""
         result = _coconut.tuple.__new__(_self.__class__, _coconut.map(kwds.pop, _self._fields, _coconut.tuple.__iter__(_self)))
         if kwds:
-            raise _coconut.ValueError("Got unexpected field names: " + _coconut.repr(_coconut.list(kwds)))
+            raise _coconut.TypeError("Got unexpected field names: " + _coconut.repr(_coconut.list(kwds)))
         return result
+    @staticmethod
+    def data_copy_replace(_self, **kwds):
+        """The __replace__ of a data type, which copy.replace uses, and which goes through its _replace (rather than being namedtuple's, which doesn't know about starred fields or patterns)."""
+        return _self._replace(**kwds)
     @staticmethod
     def data_fields_asdict(self):
         """The _asdict of a data type, which gets its fields without going through its __iter__ (which namedtuple's goes through)."""

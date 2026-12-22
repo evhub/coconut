@@ -3318,6 +3318,7 @@ def pair_kind(x) -> tuple:
 
 # data types and unions that are looked at in the ways that other libraries look at namedtuples and classes
 data SeenPoint(x: int, y: int = 0, label=None)
+data SeenPath(name: str, *points: SeenPoint)
 data SeenUntyped(a, b=1)
 
 union SeenShape:

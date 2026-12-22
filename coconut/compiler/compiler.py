@@ -7967,7 +7967,7 @@ if not TYPE_CHECKING:
     def _replace(_self, {kwd_only}_coconut_match_new=__new__, **kwds):
         _coconut_unexpected_fields = _coconut.set(kwds) - _coconut.set({fields_tuple})
         if _coconut_unexpected_fields:
-            raise _coconut.ValueError("Got unexpected field names: " + _coconut.repr(_coconut.list(_coconut_unexpected_fields)))
+            raise _coconut.TypeError("Got unexpected field names: " + _coconut.repr(_coconut.list(_coconut_unexpected_fields)))
         return _coconut_match_new(_self.__class__, {call_args})
             """,
             add_newline=True,
@@ -8015,7 +8015,7 @@ if not TYPE_CHECKING:
     def _replace(_self, **kwds):
         result = _coconut.tuple.__new__(_self.__class__, _coconut.map(kwds.pop, {fields_tuple}, _coconut.tuple.__iter__(_self)))
         if kwds:
-            raise _coconut.ValueError("Got unexpected field names: " + _coconut.repr(_coconut.list(kwds)))
+            raise _coconut.TypeError("Got unexpected field names: " + _coconut.repr(_coconut.list(kwds)))
         return result
             """,
             add_newline=True,
@@ -8851,7 +8851,7 @@ def _asdict(self):
 def _replace(_self, **kwds):
     result = _self._make(_coconut.tuple(_coconut.map(kwds.pop, {quoted_base_args_tuple}, {self_iter})) + kwds.pop("{starred_arg}", _self.{starred_arg}))
     if kwds:
-        raise _coconut.ValueError("Got unexpected field names: " + _coconut.repr(kwds.keys()))
+        raise _coconut.TypeError("Got unexpected field names: " + _coconut.repr(kwds.keys()))
     return result
                     '''),
                     (starred_arg, '''
@@ -8908,7 +8908,7 @@ def _asdict(self):
 def _replace(_self, **kwds):
     result = _self._make(kwds.pop("{arg}", {self_iter}))
     if kwds:
-        raise _coconut.ValueError("Got unexpected field names: " + _coconut.repr(kwds.keys()))
+        raise _coconut.TypeError("Got unexpected field names: " + _coconut.repr(kwds.keys()))
     return result
                     '''),
                     (starred_arg, '''
@@ -9618,15 +9618,20 @@ if not TYPE_CHECKING:
         # (namedtuple's _make, _replace, and _asdict go through its __len__ and __iter__, which it can define, as does its
         #  __repr__ on PyPy 2, so it gets ones that use the tuple of its fields, as everything else that's about its fields
         #  does; data types with a starred field already have their own)
-        if not match_args_differ:
-            for method_name, method_def in (
+        #  (as does the __replace__ that namedtuple has on Python 3.13+, which is what copy.replace uses, so that goes
+        #  through the data type's _replace, which, for a pattern-matching data type, checks its patterns)
+        for method_name, method_def in (
+            () if match_args_differ else (
                 ("_make", "_coconut.classmethod(_coconut.data_fields_make)"),
                 ("_replace", "_coconut.data_fields_replace"),
                 ("_asdict", "_coconut.data_fields_asdict"),
                 ("__repr__", "_coconut.data_fields_repr"),
-            ):
-                if not defines(method_name):
-                    own_methods.append(method_name + " = " + method_def)
+            )
+        ) + (
+            ("__replace__", "_coconut.data_copy_replace"),
+        ):
+            if not defines(method_name):
+                own_methods.append(method_name + " = " + method_def)
         # (where namedtuple's fields are properties that go through its own __getitem__, as they do below Python 3.8 and on
         #  PyPy, or its own __len__, as on GraalPy, whatever the target, they get ones that read the tuple of its fields
         #  instead, which the header works out once by trying a namedtuple; its starred field, if any, already has its own)
