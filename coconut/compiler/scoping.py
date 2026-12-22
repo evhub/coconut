@@ -182,7 +182,7 @@ def join_toks(toks):
 
 class Scope(object):
     """A scope of compiled code."""
-    __slots__ = ("kind", "parent", "bound", "declared", "field_defaults", "leaky_brackets")
+    __slots__ = ("kind", "parent", "bound", "declared", "field_defaults", "leaky_brackets", "clauses_start")
 
     def __init__(self, kind, parent=None):
         # one of:
@@ -204,6 +204,8 @@ class Scope(object):
         # if it's that of a list comprehension in code that Python 2, which runs those in the scope that they're in, might run,
         #  the tokens of its brackets
         self.leaky_brackets = None
+        # if it's that of a comprehension, how many uses of names came before its for clauses, which come after its elements
+        self.clauses_start = None
 
 
 class NameUse(object):
@@ -345,10 +347,18 @@ class Renamer(object):
                     tok.text = ""
                 stmt_toks[0].text = "global " + ", ".join(global_names) + ("; nonlocal " + ", ".join(nonlocal_names) if nonlocal_names else "")
 
+        self.update_nested_code()
+
+    def update_nested_code(self):
+        """Update the tokens that refer to other code once the tokens of that code have been changed."""
         for tok, pieces, make_text in reversed(self.nested_code):
             new_pieces = [join_toks(toks) for _, toks in pieces]
             if new_pieces != [code for code, _ in pieces]:
                 tok.text = make_text(*new_pieces)
+
+    def add_lazy_list(self, walker, i, scope, uses_start):
+        """Do whatever has to be done about the lazy list that the token of the given CodeWalker at i makes in the given scope,
+        after going through it, where uses_start is how many uses of names came before those in it."""
 
 
 class WhereRenamer(Renamer):
@@ -478,6 +488,123 @@ class ClassBodyRenamer(Renamer):
         """Determine whether the given use of a name in the class body itself refers to something outside of the class (other
         than in an annotation, which type checkers wouldn't take what it's renamed to in)."""
         return use.kind != "annotation" and use.name not in self.root.bound and use.name not in self.root.declared and self.is_root_var(use)
+
+
+class LazyListCapturer(Renamer):
+    """Makes the lazy lists (including lazy chains and lazy list comprehensions) in a comprehension keep the values that the
+    comprehension's variables have when they're made. What's in a lazy list is only evaluated once it's needed, by which time
+    the comprehension can have moved on, so the lazy list has to get them from a scope of its own: in [(| x, y |) for x in xs],
+    (| x, y |) becomes _coconut.next(<(| x, y |)> for x in (x,)), which, unlike giving the lambdas in a lazy list defaults, also
+    works for lazy list comprehensions, and doesn't change what type checkers think is in the lazy list.
+
+    (What an assignment expression in a comprehension assigns to isn't one of the comprehension's variables.)"""
+
+    def __init__(self, comp):
+        super(LazyListCapturer, self).__init__(comp, ())
+        # (its CodeWalker, the index of its _coconut_reiterable, its scope, how many uses of names came before those in it, how
+        #  many came before the end of it) for each lazy list, where those in others come before them
+        self.lazy_lists = []
+
+    def capture(self, elems, clauses):
+        """Get the given compiled elements and clauses of a comprehension with the variables captured in all the lazy lists in
+        them, as (the elements, the clauses)."""
+        pieces = list(elems) + [clauses]
+        walker = CodeWalker(self, "(" + ",".join(pieces) + ")")
+        tok_lens = [len(tok.text) for tok in walker.all_toks]
+        walker.expr(0, walker.end, Scope("root"))
+
+        captured = False
+        outermost_start = None
+        for walker_in, i, scope, start, end in reversed(self.lazy_lists):
+            # (whatever a lazy list captures is also what the ones inside of it get)
+            if outermost_start is None or end <= outermost_start:
+                outermost_start = start
+                captured = self.capture_in(walker_in, i, scope, start, end) or captured
+        if not captured:
+            return elems, clauses
+        self.update_nested_code()
+
+        new_pieces = []
+        toks = iter(zip(walker.all_toks, tok_lens))
+        next(toks)
+        for piece in pieces:
+            new_piece = ""
+            old_len = 0
+            while old_len < len(piece):
+                tok, tok_len = next(toks)
+                new_piece += tok.text
+                old_len += tok_len
+            new_pieces.append(new_piece)
+            next(toks)
+        return new_pieces[:-1], new_pieces[-1]
+
+    def add_use(self, tok, scope, kind="name", name=None, last_tok=None):
+        """Add a use of any name."""
+        self.uses.append(NameUse(tok, tok.text if name is None else name, scope, len(self.uses), kind, last_tok))
+
+    def add_lazy_list(self, walker, i, scope, uses_start):
+        """Add a lazy list to look at once everything has been gone through."""
+        self.lazy_lists.append((walker, i, scope, uses_start, len(self.uses)))
+
+    def capture_in(self, walker, i, scope, start, end):
+        """Capture the variables that the given lazy list, which isn't in another one, uses, returning whether it uses any that
+        weren't captured already."""
+        toks = walker.toks
+        close = toks[i + 1].close
+        # (the operands of a chain that get looked up when it's made don't need to be captured; see make_lazy_list)
+        eager_toks = [toks[ind + 4] for ind in range(i, close) if toks[ind].text == "_coconut_eager_thunk"]
+        names = set()
+        for use in self.uses[start:end]:
+            if not (use.tok in eager_toks and use.scope.parent is scope):
+                names.update(name for name in self.names_used(use, scope) if self.should_capture(name, use.scope, scope, start))
+
+        # the for clause, if there already is one because of a comprehension inside of this one
+        clause_toks = []
+        if [tok.text for tok in toks[max(i - 4, 0):i]] == ["_coconut", ".", "next", "("]:
+            clause_ends = [walker.all_toks.index(toks[ind]) for ind in (close, toks[i - 1].close)]
+            clause_toks = walker.all_toks[clause_ends[0] + 1:clause_ends[1]]
+        old_names = set(tok.text for tok in clause_toks if tok.kind == NAME) - set(("for", "in"))
+        if names <= old_names:
+            return False
+
+        names_str = ", ".join(sorted(names | old_names))
+        clause = " for " + names_str + " in (" + ("(" + names_str + ")" if ", " in names_str else names_str) + ",)"
+        if clause_toks:
+            for tok in clause_toks:
+                tok.text = ""
+            clause_toks[0].text = clause
+        else:
+            toks[i].text = "_coconut.next(" + toks[i].text
+            toks[close].text += clause + ")"
+        return True
+
+    def names_used(self, use, scope):
+        """Get the names, out of those that could be variables of something that the given scope is in, that the given use of a
+        name uses, which is just the name itself unless it's a function that's defined outside of the comprehension."""
+        names = None
+        if use.name.startswith(reserved_prefix):
+            names = self.comp.names_used_in_code_added_before(use.name, self.names_bound_around(scope))
+        return [use.name] if names is None else names
+
+    def names_bound_around(self, scope):
+        """Get all the names that the given scope and those it's in bind."""
+        names = set()
+        while scope is not None:
+            names.update(scope.bound)
+            scope = scope.parent
+        return names
+
+    def should_capture(self, name, scope, lazy_scope, lazy_start):
+        """Determine whether the given name in the given scope inside of a lazy list is the variable of a comprehension that the
+        lazy list is in that's already bound when the lazy list is made."""
+        in_lazy_list = scope is not lazy_scope
+        while name not in scope.bound and scope.parent is not None:
+            scope = scope.parent
+            in_lazy_list = in_lazy_list and scope is not lazy_scope
+        if in_lazy_list or scope.kind != "comprehension":
+            return False
+        # (the elements of a comprehension come before its for clauses, but are evaluated after them)
+        return scope.bound[name] < lazy_start or lazy_start < scope.clauses_start
 
 
 class CodeWalker(object):
@@ -855,7 +982,10 @@ class CodeWalker(object):
                 else:
                     self.renamer.add_use(tok, scope, kind="annotation" if in_annotation else "name")
             elif tok.text in open_brackets and tok.close is not None:
+                uses_start = len(self.renamer.uses)
                 self.brackets(i, scope, in_annotation)
+                if i > 0 and toks[i - 1].text == "_coconut_reiterable":
+                    self.renamer.add_lazy_list(self, i - 1, scope, uses_start)
             elif tok.kind in (STR, RAW_STR):
                 self.string(i, scope, in_annotation)
             elif tok.kind == PASSTHROUGH and tok.ref in self.comp.passthrough_exprs:
@@ -882,6 +1012,7 @@ class CodeWalker(object):
         if open_tok.text == "[" and not self.comp.target.startswith("3"):
             comp_scope.leaky_brackets = (open_tok, close_tok)
         self.expr(i, for_ind, comp_scope)
+        comp_scope.clauses_start = len(self.renamer.uses)
         # (the first iterable is evaluated outside of the comprehension)
         iter_scope = scope
         while for_ind < end:

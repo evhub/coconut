@@ -381,6 +381,15 @@ class CompiledTokens(Tokens):
             self.brackets.append(opens[-1] if opens else None)
             if text in open_chars:
                 opens.append(i)
+        # (the names in the for clause that a lazy list gets from a comprehension's variables aren't from the source)
+        for i, text in enumerate(self.texts):
+            if text == "_coconut.next":
+                in_clause = False
+                for j in range(i + 2, self.closes.get(i + 1, 0)):
+                    if self.depths[j] == self.depths[i] + 1 and self.texts[j] == "for":
+                        in_clause = True
+                    if in_clause and self.kinds[j] in (name_kind, keyword_kind):
+                        self.kinds[j] = generated_kind
 
     def can_be_in_prefix(self, i):
         """Whether the given token, which didn't come from the source, can be between something that is_prefix is true for and

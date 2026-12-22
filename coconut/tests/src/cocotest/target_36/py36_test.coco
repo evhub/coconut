@@ -174,6 +174,8 @@ async def async_match_comp_test():
     assert {y async for MatchCompPoint(_, y) in match_comp_points()} == {2, 4}
     assert {x: y async for MatchCompPoint(x, y) in match_comp_points()} == {1: 2, 3: 4}
     assert [x async for x in (p.x async for p in match_comp_points())] == [1, 3]
+    assert [list(lazy_list) for lazy_list in [(| p.x, y |) async for p in match_comp_points() for y in [p.y]]] == [[1, 2], [3, 4]]
+    assert [list(chain) for chain in [[x] :: (| y |) async for MatchCompPoint(x, y) in match_comp_points()]] == [[1, 2], [3, 4]]
     # (GraalPy 25.1 raises "RuntimeError: Task got bad yield" when the generator expression below is iterated over; it compiles
     #  to an async generator expression with a second, plain for clause, which other Pythons run fine)
     if platform.python_implementation() != "GraalVM":

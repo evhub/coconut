@@ -3802,6 +3802,70 @@ line""", g=-1 if x) = (a, b, c, d, e, f, g)
     assert [f() for f in StmtLambdasInComps.gs] == [5]
     assert [f() for f in StmtLambdasInComps.__dict__["h"](4)] == [(4, 0), (4, 1)]
 
+    # lazy lists and lazy chains in a comprehension also keep the values that its variables have where they're made
+    def items_of(lazy_lists) = [list(lazy_list) for lazy_list in list(lazy_lists)]
+    lazy_xs = [1, 2, 3]
+    assert [(| x, x * 10 |) for x in lazy_xs] |> items_of == [[1, 10], [2, 20], [3, 30]]
+    assert [[x] :: [x * 10] for x in lazy_xs] |> items_of == [[1, 10], [2, 20], [3, 30]]
+    assert [(| x * y for y in lazy_xs if y < x |) for x in lazy_xs] |> items_of == [[], [2], [3, 6]]
+    assert {(| x |) for x in lazy_xs} |> items_of |> sorted == [[1], [2], [3]]
+    assert {x: [x] :: (| x + 1 |) for x in lazy_xs}.values() |> items_of |> sorted == [[1, 2], [2, 3], [3, 4]]
+    assert ((| x |) for x in lazy_xs) |> items_of == [[1], [2], [3]] == (| (| x |) for x in lazy_xs |) |> items_of
+    assert [*[(| x |), [x] :: [x]] for x in [1, 2]] |> items_of == [[1], [1, 1], [2], [2, 2]]
+    assert {**{x: (| x |)} for x in lazy_xs}.values() |> items_of |> sorted == [[1], [2], [3]]
+    assert [(| x, y, z |) for (x, (y, z)) in [(1, (2, 3)), (4, (5, 6))]] |> items_of == [[1, 2, 3], [4, 5, 6]]
+    assert [(| x, xs |) for (x, 0, *xs) in [(1, 0, 2), (3, 0, 4, 5)]] |> items_of == [[1, [2]], [3, [4, 5]]]
+    assert [(| x, y |) for x in lazy_xs if x > 1 for y in (| x, x + 1 |)] |> items_of == [[2, 2], [2, 3], [3, 3], [3, 4]]
+    assert [[(| x, y |) for y in [x, 5]] for x in [1, 2]] |> map$(items_of) |> list == [[[1, 1], [1, 5]], [[2, 2], [2, 5]]]
+    assert [(| (| x |) for x in (x, x + 1) |) for x in [1, 5]] |> map$(items_of) |> list == [[[1], [2]], [[5], [6]]]
+    assert [(| [x] :: (| [x] for _ in [0] |) |) for x in [1, 2]] |> map$(items_of) |> list == [[[1, [1]]], [[2, [2]]]]
+    assert [(| f"{x}", f"{x!r:>{x}}", f"{(| x |) |> list}" |) for x in [1, 2]] |> items_of == [["1", "1", "[1]"], ["2", " 2", "[2]"]]
+    assert [f"{(| x, x |) |> list}" for x in [1, 2]] == ["[1, 1]", "[2, 2]"]
+    assert [(| x?.real?.real, x ?? 0 |) for x in [1, None]] |> items_of == [[1, 1], [None, 0]]
+    assert [(| x matches ==x, x + 1 matches ==x |) for x in [1, 2]] |> items_of == [[True, False], [True, False]]
+    # (as do lambdas in them)
+    assert [f() for fs in [(| () => x, def () => x |) for x in [1, 2]] for f in fs] == [1, 1, 2, 2]
+    assert [f(1) for fs in [[y => x + y] :: (| y => x * y for _ in [0] |) for x in [3, 4]] for f in fs] == [4, 3, 5, 4]
+    # (in its conditions too)
+    lazy_conds = []
+    assert [x for x in [1, 2] if lazy_conds.append((| x, x + 1 |)) is None] == [1, 2]
+    assert items_of(lazy_conds) == [[1, 2], [2, 3]]
+    # (nothing's evaluated any earlier, other than names on their own in a chain, which always are when they're defined)
+    lazy_log = []
+    logged = x -> (lazy_log.append(x), x)[1]
+    logged_lists = [(| logged(x), logged(-x) |) for x in [1, 2]] + [[0] :: (| logged(x) |) for x in [3]]
+    assert lazy_log == []
+    assert logged_lists[1]$[0] == 2 and lazy_log == [2]
+    assert items_of(logged_lists) == [[1, -1], [2, -2], [0, 3]] and lazy_log == [2, 1, -1, -2, 3]
+    lazy_ys = [7]
+    lazy_chains = [lazy_ys :: xs :: [xs] :: lazy_ys for xs in ([1], [2])]
+    lazy_ys = [8]
+    assert items_of(lazy_chains) == [[7, 1, [1], 7], [7, 2, [2], 7]]
+    # (what a lazy list comprehension first goes through can't see its variables, whatever else it captures)
+    x = 5
+    assert [(| (x, y, z) for z in (| x, y |) for x in [z] |) for y in [1, 2]] |> items_of == [[(5, 1, 5), (1, 1, 1)], [(5, 2, 5), (2, 2, 2)]]
+    # (a variable of a comprehension that isn't bound yet is only looked up once it's needed, like any other)
+    assert_raises(-> [(| later_lazy_var |) for x in [1] for y in (| later_lazy_var |) for later_lazy_var in [2]], NameError)
+    # (the variables of anything else, such as a for loop, are ordinary ones)
+    loop_lists = []
+    for loop_var in [1, 2]:
+        loop_lists.append((| loop_var |))
+    assert items_of(loop_lists) == [[2], [2]]
+    class LazyListsInComps:
+        ys = [1, 2]
+        ls = [(| y, y + 1 |) for y in ys]
+        chains = [[[y, z] :: (| z |) for z in "ab"] for y in ys]
+    assert LazyListsInComps.ls |> items_of == [[1, 2], [2, 3]]
+    assert LazyListsInComps.chains |> map$(items_of) |> list == [[[1, "a", "a"], [1, "b", "b"]], [[2, "a", "a"], [2, "b", "b"]]]
+    where_lists = [(| x, y |) for x in [1, 2]] where:
+        y = 3
+        x = 4
+    assert items_of(where_lists) == [[1, 3], [2, 3]]
+    case def case_lists:
+        case ([x], y) = [(| x, y |) for x in [x, 0]]
+        case (x, y) = [[x] :: [x, y] for x in [x, y]]
+    assert case_lists([1], 2) |> items_of == [[1, 2], [0, 2]] and case_lists(1, 2) |> items_of == [[1, 1, 2], [2, 2, 2]]
+
     # iterator indexing implicit partials in sections, and sections as the argument of an implicit partial method call
     assert (.$[0] ..> .)(. + 1)(count(5)) == 6 == count(5) |> (.$[0] ..> (. + 1))
     assert (.$[1:3] ..> .)(list)(count()) == [1, 2] == (.$[1:3] ..> list)(count())
