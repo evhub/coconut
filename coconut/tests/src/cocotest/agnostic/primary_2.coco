@@ -850,11 +850,11 @@ def primary_test_2_part_2() -> bool:
             case(int(b)) = b
             case(str(a), b) = a * b
     assert where_kwarg_params() == (1, 3, "b", 5, "aa")
-    def where_data(x) = (Point(x), Point(x=x, y=1).total(), Point(x).y, y) where:
+    def where_point(x) = (Point(x) |> tuple, Point(x=x, y=1).total(), Point(x).y, y) where:
         y = 6
         data Point(x, y=6):
             def total(self) = self.x + self.y + y
-    assert repr(where_data(3)) == "(Point(x=3, y=6), 10, 6, 6)" or repr(where_data(3)).endswith("(x=3, y=6), 10, 6, 6)")
+    assert where_point(3) == ((3, 6), 10, 6, 6)
     def where_union(size) = area(shape) where:
         union Shape:
             data Circle(r)
