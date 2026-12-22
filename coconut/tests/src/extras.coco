@@ -6590,6 +6590,15 @@ def test_typecheck_messages() -> bool:
             "not every case data variant is handled (unhandled: Leaf[int])  [arg-type]",
         ),
         (
+            'Argument of type "str" cannot be assigned to parameter "unhandled" of type "UnknownBase" in function "match_must_be_total"\n  "str" is not assignable to "UnknownBase"',
+            "not every possible value is handled, but this match must be total (unhandled: str)",
+        ),
+        (
+            'Argument 1 to "match_must_be_total" has incompatible type\n"int | str"; expected "UnknownBase"',
+            "not every possible value is handled, but this match must be total (unhandled: int | str)",
+        ),
+        # (as are the ones that the stubs of versions of Coconut before UnknownBase give)
+        (
             'Argument of type "str" cannot be assigned to parameter "unhandled" of type "NoReturn" in function "match_must_be_total"\n  Type "str" is not assignable to type "NoReturn"',
             "not every possible value is handled, but this match must be total (unhandled: str)",
         ),

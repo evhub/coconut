@@ -190,7 +190,11 @@ data_field_getters: _t.Any = ...
 
 # type-checker-only exhaustiveness checking (see coconut/compiler/exhaustiveness.py);
 #  these are only ever called behind TYPE_CHECKING, so at runtime they're just no-ops
-def match_must_be_total(unhandled: _t.NoReturn) -> None:
+@_t.final
+class UnknownBase:
+    """Nothing is one of these, so only a class with a base class that type checkers don't know anything about could be. The
+    checks allow those to be left over, since when they're generic, Pyright never sees isinstance as ruling them out."""
+def match_must_be_total(unhandled: UnknownBase) -> None:
     """Rejects anything left unhandled by a match that must be total."""
 _T_leftover = _t.TypeVar("_T_leftover")
 # (only looks at the tuples that are left over if nothing else is, since type checkers narrow an Any to a tuple to check its
@@ -207,6 +211,8 @@ class UnhandledUnionVariants(_t.Generic[_T_variant]):
 # (an empty leftover has to come first, since otherwise some type checkers would match it to the next overload)
 @_t.overload
 def union_leftover(unhandled: _t.NoReturn) -> ExhaustiveMatch: ...  # type: ignore[overload-overlap]
+@_t.overload
+def union_leftover(unhandled: UnknownBase) -> ExhaustiveMatch: ...
 @_t.overload
 def union_leftover(unhandled: _T_variant) -> UnhandledUnionVariants[_T_variant]: ...  # type: ignore[overload-overlap]
 @_t.overload
