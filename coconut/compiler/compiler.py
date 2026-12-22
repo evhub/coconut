@@ -2644,7 +2644,12 @@ class Compiler(Grammar, CompilerSettings):
                     depth -= 1
                 elif depth == 0 and c == "\n":
                     break
-            before = original[:str_match.start()].rstrip()
+            # (only looking at the line that what's before it ends on, since looking through everything before each string
+            #  takes a long time in a long file)
+            before_end = str_match.start()
+            while before_end > 0 and original[before_end - 1].isspace():
+                before_end -= 1
+            before = original[original.rfind("\n", 0, before_end) + 1:before_end]
             if (
                 open_bracket is not None and original[open_bracket] == "["
                 or before.endswith("->")
