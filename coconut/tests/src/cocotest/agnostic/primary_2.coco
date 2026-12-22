@@ -2096,6 +2096,15 @@ cd' == b"abcd"
     def fstr_yield(y):
         f'y:{yield y*2}'
     assert fstr_yield(4) |> next == 8
+    # (a lambda with a yield in it doesn't make the function that it's in a generator, though one in a default does)
+    def returns_yield_lambda(y) = (=> (yield y))
+    assert returns_yield_lambda(4)() |> list == [4]
+    def yields_default(y):
+        f = (y=(yield y)) => y
+        assert f() == 5
+    yielded_default = yields_default(4)
+    assert next(yielded_default) == 4
+    assert_raises(-> yielded_default.send(5), StopIteration)
     class AttrHolder:
         x: int
         y: int

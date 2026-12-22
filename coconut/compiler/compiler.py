@@ -4539,9 +4539,9 @@ else:
             if func_until_level is None and self.def_regex.match(line):
                 func_until_level = level
 
-            # search for yields if not in an inner function
+            # search for yields if not in an inner function or lambda
             if func_until_level is None and (
-                self.yield_regex.search(line)
+                any(not in_lambda(line, match.start(), body_only=True) for match in self.yield_regex.finditer(line))
                 # yield from in async generators on 3.5
                 or self.async_generator_yield_from_regex.search(line)
             ):
