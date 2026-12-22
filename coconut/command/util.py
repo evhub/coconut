@@ -1134,7 +1134,11 @@ class Runner(object):
         except BaseException:
             etype, value, tb = sys.exc_info()
             while True:
-                if tb is None or not subpath(tb.tb_frame.f_code.co_filename, base_dir):
+                # (_coconut_exec is a function on Python 2)
+                if tb is None or not (
+                    subpath(tb.tb_frame.f_code.co_filename, base_dir)
+                    or tb.tb_frame.f_code.co_name == "_coconut_exec"
+                ):
                     break
                 tb = tb.tb_next
             logger.print_exception(etype, value, tb)

@@ -98,6 +98,9 @@ co_optimized = 0x01
 # the variable that the value of an expression typed at the prompt is put in
 result_name = "__debugger_value__"
 
+# the start of a for loop in a line of source code (as opposed to a comprehension)
+for_stmt_regex = re.compile(r"(^|[:;])\s*((async|match)\s+)*for\b")
+
 # what makes a line typed at the prompt Coconut code, even if it starts with the name of a command (e.g. s |> print)
 coconut_operator_regex = re.compile(r"\s*(\|\??\*{0,2}>|<\*{0,2}\??\||\$[(\[]|\?\?|::)")
 
@@ -172,6 +175,28 @@ def map_line_numbers(tree, get_source_line):
             for child in value if isinstance(value, list) else [value]:
                 if isinstance(child, ast.AST):
                     to_visit.append((child, get_source_line(child.lineno) if name == "decorator_list" else ln))
+
+
+def make_line_numbers_increase(stmts, ln=1):
+    """Raise the line numbers of the given statements of a syntax tree that are less than those of the code that comes before them
+    (or the given one), as of the code for when no case matched. Returns the last line number. This is for Python 2, which can't
+    represent those (it adds 256 to them)."""
+    for stmt in stmts:
+        # everything in the statement but the statements in it
+        nodes = [stmt]
+        for node in nodes:
+            nodes.extend(child for child in ast.iter_child_nodes(node) if not isinstance(child, (ast.stmt, ast.excepthandler)))
+        nodes = [node for node in nodes if hasattr(node, "lineno")]
+        for node in nodes:
+            node.lineno = max(node.lineno, ln)
+        ln = max(node.lineno for node in nodes)
+        if isinstance(stmt, (ast.FunctionDef, ast.ClassDef)):
+            # (what's in these has line numbers of its own)
+            make_line_numbers_increase(stmt.body, stmt.lineno)
+        else:
+            for field in ("body", "handlers", "orelse", "finalbody"):
+                ln = make_line_numbers_increase(getattr(stmt, field, ()), ln)
+    return ln
 
 
 def get_case_check(stmt):
@@ -426,6 +451,8 @@ class MappedCode(object):
                 if isinstance(stmts, list) and len(stmts) > 1:
                     setattr(node, field, nest_cases(stmts, get_source_line))
         map_line_numbers(tree, get_source_line)
+        if PY2:
+            make_line_numbers_increase(tree.body)
         code = self.compile(tree, native_filename(self.source_path))
         if hasattr(code, "replace"):  # Python 3.8+
             # (so that stepping doesn't go into them, and a breakpoint on the line of the data type isn't one in all of them)
@@ -757,12 +784,14 @@ def compile_input(source, mode, flags=0):
             pass
     try:
         compiled = compile_coconut_input(source)
-    except CoconutException:
+    except CoconutException as err:
         if PY2:
             try:
                 return compile(source, py_str("<stdin>"), py_str(mode), flags, True), False
             except SyntaxError:
                 pass
+            # (without the err, this would raise the SyntaxError)
+            raise err
         raise
     if mode == "single":
         return compile(as_single_statement(compiled), py_str("<stdin>"), py_str(mode), flags, True), True
@@ -857,6 +886,14 @@ class ShownAsIs(str):
         return self
 
 
+def is_at_next_item_of_comprehension(frame):
+    """Get whether the given frame just reached its line again only to get the next item of a comprehension, which Python 3.12 (which
+    runs comprehensions in the frame that they're in) sees as reaching it again."""
+    if sys.version_info[:2] != (3, 12) or frame.f_code.co_code[frame.f_lasti] != dis.opmap["FOR_ITER"]:
+        return False
+    return not for_stmt_regex.search(linecache.getline(frame.f_code.co_filename, frame.f_lineno, frame.f_globals))
+
+
 class CoconutPdb(pdb.Pdb, object):
     """A pdb.Pdb that debugs Coconut code by the lines of its Coconut source, doesn't show or step into code that Coconut
     generates, and can evaluate Coconut code."""
@@ -866,6 +903,9 @@ class CoconutPdb(pdb.Pdb, object):
 
     # the (id of the frame, line of the Coconut source) last stopped at in compiled code that wasn't run by us
     last_compiled_stop = None
+
+    # the (id of the frame, line) last reached
+    last_line = None
 
     def __init__(self, **kwargs):
         for name in list(kwargs):  # (for options that only newer versions of pdb have)
@@ -899,6 +939,14 @@ class CoconutPdb(pdb.Pdb, object):
         return entry + (to_native("\n") + coconut_source_lines_for(frame.f_code.co_filename, ln)).rstrip()
 
     # STEPPING:
+
+    if sys.version_info < (3, 10):
+        def trace_dispatch(self, frame, event, arg):
+            """Handle something that's being traced."""
+            dispatch = super(CoconutPdb, self).trace_dispatch(frame, event, arg)
+            # (the trace function of a frame gets set to what this returns, and a frame that has one shows up in tracebacks with the
+            #  line it was last traced at, which would be the wrong one after continue turns off tracing)
+            return None if sys.gettrace() is None else dispatch
 
     def canonic(self, filename):
         """Get the canonical form of the given filename (resolving symlinks for Coconut files, as compiling them does)."""
@@ -946,6 +994,10 @@ class CoconutPdb(pdb.Pdb, object):
         if this_stop is not None and this_stop == self.last_compiled_stop and not self.get_break(frame.f_code.co_filename, frame.f_lineno):
             return
         self.last_compiled_stop = this_stop
+        # only stop at a line with a comprehension once
+        last_line, self.last_line = self.last_line, (id(frame), frame.f_lineno)
+        if self.last_line == last_line and is_at_next_item_of_comprehension(frame):
+            return
         super(CoconutPdb, self).user_line(frame)
 
     def user_exception(self, frame, exc_info):
@@ -1578,6 +1630,18 @@ def without_internal_frames(exc_tb):
     return exc_tb if program_tb is None else program_tb
 
 
+# the modules that were __main__ before the ones that were run, one of which can be this one
+old_main_modules = []
+
+
+def set_main_module(main_module):
+    """Make the given module __main__."""
+    if PY2:
+        # (Python 2 sets all the variables of a module to None once nothing refers to it, even if its functions are still running)
+        old_main_modules.append(sys.modules["__main__"])
+    sys.modules["__main__"] = main_module
+
+
 def run(target):
     """Run the given target without debugging it ourselves."""
     old_excepthook = sys.excepthook
@@ -1591,7 +1655,7 @@ def run(target):
 
     main_module, run_main = target.load()
     sys.excepthook = excepthook
-    sys.modules["__main__"] = main_module
+    set_main_module(main_module)
     run_main(None)
 
 
@@ -1613,7 +1677,7 @@ def debug(target, commands=()):
 
     while True:
         main_module, run_main = target.load()
-        sys.modules["__main__"] = main_module
+        set_main_module(main_module)
         debugger.mainpyfile = debugger.canonic(main_module.__file__)
         debugger._user_requested_quit = False
         try:
