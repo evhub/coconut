@@ -2452,6 +2452,10 @@ found undefined name 'न\u094dx' (use explicit '\\न\u094dx' syntax to bypass)
     assert_raises(-> parse(d"""
     def f(xss) = [tuple(x for x in xs) for ys in xss]
     """), CoconutStyleError, err_has="undefined name 'xs'")
+    # (the defaults of a statement lambda's parameters can use the variables of the comprehension or lambda that it's in)
+    for default_lambda in ("def (a=x) => a", "match def (a=x) => a", "def (a=(def (b=x) => b)()) => a"):
+        assert parse(f"xs = [1]\nprint([({default_lambda})() for x in xs], (x => ({default_lambda})())(1), [f'{{({default_lambda})()}}' for x in xs])\n")
+        assert_raises(-> parse(f"xs = [1]\nprint([({default_lambda})() for y in xs])\n"), CoconutStyleError, err_has="undefined name 'x'")
     # names assigned under a global declaration in a function are module-level names
     assert parse(d"""
     def get() = _cache

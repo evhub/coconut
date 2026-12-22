@@ -15597,7 +15597,8 @@ else:
         if cls_context is not None:
             in_method, cls_context["in_method"] = cls_context["in_method"], not func_context["in_class_body"]
         try:
-            yield
+            with self.add_to_parsing_context({"outside_func": func_context}):
+                yield
         finally:
             if cls_context is not None:
                 cls_context["in_method"] = in_method
@@ -16194,7 +16195,10 @@ else:
             parent_scope = scope
             while parent_scope["parent"] is not None:
                 parent_scope = parent_scope["parent"]
-            in_stmt_lambda = any(func_context["is_stmt_lambda"] for func_context in self.parsing_context["func"])
+            in_stmt_lambda = any(
+                func_context["is_stmt_lambda"]
+                for func_context in self.parsing_context["func"] + self.parsing_context["outside_func"]
+            )
             parent_scope["callbacks"].append(partial(self.check_undefined_name, original, loc, name, scope, expr_setnames_context, self.outer_ln, in_stmt_lambda))
 
         # in --pure mode, _ is never reassigned however many times it's bound, as a name for what goes unused, so reading it
