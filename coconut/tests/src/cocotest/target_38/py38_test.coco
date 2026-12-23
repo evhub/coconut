@@ -26,6 +26,8 @@ def py38_test() -> bool:
     assert 10 |> (x := .) |> (. + 1) == 11
     assert x == 10
     assert not consume(y := i for i in range(10))
+    def maybe_len(xs: list[int] | None) -> int = len(ys) if (ys := xs) matches [_, *_] else 0
+    assert maybe_len([1, 2]) == 2 and maybe_len(None) == 0
     # the pattern of a comprehension can use what an assignment expression in the same lambda assigns
     assert (x => ((k := x + 1), [a match for (==k, a) in [(1, 2)]])[1])(0) == [2]
     assert (x => [a for i in range(x) if (k := i) match for (==k, a) in [(1, i * 2)]])(2) == [2]
@@ -117,10 +119,19 @@ def py38_test() -> bool:
         size: int = match maybe(3):
             case int() = 1
             case _ = 2
+    class HasName(Protocol):
+        name: str = match maybe(3):
+            case 3 = three
+            case _ = "other"
+        where:
+            three = "three"
     class Sized:
         size: int = 5
+        name: str = "five"
     has_size: HasSize = Sized()
     assert has_size.size == 5
+    has_name: HasName = Sized()
+    assert has_name.name == "five" and HasName.name == "three"
     assert has_size `isinstance` HasSize
     assert not 5 `isinstance` HasSize
     class Point(NamedTuple):
@@ -128,9 +139,14 @@ def py38_test() -> bool:
         y: int = match maybe(3):
             case int() = 1
             case _ = 2
-        def total(self) -> int = self.x + self.y
+        z: int = match maybe(3):
+            case 3 = zero
+            case _ = 1
+        where:
+            zero = 0
+        def total(self) -> int = self.x + self.y + self.z
     point: Point = Point(3)
-    assert point == Point(3, 1) and point.total() == 4
+    assert point == Point(3, 1, 0) and point.total() == 4
     @dataclass
     class DataPoint:
         x: int

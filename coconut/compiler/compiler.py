@@ -13723,9 +13723,13 @@ def {func_name}({params}):
             code, ref = func_code, func_name
             if params:
                 ref = self.get_temp_var(kind + "_builder", loc_in_context)
+                # (type checkers would see its first parameter as self in a class body)
+                type_comment = "" if not in_class_body else self.wrap_comment(
+                    " type: (" + ", ".join(["_coconut.typing.Any"] * len(params)) + ") -> _coconut.typing.Any  # pyright: ignore[reportSelfClsParameterName]",
+                )
                 code = handle_indentation(
                     """
-def {builder_name}({params}):
+def {builder_name}({params}):{type_comment}
     {func_code}
     return {func_name}
                     """,
@@ -13733,6 +13737,7 @@ def {builder_name}({params}):
                 ).format(
                     builder_name=ref,
                     params=", ".join(params),
+                    type_comment=type_comment,
                     func_code=func_code.rstrip("\n"),
                     func_name=func_name,
                 )
@@ -13798,14 +13803,10 @@ def {builder_name}({params}):
 
         in_class_body = self.in_class_expr()
 
-        # if everything the pattern matches is an instance of some class, tell type checkers
-        #  that the value is one if the test is True (in a type comment, so it's never evaluated)
-        #  (but not in class bodies, where type checkers see the function as a method)
-        match_cls = None if in_class_body else self.get_match_class_or_union(pattern)
-        if match_cls is None:
-            return_type = "_coconut.bool"
-        else:
-            return_type = "_coconut.TypeGuard[" + match_cls + "]"
+        # tell type checkers what we know about the value from the result of the test, if there's anything, in a type comment, which
+        #  is never evaluated, or if that can't say it, with a condition that only they see (but not in class bodies, where type
+        #  checkers see the function as a method, and names can mean something else than in the function)
+        return_type, implied = ("_coconut.bool", None) if in_class_body else self.get_matches_narrowing(item, pattern)
         # (names that the pattern both uses for what they were before the match and binds)
         early_names = matcher.names_used_before_bound()
         type_comment = self.wrap_comment(" type: (" + ", ".join(["_coconut.typing.Any"] * (1 + len(early_names))) + ") -> " + return_type)
@@ -13837,7 +13838,29 @@ def {func_name}({params}):{type_comment}
 
         self.when_expr_setnames_known(func_name, self.expr_setnames_contexts_out_to(None), close_over_names)
 
-        return ("not " if negate else "") + func_name + "(" + ", ".join([item] + early_names) + ")"
+        test = func_name + "(" + ", ".join([item] + early_names) + ")"
+        if implied is not None:
+            # (MyPy doesn't take not TYPE_CHECKING to be false here, and Pyright doesn't take _coconut.at_runtime to be)
+            test = "(" + test + " and (" + ("_coconut.at_runtime" if self.use_mypy_types else "not TYPE_CHECKING") + " or " + implied + "))"
+        return ("not " if negate else "") + test
+
+    def get_matches_narrowing(self, item, pattern):
+        """Get what to tell type checkers about the given compiled item if a matches test of the given pattern is true: (the return
+        type of the test's function, a condition that's then also true, or None if the return type says it all).
+
+        The return type says that the item is an instance of some class, with a TypeIs if the pattern matches every instance, which
+        also tells type checkers that it isn't one if the test is false."""
+        match_cls = self.get_match_class_or_union(pattern)
+        if match_cls is not None:
+            handled_classes = [value for kind, value in handled_checks(pattern, self.data_type_fields) if kind == "class"]
+            # (type checkers take an int to be a float or a complex, which it isn't an instance of)
+            is_exact = self.union_of_types(handled_classes) == match_cls and not any(cls_name in ("float", "complex") for cls_name in handled_classes)
+            return "_coconut." + ("TypeIs" if is_exact else "TypeGuard") + "[" + match_cls + "]", None
+        expr = narrowable_subject(item)
+        checks = implied_checks(pattern)
+        if expr is None or expr.startswith(reserved_prefix) or checks is None or usable_checks(checks, self.names_bound_by_patterns([pattern])) != checks:
+            return "_coconut.bool", None
+        return "_coconut.bool", implied_cond(expr, checks, self.data_type_fields)
 
     def match_func_signature(self, loc, matches):
         """Get the parameters of a function with the signature that a pattern-matching function's patterns give it, for
@@ -13930,7 +13953,7 @@ def {func_name}({params}):{type_comment}
                     return None
                 if cls_name not in cls_names:
                     cls_names.append(cls_name)
-            return cls_names[0] if len(cls_names) == 1 else "_coconut.typing.Union[" + ", ".join(cls_names) + "]"
+            return self.union_of_types(cls_names)
         return get_match_class(pattern, self.data_type_fields)
 
     def get_parent_expr_setnames(self):
@@ -15038,7 +15061,7 @@ __annotations__["{name}"] = {annotation}
         """Compile a match expression into a case block that does set_result (an assignment or a return) on the result of whichever
         case matches, after first_stmt and followed by final_stmt. If it's the result of a case of another match expression, outer_where_names
         are the names that the where blocks of the match expressions that it's in bind. If put_in is given, it's the header of a
-        block to put everything other than final_stmt in, for a match expression without a where block."""
+        block to put everything other than final_stmt in, which first_stmt then can't use the names from any where block in."""
         item, cases, default, where = self.split_match_expr_tokens(tokens)
         nested = outer_where_names is not None
         where_names = (outer_where_names or ()) + (() if where is None else tuple(where[0].split()))
@@ -15109,7 +15132,9 @@ __annotations__["{name}"] = {annotation}
         if where is not None:
             where_init = "".join(where[1:])
             out = self.back_to_last_line_number(out, original, loc, code_before=where_init)
-            return first_stmt + self.add_where_block(original, loc, where[0].split(), where_init, final_stmt, value_code=out)
+            if put_in is not None:
+                first_stmt, where_init = "", first_stmt + where_init
+            return first_stmt + self.add_where_block(original, loc, where[0].split(), where_init, final_stmt, value_code=out, put_in=put_in)
         out = first_stmt + out
         if put_in is not None:
             out = put_in + self.wrap_loc(original, loc) + "\n" + openindent + out + closeindent
@@ -15201,8 +15226,9 @@ __annotations__["{name}"] = {annotation}
         #  does anything; class_temp_vars_proc is what keeps the variables from being part of the class)
         put_in = None
         class_header = self.enclosing_class_header(original)
-        # (the annotation could use the names that a where block binds)
-        if self.split_match_expr_tokens(tokens[2:])[-1] is not None:
+        where = self.split_match_expr_tokens(tokens[2:])[-1]
+        # (type checkers have to see what a where block binds if the annotation, which could be a string, uses it)
+        if where is not None and not set(where[0].split()).isdisjoint(word_regex.findall(self.reformat(typedef, ignore_errors=True))):
             pass
         elif "NamedTuple" in class_header:
             put_in = "if True: " + self.type_ignore_comment()
@@ -16607,13 +16633,16 @@ else:
             )
         return self.add_where_block(original, loc, where_assigns, where_init, where_final)
 
-    def add_where_block(self, original, loc, where_assigns, where_init, main_stmt, value_code=""):
+    def add_where_block(self, original, loc, where_assigns, where_init, main_stmt, value_code="", put_in=None):
         """Put where_init, the code of a where block that binds the names in where_assigns, before the code of the statement
         it's for, with its variables renamed in both. value_code is any code that gets the value for main_stmt, everything in
-        which uses the block's variables, even if it assigns to them too (as an assignment expression in main_stmt does)."""
-        out = where_init + value_code + main_stmt
+        which uses the block's variables, even if it assigns to them too (as an assignment expression in main_stmt does).
+        If put_in is given, it's the header of a block to put everything other than main_stmt in."""
+        block_start, block_end = "", ""
+        if put_in is not None:
+            block_start, block_end = put_in + self.wrap_loc(original, loc) + "\n" + openindent, closeindent
         if not where_assigns:
-            return out.replace(where_target_prefix, "")
+            return (block_start + where_init + value_code + block_end + main_stmt).replace(where_target_prefix, "")
 
         parts = [self.process_deferred_code(part) for part in (where_init, value_code, main_stmt)]
 
@@ -16623,7 +16652,8 @@ else:
         # (all the code in value_code can be seen now, so this is where the marks for the names of cases in it are handled)
         parts[1] = separate_case_names(self, parts[1], **scope_kwargs)
         renamer = WhereRenamer(self, where_assigns, **scope_kwargs)
-        out = "".join(renamer.rename(*parts, get_new_name=lambda name: self.get_temp_var(("where", name), loc)))
+        where_init, value_code, main_stmt = renamer.rename(*parts, get_new_name=lambda name: self.get_temp_var(("where", name), loc))
+        out = block_start + where_init + value_code + block_end + main_stmt
 
         # keep the final newline outside of the passthrough so that the next statement
         #  starts on its own line (otherwise e.g. a following function definition breaks)

@@ -305,7 +305,8 @@ def match_funcdef_setup_code(
 
     If the function has a first_arg (see Compiler.match_func_first_arg), and its parameters aren't annotated as Any, type
     checkers are told that first_arg is, since they otherwise treat it as self in methods (see Compiler.get_match_func_paramdef),
-    unless it's the class that a method like __new__ takes first, which they do treat it as.
+    unless it's the class that a method like __new__ takes first, which they do treat it as. Instead, they aren't shown that
+    it's one of args then, since MyPy, with --allow-redefinition, would see every one of args as maybe being the class.
 
     If the function's first argument has a default, then _coconut_sentinel can be explicitly passed for it along with other
     arguments, since that's what the function's signature gives as its default (see Compiler.match_param_default)."""
@@ -313,9 +314,10 @@ def match_funcdef_setup_code(
     code = function_match_error_var + " = _coconut_get_function_match_error() if _coconut_pattern_calls else _coconut_MatchError\n"
     if first_arg is None:
         return code
+    has_first_arg = first_arg + " is not _coconut_sentinel" + (" or " + args if first_has_default else "")
     # fix args to include first_arg, which we have to do to make super work
     return code + handle_indentation("""
-{first_arg_is_any}if {first_arg} is not _coconut_sentinel{or_args}:
+{first_arg_is_any}if {has_first_arg}:
     {args} = ({first_arg},) + {args}
     """).format(
         first_arg_is_any="" if annotated or first_arg == match_cls_arg_var else handle_indentation("""
@@ -324,7 +326,7 @@ if TYPE_CHECKING:
         """, add_newline=True).format(first_arg=first_arg),
         first_arg=first_arg,
         args=args,
-        or_args=" or " + args if first_has_default else "",
+        has_first_arg="not TYPE_CHECKING and (" + has_first_arg + ")" if first_arg == match_cls_arg_var else has_first_arg,
     )
 
 

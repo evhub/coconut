@@ -212,6 +212,23 @@ union KeyTree[K, V]:
                 case KeyLeaf():
                     pass
 
+# (MyPy with --allow-redefinition shouldn't see every argument of a method that takes its class first as maybe being the class)
+class MatchClassMethods:
+    limit: int = 1
+    @classmethod
+    match def positive(cls, x if x > 0) = x
+    @classmethod
+    match def limited(cls, int(x), int(y)=0 if x + y > cls.limit) -> int = x + y
+    match def __new__(cls, *args if len(args) > 0) = super().__new__(cls)
+
+# (nor should type checkers see what a pattern in a lambda or comprehension in a class body uses from around it as self)
+class MatchCompsInClass:
+    pairs = [(1, 2), (1, 2)]
+    seconds = (_, num, pairs) => [b match for (==num.real, b) in pairs]
+    ending_with = (_, num, pairs) => [a match for (a, (def (x) -> x + num.real) -> 5) in pairs]
+    is_pair = (_, num, pair) => pair matches (==num.real, ==(num + 1))
+    halves = [[half match for (==num.real, half) in [(num, 0.5)]] for num in (1, 2)]
+
 class OverrideBase:
     def meth(self) -> int = 1
 
@@ -348,6 +365,25 @@ def is_wide(fig: Fig) -> bool = match fig:
     case Rect(_, _) if fig.w > fig.h = True
     case _ = False
 
+# (including with matches, which also rules out whatever its pattern matches all of where it's false)
+def matched_sizes(fig: Fig, sizes: Dict[str, int]?, nums: List[int] | int | None, holder: FigHolder, boxed: Box[int] | int) -> List[int]:
+    if nums not matches [_, *_] | int():
+        return []
+    if fig matches Circ(1):
+        fig_r = fig.r
+    else:
+        if TYPE_CHECKING:
+            assert_type(fig, Circ | Rect | Dot)
+        fig_r = 0
+    return [
+        fig_r,
+        fig.r if fig matches Circ(_) else fig.w if fig matches Rect(_, _) else 0,
+        len(sizes) if sizes matches {"a": _, **_} else 0,
+        nums if nums matches int() else len(nums),
+        holder.fig.w if holder.fig matches Rect(_, _) else 1,
+        boxed.item if boxed matches Box() else 2,
+    ] + [ks[0] for ks in [None, [4], None] if ks matches [_]]
+
 # a pattern that takes everything in a dictionary gives its type
 def copy_dict(obj: Dict[str, int]) -> Dict[str, int]:
     match {**rest} in obj:
@@ -412,6 +448,14 @@ if TYPE_CHECKING:
                 pass
             case _:
                 assert_type(flag, Literal[False])
+
+    def matches_consts(color: Color?, num: float, maybe: int?) -> None:
+        if color matches ==Color.RED:
+            assert_type(color, Literal[Color.RED])
+        if num not matches float():
+            assert_type(num, float)
+        if maybe matches 1 | 2:
+            assert_type(maybe, int)
 
     # (what's true of an Any or an object that a pattern matched is only known where that says what class it is)
     def match_unknown(anything: Any, obj: object, items: List[int] | int | None) -> None:
@@ -950,7 +994,11 @@ def fmap_typing_test() -> bool:
         assert_type(fmap(inc, Vec2(1, 2)), Vec2)
         assert_type(fmap(show, Expected(1)), Expected[str])
         assert_type(fmap(x -> x + 1, Expected(1)), Expected[int])
+        expected_objects: Expected[List[object]] = fmap(x -> [x], Expected(1))
+        expected_wrong: Expected[int] = fmap(x -> str(x), Expected(1))  # type: ignore[assignment]
         assert_type(fmap(show, m{1}), multiset[str])
+        multiset_objects: multiset[Tuple[object, ...]] = fmap(x -> (x,), m{1})
+        map_objects: map[List[object]] = fmap(x -> [1], cycle([1]))
         assert_type(fmap(show, Box(1)), Box[str])
         assert_type(fmap(x -> str(x), Box(1)), Box[str])
         # (classes with overloaded constructors, like str, where the result has to be of a given type)
@@ -983,6 +1031,8 @@ def fmap_typing_test() -> bool:
         assert_type(box_to_list(Box(1)), Box[List[int]])
         assert_type(box_to_pair(Box(1), "a", show), Box[Tuple[str, str]])
         assert_type(BoxMapper(Box(1)).to(show), Box[str])
+        def union_fmap(obj: Expected[int] | Box[int]) -> None:
+            assert_type(fmap(show, obj), Union[Expected[str], Box[str]])
         def generic_fmaps[T](func: T -> int, box: Box[T], bools: Box[bool]) -> None:
             assert_type(fmap(func, box), Box[int])
             assert_type(fmap(x -> str(x), box), Box[str])
@@ -1094,6 +1144,10 @@ def empty_tuple_type_test() -> bool:
 
 def match_narrowing_test() -> bool:
     """What type checkers know about what a match matches, which doesn't change what the match does."""
+    assert MatchClassMethods.positive(1) == 1 and MatchClassMethods.limited(1, y=1) == 2 and isinstance(MatchClassMethods(0), MatchClassMethods)
+    in_class = MatchCompsInClass()
+    assert in_class.seconds(1, in_class.pairs) == [2, 2] and in_class.ending_with(3, in_class.pairs) == [1, 1]
+    assert in_class.is_pair(1, (1, 2)) and not in_class.is_pair(1, (2, 2)) and in_class.halves == [[0.5], [0.5]]
     assert [FigHolder(fig).size() for fig in (Circ(2), Circ(12), Rect(2, 3), Dot(), None)] == [2, 10, 6, 1, 1]
     assert [(name, get()) for name, get in (fig_name(fig) for fig in (Circ(2), Circ(0), Rect(2, 3), Rect(0, 3), Dot()))] == [
         ("circ", 2), ("empty", 0), ("rect", 2), ("empty", 0), ("dot", 0),
@@ -1108,6 +1162,8 @@ def match_narrowing_test() -> bool:
         assert False
     assert total_width([Circ(2), None, Rect(3, 1), Dot()]) == 108
     assert [is_wide(fig) for fig in (Rect(2, 1), Rect(1, 2), Circ(1))] == [True, False, False]
+    assert matched_sizes(Circ(1), {"a": 1}, [2, 3], FigHolder(Rect(5, 6)), Box(7)) == [1, 1, 1, 2, 5, 7, 4]
+    assert matched_sizes(Rect(8, 9), {"b": 1}, 2, FigHolder(None), 7) == [0, 8, 0, 2, 1, 2, 4] and matched_sizes(Dot(), None, None, FigHolder(None), 7) == []
     assert copy_dict({"a": 1}) == {"a": 1}
     assert first_width((Circ(2), 0)) == 2 == first_width((Rect(2, 3), 0)) == first_width((Dot(), 2))
     return True

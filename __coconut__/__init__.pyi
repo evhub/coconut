@@ -1264,6 +1264,10 @@ class Expected(_t.Tuple[_t.Optional[_Tco], _t.Optional[BaseException]], _t.Gener
     @property
     def error(self) -> _t.Optional[BaseException]: ...
     def __bool__(self) -> bool: ...
+    if MYPY:
+        # (this is only here to keep MyPy from taking Expected to be a _coconut_SupportsFmapOver, since that would make it see two
+        #  overloads of fmap that match, which makes it a lot slower and less precise)
+        def __sizeof__(self) -> object: ...  # type: ignore[override]
     def __fmap__(self, func: _t.Callable[[_Tco], _U]) -> Expected[_U]:
         """Maps func over the result if it exists.
 
@@ -1921,6 +1925,30 @@ class _coconut_scan_partial(_coconut_partial_of_func[_Tco]):
     @_t.overload
     def __call__(self: _coconut_scan_partial[_t.Callable[[_T, _S], _T]], iterable: _t.Iterable[_S], initial: _T, /) -> scan[_T]: ...
 
+# the types of partials of zip given one to three iterables (e.g. zip$(xs)), which hold the types of those iterables, and which
+#  Pyright checks a lot faster than its own support for functools.partial (it does get the same types from that)
+class _coconut_zip_partial(_coconut_partial_of_func[_Tco]):
+    @_t.overload
+    def __call__(self: _coconut_zip_partial[_t.Tuple[_t.Iterable[_T1]]], iter2: _t.Iterable[_T2], /, *, strict: bool = False) -> zip[_t.Tuple[_T1, _T2]]: ...
+    @_t.overload
+    def __call__(self: _coconut_zip_partial[_t.Tuple[_t.Iterable[_T1], _t.Iterable[_T2]]], iter3: _t.Iterable[_T3], /, *, strict: bool = False) -> zip[_t.Tuple[_T1, _T2, _T3]]: ...
+    @_t.overload
+    def __call__(self: _coconut_zip_partial[_t.Tuple[_t.Iterable[_T1], _t.Iterable[_T2], _t.Iterable[_T3]]], iter4: _t.Iterable[_T4], /, *, strict: bool = False) -> zip[_t.Tuple[_T1, _T2, _T3, _T4]]: ...
+    @_t.overload
+    def __call__(self: _coconut_zip_partial[_t.Tuple[_t.Iterable[_T1]]], iter2: _t.Iterable[_T2], iter3: _t.Iterable[_T3], /, *, strict: bool = False) -> zip[_t.Tuple[_T1, _T2, _T3]]: ...
+    @_t.overload
+    def __call__(self: _coconut_zip_partial[_t.Tuple[_t.Iterable[_T1], _t.Iterable[_T2]]], iter3: _t.Iterable[_T3], iter4: _t.Iterable[_T4], /, *, strict: bool = False) -> zip[_t.Tuple[_T1, _T2, _T3, _T4]]: ...
+    @_t.overload
+    def __call__(self: _coconut_zip_partial[_t.Tuple[_t.Iterable[_T1]]], iter2: _t.Iterable[_T2], iter3: _t.Iterable[_T3], iter4: _t.Iterable[_T4], /, *, strict: bool = False) -> zip[_t.Tuple[_T1, _T2, _T3, _T4]]: ...
+    @_t.overload
+    def __call__(self: _coconut_zip_partial[_t.Tuple[_t.Iterable[_T1]]], /, *, strict: bool = False) -> zip[_t.Tuple[_T1]]: ...
+    @_t.overload
+    def __call__(self: _coconut_zip_partial[_t.Tuple[_t.Iterable[_T1], _t.Iterable[_T2]]], /, *, strict: bool = False) -> zip[_t.Tuple[_T1, _T2]]: ...
+    @_t.overload
+    def __call__(self: _coconut_zip_partial[_t.Tuple[_t.Iterable[_T1], _t.Iterable[_T2], _t.Iterable[_T3]]], /, *, strict: bool = False) -> zip[_t.Tuple[_T1, _T2, _T3]]: ...
+    @_t.overload
+    def __call__(self: _coconut_zip_partial[_t.Tuple[_t.Iterable[_t.Any], ...]], iter1: _t.Iterable[_t.Any], iter2: _t.Iterable[_t.Any], /, *iterables: _t.Iterable[_t.Any], strict: bool = False) -> zip[_t.Tuple[_t.Any, ...]]: ...
+
 # (the _coconut_ prefix on these parameters keeps user code from passing them by keyword, rather than /, since jedi before
 #  0.18, which the language server uses below Python 3.9, parses stubs as Python 3.7, without /, so it reads a one-line
 #  def f(x, /) -> Name[T]: ... as the annotated assignment Name[T]: ..., which breaks its completions)
@@ -1933,10 +1961,16 @@ def _coconut_builtin_partial(_coconut_func: _t.Type[starmap[_t.Any]], _coconut_f
 @_t.overload
 def _coconut_builtin_partial(_coconut_func: _t.Type[scan[_t.Any]], _coconut_function: _T) -> _coconut_scan_partial[_T]: ...  # type: ignore[overload-overlap]
 @_t.overload
+def _coconut_builtin_partial(_coconut_func: _t.Type[zip[_t.Any]], _coconut_iter1: _T1, *, strict: bool = False) -> _coconut_zip_partial[_t.Tuple[_T1]]: ...  # type: ignore[overload-overlap]
+@_t.overload
+def _coconut_builtin_partial(_coconut_func: _t.Type[zip[_t.Any]], _coconut_iter1: _T1, _coconut_iter2: _T2, *, strict: bool = False) -> _coconut_zip_partial[_t.Tuple[_T1, _T2]]: ...  # type: ignore[overload-overlap]
+@_t.overload
+def _coconut_builtin_partial(_coconut_func: _t.Type[zip[_t.Any]], _coconut_iter1: _T1, _coconut_iter2: _T2, _coconut_iter3: _T3, *, strict: bool = False) -> _coconut_zip_partial[_t.Tuple[_T1, _T2, _T3]]: ...  # type: ignore[overload-overlap]
+@_t.overload
 def _coconut_builtin_partial(_coconut_func: _t.Callable[..., _T], *args: _t.Any, **kwargs: _t.Any) -> _coconut.functools.partial[_T]:
-    """The functools.partial used for a partial of map, filter, starmap, or scan (e.g. map$(.+1)), whose type is one of the
-    _coconut_*_partial types above when it's given just its function (and is otherwise a functools.partial whose
-    arguments type checkers don't check against func's parameters)."""
+    """The functools.partial used for a partial of map, filter, starmap, scan, or zip (e.g. map$(.+1)), whose type is one of
+    the _coconut_*_partial types above when it's given just its function, or one to three iterables for zip (and is
+    otherwise a functools.partial whose arguments type checkers don't check against func's parameters)."""
     ...
 
 
@@ -1948,11 +1982,21 @@ class _coconut_SupportsIterGetitemSlice(_t.Protocol[_Tco]):
     """Anything with an __iter_getitem__ method that takes a slice (whatever it returns is what $[] gives back)."""
     def __iter_getitem__(self, index: slice, /) -> _Tco: ...
 
-@_t.overload
-def _coconut_iter_getitem(
-    iterable: _coconut_SupportsIterGetitemIndex[_T],
-    index: int,
-    ) -> _T: ...
+# (type checkers check what's in an iterable, such as the items of a lazy list, again for every overload that they try, which takes
+#  exponentially longer the more they're nested, so for MyPy, the ones for Coconut's own iterables, which never have an
+#  __iter_getitem__ that returns anything else, come first; Pyright, which stops at the first overload that matches, is faster
+#  without those, and with the ones for slices before the ones for indices)
+if MYPY:
+    @_t.overload
+    def _coconut_iter_getitem(
+        iterable: _coconut_has_iter[_T],
+        index: _SupportsIndex,
+        ) -> _T: ...
+    @_t.overload
+    def _coconut_iter_getitem(
+        iterable: _coconut_has_iter[_T],
+        index: slice,
+        ) -> _t.Iterable[_T]: ...
 @_t.overload
 def _coconut_iter_getitem(
     iterable: _coconut_SupportsIterGetitemSlice[_T],
@@ -1961,13 +2005,18 @@ def _coconut_iter_getitem(
 @_t.overload
 def _coconut_iter_getitem(
     iterable: _t.Iterable[_T],
-    index: _SupportsIndex,
+    index: slice,
+    ) -> _t.Iterable[_T]: ...
+@_t.overload
+def _coconut_iter_getitem(
+    iterable: _coconut_SupportsIterGetitemIndex[_T],
+    index: int,
     ) -> _T: ...
 @_t.overload
 def _coconut_iter_getitem(
     iterable: _t.Iterable[_T],
-    index: slice,
-    ) -> _t.Iterable[_T]:
+    index: _SupportsIndex,
+    ) -> _T:
     """Iterator slicing works just like sequence slicing, including support for negative indices and slices, and support for `slice` objects in the same way as can be done with normal slicing.
 
     Coconut's iterator slicing is very similar to Python's `itertools.islice`, but unlike `itertools.islice`, Coconut's iterator slicing supports negative indices, and will preferentially call an object's `__iter_getitem__` (always used if available) or `__getitem__` (only used if the object is a collections.abc.Sequence). Coconut's iterator slicing is also optimized to work well with all of Coconut's built-in objects, only computing the elements of each that are actually necessary to extract the desired slice.
@@ -2809,6 +2858,9 @@ class _coconut_SupportsFmap(_t.Protocol[_Tfunc_contra, _Tco]):
 class _coconut_SupportsFmapOver(_t.Protocol[_Tco, _Ucontra, _Vco]):
     """Anything with an __fmap__ method that takes a function from _Tco to _Ucontra."""
     def __fmap__(self, func: _t.Callable[[_Tco], _Ucontra], /) -> _Vco: ...
+    if MYPY:
+        # (everything has this except for Expected, which has its own overload of fmap; see below)
+        def __sizeof__(self) -> int: ...
 
 # (for the overloads of fmap that only Pyright sees; see below)
 if not MYPY:
@@ -2825,6 +2877,8 @@ if not MYPY:
         def __fmap__(self, func: _t.Callable[[_Tco], _coconut_any_result], /) -> object: ...
 
 _Tdata = _t.TypeVar("_Tdata", bound=_coconut_SupportsData)
+# (bytearray has to come before bytes, since older type checkers treat bytearray as a subtype of bytes)
+_Tbytes = _t.TypeVar("_Tbytes", bytearray, bytes)
 
 _coconut_section = _t.Union[_coconut_operator_section[_t.Any, _t.Any], _coconut_left_section[_t.Any, _t.Any]]
 
@@ -2832,37 +2886,40 @@ _coconut_section = _t.Union[_coconut_operator_section[_t.Any, _t.Any], _coconut_
 # the overloads for Coconut's own types come first so that lambdas get the right argument types
 #  (these use nominal types rather than Protocols since objects with a __getattr__, like
 #  xarray objects, would otherwise match any Protocol)
+# (given a lambda, whose type has Any in it on its own, MyPy checks what's in it again for every overload with the right number of
+#  parameters, and once more for each one that matches, which takes exponentially longer the more calls to fmap are nested, and
+#  it gives the call a type with Any in it if they disagree, so it should see as few of these as possible)
 # (nothing matches this one, but type checkers take what fmap$(func) returns, for whatever they don't know to depend on what it's
 #  called with, to be what the first overload returns, whatever that takes; for MyPy, that's everything)
 @_t.overload
-def fmap(func: _t.NoReturn, obj: _t.NoReturn) -> _t.Any: ...
+def fmap(func: _t.NoReturn, obj: _t.NoReturn, _coconut_no_call: _t.NoReturn) -> _t.Any: ...
+# (Expected comes first since that makes Pyright a lot faster at checking what's mapped over one)
+@_t.overload
+def fmap(func: _t.Callable[[_T], _U], obj: Expected[_T]) -> Expected[_U]: ...
 @_t.overload
 def fmap(func: _t.Callable[[_T], _U], obj: multiset[_T]) -> multiset[_U]: ...
-# (Pyright solves the type parameters of what func takes when it's partially applied, as in fmap$(.+1), before it knows what obj
-#  is, so for the operator sections, which are overloaded, it gets something that then doesn't match obj; these are for that,
-#  and only match when the overloads before them for the same obj don't)
-if not MYPY:
-    @_t.overload
-    def fmap(func: _coconut_section, obj: multiset[_t.Any]) -> multiset[_t.Any]: ...
-# (Expected, which __fmap__ also covers below, has to be for just one overload in MyPy, which otherwise gives fmap of a lambda over one an
-#  Expected[Any] that it doesn't take to be an Expected of anything else)
-if MYPY:
-    @_t.overload
-    def fmap(func: _t.Callable[[_T], _U], obj: Expected[_T]) -> Expected[_U]: ...
 @_t.overload
 def fmap(func: _t.Callable[[_T], _U], obj: starmap[_T]) -> starmap[_U]: ...  # type: ignore[overload-overlap]
-@_t.overload
-def fmap(func: _t.Callable[[_T], _U], obj: flatten[_T]) -> _t.Union[flatten[_U], map[_U]]: ...  # type: ignore[overload-overlap]
-@_t.overload
-def fmap(func: _t.Callable[[_t.Tuple[int, _T]], _U], obj: enumerate[_T]) -> map[_U]: ...
-@_t.overload
-def fmap(func: _t.Callable[[_T], _U], obj: _t.Union[map[_T], zip[_T], filter[_T], _coconut_has_iter[_T], _count[_T], iterate[_T], unfold[_T], _coconut_lazy_slice[_T], cartesian_product[_T]]) -> map[_U]: ...
-# (when Pyright matches an object with a generic __fmap__, it doesn't solve the type parameters of __fmap__ if the type that
-#  func returns has the type parameters of the function or class that the call is in in it, and gives fmap's result a type
-#  with __fmap__'s own type parameters in it, or no type at all, so in that case, the first of these overloads doesn't match,
-#  and the last of them makes what func returns Any in the type of the result; MyPy, for which MYPY is always true, gets all
-#  of it right, so it doesn't see any of these)
+# (MyPy doesn't need the rest of the overloads for Coconut's own types, since those match others below that give the same type)
 if not MYPY:
+    # (Pyright solves the type parameters of what func takes when it's partially applied, as in fmap$(.+1), before it knows what obj
+    #  is, so for the operator sections, which are overloaded, it gets something that then doesn't match obj; these are for that,
+    #  and only match when the overloads before them for the same obj don't)
+    @_t.overload
+    def fmap(func: _coconut_section, obj: multiset[_t.Any]) -> multiset[_t.Any]: ...
+    @_t.overload
+    def fmap(func: _t.Callable[[_T], _U], obj: flatten[_T]) -> _t.Union[flatten[_U], map[_U]]: ...
+    @_t.overload
+    def fmap(func: _t.Callable[[_t.Tuple[int, _T]], _U], obj: enumerate[_T]) -> map[_U]: ...
+    @_t.overload
+    def fmap(func: _t.Callable[[_T], _U], obj: _t.Union[map[_T], zip[_T], filter[_T], _coconut_has_iter[_T], _count[_T], iterate[_T], unfold[_T], _coconut_lazy_slice[_T], cartesian_product[_T]]) -> map[_U]: ...
+    # (when Pyright matches an object with a generic __fmap__, it doesn't solve the type parameters of __fmap__ if the type that
+    #  func returns has the type parameters of the function or class that the call is in in it, and gives fmap's result a type
+    #  with __fmap__'s own type parameters in it, or no type at all, so in that case, the first of these overloads doesn't match,
+    #  and the last of them makes what func returns Any in the type of the result; MyPy, for which MYPY is always true, gets all
+    #  of it right, so it doesn't see any of these; Pyright also matches an overloaded func, such as a class like str, only after
+    #  obj, so where the result has to be of a given type, it hasn't solved the type parameters of a generic __fmap__ yet when it
+    #  needs them, so there's also one that hands a class to __fmap__ as it is)
     @_t.overload
     def fmap(func: _t.Callable[[_T], _U], obj: _coconut_SupportsFmapToExactly[_T, _U, _V]) -> _V: ...
     @_t.overload
@@ -2870,22 +2927,13 @@ if not MYPY:
     @_t.overload
     def fmap(func: _t.Callable[[_T], _t.Any], obj: _coconut_SupportsGenericFmap[_T, _V]) -> _V: ...
 @_t.overload
-def fmap(func: _t.Callable[[_T], _U], obj: _coconut_SupportsFmapOver[_T, _U, _V]) -> _V: ...
-# (Pyright matches an overloaded func, such as a class like str, only after obj, so where the result has to be of a given
-#  type, it hasn't solved the type parameters of a generic __fmap__ yet when it needs them for the overload above, and
-#  uses this one instead, which hands func to __fmap__ as it is; it only takes classes, since MyPy gives a call that more
-#  than one overload matches a type with Any in it when an argument is a lambda, whose type has Any in it on its own)
-@_t.overload
-def fmap(func: _Tclass, obj: _coconut_SupportsFmap[_Tclass, _V]) -> _V: ...
+def fmap(func: _t.Callable[[_T], _U], obj: _coconut_SupportsFmapOver[_T, _U, _V]) -> _V: ...  # type: ignore[overload-overlap]
 @_t.overload
 def fmap(func: _t.Callable[[_t.Any], _t.Any], obj: _Tdata) -> _Tdata: ...
 @_t.overload
 def fmap(func: _t.Callable[[str], str], obj: str) -> str: ...
-# (bytearray has to come before bytes, since older type checkers treat bytearray as a subtype of bytes)
 @_t.overload
-def fmap(func: _t.Callable[[int], int], obj: bytearray) -> bytearray: ...
-@_t.overload
-def fmap(func: _t.Callable[[int], int], obj: bytes) -> bytes: ...
+def fmap(func: _t.Callable[[int], int], obj: _Tbytes) -> _Tbytes: ...
 @_t.overload
 def fmap(func: _t.Callable[[int], _U], obj: range) -> map[_U]: ...
 @_t.overload
@@ -2903,7 +2951,7 @@ def fmap(func: _t.Callable[[_K, _V], _t.Tuple[_K2, _V2]], obj: _t.Mapping[_K, _V
 @_t.overload
 def fmap(func: _t.Callable[[_T], _U], obj: _t.AsyncIterable[_T]) -> _t.AsyncIterator[_U]: ...
 @_t.overload
-def fmap(func: _t.Callable[[_T], _U], obj: _t.Union[_t.Iterator[_T], _t.KeysView[_T], _t.ValuesView[_T]]) -> map[_U]: ...
+def fmap(func: _t.Callable[[_T], _U], obj: _t.Union[_t.Iterator[_T], _t.KeysView[_T], _t.ValuesView[_T], _coconut_has_iter[_T], _count[_T], iterate[_T], unfold[_T], _coconut_lazy_slice[_T], cartesian_product[_T]]) -> map[_U]: ...
 @_t.overload
 def fmap(func: _t.Callable[[_T], _U], obj: _t.List[_T]) -> _t.List[_U]: ...
 @_t.overload

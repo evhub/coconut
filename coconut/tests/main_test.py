@@ -2416,7 +2416,7 @@ c: int = add$(?, 1)
 '''
 
 pyright_sections_snip = '''
-from typing import List, NamedTuple
+from typing import Dict, List, NamedTuple, Tuple
 class P(NamedTuple):
     x: int
     name: str
@@ -2489,6 +2489,13 @@ bb: List[int] = starmap$((+))([(1, 2)]) |> list
 bc: List[int] = scan$((+))([1, 2]) |> list
 bd: int = (range ..> filter$((.%2) ..> (.==0)) ..> sum)(0, 5)
 be: List[str] = (filter$(len) ..> list)(["a"])
+bf: List[Dict[str, int]] = [[1]] |> fmap$(zip$(["a"]) ..> dict)
+bg: List[Dict[int, str]] = [[1]] |> fmap$(zip$(["a"]) ..> dict)  # ERR
+bh: List[Tuple[str, float, int]] = zip$(["a"], [2.5], strict=True)([1]) |> list
+bi: List[Tuple[str, int, float]] = zip$(["a"])([1], [2.5]) |> list
+bj: List[Tuple[str, int]] = zip$(["a"], [2.5])([1]) |> list  # ERR
+bk = zip$(["a"])(1)  # ERR
+bl = zip$(1)(["a"])  # ERR
 '''
 
 pyright_dict_literals_snip = '''
@@ -2516,12 +2523,14 @@ def f(opt: Optional[List[int]]) -> None:
     none_aware = [opt?[0] ?? 1] :: ([opt?[1] ?? 2] :: ([opt?[2] ?? 3] :: ([opt?[3] ?? 4] :: (opt?[4] ?? 5,))))
     nested = [1] :: ([2] :: ([3] :: ([4] :: ([5] :: ([6] :: ([7] :: ([8] :: ([9] :: (10,)))))))))
     lists_nested = (| 1, (| 2, (| 3, (| 4, (| 5, (| 6, (| 7, (| 8, (| 9, (| 10 |) |) |) |) |) |) |) |) |) |)
-    right: List[List[int]] = [list(chain), [x for xs in lists for x in xs], list(items), list(none_aware), list(nested), [len(list(lists_nested))]]
+    indexed = (| (| (| (| (| (| (| 1 |)$[0] |)$[0] |)$[0] |)$[0] |)$[0] |)$[0] |)$[0]
+    right: List[List[int]] = [[indexed], list(chain), [x for xs in lists for x in xs], list(items), list(none_aware), list(nested), [len(list(lists_nested))]]
     chain_wrong: List[str] = list(chain)  # ERR
     lists_wrong: List[str] = [x for xs in lists for x in xs]  # ERR
     items_wrong: List[str] = list(items)  # ERR
     none_aware_wrong: List[str] = list(none_aware)  # ERR
     nested_wrong: List[str] = list(nested)  # ERR
+    indexed_wrong: str = indexed  # ERR
 '''
 
 class_kwargs_snip = '''
@@ -4960,6 +4969,8 @@ class TestShell(unittest.TestCase):
                     )
                     output = "".join(stdout + stderr)
                     assert retcode == 0 and "error:" not in output, (type_checking_args, output)
+                    # (what Coconut adds to class bodies shouldn't look like it was meant to be a method)
+                    assert "reportSelfClsParameterName" not in output, output
             finally:
                 shutil.rmtree(typing_dir)
 
