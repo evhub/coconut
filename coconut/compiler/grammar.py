@@ -1217,7 +1217,7 @@ class Grammar(object):
         rbrace = Literal("}")
         lbanana = disambiguate_literal("(|", ["(|)", "(|>", "(|*>", "(|*?", "(|**", "(|?"])
         rbanana = Literal("|)")
-        lparen = ~lbanana + Literal("(")
+        lparen = regex_item(r"(?!" + lbanana.pattern + r")\(")
         rparen = Literal(")")
         unsafe_dot = Literal(".")
         dot = disambiguate_literal(".", [".."])
@@ -1299,7 +1299,6 @@ class Grammar(object):
         rshift = Literal(">>") | fixto(Literal("\xbb"), ">>")
         tilde = Literal("~")
         underscore = Literal("_")
-        pound = Literal("#")
         unsafe_backtick = Literal("`")
         dubbackslash = Literal("\\\\")
         backslash = disambiguate_literal("\\", ["\\\\"])
@@ -1370,13 +1369,14 @@ class Grammar(object):
         # the a that import a or import a.b binds to the module or package a
         nonfinal_module_setname = Forward()
 
-        name_ref = combine(Optional(backslash) + base_name)
+        # (names are tried in so many places that the backslash is only tried if there's no name without one)
+        name_ref = base_name | combine(backslash + base_name)
         final_setname_ref = keyword("final").suppress() + name_ref
         setname = final_setname | nonfinal_setname
         classname = final_classname | nonfinal_classname
         outer_setname = final_outer_setname | nonfinal_outer_setname
         module_setname = final_setname | nonfinal_module_setname
-        unsafe_name = combine(Optional(backslash.suppress()) + base_name)
+        unsafe_name = base_name | combine(backslash.suppress() + base_name)
 
         # use unsafe_name for dotted components since name should only be used for base names
         dotted_refname = condense(refname + ZeroOrMore(dot + unsafe_name))
@@ -1433,9 +1433,9 @@ class Grammar(object):
         moduledoc_item = Forward()
         unwrap = Literal(unwrapper)
         comment = Forward()
-        comment_tokens = combine(pound + integer + unwrap)
+        comment_tokens = regex_item(r"#[0-9]+" + unwrapper)
         string_item = (
-            combine(Literal(strwrapper) + integer + unwrap)
+            regex_item(strwrapper + "[0-9]+" + unwrapper)
             | invalid_syntax(("\u201c", "\u201d", "\u2018", "\u2019"), "invalid unicode quotation mark; strings must use \" or '", greedy=True)
         )
 
@@ -1470,7 +1470,7 @@ class Grammar(object):
         template_t = caseless_literal("t", suppress=True)
         dedent_d = caseless_literal("d", suppress=True)
 
-        string = combine(Optional(raw_r) + string_item)
+        string = string_item | combine(raw_r + string_item)
         # ur"..."/ru"..." strings are not suppored in Python 3
         u_string_ref = combine(unicode_u + string_item)
         f_string_tokens = combine((format_f + Optional(raw_r) | raw_r + format_f) + string_item)
@@ -1483,7 +1483,10 @@ class Grammar(object):
         # Python 2 only supports br"..." not rb"..."
         b_string = combine((bit_b + Optional(raw_r) | fixto(raw_r + bit_b, "br")) + string_item) | db_string
         nonbf_string = string | u_string | d_string
-        nonb_string = nonbf_string | f_string | t_string | df_string | dt_string
+        # (every string starts with a string prefix or the string itself (or one of the invalid unicode quotation marks
+        #  that string_item checks for), which is checked first, since strings are tried before names and after other strings)
+        string_start = FollowedBy(regex_item(r"[rRuUfFtTdDbB" + strwrapper + r"\u201c\u201d\u2018\u2019]"))
+        nonb_string = string_start + (nonbf_string | f_string | t_string | df_string | dt_string)
         any_string = nonb_string | b_string
         # (f-strings, t-strings, and bytes aren't docstrings, so they can't go before a module's __future__ imports, or before
         #  the code that matches a function's arguments)
@@ -1988,9 +1991,6 @@ class Grammar(object):
         )
 
         string_atom = Forward()
-        # (every string starts with a string prefix or the string itself (or one of the invalid unicode quotation marks
-        #  that string_item checks for), which is checked first, since strings are tried before names)
-        string_start = FollowedBy(regex_item(r"[rRuUfFtTdDbB" + strwrapper + r"\u201c\u201d\u2018\u2019]"))
         string_atom_ref = string_start + (OneOrMore(nonb_string) | OneOrMore(b_string))
         fixed_len_string_tokens = OneOrMore(nonbf_string) | OneOrMore(b_string)
         f_string_atom = Forward()
