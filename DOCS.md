@@ -2436,7 +2436,7 @@ Type checkers, however, reject a `data` type that inherits from another `data` t
 Compared to [`namedtuple`s](#anonymous-namedtuples), from which `data` types are derived, `data` types:
 
 - use typed equality,
-- don't support tuple addition or multiplication (`+`, `*`, and a reversed `*` raise a `TypeError` unless the `data` body, or a class that the `data` type inherits from, defines `__add__`, `__mul__`, or `__rmul__`, which can take and return anything, since they don't override `tuple`'s; MyPy, unlike [Pyright](#pyright-integration), still compares typed ones with `tuple`'s),
+- don't support tuple addition or multiplication (`+`, `*`, and a reversed `*` raise a `TypeError` unless the `data` body, or a class that the `data` type inherits from, defines `__add__`, `__mul__`, or `__rmul__`, which can take and return anything, since they don't override `tuple`'s, though MyPy, unlike [Pyright](#pyright-integration), still compares typed ones with `tuple`'s if the `data` type inherits from another class),
 - support starred, typed, and [pattern-matching](#match-data) arguments, and
 - have special [pattern-matching](#match) behavior.
 

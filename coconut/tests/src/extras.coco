@@ -5396,6 +5396,30 @@ match a.b:
     assert 'if TYPE_CHECKING:\n    class _coconut_data_fields_P(_coconut.data_ops, _coconut.collections.namedtuple("P", (\'x\',))):\n        pass\nelse:\n    _coconut_data_fields_P = _coconut.collections.namedtuple("P", (\'x\',))\nclass P(_coconut_data_fields_P):' in data_with_mul, data_with_mul
     assert "class _coconut_data_fields_V(_coconut.data_ops, _coconut.typing.Tuple[" in parse("data V(*xs):\n    def __rmul__(self, other) = 1\n", "lenient")
     assert "data_ops" not in parse("data P(x):\n    def __sub__(self, other) = 1\n", "lenient")
+    #  (which MyPy still does, so it's told to ignore that, unless there's something else that they could really not match)
+    setup(line_numbers=False, target="3.12", use_mypy_types=True)
+    ignore_override = "# type: ignore[override, unused-ignore]"
+    data_with_mul = parse("data P(x: int):\n    def __mul__(self, other: P) -> int = 1\n    __rmul__ = __mul__\n    def __sub__(self, other: P) -> int = 1\n    def f(self) =\n        def __add__(x) = x\n        __add__(1)\n", "lenient")
+    assert f"    def __mul__(self, other: P) -> int:  {ignore_override}\n" in data_with_mul, data_with_mul
+    assert "    __rmul__ = __mul__  # type: ignore[assignment, unused-ignore]\n" in data_with_mul and data_with_mul.count("type: ignore[") == 2, data_with_mul
+    for data_overload_src in ("case def __add__:\n        type(self, x: int) -> int\n        type(self, x: str) -> str\n        case(self, x) = x", "@overload\n    def __add__(self, x: int) -> int: ..."):
+        data_with_overload = parse(f"data P(x: int):\n    {data_overload_src}\n", "lenient")
+        assert re.search(rf"\n +@\S*overload  {re.escape(ignore_override)}\n +def __add__\(self, x: int\) -> int:  {re.escape(ignore_override)}\n", data_with_overload), data_with_overload
+    data_with_shared_mul = parse("union U:\n    data P(x)\n    data Q(x):\n        def __mul__(self, other: U) -> int = 1\n    with:\n        def __mul__(self, other: P) -> int = 1\n", "lenient")
+    assert ignore_override not in data_with_shared_mul, data_with_shared_mul
+    assert data_with_shared_mul.count("if TYPE_CHECKING: __mul__ = _coconut_union_U.__mul__  # type: ignore[assignment, unused-ignore]\n") == 1, data_with_shared_mul
+    assert "type: ignore[" not in parse("data P(x: int) from Base:\n    def __mul__(self, other: P) -> int = 1\n", "lenient")
+    #  (a comment that's already there gets merged into that one, since type checkers only read the first one on a line)
+    for own_ignore, merged_ignore in (
+        ("type: ignore", "type: ignore"),
+        ("type: ignore[override]", "type: ignore[override, unused-ignore]"),
+        ("type: ignore[name-defined, override]  # why", "type: ignore[override, unused-ignore, name-defined]"),
+        ("NOQA", "type: ignore[override, unused-ignore]  # NOQA"),
+    ):
+        data_with_ignore = parse(f"data P(x: int):\n    def __mul__(self, other: X) -> int:  # {own_ignore}\n        return 1\n", "file")
+        assert f"    def __mul__(self, other: X) -> int:  # {merged_ignore}\n" in data_with_ignore, data_with_ignore
+    setup(line_numbers=False, target="3.8")
+    assert "type: ignore[" not in parse("data P(x: int):\n    def __mul__(self, other: P) -> int = 1\n", "lenient")
     data_with_new = parse("data V(*xs):\n    def __new__(cls, *xs) = makedata(cls, *xs)\n", "lenient")
     # (the class that type checkers see the fields of a data type with a starred field as coming from has a __new__ of its own)
     assert data_with_new.split("\nclass V(", 1)[1].count("def __new__(") == 1, data_with_new
@@ -8941,7 +8965,7 @@ z = f(x) + (
 
 
 def test_typecheck_messages() -> bool:
-    from coconut.typecheck_messages import clean_message, is_internal_annotation_note, mentions_internals
+    from coconut.typecheck_messages import clean_message, is_internal_note, mentions_internals
     def never_matches(cls) = (
         f"data pattern '{cls}(...)' never matches, since it leaves out fields of '{cls}' without defaults or has too many positional patterns"
         + f" (data patterns match all of the data type's fields; use 'class {cls}()' or '{cls}(*_)' to only check the type)"
@@ -9065,8 +9089,10 @@ def test_typecheck_messages() -> bool:
     # (MyPy's notes about annotations that it doesn't check are only for those in the Coconut code)
     unchecked_note = "By default the bodies of untyped functions are not checked, consider\nusing --check-untyped-defs  [annotation-unchecked]"
     compiled_lines = ["    _coconut_case_match_check_0 = False  # type: _coconut.bool  #1", "    y = 1  # type: int  #2"]
-    assert [is_internal_annotation_note(unchecked_note, compiled_lines, i) for i in range(3)] == [True, False, False]
-    assert not is_internal_annotation_note("Incompatible types in assignment", compiled_lines, 0)
+    assert [is_internal_note(unchecked_note, compiled_lines, i) for i in range(3)] == [True, False, False]
+    assert not is_internal_note("Incompatible types in assignment", compiled_lines, 0)
+    for own_ignore, is_own in (("misc", True), ("override, unused-ignore", True), ("override", False), ("arg-type, misc", False)):
+        assert is_internal_note(f'Error code "arg-type" not covered by "type: ignore[{own_ignore}]" comment', compiled_lines, 1) is is_own
     assert mentions_internals('"_coconut_case_def_exhaustiveness_check_0"') and mentions_internals('Import "__coconut__" could not be resolved')
     assert not mentions_internals('"is_coconut_file" is not defined') and not mentions_internals(clean_message('"_coconut_partial[int]"'))
     assert mentions_internals('"_coconut_op_U3c_U2b_U3e" is not defined') and not mentions_internals(clean_message('"_coconut_op_U3c_U2b_U3e" is not defined'))

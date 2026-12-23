@@ -2388,33 +2388,46 @@ class Compiler(Grammar, CompilerSettings):
             self.wrapped_type_ignore = self.wrap_comment(" type: ignore")
         return self.wrapped_type_ignore
 
-    def is_type_ignore_comment(self, comment_marker):
-        """Determine whether the given wrapped comment is just a type: ignore comment."""
+    def type_ignore_codes(self, comment_marker):
+        """Get the list of error codes that the given wrapped comment ignores if it's just a type: ignore comment (which is empty
+        if it ignores all of them), or else None."""
         if not (comment_marker.startswith("#") and comment_marker.endswith(unwrapper)):
-            return False
+            return None
         try:
             text = self.get_ref("comment", comment_marker[1:-1])
         except CoconutInternalException:
-            return False
-        return bool(type_ignore_comment_regex.match(text))
+            return None
+        ignore_match = type_ignore_comment_regex.match(text)
+        if not ignore_match:
+            return None
+        return [code.strip() for code in (ignore_match.group(1) or "[]")[1:-1].split(",") if code.strip()]
 
-    def comments_to_add_to(self, line, comments):
-        """Get the comments to add to the given line, skipping redundant type: ignore comments
-        (since type checkers don't allow multiple type: ignore comments on the same line)."""
-        if not comments:
-            return comments
-        has_type_ignore = any(
-            self.is_type_ignore_comment("#" + marker + unwrapper)
-            for marker in comment_marker_regex.findall(line)
-        )
-        out = []
+    def add_comments_to(self, line, comments):
+        """Add the given comments to the end of the given line, except that a type: ignore comment gets merged into the one before
+        it if there is one (since type checkers don't allow multiple type: ignore comments on the same line)."""
+        ignore_marker, ignore_codes = None, None
+        if comments:
+            for index in comment_marker_regex.findall(line):
+                ignore_marker = "#" + index + unwrapper
+                ignore_codes = self.type_ignore_codes(ignore_marker)
+                if ignore_codes is not None:
+                    break
+        added = ""
         for comment in comments:
-            if self.is_type_ignore_comment(comment):
-                if has_type_ignore:
+            codes = self.type_ignore_codes(comment)
+            if codes is not None:
+                if ignore_codes is not None:
+                    new_codes = [code for code in codes if code not in ignore_codes]
+                    # (no codes at all means all of them)
+                    if ignore_codes and (new_codes or not codes):
+                        ignore_codes = ignore_codes + new_codes if codes else []
+                        merged = self.wrap_comment(" type: ignore[" + ", ".join(ignore_codes) + "]") if codes else self.type_ignore_comment()
+                        line, added = line.replace(ignore_marker, merged), added.replace(ignore_marker, merged)
+                        ignore_marker = merged
                     continue
-                has_type_ignore = True
-            out.append(comment)
-        return out
+                ignore_marker, ignore_codes = comment, codes
+            added += (" " if added else "") + comment
+        return line + added
 
     def wrap_line_number(self, ln):
         """Wrap a line number."""
@@ -4720,10 +4733,9 @@ class Compiler(Grammar, CompilerSettings):
                     # (lines that are just generated comments, e.g. a function's type comment, don't need the source line's comments)
                     if (not reformatting or has_wrapped_ln) and not line.lstrip().startswith("#"):
                         if line.strip() or (src_ln not in src_lns_with_content and src_ln not in src_lns_with_blank_comments):
-                            comments = self.comments_to_add_to(line, self.comments[src_ln])
-                            if comments and not line.strip():
+                            if self.comments[src_ln] and not line.strip():
                                 src_lns_with_blank_comments.add(src_ln)
-                            line += " ".join(comments)
+                            line = self.add_comments_to(line, self.comments[src_ln])
                     if not reformatting and line.rstrip() and not line.lstrip().startswith("#"):
                         line += self.ln_comment(src_ln)
                 except CoconutInternalException as err:
@@ -5702,7 +5714,7 @@ else:
             scope = scope["parent"]
         return sorted(outer_names)
 
-    def proc_funcdef(self, original, loc, decorators, funcdef, is_async, in_method, is_stmt_lambda, annotation_scope=(False, False), func_scope=None):
+    def proc_funcdef(self, original, loc, decorators, funcdef, is_async, in_method, is_stmt_lambda, annotation_scope=(False, False), func_scope=None, ignore_override=False):
         """Determines if TCO or TRE can be done and if so does it,
         handles dotted function names, and universalizes async functions.
 
@@ -6302,6 +6314,8 @@ def {mock_var}({mock_paramdef}):{return_type_comment}
                 if not method_kind_decorators and func_name in implicit_cls_methods:
                     method_kind_decorators = "@classmethod\n"
                 check_defs = [method_kind_decorators + check_def for check_def in check_defs]
+            if ignore_override:
+                type_def_lines[0] = self.ignore_override_err(type_def_lines[0])
             type_code = self.deferred_code_proc(type_param_code) + "\n".join(type_def_lines + check_defs)
 
         # add attribute to mark pattern-matching functions
@@ -6361,6 +6375,8 @@ if {temp_var} is not None:
         else:
             def_code = decorators + def_stmt + func_code
             decorators = ""
+            if ignore_override and type_code is None:
+                def_code = self.ignore_override_err(def_code)
             # type checkers only allow redefining a function when the redefinition is conditional,
             #  so we put addpattern functions inside an always-true if (which changes nothing at runtime);
             #  the trailing pass keeps MyPy from treating the if as a conditional overload, since its
@@ -6604,7 +6620,7 @@ if TYPE_CHECKING:
             # look for functions
             if line.startswith(funcwrapper):
                 func_id = int(assert_remove_prefix(line, funcwrapper))
-                original, loc, decorators, funcdef, is_async, in_method, is_stmt_lambda, annotation_scope, func_scope = self.get_ref("func", func_id)
+                original, loc, decorators, funcdef, is_async, in_method, is_stmt_lambda, annotation_scope, func_scope, ignore_override = self.get_ref("func", func_id)
 
                 # process inner code (we use tempsep to tell what was newly added before the funcdef)
                 decorators = self.deferred_code_proc(decorators, add_code_at_start=True, ignore_names=ignore_names, no_replace_names=no_replace_names, **kwargs)
@@ -6618,7 +6634,7 @@ if TYPE_CHECKING:
                 func_code = self.base_passthrough_repl(func_code, wrap_char=early_passthrough_wrapper)
 
                 try:
-                    func_code = self.proc_funcdef(original, loc, decorators, func_code, is_async, in_method, is_stmt_lambda, annotation_scope, func_scope)
+                    func_code = self.proc_funcdef(original, loc, decorators, func_code, is_async, in_method, is_stmt_lambda, annotation_scope, func_scope, ignore_override)
                 except CoconutDeferredSyntaxError as err:
                     if not isinstance(original, InnerText):
                         raise
@@ -10144,8 +10160,9 @@ if not TYPE_CHECKING:
         #  but type checkers hold those to tuple's, so they see a data type whose body defines any of them as getting them
         #  first from _coconut.data_ops, whose versions take and return anything; that satisfies Pyright, which checks an
         #  override against the first version of the method in each base class, but not MyPy, which checks every class in
-        #  the MRO, including tuple (the ones a data type doesn't define return NotImplemented, see assemble_data, which type
-        #  checkers see as they are, so data types that define none of them compile as they did)
+        #  the MRO, including tuple, so for it, they get type: ignore comments (see ignore_data_op_errs)
+        #  (the ones a data type doesn't define return NotImplemented, see assemble_data, which type checkers see as they are,
+        #  so data types that define none of them compile as they did)
         data_ops = self.data_defines_ops(body_code)
 
         fields_def = ""
@@ -10637,6 +10654,46 @@ if not TYPE_CHECKING:
         _coconut.data_ops first (see make_datadef)."""
         return any(defined_before_use(body_code, op_name, ignore_uses=True) for op_name in data_tuple_ops)
 
+    def ignore_data_op_errs(self, code, op_names):
+        """Have MyPy ignore, in the given code of the body of a data type, that its own versions of the given operators don't
+        match the types of tuple's, but nothing else that's wrong with them."""
+        if not op_names:
+            return code
+        def_regex = compile_regex(r"def\s+(?:" + "|".join(op_names) + r")\s*[\[(]")
+        assign_regex = compile_regex(r"(?:" + "|".join(op_names) + r")\s*=\s*\w+\s*(?:" + lnwrapper + r"|$)")
+        out = []
+        level = 0
+        for raw_line in literal_lines(code, True):
+            bef_ind, line, aft_ind = split_leading_trailing_indent(raw_line)
+            level += ind_change(bef_ind)
+            if level == 0:
+                func_ref_match = self.func_ref_regex.match(line)
+                if func_ref_match:
+                    func_data = self.get_ref("func", func_ref_match.group(1))
+                    if def_regex.search(func_data[3].partition(openindent)[0]):
+                        line = funcwrapper + self.add_ref("func", func_data[:-1] + (True,)) + line[func_ref_match.end():]
+                # (for another name for a method, as in '__rmul__ = __mul__', it's a different kind of error, which nothing else
+                #  that's wrong with one could be)
+                elif assign_regex.match(line):
+                    line = self.add_comment_to_first_line(line, " type: ignore[assignment, unused-ignore]")
+            level += ind_change(line) + ind_change(aft_ind)
+            out += [bef_ind, line, aft_ind]
+        return "".join(out)
+
+    def ignore_override_err(self, code):
+        """Have MyPy ignore that the given function definition doesn't match a base class's, which it reports on the line of the
+        def, or, for an overloaded function, on that of the first decorator of its first overload."""
+        lines = list(literal_lines(code, True))
+        seen_decorator = False
+        for i, line in enumerate(lines):
+            is_decorator = line.lstrip().startswith("@")
+            if is_decorator and not seen_decorator or self.def_name_regex.match(line):
+                lines[i] = self.add_comment_to_first_line(line, " type: ignore[override, unused-ignore]")
+                if not is_decorator:
+                    break
+                seen_decorator = True
+        return "".join(lines)
+
     def data_body_overrides(self, body_code, shared_code, name):
         """Determine whether a data type leaves out the given generated method because its body (body_code)
         replaces it, by defining it before using it (see defined_before_use), or because it's a union
@@ -11013,6 +11070,10 @@ if not TYPE_CHECKING:
         )
         own_bases = self.split_base_classes(inherit)
         bases = own_bases + ([variant_of[0]] if variant_of is not None else [])
+
+        def shared_defines(method_name):
+            """Whether the with: block of the data type's union, if it's a variant of one, defines the given method."""
+            return bool(shared_code) and defined_before_use(shared_code, method_name, ignore_uses=True)
         self.note_if_no_dict(data_name, bases, body_code)
         if not match_args_differ:
             self.note_if_plain_data(data_name, bases, body_code, decorators, len(field_names))
@@ -11147,6 +11208,14 @@ __slots__ = ()
         if own_methods:
             all_extra_stmts += "if not TYPE_CHECKING:\n" + openindent + "\n".join(own_methods) + "\n" + closeindent
         all_extra_stmts += extra_stmts
+        # (as for the operators that the body defines (see below), except that it's getting them from a base class next to tuple
+        #  that MyPy complains about, unless the variant itself says which it gets)
+        if self.use_mypy_types and own_bases[:1] == ["_coconut.union_variant"]:
+            union_base = variant_of[3]["name_prefix"] + variant_of[0].partition("[")[0]
+            all_extra_stmts += "".join(
+                "if TYPE_CHECKING: " + op_name + " = " + union_base + "." + op_name + self.wrap_comment(" type: ignore[assignment, unused-ignore]") + "\n"
+                for op_name in data_tuple_ops if shared_defines(op_name) and not is_own(op_name)
+            )
         # backport Python 3.14's lazy annotations (as in lazy_annotate_class_body)
         lazy_annotate_call = self.lazy_annotate_class_call(
             self.current_parsing_context("class") if variant_of is None else variant_of[3],
@@ -11181,6 +11250,11 @@ __slots__ = ()
             out += [all_extra_stmts.rstrip(), stmts[0]]
         else:
             raise CoconutInternalException("invalid inner data tokens", stmts)
+
+        # MyPy holds the operators of a data type to tuple's, even though data types don't have those (see make_datadef), so it's
+        #  told to ignore that where they're defined, unless there's another base class that they could really not match
+        if rest is not None and self.use_mypy_types and not self.data_has_bases(inherit):
+            rest = self.ignore_data_op_errs(rest, [op_name for op_name in data_tuple_ops if not shared_defines(op_name)])
 
         # create full data definition
         if rest is not None and rest != "pass\n":
@@ -13995,7 +14069,9 @@ def {func_name}({params}):{type_comment}
                 self.mark_class_lazy_annotations(self.annotation_closure_names(def_annotations), in_function=annotation_scope[1])
         # (the function's own scope, which is inside the scope that its decorators are run in)
         func_scope = self.current_parsing_context("scope")
-        return funcwrapper + self.add_ref("func", (original, loc, decorators, funcdef, is_async, self.in_method, is_stmt_lambda, annotation_scope, func_scope)) + "\n"
+        # (and whether MyPy is to ignore that the function doesn't match a base class's; see ignore_data_op_errs)
+        ignore_override = False
+        return funcwrapper + self.add_ref("func", (original, loc, decorators, funcdef, is_async, self.in_method, is_stmt_lambda, annotation_scope, func_scope, ignore_override)) + "\n"
 
     def await_expr_handle(self, original, loc, tokens):
         """Check for Python 3.5 await expression."""

@@ -3101,9 +3101,9 @@ data vector(*pts):
             return self.pts |> map$(.*other) |*> vector
     def __rmul__(self, other) = self * other
 data Point(x: int, y: int):
-    def __add__(self, other: Point) -> Point = Point(self.x + other.x, self.y + other.y)  # MYPY
-    def __mul__(self, other: Point) -> int = self.x * other.x + self.y * other.y  # MYPY
-    def __rmul__(self, other: int) -> Point = Point(other * self.x, other * self.y)  # MYPY
+    def __add__(self, other: Point) -> Point = Point(self.x + other.x, self.y + other.y)
+    def __mul__(self, other: Point) -> int = self.x * other.x + self.y * other.y
+    def __rmul__(self, other: int) -> Point = Point(other * self.x, other * self.y)
 data Untyped(x, y):
     def __mul__(self, other) = self.x * other.x + self.y * other.y
 class Base:
@@ -3111,15 +3111,44 @@ class Base:
 data Scaled(x: int) from Base:
     def __mul__(self, other: Scaled) -> int = self.x * other.x  # MYPY
 data Vec(n: int, *xs: float):
-    def __mul__(self, other: Vec) -> float = map((*), self.xs, other.xs) |> sum  # MYPY
+    def __mul__(self, other: Vec) -> float = map((*), self.xs, other.xs) |> sum
 data Box[T](item: T):
-    def __add__(self, other: Box[T]) -> list[T] = [self.item, other.item]  # MYPY
+    def __add__(self, other: Box[T]) -> list[T] = [self.item, other.item]
 union Expr:
     data Num(n: int):
-        def __add__(self, other: Expr) -> Expr = Add(self, other)  # MYPY
+        def __add__(self, other: Expr) -> Expr = Add(self, other)
     data Add(left: Expr, right: Expr)
 data Lit(n: int):
-    def (*)(self, other: Lit) -> int = self.n * other.n  # MYPY
+    def (*)(self, other: Lit) -> int = self.n * other.n
+data Money(cents: int):
+    def __mul__(self, times: float) -> Money = Money(int(self.cents * times))
+    __rmul__ = __mul__
+    def __add__(self, other: Money) -> Money = Money(self.cents + other.cents)
+data Cased(x: int):
+    case def __add__:
+        type(self, other: int) -> str
+        type(self, other: str) -> int
+        case(self, int() as other) = str(other + self.x)
+        case(self, str() as other) = len(other) + self.x
+    case def __mul__:
+        type(self, other: Cased) -> int
+        case(self, Cased(y)) = self.x * y
+union Tree[T]:
+    data Leaf(value: T)
+    data Pair(left: Tree[T], right: Tree[T]):
+        def __mul__(self, other: str) -> str = other  # ERR
+    data Empty()
+    with:
+        def __add__(self, other: Tree[T]) -> Tree[T] = other
+        def __mul__(self, other: int) -> list[Tree[T]] = []
+class Sizes:
+    union Size:
+        data Width(n: int)
+        with:
+            def __mul__(self, other: int) -> int = other
+data Wrong(x: int):
+    def __add__(self, other: Undefined) -> int = 1  # ERR
+    def __mul__(self, other: Wrong) -> int = "a"  # ERR
 v: vector = vector(1, 2)
 ok1: int | vector = v * v
 ok2: vector = v + v
@@ -3133,9 +3162,13 @@ ok9: float = Vec(1, 2.0) * Vec(1, 3.0)
 ok10: list[int] = Box(1) + Box(2)
 ok11: Expr = Num(1) + Num(2)
 ok12: int = Lit(1) * Lit(2)
-ok13: int = Point(1, 2).x + Box(1).item + Vec(1, 2.0).n
+ok13: Money = 1.5 * (Money(1) + Money(3)) * 2
+ok14: int = Cased(1) + (Cased(2) + 3) + Cased(4) * Cased(5)
+ok15: Tree[int] = Leaf(1) + Leaf(2)
+ok16: list[Tree[int]] = Leaf(1) * 3
+ok17: int = Point(1, 2).x + Box(1).item + Vec(1, 2.0).n
 match Point(x, y) in Point(1, 2):
-    ok14: int = x + y
+    ok18: int = x + y
 bad1: str = Point(1, 2) * Point(3, 4)  # ERR
 bad2: str = Point(1, 2) + Point(3, 4)  # ERR
 bad3 = Point(1, 2) + 1  # ERR
@@ -3143,6 +3176,10 @@ bad4: str = Point(1, 2).x  # ERR
 bad5: str = Box(1) + Box(2)  # ERR
 bad6: str = Vec(1, 2.0) * Vec(1, 3.0)  # ERR
 bad7 = Point("a", 2)  # ERR
+bad8: str = 2 * Money(1)  # MYPY
+bad9: str = Leaf(1) + Leaf(2)  # ERR
+bad10 = Leaf(1) + 1  # ERR
+bad11: str = Sizes.Width(1) * 2  # ERR
 '''
 
 mypy_snip_err = '''error: Incompatible types in assignment (expression has type'''
@@ -5315,9 +5352,8 @@ class TestShell(unittest.TestCase):
                 def marked_lines(marker):
                     return set(i + 1 for i, line in enumerate(data_ops_snip.splitlines()) if line.endswith("# " + marker))
                 expected_errors = marked_lines("ERR")
-                # (data types replace tuple's +, *, and reversed *, so their own can take and return anything, which Pyright
-                #  accepts, but MyPy checks an override against every base class, including tuple, so it still reports the
-                #  typed ones that take or return something else than tuple's do)
+                # (data types replace tuple's +, *, and reversed *, so their own can take and return anything, though MyPy
+                #  still checks them against tuple's if there's another base class that they could really not match)
                 expected_mypy_errors = expected_errors | marked_lines("MYPY")
                 for target_args in ([], ["--target", "3.5"], ["--target", "3.9"], ["--target", "sys"]):
                     for checker_args in (["--pyright"], ["--mypy", "--cache-dir", os.path.join(data_ops_dir, ".mypy_cache")]):
