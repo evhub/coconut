@@ -136,7 +136,7 @@ from coconut.compiler_settings import (
 )
 from coconut.command.cli import arguments, cli_version
 from coconut.project_config import find_project_config_file, load_project_config
-from coconut.typecheck_messages import clean_message, is_internal_note, unused_ignore_comment_regex
+from coconut.typecheck_messages import CopiedErrors, clean_message, is_internal_note, unused_ignore_comment_regex
 
 # matches the location at the start of a MyPy error line (path.py:line: or path.py:line:col:)
 mypy_location_regex = re.compile(r"^(?P<path>[^:\n]+\.pyi?):(?P<ln>\d+)(?::\d+)?(?P<rest>: .*)$")
@@ -1464,6 +1464,8 @@ class Command(object):
             #  are also shown at the start of the case's body (see Matcher.guards_for_type_checkers), twice, at the same
             #  Coconut line, so identical messages, but for where they are in the compiled code, are only shown once)
             shown_msgs = set()
+            copied_errors = CopiedErrors()
+            copied_error_location = None
             num_hidden = 0
             # (so MyPy's count of the errors has to wait until we know which of them are shown)
             error_count_match = None
@@ -1483,9 +1485,26 @@ class Command(object):
                         logger.log("[MyPy:{std}] (hidden)".format(std="err" if is_err else "out"), line)
                         continue
                     shown_msg = mypy_compiled_location_regex.sub("", line)
+                    is_error = ": error: " in line
                     if shown_msg in shown_msgs:
+                        is_copy = True
+                    elif location is None:
+                        is_copy = False
+                    elif is_error:
+                        compiled_path, compiled_ln = location.group("path", "ln")
+                        is_copy = copied_errors.is_copy(
+                            self.get_mypy_message(shown_msg),
+                            compiled_path,
+                            compiled_lines_cache.get(compiled_path, []),
+                            int(compiled_ln) - 1,
+                        )
+                        copied_error_location = location.group("path", "ln") if is_copy else None
+                    else:
+                        # (the notes for an error come after it)
+                        is_copy = location.group("path", "ln") == copied_error_location and "Revealed type" not in line
+                    if is_copy:
                         logger.log("[MyPy:{std}] (repeated)".format(std="err" if is_err else "out"), line)
-                        if ": error: " in line:
+                        if is_error:
                             num_hidden += 1
                         continue
                     shown_msgs.add(shown_msg)
@@ -1494,7 +1513,7 @@ class Command(object):
                         logger.log("[MyPy:{std}]".format(std="err" if is_err else "out"), line)
                         error_count_match = count_match
                         continue
-                    if location and ": error: " in line:
+                    if location and is_error:
                         paths_with_errs.add(location.group("path"))
                 else:  # interpreter
                     line = "\n".join(self.clean_mypy_message(line.split("\n")))
@@ -1572,6 +1591,7 @@ class Command(object):
                     #  lambda passed to a call (see stmt_lambdef_handle), twice, at the same Coconut line, so identical
                     #  messages are only shown once)
                     shown_msgs = set()
+                    copied_errors = CopiedErrors()
                     for diagnostic in diagnostics:
                         if unused_ignore_comment_regex(diagnostic.get("message", "")) is not None and not any(diagnostic is shown for shown in shown_unused_ignore_reports):
                             continue
@@ -1579,6 +1599,14 @@ class Command(object):
                         if msg in shown_msgs:
                             continue
                         shown_msgs.add(msg)
+                        compiled_path = diagnostic.get("file", "")
+                        if diagnostic.get("severity") in ("error", "warning") and copied_errors.is_copy(
+                            diagnostic.get("message", ""),
+                            compiled_path,
+                            compiled_lines_cache.get(compiled_path, []),
+                            diagnostic.get("range", {}).get("start", {}).get("line", 0),
+                        ):
+                            continue
                         if diagnostic.get("severity") == "error":
                             logger.printerr(msg)
                             self.register_exit_code(errmsg="Pyright error")
@@ -1687,6 +1715,13 @@ class Command(object):
         while end_of_msg_ind + 1 < len(msg_lines) and not msg_lines[end_of_msg_ind + 1][:1].isspace():
             end_of_msg_ind += 1
         return end_of_msg_ind
+
+    def get_mypy_message(self, line):
+        """Get just the message, on one line, from a MyPy output line."""
+        msg_lines = line.split("\n")
+        msg = " ".join(msg_line.strip() for msg_line in msg_lines[:self.mypy_message_end(msg_lines) + 1])
+        start_match = mypy_message_start_regex.search(msg)
+        return msg[start_match.end():] if start_match else msg
 
     def clean_mypy_message(self, msg_lines):
         """Rewrite the message in the lines of a MyPy output line so that it doesn't refer to Coconut's internals."""

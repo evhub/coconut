@@ -173,6 +173,11 @@ never_matches_message = (
     " (data patterns match all of the data type's fields; use 'class {cls}()' or '{cls}(*_)' to only check the type)"
 )
 
+# (what never_matches_message starts with, and what type checkers say about too many positional arguments in a class pattern, or
+#  about the fields that those would get, which is what they see instead below Python 3.10)
+never_matches_copy_regex = re.compile(r"data pattern '(?P<cls>\w+)\(\.\.\.\)' never matches")
+too_many_patterns_regex = re.compile(r'Too many positional patterns for class (?:pattern|"(?P<cls>\w+))|Index -?\d+ is out of range for type (?P<indexed_cls>\w+)|Tuple index out of range')
+
 # what Pyright and MyPy say about an attribute of a Union type itself, which is what a union is to them,
 #  so they report accessing the static methods, class methods, and class attributes of a union
 #  (a generic union on a target of 3.12+ is defined with a type statement, so it's a TypeAliasType)
@@ -215,6 +220,10 @@ mypy_error_code_regex = re.compile(r"\s+\[[\w-]+\]\s*$")
 unused_ignore_report_regex = re.compile(
     r'(?:Unused|Unnecessary)\s+"(?:#\s*)?(?:(?P<type>type):\s*ignore(?:\[[^\]]*\])?"\s+comment|pyright:\s*ignore"\s+(?:comment|rule:\s+"(?P<rule>\w+)"))',
 )
+
+# matches what type checkers put types and names in, and the number of the Coconut line at the end of a line of compiled code
+quoted_regex = re.compile(r'"[^"]*"')
+coconut_line_num_regex = re.compile(r"#\s*\d+\b[^#]*$")
 
 # matches MyPy's note about an annotation in a function with no annotations (which it can wrap with --pretty)
 unchecked_annotation_regex = re.compile(r"By\s+default\s+the\s+bodies\s+of\s+untyped\s+functions\s+are\s+not\s+checked")
@@ -264,6 +273,43 @@ def is_internal_note(message, compiled_lines, line_ind):
     else:
         return False
     return 0 <= line_ind < len(compiled_lines) and line_regex.match(compiled_lines[line_ind]) is not None
+
+
+class CopiedErrors(object):
+    """Finds the errors that are about another copy of code that already has the same error. Type checkers check the code of a
+    case of a case def with several type(...) signatures once for each of them (see coconut/compiler/case_checks.py), and what's
+    wrong with it for one of them is usually wrong with it for all of them, other than for the types that the message gives."""
+
+    def __init__(self):
+        # {(path, compiled line, message without its types): the index of the first such line with that error}
+        self.first_line_inds = {}
+        # {(path, number of a Coconut line): the names of the data types that have a data pattern on it that never matches}
+        self.never_matching = {}
+
+    def is_copy(self, message, path, compiled_lines, line_ind):
+        """Whether the given error message for the given line of the compiled Coconut code at the given path is one."""
+        if not 0 <= line_ind < len(compiled_lines):
+            return False
+        # (which includes the number of the Coconut line that it's from)
+        compiled_line = compiled_lines[line_ind].strip()
+        line_num = coconut_line_num_regex.search(compiled_line)
+        if not line_num:
+            return False
+        message = clean_message(message)
+        # (type checkers also check how many positional patterns there are in the match statements that they see the cases as, which
+        #  come after what checks the data patterns)
+        never_match = never_matches_copy_regex.search(message)
+        if never_match:
+            self.never_matching.setdefault((path, line_num.group(0)), []).append(never_match.group("cls"))
+        too_many_match = too_many_patterns_regex.search(message)
+        if too_many_match:
+            never_matching = self.never_matching.get((path, line_num.group(0)), ())
+            cls = too_many_match.group("cls") or too_many_match.group("indexed_cls")
+            if cls in never_matching or cls is None and never_matching:
+                return True
+        # (the other lines of a Pyright message only explain the first)
+        message = " ".join(quoted_regex.sub('""', message.split("\n", 1)[0]).split())
+        return self.first_line_inds.setdefault((path, compiled_line, message), line_ind) != line_ind
 
 
 def split_bracketed(text, start):

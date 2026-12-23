@@ -36,7 +36,7 @@ from coconut.constants import (
     stub_dir_names,
 )
 from coconut.util import python_module_argv
-from coconut.typecheck_messages import clean_message, is_internal_note, mentions_internals, unused_ignore_comment_regex
+from coconut.typecheck_messages import CopiedErrors, clean_message, is_internal_note, mentions_internals, unused_ignore_comment_regex
 from coconut.lsp.compiler import SEVERITY_ERROR, SEVERITY_WARNING, SEVERITY_INFORMATION, make_range
 from coconut.lsp.environment import find_environment, environment_python
 from coconut.lsp.sourcemap import CompiledDocument
@@ -252,6 +252,7 @@ def parse_pyright_output(data, target, source, compiled):
     target_norm = _canonical(target)
     diagnostics = []
     seen = set()
+    copied_errors = CopiedErrors()
     pyright_diags = [pyright_diag for pyright_diag in data.get("generalDiagnostics", []) if _canonical(pyright_diag.get("file", "")) == target_norm]
     skip = unneeded_ignore_reports_to_skip(doc, [
         (pyright_diag.get("range", {}).get("start", {}).get("line", 0), pyright_diag.get("message", ""), pyright_diag)
@@ -271,10 +272,10 @@ def parse_pyright_output(data, target, source, compiled):
             continue
         sline, scol, ecol = mapped
         key = (sline, scol, message)
-        if key in seen:
+        severity = pyright_diag.get("severity")
+        if key in seen or severity in ("error", "warning") and copied_errors.is_copy(message, target_norm, doc.compiled_lines, start.get("line", 0)):
             continue
         seen.add(key)
-        severity = pyright_diag.get("severity")
         diag = {
             "range": make_range(sline, scol, sline, ecol),
             "severity": SEVERITY_ERROR if severity == "error" else SEVERITY_WARNING if severity == "warning" else SEVERITY_INFORMATION,
@@ -341,6 +342,7 @@ def parse_mypy_output(output, target, source, compiled, cwd=None):
     target_norm = _canonical(target)
     diagnostics = []
     seen = set()
+    copied_errors = CopiedErrors()
     matches = []
     for line in output.splitlines():
         m = MYPY_LINE_RE.match(line.strip())
@@ -371,7 +373,7 @@ def parse_mypy_output(output, target, source, compiled, cwd=None):
             continue
         sline, scol, ecol = mapped
         key = (sline, scol, message)
-        if key in seen:
+        if key in seen or m.group("sev") == "error" and copied_errors.is_copy(message, target_norm, doc.compiled_lines, cline):
             continue
         seen.add(key)
         diag = {

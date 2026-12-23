@@ -340,6 +340,93 @@ def match_unhandled(unhandled: _t.NoReturn) -> _t.NoReturn: ...
 @_t.overload
 def match_unhandled(unhandled: object) -> None: ...
 
+# type-checker-only checking of the cases of case defs (see coconut/compiler/case_checks.py), none of which exists at runtime
+_T_exact = _t.TypeVar("_T_exact")
+class exactly(_t.Generic[_T_exact]):
+    """exactly(x) is only one of these for the type of x itself, rather than for any type that allows x."""
+    value: _T_exact
+    def __init__(self, value: _T_exact) -> None: ...
+@_t.final
+class fits:
+    """What value_fits and class_fits return if the type allows it."""
+    def __bool__(self) -> _t.Literal[True]: ...
+@_t.final
+class doesnt_fit:
+    """What value_fits and class_fits return if the type doesn't allow it."""
+    def __bool__(self) -> _t.Literal[False]: ...
+@_t.overload
+def value_fits(exact: exactly[_T_exact], value: _T_exact) -> fits:  # type: ignore[overload-overlap]
+    """Checks whether the type that exact is for allows the given value."""
+@_t.overload
+def value_fits(exact: object, value: object) -> doesnt_fit: ...
+@_t.overload
+def class_fits(exact: exactly[_T_exact], cls: _t.Callable[..., _T_exact]) -> fits:  # type: ignore[overload-overlap]
+    """Checks whether the type that exact is for allows any instance of the given class."""
+@_t.overload
+def class_fits(exact: object, cls: object) -> doesnt_fit: ...
+@_t.overload
+def instance_fits(exact: object, value: None) -> doesnt_fit: ...
+@_t.overload
+def instance_fits(exact: exactly[_T_exact], value: _t.Optional[_T_exact]) -> fits:  # type: ignore[overload-overlap]
+    """Checks whether the class that exact is for allows anything, other than None, of the type of the given value."""
+@_t.overload
+def instance_fits(exact: object, value: object) -> doesnt_fit: ...
+# (instance_fits can't check for a generic class)
+@_t.overload
+def sequence_fits(value: None) -> doesnt_fit: ...  # type: ignore[overload-overlap]
+@_t.overload
+def sequence_fits(value: _t.Optional[_t.Sequence[object]]) -> fits:  # type: ignore[overload-overlap]
+    """Checks whether something of the type of the given value is a sequence, or could be if it isn't None."""
+@_t.overload
+def sequence_fits(value: object) -> doesnt_fit: ...
+@_t.overload
+def mapping_fits(value: None) -> doesnt_fit: ...  # type: ignore[overload-overlap]
+@_t.overload
+def mapping_fits(value: _t.Optional[_t.Mapping[_T_exact, object]]) -> fits:  # type: ignore[overload-overlap]
+    """Checks whether something of the type of the given value is a mapping, or could be if it isn't None."""
+@_t.overload
+def mapping_fits(value: object) -> doesnt_fit: ...
+@_t.overload
+def instance_of(cls: _t.Type[_T_exact], as_type: object) -> _T_exact:
+    """Get an instance of what a pattern is for the instances of, which could also be several classes or a union, where as_type is
+    of that type if it's one."""
+@_t.overload
+def instance_of(cls: _t.Tuple[_t.Type[_T_exact], ...], as_type: object) -> _T_exact: ...
+@_t.overload
+def instance_of(cls: object, as_type: _T_exact) -> _T_exact: ...
+def is_instance(x: object, instance: _T_exact) -> TypeIs[_T_exact]:
+    """isinstance, but for something returned by instance_of."""
+@_t.overload
+def match_must_be_class(cls: _t.Union[TypeAliasType, _t._SpecialForm]) -> _t.NoReturn:
+    """Marks what's after it as unreachable if a pattern is for a union that isinstance doesn't take."""
+@_t.overload
+def match_must_be_class(cls: object) -> None: ...
+@_t.overload
+def match_must_fit(fit: doesnt_fit) -> _t.NoReturn:
+    """Marks a case for a class that a type signature doesn't allow an instance of as unreachable for it."""
+@_t.overload
+def match_must_fit(fit: object) -> None: ...
+@_t.overload
+def match_must_be_first(fit: fits) -> _t.NoReturn:
+    """Marks a case that only gets what an earlier type signature takes as unreachable for a later one."""
+@_t.overload
+def match_must_be_first(fit: object) -> None: ...
+@_t.overload
+def maybe_fits(fit: doesnt_fit) -> doesnt_fit:  # type: ignore[overload-overlap]
+    """Whether any of what a type allows (if it's a union, only some of that might) fits."""
+@_t.overload
+def maybe_fits(fit: object) -> fits: ...
+@_t.overload
+def misfit(fit: doesnt_fit) -> fits:  # type: ignore[overload-overlap]
+    """Whether match_must_fit would mark a case as unreachable."""
+@_t.overload
+def misfit(fit: object) -> doesnt_fit: ...
+@_t.overload
+def nothing_left(unhandled: _t.NoReturn) -> fits:  # type: ignore[overload-overlap]
+    """Whether the cases before have handled everything that the given argument could be."""
+@_t.overload
+def nothing_left(unhandled: object) -> doesnt_fit: ...
+
 Ellipsis = _builtins.Ellipsis
 NotImplemented = _builtins.NotImplemented
 NotImplementedError = _builtins.NotImplementedError

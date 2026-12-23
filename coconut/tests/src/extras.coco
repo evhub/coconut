@@ -3906,17 +3906,22 @@ found undefined name 'न\u094dx' (use explicit '\\न\u094dx' syntax to bypass)
     assert_raises(-> parse("case def g:\n    type(n: int, *, typ: object = None) -> object\n    case(n, *, typ=None) = (n, typ)\n"), CoconutStyleError, err_has="as in 'case(..., typ=None)'")
     assert_raises(-> parse("case def g:\n    type(n: int, typ: object = int) -> object\n    case(n, typ=int) = (n, typ) +* 2\n"), CoconutParseError, err_has="unknown operator '+*'")
     assert parse("case def g:\n    type(n: int, typ: object = int) -> object  # NOQA\n    case(n, typ=int) = (n, typ)\n")
-    #  (while '...' there is how to write it, which type checkers accept as the default of a parameter of any type in a
-    #  function that does nothing else, which is what such a signature compiles to)
+    #  (while '...' there is how to write it, which type checkers only accept as the default of a parameter of any type in a
+    #  function that does nothing else, rather than in one that has the code of the cases for them to check)
     ellipsis_default_code = "case def g:\n    type(n: int, typ: type = ..., f: object = ((x=1) => x)) -> object\n    case(n, typ=int, f=1) = typ(n)\n"
     with collect_warnings() as collected:
         ellipsis_default_compiled = parse(ellipsis_default_code.replace("f: object = ((x=1) => x)", "f: object = ..."), "lenient")
     assert not collected, collected
-    assert "    def g(n: int, typ: type=..., f: object=...) -> object:\n\n        ...\n" in ellipsis_default_compiled, ellipsis_default_compiled
+    any_default = "_coconut.typing.cast(_coconut.typing.Any, ...)"
+    assert f"    def g(n: int, typ: type={any_default}, f: object={any_default}) -> object:\n\n        return typ(n)\n" in ellipsis_default_compiled, ellipsis_default_compiled
+    #  (they don't check cases that could be telling the signatures apart in a way that they can't follow)
+    unchecked_compiled = parse("def is_for(n) = True\ncase def g:\n    type(n: int, typ: type = ...) -> object\n    type(n: str, typ: type = ...) -> object\n    case(n if is_for(n)) = n\n", "lenient")
+    for sig_type in ("int", "str"):
+        assert f"    def g(n: {sig_type}, typ: type=...) -> object:\n\n        ...\n" in unchecked_compiled, unchecked_compiled
     #  (but the defaults of a lambda in a signature aren't the signature's)
     assert_raises(-> parse(ellipsis_default_code), CoconutStyleError, err_has="as in 'case(..., f=((x=1) => x))'")
-    #  (and signatures without such a default compile as they did)
-    assert "    def g(n: int) -> object:\n\n        return _coconut.typing.cast(_coconut.typing.Any, ...)\n" in parse("case def g:\n    type(n: int) -> object\n    case(n) = n\n", "lenient")
+    #  (and signatures without such a default have the same code without it)
+    assert "    def g(n: int) -> object:\n\n        return n\n" in parse("case def g:\n    type(n: int) -> object\n    case(n) = n\n", "lenient")
     # nonlocal requires target="3" since it's Python 3 only
     setup(line_numbers=False, strict=True, pure=True, target="3")
     assert_raises(-> parse(d"""
@@ -5747,19 +5752,22 @@ class C(_coconut_data_fields_C, _coconut.object):
     iterator_import = "from typing import Iterator\n"
     async_iterator_import = "from typing import AsyncIterator\n"
     gen_case = "    case(x):\n        yield x\n"
-    assert "if TYPE_CHECKING:\n    async def f(x: int) -> int:\n\n        return _coconut.typing.cast(_coconut.typing.Any, ...)\nelse:\n" in parse("async case def f:\n    type(x: int) -> int\n    case(x) = x\n", "lenient")
-    assert "if TYPE_CHECKING:\n    def g(x: int) -> Iterator[int]:\n\n        yield _coconut.typing.cast(_coconut.typing.Any, ...)\n        return _coconut.typing.cast(_coconut.typing.Any, ...)\nelse:\n" in parse(iterator_import + "yield case def g:\n    type(x: int) -> Iterator[int]\n" + gen_case, "lenient")
-    # (an async generator can't return a value, and a signature with a '...' default, which has to do nothing else, isn't a
-    #  generator, so it isn't an async def either, which without a yield would be a coroutine)
+    assert "if TYPE_CHECKING:\n    async def f(x: int) -> int:\n\n        return x\n\nelse:\n" in parse("async case def f:\n    type(x: int) -> int\n    case(x) = x\n", "lenient")
+    assert "if TYPE_CHECKING:\n    def g(x: int) -> Iterator[int]:\n\n        yield x\n\n        return\nelse:\n" in parse(iterator_import + "yield case def g:\n    type(x: int) -> Iterator[int]\n" + gen_case, "lenient")
+    # (a signature with a '...' default is one too, since it has the code of the cases for type checkers to check)
     assert """if TYPE_CHECKING:
     @_coconut.typing.overload
     async def h(x: int) -> AsyncIterator[int]:
 
-        yield _coconut.typing.cast(_coconut.typing.Any, ...)
-    @_coconut.typing.overload
-    def h(x: str=...) -> AsyncIterator[str]:
+        yield x
 
-        ...
+        return
+    @_coconut.typing.overload
+    async def h(x: str=_coconut.typing.cast(_coconut.typing.Any, ...)) -> AsyncIterator[str]:
+
+        yield x
+
+        return
     def h(*_coconut_args: _coconut.typing.Any, **_coconut_kwargs: _coconut.typing.Any):
 
         return _coconut.typing.cast(_coconut.typing.Any, ...)
@@ -5772,12 +5780,11 @@ else:
     async_gen_case_def_35 = parse(async_iterator_import + "case yield async def h:\n    type(x: int) -> AsyncIterator[int]\n" + gen_case, "lenient")
     assert "if TYPE_CHECKING:\n    def h(x: 'int') -> 'AsyncIterator[int]':\n\n        return _coconut.typing.cast(_coconut.typing.Any, ...)\nelse:\n    @_coconut.async_generator.async_generator\n    @_coconut_match_params('0 x', {\"x\": 'int', \"return\": 'AsyncIterator[int]'})\n    async def h(" in async_gen_case_def_35, async_gen_case_def_35
     assert async_gen_case_def_35.count("@_coconut.async_generator.async_generator") == 1, async_gen_case_def_35
-    # (below 3.3, where a generator can't return a value, a generator's signatures raise StopIteration instead, as a return
-    #  in a generator gets compiled to there)
+    # (below 3.3, a generator can't return a value, so a generator's signatures can't either)
     for old_target in ("2", "3.2", "universal"):
         setup(line_numbers=False, target=old_target)
         old_gen_case_def = parse(iterator_import + "yield case def g:\n    type(x: int) -> Iterator[int]\n" + gen_case, "lenient")
-        assert "\n        raise _coconut.StopIteration(_coconut.typing.cast(_coconut.typing.Any, " in old_gen_case_def, (old_target, old_gen_case_def)
+        assert "\n        yield x\n\n        return\n" in old_gen_case_def, (old_target, old_gen_case_def)
         assert "return _coconut.typing.cast(" not in old_gen_case_def, (old_target, old_gen_case_def)
     setup(line_numbers=False, target="3.8")
     # and the keywords that can go with 'case def' can go in any order, with each other and with 'case', in any function or method

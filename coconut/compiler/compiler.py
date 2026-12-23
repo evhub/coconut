@@ -431,6 +431,7 @@ from coconut.compiler.scoping import (
     Scope,
     WhereRenamer,
     CaseRenamer,
+    CheckedCaseRenamer,
     ClassBodyRenamer,
     LazyListCapturer,
     type_comment_regex,
@@ -460,6 +461,24 @@ from coconut.compiler.exhaustiveness import (
     implied_cond,
     excluded_cond,
     MatchNarrowing,
+)
+from coconut.compiler.case_checks import (
+    param_prefix,
+    param_regex,
+    any_value,
+    unknown_cond,
+    unchecked_body,
+    type_ignore_pyright,
+    case_checks_code,
+    checks_other_names,
+    own_flow_regex,
+    may_check_for_all,
+    pattern_use_regex,
+    unpacked_args_regex,
+    bind_case_args,
+    make_case_code,
+    case_code_blocks,
+    SignatureSeparator,
 )
 from coconut.compiler.header import (
     minify_header,
@@ -508,6 +527,12 @@ type_comment_start_regex = lazy_regex(r"#(\s*)type:")
 statement_comment_regex = lazy_regex(
     r"\b(?:noqa|nosec|nosemgrep)\b|\b(?:type|pyright|mypy|pyre|pytype|ty|pylint|ruff|flake8|isort|fmt|yapf|pragma)\s*:|\bpyre-",
     re.IGNORECASE,
+)
+# what stands for the code that checks the cases of a case def for a type signature with the given index (which has the line numbers
+#  of the cases, so any that it gets as what comes next shouldn't apply to it)
+case_checks_placeholder = reserved_prefix + "_case_checks_for_"
+case_checks_placeholder_regex = lazy_regex(
+    "(" + case_checks_placeholder + "[0-9]+)(" + re.escape(closeindent) + "*)(?:" + re.escape(lnwrapper) + "[0-9]+" + re.escape(unwrapper) + ")*",
 )
 # the '...' default of a parameter in compiled parameters, as in a case def's type(...) signatures (see Compiler.case_def_type_default)
 ellipsis_default_regex = lazy_regex(r"=\.\.\.(?=\s*[,)])")
@@ -1027,6 +1052,8 @@ class Compiler(Grammar, CompilerSettings):
         # the lines of each statement that spans several, by the number of its first one: [(line number, preprocessed line), ...]
         self.continued_lines = {}
         self.wrapped_type_ignore = None
+        # who the code of typed case defs is only made for, if anyone (see typed_case_defs_only_for)
+        self.typed_case_def_reader = None
         # every reference added, in order, and each reference by its identifier (see add_ref)
         self.refs = []
         self.refs_by_index = {}
@@ -5826,7 +5853,7 @@ else:
             elif def_stmt.startswith("case "):
                 def_stmt = assert_remove_prefix(def_stmt, "case ")
                 case_def_ref, def_stmt = def_stmt.split(unwrapper, 1)
-                type_param_code, all_type_defs, check_defs = self.get_ref("case_def", case_def_ref)
+                type_param_code, all_type_defs, check_defs, case_checks = self.get_ref("case_def", case_def_ref)
                 typed_case_def = True
             elif def_stmt.startswith("def"):
                 done = True
@@ -6320,8 +6347,9 @@ def {mock_var}({mock_paramdef}):{return_type_comment}
 
         # handle typed case def functions (must happen before decorators are cleared out)
         type_code = None
+        type_checks_code = {}
         type_needed_code = {}
-        if typed_case_def:
+        if typed_case_def and self.typed_case_def_reader != "runtime":
             internal_assert(len(all_type_defs) not in (0, 2), "invalid typed case def all_type_defs", all_type_defs)
             if undotted_name is not None:
                 all_type_defs = [
@@ -6341,10 +6369,19 @@ def {mock_var}({mock_paramdef}):{return_type_comment}
                 if line != "@_coconut.async_generator.async_generator\n"
             )
             type_def_lines = []
+            if decl_async or not is_async:
+                all_checks_code = self.case_def_checks_code(original, loc, case_checks, is_async, is_gen)
+            else:
+                all_checks_code = [None] * len(all_type_defs)
             for i, type_def in enumerate(all_type_defs):
                 is_overload = i < len(all_type_defs) - 1
                 is_impl = len(all_type_defs) > 1 and not is_overload
-                type_def = self.case_def_type_def_kind(type_def, is_impl, decl_async, decl_gen)
+                checks = None
+                if not is_impl and all_checks_code[i] is not None:
+                    # (the code of the cases, which has their line numbers, only goes in once the rest has the function's)
+                    checks = case_checks_placeholder + str(i)
+                    type_checks_code[checks] = all_checks_code[i]
+                type_def = self.case_def_type_def_kind(type_def, is_impl, decl_async, decl_gen, checks)
                 # (what the types need, e.g. for &:, goes before the whole case def, since its annotations use it at runtime too)
                 type_def = self.deferred_code_proc(type_def, put_code_to_add_before_in=type_needed_code)
                 # (pyright doesn't report redefining overloads)
@@ -6508,6 +6545,8 @@ else:
                     loc,
                 ),
             ]
+        elif type_code and self.typed_case_def_reader == "type checkers":
+            out = [self.mark_lines_with_ln(type_code, lineno(loc, original)) + "\n"]
         elif type_code:
             # the type checking code goes with the first line of the function
             def_ln = lineno(loc, original)
@@ -6525,6 +6564,8 @@ else:
                 + self.mark_first_line_with_ln("".join(out), def_ln)
                 + after_code,
             ]
+        if type_checks_code:
+            out = [case_checks_placeholder_regex.sub(lambda match: type_checks_code[match.group(1)] + match.group(2), "".join(out))]
 
         if redefined_by_match_signature:
             def_ln = lineno(loc, original)
@@ -6673,7 +6714,9 @@ if TYPE_CHECKING:
 
                 # process inner code (we use tempsep to tell what was newly added before the funcdef)
                 decorators = self.deferred_code_proc(decorators, add_code_at_start=True, ignore_names=ignore_names, no_replace_names=no_replace_names, **kwargs)
-                raw_funcdef = self.deferred_code_proc(tempsep + funcdef, ignore_names=ignore_names, no_replace_names=no_replace_names, **kwargs)
+                # (type checkers don't see the code of a typed case def that runs)
+                with self.typed_case_defs_only_for("runtime") if self.case_def_prefix_regex.match(funcdef) else noop_ctx():
+                    raw_funcdef = self.deferred_code_proc(tempsep + funcdef, ignore_names=ignore_names, no_replace_names=no_replace_names, **kwargs)
 
                 pre_funcdef, post_funcdef = raw_funcdef.split(tempsep)
                 func_indent, func_code, func_dedent = split_leading_trailing_indent(post_funcdef, symmetric=True)
@@ -8110,7 +8153,7 @@ if TYPE_CHECKING:
     # a line that starts with what looks like it was meant to go on with the line before it: a + or -, which is only a sign
     #  there, or the start of a .name or .name(...), which is only a function there
     continued_line_regex = lazy_compile_regex(r"\n(?:\s|#\d+" + unwrapper + r")*(?P<op>[+-](?!>)(?P<space>\s)?|\.[^\W\d])", re.U)
-    comment_ref_regex = lazy_compile_regex(r"#\d+" + unwrapper)
+    comment_ref_regex = lazy_compile_regex(r"#(\d+)" + unwrapper)
     # what a statement that ends with an expression starts with, or, if that's not what it starts with, has in it (along with
     #  what find_top_level_assign finds)
     ends_with_expr_regex = lazy_compile_regex(r"(?:return|raise|assert|yield)\b")
@@ -9858,7 +9901,7 @@ if not TYPE_CHECKING:
                         # the definition of a typed case def takes anything, and type checkers see its self parameter
                         #  only in its type signatures and in the checks that its cases handle what those say they do
                         #  (see base_case_funcdef_handle), which only type checkers see, so those get the annotation
-                        type_param_code, all_type_defs, check_defs = self.get_ref("case_def", case_def_match.group(2))
+                        type_param_code, all_type_defs, check_defs, case_checks = self.get_ref("case_def", case_def_match.group(2))
                         name_match = self.def_name_regex.match(all_type_defs[0]) if all_type_defs else None
                         # (which are implicitly static or class methods)
                         if name_match and name_match.group(1) not in implicit_cls_methods:
@@ -9868,6 +9911,7 @@ if not TYPE_CHECKING:
                                     type_param_code,
                                     [self.annotate_union_self_param(type_def, union_type, self_type) for type_def in all_type_defs],
                                     [self.annotate_union_self_param(check_def, union_type, self_type) for check_def in check_defs],
+                                    case_checks,
                                 ))
                                 + funcdef[case_def_match.end(2):]
                             )
@@ -12800,6 +12844,8 @@ raise {raise_from_var}
         declarations = "".join(kind + " " + name + "\n" for name, kind in to_declare.items())
         return new_codes, new_names, declarations, renamer.rename_in_case
 
+    type_param_name_regex = lazy_compile_regex(r"[\s*]*([^\W\d]\w*)", re.U)
+
     def base_case_funcdef_handle(self, original, loc, tokens):
         """Process case def function definitions."""
         if len(tokens) == 2:
@@ -12811,30 +12857,33 @@ raise {raise_from_var}
             raise CoconutInternalException("invalid case function definition tokens", tokens)
 
         type_param_code = ""
-        own_type_params = ()
+        type_param_names = own_type_params = ()
         type_params = ""
         if len(name_toks) == 1:
             name, = name_toks
         else:
             name, paramdefs = name_toks
+            type_param_names = [self.type_param_name_regex.match(paramdef).group(1) for paramdef in paramdefs]
             # paramdefs are type params on >= 3.12 and type var assignments on < 3.12
             if self.target_info >= (3, 12):
                 type_params = "[" + ", ".join(paramdefs) + "]"
                 name += type_params
             else:
                 type_param_code = "".join(paramdefs)
-                own_type_params = [paramdef.split("=", 1)[0].strip() for paramdef in paramdefs]
+                own_type_params = type_param_names
 
         check_var = self.get_temp_var("match_check", loc)
 
         all_case_code = []
         all_type_defs = []
-        all_typed_params = []
-        all_type_sigs = []
-        # (the location, parameters, and guard of each case)
+        all_type_toks = []
+        # (the location, parameters, and guard of each case, and its body)
         case_params = []
+        case_bodies = []
         args_len_used = False
         all_matches = [case_toks[2] for case_toks in cases if "match" in case_toks]
+        # (type checkers don't see what a typed case def compiles to, only its type signatures)
+        is_typed = any("type" in case_toks for case_toks in cases)
         # (the matchers of all the cases come first, so that they can share what they check; see case_prefilters)
         matchers = {}
         for case_ind, case_toks in enumerate(cases):
@@ -12842,6 +12891,7 @@ raise {raise_from_var}
                 matcher = self.get_matcher(original, loc, check_var)
                 # (the later cases match the same arguments)
                 matcher.shares_subject = True
+                matcher.hidden_from_all_type_checkers = is_typed
                 matcher.match_function_toks(case_toks[2], include_setup=False)
                 unsure_checks = self.unsure_name_checks(original, int(case_toks[1]), matcher)
                 has_guard = len(case_toks) == 5
@@ -12861,11 +12911,13 @@ raise {raise_from_var}
         # (the later cases set the arguments back to a copy of them that only type checkers see before matching them, for the
         #  same reason as the later cases of a match do; see match_subject_reset)
         args_orig_var = None
-        if len(matchers) > 1:
+        if len(matchers) > 1 and not is_typed:
             args_orig_var, reset_args = self.match_subject_reset(match_to_args_var)
             for case_ind in list(ordered(matchers))[1:]:
                 matchers[case_ind].type_checking_setup.append(reset_args)
-        declarations_placeholder = self.type_checking_declarations_placeholder([matchers[case_ind] for case_ind in ordered(matchers)], check_var)
+        declarations_placeholder = None
+        if not is_typed:
+            declarations_placeholder = self.type_checking_declarations_placeholder([matchers[case_ind] for case_ind in ordered(matchers)], check_var)
         body_placeholder = reserved_prefix + "_body_for" + check_var
         match_outs = {}
         for case_ind in ordered(matchers):
@@ -12889,6 +12941,7 @@ raise {raise_from_var}
                 body, after_dedent = body.rsplit(closeindent, 1)
                 internal_assert(not before_indent.strip(), "invalid case def body", case_toks)
                 body = before_indent + body + after_dedent
+                case_bodies.append(body)
                 # the code that checks the case's patterns gets the case's line number
                 before_body, after_body = (
                     self.mark_lines_with_ln(code, lineno(int(case_loc), original))
@@ -12897,33 +12950,47 @@ raise {raise_from_var}
                 all_case_code.append(before_body + body + after_body)
             elif "type" in case_toks:
                 typed_params, typed_ret = case_toks
-                all_typed_params.append(typed_params)
-                all_type_sigs.append(typed_params + typed_ret)
-                # (type checkers only accept a '...' default for a parameter of any type in a function that does nothing
-                #  else; see case_def_type_default)
-                func_arg_tokens = self.split_params(typed_params) if "=..." in typed_params else None
-                if func_arg_tokens is not None and any(arg[1:] == ["=", "..."] for arg in func_arg_tokens):
-                    body = self.ellipsis_handle()
-                else:
-                    body = "return " + self.any_type_ellipsis()
-                all_type_defs.append(handle_indentation("""
-def {name}{typed_params}{typed_ret}
-    {docstring}
-    {body}
-                """).format(
-                    name=name,
-                    typed_params=typed_params,
-                    typed_ret=typed_ret,
-                    docstring=docstring if docstring is not None else "",
-                    body=body,
-                ))
+                all_type_toks.append((typed_params, typed_ret))
             else:
                 raise CoconutInternalException("invalid case_funcdef case_toks", case_toks)
 
-        signatures = [self.get_case_def_signature(typed_params, loc) for typed_params in all_typed_params]
+        signatures = [self.get_case_def_signature(typed_params, loc) for typed_params, _ in all_type_toks]
         err = self.check_case_def_args(original, signatures, [(case_loc, params) for case_loc, params, _ in case_params])
         if err is not None:
             return err
+
+        # type checkers check the cases in the bodies of the type signatures
+        case_checks = self.make_case_checks(
+            original,
+            loc,
+            [matchers[case_ind] for case_ind in ordered(matchers)],
+            all_matches,
+            [(case_loc, cond, body) for (case_loc, _, cond), body in zip(case_params, case_bodies)],
+            all_type_toks,
+            signatures,
+            type_param_names,
+        )
+        for (typed_params, typed_ret), sig_checks in zip(all_type_toks, case_checks[1]):
+            body = "return " + self.any_type_ellipsis()
+            if sig_checks is not None:
+                typed_params = self.case_def_check_params(typed_params)
+            # (type checkers only accept a '...' default for a parameter of any type in a function that does nothing
+            #  else; see case_def_type_default)
+            elif "=..." in typed_params:
+                func_arg_tokens = self.split_params(typed_params)
+                if func_arg_tokens is not None and any(arg[1:] == ["=", "..."] for arg in func_arg_tokens):
+                    body = self.ellipsis_handle()
+            all_type_defs.append(handle_indentation("""
+def {name}{typed_params}{typed_ret}
+    {docstring}
+    {body}
+            """).format(
+                name=name,
+                typed_params=typed_params,
+                typed_ret=typed_ret,
+                docstring=docstring if docstring is not None else "",
+                body=body,
+            ))
 
         # (pointing at the 'def <name>' of the header, rather than the whole block)
         header_span_regex = r"def[ \t\f]+\w+"
@@ -12941,7 +13008,7 @@ def {name}{typed_params}{typed_ret}
             #  the implementation accepts each signature, so it has to accept its first argument by that name too)
             first_param = ""
             if self.match_func_first_arg(original) == match_cls_arg_var:
-                first_param = self.first_param_name(all_typed_params[0], loc) or "cls"
+                first_param = self.first_param_name(all_type_toks[0][0], loc) or "cls"
                 first_param += ", "
             all_type_defs.append(handle_indentation("""
 def {name}({first_param}{star_params}):
@@ -13032,7 +13099,7 @@ if TYPE_CHECKING:
         if type_param_code and self.get_code_names(func_code + "".join(default_defs)) & set(own_type_params):
             default_defs.insert(0, self.mark_lines_with_ln("if not TYPE_CHECKING:\n" + openindent + type_param_code + closeindent, case_def_ln))
         func_code = (
-            self.match_sig_prefix(None, self.get_case_def_match_params(loc, all_matches, all_type_sigs, own_type_params))
+            self.match_sig_prefix(None, self.get_case_def_match_params(loc, all_matches, [typed_params + typed_ret for typed_params, typed_ret in all_type_toks], own_type_params))
             + self.match_defaults_prefix(default_defs)
             + self.match_self_prefix(loc, all_matches, is_case_def=True, new_names=new_names)
             + func_code
@@ -13046,12 +13113,12 @@ if TYPE_CHECKING:
         if not self.has_type_ignore_comment(original, loc):
             # (cases with a guard handle nothing)
             unguarded_params = [params if cond is None else None for _, params, cond in case_params]
-            for i, typed_params in enumerate(all_typed_params):
+            for i, (typed_params, _) in enumerate(all_type_toks):
                 check_def = self.case_def_exhaustiveness_check(original, loc, i, type_params, typed_params, signatures[i], unguarded_params)
                 if check_def is not None:
                     check_defs.append(check_def)
 
-        return "case " + self.add_ref("case_def", (type_param_code, all_type_defs, check_defs)) + unwrapper + func_code
+        return "case " + self.add_ref("case_def", (type_param_code, all_type_defs, check_defs, case_checks)) + unwrapper + func_code
 
     def make_match_default(self, original, loc, default_expr, names, in_data, in_pattern=False):
         """Make the function that evaluates the given default of an argument of the current pattern-matching function (or
@@ -13324,7 +13391,7 @@ if TYPE_CHECKING:
             names = [new_names.get(names[0], names[0])]
         return "matchself " + self.add_ref("match_self", (tuple(names), is_case_def)) + unwrapper
 
-    def case_def_type_def_kind(self, type_def, is_impl, decl_async, decl_gen):
+    def case_def_type_def_kind(self, type_def, is_impl, decl_async, decl_gen, checks=None):
         """Make type_def, one of the type signatures of a typed case def that base_case_funcdef_handle made (or, if is_impl,
         the implementation of its overloads, which takes and returns anything), an async def if decl_async, and a generator
         if decl_gen, so that its return type means what it would on the corresponding Python function: what awaiting it
@@ -13332,9 +13399,14 @@ if TYPE_CHECKING:
         which type checkers then check is one.
 
         A signature with a '...' default can't be a generator, since it has to do nothing else (see case_def_type_default),
-        so it's left as the function that returns the generator (or async generator) that it is, as is the implementation."""
+        so it's left as the function that returns the generator (or async generator) that it is, as is the implementation.
+
+        If given, checks (what stands for the code that checks the cases, which is already that of a generator if the function
+        is one; see case_def_checks_code) becomes its body."""
         body = "return " + self.any_type_ellipsis()
         internal_assert(type_def.endswith((body + closeindent, self.ellipsis_handle() + closeindent)), "invalid typed case def type signature", type_def)
+        if checks is not None:
+            return ("async " if decl_async else "") + type_def[:-len(body + closeindent)] + checks + closeindent
         is_gen = decl_gen and not is_impl and type_def.endswith(body + closeindent)
         if is_gen:
             body_start = len(type_def) - len(body + closeindent)
@@ -13459,6 +13531,333 @@ if TYPE_CHECKING:
                 reasons.append("doesn't take " + describe_names(conflict[1]) + ", which this case requires")
         return "this case can't match any call that the type(...) signatures allow, since one " + "; another ".join(reasons)
 
+    def case_def_check_params(self, typed_params):
+        """Get the given parameters of a type signature of a case def for a function that checks the cases. Type checkers only
+        accept a '...' default for a parameter of any type in a function that does nothing else, so its parameters get it cast
+        to Any instead, as they already do below Python 3 (see case_def_type_default)."""
+        if self.ellipsis_handle() != "...":
+            return typed_params
+        return ellipsis_default_regex.sub(lambda m: "=" + self.any_type_ellipsis(), typed_params)
+
+    def make_case_checks(self, original, loc, matchers, all_matches, cases, all_type_toks, signatures, type_param_names):
+        """Get what case_def_checks_code needs to make the code that type checkers check the cases of a typed case def with (see
+        coconut/compiler/case_checks.py), given the matcher, patterns, and (location, guard, body) of each of its cases,
+        the tokens and parameters of each of its type signatures, and the names of its type parameters. Returns
+
+        - (the line, the guard, the body, the matcher's data_patterns_to_check, what SignatureSeparator.get_plain_names gives for
+          it if it could be for more than one signature, otherwise None, and whether it takes any of the calls of more than one
+          of them) for each case, and
+        - (the names of its parameters, those of the type parameters that it doesn't use, (the index of each case that it can reach, and that case's own_names,
+          names, aliases, and what case_code_blocks gives for it, and the statements that check that it's for the signature, or
+          None if it isn't)) for each type signature (see CaseCode), or None for one that nothing can be checked with."""
+        sig_codes = []
+        sig_types = []
+        for (typed_params, _), signature in zip(all_type_toks, signatures):
+            sig_codes.append(OrderedDict())
+            sig_types.append(self.case_def_param_types(typed_params))
+            if signature is None:
+                continue
+            _, sig_star_param, _, sig_dubstar_param = signature
+            unpacked = any(
+                name is not None and unpacked_args_regex.search(sig_types[-1][name][1] or "") is not None
+                for name in (sig_star_param, sig_dubstar_param)
+            )
+            for i, (matcher, matches) in enumerate(zip(matchers, all_matches)):
+                bound_args = bind_case_args(signature, split_args_list(matches, loc), unpacked, self.wrap_str_of)
+                if bound_args is not None:
+                    sig_codes[-1][i] = make_case_code(
+                        matcher,
+                        *bound_args,
+                        guard=cases[i][1],
+                        body=cases[i][2],
+                        param_types=sig_types[-1],
+                        earlier=list(sig_codes[-1].values())
+                    )
+
+        # with several signatures, work out which of the cases are for which of them
+        reach_checks = {}
+        plain_names = [None] * len(cases)
+        if len(signatures) > 1:
+            reach_checks, plain_names = SignatureSeparator(self, sig_codes, sig_types, [cond for _, cond, _ in cases]).get_reach()
+        checked_cases = [
+            (
+                lineno(case_loc, original), cond, body,
+                tuple(OrderedDict.fromkeys(matchers[i].data_patterns_to_check)),
+                tuple(sorted(plain_names[i])) if plain_names[i] is not None else None,
+                len([case_codes for case_codes in sig_codes if i in case_codes]) > 1,
+            )
+            for i, (case_loc, cond, body) in enumerate(cases)
+        ]
+
+        all_sig_checks = []
+        for j, (case_codes, param_types, (typed_params, typed_ret)) in enumerate(zip(sig_codes, sig_types, all_type_toks)):
+            sig_words = self.word_regex.findall(self.case_def_text(typed_params + typed_ret)) if type_param_names else ()
+            unused_type_params = tuple(name for name in type_param_names if name not in sig_words)
+            clauses = []
+            for i, case_code in case_codes.items():
+                pre, headers, before = case_code_blocks(case_code)
+                checks = reach_checks.get((i, j), ())
+                clauses.append((
+                    i, tuple(case_code.own_names), tuple(case_code.names), tuple(case_code.aliases),
+                    pre, tuple(headers), before, checks,
+                ))
+            # (the data patterns are only checked with the first one)
+            has_checks = any(clause[-1] is not None for clause in clauses) or j == 0 and any(data_patterns for _, _, _, data_patterns, _, _ in checked_cases)
+            all_sig_checks.append((tuple(param_types), unused_type_params, tuple(clauses)) if has_checks else None)
+        return tuple(checked_cases), tuple(all_sig_checks)
+
+    case_def_param_regex = lazy_compile_regex(
+        r"\s*(?:#([0-9]+)" + unwrapper + r")?\s*(?:(\*{0,2})([^\W\d]\w*)\s*(?::(.*?))?\s*(?:#([0-9]+)" + unwrapper + r")?)?\s*\Z",
+        re.U,
+    )
+
+    trailing_comment_regex = lazy_compile_regex(r"#[0-9]+" + unwrapper + r"\s*\Z")
+
+    def case_def_param_types(self, typed_params):
+        """Get {name: (the code for the type that it's given, the text of that)} for each of the given parameters of a type
+        signature of a case def, where both are None for one without a type."""
+        params = self.word_regex.sub(
+            lambda m: str(self.add_code_before_replacements.get(m.group(0), m.group(0))),
+            typed_params,
+        ).replace(non_syntactic_newline, " ").strip()
+        types = OrderedDict()
+        name = None
+        for param in split_at_top_level(params[1:-1], ",")[0]:
+            assign_ind = find_top_level_assign(param)
+            if assign_ind != -1:
+                default_comment = self.trailing_comment_regex.search(param[assign_ind:])
+                param = param[:assign_ind] + (default_comment.group(0) if default_comment is not None else "")
+            param_match = self.case_def_param_regex.match(param)
+            # ('*' and '/')
+            if param_match is None:
+                continue
+            last_comment, _, new_name, type_code, comment = param_match.groups()
+            # (a type comment comes after the comma)
+            if last_comment is not None and name is not None:
+                types[name] = self.case_def_comment_type(last_comment)
+            if new_name is not None:
+                name = new_name
+                if comment is not None:
+                    types[name] = self.case_def_comment_type(comment)
+                elif type_code:
+                    types[name] = type_code.strip(), self.case_def_text(type_code.strip())
+                else:
+                    types[name] = None, None
+        return types
+
+    def case_def_comment_type(self, ref):
+        """Get what case_def_param_types gives for the type in the type comment with the given reference."""
+        type_text = assert_remove_prefix(self.get_ref("comment", ref).strip(), "type:").strip()
+        return self.wrap_str_of(type_text), type_text
+
+    def case_def_text(self, code):
+        """Get the given code with the text of any strings and comments in it, for comparing it to other code."""
+        code = self.comment_ref_regex.sub(lambda m: "#" + self.get_ref("comment", m.group(1)), code)
+        return self.str_ref_regex.sub(lambda m: self.get_ref("str", m.group(1))[0], code)
+
+    def case_def_checks_code(self, original, loc, case_checks, is_async, is_gen):
+        """Get the code that type checkers check the cases of a typed case def with, for each of its type signatures, or None for
+        one that has none, given what make_case_checks returned."""
+        checked_cases, all_sig_checks = case_checks
+        # {the index of each case: [(the index of a type signature, what that has for the case), ...]}
+        clauses = OrderedDict()
+        for j, sig_checks in enumerate(all_sig_checks):
+            for clause in sig_checks[2] if sig_checks is not None else ():
+                clauses.setdefault(clause[0], []).append((j, clause))
+        if all(sig_checks is None for sig_checks in all_sig_checks):
+            return [None] * len(all_sig_checks)
+
+        # get the code of the cases, in which what's nested in them only has to be there for type checkers
+        case_code = {}
+        guard_code = {}
+        with self.typed_case_defs_only_for("type checkers"):
+            for i in clauses:
+                ln, cond, body, _, plain_names, _ = checked_cases[i]
+                case_code[i] = self.process_deferred_code(body).strip("\n") + "\n"
+                guard_code[i] = self.process_deferred_code(self.mark_lines_with_ln("if " + cond + ":", ln) + "\n") if cond is not None else ""
+                # (type checkers can't tell that a check for what's only for another of the signatures can't pass)
+                if plain_names is not None and checks_other_names(guard_code[i] + case_code[i], plain_names, set(name for _, clause in clauses[i] for name in clause[2])):
+                    case_code[i] = None
+
+        # work out how to tell type checkers which signatures the cases aren't for (see case_checks_code)
+        type_ignore = self.wrap_comment(" type: ignore[name-defined, valid-type, type-arg, misc, unused-ignore]" if self.use_mypy_types else type_ignore_pyright)
+        check_vars = {}
+        unsure_guards = set()
+        for i in clauses:
+            check_vars[i] = None
+            if checked_cases[i][-1] and not self.use_mypy_types:
+                if self.target_info >= (3, 10):
+                    if own_flow_regex.search(guard_code[i] + (case_code[i] or "")):
+                        check_vars[i] = self.get_temp_var("case_misfit")
+                elif case_code[i] is not None and own_flow_regex.search(guard_code[i] + case_code[i]):
+                    case_code[i] = None
+                if own_flow_regex.search(guard_code[i]):
+                    unsure_guards.add(i)
+
+        # all of the cases go in one function, which has the parameters of the signature, so rename what's not theirs
+        all_params = set(name for sig_checks in all_sig_checks if sig_checks is not None for name in sig_checks[0])
+        pattern_names = dict((i, set(name for _, clause in case_clauses for name in clause[2])) for i, case_clauses in clauses.items())
+        # (what the code for the patterns uses, such as their classes, other than what they bind)
+        used_names = dict(
+            (i, set(cls.split(".", 1)[0] for cls, _ in checked_cases[i][3]).union(*[
+                self.get_code_names(code)
+                for _, (_, _, _, _, pre, headers, _, checks) in case_clauses
+                for code in [pre, case_checks_code(checks or (), check_vars[i], type_ignore)] + [
+                    " ".join(pattern_use_regex.findall(header)) if header.startswith("case ") else header
+                    for header in headers
+                ]
+            ])) for i, case_clauses in clauses.items()
+        )
+        code_names = dict((i, self.get_code_names(guard_code[i] + (case_code[i] or "")) | pattern_names[i] | used_names[i]) for i in clauses)
+        clause_code = {}
+        outer_names = {}
+        bound_names = set(all_sig_checks[0][0]) if all_sig_checks[0] is not None else set()
+        first_lines = OrderedDict()
+        for i, case_clauses in clauses.items():
+            other_names = set(all_params).union(*[names for other_i, names in code_names.items() if other_i != i])
+            renamer = CheckedCaseRenamer(self, other_names & code_names[i] | pattern_names[i])
+            tok_lists = [renamer.add_code(guard_code[i], is_guard=True)]
+            assigned_by_guard = set(renamer.root.bound)
+            tok_lists.append(renamer.add_code(case_code[i] or ""))
+            for name, kind in renamer.hoist_declarations():
+                first_lines[kind + " " + name] = None
+            assigned = set(name for name in renamer.root.bound if name not in renamer.root.declared)
+            outer_names[i] = set(name for name in renamer.names_used() if name not in pattern_names[i] or name in renamer.root.declared)
+            shared_names = set(name for _, clause in case_clauses for name in clause[2] if name not in clause[1])
+            new_names = dict(
+                (name, self.get_temp_var(("case", name)))
+                for name in sorted((assigned | pattern_names[i]) & other_names)
+                if name in assigned or name in shared_names
+            )
+            bound_names.update(name for name in pattern_names[i] | set(renamer.root.bound) if name not in new_names)
+            # (what the code for the patterns uses is from outside of the case, even if the case gives it another value after that)
+            uses_own_names = bool(used_names[i] & (pattern_names[i] | set(renamer.root.bound)))
+            # (what each of the names that are just a parameter for any of the signatures is called in the guard until then)
+            guard_names = OrderedDict()
+            for _, clause in case_clauses:
+                for name in [name for name in clause[1] if name in new_names] + [name for name, _ in clause[3]]:
+                    if name not in assigned_by_guard and name not in guard_names:
+                        guard_names[name] = param_prefix + str(len(guard_names)) + "_in_guard"
+            if self.use_mypy_types:
+                # (MyPy doesn't allow assigning anything to a name but what its pattern binds it to otherwise)
+                for name in sorted(assigned & pattern_names[i]):
+                    first_lines[new_names.get(name, name) + " = " + any_value] = None
+            all_aliases = []
+            for _, (_, own_names, _, aliases, pre, headers, before, checks) in case_clauses:
+                binds = [(name, param_prefix + name) for name in own_names if name in new_names] + list(aliases)
+                all_aliases.append(dict(binds))
+                tok_lists += [renamer.add_code(code) for code in (
+                    pre,
+                    case_checks_code(checks or (), check_vars[i], type_ignore) + before + "".join(name + " = " + item + "\n" for name, item in binds if name not in guard_names),
+                    "".join(name + " = " + item + "\n" for name, item in binds if name in guard_names),
+                ) + headers]
+            renamed = iter(renamer.rename(new_names, guard_names, tok_lists))
+            guard, code = next(renamed), next(renamed)
+            if self.may_fall_through(code):
+                # (Pyright only knows that several checks for what a name is don't leave anything for a name that's declared to be
+                #  of some type, which only the parameters are)
+                undeclared_names = [
+                    new_names.get(name, name) for name in pattern_names[i]
+                    if name in new_names or any(name not in clause[1] for _, clause in case_clauses)
+                ]
+                code += self.mark_lines_with_ln(
+                    "return" if is_gen
+                    else "return None" if self.use_mypy_types or not may_check_for_all(code, undeclared_names)
+                    else unchecked_body,
+                    checked_cases[i][0],
+                ) + "\n"
+            # (type parameters that a signature doesn't use don't mean anything in the function for it)
+            unused_type_params = set(name for j, _ in case_clauses for name in all_sig_checks[j][1])
+            if unused_type_params:
+                unused_type_params.intersection_update(self.word_regex.findall(self.case_def_text(code)))
+            for (j, clause), aliases in zip(case_clauses, all_aliases):
+                pre, before, after_guard = next(renamed), next(renamed), next(renamed)
+                headers = [next(renamed) for _ in clause[5]]
+                clause_guard = guard
+                for name, guard_name in guard_names.items():
+                    clause_guard = clause_guard.replace(guard_name, aliases.get(name, new_names.get(name, name)))
+                if case_code[i] is None or clause[-1] is None or unused_type_params.intersection(all_sig_checks[j][1]):
+                    code_for_clause = None
+                    if i in unsure_guards and (clause[-1] is None or check_vars[i] is None):
+                        clause_guard = self.mark_lines_with_ln("if " + unknown_cond + ":", checked_cases[i][0]) + "\n"
+                        before = ""
+                    # (only the guard could still need these)
+                    before = before if clause_guard else ""
+                else:
+                    code_for_clause = after_guard, code
+                if uses_own_names:
+                    pre, headers, before = "", [], ""
+                    clause_guard, code_for_clause = self.mark_lines_with_ln("if " + unknown_cond + ":", checked_cases[i][0]) + "\n", None
+                clause_code[i, j] = pre, headers, before, clause_guard, code_for_clause
+
+        # check whether the data patterns could match anything, which doesn't depend on what gets matched, so it only has to be done
+        #  once, before the cases, which might not be reached (see _coconut_NeverMatches in the stub file)
+        data_checks = "".join(
+            self.mark_lines_with_ln(
+                self.get_temp_var("case_fields") + " = _coconut_match_fields(None, " + cls + ", "
+                + self.wrap_str_of(self.reformat(cls, ignore_errors=True)) + ", " + str(num_pos) + ") "
+                + self.wrap_comment(" type: _coconut_matched_fields") + "\n",
+                ln,
+            )
+            for ln, _, _, data_patterns, _, _ in checked_cases
+            for cls, num_pos in data_patterns
+            if cls.split(".", 1)[0].strip() not in bound_names
+        )
+
+        # put together the code for each signature
+        def_ln = lineno(loc, original)
+        out = []
+        for j, sig_checks in enumerate(all_sig_checks):
+            code = data_checks if j == 0 else ""
+            has_checks = bool(code)
+            for clause in sig_checks[2] if sig_checks is not None else ():
+                i = clause[0]
+                ln = checked_cases[i][0]
+                pre, headers, before, guard, code_for_clause = clause_code[i, j]
+                # (a case that uses something with the name of a parameter would get the parameter instead)
+                uses_param_names = bool(used_names[i] & set(sig_checks[0]))
+                if uses_param_names:
+                    pre, headers, before = "", [], ""
+                if uses_param_names or outer_names[i] & set(sig_checks[0]):
+                    guard, code_for_clause = self.mark_lines_with_ln("if " + unknown_cond + ":", ln) + "\n", None
+                code += self.mark_lines_with_ln(pre, ln)
+                for header in headers:
+                    code += self.mark_lines_with_ln(header, ln) + openindent
+                code += self.mark_lines_with_ln(before, ln)
+                if guard:
+                    code += guard + openindent
+                if code_for_clause is None:
+                    code += self.mark_lines_with_ln(unchecked_body, ln) + "\n"
+                else:
+                    has_checks = True
+                    code += self.mark_lines_with_ln(code_for_clause[0], ln) + code_for_clause[1]
+                code += closeindent * (len(headers) + (1 if guard else 0))
+            if not has_checks:
+                out.append(None)
+                continue
+            code = self.mark_lines_with_ln("".join(line + "\n" for line in first_lines), def_ln) + code
+            code = param_regex.sub(r"\1", code)
+            if is_gen:
+                code, _, _, returns_value, _ = self.transform_returns(original, loc, list(literal_lines(code, True)), is_async=is_async, is_gen=True)
+                if is_async and returns_value:
+                    out.append(None)
+                    continue
+                if not self.detect_is_gen(list(literal_lines(code, True))):
+                    code += self.mark_lines_with_ln("yield " + self.any_type_ellipsis(), def_ln) + "\n"
+            if self.may_fall_through(code):
+                code += self.mark_lines_with_ln(unchecked_body, def_ln)
+            out.append(code.rstrip("\n"))
+        return out
+
+    @contextmanager
+    def typed_case_defs_only_for(self, reader):
+        """Only make the code of typed case defs that "type checkers" see, or only the one that's run at "runtime"."""
+        old_reader, self.typed_case_def_reader = self.typed_case_def_reader, reader
+        try:
+            yield
+        finally:
+            self.typed_case_def_reader = old_reader
+
     def case_def_exhaustiveness_check(self, original, loc, sig_index, type_params, typed_params, signature, case_params):
         """Get a type-checker-only function checking that the cases of a case def handle
         every call that the given type signature allows (just the union variants in
@@ -13475,12 +13874,8 @@ if TYPE_CHECKING:
         )
         if tree is None:
             return None
-        # (type checkers only accept a '...' default for a parameter of any type in a function that does nothing else,
-        #  so the check's parameters get it cast to Any instead, as they already do below Python 3; see case_def_type_default)
-        if self.ellipsis_handle() == "...":
-            typed_params = ellipsis_default_regex.sub(lambda m: "=" + self.any_type_ellipsis(), typed_params)
         return (
-            "def " + self.get_temp_var(("case_def_exhaustiveness_check", str(sig_index)), loc) + type_params + typed_params
+            "def " + self.get_temp_var(("case_def_exhaustiveness_check", str(sig_index)), loc) + type_params + self.case_def_check_params(typed_params)
             # (works for targets with and without annotations)
             + self.typedef_handle(["None"]) + "\n"
             + openindent + tree + closeindent

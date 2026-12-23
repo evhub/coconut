@@ -1933,6 +1933,122 @@ def type_expr_typing_test() -> bool:
     return True
 
 
+# what type checkers see in the cases of case defs with type(...) signatures
+data Link(head: int, tail: "Link"?)
+
+case def link_sum:
+    type(link: Link?, start: int = ...) -> int
+    case(None, start=0) = start
+    case(Link(head, None), start=0):
+        if TYPE_CHECKING:
+            assert_type(head, int)
+            assert_type(start, int)
+        return head + start
+    case(Link(head, tail) as link, start=0):
+        if TYPE_CHECKING:
+            assert_type(link, Link)
+            # (a type checker would say that this could be None, though the case before it handles that)
+            assert_type(tail, Any)
+        return link_sum(tail, head + start)
+case def scaled_size:
+    type(fig: Circ | Dot | None, scale: int, name: str?) -> int
+    case(None, scale=_, name=_) = 0
+    case(Circ(r), scale, name if name is None):
+        if TYPE_CHECKING:
+            assert_type(r, int)
+            assert_type(name, None)
+        return r * scale
+    case(Circ(r) as fig, scale, name):
+        if TYPE_CHECKING:
+            assert_type(fig, Circ)
+        return r * scale + len(name)
+    case(fig, scale as k, name):
+        if TYPE_CHECKING:
+            assert_type(fig, Dot)
+            assert_type(k, int)
+        return -k
+case def call_all[T]:
+    type(func: (...) -> T, *args: int, **kwargs: T) -> List[T]
+    case(func) = [func()]
+    case(func, x, *xs, **kwargs):
+        if TYPE_CHECKING:
+            assert_type(func(x), T)
+            assert_type(kwargs, Dict[str, T])
+        return [func(x)] + call_all(func, *xs) + list(kwargs.values())
+yield case def link_items:
+    type(link: Link?) -> Iterator[int]
+    case(Link(head, tail)):
+        yield head
+        yield from link_items(tail)
+    case(link):
+        if TYPE_CHECKING:
+            assert_type(link, None)
+case def double_or_len:
+    type(x: int) -> int
+    type(x: List[int]) -> List[int]
+    type(x: Dict[str, int]) -> int
+    case(int(x)):
+        if TYPE_CHECKING:
+            assert_type(x, int)
+        return x * 2
+    case([]) = []
+    case([x] + xs):
+        if TYPE_CHECKING:
+            assert_type(x, int)
+        return [x * 2] + double_or_len(xs)
+    case(x):
+        if TYPE_CHECKING:
+            assert_type(x, Dict[str, int])
+        return len(x)
+class CaseMethods[T]:
+    def __init__(self, item: T) -> None:
+        self.item = item
+    case def get:
+        type(self, default: T?) -> T
+        case(self, None):
+            if TYPE_CHECKING:
+                assert_type(self.item, T)
+            return self.item
+        case(_, default) = default
+    @classmethod
+    case def make:
+        type(cls, item: T, times: int) -> "List[CaseMethods[T]]"
+        case(cls, _, 0) = []
+        case(cls, item, times) = [cls(item)] + cls.make(item, times - 1)
+    @staticmethod
+    case def flip:
+        type(x: bool) -> bool
+        case(True) = False
+        case(x) = not x
+
+def case_def_typing_test() -> bool:
+    """The cases of case defs with type(...) signatures."""
+    if TYPE_CHECKING:
+        async case def async_countdown:
+            type(x: int) -> List[int]
+            case(0) = []
+            case(x):
+                assert_type(x, int)
+                xs = await async_countdown(x - 1)
+                return [x] + xs
+        case def bad_result:
+            type(x: int) -> str
+            case(0) = 0  # type: ignore[return-value]
+            case(x) = x.missing  # type: ignore[attr-defined]
+    links = Link(1, Link(2, Link(3, None)))
+    assert link_sum(links) == 6 == link_sum(Link(1, None), 5)
+    assert link_sum(None, 2) == 2
+    assert [scaled_size(fig, scale=2, name="ab") for fig in (None, Circ(4), Dot())] == [0, 10, -2]
+    assert scaled_size(Circ(4), scale=2, name=None) == 8
+    assert call_all((*args) => sum(args), 1, 2, a=3) == [1, 2, 0, 3]
+    assert link_items(links) |> list == [1, 2, 3]
+    assert (double_or_len(2), double_or_len([1, 2]), double_or_len({"a": 1})) == (4, [2, 4], 1)
+    assert CaseMethods(1).get(None) == 1 == CaseMethods(2).get(1)
+    assert [box.item for box in CaseMethods.make("a", 2)] == ["a", "a"]
+    assert CaseMethods.flip(False) and not CaseMethods.flip(True)
+    return True
+
+
 def builtins_typing_test() -> bool:
     """Tests the type stubs for Coconut's built-ins (see the module docstring)."""
     assert enhanced_builtins_typing_test() is True
@@ -1946,6 +2062,7 @@ def builtins_typing_test() -> bool:
     assert function_builtins_typing_test() is True
     assert syntax_typing_test() is True
     assert type_expr_typing_test() is True
+    assert case_def_typing_test() is True
     return True
 
 

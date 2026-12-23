@@ -689,6 +689,8 @@ class Matcher(object):
         "names_declaration",
         "match_depth",
         "include_type_checking_shadow",
+        "hidden_from_all_type_checkers",
+        "data_patterns_to_check",
         "shares_subject",
         "type_checking_setup",
         "type_checking_decls",
@@ -785,6 +787,12 @@ class Matcher(object):
         self.is_child = False
         # (False if whoever uses this matcher shows type checkers type_checking_shadow_stmts itself)
         self.include_type_checking_shadow = True
+        # (whether type checkers don't see any of the code of this matcher, so that none of it has to be for them)
+        self.hidden_from_all_type_checkers = False
+        # (for the top matcher, the data type and number of patterns of each data pattern in it that has only positional patterns,
+        #  other than those for a data type defined in the same file that they could match, for type checkers to check if they could
+        #  if they don't see any of the code of this matcher)
+        self.data_patterns_to_check = []
         # (whether what this matcher matches gets matched again after it, as by the later cases of a match or case def, so
         #  that its type checking shadow mustn't narrow it; see type_checking_shadow_stmts)
         self.shares_subject = False
@@ -2794,6 +2802,8 @@ if not TYPE_CHECKING and {assign_to} is _coconut_sentinel:
             if known_data and not see_fields and len(match_fields_args) == 4:
                 match_fields_args.append("()")
             fields_expr = ("_coconut_match_data_fields" if see_fields else "_coconut_match_fields") + "(" + ", ".join(match_fields_args) + ")"
+            if may_be_data and not maybe_builtin:
+                self.note_data_pattern_to_check(cls_name, num_pos, name_matches, star_match, dubstar_match)
             # as in Python, a class pattern for a built-in type like int, or for a subclass of one that doesn't define
             #  __match_args__, matches the whole object to its positional pattern (see _coconut_self_match)
             if maybe_builtin and num_pos == 1:
@@ -2831,6 +2841,17 @@ if not TYPE_CHECKING and {assign_to} is _coconut_sentinel:
                     num_pos,
                     name_matches,
                 )
+
+    def note_data_pattern_to_check(self, cls_name, num_pos, name_matches, star_match, dubstar_match):
+        """Add the given data pattern to data_patterns_to_check if it goes there."""
+        if name_matches or star_match is not None or dubstar_match is not None:
+            return
+        if cls_name in self.comp.data_type_fields:
+            # (Coconut already warned if it leaves out any fields that it can't)
+            fields = self.comp.data_type_fields[cls_name]
+            if fields is None or num_pos <= len(fields) or any(field.startswith("*") for field in fields):
+                return
+        self.get_top_matcher().data_patterns_to_check.append((cls_name, num_pos))
 
     def warn_never_matching_data(self, cls_name, pos_matches, name_matches, star_match, dubstar_match):
         """Warn about a data pattern that leaves out required fields of its data type, which never matches,
@@ -2893,6 +2914,7 @@ if not TYPE_CHECKING and {assign_to} is _coconut_sentinel:
         cls_name, matches = tokens
         pos_matches, name_matches, star_match, dubstar_match = self.split_data_or_class_matches(matches)
         self.warn_never_matching_data(cls_name, pos_matches, name_matches, star_match, dubstar_match)
+        self.note_data_pattern_to_check(cls_name, len(pos_matches), name_matches, star_match, dubstar_match)
 
         self.add_isinstance_check(item, self.get_code_to_run(cls_name, is_outer=True))
         type_checking_lines = []
@@ -3713,7 +3735,7 @@ if not {check_var} and not TYPE_CHECKING and {old_var} is not _coconut_sentinel:
             out.append("if " + self.check_var + ":\n" + openindent + "".join(name_set_code) + (closeindent if body is None else ""))
 
         # show type checkers more precise types for the names bound at the top level
-        if not self.is_child and self.include_type_checking_shadow:
+        if not self.is_child and self.include_type_checking_shadow and not self.hidden_from_all_type_checkers:
             out.append(self.type_checking_shadow())
 
         # handle guards
@@ -3788,7 +3810,7 @@ if {check_var} and not TYPE_CHECKING and ({old_rule_conds}):
             if self.guards:
                 out.append("else:\n" + openindent + self.check_var + " = False\n" + closeindent * 2)
 
-        if not self.is_child:
+        if not self.is_child and not self.hidden_from_all_type_checkers:
             type_checking_lines = self.type_checking_setup + self.all_type_checking_decls()
             # (MyPy first sees the names declared with the types the shadow gives them, if they're declared here)
             declarations = self.names_declaration

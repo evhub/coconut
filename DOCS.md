@@ -4115,7 +4115,22 @@ case def <name>[<type vars>]:
 ```
 which can be interspersed with the `case(...)` statements.
 
-Type checkers see the `type(...)` signatures of a `case def` instead of its cases, so they check calls of it and that its cases handle everything that the signatures allow, but not the code in the cases, including whether what they return matches the signatures' return types. They do check the cases of a `case def` without any `type(...)` signatures (as taking and returning anything), and those of a [`match` expression](#match-expressions) in a function with type annotations, as in `def area(shape: Shape) -> float = match shape:`.
+Type checkers see a `case def` as having its `type(...)` signatures, and check the calls of it against them, that its cases [handle everything that each signature allows](#exhaustiveness-checking), and the code in its cases, as they would check a function with the same signature that does what its cases do. A case's variables have the types that its patterns give them, going by the types of the signature's parameters and what's left of those after the cases before it, and what it returns (or yields) has to match the signature's return type, so
+```coconut
+case def total:
+    type(tree: Leaf | Node, scale: int) -> int
+    case(Leaf(n), scale) = n * scale
+    case(node, scale) = node.l
+```
+gets an error if `Node`'s field `l` isn't an `int`, but none for `Leaf` not having an `l`. As on any other line, a `# type: ignore` comment in a case ignores the errors on its line. If a `case def` has several `type(...)` signatures, each case is checked for all of those that it could be for, which depends on how many arguments it takes and on what its patterns (or an `isinstance` check that its guard starts with) need each argument to be an instance of, or equal to: with both `type(x: int) -> str` and `type(xs: list[int]) -> int`, `case(int(x))` has to return a `str`, `case([x] + xs)` an `int`, and any `case(x)` after those has to do something that's right for whatever's left of either.
+
+So that you don't get errors for code that's right, type checkers see a variable as `Any`, or don't check a case at all, when they couldn't tell what's going on. That includes:
+- the variables that a pattern without an equivalent in Python's `match` statement binds, such as a [view pattern](#match), or that are bound to what one checks (like `x` in ``case(x `is_leaf`)`` or `case(== other as x)`), unless that's an argument of a type like `int` or `list[str]`, and, when compiling for a Python before 3.10, which has no `match` statement, some others (such as those bound to an attribute of an object that isn't a `data` type defined in the same file);
+- a variable for part of a value, or for one of several arguments, some of whose values an earlier case has already handled, like `rest` in `case(Cons(x, rest))` after a `case(Cons(x, None))`, or `y` in `case(None, y)` after a `case(None, None)`, since type checkers would think that it could still be `None`, and any variable that an earlier case calls a function on in its guard or an infix pattern, as in `case(x if is_missing(x))`, unless it's of a type like `int` or `list[str]`;
+- with MyPy, a case that checks for a whole [`union`](#union) that has type parameters, as in `case(Maybe() as m)`, and those after it; and
+- with several signatures, a case that tells which one a call is for by something other than what an argument is an instance of, or equal to, and any case after it that takes the same argument without saying what it has to be: a case that calls a function on an argument that has a different type in each of them (as in ``case(x `is_number`)``) or compares one to a variable (as in `case(== default)`), that uses one in a condition in its body, or that checks what's in one (as in `case([int(x)])` with both `type(xs: list[int]) -> int` and `type(xs: list[str]) -> str`; with `type(x: str) -> str` instead of the latter, it is checked), and also, with MyPy, any case for a signature that doesn't use all of the `case def`'s type parameters (and, when compiling for a Python before 3.10, Pyright doesn't check a case that several signatures could reach if it has a loop, a function, or a lambda in it).
+
+The cases of a `case def` without any `type(...)` signatures are checked too, but as taking and returning anything, except that a [`match` expression](#match-expressions) in a function with type annotations, as in `def area(shape: Shape) -> float = match shape:`, is checked against those.
 
 Since `type(...)` signatures are only for type checkers (and for [`inspect.signature`](#pattern-matching-functions), if there's exactly one), a default in one never applies when the function is called. So a parameter with a default is written `<arg>: <type> = ...` in its `type(...)` signature, and its actual default goes in the `case(...)` patterns, as in
 ```coconut
@@ -4150,7 +4165,7 @@ async yield case def ticks:
             await asyncio.sleep(0)
             yield i
 ```
-Type checkers then report a generator's signature that doesn't return an iterator (such as `type(n: int) -> int` in a `yield case def`) on the `case def`, just as they would on a generator function's annotation. (A signature with a `...` default, which type checkers only accept in a function that does nothing else, is instead seen as the function that returns the generator, so its return type isn't checked to be one; and below Python 3.5, which has no `async def`, an `async case def`'s signatures are seen as returning `Any`, as other `async` functions are there.)
+Type checkers then report a generator's signature that doesn't return an iterator (such as `type(n: int) -> int` in a `yield case def`) on the `case def`, just as they would on a generator function's annotation. (Below Python 3.5, which has no `async def`, an `async case def`'s signatures are seen as returning `Any`, as other `async` functions are there.)
 
 Coconut also generates [exhaustiveness checks](#exhaustiveness-checking) for type checkers from each `type(...)` signature, checking that some case handles every call that the signature allows. For example, a `case def` with `type(shape: Shape) -> float` for a [`union`](#union) `Shape` must handle every variant of `Shape`, and in [`--pure`](#pure-mode) mode, a `case def` with `type(x: int | str) -> int` but only a `case(int(n))` case will produce a type error saying `str` is unhandled. Since a case only matches a call that passes the arguments it takes (or that it has defaults for), each way of calling the signature is checked separately, against the cases that match such calls: with each number of positional arguments that it allows, with or without each of its optional keyword-only arguments, and, if it has a `**kwargs` parameter, with or without extra keyword arguments. So with `type(shape: Shape, scale: float = ...) -> float`, a `case(Circle(r), scale=1.0)` handles the calls with a `Circle` whether or not they pass `scale`, but a `case(Circle(r), scale)` only handles those that pass it, and a `case(Circle(r))` only those that don't. The checks assume that the arguments for positional parameters are passed positionally, and they skip the calls that some case that could match them can't be analyzed for: a case with a pattern that can't be expressed to a type checker (such as a mapping pattern), with a `*args` or `**kwargs` pattern that doesn't match everything (as `*rest` does), or with a pattern that doesn't match everything (such as a class pattern) for an argument that the call omits (since that pattern is matched against the case's default), and, for calls that pass extra keyword arguments, a case with a pattern that can be passed as a keyword argument whose name isn't that of one of the signature's parameters (since an extra keyword argument could have that name). A signature that allows more than 32 of these ways of calling it isn't checked.
 
@@ -4158,7 +4173,7 @@ Coconut also generates [exhaustiveness checks](#exhaustiveness-checking) for typ
 
 **Coconut:**
 ```coconut
-case def my_min[T]:
+case def my_min[T <: (<=)]:
     type(x: T, y: T) -> T
     case(x, y if x <= y) = x
     case(x, y) = y
