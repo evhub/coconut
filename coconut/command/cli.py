@@ -250,7 +250,7 @@ arguments.add_argument(
 arguments.add_argument(
     "-f", "--force",
     action="store_true",
-    help="force re-compilation even when source code and compilation parameters haven't changed",
+    help="force re-compilation (and, with --pyright, re-checking) even when source code and compilation parameters haven't changed",
 )
 
 arguments.add_argument(
@@ -375,7 +375,7 @@ arguments.add_argument(
 arguments.add_argument(
     "--no-cache",
     action="store_true",
-    help="disables use of Coconut's parsing cache (caches information about previous parses in __coconut_cache__ directories)",
+    help="disables use of Coconut's parsing cache (caches information about previous parses in __coconut_cache__ directories) and of its cache of Pyright's results for --pyright",
 )
 
 arguments.add_argument(

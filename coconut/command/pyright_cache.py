@@ -1,0 +1,653 @@
+#!/usr/bin/env python
+# -*- coding: utf-8 -*-
+
+# -----------------------------------------------------------------------------------------------------------------------
+# INFO:
+# -----------------------------------------------------------------------------------------------------------------------
+
+"""
+Authors: Evan Hubinger, Claude
+License: Apache 2.0
+Description: Remembers what Pyright said about each file, so that --pyright only has to check files whose results could have changed.
+
+Pyright's command line has no cache of its own. What it says about a file can depend on everything that the file imports,
+directly or not, so each file's results are stored with a key: a hash of the contents of all of those files (see
+ImportGraph.get_key) and of everything else that Pyright's results depend on (see PyrightCache.context). A file's results are only
+used again while its key is still the same, so anything here that gets a dependency that isn't one only makes Pyright
+check more than it has to, but missing one could hide an error.
+"""
+
+# -----------------------------------------------------------------------------------------------------------------------
+# IMPORTS:
+# -----------------------------------------------------------------------------------------------------------------------
+
+from __future__ import print_function, absolute_import, unicode_literals, division
+
+from coconut.root import *  # NOQA
+
+import sys
+import os
+import re
+import ast
+import json
+import time
+import shutil
+import hashlib
+import tempfile
+import subprocess
+import warnings
+
+from coconut.root import VERSION
+from coconut.terminal import logger
+from coconut.constants import (
+    WINDOWS,
+    default_encoding,
+    pyright_cache_dir,
+    pyright_cache_format,
+    pyright_cache_days,
+)
+from coconut.util import (
+    univ_open,
+    ensure_dir,
+)
+
+# -----------------------------------------------------------------------------------------------------------------------
+# CONSTANTS:
+# -----------------------------------------------------------------------------------------------------------------------
+
+# options that change where Pyright looks for imports in ways that ImportGraph doesn't know about
+unsupported_config_options = (
+    "extends",
+    "executionEnvironments",
+    "stubPath",
+    "typeshedPath",
+    "venv",
+    "venvPath",
+)
+
+# environment variables that set the language of Pyright's messages
+locale_env_vars = (
+    "LC_ALL",
+    "LC_MESSAGES",
+    "LANG",
+    "LANGUAGE",
+    "VSCODE_NLS_CONFIG",
+)
+
+search_path_code = "import sys, json; json.dump([sys.prefix, sys.path], sys.stdout)"
+
+# modules that Pyright looks up in every file, whether or not the file imports them
+implicit_imports = (
+    "__builtins__",
+    "builtins",
+    "collections",
+    "types",
+    "typing",
+    "typing_extensions",
+    "_typeshed._type_checker_internals",
+)
+
+source_exts = (".py", ".pyi")
+other_module_exts = (".so", ".pyd", ".dylib", ".pyc")
+stub_package_suffix = "-stubs"
+
+# (these find everything that could be an import in any version of Python, where names can have any non-ASCII characters in
+#  them, and statements can go on after a backslash)
+import_keyword_regex = re.compile(r"\b(?:from|import)\b")
+_space = r"(?:[ \t\f]|\\(?:\r\n|\r|\n))*"
+_name = r"(?:\w|[^\x00-\x7f])+"
+_dotted_name = _name + "(?:" + _space + r"\." + _space + _name + ")*"
+name_regex = re.compile(_name)
+from_import_regex = re.compile(
+    "from(?P<module>(?:" + _space + r"\.)*" + _space + "(?:" + _dotted_name + ")?)" + _space
+    + "(?P<import>import)" + _space
+    + r"(?:(?P<all>\*)|\((?P<group>(?:#[^\r\n]*|[^()#])*)|(?P<names>(?:[\w, \t\f]|[^\x00-\x7f]|\\(?:\r\n|\r|\n))*))"
+)
+import_regex = re.compile(r"import(?P<modules>(?:[\w., \t\f]|[^\x00-\x7f]|\\(?:\r\n|\r|\n))*)")
+import_as_regex = re.compile(_space + "(?P<module>" + _dotted_name + ")")
+not_in_module_regex = re.compile(r"[\s\\]+")
+comment_regex = re.compile(r"#[^\r\n]*")
+
+
+# -----------------------------------------------------------------------------------------------------------------------
+# UTILITIES:
+# -----------------------------------------------------------------------------------------------------------------------
+
+def get_hash(*args):
+    """Get a hash of the given JSON-serializable objects."""
+    return hashlib.sha256(json.dumps(args, sort_keys=True).encode(default_encoding)).hexdigest()
+
+
+def starts_statement(code, ind):
+    """Get whether a statement could start at the given index into the given Python code."""
+    start = ind
+    while start > 0 and code[start - 1] in " \t\f":
+        start -= 1
+    if start < ind and code.endswith("lazy", 0, start):
+        return True
+    return start == 0 or code[start - 1] in "\r\n;:\ufeff"
+
+
+def find_possible_imports(code, invalid=False):
+    """Get everything that the given code could import, including anything in a string that looks like it does. This works for any
+    version of Python, and is much faster than parsing the code. If invalid, the code might have syntax errors."""
+    imports = set()
+    import_of_from = None
+    for keyword in import_keyword_regex.finditer(code):
+        if keyword.start() == import_of_from:
+            continue
+        # (statements can only start in the middle of a line in code with syntax errors, which Pyright skips over)
+        if not invalid and not starts_statement(code, keyword.start()):
+            continue
+        from_import = from_import_regex.match(code, keyword.start())
+        if from_import:
+            import_of_from = from_import.start("import")
+            if from_import.group("all"):
+                names = ["*"]
+            else:
+                names = name_regex.findall(comment_regex.sub("", from_import.group("group") or from_import.group("names") or ""))
+            module = not_in_module_regex.sub("", from_import.group("module"))
+            if module:
+                imports.add(module + ":" + ",".join(sorted(set(names))))
+            continue
+        plain_import = import_regex.match(code, keyword.start())
+        if plain_import:
+            for import_as in plain_import.group("modules").split(","):
+                module = import_as_regex.match(import_as)
+                if module:
+                    imports.add(not_in_module_regex.sub("", module.group("module")))
+    return sorted(imports)
+
+
+def get_imports(code):
+    """Get everything that the given Python code imports, as "module" for import module, and "module:name1,name2" or "module:*"
+    for from module import name1, name2 or *."""
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            nodes = [ast.parse(code)]
+    except Exception:
+        # (including when the code is for a newer version of Python than this one)
+        return find_possible_imports(code, invalid=True)
+    imports = set()
+    for node in nodes:
+        if isinstance(node, ast.Import):
+            imports.update(alias.name for alias in node.names)
+        elif isinstance(node, ast.ImportFrom):
+            imports.add("." * node.level + (node.module or "") + ":" + ",".join(sorted(alias.name for alias in node.names)))
+        else:
+            nodes += [child for child in ast.iter_child_nodes(node) if not isinstance(child, ast.expr)]
+    return sorted(imports)
+
+
+def get_search_paths(cwd):
+    """Get the [sys.prefix, sys.path] of each Python that Pyright could get the environment to find imports in from."""
+    search_paths = []
+    seen = set()
+    # (Pyright uses the first of these that works, or just python on Windows)
+    for name in ("python",) if WINDOWS else ("python3", "python"):
+        python = shutil.which(name)
+        if python is None:
+            continue
+        # (what's in the environment depends on where Python is run from, as in a virtual environment)
+        python_id = (os.path.dirname(python), os.path.realpath(python))
+        if python_id in seen:
+            continue
+        seen.add(python_id)
+        try:
+            output = subprocess.check_output([python, "-c", search_path_code], cwd=cwd, stderr=subprocess.PIPE)
+            prefix, sys_path = json.loads(output.decode(default_encoding))
+        except (OSError, ValueError, subprocess.CalledProcessError):
+            logger.log_exc()
+        else:
+            search_paths.append([prefix, [os.path.abspath(path) for path in sys_path if path]])
+    return search_paths
+
+
+def get_pyright_info(run_pyright):
+    """Get (the folder with Pyright's typeshed, information that changes whenever Pyright does), or None if this is a version
+    of Pyright that keeps it somewhere else."""
+    # (with --outputjson, since otherwise the Python package for Pyright checks online for a new version)
+    result = run_pyright(["--version", "--outputjson"])
+    for arg in result.args if isinstance(result.args, (list, tuple)) else ():
+        if os.path.basename(str(arg)) == "index.js":
+            dist_dir = os.path.join(os.path.dirname(os.path.abspath(str(arg))), "dist")
+            typeshed_dir = os.path.join(dist_dir, "typeshed-fallback")
+            if result.returncode == 0 and os.path.isdir(os.path.join(typeshed_dir, "stdlib")):
+                dist_files = [os.path.join(dist_dir, name) for name in sorted(os.listdir(dist_dir))]
+                return typeshed_dir, [result.stdout, [[path] + get_signature(path) for path in dist_files]]
+    return None
+
+
+def get_signature(path):
+    """Get information about the given file that changes whenever its contents do (unless someone hides it on purpose)."""
+    stat = os.stat(path)
+    return [stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns, stat.st_ino]
+
+
+# -----------------------------------------------------------------------------------------------------------------------
+# CLASSES:
+# -----------------------------------------------------------------------------------------------------------------------
+
+class ImportGraph(object):
+    """Finds the files that what Pyright says about a file could depend on.
+
+    Where several files could be what an import is for, such as a module in two of the folders that Pyright looks in, a stub
+    file, or a package and a module with the same name, all of them count, along with where they are. So this doesn't have to
+    pick between them the way that Pyright does, and a new file that Pyright would now use instead always counts too."""
+
+    def __init__(self, roots, typeshed_dir, installed_dirs, file_infos):
+        # the folders that Pyright looks for every import in
+        self.roots = roots
+        # folders to only read files in when their signatures have changed, since there are too many files in them to always
+        #  read, and they should only change when something is installed
+        self.installed_dirs = installed_dirs
+        # maps the path of each file that was read before to [its signature then, or None, hash, imports]
+        self.old_file_infos = file_infos
+        self.file_infos = {}
+        self.listings = {}
+        self.folder_facts = {}
+        self.py_typed = {}
+        self.parents = {}
+        self.resolved = {}
+        self.nodes = {}
+        self.keys = {}
+        # maps the name of each top-level package that typeshed has third-party stubs for to where they are
+        self.third_party_stubs = {}
+        stubs_dir = os.path.join(typeshed_dir, "stubs")
+        for distributions in self.get_listing(stubs_dir).values():
+            for distribution, _ in distributions:
+                for name in self.get_listing(distribution):
+                    self.third_party_stubs.setdefault(name, []).append(distribution)
+        # the names of the packages in the roots that have separate stub packages, which Pyright can merge the package with
+        self.stub_packages = set(
+            name[:-len(stub_package_suffix)]
+            for root in roots
+            for name in self.get_listing(root)
+            if name.endswith(stub_package_suffix)
+        )
+
+    def get_listing(self, folder):
+        """Get a dictionary from the lowercase name of each module that could be in the given folder to the (path, whether it's a
+        folder) of everything that could be it."""
+        # (lowercase since some file systems, and Pyright's check for native modules, ignore case)
+        listing = self.listings.get(folder)
+        if listing is None:
+            listing = self.listings[folder] = {}
+            try:
+                with os.scandir(folder) as scanned:
+                    entries = sorted((entry.name, entry.is_dir()) for entry in scanned)
+            except OSError:
+                entries = []
+            for name, is_folder in entries:
+                base, ext = os.path.splitext(name)
+                if is_folder:
+                    modules = [name]
+                    if name.endswith(stub_package_suffix):
+                        modules.append(name[:-len(stub_package_suffix)])
+                elif ext in source_exts:
+                    modules = [base]
+                elif ext in other_module_exts:
+                    modules = [name.split(".")[0]]
+                else:
+                    continue
+                for module in modules:
+                    listing.setdefault(module.lower(), []).append((os.path.join(folder, name), is_folder))
+        return listing
+
+    def get_folder_facts(self, folder):
+        """Get everything that Pyright's choice of what to import depends on about a folder that could be a package."""
+        facts = self.folder_facts.get(folder)
+        if facts is None:
+            listing = self.get_listing(folder)
+            has_modules = "__init__" in listing or any(
+                not is_folder or "__init__" in self.get_listing(path)
+                for entries in listing.values()
+                for path, is_folder in entries
+            )
+            facts = self.folder_facts[folder] = json.dumps([folder, self.get_py_typed(folder), has_modules])
+        return facts
+
+    def get_py_typed(self, folder):
+        """Get the contents of the given folder's py.typed file, or None if it doesn't have one."""
+        if folder not in self.py_typed:
+            try:
+                with univ_open(os.path.join(folder, "py.typed"), "r") as py_typed_file:
+                    self.py_typed[folder] = py_typed_file.read()
+            except (OSError, ValueError):
+                self.py_typed[folder] = None
+        return self.py_typed[folder]
+
+    def find(self, folder, name, facts):
+        """Get the source files and folders that the module with the given name in the given folder could be, adding what's there
+        to facts."""
+        files = []
+        folders = []
+        for path, is_folder in self.get_listing(folder).get(name.lower(), ()):
+            if is_folder:
+                folders.append(path)
+                facts.add(self.get_folder_facts(path))
+            else:
+                facts.add(path)
+                if path.endswith(source_exts):
+                    files.append(path)
+        # (Pyright never reads a source file with a stub file next to it)
+        return [path for path in files if path + "i" not in files], folders
+
+    def resolve(self, folder, parts, names):
+        """Get (the files that importing the given names from the given module could read, what else the import depends on) if the
+        module is looked for in the given folder. If names is None, it's import module."""
+        deps = set()
+        facts = set()
+        folders = [folder]
+        if not parts:
+            deps.update(self.find(folder, "__init__", facts)[0])
+        for i, part in enumerate(parts):
+            files = []
+            new_folders = []
+            for parent in folders:
+                found_files, found_folders = self.find(parent, part, facts)
+                files += found_files
+                new_folders += found_folders
+            folders = new_folders
+            for package in folders:
+                files += self.find(package, "__init__", facts)[0]
+            # (import a.b.c also imports a and a.b, but from a.b.c import d only needs to know where they are)
+            if names is None or i == len(parts) - 1:
+                deps.update(files)
+        for package in folders if names is not None else ():
+            for name in self.get_listing(package) if names == ["*"] else names:
+                files, subfolders = self.find(package, name, facts)
+                deps.update(files)
+                for subfolder in subfolders:
+                    deps.update(self.find(subfolder, "__init__", facts)[0])
+        return deps, facts
+
+    def resolve_all(self, folders, imported):
+        """Same as resolve for an import from get_imports (that isn't a relative one), but looks in all of the given folders."""
+        module, colon, names = imported.partition(":")
+        parts = module.split(".")
+        deps = set()
+        facts = set()
+        for folder in folders:
+            if parts[0].lower() in self.get_listing(folder):
+                new_deps, new_facts = self.resolve(folder, parts, names.split(",") if colon else None)
+                deps |= new_deps
+                facts |= new_facts
+        return deps, facts
+
+    def resolve_in_roots(self, imported):
+        """Same as resolve_all, but looks in all of the roots, and in typeshed."""
+        if imported not in self.resolved:
+            package = imported.partition(":")[0].split(".")[0].lower()
+            self.resolved[imported] = self.resolve_all(self.roots + self.third_party_stubs.get(package, []), imported)
+        return self.resolved[imported]
+
+    def get_parents(self, folder):
+        """Get (the given folder and the folders that it's in, other than the roots, the names of the modules that could be in them)."""
+        if folder not in self.parents:
+            parent = os.path.dirname(folder)
+            parents, names = ([], set()) if parent == folder else self.get_parents(parent)
+            if folder not in self.roots:
+                parents = [folder] + parents
+                names = names | set(self.get_listing(folder))
+            self.parents[folder] = parents, names
+        return self.parents[folder]
+
+    def resolve_relative(self, folder, imported):
+        """Same as resolve_all for a relative import in a file in the given folder."""
+        key = (folder, imported)
+        if key not in self.resolved:
+            module, _, names = imported.partition(":")
+            parts = module.lstrip(".")
+            for _ in range(len(module) - len(parts) - 1):
+                folder = os.path.dirname(folder)
+            parts = parts.split(".") if parts else []
+            deps, facts = self.resolve(folder, parts, names.split(","))
+            # (Pyright can merge a package with its stub package, wherever that is)
+            for root in self.roots:
+                if folder.startswith(os.path.join(root, "")):
+                    package_parts = os.path.relpath(folder, root).split(os.sep)
+                    if package_parts[0].endswith(stub_package_suffix):
+                        package_parts[0] = package_parts[0][:-len(stub_package_suffix)]
+                    if package_parts[0].lower() in self.stub_packages:
+                        new_deps, new_facts = self.resolve_in_roots(".".join(package_parts + parts) + ":" + names)
+                        deps |= new_deps
+                        facts |= new_facts
+            self.resolved[key] = deps, facts
+        return self.resolved[key]
+
+    def get_file_info(self, path):
+        """Get [the signature of the given file, if it's an installed one, the hash of its contents, what it imports]."""
+        info = self.file_infos.get(path)
+        if info is None:
+            old_signature, old_hash, imports = self.old_file_infos.get(path) or (None, None, None)
+            signature = None
+            contents_hash = None
+            try:
+                if path.startswith(self.installed_dirs):
+                    signature = get_signature(path)
+                if signature is not None and signature == old_signature:
+                    contents_hash = old_hash
+                else:
+                    with open(path, "rb") as opened:
+                        contents = opened.read()
+                    contents_hash = hashlib.sha256(contents).hexdigest()
+                    if contents_hash != old_hash:
+                        # (parsing all of the installed files would take a while, and they don't change often enough for it to
+                        #  matter much if a few of the imports that this gets aren't really there)
+                        imports = (get_imports if signature is None else find_possible_imports)(contents.decode(default_encoding, "replace"))
+            except OSError:
+                signature, contents_hash, imports = None, None, []
+            info = self.file_infos[path] = [signature, contents_hash, imports]
+        return info
+
+    def get_node(self, path):
+        """Get (what the given file is like without what it imports, the files that it could import)."""
+        node = self.nodes.get(path)
+        if node is None:
+            _, contents_hash, imports = self.get_file_info(path)
+            folder = os.path.dirname(path)
+            parents, parent_names = self.get_parents(folder)
+            resolved = []
+            for imported in imports + list(implicit_imports):
+                if imported.startswith("."):
+                    resolved.append(self.resolve_relative(folder, imported))
+                else:
+                    resolved.append(self.resolve_in_roots(imported))
+                    # (Pyright tries the folders that the file is in when it can't find an import in the roots)
+                    if imported.partition(":")[0].split(".")[0].lower() in parent_names:
+                        resolved.append(self.resolve_all(parents, imported))
+            deps = set().union(*[new_deps for new_deps, _ in resolved])
+            facts = set().union(*[new_facts for _, new_facts in resolved])
+            # (whether the file is in a py.typed package)
+            py_typed = [self.get_py_typed(folder)]
+            while os.path.dirname(folder) != folder:
+                folder = os.path.dirname(folder)
+                py_typed.append(self.get_py_typed(folder))
+            node = self.nodes[path] = [path, contents_hash, py_typed, sorted(facts)], sorted(deps)
+        return node
+
+    def get_key(self, start):
+        """Get a hash of the given file and everything that it could import, directly or not."""
+        # (this is Tarjan's algorithm, since files that import each other all need the same key)
+        if start not in self.keys:
+            order = {start: 0}
+            lowest = {start: 0}
+            pending = [start]
+            visiting = [(start, iter(self.get_node(start)[1]))]
+            while visiting:
+                path, deps = visiting[-1]
+                for dep in deps:
+                    if dep in self.keys:
+                        continue
+                    if dep not in order:
+                        order[dep] = lowest[dep] = len(order)
+                        pending.append(dep)
+                        visiting.append((dep, iter(self.get_node(dep)[1])))
+                        break
+                    lowest[path] = min(lowest[path], order[dep])
+                else:
+                    visiting.pop()
+                    if visiting:
+                        parent = visiting[-1][0]
+                        lowest[parent] = min(lowest[parent], lowest[path])
+                    if lowest[path] == order[path]:
+                        first = pending.index(path)
+                        cycle = sorted(pending[first:])
+                        del pending[first:]
+                        nodes = [self.get_node(member) for member in cycle]
+                        dep_keys = set(self.keys[dep] for _, deps in nodes for dep in deps if dep in self.keys)
+                        key = get_hash([node for node, _ in nodes], sorted(dep_keys))
+                        for member in cycle:
+                            self.keys[member] = key
+        return self.keys[start]
+
+
+class PyrightCache(object):
+    """What Pyright said about each of the files that it was run on with some configuration."""
+
+    def __init__(self, config_dir, config, python_version, typeshed_dir, pyright_info):
+        self.path = os.path.join(pyright_cache_dir, get_hash(config_dir, config, python_version) + ".json")
+        search_paths = get_search_paths(config_dir)
+        python_dirs = [path for _, sys_path in search_paths for path in sys_path]
+        # everything that the results depend on other than files that could be imported
+        self.context = [
+            VERSION,
+            sys.platform,
+            pyright_info,
+            config_dir,
+            config,
+            python_version,
+            search_paths,
+            [os.environ.get(var) for var in locale_env_vars],
+        ]
+        self.typeshed_dir = typeshed_dir
+        # (Pyright also looks for the user's own stubs in typings)
+        self.roots = [os.path.abspath(path) for path in (
+            [config_dir, os.path.join(config_dir, "typings")]
+            + config["extraPaths"]
+            + [os.path.join(typeshed_dir, "stdlib")]
+            + python_dirs
+        )]
+        self.installed_dirs = tuple(os.path.join(path, "") for path in [typeshed_dir] + python_dirs if (
+            path == typeshed_dir
+            or os.path.basename(path) in ("site-packages", "dist-packages")
+            # (the standard library)
+            or os.path.isfile(os.path.join(path, "os.py"))
+        ))
+        # maps the path of each file to what ImportGraph knows about it
+        self.file_infos = {}
+        # maps the path of each file to [the key for its results, its results]
+        self.results = {}
+        self.load()
+
+    def load(self):
+        """Load the results from the last time, if there are any."""
+        if not os.path.exists(self.path):
+            return
+        try:
+            with open(self.path, "rb") as cache_file:
+                contents_hash, _, contents = cache_file.read().partition(b"\n")
+            # (so that a file that's been damaged is always ignored)
+            if contents_hash == hashlib.sha256(contents).hexdigest().encode(default_encoding):
+                contents = json.loads(contents.decode(default_encoding))
+                if contents[0] == [VERSION, pyright_cache_format]:
+                    _, self.file_infos, self.results = contents
+        except (OSError, ValueError):
+            logger.log_exc()
+
+    def save(self):
+        """Save the results for the next time."""
+        contents = json.dumps([[VERSION, pyright_cache_format], self.file_infos, self.results]).encode(default_encoding)
+        ensure_dir(pyright_cache_dir, logger=logger)
+        try:
+            # (written to another file first, so that there's never half of a cache there, even if something else is writing it too)
+            fd, temp_path = tempfile.mkstemp(prefix=".tmp_", dir=pyright_cache_dir)
+            try:
+                with os.fdopen(fd, "wb") as cache_file:
+                    cache_file.write(hashlib.sha256(contents).hexdigest().encode(default_encoding) + b"\n" + contents)
+                os.replace(temp_path, self.path)
+            except BaseException:
+                os.remove(temp_path)
+                raise
+            # remove the caches of projects that haven't been checked in a while
+            for name in os.listdir(pyright_cache_dir):
+                path = os.path.join(pyright_cache_dir, name)
+                if time.time() - os.path.getmtime(path) > pyright_cache_days * 24 * 60 * 60:
+                    os.remove(path)
+        except OSError:
+            logger.log_exc()
+
+    def get_keys(self, paths):
+        """Get a dictionary from each of the given paths to the key that its results would have now."""
+        graph = ImportGraph(self.roots, self.typeshed_dir, self.installed_dirs, self.file_infos)
+        keys = dict((path, get_hash(self.context, graph.get_key(path))) for path in paths)
+        self.file_infos = self.file_infos.copy()
+        self.file_infos.update(graph.file_infos)
+        return keys
+
+    def check(self, paths, run_pyright, force=False):
+        """Get Pyright's diagnostics for the given compiled files, where run_pyright gets its diagnostics for just the files that
+        it's given (or None, if it fails, in which case so does this). If force, checks every file."""
+        paths = [os.path.abspath(path) for path in paths]
+        old_file_infos = self.file_infos
+        keys = self.get_keys(paths)
+        to_check = [path for path in paths if force or self.results.get(path, [None])[0] != keys[path]]
+        logger.log("Running Pyright on {num} of {total} files (the results for the rest can't have changed).".format(num=len(to_check), total=len(paths)))
+        if to_check:
+            diagnostics = run_pyright(to_check)
+            if diagnostics is None:
+                return None
+            results = self.get_results(to_check, diagnostics)
+            # (if something changed while Pyright was running, there's no way to know which version it saw)
+            new_keys = self.get_keys(to_check)
+        else:
+            diagnostics, results, new_keys = [], {}, {}
+        for path in set(paths) - set(to_check):
+            diagnostics += self.results[path][1]
+        for path in to_check:
+            if path in results and new_keys[path] == keys[path]:
+                self.results[path] = [keys[path], results[path]]
+            else:
+                self.results.pop(path, None)
+        if to_check or self.file_infos != old_file_infos:
+            for contents in (self.file_infos, self.results):
+                for path in [path for path in contents if not os.path.exists(path)]:
+                    del contents[path]
+            self.save()
+        else:
+            try:
+                os.utime(self.path, None)
+            except OSError:
+                logger.log_exc()
+        return diagnostics
+
+    def get_results(self, paths, diagnostics):
+        """Get a dictionary from each of the given paths to its diagnostics, leaving out those that have to be checked again next
+        time whatever happens."""
+        results = dict((os.path.normcase(path), []) for path in paths)
+        failed = set()
+        for diagnostic in diagnostics:
+            path = os.path.normcase(os.path.normpath(diagnostic.get("file", "")))
+            if path not in results:
+                logger.log("Not saving Pyright's results due to a diagnostic for an unexpected file:", diagnostic)
+                return {}
+            results[path].append(diagnostic)
+            # (an error that isn't anywhere in the file means that Pyright couldn't check it)
+            if "range" not in diagnostic:
+                failed.add(path)
+        return dict((path, results[os.path.normcase(path)]) for path in paths if os.path.normcase(path) not in failed)
+
+
+def get_pyright_cache(paths, config_dir, config, python_version, run_pyright):
+    """Get a PyrightCache for running Pyright on the given paths with the given configuration, or None if it isn't possible to
+    tell what the results would depend on. run_pyright runs Pyright with the given arguments."""
+    if any(option in config for option in unsupported_config_options) or not all(os.path.isfile(path) for path in paths):
+        return None
+    try:
+        info = get_pyright_info(run_pyright)
+        return None if info is None else PyrightCache(config_dir, config, python_version, *info)
+    except OSError:
+        logger.log_exc()
+        return None
