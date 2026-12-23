@@ -4690,6 +4690,15 @@ found undefined name 'न\u094dx' (use explicit '\\न\u094dx' syntax to bypass)
     # (TypedDict and NamedTuple bodies can only have annotations as far as type checkers are concerned, and some
     #  versions of MyPy only respect a type: ignore on the first line of a multi-line if, not on a one-line one)
     assert "    if not TYPE_CHECKING:  # type: ignore\n        _coconut_lazy_annotate_namespace(" in parse("import typing\nclass T(typing.TypedDict):\n    x: int", "block")
+    # (and so can those of classes that inherit from a TypedDict, but not ones that only use it or that inherit from a NamedTuple)
+    for (typed_dict_def, typed_dict_ignores) in (
+        ("class T(TypedDict):\n    x: int\nclass U(T, total=False):\n    y: int\nclass V(U):\n    z: int\n", 3),
+        ("class T[A](TypedDict):\n    x: A\nclass U(T[int]):\n    y: int\n", 2),
+        ("class T(TypedDict):\n    x: int\nclass U(list[T], key=T):\n    y: int\nclass T:\n    z: int\nclass V(T):\n    z: int\n", 1),
+        ("class T(NamedTuple):\n    x: int\nclass U(T):\n    y: int\n", 1),
+    ):
+        typed_dict_out = parse("from typing import *\n" + typed_dict_def, "block")
+        assert typed_dict_out.count("if not TYPE_CHECKING:  # type: ignore\n") == typed_dict_ignores, typed_dict_out
     class_in_func_lazy = parse("def f(T):\n    class C:\n        x: T\n    return C", "block")
     assert '_coconut_lazy_annotate_namespace(_coconut.locals(), _coconut.globals(), {"T": lambda: T})' in class_in_func_lazy
     assert "x: int = 1\n_coconut_lazy_annotate_namespace(_coconut.globals(), _coconut.globals())" in parse("x: int = 1", "block")

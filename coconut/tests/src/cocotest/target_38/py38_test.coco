@@ -51,6 +51,8 @@ class Framed(NamedTuple):
     width: int = 1
 class FramedDict(TypedDict):
     shape: HasArea &: HasLabel
+class CaptionedDict(FramedDict, total=False):
+    caption: str?
 @dataclass
 class Exhibit[T]:
     held: Holds[T] &: HasLabel
@@ -64,6 +66,7 @@ def intersections_in_classes_test() -> bool:
     gallery: Gallery = PictureGallery()
     framed = Framed(Picture())
     framed_dict = FramedDict(shape=Picture())
+    captioned_dict = CaptionedDict(shape=Picture(), caption="a caption")
     exhibit = Exhibit(Picture())
     tour = Exhibit.Tour("me", Picture())
     if TYPE_CHECKING:
@@ -71,6 +74,7 @@ def intersections_in_classes_test() -> bool:
         assert_type(gallery.hold(Picture()), int)
         assert_type(framed.shape.area, float)
         assert_type(framed_dict["shape"].label, str)
+        assert_type(captioned_dict["shape"].label, str)
         assert_type(exhibit.held.held, int)
         assert_type(exhibit.held.label, str)
         assert_type(tour.shapes[0].area, float)
@@ -83,6 +87,7 @@ def intersections_in_classes_test() -> bool:
     assert gallery.add(gallery.best, Picture()) == Picture() and gallery.hold(Picture()) == 1
     assert list(Medium) == [Medium.OIL, Medium.INK] and Medium.INK.describe(Picture()) == "INK picture"
     assert framed == (Picture(), 1) and framed_dict == {"shape": Picture()} and tour.shapes == (exhibit.held,)
+    assert captioned_dict == {"shape": Picture(), "caption": "a caption"}
     for cls in (Gallery, PictureGallery, Medium, Framed, FramedDict, Exhibit.Tour):
         assert not [name for name in vars(cls) if "protocol_intersection" in name], (cls, vars(cls))
     assert PictureGallery.labels_of([Picture()]) == PictureGallery.best_labels == ["picture"]
