@@ -4475,6 +4475,18 @@ class TestShell(unittest.TestCase):
                     check_type_errors=False,
                     expect_retcode=1,
                 )
+
+                # t-strings should have types when checking for a version of Python that only has the backport of them too
+                #  (and the only error should be the one in the Coconut code, not any in Coconut's stubs)
+                tstring_coco = os.path.join(mypy_dir, "mypy_tstring_test.coco")
+                with open(tstring_coco, "w") as tstring_file:
+                    tstring_file.write("x = t\"{1} + {2}\"\nparts: tuple[str, ...] = x.strings\n\ny: str = x\n")
+                stdout, stderr, retcode = call_output(
+                    ["coconut", tstring_coco, "--force", "--mypy", "--python-version", "3.13", "--cache-dir", os.path.join(mypy_dir, ".mypy_cache")],
+                    color=False,
+                )
+                output = "".join(stdout + stderr)
+                assert "mypy_tstring_test.coco:4: error:" in output and "Found 1 error" in output, output
             finally:
                 shutil.rmtree(mypy_dir)
 

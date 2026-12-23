@@ -14,6 +14,7 @@ Description: MyPy stub file for __coconut__._coconut.
 
 import sys
 import typing as _t
+from typing_extensions import ParamSpec as _ParamSpec
 
 import collections as _collections
 import copy as _copy
@@ -60,7 +61,7 @@ else:
     import trollius as _asyncio  # type: ignore
 
 # (async_generator has no type information, and the async functions it decorates look like coroutines rather than async generators)
-_async_generator_P = _t.ParamSpec("_async_generator_P")
+_async_generator_P = _ParamSpec("_async_generator_P")
 class _async_generator:
     @staticmethod
     def async_generator(coroutine_maker: _t.Callable[_async_generator_P, _t.Awaitable[_t.Any]]) -> _t.Callable[_async_generator_P, _t.AsyncGenerator[_t.Any, _t.Any]]: ...
@@ -70,9 +71,11 @@ class _async_generator:
 # (the optional dependencies below only fail to import when they aren't installed, so their ignores are often unused)
 
 if sys.version_info >= (3, 14):
-    import string.templatelib as _tstr
+    # (MyPy can be told to check for Python 3.14 when its own types for the standard library are too old to have this)
+    import string.templatelib as _tstr  # type: ignore[import, unused-ignore]
 else:
-    _tstr = ...
+    # (what t-strings compile to here is the backport's Template)
+    import tstr as _tstr  # type: ignore[import, unused-ignore]
 
 try:
     import numpy as _numpy  # type: ignore[import, unused-ignore]
@@ -241,7 +244,7 @@ class _DefaultedDataType(_t.Protocol):
     _coconut_data_defaults: _t.Mapping[int, None]
 _T_data = _t.TypeVar("_T_data", bound=_t.Type[_DataType])
 _T_cls = _t.TypeVar("_T_cls", bound=type)
-_P_cls = _t.ParamSpec("_P_cls")
+_P_cls = _ParamSpec("_P_cls")
 # match_class(cls, cls) gives the class to match against in the code that only type checkers see, which
 #  is Any when Python's class patterns would match differently than Coconut's or wouldn't work at all:
 #  for data types with a starred field (whose positional patterns match their elements instead), for
