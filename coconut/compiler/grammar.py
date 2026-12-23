@@ -125,6 +125,7 @@ from coconut.compiler.util import (
     disallow_keywords,
     regex_item,
     LastIndentedBlock,
+    FirstOnLine,
     TypeExprKeyword,
     stores_loc_item,
     invalid_syntax,
@@ -2292,7 +2293,12 @@ class Grammar(object):
         type_params = Group(lbrack.suppress() + tokenlist(type_param, comma) + rbrack.suppress())
 
         type_alias_stmt = Forward()
-        type_alias_stmt_ref = keyword("type").suppress() + outer_setname + Optional(type_params) + equals.suppress() + typedef_test
+        type_alias_stmt_ref = (
+            # (a subscript without an = after it is part of a type expression, as in 'type list[int] |> f', so it shouldn't be
+            #  handled as type parameters)
+            ~regex_item(r"type\s+\w+\s*\[(?:[^\[\]]|\[(?:[^\[\]]|\[[^\[\]]*\])*\])*\]\s*(?!\s|=(?!=))")
+            + keyword("type").suppress() + outer_setname + Optional(type_params) + equals.suppress() + typedef_test
+        )
 
         await_expr = Forward()
         await_expr_ref = keyword("await").suppress() + atom_item
@@ -2709,15 +2715,14 @@ class Grammar(object):
         typedef_ellipsis <<= _typedef_ellipsis
         typedef_op_item <<= _typedef_op_item
 
-        unsafe_type_expr = Forward()
-        _typedef_test, type_expr_typedef, _lambda_arrow, _type_expr = disable_inside(
+        _typedef_test, type_expr_typedef, _lambda_arrow = disable_inside(
             (unsafe_typedef_test, _type_expr_typedef),
             unsafe_lambda_arrow,
-            unsafe_type_expr,
         )
         typedef_test_ref = _typedef_test
-        unsafe_type_expr_ref = TypeExprKeyword() + type_expr_typedef
-        type_expr <<= _type_expr
+        # (in xonsh, a line that starts with type is a command to pass through, since type is one on Windows)
+        xonsh_type_command = Forward()
+        type_expr_ref = ~xonsh_type_command + TypeExprKeyword() + type_expr_typedef
         # (checked first since a lambda arrow is tried wherever a lambda could start and after the parameters of
         #  every lambda without a keyword, which are just names, and is almost never there)
         lambda_arrow <<= FollowedBy(regex_item(r"[=-]>|[\u21d2\u2192]")) + _lambda_arrow
@@ -2764,10 +2769,11 @@ class Grammar(object):
         )
         class_star_subscript <<= _class_star_subscript
         classlist = Forward()
-        classlist_ref = Group(
+        unchecked_classlist = Group(
             Optional(class_function_call_tokens)
             + ~equals,  # don't match class destructuring assignment
         )
+        classlist_ref = Forward()
         class_suite = suite | attach(newline, class_suite_handle)
         classdef_ref = (
             Optional(decorators, default="")
@@ -3822,7 +3828,8 @@ class Grammar(object):
             )) + rparen.suppress()
         ))
         inherit_testlist = Forward()
-        inherit_testlist_ref = testlist
+        unchecked_inherit_testlist = testlist
+        inherit_testlist_ref = Forward()
         data_inherit = Optional(keyword("from").suppress() + inherit_testlist)
         # (assemble_data gives the first statement of a complex body its line number)
         data_suite = Group(
@@ -4127,15 +4134,17 @@ class Grammar(object):
             unsafe_impl_call_ref,
         )
         impl_call_ref <<= _impl_call_ref
-        _xonsh_parser, _xonsh_exec_parser, _anything_stmt, _xonsh_command = disable_outside(
+        _xonsh_parser, _xonsh_exec_parser, _anything_stmt, _xonsh_command, _xonsh_type_command = disable_outside(
             (unsafe_xonsh_parser, unsafe_xonsh_exec_parser),
             unsafe_anything_stmt,
             unsafe_xonsh_command,
+            FirstOnLine(),
         )
         xonsh_parser = StartOfStrGrammar(_xonsh_parser)
         xonsh_exec_parser = StartOfStrGrammar(_xonsh_exec_parser)
         anything_stmt <<= _anything_stmt
         xonsh_command <<= _xonsh_command
+        xonsh_type_command <<= _xonsh_type_command
 
 # end: MAIN GRAMMAR
 # -----------------------------------------------------------------------------------------------------------------------

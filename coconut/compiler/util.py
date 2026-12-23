@@ -2518,6 +2518,17 @@ class LastIndentedBlock(ScannedToken):
         return (loc if end is not None and instring.startswith(closeindent, end) else None), furthest_loc
 
 
+class FirstOnLine(ScannedToken):
+    """PyParsing token that matches, without consuming anything, where there's nothing but indentation before it on its line."""
+
+    def __init__(self):
+        super(FirstOnLine, self).__init__("start of line")
+
+    def find_end(self, instring, loc):
+        """Get (loc if there's nothing before it on its line else None, how far in instring that depended on)."""
+        return (None if instring[instring.rfind("\n", 0, loc) + 1:loc].strip(" \t\f" + openindent + closeindent) else loc), loc
+
+
 class TypeExprKeyword(ScannedToken):
     """PyParsing token for the type at the start of a type expression (type <type>).
 
@@ -4605,6 +4616,9 @@ class TypeSyntaxConverter(object):
     #  'x: <type> = ...', 'def f() -> <type>:', 'List[<type>, ...]', '(<type>; ...)', or 'T <: <type>')
     safe_before = (("open", "("), ("open", "["), ("sep", ","), ("sep", ";"), ("op", ":"), ("op", "->"), ("op", "="), ("op", "<:"))
     safe_after = (("close", ")"), ("close", "]"), ("sep", ","), ("sep", ";"), ("op", ":"), ("op", "="))
+    # (what can come after a type that binds more tightly to part of it, for a type expression, as in 'type <type> if ...', which
+    #  can have any ordinary code after it)
+    unsafe_after_type_expr = (("op", "|"), ("op", "?"), ("open", "["), ("op", "$"), ("op", "->"), ("op", "&:"))
     converted_forms = ("Callable", "Optional", "Union", "Tuple", "Sequence", "Iterable")
 
     def __init__(self, code, resolve):
@@ -4699,7 +4713,11 @@ class TypeSyntaxConverter(object):
             before = self.tokens[i - 1][:2] if i > start else None
             after = self.tokens[close_i + 1][:2] if close_i + 1 < stop else None
             or_op = ("op", "|") if prec == "or" else None
-            if not (before is None or before in self.safe_before or before == or_op) or not (after is None or after in self.safe_after or after == or_op):
+            in_type_expr = before == ("name", "type")
+            if (
+                not (before is None or in_type_expr or before in self.safe_before or before == or_op)
+                or not (after is None or after in self.safe_after or after == or_op or in_type_expr and after not in self.unsafe_after_type_expr)
+            ):
                 converted = "(" + converted + ")"
         return converted, close_i + 1
 
