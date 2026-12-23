@@ -16918,7 +16918,9 @@ else:
 
         define_type_expr()
         self.when_expr_setnames_known(name, contexts, close_over_names)
-        return "_coconut.Annotated[" + self.wrap_typedef(typedef, for_py_typedef=False, duplicate=True, always_wrap=True) + ", " + name + "]"
+        # (Pyright doesn't accept an Annotated type that has a typing.Tuple in it for a TypeForm, but does accept one that has a tuple)
+        checked_typedef = typedef.replace("_coconut.typing.Tuple[", "_coconut.tuple[")
+        return "_coconut.Annotated[" + self.wrap_typedef(checked_typedef, for_py_typedef=False, duplicate=True, always_wrap=True) + ", " + name + "]"
 
     def where_item_handle(self, tokens):
         """Manage where items."""

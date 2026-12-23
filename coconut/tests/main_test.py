@@ -2764,6 +2764,11 @@ def decode[A](tp: TypeForm[A], x: object) -> A = typing.cast(typing.Any, x)
 num: float = decode(Num, 1)
 opt: int? = decode(type int?, 1)
 bad_opt: int = decode(type int?, 1)  # ERR
+dec_pair: (int; str) = decode(type (int; str), (1, "a"))
+bad_dec_pair: (int; int) = decode(type (int; str), (1, "a"))  # ERR
+dec_pairs: (int; (str; ...))[] = decode(type (int; (str; ...))[], [(1, ("a", "b"))])
+bad_dec_pairs: int = decode(type (int; (str; ...))[], [])  # ERR
+dec_empty: (;) = decode(type (;), ())
 def prepend[*Ts](x: (*Ts;)) -> (int; *Ts):
     raise NotImplementedError
 prepended: (int; str; str) = prepend(("a", "b"))

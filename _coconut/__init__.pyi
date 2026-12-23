@@ -399,8 +399,8 @@ sorted = _builtins.sorted
 str = _builtins.str
 sum = _builtins.sum
 super = _builtins.super
-# (MyPy's --disallow-any-generics, which --strict turns on, sees an alias of tuple as a tuple without type arguments)
-tuple = _builtins.tuple  # type: ignore[type-arg, unused-ignore]
+# (MyPy sees an alias of tuple as a tuple without type arguments, which can't be given any, and which --strict disallows)
+from builtins import tuple as tuple
 zip = _builtins.zip
 vars = _builtins.vars
 repr = _builtins.repr
