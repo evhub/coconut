@@ -380,7 +380,7 @@ from coconut.compiler.util import (
     current_pattern_start,
     same_line,
     is_same_bracket_level,
-    has_nested_async_comp,
+    get_comp_async_kind,
     async_or_await_regex,
     assignment_expr_target_regex,
     split_comp_targets,
@@ -471,6 +471,10 @@ from coconut.compiler.header import (
 #  '`_coconut_op_U2295`' for '\u2295', with the hex code points of its characters as group 2
 custom_op_name_re = lazy_regex(r"(?<!\w)(`)?" + custom_op_var + r"((?:_U[0-9a-f]+)+)(?(1)`)(?!\w)")
 
+
+# a condition that's always true, but has an await in it, which (as with any await in it) is what makes a comprehension
+#  asynchronous (it isn't one that's constant, since what never runs in one of those can be removed before that)
+always_true_await = "_coconut_sentinel or await _coconut_sentinel"
 
 # (the parameters of a pattern-matching function that isn't in a class; see Compiler.match_func_first_arg)
 match_args_paramdef = "*{match_to_args_var}, **{match_to_kwargs_var}".format(
@@ -11743,16 +11747,16 @@ raise {raise_from_var}
                 from_expr=from_expr,
             )
 
-    def check_nested_async_comp(self, original, loc, elem, comp):
-        """Check for asynchronous comprehensions nested inside non-asynchronous comprehensions (Python 3.11).
+    def check_await_in_comp(self, original, loc, elem, comp):
+        """Check for an await in the scope of the comprehension with the given (compiled) element and clauses (Python 3.6).
         Returns an error to return if there is one, otherwise None."""
-        if self.target_info < (3, 11) and has_nested_async_comp(self.with_f_str_exprs(elem), self.with_f_str_exprs(comp)):
+        if self.target_info == (3, 5) and get_comp_async_kind(self.with_f_str_exprs(elem + " " + comp)) == "own":
             return self.raise_or_wrap_error(
                 CoconutTargetError,
-                "found Python 3.11 asynchronous comprehension nested inside a non-asynchronous comprehension",
+                "found Python 3.6 await in a comprehension",
                 original,
                 loc,
-                target="311",
+                target="36",
             )
         return None
 
@@ -11820,7 +11824,15 @@ raise {raise_from_var}
             #  that its pattern uses; dictionary comprehensions are always compiled to generator expressions there)
             elem_var = self.get_temp_var("match_comp_elem", loc)
             elems, comp = [elem_var], "for " + elem_var + " in (" + elems[0] + " " + comp + ")"
-        return elems, comp
+        return elems, self.allow_nested_async_comps(": ".join(elems), comp)
+
+    def allow_nested_async_comps(self, elem, comp):
+        """Get the given (compiled) clauses of the comprehension with the given element such that there can be asynchronous
+        comprehensions in it. That makes a comprehension asynchronous itself on Python 3.11+, but before that, it's an error
+        unless the comprehension has an await of its own, so this gives it one that never runs."""
+        if (3, 6) <= self.target_info < (3, 11) and get_comp_async_kind(self.with_f_str_exprs(elem + " " + comp)) == "nested":
+            return comp + " if " + always_true_await
+        return comp
 
     def close_over_comp_names(self, loc, func_name, define_func, item_clause, comp):
         """Have the function with the given name, which matches a pattern of the comprehension with the given (compiled)
@@ -11926,7 +11938,7 @@ raise {raise_from_var}
     def normal_comp_expr_handle(self, original, loc, tokens):
         """Process standard list/set/generator comprehensions."""
         elem, comp = tokens
-        err = self.check_nested_async_comp(original, loc, elem, comp)
+        err = self.check_await_in_comp(original, loc, elem, comp)
         if err is None:
             err = self.check_stored_lambdas(original, loc, [elem], comp)
         if err is not None:
@@ -11937,7 +11949,7 @@ raise {raise_from_var}
     def normal_dict_comp_handle(self, original, loc, tokens):
         """Process standard dictionary comprehension."""
         key, val, comp = tokens
-        err = self.check_nested_async_comp(original, loc, key + ": " + val, comp)
+        err = self.check_await_in_comp(original, loc, key + ": " + val, comp)
         if err is None:
             err = self.check_stored_lambdas(original, loc, [key, val], comp)
         if err is not None:
@@ -11958,7 +11970,9 @@ raise {raise_from_var}
     def unpack_comp_expr_handle(self, original, loc, tokens):
         """Process PEP 798 iterable unpacking in list/set/generator comprehensions."""
         item, comp = tokens
-        err = self.check_stored_lambdas(original, loc, [item], comp)
+        err = self.check_await_in_comp(original, loc, item, comp)
+        if err is None:
+            err = self.check_stored_lambdas(original, loc, [item], comp)
         if err is not None:
             return err
         (item,), comp = self.finish_comp(loc, [item], comp)
@@ -15854,7 +15868,8 @@ for {match_to_var} in {item}:
             guard_var = self.get_temp_var("caught_exc", self.loc_in_context(loc))
         caught = "_coconut_caught(" + types + ")"
         if self.target.startswith("3"):
-            caught_if = "[(" + guard_var + ", " + guard + ") for " + guard_var + " in " + caught + "]"
+            guard_elem = "(" + guard_var + ", " + guard + ")"
+            caught_if = "[" + guard_elem + " " + self.allow_nested_async_comps(guard_elem, "for " + guard_var + " in " + caught) + "]"
         else:
             caught_if = caught + ", lambda " + guard_var + ": " + guard
         # (functions in the guard couldn't see the exception if it were in the scope of a class body)

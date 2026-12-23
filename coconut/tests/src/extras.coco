@@ -4647,9 +4647,46 @@ found undefined name 'न\u094dx' (use explicit '\\न\u094dx' syntax to bypass)
     # TypeVarTuple defaults are only Unpacked when they're starred
     assert "TypeVarTuple(\"_coconut_typevar_Ts_0\", default='int')" in parse("def f[*Ts = int](): pass")
     assert "default=_coconut.typing.Unpack['tuple[int]']" in parse("def f[*Ts = *tuple[int]](): pass")
-    # async comprehensions nested in non-async comprehensions need Python 3.11 (except in the first iterable)
-    assert_raises(-> parse("async def f(a, b):\n    return [[i async for i in a] for j in b]"), CoconutTargetError, err_has="--target 3.11")
-    assert parse("async def f(z):\n    return [x for x in [y async for y in z]]")
+    # before Python 3.11, a comprehension has to have an await of its own for there to be an async comprehension in it (other
+    #  than in its first iterable, which isn't in its scope), which includes one that's only async because it has an await
+    never_awaits = " if _coconut_sentinel or await _coconut_sentinel"
+    for comp_target in ("3.6", "3.8", "3.10", "3.11"):
+        setup(line_numbers=False, target=comp_target)
+        for nested_comp, needs_await in (
+            ("[[i async for i in a] for j in b", True),
+            ("[[await i for i in a] for j in b", True),
+            ("[x for j in b for x in [await i for i in j]", True),
+            ("[x for x in b if [i for i in x if await i]", True),
+            ("[{i for i in x for k in await i} for x in b", True),
+            ("[f({await i: 1 for i in x}) for x in b", True),
+            ("([await i for i in x] for x in b", True),
+            ("[[x for x in [await i for i in a]] for j in b", True),
+            ("[[y async for y in (await i for i in x)] for x in b", True),
+            ("[y for y in [await i for i in b]", False),
+            ("[y for y in [i async for i in b]", False),
+            ("[await y for y in b", False),
+            # (one that already has its own doesn't need another)
+            ("[[await i for i in x] for x in b if await x", False),
+            ("[[await i for i in x] async for x in b", False),
+            ("[[await i for i in await x] for x in b", False),
+            # (generator expressions with an await are asynchronous generators, which anything can have in it)
+            ("[(await i for i in x) for x in b", False),
+            ("[(i async for i in x) for x in b", False),
+            ("[f(await i for i in x) for x in b", False),
+            ("[(x, async def => [await i for i in x]) for x in b", False),
+        ):
+            nested_out = parse("async def f(a, b):\n    return " + nested_comp + (")" if nested_comp.startswith("(") else "]"), "block")
+            assert nested_out.count(never_awaits) == int(needs_await and comp_target != "3.11"), (comp_target, nested_comp, nested_out)
+    setup(line_numbers=False, target="3.9")
+    assert parse("async def f(a, b):\n    return [[[await i for i in a] for k in b] for j in b]", "block").count(never_awaits) == 2
+    assert "in b" + never_awaits + " for _coconut_unpack_item_0 in [await i for i in x]]" in parse("async def f(b):\n    return [*[await i for i in x] for x in b]", "block")
+    assert "in _coconut_caught(A)" + never_awaits + "]) as e:\n" in parse("async def f(y):\n    try: pass\n    except A as e if [await x for x in y]: pass", "block")
+    #  (Python 3.5 doesn't allow await in comprehensions at all)
+    setup(line_numbers=False, target="3.5")
+    for await_comp in ("[await y for y in x]", "[y for y in x if await y]", "[*await y for y in x]", "{**await y for y in x}", "{await y: 1 for y in x}", "(await y for y in x)"):
+        assert_raises(-> parse("async def f(x):\n    return " + await_comp), CoconutTargetError, err_has="found Python 3.6 await in a comprehension (pass --target 3.6 to fix)")
+    assert parse("async def f(x):\n    return [y for y in await x], [async def => await y for y in x]")
+    setup(line_numbers=False, target="3.8")
     # lazy lists can't be asynchronous, and none of a lazy list comprehension is evaluated in the function it's in
     for async_comp in ["await g(x) for x in xs", "x async for x in xs", "x for x in await xs", "x for x in xs if await x"]:
         assert_raises(-> parse("async def f(xs):\n    return (| " + async_comp + " |)"), CoconutSyntaxError, err_has="lazy lists can't be asynchronous")
@@ -4703,7 +4740,7 @@ found undefined name 'न\u094dx' (use explicit '\\न\u094dx' syntax to bypass)
         assert_raises(-> parse_f_str("def f(x):\n    return [y for y in x.y ?? f'{(yield x)}']"), CoconutSyntaxError, err_has="'yield' can't be used with the None-coalescing operator here")
         assert "tco" not in parse_f_str("def f(g):\n    f'{(yield 1)}'\n    return g()")
     setup(line_numbers=False, target="3.8")
-    assert_raises(-> parse("async def f(a, b):\n    return [f'{[i async for i in a]}' for j in b]"), CoconutTargetError, err_has="--target 3.11")
+    assert "for j in b" + never_awaits + "]" in parse("async def f(a, b):\n    return [f'{[i async for i in a]}' for j in b]")
     # a guard on an except clause is evaluated while Python is looking for a clause that handles the exception (in a list
     #  comprehension, which awaits and assigns names in the scope that it's in, except where Python 2 has to be supported)
     guarded = parse("try: pass\nexcept A, B as e if e.x:\n    pass", "block")

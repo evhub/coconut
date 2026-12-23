@@ -497,7 +497,7 @@ Finally, while Coconut will try to compile Python-3-specific syntax to its unive
 
 - the `nonlocal` keyword,
 - keyword-only function parameters (use [pattern-matching function definition](#pattern-matching-functions) for universal code),
-- `async` and `await` statements (requires a specific target; Coconut will attempt different [backports](#backports) based on the targeted version),
+- `async` and `await` statements (requires a specific target; Coconut will attempt different [backports](#backports) based on the targeted version), and `async for` and `await` in comprehensions (requires `--target 3.6`; as on Python 3.11 and above, the comprehensions can be nested in ordinary ones),
 - `:=` assignment expressions (requires `--target 3.8`),
 - positional-only function parameters (use [pattern-matching function definition](#pattern-matching-functions) for universal code) (requires `--target 3.8`),
 - starred subscripts that also contain slices, such as `a[*x, 1:2]` (requires `--target 3.11`; starred subscripts without slices, such as `a[x, *y]`, work on any target, since they're equivalent to `a[(x, *y)]`), and

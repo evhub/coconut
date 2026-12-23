@@ -4089,17 +4089,43 @@ def stored_lambdas(code):
     return [stored for item in items for stored in stored_lambdas(item)]
 
 
-def has_nested_async_comp(elem, comp):
-    """Determine if the comprehension with the given element and clauses (both compiled) isn't
-    itself asynchronous but has an asynchronous comprehension nested inside it anywhere other
-    than its first iterable (which is evaluated outside of it), which requires Python 3.11."""
-    own_clauses, nested_clauses = find_comp_clauses(comp)
-    if any(is_async for _, is_async, _ in own_clauses):
-        return False
-    first_iter_start, first_iter_end = find_first_comp_iterable(own_clauses, comp) or (0, 0)
-    if any(is_async and not first_iter_start <= loc < first_iter_end for _, is_async, loc in nested_clauses):
-        return True
-    return any(match.group(1).startswith("async") for match in comp_clause_regex.finditer(elem))
+def enclosing_comp_start(code, loc):
+    """Find the opening bracket of the innermost comprehension in the given compiled code that the given index in the code is
+    in the scope of, which its first iterable isn't, or None if there isn't one."""
+    depth = 0
+    for i in range(loc - 1, -1, -1):
+        if code[i] in close_chars:
+            depth += 1
+        elif code[i] in open_chars:
+            depth -= 1
+            if depth < 0:
+                depth = 0
+                inside = code[i + 1:split_at_top_level(code, "", start=i + 1, stop_at=close_chars)[1]]
+                own_clauses = find_comp_clauses(inside)[0]
+                if any(kwd == "for" for kwd, _, _ in own_clauses):
+                    iter_start, iter_end = find_first_comp_iterable(own_clauses, inside)
+                    if not iter_start <= loc - (i + 1) < iter_end:
+                        return i
+                loc = i
+    return None
+
+
+def get_comp_async_kind(comp):
+    """Determine whether the comprehension with the given (compiled) element and clauses is asynchronous because of an await or
+    async for of its own ("own"), only because of an asynchronous comprehension in it ("nested"), which makes it asynchronous
+    on Python 3.11+ but is an error before that, or not at all (None).
+
+    A generator expression in it with an await or async for of its own is an asynchronous generator on any version, which
+    doesn't make what it's in asynchronous. (Lambdas can't have an await or async for outside of one of those.)"""
+    kind = None
+    code = "[" + comp + "]"
+    for match in async_or_await_regex.finditer(code):
+        start = enclosing_comp_start(code, match.start())
+        if start == 0:
+            return "own"
+        elif start is not None and code[start] != "(" and enclosing_comp_start(code, start) == 0:
+            kind = "nested"
+    return kind
 
 
 def split_at_top_level(text, seps, start=0, stop_at=None):
