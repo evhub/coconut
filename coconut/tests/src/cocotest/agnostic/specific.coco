@@ -497,6 +497,28 @@ def py310_spec_test() -> bool:
     if sys.version_info < (3, 14):
         assert nested.interpolations[0].expression == " outer_z", nested
 
+    # t-strings with expressions whose code goes before the statement
+    before_xs = [1, 2]
+    before = t"{before_xs matches [_, _]} {(def (a) -> b = a; b)(before_xs)!s:>{(def () -> 8)()}}{{{*before_xs, 3}"
+    assert isinstance(before, type(template)), before
+    assert before.strings == ("", " ", "{", ""), before
+    assert [(i.value, i.expression, i.conversion, i.format_spec) for i in before.interpolations] == [
+        (True, "before_xs matches [_, _]", None, ""),
+        ([1, 2], "(def (a) -> b = a; b)(before_xs)", "s", ">8"),
+        ((1, 2, 3), "*before_xs, 3", None, ""),
+    ], before
+    raw_before = rt"a\{(def () -> before_xs)()}\n"
+    assert raw_before.strings == ("a\\", "\\n") and raw_before.values == ([1, 2],), raw_before
+
+    # t-strings with format specs that are nested twice, or that have named characters in them
+    deep = t"\N{BULLET}{1!r:a{2:{3}}{4:>{(def () -> 3)()}}b{5}}{6:\N{BULLET}>{7}}\N{BULLET}{8:\N{BULLET}<9}"
+    assert deep.strings == ("\u2022", "", "\u2022", ""), deep
+    assert [(i.value, i.conversion, i.format_spec) for i in deep.interpolations] == [
+        (1, "r", "a  2  4b5"),
+        (6, None, "\u2022>7"),
+        (8, None, "\u2022<9"),
+    ], deep
+
     return True
 
 

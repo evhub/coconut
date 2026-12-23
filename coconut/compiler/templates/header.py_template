@@ -147,7 +147,7 @@ class _coconut{object}:{COMMENT.EVERYTHING_HERE_MUST_BE_COPIED_TO_STUB_FILE}
 {maybe_bind_lru_cache}{import_copyreg}
 {import_asyncio}
     async_generator = _coconut_lazy_module("async_generator", on_import=lambda async_generator: _coconut_register_async_generator(async_generator))
-    tstr = _coconut_lazy_module("tstr")
+{import_tstr}
 {import_pickle}
 {import_OrderedDict}
 {import_collections_abc}
@@ -613,7 +613,7 @@ class _coconut_base_FunctionMatchError(MatchError):
             {_coconut_}MatchError.__init__(self, *self.args[:2])
         # (not object.__getattribute__, which on Python 2 is that of Coconut's own object class, which PyPy only lets take instances of it)
         return _coconut.Exception.__getattribute__(self, name)
-_coconut_tuple, _coconut_FunctionType, _coconut_MethodType = _coconut.tuple, _coconut.types.FunctionType, _coconut.types.MethodType{COMMENT.faster_to_look_up_in_the_functions_below_which_run_for_every_tail_call}
+_coconut_tuple, _coconut_FunctionType, _coconut_MethodType, _coconut_BuiltinFunctionType, _coconut_functools_partial = _coconut.tuple, _coconut.types.FunctionType, _coconut.types.MethodType, _coconut.types.BuiltinFunctionType, _coconut.functools.partial{COMMENT.faster_to_look_up_in_the_functions_below_which_run_for_every_tail_call}
 def _coconut_tail_call(_coconut_func, *args, **kwargs):
     """Make a tail call of _coconut_func, for the loop of the tail call optimized function that it's returned to to make.
 
@@ -644,9 +644,9 @@ def _coconut_tail_call_of(func):
 
     That's a function that returns a tail call of func, for the loop of the tail call optimized function to make in its place,
     if func can return tail calls itself (it's a tail call optimized function, a pattern-matching function defined with
-    addpattern, or a method of one), and func itself otherwise, since then making the tail call would only call func from
-    that loop (the frame of the tail call optimized function stays on the stack while it runs, as it would if the function
-    weren't tail call optimized).
+    addpattern, a method or partial of one, or a composition that ends with one), and func itself otherwise, since then
+    making the tail call would only call func from that loop (the frame of the tail call optimized function stays on the
+    stack while it runs, as it would if the function weren't tail call optimized).
 
     The tail calls of a tail call optimized function call the function that it wraps, rather than starting another loop. Those
     are exactly the functions with _coconut_tco_code, and what makes their tail calls is read from their closure, since decorators
@@ -656,6 +656,8 @@ def _coconut_tail_call_of(func):
         if func.__code__ is not _coconut_tco_code:
             return func
         return func.__closure__[_coconut_tco_tail_caller_cell].cell_contents
+    if func_type is _coconut_type or func_type is _coconut_BuiltinFunctionType:
+        return func
     if func_type is _coconut_MethodType:
         method_func = func.__func__
         method_func_type = _coconut_type(method_func)
@@ -670,6 +672,14 @@ def _coconut_tail_call_of(func):
         return tail_caller if func.__self__ is None else _coconut_MethodType(tail_caller, func.__self__){COMMENT.unbound_methods_on_py2_have_no_self}
     if func_type is _coconut_base_pattern_func:
         return func._coconut_tail_caller
+    if func_type is _coconut_partial or func_type is _coconut_functools_partial:
+        tail_caller = _coconut_tail_call_of(func.func)
+        return func if tail_caller is func.func else _coconut_functools_partial(tail_caller, *func.args, **func.keywords)
+    if func_type is _coconut_complex_partial:
+        return func if _coconut_tail_call_of(func.func) is func.func else func._coconut_tail_caller
+    if func_type is _coconut_base_compose and func._coconut_func_infos:
+        last_func = func._coconut_func_infos[-1][0]
+        return func if _coconut_tail_call_of(last_func) is last_func else func._coconut_tail_caller
     return func
 def _coconut_is_reiterable(iterable):
     """Whether iterable is known to give the same items every time it's iterated over."""
@@ -1142,7 +1152,14 @@ class _coconut_base_compose(_coconut_compostion_baseclass):
             for f in plain_funcs:
                 arg = f(arg)
             return arg
-        for f, stars, none_aware in _coconut_self._coconut_func_infos:
+        return _coconut_self._coconut_call_funcs(_coconut_self._coconut_func_infos, arg)
+    def _coconut_tail_caller(_coconut_self, *args, **kwargs):{COMMENT.what_a_tail_call_of_this_composition_calls_see_coconut_tail_call_of}
+        func_infos = _coconut_self._coconut_func_infos
+        last_func, stars, none_aware = func_infos[-1]
+        return _coconut_self._coconut_call_funcs(func_infos[:-1] + ((_coconut_tail_call_of(last_func), stars, none_aware),), _coconut_self._coconut_func(*args, **kwargs))
+    def _coconut_call_funcs(_coconut_self, func_infos, arg):
+        """Call the functions with the given infos on arg in order."""
+        for f, stars, none_aware in func_infos:
             if none_aware and arg is None:
                 return arg
             if stars == 0:
@@ -3740,6 +3757,13 @@ class _coconut_complex_partial(_coconut_base_callable):
         right_arg = _coconut_self._right_arg
         if right_arg is not _coconut_sentinel and _coconut.len(args) == 1 and not kwargs and not _coconut_self.keywords:
             return _coconut_self.func(args[0], right_arg)
+        callargs, callkwargs = _coconut_self._coconut_call_args(args, kwargs)
+        return _coconut_self.func(*callargs, **callkwargs)
+    def _coconut_tail_caller(_coconut_self, *args, **kwargs):{COMMENT.what_a_tail_call_of_this_partial_calls_see_coconut_tail_call_of}
+        callargs, callkwargs = _coconut_self._coconut_call_args(args, kwargs)
+        return _coconut_tail_call_of(_coconut_self.func)(*callargs, **callkwargs)
+    def _coconut_call_args(_coconut_self, args, kwargs):
+        """Get the (args, kwargs) to call func with when this is called with the given ones."""
         callargs = []
         argind = 0
         for i in _coconut.range(_coconut_self._arglen):
@@ -3762,7 +3786,7 @@ class _coconut_complex_partial(_coconut_base_callable):
         callargs += args[argind:]
         callkwargs = _coconut_self.keywords.copy()
         callkwargs.update(kwargs)
-        return _coconut_self.func(*callargs, **callkwargs)
+        return callargs, callkwargs
     def __repr__(self):
         args = []
         for i in _coconut.range(self._arglen):

@@ -2499,11 +2499,30 @@ def block_children(lines, k):
     return children
 
 
+def parent_line(lines, k):
+    """Get the index in lines (see logical_lines) of the line whose block lines[k] is in, or None."""
+    for parent_k in range(k - 1, -1, -1):
+        if len(lines[parent_k][0]) < len(lines[k][0]):
+            return parent_k
+    return None
+
+
+def is_match_expr_clause(tokens, lines, k):
+    """Whether the logical line lines[k] of tokens (see logical_lines) is a case or else of a match expression."""
+    parent_k = parent_line(lines, k)
+    return (
+        tokens[lines[k][1]].text in ("case", "else")
+        and parent_k is not None
+        and is_match_expr_header(tokens, lines, parent_k)
+    )
+
+
 def is_match_expr_header(tokens, lines, k):
     """Whether the logical line lines[k] of tokens (see logical_lines) is the first line of a match expression: a
-    'match <value>:' after the '=' of an assignment (including of an assignment function, as in 'def f(x) = match x:')
-    or after a 'return', or a 'match <value>:' block that's the last thing in the block of an assignment function (or of a
-    'case def' case with an '='), with 'case's in its block."""
+    'match <value>:' after the '=' of an assignment (including of an assignment function, as in 'def f(x) = match x:'),
+    after a 'return', or as the result of a case of another match expression, or a 'match <value>:' block that's the last
+    thing (other than a 'where:' for it) in the block of an assignment function, of a 'case def' case with an '=', or of
+    a case of another match expression, with 'case's in its block."""
     indent, first, last = lines[k]
     if tokens[last].kind != COLON:
         return False
@@ -2518,7 +2537,11 @@ def is_match_expr_header(tokens, lines, k):
             depth -= 1
         elif depth == 0 and tok.kind == NAME and tok.text == "match":
             before = tokens[i - 1]
-            if before.kind == OP and before.text == "=" or before.kind == KEYWORD and before.text == "return" and i - 1 == first:
+            if (
+                before.kind == OP and before.text == "="
+                or before.kind == KEYWORD and before.text == "return" and i - 1 == first
+                or before.kind == COLON and is_match_expr_clause(tokens, lines, k)
+            ):
                 assigned = True
                 break
     if not assigned:
@@ -2529,28 +2552,24 @@ def is_match_expr_header(tokens, lines, k):
             "def", "addpattern", "yield", "copyclosure", "recursive", "data", "class", "async",
         ):
             return False
-        # (the last thing in the block it's in, which has to be that of an assignment function)
-        parent = None
-        for parent_k in range(k - 1, -1, -1):
-            if len(lines[parent_k][0]) < len(indent):
-                parent = lines[parent_k]
+        # (the last thing in the block it's in, which has to be that of an assignment function or of a case with a result)
+        parent_k = parent_line(lines, k)
+        if parent_k is None:
+            return False
+        _, parent_first, parent_last = lines[parent_k]
+        if tokens[parent_last].kind == OP and tokens[parent_last].text == "=":
+            if top_level_index(tokens, parent_first, parent_last, KEYWORD, "def") is None and tokens[parent_first].text != "case":
+                return False
+        elif not is_match_expr_clause(tokens, lines, parent_k):
+            return False
+        siblings = []
+        for after_indent, after_first, after_last in lines[k + 1:]:
+            if len(after_indent) < len(indent):
                 break
-        if parent is None:
+            if after_indent == indent:
+                siblings.append([tok.text for tok in tokens[after_first:after_last + 1]])
+        if siblings not in ([], [["where", ":"]]):
             return False
-        _, parent_first, parent_last = parent
-        if not (tokens[parent_last].kind == OP and tokens[parent_last].text == "="):
-            return False
-        if not (
-            top_level_index(tokens, parent_first, parent_last, KEYWORD, "def") is not None
-            or tokens[parent_first].kind == NAME and tokens[parent_first].text == "case"
-            and parent_first < parent_last and tokens[parent_first + 1].kind == OPEN
-        ):
-            return False
-        for after_indent, _, _ in lines[k + 1:]:
-            if len(after_indent) <= len(indent):
-                if after_indent == indent:
-                    return False
-                break
     children = block_children(lines, k)
     return bool(children) and tokens[children[0][1]].kind == NAME and tokens[children[0][1]].text == "case"
 

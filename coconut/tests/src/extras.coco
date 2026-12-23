@@ -1513,11 +1513,31 @@ duplicate data field 'x' (line 1)
 
     assert_raises(-> parse_with_state("out = where:\n    x = 1\n    y = x"), CoconutSyntaxError, err_has="expected expression as last statement")
     # match expressions can't go inside larger expressions
-    assert_raises(-> parse_with_state("x = 1 + match y:\n    case 1 = 2"), CoconutParseError)
-    assert_raises(-> parse_with_state("f(match y:\n    case 1 = 2\n)"), CoconutParseError)
-    assert_raises(-> parse_with_state("x = (match y:\n    case 1 = 2\n)"), CoconutParseError)
-    assert_raises(-> parse_with_state("def f(y) = 1 + match y:\n    case 1 = 2"), CoconutParseError)
-    assert_raises(-> parse_with_state("x += match y:\n    case 1 = 2"), CoconutParseError)
+    for larger_code, larger_ln in (
+        ("x = 1 + match y:\n    case 1 = 2", 1),
+        ("x = 1\nf(match y:\n    case 1 = 2\n)", 2),
+        ("x = (match y:\n    case 1 = 2\n)", 1),
+        ("x = [z, match y:  # comment\n\n    case 1 = 2]", 1),
+        ("def f(y) = 1 + match y:\n    case 1 = 2", 1),
+        ("f = y => match y:\n    case 1 = 2", 1),
+        ("x = f(a={1: 2}, b=match y:\n    case 1 = 2\n)", 1),
+        ("x += match y:\n    case 1 = 2", 1),
+        ("x: int = match y:\n    case 1 = 2", 1),
+        ("x = z = match y:\n    case 1 = 2", 1),
+        ("def f(y):\n    if y:\n        yield match y:\n            case 1 = 2", 3),
+        ("x = match y:\n    case 1 = 2 * match y:\n        case 1 = 2", 2),
+    ):
+        try:
+            parse_with_state(larger_code)
+        except CoconutParseError as larger_err:
+            assert f"a match expression has to be the whole value of an assignment (as in 'x = match ...:'), 'return', assignment function, or match expression case, so to use its value here, assign it to a variable first (line {larger_ln})" in str(larger_err), larger_err
+            # (pointing at the match)
+            assert larger_err.args[1][larger_err.args[2]:].startswith("match y:"), larger_err.args
+        else:
+            assert False, larger_code
+    for pattern_code in ('{"a": x} = match y:\n    case 1 = 2', "[x] + xs = match y:\n    case 1 = 2", "Point(x, z) = match y:\n    case 1 = 2"):
+        assert_raises(-> parse_with_state(pattern_code), CoconutParseError, err_has="a match expression can't be assigned to a pattern, so assign it to a variable first (line 1)")
+    assert_raises(-> parse_with_state("x = match y\n    case 1 = 2"), CoconutParseError, err_has="expected ':' (line 1)")
     assert_raises(-> parse_with_state("x = match y: case 1 = 2"), CoconutParseError)
     # match expression cases must end in an expression
     assert_raises(-> parse_with_state("x = match y:\n    case 1 =\n        z = 2"), CoconutSyntaxError, err_has="match expression case expected expression as last statement")
@@ -1561,41 +1581,41 @@ duplicate data field 'x' (line 1)
         "def f(y) =\n    match y:\n        case 1:\n            2\n        else:\n            3\n    y",
     ):
         assert_raises(-> parse_with_state(else_code), CoconutParseError, err_has="the 'else' of a 'match' statement goes after its 'match' block, at the same indentation as its 'match'")
-    # a where block can't come after a match expression (or its cases)
-    where_err = "a 'where' block can't follow a match expression (define its names before the match instead)"
-    where_def_err = "a 'where' block can't follow a match expression (define its names before the match instead: 'def f(...) =', then the assignments, then the match as the last statement in its body)"
-    for where_code, where_ln, where_msg in (
-        ("def f(x) = match x:\n    case 0 = y\nwhere:\n    y = 1", 3, where_def_err),
-        ("def f(x) = match x:\n    case 0 = y\n    where:\n        y = 1", 3, where_def_err),
-        ("class A:\n    match def f(self, x) = match x:\n        case 0:\n            y\n    where:  # comment\n        y = 1\n    z = 1", 5, where_def_err),
-        ("def f(x) =\n    z = x\n    match z:\n        case 0 = y\nwhere:\n    y = 1", 5, where_err),
-        ("def f(x) =\n    match x:\n        case 0: y\n    where:\n        y = 1", 4, where_err),
-        ("def f(x):\n    return match x:\n        case 0 = y\n    where:\n        y = 1", 4, where_err),
-        ("z = match x:\n    case 0 = y\n\nwhere:\n    y = 1", 4, where_err),
+    # the where block of a match expression goes right after it, at the same indentation as its statement (or its case)
+    for where_code in (
+        "def f(x) = match x:\n    case 0 = y\nwhere:\n    y = 1",
+        "def f(x) =\n    match x:\n        case 0: y  # NOQA\n    where:\n        y = 1",
+        "class A:\n    match def f(self, x) = match x:\n        case 0 =\n            y\n    # comment\n    where :  # comment\n\n        y = 1\n    z = 1",
+        "def f(x):\n    return match x:\n        case 0 = y\n    where:\n        y = 1",
+        "case def f:\n    case(x) =\n        match x:\n            case 0 = y\n        where:\n            y = 1",
+        "def f(x) = match x:\n    case 0 = match x:\n        case 0 = y\n    where:\n        y = 1",
     ):
-        assert_raises(-> parse_with_state(where_code), CoconutParseError, err_has=f"{where_msg} (line {where_ln})")
-    # (including when it makes the match a match statement, whose cases are then written like a match expression's)
+        assert re.search(r"return _coconut_where_y_\d+\b", parse_with_state(where_code)), where_code
+    assert re.search(r"^ *z = _coconut_where_y_\d+\b", parse_with_state("z = match 0:\n    case 0 = y\n\nwhere:\n    y = 1"), re.M)
+    match_where_err = "the 'where:' of a match expression goes after its 'match' block, at the same indentation as the line with its 'match'"
     for where_code, where_ln in (
-        ("def f(x) =\n    match x:\n        case 0 = y\n    where:\n        y = 1", 4),
-        ("case def f:\n    case(x) =\n        match x:\n            case 0 =\n                y\n        where:\n            y = 1\nz = 1", 6),
+        ("def f(x) = match x:\n    case 0 = y\n    where:\n        y = 1", 3),
+        ("class A:\n    def f(self, x) = match x:\n        case 0 = y\n        where:  # comment\n            y = 1\n    z = 1", 4),
+        ("def f(x) =\n    z = x\n    match z:\n        case 0 = y\nwhere:\n    y = 1", 5),
+        ("x = match z:\n    case 0 = y where:\n        y = 1", 2),
     ):
-        assert_raises(-> parse_with_state(where_code), CoconutSyntaxError, err_has=f"{where_err} (line {where_ln})")
-    # (but not where it isn't what's wrong, or doesn't come after a match expression)
-    for not_where_code in (
-        "def f(x) =\n    match x:\n        case 0 = y\n    where:\n        y = 1\n    y",
-        "match x:\n    case 0 = y\nwhere:\n    y = 1",
-        "def f(x) =\n    if x:\n        y = 1\n    y\nwhere:\n    y = 1",
-        "case def f:\n    case(0) = y\nwhere:\n    y = 1",
-        "z = match x:\n    case 0 = y +\nwhere:\n    y = 1",
-        "z = match x:\n    case 0 = y\ny = 1\nwhere:\n    y = 1",
+        assert_raises(-> parse_with_state(where_code), CoconutParseError, err_has=f"{match_where_err} (line {where_ln})")
+    for where_code, where_ln in (
+        ("match x:\n    case 0:\n        y\nwhere:\n    y = 1", 4),
+        ("def f(x) =\n    if x:\n        y = 1\n    y\nwhere:\n    y = 1", 5),
+        ("case def f:\n    case(0) = y\nwhere:\n    y = 1", 3),
+        ("z = match x:\n    case 0 = y\ny = 1\nwhere:\n    y = 1", 4),
+        ("z = match x:\n    case 0 = y\nwhere:\n    y = 1\nwhere:\n    y = 2", 5),
+        ("z = y\nwhere:\n    y = 1", 2),
     ):
-        try:
-            parse_with_state(not_where_code)
-        except CoconutSyntaxError as not_where_err:
-            assert "'where' block" not in str(not_where_err), not_where_err
-        else:
-            assert False, not_where_code
+        assert_raises(-> parse_with_state(where_code), CoconutParseError, err_has=f"'where:' goes at the end of the line with the statement it's for, as in 'x = y where:' (only that of a match expression goes on a line of its own, right after its 'match' block) (line {where_ln})")
+    assert_raises(-> parse_with_state("def f(x) =\n    match x:\n        case 0 = y\n    where:\n        y = 1\n    y"), CoconutSyntaxError, err_has="'case <pattern> = <result>' is only for match expressions")
+    assert_raises(-> parse_with_state("z = match x:\n    case 0 = y\nwhere:\ny = 1"), CoconutParseError, err_has="expected an indented block after 'where:' (line 3)")
+    assert_raises(-> parse_with_state("z = match x:\n    case 0 = y +\nwhere:\n    y = 1"), CoconutParseError, err_has="expected an expression after '+' (line 2)")
+    assert_raises(-> parse_with_state("z = match x:\n    case 0 = y\nwhere:\n    y = 1 +"), CoconutParseError, err_has="expected an expression after '+' (line 4)")
+    # (where a where that isn't followed by a block is just a variable)
     assert "return 1" in parse_with_state("def f(x) = match x:\n    case _ = 1\nwhere = 2")
+    assert "where" in parse_with_state("z = match 1:\n    case _ = 1\nwhere: int = 2").split("z = 1")[-1]
     # the block of an assignment function can end with a match expression (that anything else in it, like a docstring, comes before)
     for match_block_code in (
         "def f(y) =\n    match y:\n        case 1 = 2\n        case _ = 3",
@@ -1603,6 +1623,9 @@ duplicate data field 'x' (line 1)
         "match def f(y) =\n    z = y\n    match z:\n        case 1 = 2\n        case _ = 3",
         "class A:\n    def f(self, y) =\n        match y:\n            case 1 = 2\n            case _ = 3\n    x = 1",
         "case def f:\n    case(y) =\n        match y:\n            case 1 = 2\n            case _ = 3",
+        # (as can that of a case of one)
+        "def f(y) = match y:\n    case 0 =\n        z = y\n        match z:\n            case 1 = 2\n    case _ = 3",
+        "case def f:\n    case(y) = match y:\n        case 0 =\n            match y:\n                case 1 = 2\n        case _ = match y:\n            case _ = 3",
     ):
         match_block_compiled = parse_with_state(match_block_code)
         assert "return 2" in match_block_compiled and "return 3" in match_block_compiled, match_block_compiled
@@ -1614,6 +1637,8 @@ duplicate data field 'x' (line 1)
     for final_block_code, final_block_msg in (
         ("def f(y) =\n    match y:\n        case 1 =\n            z = 2", "match expression case expected expression as last statement"),
         ("def f(y) =\n    match y:\n        case 1 = return 2", "match expression case expected expression"),
+        ("def f(y) = match y:\n    case 1 = match y:\n        case 2 = z = 1", "match expression case expected expression but got statement instead (line 3)"),
+        ("def f(y) = match y:\n    case 1 =\n        match y:\n            case 2 = 3\n        5", "'case <pattern> = <result>' is only for match expressions"),
         ("def f(y) =\n    match [a, b] in y:\n        a + b", "not a destructuring 'match <pattern> in <value>:' block (use 'def f(...):' with 'return')"),
         ("def f(y) =\n    match def g(z):\n        return z", "not a 'def' block (to return g, end with 'g' on a line of its own)"),
         ("def f(y) =\n    x = 1\n    def g(z):\n        return z\nx = 2", "not a 'def' block (to return g, end with 'g' on a line of its own)"),
@@ -2109,6 +2134,8 @@ line 6''')
     assert parse_with_state("def f():\n    return 1\n    yield\n")
     assert parse_with_state("def f():\n    return\n    yield None  # makes f a generator\n")
     assert_raises(-> parse_with_state("def f():\n    return 1\n    yield\n    x = 2\n"), CoconutStyleError, err_has="unreachable")
+    assert parse_with_state("def f(x):\n    return match x:\n        case 1 = y\n    where:  # comment\n        y = 2\n")
+    assert_raises(-> parse_with_state("def f(x):\n    return match x:\n        case 1 = y\n    where:\n        y = 2\n    z = 3\n"), CoconutStyleError, err_has="unreachable")
     assert_raises(-> parse_with_state("def f():\n    return 1\n    yield 2\n"), CoconutStyleError, err_has="unreachable")
     assert parse_with_state("def f(x):\n    if x:\n        return 1\n    else:\n        raise ValueError()\n    return_value = 2\n")
     assert parse_with_state("def f():\n    return x where:\n        x = 1\ndef g():\n    return 2\n")
@@ -2452,6 +2479,10 @@ found undefined name 'न\u094dx' (use explicit '\\न\u094dx' syntax to bypass)
     assert_raises(-> parse(d"""
     def f(xss) = [tuple(x for x in xs) for ys in xss]
     """), CoconutStyleError, err_has="undefined name 'xs'")
+    # (the defaults of a statement lambda's parameters can use the variables of the comprehension or lambda that it's in)
+    for default_lambda in ("def (a=x) => a", "match def (a=x) => a", "def (a=(def (b=x) => b)()) => a"):
+        assert parse(f"xs = [1]\nprint([({default_lambda})() for x in xs], (x => ({default_lambda})())(1), [f'{{({default_lambda})()}}' for x in xs])\n")
+        assert_raises(-> parse(f"xs = [1]\nprint([({default_lambda})() for y in xs])\n"), CoconutStyleError, err_has="undefined name 'x'")
     # names assigned under a global declaration in a function are module-level names
     assert parse(d"""
     def get() = _cache
@@ -5242,6 +5273,15 @@ def f(v):
     where_line_numbers_out = parse("z = a where:\n    a = 1\nw = [\n    1]\n", "lenient")
     assert "z = _coconut_where_a_0  #1 (line in Coconut source)" in where_line_numbers_out, where_line_numbers_out
     assert "w = [  #3 (line in Coconut source)\n    1,]  #4 (line in Coconut source)" in where_line_numbers_out, where_line_numbers_out
+    # and each part of a match expression with others in its cases and a where block
+    match_expr_line_numbers_out = parse("w = 1\n\\y[a] = match b:\n    case 0 = match a:\n        case 1 =\n            c = 2\n            c\n    # comment\n    where:\n        a = 1\n    case _ = 3\nwhere:\n    b = 0\nz = 1\n", "lenient")
+    match_expr_line_numbers = re.findall(r"^ *(w|_coconut_where_[ab]_0|_coconut_case_match_to_[01]|c|_coconut_match_result_0|y\[a\]|z) = .*  #(\d+) \(line in Coconut source\)$", match_expr_line_numbers_out, re.M)
+    assert match_expr_line_numbers == [
+        ("w", "1"), ("_coconut_where_b_0", "12"), ("_coconut_case_match_to_0", "2"), ("_coconut_where_a_0", "9"), ("_coconut_case_match_to_1", "3"), ("c", "5"), ("_coconut_match_result_0", "6"),
+        # (from the exhaustiveness check)
+        ("_coconut_case_match_to_1", "3"),
+        ("_coconut_match_result_0", "10"), ("y[a]", "2"), ("z", "13"),
+    ], match_expr_line_numbers
     # and each case of a case def, as well as the code around them
     case_def_line_numbers_out = parse("case def g:\n    case(0) = 1\n\n    case(_) = 2\nw = [\n    1]\n", "lenient")
     assert "if not _coconut_match_check_0:  #4 (line in Coconut source)" in case_def_line_numbers_out, case_def_line_numbers_out
@@ -5603,6 +5643,10 @@ def f[T](x):
 
     setup(line_numbers=False, minify=True)
     assert parse("123  # derp", "lenient") == "123# derp"
+    # (in a class body, the lambdas in a lazy list can't see the functions that statement lambdas in it compile to)
+    minified_vars: dict = {}
+    exec(parse("class A:\n    xs = (| (def () => 1)(), (def (x) => x)(2) |)\nxs = list(A.xs)", "exec"), minified_vars)
+    assert minified_vars["xs"] == [1, 2]
 
     # structured error locations
     setup(line_numbers=False)
@@ -6336,6 +6380,8 @@ def f[T](x):
             ("[y => list(map((def z => (x, y, z)), xs)) for x in xs]", ["'x'"]),
             ("[y => y matches ==x for x in xs]", ["'x'"]),
             ("[y => y matches (_, (def a => a == x) -> True) for x in xs]", ["'x'"]),
+            # (including in a lazy list comprehension, which only captures the variables of the comprehensions that it's in)
+            ("[(| => (x, y) for y in xs |) for x in xs]", ["'y'"]),
             # (when they don't use its variables, or not once they're called)
             ("[=> z for x in xs]", []),
             ("[x => x + z for x in xs]", []),
@@ -6367,6 +6413,11 @@ def f[T](x):
             ("[y => y matches (x, 1) for x in xs]", []),
             ("[print$(x, ?) for x in xs]", []),
             ("[(1, (. + x), .index(x), .[x]) for x in xs]", []),
+            # (when they're in a lazy list that does)
+            ("[(| => x |) for x in xs]", []),
+            ("[[=> x] :: [x] for x in xs]", []),
+            ("[(| => x for y in xs |) for x in xs]", []),
+            ("(| (| => x |) for x in xs |)", []),
             # (when they're used while its variables still have the same values, for all that Coconut can tell)
             ("[map(y => x + y, xs) |> list for x in xs]", []),
             ("[(=> x)() for x in xs]", []),
@@ -6380,6 +6431,33 @@ def f[T](x):
             for msg, names in zip(stored_lambda_msgs, late_names):
                 assert f" of {names} when it's called" in msg, (stored_lambda_code, lambda_target, stored_lambda_msgs)
     setup(line_numbers=False)
+
+    # lazy lists only capture the variables of the comprehensions that they're in, and otherwise compile to what they always do
+    for lazy_list in (
+        "(| |)",
+        "(| 1, y, f(y) |)",
+        "[1] :: y :: [y]",
+        "y :: (| y |)",
+        "(| (x, y) for x in ys |)",
+        "(| (x => x)(y), y.x, f(x=y) |)",
+        "(| [x for x in y] |)",
+    ):
+        for comp_format in ("[{} for x in xs]", "({} for (x, z) in xs if x)", "(| {} for x in xs |)", "[*{} for x in xs]", "{{x: {} for x in xs}}"):
+            lazy_list_marker = "_lazy_list_"
+            assert (
+                parse(comp_format.format(lazy_list), "lenient")
+                == parse(comp_format.format(lazy_list_marker), "lenient").replace(lazy_list_marker, parse(lazy_list, "lenient"))
+            ), (comp_format, lazy_list)
+    for lazy_code in ("for x in xs:\n    f((| x |))", "x => (| x |)", "[x for x in (| x |)]", "[1 for y in ys if (| x |) for x in xs]"):
+        assert "_coconut.next(" not in parse(lazy_code, "block"), lazy_code
+    assert parse("[(| x, y |) for x in xs]", "lenient") == (
+        "[_coconut.next(_coconut_reiterable(_coconut_func() for _coconut_func in (lambda: x, lambda: y)) for x in (x,)) for x in xs]"
+    )
+    # (once for all the comprehensions around them)
+    assert parse("[[(| x, y, (| x, z |) |) for x in xs] for y in ys]", "lenient") == (
+        "[[_coconut.next(_coconut_reiterable(_coconut_func() for _coconut_func in (lambda: x, lambda: y, lambda: _coconut_reiterable("
+        + "_coconut_func() for _coconut_func in (lambda: x, lambda: z)))) for x, y in ((x, y),)) for x in xs] for y in ys]"
+    )
 
     # ambiguous operator partials, whose operand binds less tightly than their operator
     def partial_warnings(code) =
@@ -7344,7 +7422,11 @@ def test_f_strings() -> bool:
         ("f'{ {x: y}[z] }{ {x} }'", "f'{_coconut_mk_dict(((x, y),))[z]}{ {x}}'", "f'{ {x: y}[z]}{ {x}}'"),
         # (or format specs that are nested more than twice, or that have an escaped brace)
         ("f'{x:{y:>5}}'", None, None),
-        ("f'{x:>{y:{z}}}'", "'{_coconut_format_0:>{_coconut_format_1:{_coconut_format_2}}}'.format(_coconut_format_0=(x), _coconut_format_1=(y), _coconut_format_2=(z))", None),
+        # (where what's nested twice is formatted first, since str.format doesn't support format specs nested more than once)
+        ("f'{x:>{y:{z}}}'", "'{_coconut_format_0:>{_coconut_format_1}}'.format(_coconut_format_0=(x), _coconut_format_1=('{_coconut_format_0:{_coconut_format_1}}'.format(_coconut_format_0=(y), _coconut_format_1=(z))))", None),
+        (r"f'{x:{y!r:a{z}\N{BULLET}{z:b}c}d}{y}'", r"'{_coconut_format_0:{_coconut_format_1}d}{_coconut_format_2}'.format(_coconut_format_0=(x), _coconut_format_1=('{_coconut_format_0!r:a{_coconut_format_1}\N{BULLET}{_coconut_format_2:b}c}'.format(_coconut_format_0=(y), _coconut_format_1=(z), _coconut_format_2=(z))), _coconut_format_2=(y))", None),
+        # (and there aren't any escaped braces in format specs, so this has a set in it)
+        ("f'{x:{{1}}}'", "f'{x:{ {1}}}'", "f'{x:{ {1}}}'"),
         # (but line breaks outside of strings can be left out)
         ("f'{\n    x  # comment\n}'", "f'{x}'", "f'{x}'"),
         ('f"""{\n    x[""]\n}\n"""', 'f"""{x[""]}\n"""', 'f"""{x[""]}\n"""'),
@@ -7366,6 +7448,12 @@ def test_f_strings() -> bool:
         setup(line_numbers=False, target=f_str_target)
         out = parse("async def f(x) = f'{await x}'", "block")
         assert "return " + compiled + "\n" in out, out
+    # (nor can format specs be nested more than twice in Python 3.12+)
+    for f_str_target in ("3.7", "3.12", "3.14"):
+        setup(line_numbers=False, target=f_str_target)
+        for f_str_start in ("f", "t"):
+            assert_raises(-> parse(f_str_start + "'{w:{x:{y:{z}}}}'"), CoconutSyntaxError, err_has="format specifications can only be nested two deep")
+            assert_raises(-> parse(f_str_start + "'{x:{y}'"), CoconutSyntaxError, err_has="imbalanced braces in format string")
 
     # what's in each f-string is only evaluated once, in order, and names are the same variables as outside of it
     source = r'''
@@ -7398,6 +7486,9 @@ def outer(x, y, d, log, fmt):
         f"\N{BULLET}{x:\x3e{y}}\x41", f"{'#'}{"{}"}{'}'}{":!r"}", f"%s{x}" % 1, f"{x}".join("ab"), f"{x:{fmt}}",
         Body.b, kind(3), kind(4), kind(5), in_where, *ys,
         f"{f"{x}" if x == 3 else f"{y}"}{[f"{i}{"\t"}" for i in range(2)][1]}",
+        f"{x:{y:{fmt}}}|{Num(x):{Num(y)!s:.{x}}{{y: "a"}[y]!r:{fmt[0]}{y}}b{x:0{x}}c}{y}", rf"{Num(x):\{Num(y):\{x}\}\}\{y}",
+        f"{note(8):{note(9)!s:.{note(10)}}}{note(11):{note(12)}}", f"{Num(x):\N{BULLET}{Num(y):\N{BULLET}{x}}\N{BULLET}}\N{BULLET}",
+        f"{(def (a) -> a)(Num(x)):{x matches int()!s:{(def () -> y)()}}{y=:{x}}}",
     ]
 '''
     expected = [
@@ -7409,6 +7500,9 @@ def outer(x, y, d, log, fmt):
         "\u2022   3A", "#{}}:!r", "13", "a3b", " 3",
         "7 7 \\7", "3!", "4!", "5?", "44\\\n", "03\n", "13\n",
         "31\t",
+        "   3|<3:Num 'a'b003c>4", "<3:\\<4:\\3\\>\\>\\4",
+        "        8          11", "<3:\u2022<4:\u20223>\u2022>\u2022",
+        "<3:Truey=  4>",
     ]
     setup(line_numbers=False, target="sys")
     header_vars: dict = {}
@@ -7421,7 +7515,154 @@ def outer(x, y, d, log, fmt):
             log: list = []
             results = f_str_vars["outer"](3, 4, {"a": 1}, log, ">2")
             assert results == expected, (f_str_target, [(res, exp) for res, exp in zip(results, expected) if res != exp])
-            assert log == [1, 2, 3, 4, 5, 6, 7], (f_str_target, log)
+            assert log == list(range(1, 13)), (f_str_target, log)
+    return True
+
+
+def test_f_string_exprs() -> bool:
+    """Check that any expression can be in an f-string or t-string, and that it acts as it would outside of one."""
+    # code that has to go before the statement goes there, and the f-string's expressions are then in the statement itself
+    for f_str_target in ("", "3.8", "3.12", "3.14"):
+        setup(line_numbers=False, target=f_str_target)
+        assert parse("x = 1\nf'{(def (a) -> a)(x)!r:>5}' + f'{x}'", "block") == """x = 1
+def _coconut_lambda_0(a):
+    return a
+
+'{_coconut_format_0!r:>5}'.format(_coconut_format_0=((_coconut_lambda_0)(x))) + """ + ("f'{x}'" if f_str_target else "'{_coconut_format_0}'.format(_coconut_format_0=(x))") + "\n", f_str_target
+
+    # (each on the line that the f-string is on)
+    setup(line_numbers=True, target="3.8")
+    assert parse("""x = y = 1
+x = [
+    y,
+    f"{(def (a) -> b = a; b)(x)}{x:{1}}",
+    y,
+]
+""", "block").replace(" (line in Coconut source)", "") == """x = y = 1  #1
+def _coconut_lambda_0(a):  #4
+    b = a  #4
+    return b  #4
+
+x = [  #2
+    y,  #3
+    "{_coconut_format_0}{_coconut_format_1:{_coconut_format_2}}".format(_coconut_format_0=((_coconut_lambda_0)(x)), _coconut_format_1=(x), _coconut_format_2=(1)),  #4
+    y]  #5
+"""
+
+    # what's valid in Python's f-strings is in Coconut's (Python itself puts parentheses around each expression below 3.12)
+    for expr in ("*xs,", "x, *xs", "*xs, x!r:>5", "x::>5", "x::^{y}"):
+        for f_str_target in ("3.6", "3.12"):
+            setup(line_numbers=False, target=f_str_target)
+            source = "x = y = 1\nxs = [x, y]\nf'{" + expr + "}'\n"
+            out = parse(source, "block")
+            assert out == source, (f_str_target, expr, out)
+
+    # warnings and errors are about the line that the f-string is on
+    setup(line_numbers=False, target="sys")
+    for source, warnings in (
+        ("x = 1\nprint(\n    x,\n    f'{(def (a) -> (a, undefined))(x)}',\n)\n", [("found undefined name 'undefined'", 4)]),
+        ("x = 1\nprint(f'{[(def () -> y)() for y in [x]]} {[y for y in [x]]}{y}')\n", [("found undefined name 'y'", 2)]),
+        ("import os\nimport sys\nprint(f'{(def () -> sys)()}')\n", [("found unused import 'os'", 1)]),
+        ("x = 1\nprint(f'{(def () -> undefined)()}')  # NOQA\n", []),
+        # (as in Python, a format specification can start with a colon)
+        ("x = 1\nprint(f'{x::>3}{x::{x}}{([x] :: [x]) |> list}')\n", []),
+        ("x = 1\nprint(f'{[x] :: [x]}')\n", [("found '::' after '[x]' in f-string, where the first ':' starts the format specification, as in Python (put the whole expression in parentheses", 2)]),
+        ("x = 1\nprint(f'{[x] :: [x]}')  # NOQA\n", []),
+    ):
+        with collect_warnings() as collected:
+            parse(source, "block")
+        assert len(collected) == len(warnings), (source, collected)
+        for warning, (message, ln) in zip(collected, warnings):
+            assert message in str(warning) and f"(line {ln})" in str(warning), (source, warning)
+    assert_raises(-> parse("x = (\n    1,\n    f'{(def (a) -> (b = a; b))(1)}',\n)\n"), CoconutSyntaxError, err_has=[
+        "parsing failed for format string expression: (def (a) -> (b = a; b))(1) (';' separates statements, so it can't go inside parentheses)",
+        "(line 3)",
+    ])
+    setup(line_numbers=False)
+    assert_raises(-> parse("x = (\n    1,\n    f'{(def (a) -> await a)(1)}',\n)\n"), CoconutTargetError, err_has=["await requires a specific target", "(line 3)"])
+
+    # this has to do the same with different expressions in f-strings for each @@ as with str(...) of the same ones
+    source_parts = r"""
+def deco(value) = func => value
+def run_coro(coro):
+    try:
+        coro.send(None)
+    except StopIteration as err:
+        return err.value
+def outer(xs, y, log):
+    results = [@@, [@@ for y in (3, 4)], [(y => @@)(y) for y in (3, 4)], {y: @@ for y in (3, 4)}, @@ if y else 2]
+    funcs = [def => @@ for y in (3, 4)]
+    results += [func() for func in funcs] + list(@@ for y in (3, 4)) + list((| 1, @@ |)) + list([@@] :: [1])
+    class Body:
+        b = @@
+        def c(self, z=@@) = [z, @@]
+    @deco(@@)
+    def decorated() = 1
+    @deco(def (z=@@) => (z, @@))
+    def decorated2() = 1
+    case def kind:
+        case(int(n) if @@ == str(n)) = ("guard", n)
+        case(y) = @@
+    in_where = (@@, w) where:
+        y = 7
+        w = @@
+    def tail(y) = @@
+    def loop(n, y, acc) = acc if n <= 0 else loop(n - 1, y, acc + [@@, def => @@] + [@@ for y in [n]])
+    def gen(y):
+        yield @@
+        log.append(f"{(yield @@)}")
+    async def coro(y):
+        return @@
+    def typed[T](y: T) -> str = @@
+    data Point(y) from object:
+        def show(self) = [@@ for (y,) in [self]]
+    match y:
+        case int() if @@ != "":
+            results.append(@@)
+    try:
+        raise ValueError(@@)
+    except ValueError as err:
+        results.append(str(err))
+    results += [
+        decorated, decorated2(), kind(2), kind("a"), in_where, tail(5), [x() if callable(x) else x for x in loop(2, 5, [])], list(gen(6)),
+        run_coro(coro(8)), typed(9), Point(10).show(), (def (y) => z = @@; (z, @@))(11), None ?? @@,
+        (@@ `(+)` "z"), {@@: @@}, Body.b, Body().c(),
+    ]
+    return results
+""".split("@@")
+    exprs = (
+        "xs matches [1, *_]",
+        "(def (a) -> a)((xs, y))",
+        "(def (a) -> b = a; (b, y))(xs)",
+        "(match def (a, *rest) => (rest, a, y))(*xs)",
+        "xs |> def a => (a, y)",
+        "[(def () -> (i, y))() for i in xs]",
+        "(z => (def () -> (z, y))())(2)",
+        "*xs, y",
+        "y, *[(def -> y)()], *xs",
+        "'a' if xs matches [_, _] else y",
+        "f'{(def (a) -> a)(xs)} {f\"{(def -> y)()}\"}'",
+        "type((async def (a) -> a)).__name__",
+        "len(((| (def () -> y)(), 1 |) :: xs) |> list)",
+    )
+    setup(line_numbers=False, target="sys")
+    header_vars: dict = {}
+    exec(parse("", "exec"), header_vars)
+    for f_str_target in ("3.7", "sys"):
+        if sys.version_info >= (3, 7):
+            setup(line_numbers=False, target=f_str_target)
+            for first_expr in range(0, len(exprs), 3):
+                outcomes = []
+                for before, after in (("str((", "))"), ('f"""{', '}"""')):
+                    code = source_parts[0]
+                    for i, source_part in enumerate(source_parts[1:], first_expr):
+                        code += before + exprs[i % len(exprs)] + after + source_part
+                    f_str_vars = header_vars.copy()
+                    with collect_warnings() as collected:
+                        exec(parse(code, "block"), f_str_vars)
+                    log: list = []
+                    outcomes.append((f_str_vars["outer"]([1, 2], 2, log), log, [warning.bare_message for warning in collected]))
+                assert outcomes[0] == outcomes[1], (f_str_target, first_expr, outcomes)
     return True
 
 
@@ -7563,6 +7804,25 @@ z = 1  #6
         num.y  #7
         for num in xs()  #8
         if num.x]  #9
+""",
+        ),
+        # (what a lazy list gets from the comprehension that it's in goes on the last of its lines)
+        (
+            """x = [
+    [y] ::
+    [f(y)]
+    :: [
+        y
+    ]
+    for y in z
+]
+""",
+            """x = [_coconut_flatten(_coconut.next(_coconut_reiterable(_coconut_func() for _coconut_func in  #1
+    (lambda: [y,], lambda:  #2
+    [f(y),],  #3
+    lambda: [  #4
+        y,])) for y in (y,)))  #5
+    for y in z]  #7
 """,
         ),
         # (comments stay on their lines, except for ones that are about all of the line that they're on, which nothing splits)
@@ -7803,6 +8063,7 @@ z = f(x) + (
 
     # errors come from the right line (below Python 3.8, calls are on the line that their arguments end on)
     if CPYTHON and PY38:
+        setup(line_numbers=True, target="sys")
         for ln, source in (
             (3, "x = [\n    int('1'),\n    int('a'),\n    int('2'),\n]"),
             (4, "(\n    ['1', 'a']\n    |> map$(int)\n    |> list\n    |> print\n)"),
@@ -8151,6 +8412,9 @@ def test_formatter() -> bool:
         ("def f(x):\n    return match x:\n        case 1: 2\n        case _ = 3\n", "def f(x):\n    return match x:\n        case 1 = 2\n        case _ = 3\n"),
         ("case def f:\n    case(x) = match x:\n        case 1: 2\n        case _: 3\n", "case def f:\n    case(x) = match x:\n        case 1 = 2\n        case _ = 3\n"),
         ("match def f(x) = match x:\n    case 1: 2\n    case _: 3\n", "match def f(x) = match x:\n    case 1 = 2\n    case _ = 3\n"),
+        #  (including when it's in a case of another one, and when it has a where block)
+        ("x = match y:\n  case 1 = match z:\n    case 2: 3\n    else: 4\n  case 2 =\n    a = 1\n    match z:\n      case 1: a+b\n    where :\n      b=1\nwhere:\n  z=1\n", "x = match y:\n    case 1 = match z:\n        case 2 = 3\n        case _ = 4\n    case 2 =\n        a = 1\n        match z:\n            case 1 = a + b\n        where:\n            b = 1\nwhere:\n    z = 1\n"),
+        ("def f(x) =\n    match x:\n        case 1: match y:\n            case 2: z\n    # comment\n    where:\n        y = z = 1\n", "def f(x) =\n    match x:\n        case 1 = match y:\n            case 2 = z\n    # comment\n    where:\n        y = z = 1\n"),
         #  (but not in a match statement, where 'case <pattern>: <expr>' is valid Python, even at the end of an assignment
         #  function's block, if it isn't the last thing in it)
         ("match x:\n    case 1: print(1)\n    case _: pass\nelse:\n    pass\n", "match x:\n    case 1: print(1)\n    case _: pass\nelse:\n    pass\n"),
@@ -8422,6 +8686,7 @@ def test_extras() -> bool:
     assert test_lazy_regex() is True
     if not SKIP_API_TESTS:
         assert test_f_strings() is True
+        assert test_f_string_exprs() is True
         assert test_expression_lines() is True
     assert test_typecheck_messages() is True
     assert test_formatter() is True

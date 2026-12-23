@@ -267,6 +267,8 @@ from coconut.compiler.parse_errors import (
 )
 from coconut.compiler.util import (
     lineno,
+    InnerText,
+    outer_text,
     defined_before_use,
     assigned_names,
     isolated_packrat_cache,
@@ -293,6 +295,8 @@ from coconut.compiler.util import (
     f_str_lambda_regex,
     make_old_f_str_expr,
     is_old_f_str_text,
+    next_f_str_field_depth,
+    split_f_str_field,
     get_old_f_str_quotes,
     split_none_aware_lambda,
     stored_lambda_regex,
@@ -411,8 +415,13 @@ from coconut.compiler.scoping import (
     WhereRenamer,
     CaseRenamer,
     ClassBodyRenamer,
+    LazyListCapturer,
     type_comment_regex,
     where_target_prefix,
+    case_names_start,
+    case_names_end,
+    names_in_target,
+    separate_case_names,
 )
 from coconut.compiler.expression_lines import (
     SourceStatement,
@@ -988,6 +997,8 @@ class Compiler(Grammar, CompilerSettings):
         # the locations of the lines that check_expr_stmt has found that look like they were meant to go on with the ones before them
         self.continued_line_locs = set()
         self.outer_ln = None
+        # which expression of which f-string is being compiled, if any (since locations in it are relative to its start)
+        self.f_str_expr_key = None
         self.err_lines_cache = None
         self.indchar = None
         self.comments = defaultdict(dictset)
@@ -1011,6 +1022,9 @@ class Compiler(Grammar, CompilerSettings):
         self.strs_in_annotations = set()
         # the f-string in the source that each string that one is compiled to came from, by the references to both
         self.string_origins = {}
+        # the expressions (after pre-processing) of the f-strings in the source that were compiled to something that has their
+        #  expressions in it (see f_string_handle)
+        self.inline_f_str_exprs = {}
         self.skips = []
         self.docstring = ""
         # what name_chars_proc replaced characters with, and what each of those replaced
@@ -1042,7 +1056,8 @@ class Compiler(Grammar, CompilerSettings):
         #  module a, "set_to_module" the locs of the a in those, and "reexported" the locs of imports like
         #  'from a import b as b' that mark b as explicitly re-exported (PEP 484), and of imports in class bodies, which make
         #  class attributes)
-        self.name_info = defaultdict(lambda: {"imported": set(), "imported_not_as_module": set(), "set_to_module": set(), "reexported": set(), "referenced": set(), "assigned": set(), "expr_assigned": set(), "stmt_assigned": set(), "module_assigned": set(), "handled": set()})
+        #  (with (the location of the f-string, the location in its expression) in f_str_expr_assigned)
+        self.name_info = defaultdict(lambda: {"imported": set(), "imported_not_as_module": set(), "set_to_module": set(), "reexported": set(), "referenced": set(), "assigned": set(), "expr_assigned": set(), "stmt_assigned": set(), "module_assigned": set(), "f_str_expr_assigned": set(), "handled": set()})
         # pipes into (or compositions of) calls of built-ins like xs |> map(f), to warn about if the built-in isn't shadowed,
         #  as (name, call, loc, composed)
         self.pipe_into_calls = []
@@ -1121,8 +1136,11 @@ class Compiler(Grammar, CompilerSettings):
         self.parsing_context = defaultdict(list)
 
     @contextmanager
-    def inner_environment(self, ln=None):
-        """Set up compiler to evaluate inner expressions."""
+    def inner_environment(self, ln=None, f_str_expr_key=None):
+        """Set up compiler to evaluate inner expressions.
+
+        If f_str_expr_key is given, which has to be different for each one in the code they're in, they're the
+        expressions of f-strings, which can use whatever is around the f-string."""
         if ln is None:
             ln = self.outer_ln
         outer_ln, self.outer_ln = self.outer_ln, ln
@@ -1136,16 +1154,25 @@ class Compiler(Grammar, CompilerSettings):
         kept_lines, self.kept_lines = self.kept_lines, []
         num_lines, self.num_lines = self.num_lines, 0
         remaining_original, self.remaining_original = self.remaining_original, None
-        shown_warnings, self.shown_warnings = self.shown_warnings, set()
-        stmt_warnings, self.stmt_warnings = self.stmt_warnings, None
+        shown_warnings, stmt_warnings = self.shown_warnings, self.stmt_warnings
+        # (warnings in f-strings are the same as any others in the statement that the f-string is in)
+        if f_str_expr_key is None:
+            self.shown_warnings = set()
+            self.stmt_warnings = None
         collected_name_warnings, self.collected_name_warnings = self.collected_name_warnings, None
         deferred_errs, self.deferred_errs = self.deferred_errs, {}
         annotation_subscript_locs, self.annotation_subscript_locs = self.annotation_subscript_locs, set()
         outer_scope = self.current_parsing_context("scope")
-        parsing_context, self.parsing_context = self.parsing_context, defaultdict(list)
-        # (assignment expressions in f-strings also assign to the variables of where statements and of the scopes they're in)
-        self.parsing_context["where"] = parsing_context["where"]
-        inner_scope = self.get_empty_scope(inner=True)
+        parsing_context = self.parsing_context
+        old_f_str_expr_key = self.f_str_expr_key
+        if f_str_expr_key is None:
+            self.parsing_context = defaultdict(list)
+            # (assignment expressions in f-strings also assign to the variables of where statements and of the scopes they're in)
+            self.parsing_context["where"] = parsing_context["where"]
+            inner_scope = self.get_empty_scope(inner=True)
+        else:
+            self.f_str_expr_key = (f_str_expr_key, old_f_str_expr_key)
+            inner_scope = self.get_empty_scope()
         inner_scope["outside_f_str"] = outer_scope
         try:
             with self.add_to_parsing_context({
@@ -1171,6 +1198,7 @@ class Compiler(Grammar, CompilerSettings):
             self.deferred_errs = deferred_errs
             self.annotation_subscript_locs = annotation_subscript_locs
             self.parsing_context = parsing_context
+            self.f_str_expr_key = old_f_str_expr_key
 
     @contextmanager
     def disable_checks(self):
@@ -1197,12 +1225,13 @@ class Compiler(Grammar, CompilerSettings):
         if loc is None:
             key = None
         else:
-            key = (base_name, loc)
+            key = (base_name, loc, self.f_str_expr_key)
         if key is not None:
             got_name = self.temp_vars_by_key.get(key)
             if got_name is not None:
                 return got_name
-        if self.minify:
+        # (make_lambda has to be able to tell which functions are those of statement lambdas)
+        if self.minify and base_name != "lambda":
             base_name = ""
         var_name = None
         while var_name is None or var_name in self.source_reserved_names:
@@ -1212,6 +1241,15 @@ class Compiler(Grammar, CompilerSettings):
         if key is not None:
             self.temp_vars_by_key[key] = var_name
         return var_name
+
+    def source_ln(self, original, loc):
+        """Get the line of the source that loc is on, which, in brackets that span lines, can be after the one that its
+        statement starts on (which is what self.adjust(lineno(loc, original)) is)."""
+        original, loc = outer_text(original, loc)
+        ln = self.adjust(lineno(loc, original))
+        continued_lines = self.continued_lines.get(ln, ())
+        line_ind = original.count(non_syntactic_newline, original.rfind("\n", 0, loc) + 1, loc)
+        return continued_lines[line_ind][0] if line_ind < len(continued_lines) else ln
 
     def loc_in_context(self, loc):
         """Get a key for loc (for get_temp_var) that's different in each of the packrat contexts that what's parsed there
@@ -1366,6 +1404,12 @@ class Compiler(Grammar, CompilerSettings):
             cls.block_where_stmt_ref,
             cls.method("block_where_stmt_handle"),
             cls.method("where_stmt_manage"),
+            include_in_packrat_context=False,
+        )
+        cls.match_expr_where <<= handle_and_manage(
+            cls.match_expr_where_ref,
+            cls.method("match_expr_where_handle"),
+            cls.method("match_expr_where_manage"),
             include_in_packrat_context=False,
         )
 
@@ -1899,7 +1943,8 @@ class Compiler(Grammar, CompilerSettings):
         if self.collected_name_warnings is not None:
             self.collected_name_warnings.append((message, loc, kwargs))
             return
-        key = (message, loc)
+        # (the locations in the expressions of f-strings are relative to their starts)
+        key = (message, loc, outer_text(original, loc)[1])
         if key not in self.shown_warnings:
             dont_reuse_failures_over(original, loc)
             warning = self.make_err(CoconutSyntaxWarning, message, original, loc, **kwargs)
@@ -1911,6 +1956,7 @@ class Compiler(Grammar, CompilerSettings):
 
     def get_comment_at(self, original, loc):
         """Get the comment on the line at the given location."""
+        original, loc = outer_text(original, loc)
         ln = self.adjust(lineno(loc, original))
         comment_markers = self.comments[ln]
         if not comment_markers:
@@ -2551,13 +2597,17 @@ class Compiler(Grammar, CompilerSettings):
 
         # get line number
         if ln is None:
-            if self.outer_ln is None:
+            if self.outer_ln is None and isinstance(original, InnerText):
+                ln = self.source_ln(original, loc)
+            elif self.outer_ln is None:
                 ln = self.adjust(lineno(loc, original))
                 ln_is_loc_line = True
             else:
                 ln = self.outer_ln
 
         # get line indices for the error locs
+        #  (an error in an f-string's expression just shows that expression)
+        original = str(original)
         original_lines, line_starts = self.get_err_lines(original)
         loc_line_ind = clip(lineno(loc, original) - 1, max=len(original_lines) - 1)
 
@@ -2729,6 +2779,49 @@ class Compiler(Grammar, CompilerSettings):
         if dont_reuse_failures_over.count != dont_reuse_count:
             dont_reuse_failures_over(original, loc)
         return (result, self.ln_number_regex.sub("", parsed).strip()) if with_parsed else result
+
+    # what could be a starred item of a tuple in a replacement field
+    f_str_star_regex = lazy_compile_regex(r"(?:^|,)\s*\*(?!\*)")
+
+    def compile_f_str_expr(self, original, loc, co_expr, expr_ind):
+        """Compile the given expression, which is the one at index expr_ind of the f-string at loc.
+
+        Returns (the expression after pre-processing, the compiled expression before post-processing, whether it uses anything
+        whose code gets added before the statement that uses it)."""
+        # (line breaks and comments are allowed in replacement fields (PEP 701))
+        if "\n" in co_expr or "#" in co_expr:
+            co_expr = strip_comments_and_join_lines(co_expr)
+        # (as are yield expressions that aren't in parentheses)
+        if self.yield_start_regex.match(co_expr):
+            co_expr = "(" + co_expr + ")"
+        parser = self.star_eval_parser if self.f_str_star_regex.search(co_expr) else self.eval_parser
+        dont_reuse_count = dont_reuse_failures_over.count
+        with self.inner_environment(
+            ln=self.source_ln(original, loc) if self.outer_ln is None else self.outer_ln,
+            f_str_expr_key=(self.loc_in_context(loc), expr_ind),
+        ):
+            self.streamline(parser, co_expr, inner=True)
+            pre_procd = self.pre(co_expr, strip=True)
+            inner_original = ComputationNode.override_original = InnerText(pre_procd, original, loc)
+            try:
+                parsed = self.cached_parse("inner_parse_eval", parser, pre_procd)
+            except CoconutDeferredSyntaxError as err:
+                raise self.make_syntax_err(err, inner_original)
+            except ParseBaseException as err:
+                diagnosis = self.diagnose_parse_err(inner_original, err.loc)
+                raise CoconutDeferredSyntaxError(
+                    "parsing failed for format string expression: " + co_expr + ("" if diagnosis is None else " (" + diagnosis[0] + ")"),
+                    loc,
+                )
+            uses_code_before = self.uses_code_added_before(parsed)
+            if not uses_code_before:
+                py_expr = self.post(parsed, header="none", initial="none", final_endline=False)
+                if not self.cached_does_parse("f_string_handle", self.no_unquoted_newlines, py_expr):
+                    raise CoconutDeferredSyntaxError("illegal complex expression in format string: " + co_expr, loc)
+        # (see stmt_warnings_manage)
+        if dont_reuse_failures_over.count != dont_reuse_count:
+            dont_reuse_failures_over(original, loc)
+        return pre_procd, self.ln_number_regex.sub("", parsed).strip(), uses_code_before
 
     def inner_post(self, parsed):
         """Perform the post-processing of inner_parse_eval on what it parsed something to."""
@@ -2933,6 +3026,12 @@ class Compiler(Grammar, CompilerSettings):
 
         (Compiled code should still depend on this as little as possible, since names can also be defined where the compiler
         can't see it, as with 'module.any = ...' or in the globals that coconut_exec is given.)"""
+        # (an f-string's expression is in the code around the f-string)
+        texts = [(original, loc)]
+        while isinstance(original, InnerText):
+            original, loc = original.outer_original, original.outer_loc
+            texts.append((original, loc))
+
         targets = set(self.earlier_names["import_targets"].get(name, ()))
         if (
             name in self.earlier_names["assigned"]
@@ -2983,10 +3082,11 @@ class Compiler(Grammar, CompilerSettings):
 
         # a statement lambda can also see the names of the lambdas and comprehensions that it's in
         if is_stmt_lambda:
-            line_start = original.rfind("\n", 0, loc) + 1
-            line_end = original.find("\n", loc)
-            if name in expr_bound_names(original[line_start:len(original) if line_end == -1 else line_end]):
-                return None
+            for text, text_loc in texts:
+                line_start = text.rfind("\n", 0, text_loc) + 1
+                line_end = text.find("\n", text_loc)
+                if name in expr_bound_names(text[line_start:len(text) if line_end == -1 else line_end]):
+                    return None
 
         # a star import could define anything that isn't imported or defined after it
         if self.shadowing_star_import_locs and not ignore_unknown and (not is_bound or in_module_scope):
@@ -3795,12 +3895,15 @@ class Compiler(Grammar, CompilerSettings):
                     elif hold.get("saw_brace", False):
                         internal_assert(is_f, "saw_brace should only be for f string holds, not", hold)
                         hold["saw_brace"] = False
-                        if c == "{":
+                        field_depth = next_f_str_field_depth(hold["field_depth"], self.str_hold_contents(hold), hold["raw"])
+                        # (as in Python, there aren't any escaped braces in format specs)
+                        if c == "{" and field_depth == 1:
                             self.str_hold_contents(hold, append=c)
                         elif c == "}":
                             raise self.make_err(CoconutSyntaxError, "empty expression in format string", inputstring, i, reformat=False)
                         else:
                             hold["in_expr"] = True
+                            hold["field_depth"] = field_depth
                             hold["exprs"].append("")
                             rerun = True
 
@@ -3894,6 +3997,8 @@ class Compiler(Grammar, CompilerSettings):
                             "raw": "r" in is_f.group(0).lower(),
                             "str_parts": [""],
                             "exprs": [],
+                            # the depth of the last replacement field (see next_f_str_field_depth)
+                            "field_depth": 0,
                             "saw_brace": False,
                             "in_expr": False,
                             "paren_level": 0,
@@ -4328,8 +4433,8 @@ class Compiler(Grammar, CompilerSettings):
         # blocks deeper than this line have ended (and so have any blocks that this line starts a new one of)
         terminal_indents = set(ind for ind in terminal_indents if len(ind) <= len(indent))
         if indent in terminal_indents:
-            # return x followed by a bare yield is the standard way to make a function a generator
-            if self.generator_idiom_regex.match(line, len(indent)):
+            # return x followed by a bare yield is the standard way to make a function a generator, and a where: is part of the return
+            if self.generator_idiom_regex.match(line, len(indent)) or self.match_expr_where_regex.match(line, len(indent)):
                 return terminal_indents
             terminal_indents.discard(indent)
             comment = self.reformat(" ".join(self.comment_marker_regex.findall(line)), ignore_errors=True)
@@ -4515,7 +4620,7 @@ class Compiler(Grammar, CompilerSettings):
                 continue
             src_lns, src_lines = zip(*self.continued_lines[first_ln])
             code_lines = [lines_with_src_lns[i][0] for i in line_inds]
-            split_lines = SourceStatement(src_lines, self.string_origins).split_lines(code_lines)
+            split_lines = SourceStatement(src_lines, self.string_origins, self.inline_f_str_exprs).split_lines(code_lines)
             for i, line, parts in zip(line_inds, code_lines, split_lines):
                 if len(parts) > 1 or parts[0][1] != 0:
                     out[i] = self.join_split_line(line, parts, src_lns, src_lines, comment_markers)
@@ -6381,11 +6486,19 @@ if TYPE_CHECKING:
                 #  to see all of the function's code)
                 func_code = self.base_passthrough_repl(func_code, wrap_char=early_passthrough_wrapper)
 
+                try:
+                    func_code = self.proc_funcdef(original, loc, decorators, func_code, is_async, in_method, is_stmt_lambda, annotation_scope, func_scope)
+                except CoconutDeferredSyntaxError as err:
+                    if not isinstance(original, InnerText):
+                        raise
+                    # (its location is one in the f-string's expression that the function is in)
+                    raise self.make_syntax_err(err, original, after_parsing=True)
+
                 out += [
                     bef_ind,
                     pre_funcdef,
                     func_indent,
-                    self.proc_funcdef(original, loc, decorators, func_code, is_async, in_method, is_stmt_lambda, annotation_scope, func_scope),
+                    func_code,
                     func_dedent,
                     aft_ind,
                 ]
@@ -7663,8 +7776,9 @@ if TYPE_CHECKING:
             # (the names of each scope aren't known here (see get_empty_scope), so it might be shadowed)
             if scope["all_vars"] is None or (visible and name in scope["all_vars"]):
                 return False
+            # (what's in an f-string can see the same names as what's around it)
+            in_scope = in_scope and scope.get("outside_f_str") is not None
             scope = scope["parent"]
-            in_scope = False
         return False
 
     # a line that starts with what looks like it was meant to go on with the line before it: a + or -, which is only a sign
@@ -11190,18 +11304,30 @@ raise {raise_from_var}
 
     def show_names_used_in_code_added_before(self, code, names, inside=()):
         """Replace the functions in the given compiled code whose definitions get added before it (those of statement lambdas
-        and of the patterns of matches; see code_added_before_in_lambda) with tuples of the given names that they use from
+        and of the patterns of matches; see uses_code_added_before) with tuples of the given names that they use from
         outside of them, for inspecting what the code uses. Leaves out the functions in inside."""
         def names_used(match):
-            func_name = self.lambda_builder_names.get(match.group(), match.group())
-            if func_name in inside or func_name not in self.add_code_before:
-                return match.group()
-            func_code = self.raw_funcdef_prefix_regex.sub("", self.with_raw_funcdefs(self.add_code_before[func_name]))
-            finder = Renamer(self, names)
-            finder.go_through(self.show_names_used_in_code_added_before(func_code, names, inside + (func_name,)), Scope("root"))
-            used_names = set(use.name for use in finder.uses if finder.is_root_var(use))
-            return "(" + "".join(name + ", " for name in sorted(used_names)) + ")"
+            used_names = self.names_used_in_code_added_before(match.group(), names, inside)
+            return match.group() if used_names is None else "(" + "".join(name + ", " for name in used_names) + ")"
         return self.word_regex.sub(names_used, code)
+
+    def names_used_in_code_added_before(self, func_name, names, inside=()):
+        """Get which of the given names the function with the given name uses from outside of it, in order, or None if it isn't
+        one whose definition gets added before the code that it's used in (see show_names_used_in_code_added_before)."""
+        func_name = self.lambda_builder_names.get(func_name, func_name)
+        if func_name in inside or func_name not in self.add_code_before:
+            return None
+        func_code = self.raw_funcdef_prefix_regex.sub("", self.with_raw_funcdefs(self.add_code_before[func_name]))
+        finder = Renamer(self, names)
+        finder.go_through(self.show_names_used_in_code_added_before(func_code, names, inside + (func_name,)), Scope("root"))
+        return sorted(set(use.name for use in finder.uses if finder.is_root_var(use)))
+
+    def capture_in_lazy_lists(self, elems, comp):
+        """Make the lazy lists in the comprehension with the given (compiled) elements and clauses capture its variables (see
+        LazyListCapturer), returning (the elements, the clauses)."""
+        if "_coconut_reiterable" not in self.with_f_str_exprs(" ".join(elems) + " " + comp):
+            return elems, comp
+        return LazyListCapturer(self).capture(elems, comp)
 
     def check_stored_lambdas(self, original, loc, elems, comp):
         """Check for lambdas that the comprehension at loc, with the given (compiled) elements and clauses, stores which use a
@@ -11254,6 +11380,7 @@ raise {raise_from_var}
             err = self.check_stored_lambdas(original, loc, [elem], comp)
         if err is not None:
             return err
+        (elem,), comp = self.capture_in_lazy_lists([elem], comp)
         return elem + " " + comp
 
     def normal_dict_comp_handle(self, original, loc, tokens):
@@ -11264,6 +11391,7 @@ raise {raise_from_var}
             err = self.check_stored_lambdas(original, loc, [key, val], comp)
         if err is not None:
             return err
+        (key, val), comp = self.capture_in_lazy_lists([key, val], comp)
         # on < 3.9 have to use _coconut.dict since it's different than py_dict (through _coconut_mk_dict, which it is
         #  at runtime, and the _coconut.iter, which doesn't do anything to a generator, since otherwise Pyright
         #  would give the values of {k: 0 for k in ks} the type Literal[0], rather than int)
@@ -11282,6 +11410,7 @@ raise {raise_from_var}
         err = self.check_stored_lambdas(original, loc, [item], comp)
         if err is not None:
             return err
+        (item,), comp = self.capture_in_lazy_lists([item], comp)
         if self.target_info >= (3, 15):
             return "*" + item + " " + comp
         # [*e for x in xs] is equivalent to [y for x in xs for y in e]
@@ -11294,6 +11423,7 @@ raise {raise_from_var}
         err = self.check_stored_lambdas(original, loc, [item], comp)
         if err is not None:
             return err
+        (item,), comp = self.capture_in_lazy_lists([item], comp)
         if self.target_info >= (3, 15):
             return "{**" + item + " " + comp + "}"
         # {**e for x in xs} is equivalent to {k: m[k] for x in xs for m in (e,) for k in m.keys()}
@@ -12540,21 +12670,22 @@ if TYPE_CHECKING:
         callee_match = self.callee_end_regex.search(text, max(0, paren_index - max_name_lookbehind), paren_index)
         return callee_match is not None and callee_match.group(1) not in keyword_vars
 
-    def code_added_before_in_lambda(self, body):
-        """Whether body, of a statement lambda, uses anything whose code gets added before the line that uses it.
+    def uses_code_added_before(self, code):
+        """Whether code, such as the body of a statement lambda, uses anything whose code gets added before the line that
+        uses it.
 
         That includes the builders of the statement lambdas in it that close over the variables of lambdas and
-        comprehensions that it's in (see handle_expr_scope_closure), whose code is only added once those are parsed, but
-        needs to be added inside of it (where its own variables are) all the same. So whether there are any doesn't
+        comprehensions that it's in (see handle_expr_scope_closure), whose code is only added once those are parsed, but,
+        in a lambda, needs to be added inside of it (where its own variables are) all the same. So whether there are any doesn't
         depend on whether their code was already added by an attempt at parsing what this is in that went on to fail
         (which, with incremental parsing, where successes aren't cached, depends on which attempts incremental parsing
         skips by reusing their failures from an earlier parse), nor on which other names have been made (as checking
         whether each of them is in body would, since one can start with another)."""
         self.compile_add_code_before_regexes()
-        for name in self.word_regex.findall(body):
+        for name in self.word_regex.findall(code):
             if name in self.add_code_before or name in self.lambda_builder_names:
                 return True
-        return any(code_name in body for code_name in self.add_code_before_nonword_names)
+        return any(code_name in code for code_name in self.add_code_before_nonword_names)
 
     def stmt_lambdef_type_checking_lambda(self, params, body):
         """Get the lambda that type checkers should see for a statement lambda with the given parameters
@@ -12565,7 +12696,7 @@ if TYPE_CHECKING:
         if (
             self.yield_or_await_regex.search(self.with_f_str_exprs(body))
             or self.super_or_class_cell_regex.search(body)
-            or self.code_added_before_in_lambda(body)
+            or self.uses_code_added_before(body)
         ):
             return None
         if isinstance(params, str):
@@ -13661,7 +13792,7 @@ __annotations__["{name}"] = {annotation}
         for line in code.split("\n"):
             indent, line = split_leading_indent(line)
             level += ind_change(indent)
-            if not is_blank(line):
+            if not is_blank(line) and not line.startswith((case_names_start, case_names_end)):
                 last_level, last_line = level, line
             level += ind_change(line)
         return last_level != top_level or self.ends_block_regex.match(last_line) is None
@@ -13737,8 +13868,9 @@ __annotations__["{name}"] = {annotation}
         They also have to if every way to get to the code after the match assigns the same name, since type checkers would
         otherwise think that it might not have been assigned."""
         narrowing = MatchNarrowing(len(cases))
-        cases = [(matches, cond, None if code is None else "".join(code)) for matches, cond, code in cases]
-        unmatched = None if unmatched is None else "".join(unmatched)
+        # (what has a where block is hidden)
+        cases = [(matches, cond, None if code is None else self.unhide_code("".join(code))[0]) for matches, cond, code in cases]
+        unmatched = None if unmatched is None else self.unhide_code("".join(unmatched))[0]
         bound_names = self.names_bound_by_patterns(matches for matches, _, _ in cases)
         handled = [
             [] if cond else usable_checks(handled_checks(matches, self.data_type_fields), bound_names)
@@ -13810,11 +13942,11 @@ __annotations__["{name}"] = {annotation}
             excluded += [check for check in handled[i] if check not in excluded]
         return narrowing
 
-    def match_cases_code(self, original, loc, item, match_var, check_var, cases, exhaustiveness_code, default, default_code, irrefutable_case=None, bound_names=()):
+    def match_cases_code(self, original, loc, item, match_var, check_var, cases, exhaustiveness_code, default, default_code, irrefutable_case=None, bound_names=(), where_names=()):
         """Build the code for all the given cases, which match item, with the given exhaustiveness check code after them, and
         then default_code, which checks that none of them matched itself (unless they all return), and whose body is default
         (or None for no default_code). If default comes from an irrefutable final case, irrefutable_case is that case, and
-        bound_names has the names that default starts by binding to match_var."""
+        bound_names has the names that default starts by binding to match_var. See with_case_names for where_names."""
         matchers = [self.match_case_matcher(match_var, check_var, original, case) for case in cases]
         orig_var, reset_match_var = self.match_subject_reset(match_var)
         # (where there's an exhaustiveness check, it resets match_var, and then narrows it to what's left)
@@ -13841,7 +13973,11 @@ __annotations__["{name}"] = {annotation}
         out = ""
         closes = ""
         for i, (case, matching, prefilter, match_out) in enumerate(zip(cases, matchers, prefilters, match_outs)):
-            case_code = self.match_case_tokens(match_var, check_var, original, case, i == 0, matching, prefilter, match_out)
+            case_code = self.with_case_names(
+                self.match_case_tokens(match_var, check_var, original, case, i == 0, matching, prefilter, match_out),
+                matching.all_names() if where_names else (),
+                where_names,
+            )
             if i == 0:
                 out += case_code
             else:
@@ -13881,6 +14017,9 @@ __annotations__["{name}"] = {annotation}
             # (after the exhaustiveness check, which nothing gets past if there's nothing left)
             checks_code += "".join(line + ln_marker + "\n" for line in unmatched_lines)
         exclusive = narrowing.exclusive[-1]
+        if exclusive and default_code and not checks_code:
+            default_code = "else" + assert_remove_prefix(default_code, default_header)
+        default_code = self.with_case_names(default_code, bound_names, where_names)
         if checks_code:
             out += (
                 ("else" if exclusive else default_header) + ":" + ln_marker + "\n" + openindent
@@ -13891,11 +14030,17 @@ __annotations__["{name}"] = {annotation}
             out = self.back_to_last_line_number(out, original, loc) + default_code
             if exclusive:
                 out += closeindent
-        elif exclusive and default_code:
-            out += "else" + assert_remove_prefix(default_code, default_header)
         else:
             out += default_code
         return out + closes
+
+    def with_case_names(self, case_code, bound_names, where_names):
+        """Mark the code of a case of a match expression with those of the names its pattern binds that are also in where_names,
+        the names that the where blocks for it and for the match expressions that it's in bind (for separate_case_names)."""
+        names = [name for name in bound_names if name in where_names]
+        if not names:
+            return case_code
+        return case_names_start + " " + " ".join(names) + "\n" + case_code + case_names_end + "\n"
 
     def cases_stmt_handle(self, original, loc, tokens):
         """Process case blocks."""
@@ -13954,16 +14099,22 @@ __annotations__["{name}"] = {annotation}
             )
         )
 
-    def split_match_expr_body(self, body):
-        """Split the body of a match expression case into (stmts, result expr, newline)."""
+    def split_match_expr_body(self, original, body, set_result, where_names):
+        """Split the body of a match expression case into (stmts, result expr, newline), or, if its result is another match
+        expression, (stmts and all the code for that, None, None). See match_expr_handle for set_result and where_names."""
         if "block" in body:
-            stmts, result, end = body
-            return "".join(stmts), result, end
+            stmts = "".join(body[0])
+            result_toks = body[1:]
         elif "expr" in body:
-            result, end = body
-            return "", result, end
+            stmts = ""
+            result_toks = body
         else:
             raise CoconutInternalException("invalid match expression body tokens", body)
+        if len(result_toks) == 1:
+            nested_loc, nested_toks = result_toks[0][0], result_toks[0][1:]
+            return stmts + self.match_expr_handle(original, int(nested_loc), set_result, nested_toks, where_names), None, None
+        result, end = result_toks
+        return stmts, result, end
 
     # (the ':' of a deprecated 'else:' in a match expression, after the 'else')
     match_expr_else_colon_regex = lazy_compile_regex(r"else[ \t]*:")
@@ -14011,15 +14162,35 @@ __annotations__["{name}"] = {annotation}
             )
         return new_cases, sep_locs, default
 
-    def match_expr_handle(self, original, loc, set_result, tokens):
-        """Compile a match expression into a case block that does set_result (an assignment or a return) on the result of whichever case matches."""
-        if len(tokens) == 2:
-            item, cases = tokens
-            default = None
-        elif len(tokens) == 3:
-            item, cases, default = tokens
-        else:
-            raise CoconutInternalException("invalid match expression tokens", tokens)
+    def split_match_expr_tokens(self, tokens):
+        """Split the tokens of a match expression into (item, cases, else or None, where or None)."""
+        item, cases = tokens[:2]
+        default = where = None
+        for toks in tokens[2:]:
+            if "where" in toks:
+                where = toks
+            else:
+                default = toks
+        return item, cases, default, where
+
+    def nested_match_exprs(self, tokens):
+        """Get the tokens of all the match expressions that are the results of cases in the match expression with the given tokens."""
+        _, cases, default, _ = self.split_match_expr_tokens(tokens)
+        nested = []
+        for _, body in [case[-1] for case in cases] + ([] if default is None else [default]):
+            # (see split_match_expr_body)
+            if len(body) == ("block" in body) + 1:
+                nested.append(body[-1][1:])
+                nested += self.nested_match_exprs(nested[-1])
+        return nested
+
+    def match_expr_handle(self, original, loc, set_result, tokens, outer_where_names=None, final_stmt=""):
+        """Compile a match expression into a case block that does set_result (an assignment or a return) on the result of whichever
+        case matches, followed by final_stmt. If it's the result of a case of another match expression, outer_where_names are the
+        names that the where blocks of the match expressions that it's in bind."""
+        item, cases, default, where = self.split_match_expr_tokens(tokens)
+        nested = outer_where_names is not None
+        where_names = (outer_where_names or ()) + (() if where is None else tuple(where[0].split()))
         returns = set_result == "return "
         cases, sep_locs, default = self.match_expr_case_bodies(original, cases, default)
         self.check_unreachable_cases(original, cases, default, pattern_endpoints=sep_locs)
@@ -14027,10 +14198,10 @@ __annotations__["{name}"] = {annotation}
         if irrefutable_case is not None:
             default = irrefutable_case[-1]
 
-        bodies = [self.split_match_expr_body(case[-1]) for case in cases]
+        bodies = [self.split_match_expr_body(original, case[-1], set_result, where_names) for case in cases]
         # the exhaustiveness check gets the default without set_result, so that it can recognize a bare assert_never
-        default_body = None if default is None else self.split_match_expr_body(default)
-        raw_default = None if default is None else default_body[0] + default_body[1]
+        default_body = None if default is None else self.split_match_expr_body(original, default, set_result, where_names)
+        raw_default = None if default is None else default_body[0] + (default_body[1] or "")
 
         check_var = self.get_temp_var("case_match_check", loc)
         match_var = self.get_temp_var("case_match_to", loc)
@@ -14039,6 +14210,9 @@ __annotations__["{name}"] = {annotation}
         def set_result_in(body, raw_body=None):
             """Add set_result to the given body, where raw_body is the body as possibly changed by the exhaustiveness check."""
             stmts, result, end = body
+            # the code for another match expression already does set_result
+            if result is None:
+                return stmts
             # the exhaustiveness check only ever changes a bare assert_never result (by adding a type: ignore comment)
             new_result = result if raw_body is None else raw_body[len(stmts):]
             # handle return *a, b the same way normal returns do (except around a type: ignore comment)
@@ -14051,6 +14225,11 @@ __annotations__["{name}"] = {annotation}
             list(case[:-1]) + [set_result_in(body)]
             for case, body in zip(cases, bodies)
         ]
+        first_line = match_var + " = " + assignable_namedexpr(item) + "\n"
+        # (if there's code before this that isn't on the lines before it)
+        if nested or where is not None:
+            first_line = self.mark_lines_with_ln(first_line, lineno(loc, original))
+
         # every case that matches either returns or assigns, so if we
         #  return, we only get past the cases when nothing has matched
         if default is not None:
@@ -14064,17 +14243,21 @@ __annotations__["{name}"] = {annotation}
             # (the error comes after the match expression, but should point to its first line)
             default = "raise"
             default_code = self.pattern_error(original, loc, match_var, None if returns else check_var, ln_marker=self.wrap_loc(original, loc))
-        out = (
-            match_var + " = " + assignable_namedexpr(item) + "\n"
-            + self.match_cases_code(
-                original, loc, item, match_var, check_var, cases, exhaustiveness_code,
-                default, default_code,
-                irrefutable_case, bound_names,
-            )
+        out = first_line + self.match_cases_code(
+            original, loc, item, match_var, check_var, cases, exhaustiveness_code,
+            default, default_code,
+            irrefutable_case, bound_names, where_names,
         )
         if default == "raise":
             out = self.back_to_last_line_number(out, original, loc)
-        return out
+
+        if final_stmt:
+            final_stmt = self.back_to_last_line_number(self.mark_lines_with_ln(final_stmt, lineno(loc, original)), original, loc, code_before=out)
+        if where is not None:
+            where_init = "".join(where[1:])
+            out = self.back_to_last_line_number(out, original, loc, code_before=where_init)
+            return self.add_where_block(original, loc, where[0].split(), where_init, final_stmt, value_code=out)
+        return out + final_stmt
 
     def back_to_last_line_number(self, code, original, loc, code_before=""):
         """Add a line after the given code that goes back to its last line number (including that of code_before, which comes before it).
@@ -14088,7 +14271,16 @@ __annotations__["{name}"] = {annotation}
     def assign_match_expr_stmt_handle(self, original, loc, tokens):
         """Process <lhs> = match <value>: ... match expressions."""
         lhs_tokens, match_tokens = tokens[0], tokens[1:]
-        return self.match_expr_handle(original, loc, "".join(lhs_tokens) + " = ", match_tokens)
+        lhs = "".join(lhs_tokens)
+        final_stmt = ""
+        # the left-hand side can assign to a name that a where block also binds (but that only the match expression uses that one
+        #  of), so if it uses any of those, it has to come after the match expression
+        all_match_tokens = [match_tokens] + self.nested_match_exprs(match_tokens)
+        where_blocks = [self.split_match_expr_tokens(toks)[-1] for toks in all_match_tokens]
+        if any(where is not None and not names_in_target(self, lhs).isdisjoint(where[0].split()) for where in where_blocks):
+            result_var = self.get_temp_var("match_result", loc)
+            lhs, final_stmt = result_var, lhs + " = " + result_var + "\n"
+        return self.match_expr_handle(original, loc, lhs + " = ", match_tokens, final_stmt=final_stmt)
 
     def return_match_expr_handle(self, original, loc, tokens):
         """Process return match <value>: ... match expressions (also used for def f(...) = match <value>: ...)."""
@@ -14160,6 +14352,9 @@ __annotations__["{name}"] = {annotation}
 
     # the = specifier at the end of the expression in a replacement field, with any whitespace and line continuations after it
     f_str_eq_specifier_regex = lazy_compile_regex(r"=(?:\s|\\\n)*\Z")
+    # the rest of a replacement field after its expression when that was probably supposed to go on with a :: operator
+    #  (rather than having a format spec that starts with a colon, as in f"{x::>10}")
+    f_str_chain_regex = lazy_compile_regex(r"::\s*[\w(\[]", re.U)
 
     def f_string_handle(self, original, loc, tokens, is_t=False):
         """Process Python 3.6 format strings and Python 3.14 template strings."""
@@ -14189,6 +14384,30 @@ __annotations__["{name}"] = {annotation}
         if not exprs:
             self.strict_err_or_warn(("t" if is_t else "f") + "-string with no expressions", original, loc, noqa_able=True)
 
+        # warn about iterator chains that aren't in parentheses
+        for expr, rest in zip(exprs, string_parts[1:]):
+            if self.f_str_chain_regex.match(rest):
+                self.strict_err_or_warn(
+                    "found '::' after '{expr}' in {kind}-string, where the first ':' starts the format specification, as in Python (put the whole expression in parentheses to use Coconut's '::' operator)".format(
+                        expr=expr.strip(),
+                        kind="t" if is_t else "f",
+                    ),
+                    original,
+                    loc,
+                    noqa_able=True,
+                )
+
+        # find which replacement fields are in the format specs of others
+        depths = []
+        depth = 0
+        for part in string_parts:
+            depth = next_f_str_field_depth(depth, part, raw)
+            depths.append(depth)
+        if depths.pop() != 1:
+            raise CoconutDeferredSyntaxError("imbalanced braces in format string (escape braces by doubling to '{{' and '}}')", loc)
+        if max(depths or [0]) > 3:
+            raise CoconutDeferredSyntaxError("format specifications can only be nested two deep, as in f'{x:{y:{z}}}'", loc)
+
         # handle Python 3.8 f string = specifier
         for i, expr in enumerate(exprs):
             # the = specifier shows the expression without comments (but with line breaks)
@@ -14207,135 +14426,126 @@ __annotations__["{name}"] = {annotation}
                     string_parts[i + 1] = "!r" + string_parts[i + 1]
 
         # compile Coconut expressions
+        pre_procd_exprs = []
         parsed_exprs = []
-        for co_expr in exprs:
-            # line breaks and comments are allowed in replacement fields (PEP 701)
-            if "\n" in co_expr or "#" in co_expr:
-                co_expr = strip_comments_and_join_lines(co_expr)
-            # yield expressions are allowed unparenthesized in replacement fields
-            if self.yield_start_regex.match(co_expr):
-                co_expr = "(" + co_expr + ")"
-            try:
-                py_expr, parsed_expr = self.inner_parse_eval(original, loc, co_expr, with_parsed=True)
-            except ParseBaseException:
-                raise CoconutDeferredSyntaxError("parsing failed for format string expression: " + co_expr, loc)
-            if not self.cached_does_parse("f_string_handle", self.no_unquoted_newlines, py_expr):
-                raise CoconutDeferredSyntaxError("illegal complex expression in format string: " + co_expr, loc)
+        uses_code_before = False
+        for i, co_expr in enumerate(exprs):
+            pre_procd_expr, parsed_expr, expr_uses_code_before = self.compile_f_str_expr(original, loc, co_expr, i)
+            pre_procd_exprs.append(pre_procd_expr)
             parsed_exprs.append(parsed_expr)
+            uses_code_before = uses_code_before or expr_uses_code_before
+        # (the code to add before the statement is found from the names of what it's for, so those have to be in the compiled code
+        #  itself, rather than in a string or behind a reference to them)
+        if uses_code_before:
+            self.inline_f_str_exprs[string] = pre_procd_exprs
 
         # handle t-strings
         if is_t:
-            if self.target_info >= (3, 14):
+            if self.target_info >= (3, 14) and not uses_code_before:
                 # Native t-string syntax
                 return "t" + ("r" if raw else "") + self.wrap_compiled_f_str(strchar, string_parts, parsed_exprs, origin=string)
             else:
                 # build the Template with the tstr backport from the values of the compiled expressions, rather than
                 #  with tstr.t, which evaluates them in its caller's frame (which tail call optimization changes, and
                 #  which doesn't have the variables of enclosing functions that only the t-string uses)
-                return self.backport_t_string(original, loc, string_parts, exprs, parsed_exprs, strchar, raw)
+                return self.backport_t_string(string_parts, exprs, parsed_exprs, depths, strchar, raw)
 
         else:
             # reconstitute string
-            if self.target_info >= (3, 6):
+            if self.target_info >= (3, 6) and not uses_code_before:
                 wrapped = self.wrap_compiled_f_str(strchar, string_parts, parsed_exprs, origin=string)
                 if wrapped is not None:
                     return "f" + ("r" if raw else "") + wrapped
 
-            # generate format call
-            names = [format_var + "_" + str(i) for i in range(len(parsed_exprs))]
-            wrapped = self.wrap_str(interleaved_join(string_parts, names), strchar)
-            self.string_origins[wrapped[1:-1]] = string
-            return ("r" if raw else "") + wrapped + ".format(" + ", ".join(
-                name + "=(" + self.wrap_passthrough_expr(expr) + ")"
-                for name, expr in zip(names, parsed_exprs)
-            ) + ")"
+            return self.format_call(
+                string_parts,
+                [expr if uses_code_before else self.wrap_passthrough_expr(expr) for expr in parsed_exprs],
+                depths,
+                strchar,
+                raw,
+                origin=string,
+            )
 
-    def backport_t_string(self, original, loc, string_parts, exprs, compiled_exprs, strchar, raw):
+    def wrap_f_str_text(self, text, strchar, raw, origin=None):
+        """Wrap a string of the given text from the f-string that origin is the reference to."""
+        # (a raw string can't end with an odd number of backslashes, but the text before a replacement field can)
+        if raw and count_end(text, "\\") % 2 == 1:
+            raw = False
+            text = self.unraw_text(text, strchar)
+        wrapped = self.wrap_str(text, strchar)
+        if origin is not None:
+            self.string_origins[wrapped[1:-1]] = origin
+        return ("r" if raw else "") + wrapped
+
+    def format_call(self, string_parts, args, depths, strchar, raw, origin=None):
+        """Compile an f-string to a call of str.format, where args are its compiled expressions and depths are how deep each of
+        them is (see next_f_str_field_depth)."""
+        string_parts, args, depths = list(string_parts), list(args), list(depths)
+        # (str.format doesn't support anything three deep, so what that's in has to be formatted first, by a call of its own)
+        for i in reversed(range(len(args))):
+            if depths[i] == 2 and depths[i + 1:i + 2] == [3]:
+                end, field_parts, rest = split_f_str_field(string_parts, depths, i, raw)
+                args[i:end] = [self.format_call(
+                    ["{"] + field_parts[:-1] + [field_parts[-1] + "}"],
+                    args[i:end],
+                    [depth - 1 for depth in depths[i:end]],
+                    strchar,
+                    raw,
+                    origin,
+                )]
+                string_parts[i + 1:end + 1] = ["}" + rest]
+                depths[i:end] = [2]
+        names = [format_var + "_" + str(i) for i in range(len(args))]
+        return self.wrap_f_str_text(interleaved_join(string_parts, names), strchar, raw, origin) + ".format(" + ", ".join(
+            name + "=(" + arg + ")" for name, arg in zip(names, args)
+        ) + ")"
+
+    def backport_t_string(self, string_parts, exprs, compiled_exprs, depths, strchar, raw):
         """Compile a t-string to a call of the tstr backport's Template.
 
         string_parts and exprs alternate as in the source, where string_parts end with the { that starts a replacement
-        field (including those nested in format specs) and start with the rest of the field after its expression."""
-        prefix = "r" if raw else ""
-
-        def wrap_lit(text):
-            return prefix + self.wrap_str(text, strchar)
-
+        field (including those nested in format specs) and start with the rest of the field after its expression, and depths
+        are how deep each field is (see next_f_str_field_depth)."""
         args = []
-        part_i = 0
-        part = string_parts[0]
-        pos = 0
-        lit = ""
+        text = string_parts[0]
+        i = 0
         while True:
             # literal text, where {{ and }} are escaped braces
-            while pos < len(part):
-                if part.startswith("{{", pos) or part.startswith("}}", pos):
-                    lit += part[pos]
-                    pos += 2
-                elif part[pos] == "{":
-                    internal_assert(pos == len(part) - 1, "invalid t-string replacement field start", part)
-                    break
-                else:
-                    lit += part[pos]
-                    pos += 1
-            else:
-                internal_assert(part_i == len(string_parts) - 1, "invalid t-string literal text", string_parts)
+            if i < len(exprs):
+                text = assert_remove_suffix(text, "{")
+            args.append(self.wrap_f_str_text(text.replace("{{", "{").replace("}}", "}"), strchar, raw))
+            if i >= len(exprs):
                 break
-            args.append(wrap_lit(lit))
-            lit = ""
 
-            # a replacement field: its expression, then !conversion and :format_spec until its closing }
-            expr_i = part_i
-            part_i += 1
-            part = string_parts[part_i]
-            pos = 0
+            # a replacement field: its expression, then !conversion and :format_spec
+            end, field_parts, text = split_f_str_field(string_parts, depths, i, raw)
+            after_expr = field_parts[0]
             conversion = "None"
-            if part.startswith("!", pos):
-                conversion = '"' + part[pos + 1] + '"'
-                pos += 2
-            spec_text = ""
-            spec_names = []
-            spec_exprs = []
-            if part.startswith(":", pos):
-                pos += 1
-                while True:
-                    close_i = part.find("}", pos)
-                    open_i = part.find("{", pos)
-                    if open_i == -1 or close_i != -1 and close_i < open_i:
-                        internal_assert(close_i != -1, "unclosed t-string replacement field", string_parts)
-                        spec_text += part[pos:close_i]
-                        pos = close_i
-                        break
-                    # a replacement field nested in the format spec, which goes to format
-                    internal_assert(open_i == len(part) - 1, "invalid t-string nested replacement field start", part)
-                    spec_text += part[pos:open_i]
-                    name = format_var + "_" + str(len(spec_names))
-                    spec_names.append(name)
-                    spec_exprs.append(compiled_exprs[part_i])
-                    part_i += 1
-                    part = string_parts[part_i]
-                    nested_close_i = part.find("}")
-                    internal_assert(nested_close_i != -1, "unclosed t-string nested replacement field", part)
-                    spec_text += "{" + name + part[:nested_close_i] + "}"
-                    pos = nested_close_i + 1
-            internal_assert(part.startswith("}", pos), "invalid t-string replacement field end", part[pos:])
-            pos += 1
-
-            if spec_names:
-                format_spec = wrap_lit(spec_text) + ".format(" + ", ".join(
-                    name + "=(" + expr + ")" for name, expr in zip(spec_names, spec_exprs)
-                ) + ")"
+            if after_expr.startswith("!"):
+                conversion = '"' + after_expr[1] + '"'
+                after_expr = after_expr[2:]
+            internal_assert(not after_expr or after_expr.startswith(":"), "invalid t-string replacement field end", after_expr)
+            field_parts[0] = after_expr[1:]
+            if end > i + 1:
+                format_spec = self.format_call(
+                    field_parts,
+                    compiled_exprs[i + 1:end],
+                    [depth - 1 for depth in depths[i + 1:end]],
+                    strchar,
+                    raw,
+                )
             else:
-                format_spec = wrap_lit(spec_text)
+                format_spec = self.wrap_f_str_text(field_parts[0], strchar, raw)
             args.append(
                 "_coconut.tstr.Interpolation(("
-                + compiled_exprs[expr_i]
+                + compiled_exprs[i]
                 # (as in Python, the expression's text doesn't include trailing whitespace)
-                + "), " + self.wrap_str_of(exprs[expr_i].rstrip())
+                + "), " + self.wrap_str_of(exprs[i].rstrip())
                 + ", " + conversion
                 + ", " + format_spec
                 + ")"
             )
-        args.append(wrap_lit(lit))
+            i = end
         return "_coconut.tstr.Template(" + ", ".join(args) + ")"
 
     def t_string_handle(self, original, loc, tokens):
@@ -15339,19 +15549,27 @@ else:
         where_context["assigns"] = set()
         return tokens
 
+    def match_expr_where_handle(self, tokens):
+        """Process the where block of a match expression, which comes after what uses its names."""
+        return [" ".join(sorted(self.current_parsing_context("where")["assigns"]))] + list(tokens)
+
     @contextmanager
-    def where_stmt_manage(self, original, loc, item):
+    def where_stmt_manage(self, original, loc, item, assigns=None):
         """Manage where statements."""
         with self.add_to_parsing_context({
             "where": {
                 # what the block assigns to (or None while handling the statement)
-                "assigns": None,
+                "assigns": assigns,
                 "scope": self.current_parsing_context("scope"),
                 # {the location of each import in the block: the submodules it imports} (see renamed_submodules_code)
                 "submodules": {},
             },
         }):
             yield
+
+    def match_expr_where_manage(self, original, loc, item):
+        """Manage the where block of a match expression (only the block itself is in the context)."""
+        return self.where_stmt_manage(original, loc, item, assigns=set())
 
     @contextmanager
     def stmt_warnings_manage(self, original, loc, tokens):
@@ -15425,15 +15643,24 @@ else:
                 loc,
                 code_before=where_init,
             )
-        out = where_init + where_final
+        return self.add_where_block(original, loc, where_assigns, where_init, where_final)
+
+    def add_where_block(self, original, loc, where_assigns, where_init, main_stmt, value_code=""):
+        """Put where_init, the code of a where block that binds the names in where_assigns, before the code of the statement
+        it's for, with its variables renamed in both. value_code is any code that gets the value for main_stmt, everything in
+        which uses the block's variables, even if it assigns to them too (as an assignment expression in main_stmt does)."""
+        out = where_init + value_code + main_stmt
         if not where_assigns:
             return out.replace(where_target_prefix, "")
 
-        parts = [self.process_deferred_code(part) for part in (where_init, where_final)]
+        parts = [self.process_deferred_code(part) for part in (where_init, value_code, main_stmt)]
 
         # (where_assigns also has the names that anything inside of the block binds in a scope of its own)
         scope = self.current_parsing_context("scope")
-        renamer = WhereRenamer(self, where_assigns, in_module=scope["parent"] is None, in_class=scope.get("is_class", False))
+        scope_kwargs = {"in_module": scope["parent"] is None, "in_class": scope.get("is_class", False)}
+        # (all the code in value_code can be seen now, so this is where the marks for the names of cases in it are handled)
+        parts[1] = separate_case_names(self, parts[1], **scope_kwargs)
+        renamer = WhereRenamer(self, where_assigns, **scope_kwargs)
         out = "".join(renamer.rename(*parts, get_new_name=lambda name: self.get_temp_var(("where", name), loc)))
 
         # keep the final newline outside of the passthrough so that the next statement
@@ -15491,6 +15718,13 @@ else:
         """Get the outermost scope around the given scope (that of the module, or of an inner environment)."""
         while scope["parent"] is not None:
             scope = scope["parent"]
+        return scope
+
+    def outside_f_strs(self, scope):
+        """Get the scope that what's assigned in the given scope is assigned in, which, for the scope of an expression in
+        an f-string (see inner_environment), is the one that the f-string is in."""
+        while scope.get("outside_f_str") is not None:
+            scope = scope["outside_f_str"]
         return scope
 
     def is_implicit_lambda_param(self, original, expr_setnames_context):
@@ -15757,7 +15991,8 @@ else:
         if cls_context is not None:
             in_method, cls_context["in_method"] = cls_context["in_method"], not func_context["in_class_body"]
         try:
-            yield
+            with self.add_to_parsing_context({"outside_func": func_context}):
+                yield
         finally:
             if cls_context is not None:
                 cls_context["in_method"] = in_method
@@ -16039,21 +16274,25 @@ else:
         # whether this is the first time that a handler that isn't greedy has handled the name here (since the greedy ones
         #  for the same name can also handle it in parses that don't get used, as for the parameters of a lambda that an
         #  assignment expression gets parsed as first, which mustn't keep the warnings about it from being shown)
-        handled_key = (assign, loc)
+        handled_key = (assign, loc, self.f_str_expr_key)
         is_new = handled_key not in self.name_info[name]["handled"]
         if not is_greedy:
             self.name_info[name]["handled"].add(handled_key)
 
         # track assigned/referenced early so that even if we return early with an
         #  error, the name is marked as used (e.g. for unused import checking)
+        #  (what's in an f-string is where the f-string is)
+        outer_original, outer_loc = outer_text(original, loc)
         if assign:
-            self.name_info[name]["assigned"].add(loc)
-            self.name_info[name]["expr_assigned" if expr_setname else "stmt_assigned"].add(loc)
+            self.name_info[name]["assigned"].add(outer_loc)
+            self.name_info[name]["expr_assigned" if expr_setname else "stmt_assigned"].add(outer_loc)
+            if expr_setname and outer_original is not original:
+                self.name_info[name]["f_str_expr_assigned"].add((outer_loc, loc))
             # (assignments in the module's own scope, rather than to, say, the parameters of a function or lambda defined
             #  in it or the variables of a comprehension in it)
-            assigned_scope = scope["parent"] if outer_setname else scope
+            assigned_scope = scope["parent"] if outer_setname else self.outside_f_strs(scope)
             if not expr_setname and assigned_scope is not None and assigned_scope["parent"] is None:
-                self.name_info[name]["module_assigned"].add(loc)
+                self.name_info[name]["module_assigned"].add(outer_loc)
             if (
                 outer_setname
                 and scope["parent"] is not None
@@ -16061,14 +16300,11 @@ else:
             ):
                 scope["parent"]["all_vars"].add(name)
             elif not expr_setname:
-                # (see inner_environment)
-                var_scope = scope
-                while var_scope.get("outside_f_str") is not None:
-                    var_scope = var_scope["outside_f_str"]
+                var_scope = self.outside_f_strs(scope)
                 if var_scope["all_vars"] is not None:
                     var_scope["all_vars"].add(name)
         else:
-            self.name_info[name]["referenced"].add(loc)
+            self.name_info[name]["referenced"].add(outer_loc)
             # globals() and enum.global_enum can define names that undefined name checking can't see
             #  (as in 'globals().update(...)')
             if not escaped and (
@@ -16307,10 +16543,10 @@ else:
             #  'try: from x import y' / 'except ImportError: y = None', nor, for 'import a' or
             #  'import a.b', for others of the same kind, which bind 'a' to the same module)
             if any(
-                imp_loc < loc
-                and not same_line(original, loc, imp_loc)
-                and not self.in_separate_blocks(original, imp_loc, loc)
-                and not self.is_same_from_import(original, imp_loc, loc)
+                imp_loc < outer_loc
+                and not same_line(outer_original, outer_loc, imp_loc)
+                and not self.in_separate_blocks(outer_original, imp_loc, outer_loc)
+                and not self.is_same_from_import(outer_original, imp_loc, outer_loc)
                 for imp_loc in self.name_info[name]["imported_not_as_module" if is_module else "imported"]
             ):
                 err = self.strict_err_or_warn(
@@ -16353,7 +16589,10 @@ else:
             parent_scope = scope
             while parent_scope["parent"] is not None:
                 parent_scope = parent_scope["parent"]
-            in_stmt_lambda = any(func_context["is_stmt_lambda"] for func_context in self.parsing_context["func"])
+            in_stmt_lambda = any(
+                func_context["is_stmt_lambda"]
+                for func_context in self.parsing_context["func"] + self.parsing_context["outside_func"]
+            )
             parent_scope["callbacks"].append(partial(self.check_undefined_name, original, loc, name, scope, expr_setnames_context, self.outer_ln, in_stmt_lambda))
 
         # in --pure mode, _ is never reassigned however many times it's bound, as a name for what goes unused, so reading it
@@ -16430,7 +16669,7 @@ else:
             not assign
             and not escaped
             and name in self.lazy_from_import_locs
-            and loc > self.lazy_from_import_locs[name]
+            and outer_loc > self.lazy_from_import_locs[name]
             and self.current_parsing_context("typedef") is None
         ):
             return lazy_get_func + "(" + name + ")"
@@ -16574,11 +16813,16 @@ else:
         #  (the same goes for names referenced inside a statement lambda, which gets
         #  processed as soon as it's parsed, even in a failed parse attempt before the
         #  context of the comprehension that it's in exists)
-        if (expr_setnames_context is not None or in_stmt_lambda) and any(
-            assign_loc != loc and "\n" not in original[min(loc, assign_loc):max(loc, assign_loc)]
-            for assign_loc in self.name_info[name]["expr_assigned"]
-        ):
-            return
+        if expr_setnames_context is not None or in_stmt_lambda:
+            outer_original, outer_loc = outer_text(original, loc)
+            if any(
+                assign_loc != outer_loc and "\n" not in outer_original[min(outer_loc, assign_loc):max(outer_loc, assign_loc)]
+                for assign_loc in self.name_info[name]["expr_assigned"]
+            ) or any(
+                f_str_loc == outer_loc and assign_loc != loc
+                for f_str_loc, assign_loc in self.name_info[name]["f_str_expr_assigned"]
+            ):
+                return
         # keywords that can be used as names (e.g. where) might have been speculatively
         #  parsed as names when they're actually being used as keywords (e.g. x = where:)
         if name in reserved_vars and original[loc + len(name):].lstrip(" \t").startswith(":"):

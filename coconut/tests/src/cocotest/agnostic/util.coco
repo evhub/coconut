@@ -547,6 +547,23 @@ logged_tail_calls: typing.List[int] = []
 @tail_call_logger(logged_tail_calls)
 def logged_down(n) = "done" if n == 0 else logged_back_down(n - 1)
 def logged_back_down(n) = logged_down(n)
+# (partials of and compositions that end with functions that can return tail calls, which can return them too, as continuations)
+def call_next(next_, n) = next_(n - 1)
+def partial_down(acc, n) = acc if n == 0 else call_next(partial_down$(acc + 1), n)
+def py_partial_down(acc, n) = acc if n == 0 else call_next(functools.partial(py_partial_down, acc + 1), n)
+def placeholder_down(n, acc) = acc if n == 0 else call_next(placeholder_down$(?, acc + 1), n)
+def kwarg_down(n, acc=0) = acc if n == 0 else call_next(kwarg_down$(acc=acc + 1), n)
+def nested_partial_down(acc, x, n) = (acc, x) if n == 0 else call_next(nested_partial_down$(acc + 1)$(x), n)
+case def case_partial_down:
+    case(acc, 0) = acc
+    case(acc, n) = call_next(case_partial_down$(acc + 1), n)
+class partial_down_method:
+    def down(self, acc, n) = (self, acc) if n == 0 else call_next(self.down$(acc + 1), n)
+def composed_down(n) = "done" if n == 0 else call_next(ident ..> ident ..> composed_down, n)
+def back_composed_down(n) = "done" if n == 0 else call_next(back_composed_down <.. ident, n)
+def star_composed_down(acc, n) = acc if n == 0 else call_next((m -> (acc + 1, m)) ..*> star_composed_down, n)
+def dubstar_composed_down(acc, n) = acc if n == 0 else call_next((m -> {"n": m, "acc": acc + 1}) ..**> dubstar_composed_down, n)
+def none_composed_down(n) = call_next((m -> m if m >= 0 else None) ..?> none_composed_down, n)
 # (tail calls of what Coconut's syntax compiles to calls of, and of lambdas, which can't return tail calls, aren't tail call optimized)
 def tail_call_partial(f, x) = f$(x)
 def tail_call_section(x) = (.+x)

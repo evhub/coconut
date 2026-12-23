@@ -1139,6 +1139,7 @@ def consume(
 # FUNCTION BUILT-INS:
 # -----------------------------------------------------------------------------------------------------------------------
 
+@_t.overload
 def call(_func: _t.Callable[_P, _T], /, *args: _P.args, **kwargs: _P.kwargs) -> _T:
     """Function application operator function.
 
@@ -1146,6 +1147,15 @@ def call(_func: _t.Callable[_P, _T], /, *args: _P.args, **kwargs: _P.kwargs) -> 
         def call(f, /, *args, **kwargs) = f(*args, **kwargs).
     """
     ...
+# (Pyright can only use the above for calls of call itself, not for passing it as a function of a given number of arguments)
+@_t.overload
+def call(_func: _t.Callable[[_T1], _T], _x: _T1, /) -> _T: ...
+@_t.overload
+def call(_func: _t.Callable[[_T1, _T2], _T], _x: _T1, _y: _T2, /) -> _T: ...
+@_t.overload
+def call(_func: _t.Callable[[_T1, _T2, _T3], _T], _x: _T1, _y: _T2, _z: _T3, /) -> _T: ...
+@_t.overload
+def call(_func: _t.Callable[[], _T], /) -> _T: ...
 
 _coconut_tail_call = call
 of = _deprecated("use call instead")(call)

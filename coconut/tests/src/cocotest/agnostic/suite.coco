@@ -2140,6 +2140,13 @@ def tco_test() -> bool:
     assert mutual.static_down(5000) == "done" == mutual_tail_calls.static_down(5000)
     assert mutual.pattern_down(5000) is mutual.unbound_down(5000) is mutual(5000) is mutual
     assert logged_down(5000) == "done" and logged_tail_calls == [5000, *reversed(range(5000))]
+    assert partial_down(0, 5000) == 5000 == py_partial_down(0, 5000) == placeholder_down(5000, 0) == kwarg_down(5000) == case_partial_down(0, 5000)
+    assert nested_partial_down(0, "x", 5000) == (5000, "x")
+    partial_method = partial_down_method()
+    assert partial_method.down(0, 5000) == (partial_method, 5000)
+    assert composed_down(5000) == "done" == back_composed_down(5000)
+    assert star_composed_down(0, 5000) == 5000 == dubstar_composed_down(0, 5000)
+    assert none_composed_down(5000) is None
     assert is_even.__name__ == "is_even" and is_even.__module__ == is_even_ternary.__module__ == mutual_tail_calls.__module__
     assert pickle_round_trip(is_even) is is_even
     assert hasattr(ret_none, "_coconut_tco_func")

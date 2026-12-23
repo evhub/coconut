@@ -148,7 +148,6 @@ from coconut.compiler.util import (
 )
 from coconut.compiler.parse_errors import (
     misplaced_match_expr_else,
-    misplaced_match_expr_where,
     match_expr_else_message,
     case_block_missing_def,
     strip_line,
@@ -1137,7 +1136,7 @@ case_def_case_regex = lazy_regex(r"case[ \t]*\(")
 def match_stmt_equals_case_handle(original, loc, tokens):
     """Raise the error for a case written as a match expression's, as in 'case <pattern> = <result>', in a match
     statement (or, for a match statement that would be the match expression at the end of an assignment function but
-    for an 'else' or 'where' lined up with its 'match', the error for that, and for a 'case def' case, as in
+    for an 'else' lined up with its 'match', the error for that, and for a 'case def' case, as in
     'case(0) = 1', in a 'case <name>:' block, the error for the 'def' missing after its 'case')."""
     line_start, line_end = line_bounds(original, loc)
     if case_def_case_regex.match(strip_line(original[line_start:line_end])):
@@ -1149,10 +1148,6 @@ def match_stmt_equals_case_handle(original, loc, tokens):
     else_loc = misplaced_match_expr_else(original, loc)
     if else_loc is not None:
         raise CoconutDeferredSyntaxError(match_expr_else_message, else_loc, r"else\b")
-    misplaced_where = misplaced_match_expr_where(original, loc)
-    if misplaced_where is not None:
-        where_msg, where_loc = misplaced_where
-        raise CoconutDeferredSyntaxError(where_msg, where_loc, r"where\b")
     raise CoconutDeferredSyntaxError(
         "'case <pattern> = <result>' is only for match expressions, where the match's value is used (as in"
         + " 'x = match ...:', 'return match ...:', or 'def f(...) = match ...:', or at the end of an assignment"
@@ -3407,25 +3402,45 @@ class Grammar(object):
         #     case <pattern> [if <cond>] =
         #         <stmts>
         #         <result expr>
-        # (only allowed as <lhs> = match ..., return match ..., and def f(...) = match ...)
+        # [where:
+        #     <stmts>]
+        # (only allowed as <lhs> = match ..., return match ..., def f(...) = match ..., the end of the block of
+        #  def f(...) = <block>, or the result of a case of another match expression or the end of that case's block)
         # (the result's newline is kept separate, since it can contain comments that need to
         #  go after any type: ignore comment added to the result by the exhaustiveness check)
         # (the deprecated 'case <pattern> [if <cond>]: <result>' and 'else: <result>', with either
         #  kind of body, still work, and store where their ':' and 'else' are for the warnings about them)
         match_expr_result = testlist_star_expr + newline
+        match_expr_tokens = Forward()
+        # (the location is that of what comes after the 'match')
+        nested_match_expr = labeled_group(stores_loc_item + match_expr_tokens, "match")
+
+        # the shape of a match expression that ends an indented block, by which alone it's recognized (a 'match' header
+        #  followed by an indented block that is the last thing in the block, other than a 'where:' for it), since a match
+        #  expression can't be backtracked out of once it's been started on, and a match statement anywhere else in the
+        #  block has to stay a match statement
+        # (but not 'match def f(...):' and the like, whose blocks are normal blocks)
+        final_match_expr_shape = (
+            keyword("match")
+            + ~regex_item(r"(?:def|addpattern|yield|copyclosure|recursive|data|class|async)\b")
+            + LastIndentedBlock(last_clause_regex=r"\s*(?:#[^\n]*\n\s*)*where[ \t]*:")
+        )
         # (match_case_tokens gives the code for each case its line number)
+        # (match expressions must come first, since they'd otherwise be parsed as match statements or as the name match)
         match_expr_body = (
             labeled_group(
                 newline.suppress()
                 - indent.suppress()
-                - Group(ZeroOrMore(~(stmt + dedent) + stmt))
+                - Group(ZeroOrMore(~final_match_expr_shape + ~(stmt + dedent) + stmt))
                 - (
-                    match_expr_result
+                    FollowedBy(final_match_expr_shape) + nested_match_expr
+                    | match_expr_result
                     | invalid_syntax(stmt, "match expression case expected expression as last statement")
                 )
                 - dedent.suppress(),
                 "block",
             )
+            | labeled_group(nested_match_expr, "expr")
             | labeled_group(match_expr_result, "expr")
             | invalid_syntax(simple_stmt, "match expression case expected expression but got statement instead")
         )
@@ -3439,7 +3454,17 @@ class Grammar(object):
                 | labeled_group(stores_loc_item + colon.suppress() - match_expr_body, "colon")
             )
         )
-        match_expr_tokens = (
+        # (only on a line of its own, since 'where: x = 1' is Python for an annotated assignment)
+        match_expr_where = Forward()
+        match_expr_where_ref = (
+            keyword("where").suppress()
+            + colon.suppress()
+            + newline.suppress()
+            + indent.suppress()
+            - OneOrMore(stmt)
+            - dedent.suppress()
+        )
+        match_expr_tokens <<= (
             keyword("match").suppress()
             + testlist_star_namedexpr
             + colon.suppress()
@@ -3448,6 +3473,7 @@ class Grammar(object):
             - alternatives(Group(OneOrMore(match_expr_case)))
             - Optional(labeled_group(stores_loc_item + keyword("else").suppress() - colon.suppress() - match_expr_body, "else"))
             - dedent.suppress()
+            + Optional(labeled_group(match_expr_where, "where"))
         )
         assign_match_expr_stmt = Forward()
         assign_match_expr_stmt_ref = Group(assignlist) + equals.suppress() + match_expr_tokens
@@ -3481,16 +3507,7 @@ class Grammar(object):
         #  (match expressions must come first, since where statements would greedily parse match as a name)
         implicit_return_suite = attach(return_match_expr | implicit_return_stmt, make_suite_handle)
 
-        # the indented body of def f(...) = <body>, which ends with what it returns: an expression, or a match expression,
-        #  which is recognized by its shape alone (a 'match' header followed by an indented block that is the last thing
-        #  in the body), since a match expression can't be backtracked out of once it's been started on, and a match
-        #  statement anywhere else in the body has to stay a match statement
-        # (but not 'match def f(...):' and the like, whose blocks are normal blocks)
-        final_match_expr_shape = (
-            keyword("match")
-            + ~regex_item(r"(?:def|addpattern|yield|copyclosure|recursive|data|class|async)\b")
-            + LastIndentedBlock()
-        )
+        # the indented body of def f(...) = <body>, which ends with what it returns: an expression, or a match expression
         math_funcdef_body = condense(
             ZeroOrMore(~(implicit_return_stmt + dedent) + ~final_match_expr_shape + stmt)
             - (FollowedBy(final_match_expr_shape) + return_match_expr | implicit_return_stmt)
@@ -4005,6 +4022,8 @@ class Grammar(object):
 
         single_parser = StartOfStrGrammar(single_input - end_marker)
         eval_parser = StartOfStrGrammar(eval_input - end_marker)
+        # (for the expressions in f-strings, which, unlike what can be given to eval, can be tuples with starred items in them)
+        star_eval_parser = StartOfStrGrammar(condense(~(star_expr + ZeroOrMore(newline) + end_marker) + testlist_star_expr - ZeroOrMore(newline)) - end_marker)
         some_eval_parser = StartOfStrGrammar(eval_input)
 
         parens = originalTextFor(nestedExpr("(", ")", ignoreExpr=None))
@@ -4087,6 +4106,10 @@ class Grammar(object):
         terminal_stmt_regex = lazy_compile_regex(r"(?:return|raise|break|continue)\b")
         # a bare yield after a return is the standard way to make a function a generator
         generator_idiom_regex = lazy_compile_regex(r"yield(?:\s+None)?\s*(?:#|$)")
+
+        # the 'where:' for a match expression, on a line of its own after its block (as in 'return match <value>:', then its cases,
+        #  then this)
+        match_expr_where_regex = lazy_compile_regex(r"where\s*:\s*(?:#|$)")
         type_ignore_regex = lazy_compile_regex(r"\btype:\s*ignore\b")
         word_regex = lazy_compile_regex(r"\w+")
         temp_var_num_regex = lazy_compile_regex(r"\b(" + reserved_prefix + r"_\w+?)_\d+\b")
@@ -4391,8 +4414,9 @@ class Grammar(object):
         typing_import_regex = lazy_compile_regex(r"(?:^|[\n;:])[ \t" + openindent + closeindent + r"]*(?:lazy[ \t]+)?from[ \t]+(?:typing|typing_extensions)[ \t]+import[ \t]+(?:\([^()]*|[^\n;()]*)$")
 
         # (as in Python, a colon followed by an equals sign starts a format spec, e.g. f"{x:=10}" pads x to 10 characters;
-        #  assignment expressions have to be parenthesized; :: is still Coconut's iterator chain operator though)
-        end_f_str_expr = StartOfStrGrammar(combine(rbrace | disambiguate_literal(":", ["::"]) | bang).leaveWhitespace())
+        #  assignment expressions have to be parenthesized, and so does Coconut's iterator chain operator, since f"{x::>10}" pads
+        #  x with colons)
+        end_f_str_expr = StartOfStrGrammar(combine(rbrace | Literal(":") | bang).leaveWhitespace())
 
         python_quoted_string = regex_item(
             # multiline strings must come first

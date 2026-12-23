@@ -209,6 +209,35 @@ def later_case_total(xs: Tuple[int, ...]) -> int:
                 assert_type(other, Tuple[int, ...])
             return len(other)
 
+# match expressions that are the results of the cases of others give the types of their results, and a where block's names have the
+#  types they got there, even if patterns bind the same names to something else
+def nested_match_types(xs: List[int], x: int | str) -> int:
+    total = match xs:
+        case [n] if n > limit = match x:
+            case int(m) =
+                if TYPE_CHECKING:
+                    assert_type(m, int)
+                    assert_type(limit, int)
+                n + m + limit
+            case str(s) = n + len(s)
+        case _ =
+            half = limit // 2
+            match x:
+                case int() = half
+                case _ = limit
+    where:
+        limit = len("limit")
+    return total
+
+def nested_match_name(xs: List[int]) -> str = match xs:
+    case [n, *_] if n > 0 =
+        if TYPE_CHECKING:
+            assert_type(n, int)
+        str(n)
+    case _ = n
+where:
+    n = "none"
+
 # type checkers narrow what a match matches as they would for Python's own match statements
 union Fig:
     data Circ(r: int)
@@ -1070,12 +1099,19 @@ def function_builtins_typing_test() -> bool:
         assert_type(call(int, "11", base=2), int)
         assert_type(ident("a"), str)
         assert_type(ident(1, side_effect=side_effects.append), int)
-        call(add, 1)  # type: ignore[call-arg]
+        call(add, 1)  # type: ignore[arg-type]
         call(add, 1, "2")  # type: ignore[arg-type]
         call(three, 1, "a", d=1.0)  # type: ignore[call-arg]
+        # (call can also be passed as a function of however many arguments)
+        call_func2: (int -> int, int) -> int = call
+        call_func1: (() -> int) -> int = call
+        assert_type(map(call, [inc, inc], [1, 2]) |> list, List[int])
+        assert_type(map(call, [add], [1], [2]) |> list, List[int])
+        assert_type(map(call, [int_and_str]) |> list, List[Tuple[int, str]])
         # (side_effect isn't checked against the argument's type, so that partials like ident$(side_effect=print) stay generic)
     assert call(add, 1, 2) == 3
     assert call(int, "11", base=2) == 3
+    assert map(call, [inc, inc], [1, 2]) |> list == [2, 3]
     assert ident(1, side_effect=side_effects.append) == 1 and side_effects == [1]
 
     # const
@@ -1443,6 +1479,10 @@ def syntax_typing_test() -> bool:
     comp = (| str(x) for x in xs if x |)
     pair_comp = (| (n, s) for n, s in enumerate("ab") |)
     chained = (1, 2) :: int_gen(2)
+    # (which, in a comprehension, get its variables from a scope of their own)
+    stored_lists = [(| n, n * 2 |) for n in [1, 2]]
+    stored_comps = {n: (| (n, s) for s in ss |) for n, ss in [(1, ["a"]), (2, ["b", "c"])]}
+    stored_chains = [[n] :: xs for n in [4, 5]]
     ms = m{1, 1, 2}
     rows = Rows([[1, 2], [3]])
     if TYPE_CHECKING:
@@ -1457,6 +1497,9 @@ def syntax_typing_test() -> bool:
         assert_type(pair_comp, reiterable[Tuple[int, str]])
         assert_type((| x.missing for x in xs |), reiterable[Any])  # type: ignore[attr-defined]
         assert_type(chained, flatten[int])
+        assert_type(stored_lists, List[reiterable[int]])
+        assert_type(stored_comps, Dict[int, reiterable[Tuple[int, str]]])
+        assert_type(stored_chains, List[flatten[int]])
         assert_type(ms, multiset[int])
         assert_type(ms ^ m{"a"}, multiset[Union[int, str]])
         assert_type(ms + m{1}, multiset[int])
@@ -1468,6 +1511,9 @@ def syntax_typing_test() -> bool:
     assert comp |> list == ["1", "2", "3"]
     assert pair_comp |> list == [(0, "a"), (1, "b")]
     assert chained |> list == [1, 2, 0, 1]
+    assert [list(n_list) for n_list in stored_lists] == [[1, 2], [2, 4]]
+    assert [list(stored_comps[n]) for n in [1, 2]] == [[(1, "a")], [(2, "b"), (2, "c")]]
+    assert [list(chain) for chain in stored_chains] == [[4, 1, 2, 3], [5, 1, 2, 3]]
     assert ms.count(1) == 2 and ms.total() == 3
     ms.add(3)
     ms.remove(4, allow_missing=True)
@@ -1484,12 +1530,14 @@ def syntax_typing_test() -> bool:
     assert (??)(pos_or_none(-1), 1) == 1
     assert (in)(1, {1}) and (not in)(2, {1})
 
-    # pattern matching (see later_case_total and star_rest)
+    # pattern matching (see later_case_total, nested_match_types, nested_match_name, and star_rest)
     assert later_case_total((1,)) == 1
     assert later_case_total((1, 2)) == 3
     assert later_case_total((1, 2, 3, 4)) == 7
     assert later_case_total(()) == 0
     assert star_rest((1, 2, 3)) == [2, 3]
+    assert nested_match_types([7], "ab") == 9 and nested_match_types([1], 5) == 2
+    assert nested_match_name([7]) == "7" and nested_match_name([0]) == "none"
 
     # except clauses with guards
     for guarded_err, guarded_result in (

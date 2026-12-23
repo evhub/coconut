@@ -2413,22 +2413,25 @@ def lazy_compile_regex(regex, options=None):
 class LastIndentedBlock(Empty):
     """PyParsing token that matches, without consuming anything, where everything from here up to the end of the
     indented block that this is in is a single header (which may go over several lines inside of brackets) followed
-    by a single indented block (e.g. where a compound statement is the last statement in the block it's in).
+    by a single indented block (e.g. where a compound statement is the last statement in the block it's in), and then,
+    optionally, a header that starts with a match of last_clause_regex, if given, followed by a single indented block.
 
     This scans the text itself, rather than being built out of other parse elements, since those would leave cache
     entries all the way down the block, and how far the cache's entries reach is how errors tell how far parsing
     got (see get_highest_parse_loc), which a lookahead that just skips over a block says nothing about."""
     indent_marker_regex = lazy_regex("[" + openindent + closeindent + "]", re.U)
 
-    def __init__(self):
+    def __init__(self, last_clause_regex=None):
         super(LastIndentedBlock, self).__init__()
+        self.last_clause_regex = None if last_clause_regex is None else lazy_regex(last_clause_regex, re.U)
         self.name = "last indented block"
         self.errmsg = "Expected " + self.name
         self.mayReturnEmpty = True
         self.mayIndexError = False
 
-    def find_end(self, instring, loc):
-        """Get whether there is such a block starting at loc and how far in instring that depended on."""
+    def find_block_end(self, instring, loc):
+        """Get (where a header at loc and the single indented block after it end, or None if that's not what's there, how far in
+        instring that depended on)."""
         level = 0
         for marker in self.indent_marker_regex.finditer(instring, loc):
             if marker.group() == openindent:
@@ -2437,15 +2440,22 @@ class LastIndentedBlock(Empty):
                 if level == 0:
                     for line in instring[loc:marker.start()].split("\n")[1:]:
                         if line.strip() and not line.lstrip().startswith("#"):
-                            return False, marker.end()
+                            return None, marker.end()
                 level += 1
             else:
                 level -= 1
-                # (the header can't be the end of the block that it's in, and the indented block
-                #  has to be directly followed by the end of the block that the header is in)
+                # (the header can't be the end of the block that it's in)
                 if level <= 0:
-                    return level == 0 and instring.startswith(closeindent, marker.end()), marker.end()
-        return False, len(instring) - 1
+                    return (marker.end() if level == 0 else None), marker.end()
+        return None, len(instring) - 1
+
+    def find_end(self, instring, loc):
+        """Get whether there is such a block starting at loc and how far in instring that depended on."""
+        end, furthest_loc = self.find_block_end(instring, loc)
+        if end is not None and self.last_clause_regex is not None and self.last_clause_regex.match(instring, end):
+            end, furthest_loc = self.find_block_end(instring, end)
+        # (the indented block has to be directly followed by the end of the block that the header is in)
+        return end is not None and instring.startswith(closeindent, end), furthest_loc
 
     def parseImpl(self, instring, loc, *args, **kwargs):
         """Check for a header followed by a single indented block up to the end of the current block."""
@@ -2944,6 +2954,42 @@ def make_old_f_str_expr(expr, target_info):
     if top_level_tokens is None:
         return None
     return "(" + expr + ")" if top_level_tokens else expr
+
+
+# the braces in the text of an f-string, and anything else that can have braces in it (names of characters, other than in raw strings)
+f_str_brace_regex = lazy_compile_regex(r"\\\\|\\N\{[^{}]*\}|[{}]")
+raw_f_str_brace_regex = lazy_compile_regex(r"[{}]")
+
+
+def f_str_close_braces(text, raw):
+    """Get the locations of the closing braces in the text after an expression in an f-string."""
+    for match in (raw_f_str_brace_regex if raw else f_str_brace_regex).finditer(text):
+        if match.group() == "}":
+            yield match.start()
+
+
+def next_f_str_field_depth(depth, text, raw):
+    """Get the depth of the replacement field that starts after the given text of an f-string, where depth is that of the one
+    before the text (or 0 if there isn't one). A field's depth is 1 if it isn't in the format spec of another one, 2 if it's in
+    the format spec of one that isn't, and so on."""
+    if depth:
+        for _ in f_str_close_braces(text, raw):
+            depth -= 1
+            if not depth:
+                break
+    return depth + 1
+
+
+def split_f_str_field(string_parts, depths, i, raw):
+    """Split the ith replacement field, where depths has the depth of each one, from what's after it in an f-string. Returns
+    (the index of the next field that isn't in it, the string_parts in it that come after its expression, the text after it)."""
+    end = i + 1
+    while end < len(depths) and depths[end] > depths[i]:
+        end += 1
+    # (the text that the field ends in can also have the ends of others that are in it)
+    close_braces = tuple(f_str_close_braces(string_parts[end], raw))
+    field_end = close_braces[depths[end - 1] - depths[i]]
+    return end, string_parts[i + 1:end] + [string_parts[end][:field_end]], string_parts[end][field_end + 1:]
 
 
 # what comes after an expression in an f-string: the end of its field, or the start of its format spec
@@ -4196,10 +4242,31 @@ def import_stmt_end(original, start):
 last_lineno = (None, 0, 1)
 
 
+class InnerText(str):
+    """The text of code that's inside of a string in other code, such as an expression in an f-string, which knows where in
+    that code the string is."""
+
+    def __new__(cls, text, outer_original, outer_loc):
+        self = super(InnerText, cls).__new__(cls, text)
+        self.outer_original = outer_original
+        self.outer_loc = outer_loc
+        return self
+
+
+def outer_text(original, loc):
+    """Get the (original, loc) outside of any strings that the given one is in."""
+    while isinstance(original, InnerText):
+        original, loc = original.outer_original, original.outer_loc
+    return original, loc
+
+
 def lineno(loc, strg):
     """Version of PyParsing's lineno that, if it's given the same strg as last time, only counts the lines between loc and
-    the last loc, since counting them from the start every time takes a long time in a long file."""
+    the last loc, since counting them from the start every time takes a long time in a long file. For code that's in
+    a string, this is the line that the string is on."""
     global last_lineno
+    if isinstance(strg, InnerText):
+        strg, loc = outer_text(strg, loc)
     last_strg, last_loc, ln = last_lineno
     if strg is not last_strg or loc < 0:
         ln = _lineno(loc, strg)

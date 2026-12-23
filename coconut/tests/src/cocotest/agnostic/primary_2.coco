@@ -196,7 +196,7 @@ class LambdasInClass:
     lazy = (| (def (x) => x + 1)(1), (def (x) => x + 2)(1) |)
     chained = [(def (x) => x + 1)(1)] :: [3]
     coalesced = (def (x) => x)(None) ?? (def (x) => x + 1)(1)
-    in_default = def (x, ys=[(def (y) => y + 1)(i) for i in [1, 2]]) => (x, ys)
+    in_default = def (self, x, ys=[(def (y) => y + 1)(i) for i in [1, 2]]) => (x, ys)
     def method(self, y=(def (y) => y + 1)(1), is_int=1 matches int()) = (y, is_int)
     @call_with_deco_items([(def (y) => y + 1)(i) for i in [1, 2]])
     def decorated(self) = 1
@@ -220,7 +220,7 @@ def colliding_names_test() -> bool:
     """Test names that are the same as other names that they don't have anything to do with."""
     assert LambdasInClass.lazy |> list == [2, 3] == LambdasInClass.chained |> list
     assert LambdasInClass.coalesced == 2
-    assert LambdasInClass.in_default(1) == (1, [2, 3])
+    assert LambdasInClass().in_default(1) == (1, [2, 3])
     assert LambdasInClass().method() == (2, True)
     assert LambdasInClass.decorated[1] == [2, 3] == globals()["DecoratedClass"][1]
     assert LambdasInClass.decorated_with_default[1] == [1, 2]
@@ -228,9 +228,9 @@ def colliding_names_test() -> bool:
     # what's in a class that a function defines uses that call's variables, even after the function is called again
     def make_class(n):
         class Made:
-            is_n = x => x matches (==n)
-            add_n = x => (def (y) => y + n)(x)
-            with_n = xs => [i for (==n, i) in xs]
+            is_n = (self, x) => x matches (==n)
+            add_n = (self, x) => (def (y) => y + n)(x)
+            with_n = (self, xs) => [i for (==n, i) in xs]
             def method(self, ys=[(def (y) => y + n)(i) for i in [1, 2]], is_int=[i matches int() for i in [1, ""]]) = (ys, is_int)
             match data D(x=n)
             @call_with_deco_items([(def (y) => y + n)(i) for i in [1, 2]])
@@ -240,9 +240,9 @@ def colliding_names_test() -> bool:
                 case(self, int()) = n
         return Made
     Made1, Made2 = make_class(1), make_class(2)
-    assert Made1.is_n(1) and not Made1.is_n(2) and Made2.is_n(2)
-    assert Made1.add_n(1) == 2 and Made2.add_n(1) == 3
-    assert Made1.with_n([(1, 10)]) == [10] and Made2.with_n([(2, 20)]) == [20]
+    assert Made1().is_n(1) and not Made1().is_n(2) and Made2().is_n(2)
+    assert Made1().add_n(1) == 2 and Made2().add_n(1) == 3
+    assert Made1().with_n([(1, 10)]) == [10] and Made2().with_n([(2, 20)]) == [20]
     assert Made1().method() == ([2, 3], [True, False]) and Made2().method() == ([3, 4], [True, False])
     assert Made1.D().x == 1 and Made2.D().x == 2
     assert Made1.decorated[1] == [2, 3] and Made2.decorated[1] == [3, 4]
@@ -337,7 +337,7 @@ class MatchDefaultsInClass:
     case def case_method:
         case(self, int(x), y=[late_name]) = (x, y)
         case(self, x, y=(late_name, x)) = (x, y)
-    in_lambda = match def (x, y=(late_name, x)) => y
+    in_lambda = match def (self, x, y=(late_name, x)) => y
     match data D(x, y=(late_name, x))
     for in_loop in ["a", "b"]:
         match def loop_method(self, y=[in_loop]) = y
@@ -395,6 +395,175 @@ def data_base_ops_test() -> bool:
     return True
 
 
+def nested_match_expr_test() -> bool:
+    """Test match expressions in the cases of others and the where blocks of match expressions."""
+    # as the results of cases, including at the end of a case's block, at any depth
+    def nested(x, y=0, z=0):
+        """has other statements"""
+        res = match x:
+            case 0 = match y + 1:
+                case 1 = "a"
+                case int(n) if n > 5 = match z:
+                    case 0 = ("deep", n)
+                    case _ = "b"
+                case _ =
+                    q = z * 2
+                    # comment
+                    match q:
+                        case 2 = "two"
+
+                        case m =
+                            m += 1
+                            m + 1
+            case 1 =
+                w = z
+                match w + 1:
+                    case 2 = 3
+            case _ = "other"
+        return res
+    assert [nested(0), nested(0, 5), nested(0, 5, 1), nested(0, 1, 1), nested(0, 1, 4)] == ["a", ("deep", 6), "b", "two", 10]
+    assert nested(1, z=1) == 3 and nested(2) == "other"
+    # (one that no case matches is an error, rather than going on to the outer one's next case)
+    try:
+        nested(1)
+    except MatchError as err:
+        assert err.value == 1
+    else:
+        assert False
+    case def nested_cases:
+        case(0, y) = match y:
+            case [y] = y
+            case _ = "not one"
+        case([x] + _, ==x) =
+            """doc"""
+            match x:
+                case 1 = "one"
+                case _ = match [x]:
+                    case [y] = (x, y)
+        case(x, y) = y
+    assert (nested_cases(0, [5]), nested_cases(0, 5), nested_cases([1], 1), nested_cases([2, 3], 2), nested_cases(2, 3)) == (5, "not one", "one", (2, 2), 3)
+    def count_down(n, tag="") = match n:
+        case 0 = "end" + tag
+        case _ = match n % 2:
+            case 0 = count_down(n - 1)
+            case _ =
+                less = n - 1
+                match tag:
+                    case "" = count_down(less, "!")
+                    case _ = tag
+    assert count_down(5) == "end!" and (count_down(5000) == "end!" if "_coconut_tco" in globals() else True)
+
+    # where blocks, which are run first, and whose names are only those of the match expression
+    k = "outer"
+    ran = []
+    def area(shape) = match shape:
+        case ("circle", r) = k * r ** 2
+        case ("square", w) = w ** 2
+        case _ if k > 5 = "never"
+        case _ = -k
+    where:
+        k = 3
+    assert area(("circle", 2)) == 12 and area(("square", 5)) == 25 and area(None) == -3
+    def record(x, value) =
+        ran.append(x)
+        value
+    ran_out = match record("value", value):
+        case ==value = record("case", (value, 6))
+    where:  # comment
+        value = record("where", 5)
+    assert ran_out == (5, 6) and ran == ["where", "value", "case"]
+    def with_doc(x) =
+        """doc"""
+        y = x + 1
+        match y:
+            case 1 = one
+            case _ = match y:
+                case 2 = two
+                case _ = (one, two)
+            where:
+                two = one * 2
+        # comment
+        where:
+            one = 1
+    assert (with_doc(0), with_doc(1), with_doc(2)) == (1, 2, (1, 2)) and with_doc.__doc__ == "doc"
+    def returned(x):
+        if x:
+            return match x:
+                case int() = helper(x)
+                case _ =
+                    y = helper(1)
+                    match x:
+                        case [x] = (x, y, k)
+                        case _ = k
+                    where:
+                        k = helper(2)
+            where:
+                def helper(x) = x * 10
+        return k
+    assert (returned(2), returned([1]), returned(1.5), returned(0)) == (20, (1, 10, 20), 20, "outer")
+    case def where_cases:
+        case(int(x)) = match x:
+            case 0 = k
+            case _ = x * len(k)
+        where:
+            k = "zero"
+        case(x) =
+            match x:
+                case ==k = "is k"
+                case _ = k
+            where:
+                k = "one"
+    assert (where_cases(0), where_cases(2), where_cases("one"), where_cases("two")) == ("zero", 8, "is k", "one")
+    class HasWhere:
+        kind = "class"
+        val = match kind:
+            case "class" = in_where + "!"
+        where:
+            in_where = kind
+    assert HasWhere.val == "class!" and not hasattr(HasWhere, "in_where")
+    assert k == "outer"
+    # assigning to a name that the where block has too assigns to the one outside
+    k = match [1, 2]:
+        case [k] = k
+        case [a, b] = match k:
+            case 10 = (a, b, k, j)
+        where:
+            j = 20
+    where:
+        k = 10
+    assert k == (1, 2, 10, 20)
+    ks = [0, 0, 0]
+    ks[i], i = match 1:
+        case 1 = (i * 10, [i])
+    where:
+        i = 2
+    assert ks == [0, 0, 20] and i == [2]
+    # a name that a pattern binds is only that in the pattern's case, even where the case's guard fails
+    def bound(x) = match x:
+        case [n] if n > 5 = n
+        case [n, *_] if len(x) > 1 = match n:
+            case m if m < 0 = (m, n)
+            case n if n > 7 = (n, m)
+            case _ = (n, m)
+        case _ = n
+    where:
+        n = 0
+        m = 9
+    assert [bound([7]), bound([1]), bound([]), bound([-1, 1]), bound([8, 1]), bound([2, 1])] == [7, 0, 0, (-1, -1), (8, 9), (2, 9)]
+    where_lambda = match 1:
+        case n = => (n, late)
+    where:
+        n = 5
+        late = n
+    assert where_lambda() == (1, 5)
+    # (and where is still a name everywhere else)
+    after_where = match 1:
+        case 1 = 2
+    where = after_where
+    assert where == 2
+    return True
+
+
 def match_default_names_test(late_name=1) -> bool:
     """Test the names in the defaults of the arguments of pattern-matching functions."""
     match def f(int(x), y=[late_name, x]) = y
@@ -422,7 +591,7 @@ def match_default_names_test(late_name=1) -> bool:
     # a class body that they're in is done by then, though
     assert MatchDefaultsInClass().method() == ("class", 5)
     assert MatchDefaultsInClass().case_method(1) == (1, ["class"]) and MatchDefaultsInClass().case_method("a") == ("a", ("class", "a"))
-    assert MatchDefaultsInClass.in_lambda(1) == ("class", 1) == MatchDefaultsInClass.D(1).y
+    assert MatchDefaultsInClass().in_lambda(1) == ("class", 1) == MatchDefaultsInClass.D(1).y
     assert MatchDefaultsInClass().loop_method() == ["b"]
     def make_class(late_name, other):
         class Made:
@@ -2208,6 +2377,43 @@ def primary_test_2_part_4() -> bool:
 }, {1+1=\
 !r:>3}" == "1+1 = \\\n2, 1+1=\\\n  2"
 
+    # f-strings can have any expression in them, including ones whose code goes before the statement
+    fs_xs = [1, 2]
+    assert f"{fs_xs matches [1, *_]} {fs_xs matches [_]}" == "True False"
+    assert f"{(def (a) -> b = a + 1; b * 2)(1)}{(def (a) -> a)(5)=:>{(def () -> 3)()}}" == "4(def (a) -> a)(5)=  5"
+    assert f"{(match def ([a, *_]) => a)(fs_xs)!s:>3} {fs_xs |> def xs => len(xs)}" == "  1 2"
+    assert f"{f"{(def () -> f"{(def () -> fs_xs)()}")()}!"}" == "[1, 2]!"
+    assert f"{*fs_xs,} {0, *fs_xs} {*fs_xs, 3=} {*(def () -> fs_xs)(), 3!s:>10}" == "(1, 2) (0, 1, 2) *fs_xs, 3=(1, 2, 3)  (1, 2, 3)"
+    assert f"{7::>3}{(fs_xs :: [3]) |> list}" == "::7[1, 2, 3]"
+    assert [f"{(def (a) -> a * x)(2)}{fs_xs matches [_, ==x]}" for x in fs_xs] == ["2False", "4True"]
+    fs_funcs = [def () => f"{(def () -> (x, y))()}" for x in fs_xs for y in "a"]
+    assert [func()[:2] for func in fs_funcs] == ["(1", "(2"]
+    assert (| f"{(def () -> 1)()}", f"{fs_xs matches []}" |) :: [f"{(def () -> 2)()}"] |> list == ["1", "False", "2"]
+    class FsBody:
+        a = 7
+        b = f"{(def (x=a) -> x)()} {a matches int()}"
+        def c(self, x=f"{(def () -> 8)()}") = f"{(def () -> self.b)()} {x}"
+    assert FsBody().c() == "7 True 8"
+    def fs_where(x) = f"{y matches int()} {(def () -> y)()}" where:
+        y = x + 1
+    assert fs_where(1) == "True 2"
+    case def fs_case:
+        case(x if f"{(def () -> x)()}" == "1") = "one"
+        case(x) = f"{(def () -> x)()}"
+    assert (fs_case(1), fs_case(2)) == ("one", "2")
+    def fs_loop(n, acc) = acc if n <= 0 else fs_loop(n - 1, acc + [f"{(def () -> n)()}"])
+    assert fs_loop(3, []) == ["3", "2", "1"]
+    def fs_gen():
+        got = f"{(def (a) -> a)((yield 1))}"
+        yield got
+    fs_it = fs_gen()
+    assert next(fs_it) == 1 and fs_it.send(2) == "2"
+    # and format specs can be nested twice
+    fs_width = 5
+    assert f"{1:{fs_width!r:{1}}}|{'a':{'>':{1}}{3:{1}}}|{fs_width}" == "    1|  a|5"
+    assert f"{(def (a) -> a)('b'):{'>':{(def () -> 1)()}}{fs_width matches int()!r:.0}{fs_width}}{fs_width:{1}}" == "    b5"
+    assert f"""{'"':{"'":{">"}{1}}>{2}}""" == "'\""
+
     # PEP 798 unpacking in comprehensions
     unpack_xss = [[1, 2], [3], []]
     assert [*xs for xs in unpack_xss] == [1, 2, 3]
@@ -3802,6 +4008,70 @@ line""", g=-1 if x) = (a, b, c, d, e, f, g)
     assert [f() for f in StmtLambdasInComps.gs] == [5]
     assert [f() for f in StmtLambdasInComps.__dict__["h"](4)] == [(4, 0), (4, 1)]
 
+    # lazy lists and lazy chains in a comprehension also keep the values that its variables have where they're made
+    def items_of(lazy_lists) = [list(lazy_list) for lazy_list in list(lazy_lists)]
+    lazy_xs = [1, 2, 3]
+    assert [(| x, x * 10 |) for x in lazy_xs] |> items_of == [[1, 10], [2, 20], [3, 30]]
+    assert [[x] :: [x * 10] for x in lazy_xs] |> items_of == [[1, 10], [2, 20], [3, 30]]
+    assert [(| x * y for y in lazy_xs if y < x |) for x in lazy_xs] |> items_of == [[], [2], [3, 6]]
+    assert {(| x |) for x in lazy_xs} |> items_of |> sorted == [[1], [2], [3]]
+    assert {x: [x] :: (| x + 1 |) for x in lazy_xs}.values() |> items_of |> sorted == [[1, 2], [2, 3], [3, 4]]
+    assert ((| x |) for x in lazy_xs) |> items_of == [[1], [2], [3]] == (| (| x |) for x in lazy_xs |) |> items_of
+    assert [*[(| x |), [x] :: [x]] for x in [1, 2]] |> items_of == [[1], [1, 1], [2], [2, 2]]
+    assert {**{x: (| x |)} for x in lazy_xs}.values() |> items_of |> sorted == [[1], [2], [3]]
+    assert [(| x, y, z |) for (x, (y, z)) in [(1, (2, 3)), (4, (5, 6))]] |> items_of == [[1, 2, 3], [4, 5, 6]]
+    assert [(| x, xs |) for (x, 0, *xs) in [(1, 0, 2), (3, 0, 4, 5)]] |> items_of == [[1, [2]], [3, [4, 5]]]
+    assert [(| x, y |) for x in lazy_xs if x > 1 for y in (| x, x + 1 |)] |> items_of == [[2, 2], [2, 3], [3, 3], [3, 4]]
+    assert [[(| x, y |) for y in [x, 5]] for x in [1, 2]] |> map$(items_of) |> list == [[[1, 1], [1, 5]], [[2, 2], [2, 5]]]
+    assert [(| (| x |) for x in (x, x + 1) |) for x in [1, 5]] |> map$(items_of) |> list == [[[1], [2]], [[5], [6]]]
+    assert [(| [x] :: (| [x] for _ in [0] |) |) for x in [1, 2]] |> map$(items_of) |> list == [[[1, [1]]], [[2, [2]]]]
+    assert [(| f"{x}", f"{x!r:>{x}}", f"{(| x |) |> list}" |) for x in [1, 2]] |> items_of == [["1", "1", "[1]"], ["2", " 2", "[2]"]]
+    assert [f"{(| x, x |) |> list}" for x in [1, 2]] == ["[1, 1]", "[2, 2]"]
+    assert [(| x?.real?.real, x ?? 0 |) for x in [1, None]] |> items_of == [[1, 1], [None, 0]]
+    assert [(| x matches ==x, x + 1 matches ==x |) for x in [1, 2]] |> items_of == [[True, False], [True, False]]
+    # (as do lambdas in them)
+    assert [f() for fs in [(| () => x, def () => x |) for x in [1, 2]] for f in fs] == [1, 1, 2, 2]
+    assert [f(1) for fs in [[y => x + y] :: (| y => x * y for _ in [0] |) for x in [3, 4]] for f in fs] == [4, 3, 5, 4]
+    # (in its conditions too)
+    lazy_conds = []
+    assert [x for x in [1, 2] if lazy_conds.append((| x, x + 1 |)) is None] == [1, 2]
+    assert items_of(lazy_conds) == [[1, 2], [2, 3]]
+    # (nothing's evaluated any earlier, other than names on their own in a chain, which always are when they're defined)
+    lazy_log = []
+    logged = x -> (lazy_log.append(x), x)[1]
+    logged_lists = [(| logged(x), logged(-x) |) for x in [1, 2]] + [[0] :: (| logged(x) |) for x in [3]]
+    assert lazy_log == []
+    assert logged_lists[1]$[0] == 2 and lazy_log == [2]
+    assert items_of(logged_lists) == [[1, -1], [2, -2], [0, 3]] and lazy_log == [2, 1, -1, -2, 3]
+    lazy_ys = [7]
+    lazy_chains = [lazy_ys :: xs :: [xs] :: lazy_ys for xs in ([1], [2])]
+    lazy_ys = [8]
+    assert items_of(lazy_chains) == [[7, 1, [1], 7], [7, 2, [2], 7]]
+    # (what a lazy list comprehension first goes through can't see its variables, whatever else it captures)
+    x = 5
+    assert [(| (x, y, z) for z in (| x, y |) for x in [z] |) for y in [1, 2]] |> items_of == [[(5, 1, 5), (1, 1, 1)], [(5, 2, 5), (2, 2, 2)]]
+    # (a variable of a comprehension that isn't bound yet is only looked up once it's needed, like any other)
+    assert_raises(-> [(| later_lazy_var |) for x in [1] for y in (| later_lazy_var |) for later_lazy_var in [2]], NameError)
+    # (the variables of anything else, such as a for loop, are ordinary ones)
+    loop_lists = []
+    for loop_var in [1, 2]:
+        loop_lists.append((| loop_var |))
+    assert items_of(loop_lists) == [[2], [2]]
+    class LazyListsInComps:
+        ys = [1, 2]
+        ls = [(| y, y + 1 |) for y in ys]
+        chains = [[[y, z] :: (| z |) for z in "ab"] for y in ys]
+    assert LazyListsInComps.ls |> items_of == [[1, 2], [2, 3]]
+    assert LazyListsInComps.chains |> map$(items_of) |> list == [[[1, "a", "a"], [1, "b", "b"]], [[2, "a", "a"], [2, "b", "b"]]]
+    where_lists = [(| x, y |) for x in [1, 2]] where:
+        y = 3
+        x = 4
+    assert items_of(where_lists) == [[1, 3], [2, 3]]
+    case def case_lists:
+        case ([x], y) = [(| x, y |) for x in [x, 0]]
+        case (x, y) = [[x] :: [x, y] for x in [x, y]]
+    assert case_lists([1], 2) |> items_of == [[1, 2], [0, 2]] and case_lists(1, 2) |> items_of == [[1, 1, 2], [2, 2, 2]]
+
     # iterator indexing implicit partials in sections, and sections as the argument of an implicit partial method call
     assert (.$[0] ..> .)(. + 1)(count(5)) == 6 == count(5) |> (.$[0] ..> (. + 1))
     assert (.$[1:3] ..> .)(list)(count()) == [1, 2] == (.$[1:3] ..> list)(count())
@@ -3907,6 +4177,7 @@ line""", g=-1 if x) = (a, b, c, d, e, f, g)
     assert lazy_parts_test()
     assert colliding_names_test()
     assert match_default_names_test()
+    assert nested_match_expr_test()
     assert data_base_ops_test()
 
     return True

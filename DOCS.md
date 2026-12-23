@@ -555,6 +555,7 @@ The style issues which will cause `--strict` to throw an error are:
 - inheriting from `object` in classes (Coconut does this automatically)
 - use of `u` to denote Unicode strings (all Coconut strings are Unicode strings)
 - `f`-strings with no format expressions in them
+- [iterator chains](#iterator-chaining) in `f`-strings that aren't in parentheses, as in `f"{xs :: ys}"`, where the first `:` starts the format specification, as in Python (use `f"{(xs :: ys)}"`)
 - commas after unparenthesized [statement lambdas](#statement-lambdas), including ones that end up inside of a statement lambda in a call's arguments, as in `f(def (x) => x, y)` (not recommended as it can be unclear whether the comma is inside or outside the lambda)
 - missing new line at end of file
 - trailing whitespace at end of lines
@@ -1371,7 +1372,7 @@ _Can't be done without a complicated iterator slicing function and inspection of
 
 ### Iterator Chaining
 
-Coconut uses the `::` operator for iterator chaining. Coconut's iterator chaining is done lazily, in that the arguments are not evaluated until they are needed. The exception is arguments that are just variable names that are already defined, which are looked up immediately, since there's nothing to gain from delaying them and doing so would make e.g. `x = x :: y` refer to itself rather than to the previous value of `x`. It has a precedence in-between bitwise or and infix calls. Chains are reiterable (can be iterated over multiple times and get the same result) only when the iterators passed in are reiterable. The in-place operator is `::=`, and the operator function `(::)` chains the iterables passed to it in the same way (giving a reiterable chain, unlike `itertools.chain`), except that its arguments are evaluated before it's called.
+Coconut uses the `::` operator for iterator chaining. Coconut's iterator chaining is done lazily, in that the arguments are not evaluated until they are needed. The exception is arguments that are just variable names that are already defined, which are looked up immediately, since there's nothing to gain from delaying them and doing so would make e.g. `x = x :: y` refer to itself rather than to the previous value of `x`. In a comprehension, a chain also keeps the values that the comprehension's variables have when it's created, just like a [lazy list](#lazy-lists). It has a precedence in-between bitwise or and infix calls. Chains are reiterable (can be iterated over multiple times and get the same result) only when the iterators passed in are reiterable. The in-place operator is `::=`, and the operator function `(::)` chains the iterables passed to it in the same way (giving a reiterable chain, unlike `itertools.chain`), except that its arguments are evaluated before it's called. In an f-string, a chain has to be in parentheses, as in `f"{(xs :: ys) |> list}"`, since the first `:` there starts the format specification, as in Python.
 
 _Note that [lazy lists](#lazy-lists) and [flatten](#flatten) are used under the hood to implement chaining such that `a :: b` is equivalent to `flatten((|a, b|))`._
 
@@ -2156,14 +2157,16 @@ match <value>:
         <stmts>
         <expr>
     ...
+[where:
+    <body>]
 ```
-where `<pattern>` is any [`match` pattern](#match), `<value>` is the item to match against, `<cond>` is an optional additional check, and `<expr>` is the result of the `match` expression if that case is the first to match. As with [assignment functions](#assignment-functions), a case's result comes after an `=`, and each case can also have a block body that executes `<stmts>` and then ends in its result `<expr>`. A final `case _ = <expr>` gives the result when no other case matches, and a final case that just binds a name, such as `case other = <expr>`, does the same after binding that name to `<value>`. If there's no such case and no case matches, a [`MatchError`](#matcherror) is raised.
+where `<pattern>` is any [`match` pattern](#match), `<value>` is the item to match against, `<cond>` is an optional additional check, `<expr>` is the result of the `match` expression if that case is the first to match, and `<body>` defines variables for the `match` expression to use. As with [assignment functions](#assignment-functions), a case's result comes after an `=`, and each case can also have a block body that executes `<stmts>` and then ends in its result `<expr>`. A final `case _ = <expr>` gives the result when no other case matches, and a final case that just binds a name, such as `case other = <expr>`, does the same after binding that name to `<value>`. If there's no such case and no case matches, a [`MatchError`](#matcherror) is raised.
 
 Since its cases give values rather than run statements, only a `match` expression's cases are written with `=`: the cases of a [`match` statement](#case), whose value isn't used, are still written `case <pattern>:` followed by statements (and `case <pattern> = <expr>` in one is a syntax error).
 
 `match` expressions can only be used as an entire value, specifically:
 - as the right-hand side of an assignment (`<var> = match <value>:`, where `<var>` can be any assignment target, such as `a, b` or `obj.attr`),
-- after `return` (`return match <value>:`), or
+- after `return` (`return match <value>:`),
 - as the body of an [assignment function](#assignment-functions) (`def <name>(<args>) = match <value>:`, including [pattern-matching](#pattern-matching-functions) and [`case`](#case-functions) functions), or as the last thing in the block of one, in place of its final `<expr>`, which lets a docstring or other statements come first:
   ```coconut
   def <name>(<args>) =
@@ -2173,11 +2176,14 @@ Since its cases give values rather than run statements, only a `match` expressio
           case <pattern> = <expr>
           ...
   ```
-  (only a `match <value>:` block that is the last thing in the block is a `match` expression; anywhere else in the block, it is a `match` statement as usual).
+  (only a `match <value>:` block that is the last thing in the block is a `match` expression; anywhere else in the block, it is a `match` statement as usual), or
+- as the result of a case of another `match` expression (`case <pattern> = match <value>:`), or, as in an assignment function, as the last thing in the block of one, in place of its final `<expr>`. Then, if none of the inner `match` expression's cases match, a `MatchError` is raised, rather than the outer one going on to its next case.
 
-Thus, a `match` expression can't be used inside of a larger expression (e.g. `1 + match x:` is a syntax error); assign its result to a variable first instead.
+Thus, a `match` expression can't be used inside of a larger expression, in the arguments of a function call, or in a lambda (e.g. `1 + match x:` is a syntax error); assign its result to a variable first instead.
 
-A `match` expression compiles to a normal `case` block that assigns (or returns) the result in each case, so it has no runtime overhead and type checkers infer its type from the types of the results of its cases. It also gets the same [exhaustiveness checking](#exhaustiveness-checking) as any other `case` block: a `match` expression on a [`union`](#union) that doesn't handle every variant is a type error, and in [`--pure`](#pure-mode) mode, every `match` expression must be total. A final unguarded catch-all case such as `case _ = <expr>` always makes a `match` expression total.
+A `where:` on a line of its own right after a `match` expression, at the same indentation as the line that its `match` is on (which, for the result of a case, is the line of that case), means the same as [`where`](#where) after any other statement: `<body>` is executed first, before `<value>` is evaluated, and any new variables defined in it are available _only_ in the `match` expression, including in its patterns, guards, and results. If a case's pattern binds the same name as `<body>` does, the name refers to what the pattern bound in that case, and to the variable from `<body>` in the others.
+
+A `match` expression compiles to a normal `case` block that assigns (or returns) the result in each case, so it has no runtime overhead and type checkers infer its type from the types of the results of its cases, however deeply `match` expressions are nested. It also gets the same [exhaustiveness checking](#exhaustiveness-checking) as any other `case` block: a `match` expression on a [`union`](#union) that doesn't handle every variant is a type error, and in [`--pure`](#pure-mode) mode, every `match` expression must be total. A final unguarded catch-all case such as `case _ = <expr>` always makes a `match` expression total.
 
 ##### Example
 
@@ -2210,9 +2216,20 @@ def describe(x):
             f"a positive number with {digits} digits"
         case _ = "something else"
 
+def shipping(weight, dest) = match dest:
+    case "US" = weight * rate
+    case ("EU", country) = match country:
+        case "France" | "Germany" = weight * rate + near
+        case _ = weight * rate + far
+where:
+    rate = 2
+    near, far = 5, 10
+
 assert area(Rect(2, 3)) == 6
 assert respond("say hello world") == "hello world"
 assert describe(123) == "a positive number with 3 digits"
+assert shipping(1, "US") == 2
+assert shipping(1, ("EU", "France")) == 7
 ```
 
 **Python:**
@@ -2250,6 +2267,20 @@ def describe(x):
             return f"a positive number with {digits} digits"
         case _:
             return "something else"
+
+def shipping(weight, dest):
+    rate = 2
+    near, far = 5, 10
+    match dest:
+        case "US":
+            return weight * rate
+        case ("EU", country):
+            match country:
+                case "France" | "Germany":
+                    return weight * rate + near
+                case _:
+                    return weight * rate + far
+    raise MatchError(dest)
 ```
 
 #### Old `match` expression syntax (deprecated)
@@ -2287,7 +2318,7 @@ where `<value>` is the item to match against and `<pattern>` is any [`match` pat
 
 Since a bare name in a pattern matches anything (and assigns to it), Coconut warns about (or, with [`--strict`](#strict-mode), disallows) a `matches` test whose pattern always matches, such as `x matches Point` when `x matches Point()` was meant.
 
-`matches` compiles to a call to a function, defined right before the statement, that does the match. That means the pattern is only evaluated when the test is, that it can't use `yield` or `await`, and that the test can be used anywhere an expression can, except inside of an f-string. Note that, like lambdas and comprehensions, a `matches` pattern in a class body can't see variables defined in the class body.
+`matches` compiles to a call to a function, defined right before the statement, that does the match. That means the pattern is only evaluated when the test is, that it can't use `yield` or `await`, and that the test can be used anywhere an expression can. Note that, like lambdas and comprehensions, a `matches` pattern in a class body can't see variables defined in the class body.
 
 Type checkers can narrow the type of the value with `matches` (via [`TypeGuard`](https://docs.python.org/3/library/typing.html#typing.TypeGuard)) when every value the pattern matches is an instance of the same class, or of one of the classes in an `|` pattern, such as built-in types and [`data`](#data) types defined in the same file. For example, if `shape: Shape` in the example below, then `shape.w` type checks in `shape.w if shape matches Rect(_, _) else 0`, and for `x: int | str`, `x` is an `int` inside of `if x matches int():`.
 
@@ -2738,7 +2769,14 @@ such that the last statement in the block must be an expression, which is assign
 
 The variables defined in `<body>` are the ones that its own statements assign to, import, or define, other than any that it declares `global` or `nonlocal`. As usual in Python, the parameters and local variables of functions defined in `<body>` are separate variables, even if they have the same names. Since the variables of `<body>` are new variables, they never change ones with the same names outside of the `where` statement. If `<stmt>` is an assignment to such a name, it assigns to the variable outside, though it uses the one from `<body>` everywhere else, so `x = x + 1 where:` with `x = 2` as its `<body>` sets `x` to `3`.
 
-A `where` block can't follow a [match expression](#match-expressions). Define its variables before the match expression instead.
+The `where:` for a [`match` expression](#match-expressions) goes on a line of its own after the `match` block instead, at the same indentation as the statement:
+```coconut
+<var> = match <value>:
+    case <pattern> = <expr>
+    ...
+where:
+    <body>
+```
 
 ##### Example
 
@@ -3491,6 +3529,8 @@ Lazy lists can also be created with comprehensions, as in `(| f(x) for x in xs |
 
 As with lambdas, the expressions in a lazy list look up the names in them when they're evaluated, rather than when the lazy list is created, and, in a class body, can't see variables defined in the class body.
 
+The exception is that, like a [statement lambda](#statement-lambdas), a lazy list (or [lazy chain](#iterator-chaining)) in a comprehension keeps the values that the comprehension's variables have when the lazy list is created. Thus, each list in `[(| x, x * 10 |) for x in xs]` and `[[x] :: [x * 10] for x in xs]` has its own `x`, no matter when it's evaluated, and so do any lambdas in a lazy list, as in `[(| () => x |) for x in xs]`, whereas the lambdas in `[(() => x) for x in xs]` all use the last `x` (which Coconut warns about, or, with [`--strict`](#strict-mode), raises an error for). This only applies to the variables that a comprehension's `for` clauses bind, not to ordinary variables, such as those of a `for` loop and those that an assignment expression assigns to.
+
 ##### Rationale
 
 Lazy lists, where sequences are only evaluated when their contents are requested, are a mainstay of functional programming, allowing for dynamic evaluation of the list's contents.
@@ -3806,7 +3846,7 @@ Coconut will perform automatic [tail call](https://en.wikipedia.org/wiki/Tail_ca
 
 The call can also be written as a [pipe](#pipes) or an [infix call](#infix-functions), as in `return n - 1 |> count_down` or `return n - 1 |> sum_to$(?, acc + n)`, and can have a [`where`](#where) block, as in `return count_down(m) where: m = n - 1`.
 
-Tail call optimization (though not tail recursion elimination) will work even for 1) mutual recursion and 2) pattern-matching functions split across multiple definitions using [`addpattern`](#addpattern). Since only tail call optimized functions can pass a tail call on, a tail call of anything else, such as a built-in, a class, a lambda, or a function compiled with `--no-tco`, is just called, as it would be without tail call optimization.
+Tail call optimization (though not tail recursion elimination) will work even for 1) mutual recursion, 2) pattern-matching functions split across multiple definitions using [`addpattern`](#addpattern), and 3) [partial applications](#partial-application) of and [compositions](#function-composition) that end with a tail call optimized function, so continuations like the `loop$(k)` in `def loop(k, n) = step(loop$(k), n)` don't use up the stack. Since only tail call optimized functions can pass a tail call on, a tail call of anything else, such as a built-in, a class, a function compiled with `--no-tco`, or a lambda (other than a [statement lambda](#statement-lambdas)), is just called, as it would be without tail call optimization.
 
 Tail recursion elimination also works for methods that return a call of themselves on their first argument, as in `return self.method(...)`, in classes that aren't defined inside of a function. When `self.method` is still the method being run (rather than, for example, being overridden in a subclass), the call becomes another iteration of a loop, and otherwise it's just a tail call. For a [pattern-matching](#pattern-matching-functions) or [`case`](#case-functions) method, the first argument is called whatever its patterns name it (as `self` in `match def method(self, n)` or `case(self, n)`), which has to be the same name in every case of a `case def`. Tail recursion elimination isn't done on decorated functions or methods.
 
