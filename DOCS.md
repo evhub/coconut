@@ -581,6 +581,8 @@ The style issues which will cause `--strict` to throw an error are:
 
 Note that many of the above style issues will still show a warning if `--strict` is not present.
 
+Coconut shows all of the `--strict` errors in a file at once, so that they can all be fixed together. If the file also has a syntax error, that error is shown along with the `--strict` errors that come before it.
+
 To hide particular warnings without adding `# NOQA` comments, pass `--silence-warnings <regex>` (which can be passed multiple times). It hides any warning whose first line matches the regex (via `re.search`). That line holds the warning type, message, and location, as in `CoconutSyntaxWarning: <message> (line <n> in '<file>')`, so you can silence warnings either by message or by file. `--silence-warnings` only affects warnings: in `--strict` mode, style issues are still errors.
 
 #### `pure` Mode
@@ -2434,7 +2436,7 @@ Type checkers, however, reject a `data` type that inherits from another `data` t
 Compared to [`namedtuple`s](#anonymous-namedtuples), from which `data` types are derived, `data` types:
 
 - use typed equality,
-- don't support tuple addition or multiplication (`+`, `*`, and a reversed `*` raise a `TypeError` unless the `data` body, or a class that the `data` type inherits from, defines `__add__`, `__mul__`, or `__rmul__`, which can take and return anything, since they don't override `tuple`'s; MyPy, unlike [Pyright](#pyright-integration), still compares typed ones with `tuple`'s),
+- don't support tuple addition or multiplication (`+`, `*`, and a reversed `*` raise a `TypeError` unless the `data` body, or a class that the `data` type inherits from, defines `__add__`, `__mul__`, or `__rmul__`, which can take and return anything, since they don't override `tuple`'s, though MyPy, unlike [Pyright](#pyright-integration), still compares typed ones with `tuple`'s if the `data` type inherits from another class),
 - support starred, typed, and [pattern-matching](#match-data) arguments, and
 - have special [pattern-matching](#match) behavior.
 
@@ -6798,9 +6800,9 @@ Turns the compiler's incremental parsing mode (see [`warm_up`](#warm_up)) on or 
 
 #### `collect_warnings`
 
-**coconut.api.collect_warnings**()
+**coconut.api.collect_warnings**(_strict\_errors_=`False`)
 
-Context manager that, instead of showing the warnings issued while its block runs, collects them into the list it yields. Warnings from the compiler are instances of `CoconutSyntaxWarning`, which have the same [location attributes](#coconutexception) as `CoconutSyntaxError`. For example:
+Context manager that, instead of showing the warnings issued while its block runs, collects them into the list it yields. Warnings from the compiler are instances of `CoconutSyntaxWarning`, which have the same [location attributes](#coconutexception) as `CoconutSyntaxError`. If _strict\_errors_, the errors that [`--strict`](#strict-mode) gives (instances of `CoconutStyleError`) are also collected instead of being raised, so code that has them still gets compiled. For example:
 ```coconut_python
 from coconut.api import parse, collect_warnings
 with collect_warnings() as warnings:
@@ -6919,7 +6921,8 @@ Errors in the code being compiled raise a `CoconutSyntaxError` (a subclass of `C
 - `line`, `col`: the 0-based line and column of the start of the error,
 - `end_line`, `end_col`: the 0-based line and column of the end of the error,
 - `location`: all four of the above, as a tuple `(line, col, end_line, end_col)`,
-- `bare_message`: the error message, without the line number and source snippet that `str(err)` includes, and
+- `bare_message`: the error message, without the line number and source snippet that `str(err)` includes,
+- `other_errors`: a tuple of the rest of the [`--strict`](#strict-mode) errors in the code, since only one error is raised, which is the first one that Coconut finds, or, if there is one, a syntax error (tracebacks also show them on Python 3.11+), and
 - `suggestion`: if the error suggests replacing something, as in `use 'elif' instead of 'elsif'`, the replacement as a tuple `(old, new)` of the text `old` at or near the error (as a whole word or operator) and the text `new` to replace it with (e.g. `("elsif", "elif")`), or else `None`.
 
 The location attributes are `None` if the location is unknown. Warnings (`CoconutSyntaxWarning`, a subclass of `CoconutSyntaxError`, as collected by [`collect_warnings`](#collect_warnings)) have the same attributes.

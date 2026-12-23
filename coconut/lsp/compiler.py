@@ -41,8 +41,6 @@ SEVERITY_HINT = 4
 TAG_UNNECESSARY = 1
 TAG_DEPRECATED = 2
 
-STRICT_HINT_RE = re.compile(r"\s*\((?:remove --pure to dismiss; )?remove --strict to downgrade to a warning\)")
-
 DEFAULT_SETTINGS = {
     "target": "sys",
     "strict": False,
@@ -471,7 +469,7 @@ def compile_coconut(code, settings=None):
     compiled = None
     try:
         from coconut.api import parse
-        from coconut.exceptions import CoconutException, CoconutStyleError
+        from coconut.exceptions import CoconutException
     except Exception as err:
         return {
             "compiled": None,
@@ -480,20 +478,12 @@ def compile_coconut(code, settings=None):
         }
 
     from coconut.api import collect_warnings
-    with _coconut_lock, collect_warnings() as warnings:
+    # (in strict mode, the style errors are reported as warnings, and the code is still compiled)
+    with _coconut_lock, collect_warnings(strict_errors=True) as warnings:
         try:
-            try:
-                _setup(settings)
-                _set_incremental(code)
-                compiled = parse(code, "sys")
-            except CoconutStyleError as err:
-                # in strict mode, report the style error as a warning and still compile normally
-                diagnostics.append(_err_to_diagnostic(err, source_lines, SEVERITY_WARNING))
-                _setup(dict(settings, strict=False))
-                try:
-                    compiled = parse(code, "sys")
-                finally:
-                    _setup(settings)
+            _setup(settings)
+            _set_incremental(code)
+            compiled = parse(code, "sys")
         except CoconutException as err:
             diagnostics.append(_err_to_diagnostic(err, source_lines, SEVERITY_ERROR))
         except RecursionError:
@@ -508,14 +498,10 @@ def compile_coconut(code, settings=None):
             })
             traceback.print_exc(file=sys.stderr)
 
-    # a --strict style error is reported once from the strict compile and again as a
-    #  warning from the non-strict recompile, so dedupe ignoring --strict's hint
-    def dedupe_key(diag):
-        return (STRICT_HINT_RE.sub("", diag["message"]), diag["range"]["start"]["line"])
-    seen = set(dedupe_key(diag) for diag in diagnostics)
+    seen = set()
     for warning in warnings:
         diag = _err_to_diagnostic(warning, source_lines, SEVERITY_WARNING)
-        key = dedupe_key(diag)
+        key = (diag["message"], diag["range"]["start"]["line"])
         if key not in seen:
             seen.add(key)
             diagnostics.append(diag)

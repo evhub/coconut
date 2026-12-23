@@ -1961,30 +1961,47 @@ class Compiler(Grammar, CompilerSettings):
             complain(err)
             return code
 
-    def strict_err(self, *args, **kwargs):
+    @property
+    def raises_style_errs(self):
+        """Whether the errors of --strict get raised, rather than collected as if they were warnings (see parse), which is
+        what to check, rather than strict, for whether to handle them the way errors or warnings have to be handled."""
+        return self.strict and not logger.collecting_style_errs
+
+    def style_err(self, message, original, loc, raise_err_func=None, **kwargs):
+        """In strict mode, raise a CoconutStyleError (or, if given raise_err_func, get what to return from it), or, if they're
+        being collected, collect it and return None, which means to carry on, as after a warning."""
+        if not self.raises_style_errs:
+            self.syntax_warning(message, original, loc, errtype=CoconutStyleError, **kwargs)
+        elif raise_err_func is None:
+            raise self.make_err(CoconutStyleError, message, original, loc, **kwargs)
+        else:
+            return raise_err_func(CoconutStyleError, message, original, loc, **kwargs)
+
+    def strict_err(self, message, original, loc, ln=None, **kwargs):
         """Raise a CoconutStyleError if in strict mode."""
         internal_assert("extra" not in kwargs, "cannot pass extra=... to strict_err")
         if self.strict:
-            raise self.make_err(CoconutStyleError, *args, **kwargs)
+            self.style_err(message, original, loc, ln=ln, **kwargs)
 
     def strict_warn(self, *args, **kwargs):
         internal_assert("extra" not in kwargs, "cannot pass extra=... to strict_warn")
         if self.strict:
             self.syntax_warning(*args, extra="remove --strict to dismiss", **kwargs)
 
-    def syntax_warning(self, message, original, loc, **kwargs):
-        """Show a CoconutSyntaxWarning. Usage:
+    def syntax_warning(self, message, original, loc, errtype=CoconutSyntaxWarning, **kwargs):
+        """Show a CoconutSyntaxWarning (or collect the CoconutStyleError; see style_err). Usage:
             self.syntax_warning(message, original, loc)
         """
         # (see name_handle)
         if self.collected_name_warnings is not None:
-            self.collected_name_warnings.append((message, loc, kwargs))
+            self.collected_name_warnings.append((message, loc, dict(kwargs, errtype=errtype)))
             return
-        # (the locations in the expressions of f-strings are relative to their starts)
-        key = (message, loc, outer_text(original, loc)[1])
+        # (the locations in the expressions of f-strings are relative to their starts, and, in what's found before
+        #  parsing, to the start of the line)
+        key = (message, loc, outer_text(original, loc)[1], kwargs.get("ln"))
         if key not in self.shown_warnings:
             dont_reuse_failures_over(original, loc)
-            warning = self.make_err(CoconutSyntaxWarning, message, original, loc, **kwargs)
+            warning = self.make_err(errtype, message, original, loc, **kwargs)
             if self.stmt_warnings is None:
                 logger.warn_err(warning)
             else:
@@ -2030,10 +2047,7 @@ class Compiler(Grammar, CompilerSettings):
                 ("remove --pure to dismiss; " if pure_err else "")
                 + "remove --strict to downgrade to a warning"
             )
-            if raise_err_func is None:
-                raise self.make_err(CoconutStyleError, msg, original, loc, **kwargs)
-            else:
-                return raise_err_func(CoconutStyleError, msg, original, loc, **kwargs)
+            return self.style_err(msg, original, loc, raise_err_func=raise_err_func, **kwargs)
         else:
             self.syntax_warning(msg, original, loc, **kwargs)
 
@@ -2374,33 +2388,46 @@ class Compiler(Grammar, CompilerSettings):
             self.wrapped_type_ignore = self.wrap_comment(" type: ignore")
         return self.wrapped_type_ignore
 
-    def is_type_ignore_comment(self, comment_marker):
-        """Determine whether the given wrapped comment is just a type: ignore comment."""
+    def type_ignore_codes(self, comment_marker):
+        """Get the list of error codes that the given wrapped comment ignores if it's just a type: ignore comment (which is empty
+        if it ignores all of them), or else None."""
         if not (comment_marker.startswith("#") and comment_marker.endswith(unwrapper)):
-            return False
+            return None
         try:
             text = self.get_ref("comment", comment_marker[1:-1])
         except CoconutInternalException:
-            return False
-        return bool(type_ignore_comment_regex.match(text))
+            return None
+        ignore_match = type_ignore_comment_regex.match(text)
+        if not ignore_match:
+            return None
+        return [code.strip() for code in (ignore_match.group(1) or "[]")[1:-1].split(",") if code.strip()]
 
-    def comments_to_add_to(self, line, comments):
-        """Get the comments to add to the given line, skipping redundant type: ignore comments
-        (since type checkers don't allow multiple type: ignore comments on the same line)."""
-        if not comments:
-            return comments
-        has_type_ignore = any(
-            self.is_type_ignore_comment("#" + marker + unwrapper)
-            for marker in comment_marker_regex.findall(line)
-        )
-        out = []
+    def add_comments_to(self, line, comments):
+        """Add the given comments to the end of the given line, except that a type: ignore comment gets merged into the one before
+        it if there is one (since type checkers don't allow multiple type: ignore comments on the same line)."""
+        ignore_marker, ignore_codes = None, None
+        if comments:
+            for index in comment_marker_regex.findall(line):
+                ignore_marker = "#" + index + unwrapper
+                ignore_codes = self.type_ignore_codes(ignore_marker)
+                if ignore_codes is not None:
+                    break
+        added = ""
         for comment in comments:
-            if self.is_type_ignore_comment(comment):
-                if has_type_ignore:
+            codes = self.type_ignore_codes(comment)
+            if codes is not None:
+                if ignore_codes is not None:
+                    new_codes = [code for code in codes if code not in ignore_codes]
+                    # (no codes at all means all of them)
+                    if ignore_codes and (new_codes or not codes):
+                        ignore_codes = ignore_codes + new_codes if codes else []
+                        merged = self.wrap_comment(" type: ignore[" + ", ".join(ignore_codes) + "]") if codes else self.type_ignore_comment()
+                        line, added = line.replace(ignore_marker, merged), added.replace(ignore_marker, merged)
+                        ignore_marker = merged
                     continue
-                has_type_ignore = True
-            out.append(comment)
-        return out
+                ignore_marker, ignore_codes = comment, codes
+            added += (" " if added else "") + comment
+        return line + added
 
     def wrap_line_number(self, ln):
         """Wrap a line number."""
@@ -3692,6 +3719,18 @@ class Compiler(Grammar, CompilerSettings):
             for attr, value in old_values.items():
                 setattr(self, attr, value)
 
+    @contextmanager
+    def collecting_style_errs(self, style_errs=None):
+        """Add the errors of --strict to the given list, if there is one, rather than raising the first of them."""
+        if style_errs is None:
+            yield
+        else:
+            with logger.collect_warnings(strict_errors=True) as collected:
+                try:
+                    yield
+                finally:
+                    style_errs += [err for err in collected if isinstance(err, CoconutStyleError)]
+
     def parse(
         self,
         inputstring,
@@ -3707,14 +3746,77 @@ class Compiler(Grammar, CompilerSettings):
         """Use the parser to parse the inputstring with appropriate setup and teardown.
 
         If codepath and destpath are given, the header says where the source is relative to the compiled file
-        (which tracebacks use to show the Coconut source that each line of compiled code came from)."""
+        (which tracebacks use to show the Coconut source that each line of compiled code came from).
+
+        The first error of --strict is raised where it's found, so finding all of them costs nothing for code that has none.
+        If there is one, the code is compiled again, carrying on after each of them as if it were a warning (which works for
+        all of them, since --strict never changes what code does), to raise the first one with the rest as its
+        other_errors."""
+        parse_kwargs = dict(
+            streamline=streamline,
+            keep_state=keep_state,
+            codepath=codepath,
+            use_cache=use_cache,
+            destpath=destpath,
+        )
+        try:
+            return self.parse_once(inputstring, parser, preargs, postargs, **parse_kwargs)
+        except CoconutStyleError as err:
+            style_err = err
+        raise self.add_other_style_errs(style_err, inputstring, parser, preargs, postargs, **parse_kwargs)
+
+    def add_other_style_errs(self, style_err, inputstring, parser, preargs, postargs, **parse_kwargs):
+        """Get the error to raise for the given code, which compiling raised the given error of --strict for, with the rest of
+        the --strict errors in it as its other_errors: that one, or, if there's a syntax error after it, the syntax error."""
+        # (what the interpreter's later input can depend on isn't to change, since this input didn't compile)
+        kept_state = (self.temp_var_counts.copy(), list(self.operators), list(self.operator_repl_table)) if parse_kwargs["keep_state"] else None
+        # (and the errors are to be the same whether or not the parse cache had anything for this code)
+        parse_kwargs["use_cache"] = False
+        raised_err = style_err
+        found = []
+        try:
+            self.parse_once(inputstring, parser, preargs, postargs, style_errs=found, **parse_kwargs)
+        except CoconutException as err:
+            # (nothing else that goes wrong after the first error is worth showing)
+            if isinstance(err, CoconutSyntaxError) and not isinstance(err, CoconutInternalException):
+                raised_err = err
+            else:
+                logger.log_exc()
+        except Exception:
+            logger.log_exc()
+        finally:
+            if kept_state is not None:
+                self.temp_var_counts, self.operators, self.operator_repl_table = kept_state
+
+        # {(line, column): the first error there}, since fixing that one usually takes care of any others there (as with the
+        #  value that's thrown away in a statement that's also unreachable)
+        errs = {}
+        for err in [style_err] + found:
+            errs.setdefault((err.kwargs["ln"], 0) if err.location is None else err.location[:2], err)
+        return raised_err.set_other_errors(errs[loc] for loc in sorted(errs) if errs[loc] is not raised_err)
+
+    def parse_once(
+        self,
+        inputstring,
+        parser,
+        preargs,
+        postargs,
+        streamline=True,
+        keep_state=False,
+        codepath=None,
+        use_cache=None,
+        destpath=None,
+        style_errs=None,
+    ):
+        """Use the parser to parse the inputstring (see parse), raising the first error of --strict, or, if given a list of
+        style_errs, adding all of them to it (and not showing any warnings)."""
         # (as in Python, a UTF-8 byte order mark at the start of the code is ignored)
         if inputstring.startswith(byte_order_mark):
             inputstring = inputstring[len(byte_order_mark):]
         if use_cache is None:
             use_cache = USE_CACHE
         use_cache = use_cache and codepath is not None
-        with self.parsing(keep_state, codepath), self.using_file_directives(inputstring, codepath):
+        with self.parsing(keep_state, codepath), self.collecting_style_errs(style_errs), self.using_file_directives(inputstring, codepath):
             # (rather than code from the interpreter, a notebook, etc., which use the value of the last statement, or, as in
             #  a file with '# %%' cells, of the last one in each cell)
             self.compiling_whole_file = preargs.get("nl_at_eof_check", False) and "# %%" not in inputstring
@@ -3757,7 +3859,7 @@ class Compiler(Grammar, CompilerSettings):
                             # (before the scope's callbacks run, which are for checks that need every name to be known)
                             self.done_parsing = True
                         out = self.post(parsed, keep_state=keep_state, **postargs)
-                        if keep_state:
+                        if keep_state and style_errs is None:
                             self.remember_module_names(pre_procd)
                     except ParseBaseException as err:
                         raise self.make_parse_err(err)
@@ -4631,10 +4733,9 @@ class Compiler(Grammar, CompilerSettings):
                     # (lines that are just generated comments, e.g. a function's type comment, don't need the source line's comments)
                     if (not reformatting or has_wrapped_ln) and not line.lstrip().startswith("#"):
                         if line.strip() or (src_ln not in src_lns_with_content and src_ln not in src_lns_with_blank_comments):
-                            comments = self.comments_to_add_to(line, self.comments[src_ln])
-                            if comments and not line.strip():
+                            if self.comments[src_ln] and not line.strip():
                                 src_lns_with_blank_comments.add(src_ln)
-                            line += " ".join(comments)
+                            line = self.add_comments_to(line, self.comments[src_ln])
                     if not reformatting and line.rstrip() and not line.lstrip().startswith("#"):
                         line += self.ln_comment(src_ln)
                 except CoconutInternalException as err:
@@ -5613,7 +5714,7 @@ else:
             scope = scope["parent"]
         return sorted(outer_names)
 
-    def proc_funcdef(self, original, loc, decorators, funcdef, is_async, in_method, is_stmt_lambda, annotation_scope=(False, False), func_scope=None):
+    def proc_funcdef(self, original, loc, decorators, funcdef, is_async, in_method, is_stmt_lambda, annotation_scope=(False, False), func_scope=None, ignore_override=False):
         """Determines if TCO or TRE can be done and if so does it,
         handles dotted function names, and universalizes async functions.
 
@@ -6213,6 +6314,8 @@ def {mock_var}({mock_paramdef}):{return_type_comment}
                 if not method_kind_decorators and func_name in implicit_cls_methods:
                     method_kind_decorators = "@classmethod\n"
                 check_defs = [method_kind_decorators + check_def for check_def in check_defs]
+            if ignore_override:
+                type_def_lines[0] = self.ignore_override_err(type_def_lines[0])
             type_code = self.deferred_code_proc(type_param_code) + "\n".join(type_def_lines + check_defs)
 
         # add attribute to mark pattern-matching functions
@@ -6272,6 +6375,8 @@ if {temp_var} is not None:
         else:
             def_code = decorators + def_stmt + func_code
             decorators = ""
+            if ignore_override and type_code is None:
+                def_code = self.ignore_override_err(def_code)
             # type checkers only allow redefining a function when the redefinition is conditional,
             #  so we put addpattern functions inside an always-true if (which changes nothing at runtime);
             #  the trailing pass keeps MyPy from treating the if as a conditional overload, since its
@@ -6515,7 +6620,7 @@ if TYPE_CHECKING:
             # look for functions
             if line.startswith(funcwrapper):
                 func_id = int(assert_remove_prefix(line, funcwrapper))
-                original, loc, decorators, funcdef, is_async, in_method, is_stmt_lambda, annotation_scope, func_scope = self.get_ref("func", func_id)
+                original, loc, decorators, funcdef, is_async, in_method, is_stmt_lambda, annotation_scope, func_scope, ignore_override = self.get_ref("func", func_id)
 
                 # process inner code (we use tempsep to tell what was newly added before the funcdef)
                 decorators = self.deferred_code_proc(decorators, add_code_at_start=True, ignore_names=ignore_names, no_replace_names=no_replace_names, **kwargs)
@@ -6529,7 +6634,7 @@ if TYPE_CHECKING:
                 func_code = self.base_passthrough_repl(func_code, wrap_char=early_passthrough_wrapper)
 
                 try:
-                    func_code = self.proc_funcdef(original, loc, decorators, func_code, is_async, in_method, is_stmt_lambda, annotation_scope, func_scope)
+                    func_code = self.proc_funcdef(original, loc, decorators, func_code, is_async, in_method, is_stmt_lambda, annotation_scope, func_scope, ignore_override)
                 except CoconutDeferredSyntaxError as err:
                     if not isinstance(original, InnerText):
                         raise
@@ -6961,19 +7066,11 @@ if TYPE_CHECKING:
         ln = text_ln
         if escape_match and not escape_match.group("octal") and original[loc:endpoint] == text:
             suggestion = (text, "\\" + text)
+        kwargs = dict(ln=ln, reformat=False, endpoint=endpoint, suggestion=suggestion)
         if self.strict:
-            raise self.make_err(
-                CoconutStyleError,
-                message,
-                original,
-                loc,
-                ln=ln,
-                reformat=False,
-                endpoint=endpoint,
-                extra="remove --strict to downgrade to a warning",
-                suggestion=suggestion,
-            )
-        self.syntax_warning(message, original, loc, ln=ln, reformat=False, endpoint=endpoint, suggestion=suggestion)
+            self.style_err(message, original, loc, extra="remove --strict to downgrade to a warning", **kwargs)
+        else:
+            self.syntax_warning(message, original, loc, **kwargs)
 
 # end: PROCESSORS
 # -----------------------------------------------------------------------------------------------------------------------
@@ -10063,8 +10160,9 @@ if not TYPE_CHECKING:
         #  but type checkers hold those to tuple's, so they see a data type whose body defines any of them as getting them
         #  first from _coconut.data_ops, whose versions take and return anything; that satisfies Pyright, which checks an
         #  override against the first version of the method in each base class, but not MyPy, which checks every class in
-        #  the MRO, including tuple (the ones a data type doesn't define return NotImplemented, see assemble_data, which type
-        #  checkers see as they are, so data types that define none of them compile as they did)
+        #  the MRO, including tuple, so for it, they get type: ignore comments (see ignore_data_op_errs)
+        #  (the ones a data type doesn't define return NotImplemented, see assemble_data, which type checkers see as they are,
+        #  so data types that define none of them compile as they did)
         data_ops = self.data_defines_ops(body_code)
 
         fields_def = ""
@@ -10556,6 +10654,46 @@ if not TYPE_CHECKING:
         _coconut.data_ops first (see make_datadef)."""
         return any(defined_before_use(body_code, op_name, ignore_uses=True) for op_name in data_tuple_ops)
 
+    def ignore_data_op_errs(self, code, op_names):
+        """Have MyPy ignore, in the given code of the body of a data type, that its own versions of the given operators don't
+        match the types of tuple's, but nothing else that's wrong with them."""
+        if not op_names:
+            return code
+        def_regex = compile_regex(r"def\s+(?:" + "|".join(op_names) + r")\s*[\[(]")
+        assign_regex = compile_regex(r"(?:" + "|".join(op_names) + r")\s*=\s*\w+\s*(?:" + lnwrapper + r"|$)")
+        out = []
+        level = 0
+        for raw_line in literal_lines(code, True):
+            bef_ind, line, aft_ind = split_leading_trailing_indent(raw_line)
+            level += ind_change(bef_ind)
+            if level == 0:
+                func_ref_match = self.func_ref_regex.match(line)
+                if func_ref_match:
+                    func_data = self.get_ref("func", func_ref_match.group(1))
+                    if def_regex.search(func_data[3].partition(openindent)[0]):
+                        line = funcwrapper + self.add_ref("func", func_data[:-1] + (True,)) + line[func_ref_match.end():]
+                # (for another name for a method, as in '__rmul__ = __mul__', it's a different kind of error, which nothing else
+                #  that's wrong with one could be)
+                elif assign_regex.match(line):
+                    line = self.add_comment_to_first_line(line, " type: ignore[assignment, unused-ignore]")
+            level += ind_change(line) + ind_change(aft_ind)
+            out += [bef_ind, line, aft_ind]
+        return "".join(out)
+
+    def ignore_override_err(self, code):
+        """Have MyPy ignore that the given function definition doesn't match a base class's, which it reports on the line of the
+        def, or, for an overloaded function, on that of the first decorator of its first overload."""
+        lines = list(literal_lines(code, True))
+        seen_decorator = False
+        for i, line in enumerate(lines):
+            is_decorator = line.lstrip().startswith("@")
+            if is_decorator and not seen_decorator or self.def_name_regex.match(line):
+                lines[i] = self.add_comment_to_first_line(line, " type: ignore[override, unused-ignore]")
+                if not is_decorator:
+                    break
+                seen_decorator = True
+        return "".join(lines)
+
     def data_body_overrides(self, body_code, shared_code, name):
         """Determine whether a data type leaves out the given generated method because its body (body_code)
         replaces it, by defining it before using it (see defined_before_use), or because it's a union
@@ -10737,24 +10875,30 @@ if not TYPE_CHECKING:
                     endpoint=line_loc + decorator_match.end(),
                 )
 
-    # a type annotation without a value (or a ClassVar, which isn't meant to be a field), and any comment after it
-    bare_annotation_regex = lazy_compile_regex(r"([^\W\d]\w*[ \t]*:(?![:=])(?![^#]*\bClassVar\b)[^=#]*[^=#\s])[ \t]*(?:#.*)?\Z", re.U)
+    # a type annotation (other than a ClassVar, which isn't meant to be a field), and then either any value or any comment after it
+    field_annotation_regex = lazy_compile_regex(r"([^\W\d]\w*[ \t]*:(?![:=])(?![^#]*\bClassVar\b)[^=#]*[^=#\s])[ \t]*(?:(=)(?!=)|(?:#.*)?\Z)", re.U)
 
     def warn_fields_in_data_body(self, original, body_loc, name):
         """Warn about type annotations without values in the body of the data type with the given name, which has no fields and no
         base classes, where the first statement of its body is at body_loc, since they're likely meant to be its fields."""
         annotations = []
+        num_with_values = 0
         for line_loc, line in self.block_lines(original, body_loc):
-            annotation_match = self.bare_annotation_regex.match(line)
+            annotation_match = self.field_annotation_regex.match(line)
             if annotation_match:
-                annotations.append((line_loc, annotation_match.group(1)))
+                annotation, has_value = annotation_match.groups()
+                # (which is a default if the other annotations are fields, but might also just be a class attribute's value)
+                if has_value:
+                    num_with_values += 1
+                else:
+                    annotations.append((line_loc, annotation))
         if annotations:
             line_loc, annotation = annotations[0]
             self.strict_err_or_warn(
                 "data type '{name}' has no fields, since they go in parentheses after its name (as in 'data {name}({field}{rest})'), rather than in its body".format(
                     name=name,
                     field=self.reformat(annotation, ignore_errors=True),
-                    rest=", ..." if len(annotations) > 1 else "",
+                    rest=", ..." if len(annotations) + num_with_values > 1 else "",
                 ),
                 original,
                 line_loc,
@@ -10932,6 +11076,10 @@ if not TYPE_CHECKING:
         )
         own_bases = self.split_base_classes(inherit)
         bases = own_bases + ([variant_of[0]] if variant_of is not None else [])
+
+        def shared_defines(method_name):
+            """Whether the with: block of the data type's union, if it's a variant of one, defines the given method."""
+            return bool(shared_code) and defined_before_use(shared_code, method_name, ignore_uses=True)
         self.note_if_no_dict(data_name, bases, body_code)
         if not match_args_differ:
             self.note_if_plain_data(data_name, bases, body_code, decorators, len(field_names))
@@ -11066,6 +11214,14 @@ __slots__ = ()
         if own_methods:
             all_extra_stmts += "if not TYPE_CHECKING:\n" + openindent + "\n".join(own_methods) + "\n" + closeindent
         all_extra_stmts += extra_stmts
+        # (as for the operators that the body defines (see below), except that it's getting them from a base class next to tuple
+        #  that MyPy complains about, unless the variant itself says which it gets)
+        if self.use_mypy_types and own_bases[:1] == ["_coconut.union_variant"]:
+            union_base = variant_of[3]["name_prefix"] + variant_of[0].partition("[")[0]
+            all_extra_stmts += "".join(
+                "if TYPE_CHECKING: " + op_name + " = " + union_base + "." + op_name + self.wrap_comment(" type: ignore[assignment, unused-ignore]") + "\n"
+                for op_name in data_tuple_ops if shared_defines(op_name) and not is_own(op_name)
+            )
         # backport Python 3.14's lazy annotations (as in lazy_annotate_class_body)
         lazy_annotate_call = self.lazy_annotate_class_call(
             self.current_parsing_context("class") if variant_of is None else variant_of[3],
@@ -11100,6 +11256,11 @@ __slots__ = ()
             out += [all_extra_stmts.rstrip(), stmts[0]]
         else:
             raise CoconutInternalException("invalid inner data tokens", stmts)
+
+        # MyPy holds the operators of a data type to tuple's, even though data types don't have those (see make_datadef), so it's
+        #  told to ignore that where they're defined, unless there's another base class that they could really not match
+        if rest is not None and self.use_mypy_types and not self.data_has_bases(inherit):
+            rest = self.ignore_data_op_errs(rest, [op_name for op_name in data_tuple_ops if not shared_defines(op_name)])
 
         # create full data definition
         if rest is not None and rest != "pass\n":
@@ -13914,7 +14075,9 @@ def {func_name}({params}):{type_comment}
                 self.mark_class_lazy_annotations(self.annotation_closure_names(def_annotations), in_function=annotation_scope[1])
         # (the function's own scope, which is inside the scope that its decorators are run in)
         func_scope = self.current_parsing_context("scope")
-        return funcwrapper + self.add_ref("func", (original, loc, decorators, funcdef, is_async, self.in_method, is_stmt_lambda, annotation_scope, func_scope)) + "\n"
+        # (and whether MyPy is to ignore that the function doesn't match a base class's; see ignore_data_op_errs)
+        ignore_override = False
+        return funcwrapper + self.add_ref("func", (original, loc, decorators, funcdef, is_async, self.in_method, is_stmt_lambda, annotation_scope, func_scope, ignore_override)) + "\n"
 
     def await_expr_handle(self, original, loc, tokens):
         """Check for Python 3.5 await expression."""
@@ -16575,7 +16738,7 @@ else:
         #  of final variables, do, and as any handler can inside of a greedy one, such as the one for a lambda that a
         #  parenthesized assignment expression gets parsed as first, so, without errors to wrap, the warnings wait until
         #  everything has been parsed, which also shows each one only once)
-        if not self.strict:
+        if not self.raises_style_errs:
             root_scope["callbacks"].append(partial(self.strict_err_or_warn, msg, original, loc, ln=self.outer_ln, **kwargs))
             return True, None
         return True, self.strict_err_or_warn(msg, original, loc, raise_err_func=raise_err_func, **kwargs)
@@ -16955,10 +17118,12 @@ else:
         The names of classes and of final variables and the names that expressions bind (the parameters of lambdas,
         the variables of comprehensions, and the targets of assignment expressions) are handled greedily, as soon as
         they're parsed, so their handlers also run for parses that don't get used. What they find is an error with
-        --strict, which gets wrapped so that it's only raised if the parse gets used, so, without --strict, the warnings
-        they find go with what they return, in a WarningsNode, which shows them only once the parse it's in is final
-        (see greedy_name_warnings_handle), rather than right away (or not at all)."""
-        if not (USE_COMPUTATION_GRAPH and not self.strict and (classname or expr_setname or is_final)):
+        --strict, which gets wrapped so that it's only raised if the parse gets used, so, without --strict (or when its
+        errors are all being collected), the warnings they find go with what they return, in a WarningsNode, which shows
+        them only once the parse it's in is final (see greedy_name_warnings_handle), rather than right away (or not at
+        all). So do those for reading _ with --pure, as the _ of a pattern like '[*_, 0]' gets parsed as doing first."""
+        is_pure_wildcard_read = self.pure and not assign and tokens[0] == wildcard
+        if not (USE_COMPUTATION_GRAPH and (classname or expr_setname or is_final or is_pure_wildcard_read) and not self.raises_style_errs):
             return self.base_name_handle(original, loc, tokens, assign, outer_setname, expr_setname, classname, is_final, is_module)
         warnings = []
         collected_name_warnings, self.collected_name_warnings = self.collected_name_warnings, warnings
@@ -17173,7 +17338,7 @@ else:
 
         safe_to_show_warnings = (
             # in strict mode, errors are wrapped and we should always do that
-            self.strict
+            self.raises_style_errs
             # in non-strict mode, only check when using computation graph
             or USE_COMPUTATION_GRAPH and (
                 # (greedy handlers, which can run more than once for a name, as for parses that don't get used, show their
@@ -17416,7 +17581,9 @@ else:
             and not assign
             and not escaped
             and name == wildcard
-            and safe_to_show_warnings
+            # (even if this isn't the first time that this read is handled, since the first can be for a parse that doesn't get
+            #  used; see name_handle)
+            and (safe_to_show_warnings or USE_COMPUTATION_GRAPH)
             and not self.is_implicit_lambda_param(original, expr_setnames_context)
         ):
             err = self.pure_error(
@@ -18023,7 +18190,9 @@ else:
             else:
                 if always_warn:
                     kwargs["extra"] = "remove --strict to downgrade to a warning"
-                return self.raise_or_wrap_error(CoconutStyleError, message, original, loc, **kwargs)
+                err = self.style_err(message, original, loc, raise_err_func=self.raise_or_wrap_error, **kwargs)
+                if err is not None:
+                    return err
         elif always_warn:
             self.syntax_warning(message, original, loc, **kwargs)
         return tokens[0]

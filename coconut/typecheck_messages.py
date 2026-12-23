@@ -203,6 +203,10 @@ unused_ignore_report_regex = re.compile(
 unchecked_annotation_regex = re.compile(r"By\s+default\s+the\s+bodies\s+of\s+untyped\s+functions\s+are\s+not\s+checked")
 internal_var_regex = re.compile(r"\s*_coconut\w* = ")
 
+# matches MyPy's note that a type: ignore comment doesn't cover the error on its line, for the comments with error codes that
+#  Coconut puts on the definitions of methods (see Compiler.annotate_union_self and Compiler.ignore_data_op_errs)
+internal_ignore_note_regex = re.compile(r'not\s+covered\s+by\s+"type:\s+ignore\[(?:misc|override,\s+unused-ignore)\]"\s+comment')
+
 # -----------------------------------------------------------------------------------------------------------------------
 # UTILITIES:
 # -----------------------------------------------------------------------------------------------------------------------
@@ -230,10 +234,11 @@ def unused_ignore_comment_regex(message):
     return re.compile(r"#\s*pyright:\s*ignore(?!\[)")
 
 
-def is_internal_annotation_note(message, compiled_lines, line_ind):
+def is_internal_note(message, compiled_lines, line_ind):
     """Whether the message, about the given line of compiled code, is MyPy's note that it isn't checking the function that an
-    annotation is in (since it doesn't check functions with no annotations), but for one of Coconut's own variables."""
-    return (
+    annotation is in (since it doesn't check functions with no annotations), but for one of Coconut's own variables, or its
+    note about one of Coconut's own type: ignore comments."""
+    return internal_ignore_note_regex.search(message) is not None or (
         unchecked_annotation_regex.search(message) is not None
         and 0 <= line_ind < len(compiled_lines)
         and internal_var_regex.match(compiled_lines[line_ind]) is not None

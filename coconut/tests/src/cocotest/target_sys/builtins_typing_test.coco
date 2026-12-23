@@ -85,6 +85,23 @@ if TYPE_CHECKING:
 data Vec2(x: int, y: int)
 data Unit(pos: Vec2, hp: int, name: str, shield: int?)
 
+# data types don't have tuple's +, *, and reversed *, so their own can take and return anything
+data Cents(total: int):
+    @overload
+    def __add__(self, other: Cents) -> Cents: ...
+    @overload
+    def __add__(self, other: int) -> int: ...
+    def __add__(self, other: Cents | int) -> Cents | int =
+        Cents(self.total + other.total) if isinstance(other, Cents) else self.total + other
+    def __mul__(self, times: float) -> Cents = Cents(int(self.total * times))
+    __rmul__ = __mul__
+union Sum:
+    data Term(value: int)
+    data Plus(left: Sum, right: Sum)
+    with:
+        def __add__(self, other: Sum) -> Sum = Plus(self, other)
+        def __mul__[T](self, other: T) -> (Sum; T) = (self, other)
+
 class Box[T]:
     def __init__(self, item: T) -> None:
         self.item = item
@@ -1645,6 +1662,18 @@ def syntax_typing_test() -> bool:
         (AttributeError("a"), (5, "some type")),
     ):
         assert guarded_except(guarded_err, AttributeError, (OSError,)) == guarded_result
+
+    # data type operators
+    assert (Cents(1) + Cents(2)).total == 3 == Cents(1) + 2 and 1.5 * Cents(3) * 2 == Cents(8)
+    assert Term(1) + Term(2) == Plus(Term(1), Term(2)) and Term(1) * "a" == (Term(1), "a")
+    if TYPE_CHECKING:
+        assert_type(Cents(1) + Cents(2), Cents)
+        assert_type(Cents(1) + 2, int)
+        assert_type(Cents(1) * 2, Cents)
+        assert_type(Term(1) + Term(2), Sum)
+        assert_type((Term(1) * "a")[1], str)
+        Cents(1) + "a"  # type: ignore[operator]
+        Term(1) + 2  # type: ignore[arg-type]
 
     # operator Protocols
     if TYPE_CHECKING:

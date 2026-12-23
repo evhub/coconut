@@ -34,9 +34,6 @@ DEFAULT_SOURCE = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os
 DOCS_URL = "https://coconut.readthedocs.io/en/latest/DOCS.html"
 OUT_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "docs.json")
 
-MAX_DESCRIPTION_CHARS = 2500
-MAX_EXAMPLE_LINES = 16
-
 # top-level (## ...) sections whose subsections document language features
 FEATURE_SECTIONS = ("Operators", "Keywords", "Expressions", "Function Definition", "Statements", "Built-Ins")
 
@@ -132,45 +129,37 @@ def parse_sections(md):
     return sections
 
 
-def first_example(sections, index):
-    """Find the first ```coconut block in the ##### subsections following the section at index."""
-    level = sections[index]["level"]
+def subsections(sections, index):
+    """Get the ##### subsections of the section at index."""
+    subs = []
     for sec in sections[index + 1:]:
-        if sec["level"] <= level:
-            break
+        # (a nested #### under a ### is its own feature)
         if sec["level"] < 5:
-            # a nested #### under a ### is its own feature
             break
-        if "example" not in sec["title"].lower():
-            continue
-        lines = sec["lines"]
-        for i, line in enumerate(lines):
-            if line.strip() == "```coconut":
-                block = []
-                for code_line in lines[i + 1:]:
-                    if code_line.strip() == "```":
-                        break
-                    block.append(code_line)
-                if len(block) > MAX_EXAMPLE_LINES:
-                    block = block[:MAX_EXAMPLE_LINES] + ["..."]
-                return "\n".join(block).strip("\n")
-    return None
+        subs.append(sec)
+    return subs
+
+
+def is_example(sec):
+    """Determine whether the given ##### subsection is examples."""
+    return "example" in sec["title"].lower()
+
+
+def get_examples(subs):
+    """Get the code in the ```coconut blocks in the examples of the given subsections, except for those captioned as deprecated."""
+    examples = []
+    for sec in subs:
+        if is_example(sec):
+            for code, caption in re.findall(r"(?ms)^```coconut\n(.*?)\n```$\n*([^\n]*)", "\n".join(sec["lines"])):
+                if "deprecated" not in caption:
+                    examples.append(code.strip("\n"))
+    return "\n\n".join(examples)
 
 
 def clean_description(lines):
     text = "\n".join(lines).strip()
     text = re.sub(r"\n{3,}", "\n\n", text)
-    text = absolutize_links(text)
-    if len(text) > MAX_DESCRIPTION_CHARS:
-        cut = text.rfind("\n\n", 0, MAX_DESCRIPTION_CHARS)
-        if cut < MAX_DESCRIPTION_CHARS // 3:
-            cut = MAX_DESCRIPTION_CHARS
-        text = text[:cut].rstrip()
-        # don't leave a code fence open
-        if text.count("```") % 2:
-            text += "\n```"
-        text += "\n\n..."
-    return text
+    return absolutize_links(text)
 
 
 def keys_for_title(title):
@@ -188,12 +177,12 @@ def generate(md):
             continue
         title = sec["title"]
         lines = list(sec["lines"])
-        # include signature subsections (e.g. '##### **lift**(_func_)') in the description
-        for sub in sections[i + 1:]:
-            if sub["level"] <= sec["level"] or sub["level"] < 5:
-                break
-            if sub["title"].startswith("**"):
-                lines += ["", sub["title"], ""] + sub["lines"]
+        subs = subsections(sections, i)
+        # include all the subsections that document the feature in the description
+        for sub in subs:
+            if not is_example(sub) and sub["title"] != "Rationale" and not sub["title"].endswith("Docs"):
+                # (signatures, e.g. '##### **lift**(_func_)', don't need to be headings)
+                lines += ["", ("" if sub["title"].startswith("**") else "##### ") + sub["title"], ""] + sub["lines"]
         description = clean_description(lines)
         if not description:
             continue
@@ -203,7 +192,7 @@ def generate(md):
             "url": DOCS_URL + "#" + slugify(title),
             "description": description,
         }
-        example = first_example(sections, i)
+        example = get_examples(subs)
         if example:
             entry["example"] = example
         keys = list(EXTRA_KEYS.get(title, []))

@@ -165,6 +165,17 @@ class CoconutSyntaxError(CoconutException):
     #  set by the compiler when it knows one (see Compiler.make_err); editors offer these as quick fixes
     suggestion = None
 
+    # the other errors to show along with this one: the rest of the --strict errors in the same code, since only the first
+    #  one gets raised (see Compiler.parse)
+    other_errors = ()
+
+    def set_other_errors(self, errs):
+        """Set the other errors to show along with this one."""
+        self.other_errors = tuple(errs)
+        # (which tracebacks show, from Python 3.11 on, as does format_error on every version)
+        self.__notes__ = [err.__class__.__name__ + ": " + str(err) for err in self.other_errors]
+        return self
+
     @property
     def bare_message(self):
         """The error message without its line number or source snippet."""
@@ -175,12 +186,15 @@ class CoconutSyntaxError(CoconutException):
         return self.message(**kwargs)
 
     def __reduce__(self):
-        """Get pickling information, including the error location and suggested fix."""
+        """Get pickling information, including the error location, suggested fix, and other errors."""
         state = {}
         if self.location is not None:
             state["location"] = self.location
         if self.suggestion is not None:
             state["suggestion"] = self.suggestion
+        if self.other_errors:
+            state["other_errors"] = self.other_errors
+            state["__notes__"] = self.__notes__
         if not state:
             return (self.__class__, self.args)
         return (self.__class__, self.args, state)
@@ -336,6 +350,8 @@ class CoconutSyntaxError(CoconutException):
             err.lineno = ln
         if filename is not None:
             err.filename = filename
+        if self.other_errors:
+            err.__notes__ = self.__notes__
         return err
 
 

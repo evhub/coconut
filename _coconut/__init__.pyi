@@ -155,7 +155,8 @@ class data_fields:
 class data_ops:
     """The base class that type checkers see before tuple in a data type whose body defines any of these operators: data
     types replace tuple's with ones that return NotImplemented, so their own can take and return anything. Pyright checks an
-    override only against the first version of the method in each base class, so it accepts them; MyPy checks tuple's too.
+    override only against the first version of the method in each base class, so it accepts them; MyPy checks tuple's too, so
+    it needs type: ignore comments (see Compiler.ignore_data_op_errs).
 
     Only used in code that only type checkers see, so it doesn't exist at runtime."""
     def __add__(self, *args: _t.Any, **kwargs: _t.Any) -> _t.Any: ...

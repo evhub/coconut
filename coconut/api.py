@@ -118,10 +118,13 @@ def warm_up(*args, **kwargs):
     return get_state(state).comp.warm_up(*args, **kwargs)
 
 
-def collect_warnings():
+def collect_warnings(strict_errors=False):
     """Context manager that collects the CoconutSyntaxWarnings (and other CoconutWarnings)
-    issued in its block into the list it yields instead of showing them."""
-    return logger.collect_warnings()
+    issued in its block into the list it yields instead of showing them.
+
+    If strict_errors, the CoconutStyleErrors that --strict gives are collected into it too instead of being
+    raised, so that code that has them still gets compiled."""
+    return logger.collect_warnings(strict_errors)
 
 
 def use_incremental_parsing(on=True):
