@@ -1959,7 +1959,7 @@ bb = 6\x20
     ]
 
     # what gets handled more than once, or for a parse that doesn't get used, doesn't give more errors
-    setup(line_numbers=False, strict=True, pure=True, target="sys")
+    setup(line_numbers=False, strict=True, pure=True, target="3.8")
     err = get_error("x = 1\nclass x: pass\ndef g([*_, ==3], x) = x\ny = [(x := i) for i in range(3)]\nx = [_ for _ in range(3)]\n")
     assert [line for _, line, _ in summarize_all(err)] == [1, 3, 4, 4], summarize_all(err)
     setup(line_numbers=False, pure=True, target="sys")
@@ -8122,7 +8122,7 @@ def test_doctest() -> bool:
             runner.run(test, out=(_ => None))
         assert (runner.failures, runner.tries) == (failures, tries), (func, runner.failures, runner.tries)
     # the examples can use the module's custom operators
-    op_globs = with_coconut_globals({})
+    op_globs: dict = {}
     exec(parse("operator <&>\noperator then_add\ndef a <&> b = (a, b)\ndef a then_add b = a + b", "exec"), op_globs)
     op_runner = doctest.DocTestRunner(verbose=False)
     for op_test in (
