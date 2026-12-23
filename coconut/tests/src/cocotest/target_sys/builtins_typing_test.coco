@@ -171,6 +171,15 @@ def some_opt(x: int) -> Opt[int] = Som(x)
 def some_res(x: int) -> InClass.Res[int] = InClass.Good(x)
 def unwrap_opt[T](opt: Opt[T]) -> T = opt.unwrap()
 
+# (MyPy with --allow-redefinition shouldn't see every argument of a method that takes its class first as maybe being the class)
+class MatchClassMethods:
+    limit: int = 1
+    @classmethod
+    match def positive(cls, x if x > 0) = x
+    @classmethod
+    match def limited(cls, int(x), int(y)=0 if x + y > cls.limit) -> int = x + y
+    match def __new__(cls, *args if len(args) > 0) = super().__new__(cls)
+
 class OverrideBase:
     def meth(self) -> int = 1
 
@@ -1033,6 +1042,7 @@ def empty_tuple_type_test() -> bool:
 
 def match_narrowing_test() -> bool:
     """What type checkers know about what a match matches, which doesn't change what the match does."""
+    assert MatchClassMethods.positive(1) == 1 and MatchClassMethods.limited(1, y=1) == 2 and isinstance(MatchClassMethods(0), MatchClassMethods)
     assert [FigHolder(fig).size() for fig in (Circ(2), Circ(12), Rect(2, 3), Dot(), None)] == [2, 10, 6, 1, 1]
     assert [(name, get()) for name, get in (fig_name(fig) for fig in (Circ(2), Circ(0), Rect(2, 3), Rect(0, 3), Dot()))] == [
         ("circ", 2), ("empty", 0), ("rect", 2), ("empty", 0), ("dot", 0),
