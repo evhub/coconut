@@ -107,6 +107,7 @@ from coconut.command.util import (
     Runner,
     multiprocess_wrapper,
     Prompt,
+    BrokenProcessPoolException,
     handling_broken_process_pool,
     kill_children,
     run_cmd,
@@ -186,6 +187,9 @@ class Command(object):
     runner = None  # the current Runner
     background_setup = None  # the BackgroundCall setting up the compiler and the Runner, while the interpreter's prompt comes up (see start_running)
     executor = None  # runs --jobs
+    unfinished_jobs = ()  # the paths that executor hasn't finished compiling, in the order that it compiles them in
+    broken_jobs = None  # the ones it was compiling when one of its processes died, if one has
+    shown_broken_jobs = False  # whether the error for that has been shown
     exit_code = 0  # exit status to return
     errmsg = None  # error message to display
     stop_watching = None  # stops --watch, while it's running
@@ -995,6 +999,7 @@ class Command(object):
             path = showpath(path)
             with logger.in_path(path):  # pickle the compiler in the path context
                 future = self.executor.submit(multiprocess_wrapper(self.comp, method), *args, **kwargs)
+                self.unfinished_jobs.append(path)
 
                 def callback_wrapper(completed_future):
                     """Ensures that all errors are always caught, since errors raised in a callback won't be propagated."""
@@ -1002,7 +1007,15 @@ class Command(object):
                         with self.handling_exceptions(**handling_exceptions_kwargs):
                             result = completed_future.result()
                             callback(result)
+                    self.unfinished_jobs.remove(path)
                 future.add_done_callback(callback_wrapper)
+
+    def get_broken_jobs(self):
+        """Get the paths of the files that were being compiled when one of the processes that --jobs uses died."""
+        # (every file that hasn't been compiled yet gets an error then, but only the first ones were being compiled)
+        if self.broken_jobs is None:
+            self.broken_jobs = self.unfinished_jobs[:getattr(self.executor, "_max_workers", None)]
+        return self.broken_jobs
 
     def register_exit_code(self, code=1, errmsg=None, err=None):
         """Update the exit code and errmsg."""
@@ -1030,7 +1043,7 @@ class Command(object):
             exit_on_error = self.fail_fast
         try:
             if self.using_jobs:
-                with handling_broken_process_pool():
+                with handling_broken_process_pool(self.get_broken_jobs):
                     yield
             else:
                 yield
@@ -1044,9 +1057,12 @@ class Command(object):
         except BaseException as err:
             if isinstance(err, CoconutException):
                 logger.print_exc()
-            elif not isinstance(err, KeyboardInterrupt):
+            # (when a process dies, every file that hasn't been compiled yet gets the same error, so only show it once)
+            elif not isinstance(err, KeyboardInterrupt) and not (isinstance(err, BrokenProcessPoolException) and self.shown_broken_jobs):
                 logger.print_exc()
                 logger.printerr(report_this_text)
+            if isinstance(err, BrokenProcessPoolException):
+                self.shown_broken_jobs = True
             self.register_exit_code(err=err)
             if error_callback is not None:
                 error_callback(err)
@@ -1102,6 +1118,9 @@ class Command(object):
         with self.handling_exceptions(exit_on_error=exit_on_error):
             if self.using_jobs:
                 from concurrent.futures import ProcessPoolExecutor
+                self.unfinished_jobs = []
+                self.broken_jobs = None
+                self.shown_broken_jobs = False
                 try:
                     with ProcessPoolExecutor(self.get_max_workers()) as self.executor:
                         yield

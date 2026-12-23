@@ -3394,6 +3394,28 @@ def call_with_import(module_name, extra_argv=[], assert_result=True):
     return stdout, stderr, retcode
 
 
+# runs the coconut command with the arguments that it's given, except that a process that compiles dies.coco dies
+dying_compiler_script = """
+import os
+import sys
+
+from coconut.api import cmd
+from coconut.compiler import Compiler
+
+parse_file = Compiler.parse_file
+
+def dying_parse_file(self, inputstring, *args, **kwargs):
+    if "dies" in inputstring:
+        os._exit(1)
+    return parse_file(self, inputstring, *args, **kwargs)
+
+Compiler.parse_file = dying_parse_file
+
+if __name__ == "__main__":
+    cmd(sys.argv[1:])
+"""
+
+
 def call(
     raw_cmd,
     assert_output=False,
@@ -4489,6 +4511,31 @@ class TestShell(unittest.TestCase):
                     assert output.count(message) == 2, (extra_args, output)
         finally:
             shutil.rmtree(strict_dir)
+
+    if not PY2:
+        def test_broken_process_pool(self):
+            temp_dir = tempfile.mkdtemp()
+            try:
+                src_dir = os.path.join(temp_dir, "src")
+                os.mkdir(src_dir)
+                for name in ("dies", "first", "second", "third"):
+                    with univ_open(os.path.join(src_dir, name + ".coco"), "w") as opened:
+                        opened.write("name = {name!r}\n".format(name=name))
+                # (this has to be a file, since, depending on the platform, the processes that compile import it)
+                script = os.path.join(temp_dir, "run_dying_compiler.py")
+                with univ_open(script, "w") as opened:
+                    opened.write(dying_compiler_script)
+                stdout, stderr, retcode = call_output([sys.executable, script, src_dir, "--standalone", "--force", "--no-cache", "--jobs", "2"])
+                output = "".join(stdout + stderr)
+                assert retcode == 1, output
+                # (the error should name the file, along with at most the one other file that was being compiled at the same time,
+                #  and only get shown once, though every file that wasn't compiled yet gets it)
+                messages = [line for line in output.splitlines() if "broken process pool while compiling" in line]
+                assert len(messages) == 1, output
+                assert "dies.coco'" in messages[0] and messages[0].count(".coco'") <= 2, output
+                assert "running out of memory" in messages[0], output
+            finally:
+                shutil.rmtree(temp_dir)
 
     if MYPY:
         def test_universal_mypy_snip(self):
