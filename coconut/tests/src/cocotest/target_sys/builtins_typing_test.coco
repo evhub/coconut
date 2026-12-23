@@ -214,6 +214,13 @@ union KeyTree[K, V]:
                 case KeyLeaf():
                     pass
 
+# (type checkers only see the __new__ that a data type's body defines, not the one that Coconut makes too, which it needs for the
+#  defaults of the fields, and for checking the patterns when making an updated copy)
+data ParsedTemp(degrees: float, unit: str = "C"):
+    def __new__(cls, degrees: float | str, unit: str = "C") = makedata(cls, float(degrees), unit)
+data ParsedPattern(int() as x):
+    def __new__(cls, x: str) = makedata(cls, int(x))
+
 # (MyPy with --allow-redefinition shouldn't see every argument of a method that takes its class first as maybe being the class)
 class MatchClassMethods:
     limit: int = 1
@@ -1145,6 +1152,13 @@ def union_typing_test() -> bool:
     assert tree.find("a") == 1 and tree.find("c") is None
     assert tree.first() == 2
     assert tree.pairs() |> list == [("b", 2), ("a", 1)]
+    temp = ParsedTemp("1.5")
+    if TYPE_CHECKING:
+        assert_type(temp, ParsedTemp)
+        assert_type(temp.degrees, float)
+        ParsedPattern(1)  # type: ignore[arg-type]
+    assert temp == ParsedTemp(1.5, "C") and temp |> (.unit = "K") == ParsedTemp(1.5, "K")
+    assert ParsedPattern("1").x == 1 and ParsedPattern("1") |> (.x = 2) == ParsedPattern("2")
     return True
 
 
