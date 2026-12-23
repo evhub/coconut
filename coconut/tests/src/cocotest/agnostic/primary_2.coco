@@ -2600,8 +2600,16 @@ def primary_test_2_part_4() -> bool:
     # f-string = specifier defaults to repr only without a conversion or format spec
     fs_s = "hi"
     fs_x = 3.14159
-    assert f"{fs_s=}" == "fs_s=" + py_repr("hi")  # (the builtin repr, so on Python 2 that's u'hi')
+    assert f"{fs_s=}" == "fs_s='hi'"
     assert f"{fs_s=!s}" == "fs_s=hi"
+    # (conversions use Coconut's repr and ascii, including on Python 2)
+    fs_width = 6
+    assert f"{fs_s!r}{fs_s!a}{fs_s!s}{fs_s = !a}" == "'hi''hi'hifs_s = 'hi'"
+    assert f"{fs_s!r:>5}|{fs_s!a:<{fs_width}}|{fs_s=!r:^{fs_width}}|" == " 'hi'|'hi'  |fs_s= 'hi' |"
+    assert f"{b'hi'!r} {b'hi'!a} {'\u2022'!a} {fs_s, 1!r}" == "b'hi' b'hi' '\\u2022' " + repr((fs_s, 1))
+    assert f"{(def (a) -> a)(fs_s)!r}{1:{'>'!s}{len(f"{fs_s!r}")!r}}" == "'hi'   1"
+    def fs_with_shadowed_repr(\repr, \ascii) = f"{fs_s!r}{fs_s!a}{fs_s=}"
+    assert fs_with_shadowed_repr(1, 2) == "'hi''hi'fs_s='hi'"
     assert f"{fs_x=:.2f}" == "fs_x=3.14"
     assert f"{1+1=}" == "1+1=2"
     # (line continuations after the = are part of what it shows)
@@ -3888,7 +3896,7 @@ cd' == b"abcd"
     assert cycle([])$[:3] |> list == []
     # (built-ins that don't know their length say so like len() does)
     for no_len_obj in (map(abs, iter([1])), zip(iter([1])), zip_longest(iter([1])), enumerate(iter([1])), scan((+), iter([1])), cycle([1])):
-        assert_raises(-> len(no_len_obj), TypeError, err_has=f"object of type {type(no_len_obj).__name__!r} has no len()")
+        assert_raises(-> len(no_len_obj), TypeError, err_has=f"object of type '{type(no_len_obj).__name__}' has no len()")
     assert map(abs, iter([-1, -2])) |> list == [1, 2]
 
     # the MatchErrors that addpattern functions' patterns raise skip MatchError.__init__ but still work like MatchErrors

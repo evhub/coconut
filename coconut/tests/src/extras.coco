@@ -7528,6 +7528,24 @@ def test_f_strings() -> bool:
             setup(line_numbers=False, target=f_str_target)
             out = parse(source, "eval")
             assert out == (source if compiled is None else compiled), (f_str_target, source, out)
+    # (where Python 2 might run it, conversions use Coconut's repr and ascii, since its str.format doesn't have !a, and its !r
+    #  shows strings as u'...')
+    for source, py2_compiled, py35_compiled in (
+        (
+            "f'{x!r}{y!s}{z=}{x !a:>{y!r}}'",
+            "'{_coconut_format_0}{_coconut_format_1!s}z={_coconut_format_2}{_coconut_format_3:>{_coconut_format_4}}'.format(_coconut_format_0=_coconut.repr((x)), _coconut_format_1=(y), _coconut_format_2=_coconut.repr((z)), _coconut_format_3=_coconut.ascii((x)), _coconut_format_4=_coconut.repr((y)))",
+            "'{_coconut_format_0!r}{_coconut_format_1!s}z={_coconut_format_2!r}{_coconut_format_3!a:>{_coconut_format_4!r}}'.format(_coconut_format_0=(x), _coconut_format_1=(y), _coconut_format_2=(z), _coconut_format_3=(x), _coconut_format_4=(y))",
+        ),
+        (
+            "f'{x:{y:>{z!a}}}{{!r}}'",
+            "'{_coconut_format_0:{_coconut_format_1}}{{!r}}'.format(_coconut_format_0=(x), _coconut_format_1=('{_coconut_format_0:>{_coconut_format_1}}'.format(_coconut_format_0=(y), _coconut_format_1=_coconut.ascii((z)))))",
+            "'{_coconut_format_0:{_coconut_format_1}}{{!r}}'.format(_coconut_format_0=(x), _coconut_format_1=('{_coconut_format_0:>{_coconut_format_1!a}}'.format(_coconut_format_0=(y), _coconut_format_1=(z))))",
+        ),
+    ):
+        for f_str_target, compiled in ((None, py2_compiled), ("2", py2_compiled), ("2.7", py2_compiled), ("3", py35_compiled), ("3.5", py35_compiled)):
+            setup(line_numbers=False, target=f_str_target)
+            out = parse(source, "eval")
+            assert out == compiled, (f_str_target, source, out)
     # (await is only a keyword inside of f-strings on 3.7+)
     for f_str_target, compiled in (("3.6", "'{_coconut_format_0}'.format(_coconut_format_0=(await x))"), ("3.7", "f'{await x}'")):
         setup(line_numbers=False, target=f_str_target)
@@ -7571,7 +7589,7 @@ def outer(x, y, d, log, fmt):
         f"\N{BULLET}{x:\x3e{y}}\x41", f"{'#'}{"{}"}{'}'}{":!r"}", f"%s{x}" % 1, f"{x}".join("ab"), f"{x:{fmt}}",
         Body.b, kind(3), kind(4), kind(5), in_where, *ys,
         f"{f"{x}" if x == 3 else f"{y}"}{[f"{i}{"\t"}" for i in range(2)][1]}",
-        f"{x:{y:{fmt}}}|{Num(x):{Num(y)!s:.{x}}{{y: [x]}[y]!r:{fmt[0]}{y}}b{x:0{x}}c}{y}", rf"{Num(x):\{Num(y):\{x}\}\}\{y}",
+        f"{x:{y:{fmt}}}|{Num(x):{Num(y)!s:.{x}}{{y: "a"}[y]!r:{fmt[0]}{y}}b{x:0{x}}c}{y}", rf"{Num(x):\{Num(y):\{x}\}\}\{y}",
         f"{note(8):{note(9)!s:.{note(10)}}}{note(11):{note(12)}}", f"{Num(x):\N{BULLET}{Num(y):\N{BULLET}{x}}\N{BULLET}}\N{BULLET}",
         f"{(def (a) -> a)(Num(x)):{x matches int()!s:{(def () -> y)()}}{y=:{x}}}",
     ]
@@ -7585,7 +7603,7 @@ def outer(x, y, d, log, fmt):
         "\u2022   3A", "#{}}:!r", "13", "a3b", " 3",
         "7 7 \\7", "3!", "4!", "5?", "44\\\n", "03\n", "13\n",
         "31\t",
-        "   3|<3:Num [3]b003c>4", "<3:\\<4:\\3\\>\\>\\4",
+        "   3|<3:Num 'a'b003c>4", "<3:\\<4:\\3\\>\\>\\4",
         "        8          11", "<3:\u2022<4:\u20223>\u2022>\u2022",
         "<3:Truey=  4>",
     ]
@@ -7613,7 +7631,10 @@ def test_f_string_exprs() -> bool:
 def _coconut_lambda_0(a):
     return a
 
-'{_coconut_format_0!r:>5}'.format(_coconut_format_0=((_coconut_lambda_0)(x))) + """ + ("f'{x}'" if f_str_target else "'{_coconut_format_0}'.format(_coconut_format_0=(x))") + "\n", f_str_target
+""" + (
+            "'{_coconut_format_0!r:>5}'.format(_coconut_format_0=((_coconut_lambda_0)(x))) + f'{x}'\n" if f_str_target
+            else "'{_coconut_format_0:>5}'.format(_coconut_format_0=_coconut.repr(((_coconut_lambda_0)(x)))) + '{_coconut_format_0}'.format(_coconut_format_0=(x))\n"
+        ), f_str_target
 
     # (each on the line that the f-string is on)
     setup(line_numbers=True, target="3.8")

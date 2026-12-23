@@ -391,4 +391,5 @@ tuple = _builtins.tuple  # type: ignore[type-arg, unused-ignore]
 zip = _builtins.zip
 vars = _builtins.vars
 repr = _builtins.repr
+ascii = _builtins.ascii
 bytearray = _builtins.bytearray

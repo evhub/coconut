@@ -14692,9 +14692,17 @@ __annotations__["{name}"] = {annotation}
                 )]
                 string_parts[i + 1:end + 1] = ["}" + rest]
                 depths[i:end] = [2]
+        args = ["(" + arg + ")" for arg in args]
+        # (Python 2's str.format doesn't support !a, and its !r shows strings differently from Coconut's repr)
+        if not self.target.startswith("3"):
+            for i in range(len(args)):
+                for conversion, func in (("!r", "_coconut.repr"), ("!a", "_coconut.ascii")):
+                    if string_parts[i + 1].startswith(conversion):
+                        string_parts[i + 1] = string_parts[i + 1][len(conversion):]
+                        args[i] = func + "(" + args[i] + ")"
         names = [format_var + "_" + str(i) for i in range(len(args))]
         return self.wrap_f_str_text(interleaved_join(string_parts, names), strchar, raw, origin) + ".format(" + ", ".join(
-            name + "=(" + arg + ")" for name, arg in zip(names, args)
+            name + "=" + arg for name, arg in zip(names, args)
         ) + ")"
 
     def backport_t_string(self, string_parts, exprs, compiled_exprs, depths, strchar, raw):
