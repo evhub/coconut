@@ -554,6 +554,19 @@ def keyword_and_rest(toks: Tuple[str, ...]) -> (str; int) = match toks:
     case rest + (_, ";" or ".") = "end", len(rest)
     case _ = "", 0
 
+# (or that the second item is only 0 where the first alternative matches)
+data ZeroAnd(pair)
+def beside_zero(x) -> Any:
+    match ((s, 0) or (0, s), 1) in x:
+        return s.upper()
+    match {"k": (s, 0) or (0, s)} in x:
+        return s.upper()
+    match ZeroAnd((s, 0) or (0, s)) in x:
+        return s.upper()
+    match [(s, 0) or (0, s) or {"s": s}] + rest in x:
+        return s.upper(), rest
+    return None
+
 def count_figs(figs: frozendict[str, Fig]) -> int = len(figs)
 
 # a starred capture in a sequence pattern is a list, which is what Coconut binds it to, even when what's matched is a tuple
@@ -1243,6 +1256,7 @@ def match_narrowing_test() -> bool:
     assert matched_sizes(Circ(1), {"a": 1}, [2, 3], FigHolder(Rect(5, 6)), Box(7)) == [1, 1, 1, 2, 5, 7, 4]
     assert matched_sizes(Rect(8, 9), {"b": 1}, 2, FigHolder(None), 7) == [0, 8, 0, 2, 1, 2, 4] and matched_sizes(Dot(), None, None, FigHolder(None), 7) == []
     assert copy_dict({"a": 1}) == {"a": 1}
+    assert [beside_zero(x) for x in (((0, "a"), 1), {"k": ("b", 0)}, ZeroAnd((0, "c")), [{"s": "d"}, 2], 0)] == ["A", "B", "C", ("D", [2]), None]
     assert [keyword_and_rest(toks) for toks in (("let", "x"), ("x", "y", "."), ("x",), ())] == [("let", 1), ("end", 1), ("", 0), ("", 0)]
     # a frozendict can't change, so its values can be of any more specific type
     circs: frozendict[str, Circ] = frozendict(a=Circ(1))

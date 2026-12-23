@@ -42,6 +42,7 @@ from coconut.constants import (
     closeindent,
     function_match_error_var,
     match_set_name_var,
+    match_temp_var,
     data_defaults_var,
     default_matcher_style,
     self_match_types,
@@ -130,6 +131,9 @@ def at_most_one_check(conds):
 
 
 simple_name_regex = lazy_regex(r"[^\W\d]\w*\Z", re.U)
+
+# (the matchers whose patterns can check parts of what they match, such as its items or attributes)
+part_checking_matchers = ("sequence", "implicit_tuple", "dict", "data", "class", "data_or_class", "anon_named_tuple", "paren", "as", "and")
 
 
 def is_simple_name(item):
@@ -1169,7 +1173,7 @@ class Matcher(object):
 
     def get_temp_var(self):
         """Gets the next match_temp var."""
-        return self.comp.get_temp_var("match_temp")
+        return self.comp.get_temp_var("match_temp")  # (starts with match_temp_var)
 
     def get_set_name_var(self, name):
         """Gets the var that stores what a name matched until everything has matched."""
@@ -2702,14 +2706,20 @@ if not TYPE_CHECKING and {assign_to} is _coconut_sentinel:
         if is_simple_name(item):
             yield item
         else:
-            item_var = self.get_temp_var()
-            fact_item = self.resolve_fact_item(item)
-            if fact_item is None:
-                self.add_def(item_var + " = " + item)
-            else:
-                self.add_pure_def(item_var + " = " + item, alias_of=fact_item)
-            with self.down_a_level():
+            with self.item_as_new_name(item) as item_var:
                 yield item_var
+
+    @contextmanager
+    def item_as_new_name(self, item):
+        """Give item a new name first, even if it's already a name."""
+        item_var = self.get_temp_var()
+        fact_item = self.resolve_fact_item(item)
+        if fact_item is None:
+            self.add_def(item_var + " = " + item)
+        else:
+            self.add_pure_def(item_var + " = " + item, alias_of=fact_item)
+        with self.down_a_level():
+            yield item_var
 
     def match_class(self, tokens, item):
         """Matches a class PEP-622-style."""
@@ -3088,8 +3098,18 @@ else:
         with self.item_as_name(item) as item:
             new_matchers = self.branches(len(tokens), do_match)
             self.or_branches.append((tokens, new_matchers))
+            checked_parts = False
             for m, tok in zip(new_matchers, tokens):
-                m.match(tok, item)
+                checks_parts = any(flag in tok for flag in part_checking_matchers)
+                # (Pyright doesn't see that an alternative only gets checked if the ones before it don't match, so if one of them
+                #  checks if item[0] is 0, it'd still think that it could be 0 in the next one, unless that uses another name;
+                #  at the top level, it instead gets the types from a match statement that only type checkers see)
+                if checks_parts and checked_parts and item.startswith(match_temp_var + "_"):
+                    with m.item_as_new_name(item) as new_item:
+                        m.match(tok, new_item)
+                else:
+                    m.match(tok, item)
+                checked_parts = checked_parts or checks_parts
 
     def match_view(self, tokens, item):
         """Matches view patterns"""
