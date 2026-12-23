@@ -168,6 +168,15 @@ def is_match_expr_case(rest):
     return bool(case_result_equals_re.search(rest))
 
 
+# what's after a 'type' (that isn't at the start of a line) when it starts a type expression rather than being the built-in,
+#  which it always is where what's after it could come after any other name
+type_expr_rest_re = re.compile(
+    r"\s*(?:\([^()]*\)\s*->|\([^()]*;[^()]*\)|['\"]|(?!(?:"
+    + "|".join(kwd for kwd in keyword.kwlist + ["matches", "then", "where"] if kwd not in ("None", "True", "False", "async"))
+    + r")\b)[^\W\d])"
+)
+
+
 def keyword_entry(line, start, end):
     """If the word at line[start:end] is used as a Coconut keyword here, return its docs key."""
     word = line[start:end]
@@ -209,6 +218,8 @@ def keyword_entry(line, start, end):
         return "where"
     if word == "operator" and before == "":
         return "operator"
+    if word == "type" and before and not before.endswith(".") and (re.search(r"(?:[(=,]|\breturn)\s*:$", line[:start]) or type_expr_rest_re.match(after)):
+        return "type"
     return None
 
 
