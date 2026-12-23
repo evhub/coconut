@@ -13536,6 +13536,10 @@ if TYPE_CHECKING:
     # what comes before the [ of a subscript (or what's in a list, if it's a keyword)
     before_subscript_regex = lazy_compile_regex(r"(\w+|[)\]}$." + unwrapper + r"])[ \t\x0c]*\Z")
     lazy_list_start_regex = lazy_compile_regex(r"\(\|(?![)>?]|\*[>?*])")
+    # what comes before or after parentheses that shows that what's in them is a function: a pipe or composition operator, or, after
+    #  them, the arguments that it's called with
+    before_func_regex = lazy_compile_regex(r"(?:\||\.\.)[*?]*>[ \t\x0c]*\Z")
+    after_func_regex = lazy_compile_regex(r"\s*\)\s*(?:[($]|<[*?]*(?:\||\.\.)|\.\.)")
 
     # what a statement lambda with a comma in it can be in, what the comma looks like it separates, and, where that can have
     #  names, what a name after the comma looks like it's for
@@ -13543,6 +13547,7 @@ if TYPE_CHECKING:
         "call": ("a call's arguments", "the call's arguments", "a keyword argument to the call"),
         "params": ("a parameter's default", "the parameters", "another parameter"),
         "tuple": ("a tuple", "the tuple's items", "another item"),
+        "parentheses": ("parentheses", "the items of a tuple", None),
         "list": ("a list", "the list's items", None),
         "lazy list": ("a lazy list", "the lazy list's items", None),
         "set": ("a set", "the set's items", None),
@@ -13569,9 +13574,9 @@ if TYPE_CHECKING:
                 elif tok == ":":
                     in_lambda_params -= 1
 
-    def stmt_lambdef_place(self, original, loc):
-        """Get which of the stmt_lambdef_places the statement lambda at loc in original is in, or None if there's nothing there
-        that shows that it's in one of them."""
+    def stmt_lambdef_place(self, original, loc, end_loc):
+        """Get which of the stmt_lambdef_places the statement lambda in original[loc:end_loc] is in, or None if there's nothing
+        there that shows that it's in one of them."""
         # find the bracket that it's in, or, if it isn't in one, where the statement that it's in starts
         depth = 0
         open_index = start = None
@@ -13615,7 +13620,11 @@ if TYPE_CHECKING:
         if bracket == "{":
             return "dict" if last_separator == ":" else "set"
         # (in parentheses, a name and an = are the start of a tuple with named items)
-        return "tuple" if last_separator == "," or bracket == "(" and self.kwarg_after_regex.match(original, start) else None
+        if last_separator == "," or bracket == "(" and self.kwarg_after_regex.match(original, start):
+            return "tuple"
+        if bracket == "(" and not self.before_func_regex.search(before) and not self.after_func_regex.match(original, end_loc):
+            return "parentheses"
+        return None
 
     def check_stmt_lambdef_commas(self, original, loc, end_loc, is_expr):
         """Warn if the last statement of the statement lambda in original[loc:end_loc], which is just an expression if is_expr, has
@@ -13650,11 +13659,11 @@ if TYPE_CHECKING:
                     in_tuple = in_tuple or not original[i:end_loc].strip() or self.stmt_lambdef_start_regex.match(original, i) is not None
         if name_after is None and not has_comma or self.not_after_stmt_lambdef_regex.match(original, end_loc):
             return
-        place = self.stmt_lambdef_place(original, loc)
-        if place is None:
-            if not in_tuple:
-                return
+        place = self.stmt_lambdef_place(original, loc, end_loc)
+        if in_tuple and place in (None, "parentheses"):
             place = "tuple"
+        if place is None:
+            return
         where, separated, named = self.stmt_lambdef_places[place]
         if name_after is not None and named is not None:
             self.strict_err_or_warn("found statement lambda in " + where + " with ', " + name_after + " = ...' after it; the comma is inside the lambda, making that part of an assignment in the lambda's body, rather than " + named + " (wrap the lambda in parentheses)", original, loc)
@@ -13662,7 +13671,7 @@ if TYPE_CHECKING:
             self.strict_err_or_warn(
                 "found statement lambda in " + where + " with a comma in its last " + ("expression" if is_expr else "statement")
                 + "; the comma is inside the lambda, making what it " + ("returns" if is_expr else "assigns") + " a tuple, rather than separating "
-                + separated + " (wrap the lambda in parentheses, or the tuple if a tuple is what's intended)",
+                + separated + " (wrap " + ("just " if place == "parentheses" else "") + "the lambda in parentheses, or the tuple if a tuple is what's intended)",
                 original,
                 loc,
             )
@@ -16717,6 +16726,9 @@ else:
                 + self.wrap_typedef(typedef, for_py_typedef=False, duplicate=True)
                 + ("" if type_params is None else ", type_params=" + type_params)
                 + ")"
+                # (without this, Pyright sometimes takes an alias that refers to itself, directly or not, as an ordinary variable,
+                #  which can't be used as a type, depending on what uses the alias first)
+                + self.wrap_type_comment("_coconut.typing.TypeAlias")
             )
         # but with --no-wrap-types, it really is just its value (variable annotations need 3.6+, names declared global or nonlocal
         #  can't be annotated, and those of where blocks in class bodies shouldn't be (see typed_assign_stmt_handle), so TypeAlias
@@ -16726,9 +16738,6 @@ else:
             and not self.in_class_where_block(self.current_parsing_context("scope")["parent"])
             and not re.search(r"\b(?:global|nonlocal)\b[^\n]*\b" + re.escape(name) + r"\b", original)
         ):
-                # (without this, Pyright sometimes takes an alias that refers to itself, directly or not, as an ordinary variable,
-                #  which can't be used as a type, depending on what uses the alias first)
-                + self.wrap_type_comment("_coconut.typing.TypeAlias")
             type_alias_def = name + ": _coconut.typing.TypeAlias = " + self.wrap_typedef(typedef, for_py_typedef=False)
         else:
             type_alias_def = name + " = " + self.wrap_typedef(typedef, for_py_typedef=False) + self.wrap_type_comment("_coconut.typing.TypeAlias")
