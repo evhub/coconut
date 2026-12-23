@@ -834,8 +834,9 @@ def make_case_code(matcher, bound_args, takes_all, guard, body, param_types, ear
         # (type checkers can think that something of any type is only what an earlier case that didn't match checked for)
         is_any = is_partly_any = False
         type_text = None
-        if item is not None:
-            param_name = param_regex.search(item).group(1)
+        param_match = param_regex.search(item) if item is not None else None
+        if param_match is not None:
+            param_name = param_match.group(1)
             _, type_text = param_types[param_name]
             is_any = param_name != first_param if type_text is None else any_type_regex.match(type_text) is not None
             is_partly_any = is_any or partly_any_regex.search(type_text or "") is not None
