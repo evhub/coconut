@@ -136,6 +136,8 @@ from coconut.constants import (
     update_check_formats,
     match_first_arg_var,
     match_cls_arg_var,
+    match_set_name_var,
+    pattern_temp_var_names,
     implicit_cls_methods,
     import_existing,
     use_adaptive_any_of,
@@ -499,6 +501,8 @@ statement_comment_regex = lazy_regex(
 )
 # the '...' default of a parameter in compiled parameters, as in a case def's type(...) signatures (see Compiler.case_def_type_default)
 ellipsis_default_regex = lazy_regex(r"=\.\.\.(?=\s*[,)])")
+# what the header of the definition of an enum almost always has in it
+enum_class_regex = lazy_regex(r"(?:Enum|Flag)\b")
 # (finds everything that might be a name, including in strings, so it can find too many but never too few)
 name_regex = lazy_regex(r"[^\W\d]\w*", re.U)
 # where names starting with reserved_prefix, like the temporary variables (see get_temp_var), might be: from reserved_prefix
@@ -938,7 +942,10 @@ class Compiler(Grammar, CompilerSettings):
         # name_chars_repl must come after str_repl, since names can also be in the strings that the compiler makes
         lambda self: self.name_chars_repl,
     ]
-    postprocs = reformatprocs + [
+    # class_temp_vars_proc must come after everything that has code for classes in it is there, but before strings are
+    postprocs = reformatprocs[:2] + [
+        lambda self: self.class_temp_vars_proc,
+    ] + reformatprocs[2:] + [
         lambda self: self.renumber_temp_vars_proc,
         lambda self: self.python_check_proc,
         lambda self: self.header_proc,
@@ -1038,6 +1045,10 @@ class Compiler(Grammar, CompilerSettings):
         #  renumber_temp_vars_proc)
         self.temp_var_start_counts = dict(self.temp_var_counts)
         self.temp_var_bases = {}
+        # which of those are for pattern matching, and which of them are variables in the bodies of classes (see
+        #  class_temp_vars_proc)
+        self.pattern_temp_vars = set()
+        self.class_temp_vars = set()
         # the names starting with reserved_prefix that the code being compiled has in it (e.g. in its strings), which
         #  temporary variables are never given
         self.source_reserved_names = frozenset()
@@ -1237,14 +1248,18 @@ class Compiler(Grammar, CompilerSettings):
             got_name = self.temp_vars_by_key.get(key)
             if got_name is not None:
                 return got_name
-        # (make_lambda has to be able to tell which functions are those of statement lambdas)
+        is_pattern_var = base_name in pattern_temp_var_names
+        # (make_lambda has to be able to tell which functions are those of statement lambdas, and delete_pattern_vars in the
+        #  header which variables are for pattern matching)
         if self.minify and base_name != "lambda":
-            base_name = ""
+            base_name = "m" if is_pattern_var else ""
         var_name = None
         while var_name is None or var_name in self.source_reserved_names:
             var_name = reserved_prefix + "_" + base_name + "_" + str(self.temp_var_counts[base_name])
             self.temp_var_counts[base_name] += 1
         self.temp_var_bases[var_name] = base_name
+        if is_pattern_var:
+            self.pattern_temp_vars.add(var_name)
         if key is not None:
             self.temp_vars_by_key[key] = var_name
         return var_name
@@ -1393,7 +1408,7 @@ class Compiler(Grammar, CompilerSettings):
         cls.while_loop_cond <<= loop_part(cls.namedexpr_test, cls.method("loop_manage", kind="while", part="cond"))
         cls.while_loop_body <<= loop_part(cls.nocolon_suite, cls.method("loop_manage", kind="while", part="body"))
         cls.for_loop_target <<= loop_part(cls.assignlist, cls.method("loop_manage", kind="for", part="target"))
-        cls.for_loop_match_target <<= loop_part(cls.many_match, cls.method("loop_manage", kind="for", part="target"))
+        cls.for_loop_match_target <<= loop_part(cls.many_match_before_in, cls.method("loop_manage", kind="for", part="target"))
         cls.for_loop_body <<= loop_part(cls.nocolon_suite, cls.method("loop_manage", kind="for", part="body"))
 
         # handle parsing_context for type aliases
@@ -6618,8 +6633,97 @@ if TYPE_CHECKING:
             out = out.replace("from __future__ import generator_stop\n", "from __future__ import generator_stop, annotations\n", 1)
         return out
 
+    # (the names of variables where they're assigned to in statements that the compiler makes)
+    assigned_temp_var_regex = lazy_compile_regex(
+        r"(?<![\w.]){prefix}_\w+(?=(?:, {prefix}_\w+)* = )|(?:(?<=^for )|(?<= as )){prefix}_\w+".format(prefix=reserved_prefix),
+        re.U,
+    )
+    match_set_name_regex = lazy_compile_regex(r"(?<![\w.])" + match_set_name_var + r"_\w+", re.U)
+    block_header_regex = lazy_compile_regex(
+        r"\s*(?:(?P<class_body>class)\b|(?:async\s+)?def\s+(?P<function>\w+)|(?P<type_checking>if TYPE_CHECKING:)|global\s+(?P<global_name>\w+))",
+        re.U,
+    )
+    indent_marker_regex = lazy_compile_regex("([" + openindent + closeindent + "])")
+
+    def class_temp_vars_proc(self, inputstring, **kwargs):
+        """Keep the temporary variables in the bodies of classes from becoming part of the classes.
+
+        Otherwise, whatever looks at the names in the body of a class would see them, e.g. Enum would make members of them
+        and Protocol would require everything that's checked against the class to have them. So they get dunder names (see
+        renumber_temp_vars_proc), which Enum ignores in every version of Python (it doesn't allow setting any others twice or
+        deleting them), and the ones for pattern matching are deleted at the end of the body. The rest are left there, since
+        what's evaluated later, like the annotations in the class, can use them. Functions, which Enum doesn't make members
+        of either, and globals keep their names."""
+        if self.outer_ln is not None or not self.temp_var_bases or "class" not in inputstring:
+            return inputstring
+
+        out = []
+        other_names = set()
+        # the blocks that the current line is in, from the outside in, as [what kind it is, its header, where it starts in out,
+        #  whether it's the body of a class that sets variables for pattern matching]
+        blocks = []
+        kind, header = None, ""
+        for raw_line in literal_lines(inputstring, True):
+            has_code = False
+            parts = self.indent_marker_regex.split(raw_line)
+            for i, part in enumerate(parts):
+                if part == openindent:
+                    blocks.append([kind, header, len(out), False])
+                elif part == closeindent and blocks:
+                    _, class_header, start, sets_pattern_vars = blocks.pop()
+                    if sets_pattern_vars:
+                        if has_code:
+                            # (the line number can come after the ends of the blocks that end on the line)
+                            out += [marker.group() for marker in self.ln_number_regex.finditer("".join(parts[i:]))] + ["\n"]
+                        # (like the call that backports lazy annotations; see lazy_annotate_class_body)
+                        class_code = class_header + "\n" + "".join(out[start:])
+                        out += [
+                            self.runtime_class_stmt(
+                                class_header,
+                                "_coconut.delete_pattern_vars(_coconut.locals())",
+                                self.wrap_line_number(self.last_ln_in(class_code, 1, code_lines_only=True)),
+                            ), "\n",
+                            self.wrap_line_number(self.last_ln_in(class_code, 1)), "\n",
+                        ]
+                # (blank lines and comments can come between a header and its block)
+                elif not has_code and part.strip() and not part.lstrip().startswith(("#", lnwrapper)):
+                    has_code = True
+                    header_match = self.block_header_regex.match(part)
+                    kind, header = None if header_match is None else header_match.lastgroup, part
+
+                    # find the class that this is directly in the body of, if any
+                    in_type_checking = False
+                    class_body = None
+                    for block in reversed(blocks):
+                        if block[0] == "type_checking":
+                            in_type_checking = True
+                        elif block[0] is not None:
+                            class_body = block if block[0] == "class_body" else None
+                            break
+
+                    if class_body is None:
+                        pass
+                    elif kind in ("function", "global_name"):
+                        other_names.update(reserved_name_parts(header_match.group(kind)))
+                    elif reserved_prefix in part:
+                        # (these aren't in temp_var_bases, since they're the same for the same name, but aren't in any strings;
+                        #  the number is since dunder names can't have a third underscore, which the name could end with)
+                        part = self.match_set_name_regex.sub(r"_\g<0>_0__", part)
+                        for found in self.assigned_temp_var_regex.findall(part.lstrip()):
+                            for name in reserved_name_parts(found):
+                                if name in self.temp_var_bases:
+                                    self.class_temp_vars.add(name)
+                                    if name in self.pattern_temp_vars and not in_type_checking:
+                                        class_body[3] = True
+                                    break
+                out.append(part)
+
+        self.class_temp_vars -= other_names
+        return "".join(out)
+
     def renumber_temp_vars_proc(self, inputstring, **kwargs):
-        """Number the temporary variables (see get_temp_var) in the order that they first appear in the compiled code.
+        """Number the temporary variables (see get_temp_var) in the order that they first appear in the compiled code, and give
+        those in the bodies of classes dunder names (see class_temp_vars_proc).
 
         Otherwise, what they're numbered would depend on how many times the code that makes them was handled during
         parsing, which depends on what the parsing cache had in it (e.g. compiling with --cache could number them
@@ -6630,6 +6734,8 @@ if TYPE_CHECKING:
         if self.outer_ln is not None or not self.temp_var_bases:
             return inputstring
         temp_var_bases, self.temp_var_bases = self.temp_var_bases, {}
+        class_temp_vars, self.class_temp_vars = self.class_temp_vars, set()
+        self.pattern_temp_vars = set()
 
         def temp_var_in(found):
             """Get the temporary variable that the match of reserved_name_regex found starts with, if any."""
@@ -6655,7 +6761,7 @@ if TYPE_CHECKING:
         # (so that the interpreter's next input numbers its temporary variables after the ones this one used)
         for base_name in set(temp_var_bases.values()):
             self.temp_var_counts[base_name] = next_nums.get(base_name, self.temp_var_start_counts.get(base_name, 0))
-        if all(old_name == new_name for old_name, new_name in new_names.items()):
+        if not class_temp_vars and all(old_name == new_name for old_name, new_name in new_names.items()):
             return inputstring
 
         def rename(match):
@@ -6663,7 +6769,8 @@ if TYPE_CHECKING:
             name = temp_var_in(found)
             if name is None:
                 return found
-            return new_names[name] + found[len(name):]
+            new_name = new_names[name] + found[len(name):]
+            return "_" + new_name + "__" if name in class_temp_vars else new_name
         return reserved_name_regex.sub(rename, inputstring)
 
     def polish(self, inputstring, final_endline=True, **kwargs):
@@ -8594,23 +8701,27 @@ if TYPE_CHECKING:
         # (a class without a body can only have annotations in its bases, as those of a statement lambda, which aren't its own)
         if lazy_annotate_call is None or closeindent not in body:
             return body
-        # type checkers don't need to see this, but they don't allow any statements other than
-        #  annotations in TypedDict and NamedTuple class bodies, so those need a type: ignore too
-        #  (which some versions of MyPy only respect on the first line of a multi-line if)
         # (this goes with the last line of code in the class, rather than getting the next line's number and comments,
         #  then goes back to the class's last line, including any blank lines and comments after its code, which the
         #  next statement's line number follows from)
         last_ln_marker = self.wrap_line_number(self.last_ln_in(body, lineno(loc, original), code_lines_only=True))
         back_to_last_ln = self.wrap_line_number(self.last_ln_in(body, lineno(loc, original)))
         classlist_code = "".join("".join(arg) for arg in classlist_toks)
-        if "TypedDict" in classlist_code or "NamedTuple" in classlist_code:
-            lazy_annotate_stmt = (
-                "if not TYPE_CHECKING: " + self.type_ignore_comment() + last_ln_marker + "\n"
-                + openindent + lazy_annotate_call + last_ln_marker + closeindent
-            )
-        else:
-            lazy_annotate_stmt = "if not TYPE_CHECKING: " + lazy_annotate_call + last_ln_marker
+        lazy_annotate_stmt = self.runtime_class_stmt(classlist_code, lazy_annotate_call, last_ln_marker)
         return add_stmt_to_end_of_block(body, lazy_annotate_stmt + "\n" + back_to_last_ln)
+
+    def runtime_class_stmt(self, classlist_code, stmt, ln_marker):
+        """Get the code to run the given simple statement in the body of a class with the given bases without type checkers
+        seeing it."""
+        # type checkers don't need to see this, but they don't allow any statements other than
+        #  annotations in TypedDict and NamedTuple class bodies, so those need a type: ignore too
+        #  (which some versions of MyPy only respect on the first line of a multi-line if)
+        if "TypedDict" in classlist_code or "NamedTuple" in classlist_code:
+            return (
+                "if not TYPE_CHECKING: " + self.type_ignore_comment() + ln_marker + "\n"
+                + openindent + stmt + ln_marker + closeindent
+            )
+        return "if not TYPE_CHECKING: " + stmt + ln_marker
 
     def make_classdef(self, original, loc, decorators, name, paramdefs, classlist_toks, body, variant_of=None):
         """Make a class definition (other than the definitions of the type variables for its type parameters
@@ -14687,10 +14798,11 @@ __annotations__["{name}"] = {annotation}
                 nested += self.nested_match_exprs(nested[-1])
         return nested
 
-    def match_expr_handle(self, original, loc, set_result, tokens, outer_where_names=None, first_stmt="", final_stmt=""):
+    def match_expr_handle(self, original, loc, set_result, tokens, outer_where_names=None, first_stmt="", final_stmt="", put_in=None):
         """Compile a match expression into a case block that does set_result (an assignment or a return) on the result of whichever
         case matches, after first_stmt and followed by final_stmt. If it's the result of a case of another match expression, outer_where_names
-        are the names that the where blocks of the match expressions that it's in bind."""
+        are the names that the where blocks of the match expressions that it's in bind. If put_in is given, it's the header of a
+        block to put everything other than final_stmt in, for a match expression without a where block."""
         item, cases, default, where = self.split_match_expr_tokens(tokens)
         nested = outer_where_names is not None
         where_names = (outer_where_names or ()) + (() if where is None else tuple(where[0].split()))
@@ -14730,7 +14842,7 @@ __annotations__["{name}"] = {annotation}
         ]
         first_line = match_var + " = " + assignable_namedexpr(item) + "\n"
         # (if there's code before this that isn't on the lines before it)
-        if nested or where is not None or first_stmt:
+        if nested or where is not None or first_stmt or put_in is not None:
             first_line = self.mark_lines_with_ln(first_line, lineno(loc, original))
 
         # every case that matches either returns or assigns, so if we
@@ -14762,7 +14874,10 @@ __annotations__["{name}"] = {annotation}
             where_init = "".join(where[1:])
             out = self.back_to_last_line_number(out, original, loc, code_before=where_init)
             return first_stmt + self.add_where_block(original, loc, where[0].split(), where_init, final_stmt, value_code=out)
-        return first_stmt + out + final_stmt
+        out = first_stmt + out
+        if put_in is not None:
+            out = put_in + self.wrap_loc(original, loc) + "\n" + openindent + out + closeindent
+        return out + final_stmt
 
     def back_to_last_line_number(self, code, original, loc, code_before=""):
         """Add a line after the given code that goes back to its last line number (including that of code_before, which comes before it).
@@ -14782,10 +14897,22 @@ __annotations__["{name}"] = {annotation}
         #  of), so if it uses any of those, it has to come after the match expression
         all_match_tokens = [match_tokens] + self.nested_match_exprs(match_tokens)
         where_blocks = [self.split_match_expr_tokens(toks)[-1] for toks in all_match_tokens]
-        if any(where is not None and not names_in_target(self, lhs).isdisjoint(where[0].split()) for where in where_blocks):
+        if (
+            any(where is not None and not names_in_target(self, lhs).isdisjoint(where[0].split()) for where in where_blocks)
+            # (type checkers don't let a member of an enum be assigned in more than one place)
+            or enum_class_regex.search(self.enclosing_class_header(original))
+        ):
             result_var = self.get_temp_var("match_result", loc)
             lhs, final_stmt = result_var, lhs + " = " + result_var + "\n"
         return self.match_expr_handle(original, loc, lhs + " = ", match_tokens, final_stmt=final_stmt)
+
+    def enclosing_class_header(self, original):
+        """Get the header, as written, of the class that the statement here is directly in the body of, or "" if it isn't in one.
+        Since the names in it could be anything, it's only for deciding what type checkers should see."""
+        if not self.in_class_expr():
+            return ""
+        class_match = self.class_kwd_regex.search(original, self.current_parsing_context("class")["loc"])
+        return "" if class_match is None else original[class_match.start():].split("\n", 1)[0]
 
     # (what in an annotation is about the variable rather than its type, which can go around its type)
     type_qualifier_regex = lazy_compile_regex(r"(?:[\w.]+\.)?(?:Final|ClassVar|InitVar)(?:\[(.*)\])?\Z", re.S)
@@ -14833,10 +14960,25 @@ __annotations__["{name}"] = {annotation}
         if declaration:
             typedef = self.with_code_before_already_added(typedef)
 
+        # MyPy only allows fields and methods in the body of a NamedTuple, and doesn't look at anything else in it, while type
+        #  checkers would see the variables that we set in the body of a Protocol as part of it (at runtime, neither of these
+        #  does anything; class_temp_vars_proc is what keeps the variables from being part of the class)
+        put_in = None
+        class_header = self.enclosing_class_header(original)
+        # (the annotation could use the names that a where block binds)
+        if self.split_match_expr_tokens(tokens[2:])[-1] is not None:
+            pass
+        elif "NamedTuple" in class_header:
+            put_in = "if True: " + self.type_ignore_comment()
+        elif "Protocol" in class_header:
+            put_in = "if not TYPE_CHECKING:"
+        final_comment = "" if put_in is None else self.type_ignore_comment()
+
         return self.match_expr_handle(
             original, loc, result_var + " = ", tokens[2:],
             first_stmt=declaration,
-            final_stmt=self.typed_assign_stmt_handle([name, typedef, result_var]) + "\n",
+            final_stmt=self.typed_assign_stmt_handle([name, typedef, result_var]) + final_comment + "\n",
+            put_in=put_in,
         )
 
     def return_match_expr_handle(self, original, loc, tokens):

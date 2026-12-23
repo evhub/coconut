@@ -4707,6 +4707,33 @@ line""", g=-1 if x) = (a, b, c, d, e, f, g)
         else:
             found = 3
     assert ClauseInClass.found == 2
+    # in a pattern without parentheses, a trailing comma can come before what's after the pattern, even though 'in' and '=' can
+    #  also start patterns
+    match only, in ["one"]:
+        assert only == "one"
+    else:
+        assert False
+    match 1, not in [1, 2]:
+        pass
+    else:
+        assert False
+    match fst, *_, 3, in [1, 2, 3] if fst == 1:
+        assert fst == 1
+    else:
+        assert False
+    match held, in [5], in [(3, 5)]:
+        assert False
+    match for only, in [["two"]]:
+        assert only == "two"
+    assert [only match for only, in [[1], [2]] if only > 1 match for 2, in [[only]]] == [2]
+    match only, = [4] if fst else [5, 6]
+    assert only == 4
+    1, only, = [1, 7]
+    assert only == 7
+    only_of = match [8]:
+        case fst, snd, = fst + snd
+        case only, = only if only else None
+    assert only_of == 8
 
     assert data_named_like_builtins_test()
     assert search_split_test()

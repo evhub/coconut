@@ -182,6 +182,8 @@ class union_variant:
 _T_named = _t.TypeVar("_T_named", bound=_t.Callable[..., _t.Any])
 def class_named(name: str) -> _t.Callable[[_T_named], _T_named]:
     """Decorator that gives a class or function that's defined under an internal name (such as the base class of a union) its name."""
+def delete_pattern_vars(namespace: _t.MutableMapping[str, _t.Any]) -> None:
+    """Delete the temporary variables for pattern matching from the given namespace of a class."""
 # (the __hash__ of a union variant that has an __eq__ of its own but gets its __hash__ from the with: block
 #  of its union, which type checkers see as having the type of that __hash__, whatever its return type)
 union_hash: _t.Any = ...

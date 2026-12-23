@@ -1821,12 +1821,19 @@ if not TYPE_CHECKING and {assign_to} is _coconut_sentinel:
         if strict_len:
             self.add_check("_coconut.len(" + item + ") == " + str(len(matches)))
 
-        seen_keys = set()
+        seen_keys = {}
         for pair in matches:
-            k = pair[0]
-            if k in seen_keys:
-                raise CoconutDeferredSyntaxError("duplicate key {k!r} in dictionary pattern".format(k=k), self.loc)
-            seen_keys.add(k)
+            k = self.comp.reformat(pair[0], ignore_errors=True, for_display=True)
+            # (literals are duplicates if they're equal, as in Python, except that, on Python 2, so are 'a' and b'a')
+            if self.is_literal_const(pair[0]):
+                value = self.literal_value(pair[0])
+                key = (isinstance(value, bytes), value)
+            else:
+                key = k
+            if key in seen_keys:
+                equal_msg = "" if seen_keys[key] == k else " (it's equal to '" + seen_keys[key] + "')"
+                raise CoconutDeferredSyntaxError("duplicate key '" + k + "' in dictionary pattern" + equal_msg, self.loc)
+            seen_keys[key] = k
         self.match_dict_pairs(matches, None if rest == wildcard else rest, [], item)
 
     def match_dict_pairs(self, pairs, rest, matched_keys, item):

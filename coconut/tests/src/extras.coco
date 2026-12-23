@@ -696,6 +696,9 @@ duplicate data field 'x' (line 1)
         ("x = [n for n  tail if n]", "expected 'in' after 'for n'"),
         ("f = def (c: str) -> None  print(c)", "expected '=>' after the statement lambda's return type annotation"),
         ("f = def (c: str)  None => print(c)", "expected '->' before the return type annotation"),
+        ("f = def (y) -> str(def a => a)", "lambdas inside a statement lambda that uses '->' can't use '=>' (use '=>' for the statement lambda as well, as in 'def (y) => ...')"),
+        ("f = def (y) -> def a => a", "lambdas inside a statement lambda that uses '->' can't use '=>' (use '=>' for the statement lambda as well, as in 'def (y) => ...')"),
+        ("xs |> map$(def y -> y |> map$(a => a), .)", "lambdas inside a statement lambda that uses '->' can't use '=>' (use '=>' for the statement lambda as well, as in 'def y => ...')"),
         ("f = def (c)  print(c)", "expected '=>' after the statement lambda's parameters"),
         ("x = ( := b := 1)", "expected a name before ':='"),
         ("case def f:\n    case(0) = 1\n    case(n)  n", "expected '=' or ':' after the case's patterns (line 3)"),
@@ -1284,6 +1287,13 @@ duplicate data field 'x' (line 1)
     assert_raises(-> parse_with_state("match def f(x, *, x as y, x, y) = x"), CoconutSyntaxError, err_has="duplicate keyword-only pattern-matching function argument 'x'")
     assert_raises(-> parse_with_state("f(x = 1, 2)"), CoconutSyntaxError, err_has="positional arguments must come before keyword arguments")
     assert_raises(-> parse_with_state("match {==k: x, ==k: y} in d: pass"), CoconutSyntaxError, err_has="duplicate key")
+    for dup_keys, dup_err in (
+        ("1: x, 1.0: y", "duplicate key '1.0' in dictionary pattern (it's equal to '1')"),
+        ("0: x, 'a': y, ==False: z", "duplicate key 'False' in dictionary pattern (it's equal to '0')"),
+        (r"'\x61': x, 'a': y", "duplicate key ''a'' in dictionary pattern (it's equal to ''\\x61'')"),
+    ):
+        assert_raises(-> parse_with_state("match {" + dup_keys + "} in d: pass"), CoconutSyntaxError, err_has=dup_err)
+    assert parse_with_state("match {'a': x, b'a': y, 1: z, '1': w, 1.5: v} in d: pass")
     # (which is only because of what looks like a keyword argument in the block of a lambda that isn't a statement lambda, or not)
     for lambda_params, call_start, call_end in (
         ("(y) ", "f(\n", "    3)"),
@@ -4632,6 +4642,11 @@ found undefined name 'न\u094dx' (use explicit '\\न\u094dx' syntax to bypass)
         ("(;)$[]", "_coconut.typing.Iterable[{unit}]"),
         ("int | (;)", "int | {unit}"),
         ("dict[str, (;)]", "dict[str, {unit}]"),
+        # (parentheses before a -> that are only the start of a type)
+        ("(int)? -> str", "_coconut.typing.Callable[[_coconut.typing.Optional[(int)]], str]"),
+        ("(int)[] -> str", "_coconut.typing.Callable[[_coconut.typing.Sequence[(int)]], str]"),
+        ("async (int -> str)? -> int", "_coconut.typing.Callable[[_coconut.typing.Optional[(_coconut.typing.Callable[[int], str])]], _coconut.typing.Awaitable[int]]"),
+        ("(;)? -> (int)? -> str", "_coconut.typing.Callable[[_coconut.typing.Optional[{unit}]], _coconut.typing.Callable[[_coconut.typing.Optional[(int)]], str]]"),
         # (while () is a value, as it is in Python, wherever it is)
         ("()", "()"),
         ("tuple[()]", "tuple[()]"),
@@ -5211,8 +5226,8 @@ match a.b:
     )
     # (but not if their bounds, constraints, or defaults use names that the class body defines, which only it can see)
     in_class_bound = parse("class A:\n    class Inner: pass\n    def m[T <: Inner](self, x: T) -> T = x\n    class B[U: (Inner, int)]: pass\n", "lenient")
-    assert "    class Inner():\n        pass\n    _coconut_typevar_T_0 = _coconut.typing.TypeVar(\"_coconut_typevar_T_0\", bound='Inner', infer_variance=True)\n" in in_class_bound, in_class_bound
-    assert "\n    _coconut_typevar_U_0 = _coconut.typing.TypeVar(\"_coconut_typevar_U_0\", 'Inner', 'int', infer_variance=True)\n    class B(" in in_class_bound, in_class_bound
+    assert "    class Inner():\n        pass\n    __coconut_typevar_T_0__ = _coconut.typing.TypeVar(\"__coconut_typevar_T_0__\", bound='Inner', infer_variance=True)\n" in in_class_bound, in_class_bound
+    assert "\n    __coconut_typevar_U_0__ = _coconut.typing.TypeVar(\"__coconut_typevar_U_0__\", 'Inner', 'int', infer_variance=True)\n    class B(" in in_class_bound, in_class_bound
     # the Generic base of a class with type parameters goes before its keyword arguments
     #  (and, below 3.5, which allows only one star arg, into the class's star arg),
     #  so the compiled class is valid syntax wherever the running Python can compile code for that target
@@ -5999,6 +6014,49 @@ def local():
         assert Color.__annotations__ == {"x": int}, Color.__annotations__
         assert Color.describe.__annotations__ == {"return": str}, Color.describe.__annotations__
         assert not hasattr(Color, "_coconut_lazy_annotations_hook")
+        # (nor can the temporary variables for pattern matching, some of which are set more than once or only sometimes)
+        for minify in (False, True):
+            setup(line_numbers=False, target="3.6", minify=minify)
+            enum_code = parse("""
+import enum
+class Color(enum.Enum):
+    RED = 1
+    match (2, 3):
+        case (GREEN, x__):
+            match ():
+                case (never,):
+                    pass
+    :match [BLUE] = [4]
+    {"a": WHITE, **_} = {"a": 5}
+    BLACK = match 6:
+        case str() = "no"
+        case n = str(n) + f"{last}"
+    where:
+        last = "."
+    class Inner:
+        match 1:
+            case one:
+                pass
+        two = 2
+""", "exec")
+            matched_enum_vars: dict = {}
+            exec(compile(enum_code, "<string>", "exec", dont_inherit=True), matched_enum_vars)
+            Color = matched_enum_vars["Color"]
+            got_members = {name: value.value for name, value in Color.__members__.items() if name != "Inner"}
+            assert got_members == {"RED": 1, "GREEN": 2, "x__": 3, "BLUE": 4, "WHITE": 5, "BLACK": "6.", "n": 6}, got_members
+            Inner = getattr(Color.Inner, "value", Color.Inner)  # (before Python 3.13, classes in enums are members)
+            where_var = "__coconut__0__" if minify else "__coconut_where_last_0__"
+            assert [name for name in list(vars(Color)) + list(vars(Inner)) if "_coconut_" in name] == [where_var], vars(Color)
+            assert Inner.one == 1 and Inner.two == 2
+        setup(line_numbers=False, target="3.6")
+        # the variables are deleted on the class's last line, and only if there are any
+        setup(line_numbers=True, target="3.6")
+        in_class = parse("class A:\n    match 1:\n        case a:\n            b = a\n\n# end\nc = 2", "block")
+        assert "\n        b = a  #4 (line in Coconut source)\n" in in_class, in_class
+        assert re.search(r"\n    if not TYPE_CHECKING: _coconut\.delete_pattern_vars\(_coconut\.locals\(\)\)  #4 [^\n]*\n\s*c = 2  #7 ", in_class), in_class
+        setup(line_numbers=False, target="3.6")
+        assert "delete_pattern_vars" not in parse("class A:\n    x = 1\n    def f(self, (a, b)) = a\n    y = [a match for (a, _) in ()]", "block")
+        assert "delete_pattern_vars" not in parse("def f(x):\n    match x:\n        case a:\n            return a\nclass A: pass", "block")
 
     setup(line_numbers=False, target="3.14")
     # annotations are natively lazy on 3.14
@@ -8982,6 +9040,7 @@ def test_annotation_typing_forms() -> bool:
         "x: List[()?] = []",
         "x: ()[] = []",
         "x: () -> () = cast(Any, 1)",
+        "x: ()? -> int = cast(Any, 1)",
         "x: async () -> () = cast(Any, 1)",
         "x: (()) -> int = cast(Any, 1)",
         "x: ((), int) -> int = cast(Any, 1)",

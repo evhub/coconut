@@ -114,7 +114,7 @@ definition_regex = lazy_compile_regex(r"\s*(?:(?:(?:async\s+)?def|class)\s|@)")
 
 # code that the compiler made for a pattern
 matching_code_regex = lazy_compile_regex(
-    r"(?!\s*{prefix}_(?:case_)?match_to_\d+ = ).*\b{prefix}(?:_(?:case_)?match_(?!comp_\d)|_sentinel\b|\.typing\.NoReturn\b)"
+    r"(?!\s*_?{prefix}_(?:case_)?match_to_\d+(?:__)? = ).*\b_?{prefix}(?:_(?:case_)?match_(?!comp_\d)|_sentinel\b|\.typing\.NoReturn\b)"
     r"|\s*(?:(?:match|case) .*:|pass)$".format(prefix=reserved_prefix),
 )
 

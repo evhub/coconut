@@ -1133,6 +1133,26 @@ def typedef_op_item_handle(loc, tokens):
     return proto
 
 
+def match_before(many_match, match, star, comma, start, end):
+    """Make the grammar for a many_match that comes before end, where what end starts with, start, can also be the start of a
+    pattern ('in <container>' and the deprecated '=<value>'), and so can only be one after a comma if there's another end after
+    it, since otherwise, as in 'x, in xs', the comma is a trailing comma."""
+    other_elem = ~start + match
+    elem_after_comma = other_elem | match + FollowedBy(ZeroOrMore(comma + other_elem) + Optional(comma) + end)
+    return many_match + end | whole_pattern(
+        labeled_group(
+            interleaved_tokenlist(
+                star.suppress() + match("capture"),
+                elem_after_comma("elem"),
+                comma,
+                allow_trailing=True,
+            ),
+            "star",
+        )
+        | labeled_group(match + ZeroOrMore(comma.suppress() + elem_after_comma) + comma.suppress(), "implicit_tuple")
+    )
+
+
 case_def_case_regex = lazy_regex(r"case[ \t]*\(")
 
 
@@ -1786,6 +1806,7 @@ class Grammar(object):
 
         match = Forward()
         many_match = Forward()
+        many_match_before_in = Forward()
         matches_pattern = Forward()
 
         args_list = (
@@ -2612,7 +2633,8 @@ class Grammar(object):
         )
         typedef_callable_params = Optional(Group(
             labeled_group(maybeparens(lparen, ellipsis_tokens, rparen), "ellipsis")
-            | lparen.suppress() + Optional(tokenlist(typedef_callable_arg, comma)) + rparen.suppress()
+            # (in types like ()? and (int)[], the parentheses are only the start of the one parameter's type)
+            | lparen.suppress() + Optional(tokenlist(typedef_callable_arg, comma)) + rparen.suppress() + FollowedBy(arrow)
             | labeled_group(negable_atom_item, "arg")
         ))
         unsafe_typedef_callable = Forward()
@@ -2746,7 +2768,7 @@ class Grammar(object):
                 keyword("async"),
             )
             + keyword("for").suppress()
-            + many_match
+            + many_match_before_in
             + keyword("in").suppress()
             + comp_it_item
         ) + Optional(comp_iter, default="")
@@ -3039,9 +3061,12 @@ class Grammar(object):
             | labeled_group(matchlist_tuple_items, "implicit_tuple")
             | match
         )
+        many_match_before_in <<= match_before(many_match, match, star, comma, keyword("in"), FollowedBy(Optional(keyword("not")) + keyword("in")))
+        many_match_before_equals = match_before(many_match, match, star, comma, equals, FollowedBy(equals))
         # the pattern of one case in a block of cases, where only one of the cases' patterns ends up binding its names
         #  (the block of cases has to be marked with alternatives)
-        case_pattern = alternative(many_match)
+        # (it has to be just a many_match if nothing that can come after it does, for the error message about that)
+        case_pattern = alternative(match_before(many_match, match, star, comma, equals, FollowedBy(match_guard + (colon | equals))) | many_match)
 
         else_stmt = condense(keyword("else") - suite)
         # (with no line numbers in between, the code that comes before the body of a full_suite or func_suite
@@ -3051,7 +3076,7 @@ class Grammar(object):
         full_match = Forward()
         full_match_ref = (
             keyword("match").suppress()
-            + many_match
+            + many_match_before_in
             + addspace(Optional(keyword("not")) + keyword("in"))
             + testlist_star_namedexpr
             + match_guard
@@ -3062,7 +3087,7 @@ class Grammar(object):
         )
 
         destructuring_stmt = Forward()
-        base_destructuring_stmt = Optional(keyword("match").suppress()) + many_match + equals.suppress() + test_expr
+        base_destructuring_stmt = Optional(keyword("match").suppress()) + many_match_before_equals + equals.suppress() + test_expr
         destructuring_stmt_ref, match_dotted_name_const_ref = disable_inside(base_destructuring_stmt, must_be_dotted_name + ~lparen)
 
         # (a case written as a match expression's, as in 'case <pattern> = <value>', in a match statement, whose value isn't used)

@@ -201,7 +201,8 @@ def get_constant_test(test, names_set_to_true=()):
     return None
 
 
-case_check_var_prefix = "_coconut_case_match_check_"
+# (these are dunder names in class bodies)
+case_check_var_prefixes = ("_coconut_case_match_check_", "__coconut_case_match_check_")
 
 
 def is_no_case_matched_check(test):
@@ -210,7 +211,7 @@ def is_no_case_matched_check(test):
     return (
         isinstance(test, ast.Compare)
         and isinstance(test.left, ast.Name)
-        and test.left.id.startswith(case_check_var_prefix)
+        and test.left.id.startswith(case_check_var_prefixes)
         and len(test.ops) == 1
         and isinstance(test.ops[0], ast.Is)
         and is_constant(test.comparators[0], False)
