@@ -3538,7 +3538,7 @@ cd' == b"abcd"
     assert f'{padded_num:=10}' == "        20"  # (a format spec, not an assignment expression)
     assert f'\N{GREEK CAPITAL LETTER DELTA}{padded_num}' == "\u039420"  # (a named unicode escape, not a replacement field)
     assert f"{ {'a': 1}['a'] = }" == " {'a': 1}['a'] = 1"
-    assert f'{"a#b" = }' == '"a#b" = ' + py_repr("a#b")
+    assert f'{"a#b" = }' == '"a#b" = ' + repr("a#b") == "\"a#b\" = 'a#b'"
     assert f"{1+2 = # a comment
     }" == "1+2 = \n    3"
     del_a = del_b = del_c = 1
