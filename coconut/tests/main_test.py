@@ -3538,11 +3538,14 @@ def call_python(args, **kwargs):
 
 def get_coconut_args(args):
     """Add the default test arguments to the given Coconut arguments."""
+    # (Coconut warns about --jobs when it only compiles one file, which can be shown after what running the file prints; the
+    #  source comes first)
+    compiles_many = "--and" in args or bool(args) and os.path.isdir(args[0])
     if default_recursion_limit is not None and "--recursion-limit" not in args:
         args = ["--recursion-limit", default_recursion_limit] + args
     if default_stack_size is not None and "--stack-size" not in args:
         args = ["--stack-size", default_stack_size] + args
-    if default_jobs is not None and "--jobs" not in args:
+    if default_jobs is not None and "--jobs" not in args and compiles_many:
         args = ["--jobs", default_jobs] + args
     return args
 
