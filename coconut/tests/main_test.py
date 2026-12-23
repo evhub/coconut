@@ -392,6 +392,8 @@ ignore_error_lines_with = (
     #  both in Pyright's own format and in the file:line: error: format Coconut reports them in
     " - error: ",
     ": error: ",
+    # ignore the types that MyPy shows for reveal_type, which can have exceptions in them
+    ": note: Revealed type is ",
 )
 
 mypy_snip = "a: str = count()[0]"
