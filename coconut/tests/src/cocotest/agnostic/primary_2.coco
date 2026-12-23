@@ -643,11 +643,13 @@ def match_comp_names_test() -> bool:
     assert {i: 0 match for (i, FirstRest(a) | (b, _)) in enumerate(items)} == {0: 0, 1: 0, 2: 0}
     assert [m + n match for (m, _) | m in [(1, 2), 3] match for (n, _) | (n and other) in [(4, 5)]
         if m `isinstance` int] == [5, 7]
+    assert {**{0: 0} match for FirstRest(a) | (b, _) in items} == {0: 0}
     assert_raises(-> [b match for FirstRest(a) | (b, _) in items], NameError)
     # (using another variable with the same name as one of them is fine)
     def first_items(b) = [1 match for FirstRest(a) | (b, _) in b]
     assert first_items(items) == [1, 1, 1]
     assert [1 for b in [0] match for FirstRest(a) | (b, _) in items] == [1, 1, 1]
+    assert [dict(b=1)["b"] + sum(b for b in [1]) match for FirstRest(a) | (b, _) in items] == [2, 2, 2]
     assert [1 match for FirstRest(a) | (b, _) in items for b in [0]] == [1, 1, 1]
     class InClass:
         ones = [1 match for FirstRest(a) | (b, _) in [("b", 2)]]

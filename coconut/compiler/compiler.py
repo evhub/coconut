@@ -11924,11 +11924,12 @@ raise {raise_from_var}
 
             # a pattern can bind different names depending on what it matches, and it's only an error for a name that it
             #  didn't bind to be used, so the function that matches it shouldn't try to return those that nothing uses
-            if unsure_names:
-                before_target, after_target = comp.split(" for " + tuple_str_of(bound_names) + " in (" + func_name + "(", 1)
+            before_target, _, after_target = comp.partition(" for " + tuple_str_of(bound_names) + " in (" + func_name + "(")
+            # (it's already been done if this is what a dictionary unpacking comprehension compiles to)
+            if unsure_names and after_target:
                 # (the first iterable is evaluated outside of the comprehension, where the names are different variables)
                 _, other_clauses = split_comp_targets(before_target + " in ((" + after_target)
-                used_names = self.names_used_by(elems + other_clauses[1:])
+                used_names = Renamer(self, set(unsure_names)).get_outer_names(code for code, _ in self.code_used_by(elems + other_clauses[1:]))
                 left_names = [name for name in bound_names if name not in unsure_names or name in used_names]
                 if len(left_names) < len(bound_names):
                     target = returned = tuple_str_of(left_names)
