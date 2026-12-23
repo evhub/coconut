@@ -378,6 +378,8 @@ match_to_args_len_var = match_to_args_var + "_len"
 match_to_kwargs_var = reserved_prefix + "_match_kwargs"
 function_match_error_var = reserved_prefix + "_FunctionMatchError"
 match_set_name_var = reserved_prefix + "_match_set_name"
+# (what the temporary variables that nothing needs once a pattern has been matched are called; see Compiler.class_temp_vars_proc)
+pattern_temp_var_names = frozenset(("match_to", "match_check", "match_temp", "match_result", "case_match_to", "case_match_check", "case_fact"))
 
 # should match reserved_compiler_symbols below
 openindent = "\u204b"  # reverse pilcrow

@@ -227,6 +227,11 @@ class _coconut{object}:{COMMENT.EVERYTHING_HERE_MUST_BE_COPIED_TO_STUB_FILE}
             return cls
         return set_name
     @staticmethod
+    def delete_pattern_vars(namespace):
+        """Delete the temporary variables that the pattern matching in the body of a class set from the given namespace of the class (see class_temp_vars_proc in Coconut's compiler)."""
+        for name in [name for name in namespace if name.startswith(("__coconut_match_", "__coconut_case_match_", "__coconut_case_fact_", "__coconut_m_"))]:
+            del namespace[name]
+    @staticmethod
     def next_data_method(self, name, own):
         """Get the method of self with the given name that comes after own, the one that Coconut gave its data type, other than tuple's (which comes before those of the data type's other base classes), or None if there isn't one."""
         bases = _coconut.iter(self.__class__.__mro__)
