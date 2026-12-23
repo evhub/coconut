@@ -1134,15 +1134,14 @@ class Compiler(Grammar, CompilerSettings):
         if self.operators is None or not keep_state:
             self.operators = []
             self.operator_repl_table = []
+        # (each name in add_code_before is a single word, or, for yield from in async generators, a word and then '.result';
+        #  see add_code_before_name_regex)
         self.add_code_before = {}
         self.add_code_before_regexes = {}
         self.add_code_before_replacements = {}
         self.add_code_before_ignore_names = {}
         # (names whose replacements refer to other names in add_code_before whose code has already been added)
         self.add_code_before_already_added = set()
-        # (whether each name in add_code_before is made only of word characters; see could_add_code_before_in)
-        self.add_code_before_is_word = {}
-        self.add_code_before_nonword_names = []
         self.remaining_original = None
         self.shown_warnings = set()
         self.stmt_warnings = None
@@ -6500,17 +6499,21 @@ if TYPE_CHECKING:
 
         return " " + temp_marker + " " if add_spaces else temp_marker
 
-    def compile_add_code_before_regexes(self):
-        """Compile all add_code_before regexes."""
-        for name in self.add_code_before:
-            if name not in self.add_code_before_regexes:
-                self.add_code_before_regexes[name] = compile_regex(r"\b%s\b" % (name,))
-            if name not in self.add_code_before_is_word:
-                word_match = self.word_regex.match(name)
-                is_word = word_match is not None and word_match.end() == len(name)
-                self.add_code_before_is_word[name] = is_word
-                if not is_word:
-                    self.add_code_before_nonword_names.append(name)
+    def get_add_code_before_regex(self, name):
+        """Get the regex to use to find the given add_code_before name."""
+        if name not in self.add_code_before_regexes:
+            self.add_code_before_regexes[name] = compile_regex(r"\b%s\b" % (name,))
+        return self.add_code_before_regexes[name]
+
+    add_code_before_name_regex = lazy_compile_regex(r"(\w+)(\.result\b)?")
+
+    def add_code_before_names_in(self, code):
+        """Iterate over the add_code_before names in code, in order (with any that are in it more than once repeated)."""
+        for word, attr in self.add_code_before_name_regex.findall(code):
+            if word in self.add_code_before:
+                yield word
+            elif attr and word + attr in self.add_code_before:
+                yield word + attr
 
     def add_code_before_in_line_order(self, line):
         """Get the (name, raw code) of each add_code_before name in line, in the order of where each name first is in
@@ -6519,29 +6522,7 @@ if TYPE_CHECKING:
         That's the order their code is added before line in, which only depends on the compiled code, whereas the order
         they were added to add_code_before in depends on the order their handlers ran in during parsing, including in
         failed attempts at parsing what they're in, which incremental parsing can skip by reusing their failures."""
-        found = []
-        for i, (name, raw_code) in enumerate(ordered(self.add_code_before.items())):
-            match = self.add_code_before_regexes[name].search(line)
-            if match is not None:
-                found.append((match.start(), i, name, raw_code))
-        found.sort()
-        return [(name, raw_code) for _, _, name, raw_code in found]
-
-    def could_add_code_before_in(self, line):
-        """Whether any add_code_before regex could match line.
-
-        For a name made only of word characters (as every name so far is), its regex (r'\\bname\\b' or
-        r'( |\\b)name( |\\b)') matches exactly when the name is one of the line's whole words, which is much faster to
-        check for every name at once than searching the line for each one."""
-        if len(self.add_code_before_is_word) != len(self.add_code_before):
-            return True
-        for name in self.add_code_before_nonword_names:
-            if self.add_code_before_regexes[name].search(line):
-                return True
-        for word in self.word_regex.findall(line):
-            if word in self.add_code_before:
-                return True
-        return False
+        return [(name, self.add_code_before[name]) for name in OrderedDict.fromkeys(self.add_code_before_names_in(line))]
 
     def get_raw_funcdef(self, func_id):
         """Get (what goes before the given deferred function, its definition), unprocessed."""
@@ -6570,7 +6551,6 @@ if TYPE_CHECKING:
         replaced with their add_code_before_replacements, except in the code (and replacements) of the names in
         no_replace_names, where it already has been or mustn't be (e.g. in the code for a name, which defines it)."""
         put_code_to_add_before_in = kwargs.get("put_code_to_add_before_in", None)  # keep put_code_to_add_before_in in kwargs
-        self.compile_add_code_before_regexes()
 
         out = []
         # the depth of the current line, and, for each depth, where the last statement at that depth starts in raw_lines and
@@ -6628,11 +6608,11 @@ if TYPE_CHECKING:
                     aft_ind,
                 ]
 
-            # look for add_code_before regexes
-            elif self.add_code_before and self.could_add_code_before_in(line):
+            # look for add_code_before names
+            else:
                 inner_ignore_names = ignore_names
-                for name, raw_code in self.add_code_before_in_line_order(line):
-                    regex = self.add_code_before_regexes[name]
+                for name, raw_code in self.add_code_before_in_line_order(line) if self.add_code_before else ():
+                    regex = self.get_add_code_before_regex(name)
                     # (replacing an earlier name can change the line)
                     if not regex.search(line):
                         continue
@@ -6683,9 +6663,6 @@ if TYPE_CHECKING:
                             out += [bef_ind, code_to_add, "\n"]
                             bef_ind = ""
 
-                out += [bef_ind, line, aft_ind]
-
-            else:
                 out += [bef_ind, line, aft_ind]
 
             # (blank lines, which can still have line numbers, and comments don't start a new statement)
@@ -13450,11 +13427,10 @@ if TYPE_CHECKING:
         (which, with incremental parsing, where successes aren't cached, depends on which attempts incremental parsing
         skips by reusing their failures from an earlier parse), nor on which other names have been made (as checking
         whether each of them is in body would, since one can start with another)."""
-        self.compile_add_code_before_regexes()
-        for name in self.word_regex.findall(code):
-            if name in self.add_code_before or name in self.lambda_builder_names:
-                return True
-        return any(code_name in code for code_name in self.add_code_before_nonword_names)
+        return (
+            any(True for _ in self.add_code_before_names_in(code))
+            or any(name in self.lambda_builder_names for name in self.word_regex.findall(code))
+        )
 
     def stmt_lambdef_type_checking_lambda(self, params, body):
         """Get the lambda that type checkers should see for a statement lambda with the given parameters
@@ -15133,11 +15109,10 @@ __annotations__["{name}"] = {annotation}
 
     def with_code_before_already_added(self, code):
         """Get the given code such that any code that it needs before it, which is already there, doesn't get added again."""
-        self.compile_add_code_before_regexes()
         for name, _ in self.add_code_before_in_line_order(code):
             marker = self.add_code_before_marker_with_replacement(name, "", add_spaces=False)
             self.add_code_before_already_added.add(marker)
-            code = self.add_code_before_regexes[name].sub(marker, code)
+            code = self.get_add_code_before_regex(name).sub(marker, code)
         return code
 
     def typed_assign_match_expr_stmt_handle(self, original, loc, tokens):
