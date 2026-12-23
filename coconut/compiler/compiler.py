@@ -15834,10 +15834,12 @@ else:
     def param_default_manage(self, original, loc, item):
         """Manage the defaults of a function's parameters, which are evaluated outside of the function."""
         expr_scope = self.parsing_context["expr_scope"].pop()
+        scope = self.parsing_context["scope"].pop()
         try:
             with self.outside_func_manage():
                 yield
         finally:
+            self.parsing_context["scope"].append(scope)
             self.parsing_context["expr_scope"].append(expr_scope)
 
     @contextmanager

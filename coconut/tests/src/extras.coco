@@ -2483,6 +2483,16 @@ found undefined name 'न\u094dx' (use explicit '\\न\u094dx' syntax to bypass)
     for default_lambda in ("def (a=x) => a", "match def (a=x) => a", "def (a=(def (b=x) => b)()) => a"):
         assert parse(f"xs = [1]\nprint([({default_lambda})() for x in xs], (x => ({default_lambda})())(1), [f'{{({default_lambda})()}}' for x in xs])\n")
         assert_raises(-> parse(f"xs = [1]\nprint([({default_lambda})() for y in xs])\n"), CoconutStyleError, err_has="undefined name 'x'")
+    # (and an assignment expression in the default of any function's parameter assigns to a variable outside of the function)
+    setup(line_numbers=False, strict=True, target="3.8")
+    for with_default in ("def f(x=(y := 1), z=y) = (x, z)", "async def f(x: int=(y := 1)): return x", "f = def (x=[y := 1, y]) => x", "f = (def (x=(def (z=(y := 1)) => z)) => x)"):
+        assert parse(f"{with_default}\nprint(f, y)\n")
+        assert parse(f"def g():\n    {with_default}\n    return (f, y)\n")
+        assert_raises(-> parse(f"def g():\n    {with_default}\n    return f\nprint(y)\n"), CoconutStyleError, err_has="undefined name 'y'")
+    assert_raises(-> parse("def f(x):\n    print(y := x)\nprint(f, y)\n"), CoconutStyleError, err_has="undefined name 'y'")
+    #  (which can't use its other parameters)
+    assert_raises(-> parse("def f(x, y=x) = (x, y)\n"), CoconutStyleError, err_has="undefined name 'x'")
+    setup(line_numbers=False, strict=True)
     # names assigned under a global declaration in a function are module-level names
     assert parse(d"""
     def get() = _cache
