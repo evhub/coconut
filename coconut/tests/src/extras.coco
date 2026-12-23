@@ -4488,6 +4488,7 @@ found undefined name 'न\u094dx' (use explicit '\\न\u094dx' syntax to bypass)
             ("x matches ==({kwd} x)", "a 'matches' pattern"),
             ("x not matches [a, ==({kwd} x), *b]", "a 'matches' pattern"),
             ("[a for (a, ==({kwd} x)) in x]", "a comprehension's pattern"),
+            ("[x for (==({kwd} x), x) in x]", "a comprehension's pattern"),
         ):
             for outer_kwd, outer_def in (("yield", "def"), ("await", "async def")):
                 outer_kwd_expr = outer_kwd_code.format(kwd=outer_kwd)
@@ -4497,6 +4498,7 @@ found undefined name 'न\u094dx' (use explicit '\\न\u094dx' syntax to bypass)
                     assert_raises(-> parse(outer_kwd_func, "block"), CoconutSyntaxError, err_has="'" + outer_kwd + "' can't be used in " + outer_kwd_where)
         for default_yield_code in ("match def f(x, y=(yield x)) = y", "case def f:\n    case(x, y=(yield)) = y", "match data D(x, y=(yield x))"):
             assert_raises(-> parse(default_yield_code, "block"), CoconutSyntaxError, err_has="'yield' can't be used in the default of a pattern-matching function's argument")
+        assert_raises(-> parse("match def f(==(yield x), x) = x", "block"), CoconutSyntaxError, err_has="'yield' can't be used in code that uses a name before its pattern binds it")
         assert_raises(-> parse("def f(x):\n    x ::= (yield)", "block"), CoconutSyntaxError, err_has="'yield' can't be used in a lazy list or '::' chain")
         assert_raises(-> parse("def f(x):\n    return (| (yield y) for y in x |)", "block"), CoconutSyntaxError, err_has="'yield' inside lazy list comprehension")
         assert_raises(-> parse("async def f(x):\n    return (| (await y) for y in x |)", "block"), CoconutSyntaxError, err_has="lazy lists can't be asynchronous")
@@ -5333,8 +5335,13 @@ class C(_coconut_data_fields_C, _coconut.object):
     ):
         fields_src = data_src + "\nmatch def f(" + pattern + ") = x"
         fields_out = parse(fields_src, "lenient")
-        assert "_coconut_match_data_fields(_coconut_match_temp_0, D, 'D', " in fields_out, fields_src
+        # (if the pattern binds D too, the class is what D is outside of the function)
+        fields_cls = "_coconut_match_outer_0()" if pattern.endswith(", D") else "D"
+        assert "_coconut_match_data_fields(_coconut_match_temp_0, " + fields_cls + ", 'D', " in fields_out, fields_src
+        assert ("def _coconut_match_outer_0():\n    return D\n" in fields_out) is (fields_cls != "D"), fields_src
         assert ("_coconut_match_temp_0 if _coconut_type(_coconut_match_temp_0) is D and _coconut.len(_coconut_match_temp_0) == 2 else " in fields_out) is reads_directly, fields_src
+    # (and nothing else makes a function to get what a name is outside of the function)
+    assert "_coconut_match_outer" not in parse("match def f(n, ==n, D(x, y) as d, ns.v, (g -> z) | z, *D2) = [a match for (a, ==a, ==b) in x]", "lenient")
     # the methods that handle starred data fields are only for runtime, as type checkers get them from _coconut.data_fields
     starred_data = parse("data S(*xs)", "lenient")
     assert "    if TYPE_CHECKING:\n        _coconut_data_starred = True\n    else:\n        __match_args__ = ()\n" in starred_data
