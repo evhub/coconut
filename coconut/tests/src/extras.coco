@@ -5502,7 +5502,8 @@ match a.b:
     assert "def __new__(_coconut_cls, cls=1):" in parse("data D(cls=1)", "lenient")
     # a data type with a starred field is the tuple of its other fields followed by the starred field's elements, which
     #  no NamedTuple is, so type checkers see its fields as coming from a tuple class that declares them itself (see
-    #  test_starred_data_type_checks in main_test.py for the type checking itself), while what runs is unchanged
+    #  test_starred_data_type_checks in main_test.py for the type checking itself), while what runs is a NamedTuple whose
+    #  property for the starred field gets all of its elements
     assert """if TYPE_CHECKING:
     class _coconut_data_fields_D(_coconut.typing.Tuple['int', 'str', _coconut.typing.Unpack[_coconut.typing.Tuple['float', ...]]], _coconut.data_fields):
         __match_args__ = ('a', 'b')
@@ -5519,6 +5520,7 @@ match a.b:
             raise _coconut.NotImplementedError()
 else:
     _coconut_data_fields_D = _coconut.typing.NamedTuple("D", [("a", 'int'), ("b", 'str'), ("rest", '_coconut.typing.Tuple[float, ...]')])
+    _coconut_data_fields_D.rest = _coconut.data_star_field_getter(2)
 class D(_coconut_data_fields_D):
     __slots__ = ()
     _coconut_is_data = True
@@ -5538,6 +5540,7 @@ class D(_coconut_data_fields_D):
             raise _coconut.NotImplementedError()
 else:
     _coconut_data_fields_S = _coconut.collections.namedtuple("S", ('xs',))
+    _coconut_data_fields_S.xs = _coconut.data_star_field_getter(0)
 class S(_coconut_data_fields_S):
 """ in parse("data S(*xs)", "lenient")
     assert "class _coconut_data_fields_V(_coconut.typing.Tuple['_coconut.typing.Any', _coconut.typing.Unpack[_coconut.typing.Tuple['_coconut.typing.Any', ...]]], _coconut.data_fields):\n        __match_args__ = ('a',)\n        def __new__(cls, a: '_coconut.typing.Any', *rest: '_coconut.typing.Any'):" in parse("data V(a, *rest)", "lenient")
@@ -5553,10 +5556,12 @@ class S(_coconut_data_fields_S):
     assert """else:
     class _coconut_data_fields_G(_coconut.typing.NamedTuple("G", [("a", 'int'), ("rest", '_coconut.typing.Tuple[_coconut_typevar_A_0, ...]')]), _coconut.typing.Generic[_coconut_typevar_A_0]):
         __slots__ = ()
+    _coconut_data_fields_G.rest = _coconut.data_star_field_getter(1)
 class G(_coconut_data_fields_G[_coconut_typevar_A_0], _coconut.typing.Generic[_coconut_typevar_A_0]):
 """ in starred_generic_data, starred_generic_data
     assert """else:
     _coconut_data_fields_U = _coconut.collections.namedtuple("U", ('xs',))
+    _coconut_data_fields_U.xs = _coconut.data_star_field_getter(0)
 class U(_coconut_data_fields_U, _coconut.typing.Generic[_coconut_typevar_A_0]):
 """ in parse("data U[A](*xs)", "lenient")
     # (a pattern-matching data type's star pattern is just a field)
@@ -5588,6 +5593,7 @@ class U(_coconut_data_fields_U, _coconut.typing.Generic[_coconut_typevar_A_0]):
             return self[1:]
 else:
     _coconut_data_fields_C = _coconut.typing.NamedTuple("C", [("cls", 'int'), ("count", '_coconut.typing.Tuple[str, ...]')])
+    _coconut_data_fields_C.count = _coconut.data_star_field_getter(1)
 class C(_coconut_data_fields_C, _coconut.object):
 """ in parse("data C(cls: int, *count: str)", "lenient")
     # an object base class at the end of those that a data type is given goes after everything that Coconut adds, and is left out

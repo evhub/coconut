@@ -8865,7 +8865,7 @@ if TYPE_CHECKING:
         it doesn't need one, which depends on its class parsing context, cls_context, unless always.
 
         closure_names are the names that the annotations that Coconut adds to it might use from the functions that it's in, and
-        data_fields, for a data type with typed fields, are the names of its fields."""
+        data_fields, for a data type, are the names of its fields."""
         if not self.lazy_annotations or not (always or cls_context.get("lazy_annotations")):
             return None
         all_closure_names = list(cls_context.get("lazy_annotation_closure_names", ()))
@@ -8874,7 +8874,7 @@ if TYPE_CHECKING:
             "_coconut_lazy_annotate_namespace(_coconut.locals(), _coconut.globals()"
             + (", " + self.closure_dict_str(all_closure_names) if all_closure_names else "")
             # (below 3.7, we wrap variable annotations in strings ourselves; see typed_assign_stmt_handle)
-            + (", string_annotations=True" if cls_context.get("lazy_string_annotations") or data_fields and self.target_info < (3, 7) else "")
+            + (", string_annotations=True" if cls_context.get("lazy_string_annotations") or always and data_fields and self.target_info < (3, 7) else "")
             + (", data_fields=" + tuple_str_of(data_fields, add_quotes=True) if data_fields else "")
             + ")"
         )
@@ -10069,12 +10069,7 @@ if not TYPE_CHECKING:
         if starred_arg is not None:
             # the methods that handle the starred field are only for runtime, since type checkers
             #  see them as invalid overrides of NamedTuple's, whose types are already right for data types
-            if starred_typedef is None:
-                starred_arg_property_def = "def " + starred_arg + "(self):"
-            elif self.target.startswith("3"):
-                starred_arg_property_def = "def " + starred_arg + "(self) -> " + self.wrap_typedef(types[len(original_args) - 1], for_py_typedef=True) + ":"
-            else:
-                starred_arg_property_def = "def " + starred_arg + "(self):" + self.wrap_type_comment(types[len(original_args) - 1], is_return=True)
+            #  (the property for the starred field itself is in the class that the data type gets its fields from)
             if base_args:
                 if keep_new:
                     extra_stmts += handle_indentation(
@@ -10117,21 +10112,14 @@ def _replace(_self, **kwds):
         raise _coconut.TypeError("Got unexpected field names: " + _coconut.repr(kwds.keys()))
     return result
                     '''),
-                    (starred_arg, '''
-@_coconut.property
-{starred_arg_property_def}
-    return {starred_items}
-                    '''),
                 ).format(
                     name=name,
                     # (the body can define its own _asdict, so the fields are read directly)
                     repr_format=", ".join(arg + "=%r" for arg in base_args + ["*" + starred_arg]),
                     repr_fields=", ".join(["_coconut_fields[" + str(i) + "]" for i in range(len(base_args))] + ["_coconut_fields[" + str(len(base_args)) + ":]"]),
                     starred_arg=starred_arg,
-                    starred_arg_property_def=starred_arg_property_def,
                     req_args=req_args,
                     # (a data type can define its own __getitem__, __len__, and __iter__, so its fields go through tuple's)
-                    starred_items="_coconut_tuple_getitem(self, _coconut.slice(" + str(len(base_args)) + ", None))",
                     quoted_base_args_tuple=tuple_str_of(base_args, add_quotes=True),
                     tuple_len="_coconut_tuple_len",
                     self_iter="_coconut_tuple_getitem(_self, _coconut_all_fields)",
@@ -10174,15 +10162,9 @@ def _replace(_self, **kwds):
         raise _coconut.TypeError("Got unexpected field names: " + _coconut.repr(kwds.keys()))
     return result
                     '''),
-                    (starred_arg, '''
-@_coconut.property
-{starred_arg_property_def}
-    return {self_items}
-                    '''),
                 ).format(
                     name=name,
                     arg=starred_arg,
-                    starred_arg_property_def=starred_arg_property_def,
                     kwd_only=("*, " if self.target.startswith("3") else ""),
                     self_items="_coconut_tuple_getitem(self, _coconut_all_fields)",
                     self_iter="_coconut_tuple_getitem(_self, _coconut_all_fields)",
@@ -10459,6 +10441,9 @@ if not TYPE_CHECKING:
                     "class ", base_name, "(", self.make_namedtuple_call(name, namedtuple_args, types, duplicate=True), ", ", generic, "):\n",
                     openindent, "__slots__ = ()\n", closeindent,
                 ])
+            if starred_arg is not None:
+                # (not in the data type itself, whose body doesn't define it, so annotations in it shouldn't find it)
+                runtime_def += base_name + "." + starred_arg + " = _coconut.data_star_field_getter(" + str(len(namedtuple_args) - 1) + ")\n"
             fields_def = "".join([
                 "if TYPE_CHECKING:\n",
                 openindent, type_checking_def, closeindent,
@@ -11341,7 +11326,7 @@ __slots__ = ()
             self.current_parsing_context("class") if variant_of is None else variant_of[3],
             always=any(field_types),
             closure_names=self.annotation_closure_names(typedef for typedef in field_types if typedef) if self.parsing_context["func"] else (),
-            data_fields=field_names if any(field_types) else (),
+            data_fields=field_names,
         )
         if lazy_annotate_call is not None and "complex" not in stmts and "simple" not in stmts:
             all_extra_stmts += "if not TYPE_CHECKING: " + lazy_annotate_call + "\n"

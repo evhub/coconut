@@ -137,6 +137,17 @@ data Dated(date: date, when: typing.Dict[str, Later], *time: time):
     def moved(self, by: timedelta, u: U) -> Dated = self
 data DatedDefault(date: date, later: Later = Later()):
     def later_date(self) -> date = self.date
+# (the names that a data type's body defines, but not its fields, can be used in its annotations, as in any other class)
+data NamedLikeFields(x: typing.Any, V: typing.Any, *time: time):
+    class U:
+        pass
+    class V:  # pyright: ignore[reportIncompatibleMethodOverride]
+        pass
+    v: V
+    def __new__(cls, x: U, when: time) = makedata(cls, x, cls.V(), when)
+    def get(self, x: V, V: U) -> (U; V; time) = (V, x, self.time[0])
+data UntypedField(x, *time):
+    def get(self) -> time = self.time[0]
 match data MatchDated(str(label), int(n)):
     def next(self, by: timedelta) -> MatchDated = self
 
@@ -331,8 +342,13 @@ def lazy_annotations_test() -> bool:
     assert MatchDated.next.__annotations__ == {"by": timedelta, "return": MatchDated}, MatchDated.next.__annotations__
     assert DatedDefault.__new__.__annotations__ == {"date": date, "later": Later}, DatedDefault.__new__.__annotations__
     assert Dated.moved.__annotations__ == {"by": timedelta, "u": Dated.U, "return": Dated}, Dated.moved.__annotations__
-    if sys.version_info < (3, 14):
-        assert Dated.__annotations__ == {"date": date, "when": typing.Dict[str, Later], "time": typing.Tuple[time, ...], "seen": typing.ClassVar[int]}, Dated.__annotations__
+    assert Dated.__annotations__ == {"date": date, "when": typing.Dict[str, Later], "time": typing.Tuple[time, ...], "seen": typing.ClassVar[int]}, Dated.__annotations__
+    LikeU, LikeV = NamedLikeFields.U, NamedLikeFields.V
+    assert NamedLikeFields.__annotations__ == {"x": typing.Any, "V": typing.Any, "time": typing.Tuple[time, ...], "v": LikeV}, NamedLikeFields.__annotations__
+    assert NamedLikeFields.__new__.__annotations__ == {"x": LikeU, "when": time}, NamedLikeFields.__new__.__annotations__
+    assert NamedLikeFields.get.__annotations__ == {"x": LikeV, "V": LikeU, "return": typing.Tuple[LikeU, LikeV, time]}, NamedLikeFields.get.__annotations__
+    assert UntypedField.get.__annotations__ == {"return": time}, UntypedField.get.__annotations__
+    assert UntypedField(1, time(2)).get() == time(2)
 
     lazy_union = LazyInt.__union__
     assert LazyInt.__annotations__ == {"x": int} and LazyStr.__annotations__ == {"s": str}
@@ -359,6 +375,7 @@ def lazy_annotations_test() -> bool:
         GenericBoth.__annotations__,
         GenericBoth.__init__.__annotations__,
         GenericBoth.first.__annotations__,
+        GenericBothData.__annotations__,
         both_cases.__annotations__,
     ):
         both_type: typing.Any = getattr(both_annotations["xy"], "__origin__", both_annotations["xy"])
