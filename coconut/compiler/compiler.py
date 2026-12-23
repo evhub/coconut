@@ -16992,8 +16992,7 @@ else:
         put_in = None
         annotated, equals, _ = main_stmt.partition(" = ")
         if equals and self.annotated_name_regex.match(annotated):
-            self.compile_add_code_before_regexes()
-            if not self.could_add_code_before_in(main_stmt):
+            if not any(True for _ in self.add_code_before_names_in(main_stmt)):
                 put_in = self.put_in_for_class_body(original, annotated, where_assigns)
             if put_in is not None:
                 main_stmt += self.type_ignore_comment()

@@ -2525,8 +2525,10 @@ class Grammar(object):
         # fast path for the very common case of a single atom, which would otherwise have to go through every level of
         #  the expression grammar, all of which just pass it through unchanged (if anything comes after the atom, it
         #  doesn't get parsed again, since the slow path tries it at the same place)
+        #  (what looks like a call of type might be a type expression, as in type (int -> str)?, which only the slow path tries)
+        fast_atom = ~regex_item(r"type[ \t\f]*\(") + trailer_atom
         expr <<= (
-            trailer_atom + expr_end
+            fast_atom + expr_end
             | pipe_expr
         )
 
@@ -2747,7 +2749,7 @@ class Grammar(object):
         #  (what's after a colon also gets tried, as it does when looking for a 'matches' there (see base_keyword), since what
         #  a parse error says depends on how far parsing got)
         test_end = FollowedBy(regex_item(r"[,)\]};\n#]|=(?![=>])") | regex_item(r":(?![:=\w])") + always_match)
-        fast_test = refname + test_end | trailer_atom + test_end
+        fast_test = refname + test_end | fast_atom + test_end
         test <<= (
             fast_test
             | typedef_callable
