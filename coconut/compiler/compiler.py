@@ -999,7 +999,7 @@ class Compiler(Grammar, CompilerSettings):
             # (and the locations in final_vars of those names, which, as in --pure mode, a later def can add to)
             "final_def_locs": set(),
             "all_vars": None if inner else set(),
-            # (the names in all_vars that only the patterns of matches tests bind, which are only defined inside of those patterns)
+            # (the names that the patterns of matches tests in this scope bind, each in a scope of its own; see inner_pattern_manage)
             "matches_vars": set(),
             "parent": parent,
             "callbacks": [],
@@ -1428,8 +1428,9 @@ class Compiler(Grammar, CompilerSettings):
         cls.for_loop_match_target <<= loop_part(cls.many_match_before_in, cls.method("loop_manage", kind="for", part="target"))
         cls.for_loop_body <<= loop_part(cls.nocolon_suite, cls.method("loop_manage", kind="for", part="body"))
 
-        # handle parsing_context for the patterns of matches tests
-        cls.matches_whole_pattern <<= manage_evaluation(cls.matches_whole_pattern_ref, cls.method("matches_pattern_manage"))
+        # handle parsing_context for the patterns of matches tests and comprehensions
+        cls.matches_whole_pattern <<= manage_evaluation(cls.matches_whole_pattern_ref, cls.method("inner_pattern_manage", kind="matches"))
+        cls.match_comp_pattern <<= manage_evaluation(cls.many_match_before_in, cls.method("inner_pattern_manage", kind="comprehension"))
 
         # handle parsing_context for type aliases
         cls.type_alias_stmt <<= handle_and_manage(
@@ -17223,10 +17224,11 @@ else:
             yield
 
     @contextmanager
-    def matches_pattern_manage(self, original, loc, item):
-        """Manage the pattern of a matches test, whose names are only defined inside of it."""
+    def inner_pattern_manage(self, original, loc, item, kind):
+        """Manage the pattern of a matches test or a comprehension (depending on kind), which is matched in a function of its own,
+        so the names that it binds are different variables from those of the same names outside of it."""
         with self.add_to_parsing_context({
-            "matches_pattern": {"scope": self.scope_assigned_to(self.current_parsing_context("scope"))},
+            "scope": dict(self.get_empty_scope(), inner_pattern=kind),
         }):
             yield
 
@@ -17831,8 +17833,10 @@ else:
         outer_original, outer_loc = outer_text(original, loc)
         if assign:
             self.name_info[name]["assigned"].add(outer_loc)
-            self.name_info[name]["expr_assigned" if expr_setname else "stmt_assigned"].add(outer_loc)
-            if expr_setname and outer_original is not original:
+            # (the names that the pattern of a comprehension binds are its variables)
+            is_expr_assigned = expr_setname or not outer_setname and scope.get("inner_pattern") == "comprehension"
+            self.name_info[name]["expr_assigned" if is_expr_assigned else "stmt_assigned"].add(outer_loc)
+            if is_expr_assigned and outer_original is not original:
                 self.name_info[name]["f_str_expr_assigned"].add((outer_loc, loc))
             # (assignments in the module's own scope, rather than to, say, the parameters of a function or lambda defined
             #  in it or the variables of a comprehension in it)
@@ -17845,16 +17849,12 @@ else:
                 and scope["parent"]["all_vars"] is not None
             ):
                 scope["parent"]["all_vars"].add(name)
-                scope["parent"]["matches_vars"].discard(name)
             elif not expr_setname:
-                var_scope = self.scope_assigned_to(scope)
-                if var_scope["all_vars"] is not None:
-                    matches_pattern_context = self.current_parsing_context("matches_pattern")
-                    if matches_pattern_context is None or matches_pattern_context["scope"] is not var_scope:
-                        var_scope["matches_vars"].discard(name)
-                    elif name not in var_scope["all_vars"]:
-                        var_scope["matches_vars"].add(name)
-                    var_scope["all_vars"].add(name)
+                if assigned_scope["all_vars"] is not None:
+                    assigned_scope["all_vars"].add(name)
+                while assigned_scope.get("inner_pattern") == "matches":
+                    assigned_scope = self.scope_assigned_to(assigned_scope["parent"])
+                    assigned_scope["matches_vars"].add(name)
         else:
             self.name_info[name]["referenced"].add(outer_loc)
             # globals() and enum.global_enum can define names that undefined name checking can't see
@@ -18359,11 +18359,9 @@ else:
         bound_by_matches = False
         current_scope = scope
         while current_scope is not None:
-            if current_scope["all_vars"] is None:
+            if current_scope["all_vars"] is None or name in current_scope["all_vars"]:
                 return
-            if name in current_scope["all_vars"]:
-                if name not in current_scope["matches_vars"]:
-                    return
+            if name in current_scope["matches_vars"]:
                 bound_by_matches = True
             current_scope = current_scope["parent"]
         if bound_by_matches and self.is_bound_by_matches_pattern_around(original, loc, name):
@@ -19023,9 +19021,7 @@ else:
             while module_scope["parent"] is not None:
                 module_scope = module_scope["parent"]
             if module_scope["all_vars"] is not None:
-                global_names = names_match.group(1).replace(",", " ").split()
-                module_scope["all_vars"].update(global_names)
-                module_scope["matches_vars"].difference_update(global_names)
+                module_scope["all_vars"].update(names_match.group(1).replace(",", " ").split())
         return global_stmt
 
     def nonlocal_check(self, original, loc, tokens):

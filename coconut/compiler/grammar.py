@@ -2825,6 +2825,7 @@ class Grammar(object):
         comp_if = addspace(keyword("if") + test_no_cond + Optional(comp_iter))
         # pattern-matching for clauses only get used if the target isn't a valid assignment target
         comp_iter <<= any_of(comp_for, comp_if) | match_comp_for
+        match_comp_pattern = Forward()
         match_comp_for_ref = Group(
             # handles [async] [match] for and match async for
             any_len_perm(
@@ -2832,7 +2833,7 @@ class Grammar(object):
                 keyword("async"),
             )
             + keyword("for").suppress()
-            + many_match_before_in
+            + match_comp_pattern
             + keyword("in").suppress()
             + comp_it_item
         ) + Optional(comp_iter, default="")

@@ -1856,6 +1856,13 @@ duplicate data field 'x' (line 1)
     assert parse("data Rect(w, h)\ndef f(s) = s matches Rect(Rect(final w, _), Rect(w, _))", "lenient")
     #  (but a pattern can't bind a final name bound before it)
     assert_raises(-> parse_with_state("final w = 1\nmatch [w, w] in [1, 1]:\n    print(w)"), CoconutSyntaxError, err_has="disallowed reassignment of final variable 'w'")
+    #  (other than the pattern of a matches test or of a comprehension, whose names stay inside of it)
+    for inner_pattern_code in (
+        "final w = 1\nprint(w matches [w, _], w)",
+        "final w = 1\nprint([w for [w, _] in [[2, 3]]], w)",
+        "def f():\n    final w = 1\n    return f'{w matches [w, _]}{w}'",
+    ):
+        assert parse(inner_pattern_code, "lenient"), inner_pattern_code
     assert parse("class final C: pass\nclass \\C: pass", "lenient")
     # a loop binds its variables again on every iteration, as does anything in its body that binds a name in its scope, so binding
     #  a final variable in one gets a warning (an error under --strict), and will be an error in v4
@@ -3507,6 +3514,17 @@ found undefined name 'न\u094dx' (use explicit '\\न\u094dx' syntax to bypass)
         setup(line_numbers=False, strict=True, pure=True, target="sys")
     assert [warn.bare_message.split(" (")[0] for warn in collected] == ["disallowed reassignment of variable 'w'"], collected
     assert collected[0].args[1][:collected[0].args[2]].endswith("match ["), collected[0].args
+    # the names that the pattern of a matches test or of a comprehension binds stay inside of it, so they don't rebind anything
+    for inner_pattern_code in (
+        "a = 1\nprint(a matches [a, *b], a)\nb = 2\nprint(b)\n",
+        "a = 1\nprint(a matches [a, _], a matches (_, a), a matches ((x => [a for [a] in [x]]) -> a))\n",
+        "def f(a):\n    b = a matches {'k': a, **b}\n    return b if a matches [b] else a\nprint(f)\n",
+        "def f(x):\n    match [y] in x:\n        return y if x matches [_, y] else 0\n    return x\nprint(f)\n",
+        "for i in range(3):  # NOQA\n    print(i matches [i, j])\n",
+        "class A:\n    a = 1\n    b = 1 matches [a]\nprint(A)\n",
+        "a = 1\nprint([a for [a, b] in [[1, 2]]], [b for (a, b) in [[1, 2]] if b matches [a, b]], a)\nb = 1\nprint(b)\n",
+    ):
+        assert parse(inner_pattern_code), inner_pattern_code
     # but everything else that binds a name again is still a reassignment
     for reassigning_code, reassigned in (
         # (in the body of the case that bound it)
@@ -6855,6 +6873,7 @@ def f[T](x):
         ("data Q(a):\n    def f(self, other) = a if other matches Q(a) else 0", ["a"]),
         # (what's assigned in another function doesn't count)
         ("def f() =\n    a = 1\n    a\nprint(f, a if x matches P(a) else 0)", ["a"]),
+        ("print([y for P(y) in xs if y matches P(a)], a)", ["a"]),
     ):
         with collect_warnings() as collected:
             parse(matches_setup + matches_code + "\n")
@@ -6888,6 +6907,24 @@ def f[T](x):
         with collect_warnings() as collected:
             parse(matches_setup + matches_code + "\n")
         assert not collected, (matches_code, collected)
+    # (nor are those that the pattern of a comprehension binds outside of that comprehension)
+    for match_comp_code, undefined_names in (
+        ("print([a for P(a) in xs], a)", ["a"]),
+        ("print([a for P(a) in xs])\nprint([x for x in xs if x == a])", ["a"]),
+        ("def f(xs) = [a for P(a) in xs] :: [a]\nprint(f)", ["a"]),
+        ("print([a for P(a) in xs if a for P(b) in xs if a == b], {a: b for (P(a) and P(b)) in xs})", []),
+        ("print([[(a, b) for P(b) in xs] for P(a) in xs], [(a, b) for P(a) in xs for P(b and ==a) in xs])", []),
+        ("print([(=> a + _) for P(a) in xs], [(def x => a + x) for P(a) in xs])  # NOQA", []),
+        ("print(f'{[a for P(a) in xs]}{[f\"{a}\" for P(a) in xs]}')", []),
+        ("print([type a[0] for P(a) in xs], [*(a, a) for P(a) in xs], (|a for P(a) in xs|))", []),
+        ("print([a for (a, (=> a) -> b, ==b) in xs])", []),
+    ):
+        with collect_warnings() as collected:
+            parse(matches_setup + match_comp_code + "\n")
+        assert [warn.bare_message for warn in collected] == [
+            f"found undefined name '{name}' (use explicit '\\{name}' syntax to bypass) (add '# NOQA' to suppress)"
+            for name in undefined_names
+        ], (match_comp_code, collected)
     with collect_warnings() as collected:
         parse("xs = [1]\nys = map((+ 1), xs)\nzs = xs |> map$((* 2))\n")
     assert len(collected) == 2, collected
