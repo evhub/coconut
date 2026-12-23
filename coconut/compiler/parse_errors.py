@@ -4432,6 +4432,25 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
     if re.match(r"class[ \t]*[\[(:]", stripped_line):
         return ("expected a class name after 'class'", False)
 
+    # an infix function definition with all of its parameters after its name, as in 'def `to`(a, b):'
+    infix_def_match = re.match(
+        r"(?:(?:async|addpattern|copyclosure|recursive|match|yield)[ \t]+)*def[ \t]+(`[ \t]*([^\W\d][\w.]*)[ \t]*`)[ \t]*\(",
+        stripped_line,
+        re.U,
+    )
+    if infix_def_match:
+        def_loc = line_loc_of(original, endpoint)
+        params_loc = def_loc + infix_def_match.end()
+        close_index = closing_bracket(original, params_loc, len(original))
+        # (it can have one parameter after its name, which is then its only one)
+        if close_index is not None and "," in top_level_text(original[params_loc:close_index]):
+            name = infix_def_match.group(2)
+            return (
+                "the parameters of an infix function go on both sides of its name (as in 'def (a) `" + name + "` (b)'), or, for the usual"
+                + " kind of definition, leave out the '`'s, since any function can be called with them (as in 'def " + name + "(a, b)')",
+                def_loc + infix_def_match.start(1),
+            )
+
     # a function definition with two names, as in 'def int add(x, y):', with a C-style return type before the name
     two_names_match = re.match(
         r"(?:(?:async|addpattern|copyclosure|recursive|match|yield)[ \t]+)*def[ \t]+([^\W\d][\w.]*(?:\[[^\[\]]*\])?)[ \t]+([^\W\d]\w*)[ \t]*[(\[]",
