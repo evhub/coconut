@@ -2763,6 +2763,9 @@ class Box:
         self.val = val
 data Wrap[T](val: T)
 data Empty()
+union Shape:
+    data Circle(r: int)
+    data Square(s: int)
 
 # results
 case def result:
@@ -2901,6 +2904,48 @@ case def fields_of_some:
     case([a, b, *_]) = (a, b)
     case([a] + rest) = (a, rest)
     case(x) = x
+def is_leaf(x: object) -> bool = isinstance(x, Leaf)
+a_str = "a"
+case def checked_some_other_way:
+    type(x: Union[Tree, str, None], y: str) -> object
+    case(x `is_leaf`, _) = x.n
+    case((is_leaf -> True) as x, "a") = x.n
+    case(("a" + _) as x, _) = x.upper()
+    case(== a_str as x, _) = x.upper()
+    case(y, y) = y.upper()
+    case(x `isinstance` (Leaf, str), _) = x.n if isinstance(x, Leaf) else x.upper()
+    case(Node(_ `is_leaf`, _) as x, _) = x.l.n
+    case((class Leaf() or Node(*_)) as x, _) = len(x)
+    case((None or (is_leaf -> True)) as x, _) = x and x.n
+    case(x, _) = x
+case def checked_some_other_way_err:
+    type(x: Any, y: int) -> object
+    case(int(x) `is_leaf`, _) = x.missing  # ERR
+    case(_, y `is_leaf`) = y.missing  # ERR
+    case(_, _) = 1
+case def left_after_union:
+    type(x: Union[Shape, int, str]) -> int
+    case(Shape() as s) = s[0]
+    case(str()) = 1
+    case(x) = x + 1
+case def left_after_union_err:
+    type(x: Union[Shape, int, str]) -> int
+    case(x `isinstance` Shape) = x.r  # ERR
+    case(x) = x + 1  # ERR
+case def left_after_fields:
+    type(x: Union[Leaf, (int; str), Wrap[Leaf], int]) -> int
+    case(Leaf(int(n))) = n
+    case(Wrap(Leaf(n))) = n
+    case((int(n), _)) = n
+    case(x) = x + 1
+case def left_after_length:
+    type(x: Union[(int; str), int]) -> int
+    case([n, *_]) = 1
+    case(x) = x + 1
+case def left_after_length_err:
+    type(x: Union[List[int], int]) -> int
+    case([n, *_]) = n
+    case(x) = x + 1  # ERR
 
 # kinds of functions
 case def gen:
@@ -3055,6 +3100,19 @@ case def by_mapping:
     case({"a": int(_), **_}) = "a"
     case({"a": _, **_}) = b"b"
     case(_) = b"c"
+case def by_union:
+    type(x: Shape) -> str
+    type(x: Leaf) -> int
+    type(x: (int; str) | int) -> bytes
+    case(Shape()) = "a"
+    case(None or Leaf(_)) = 1
+    case((_, str(_))) = b"b"
+    case(_) = b"c"
+case def by_const_name:
+    type(x: str) -> str
+    type(x: int) -> int
+    case(== a_str) = "a"
+    case(x) = x
 case def by_sequence_err:
     type(x: Sequence[int]) -> str
     type(x: int) -> bytes

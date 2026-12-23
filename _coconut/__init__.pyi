@@ -346,8 +346,6 @@ class exactly(_t.Generic[_T_exact]):
     """exactly(x) is only one of these for the type of x itself, rather than for any type that allows x."""
     value: _T_exact
     def __init__(self, value: _T_exact) -> None: ...
-def exact_instance(cls: _t.Callable[..., _T_exact]) -> exactly[_T_exact]:
-    """What exactly gives for an instance of the given class."""
 @_t.final
 class fits:
     """What value_fits and class_fits return if the type allows it."""
@@ -366,7 +364,14 @@ def class_fits(exact: exactly[_T_exact], cls: _t.Callable[..., _T_exact]) -> fit
     """Checks whether the type that exact is for allows any instance of the given class."""
 @_t.overload
 def class_fits(exact: object, cls: object) -> doesnt_fit: ...
-# (value_fits can't check for a generic class)
+@_t.overload
+def instance_fits(exact: object, value: None) -> doesnt_fit: ...
+@_t.overload
+def instance_fits(exact: exactly[_t.Optional[_T_exact]], value: _t.Optional[_T_exact]) -> fits:  # type: ignore[overload-overlap]
+    """Checks whether the class that exact is for (or None) allows anything of the type of the given value."""
+@_t.overload
+def instance_fits(exact: object, value: object) -> doesnt_fit: ...
+# (instance_fits can't check for a generic class)
 @_t.overload
 def sequence_fits(value: None) -> doesnt_fit: ...  # type: ignore[overload-overlap]
 @_t.overload
