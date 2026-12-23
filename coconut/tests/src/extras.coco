@@ -10219,13 +10219,15 @@ def deep_after[T](xy: ((HasT[T] &: Y) &: X) &: Y): pass
                 assert hints["xy"].__value__.__bases__[:2] == (X, Y), (later_target, obj, hints)
                 assert hints["xy"].__value__ is hints["xy"].__value__, (later_target, obj, hints)
             assert later_vars["A"].zy.__annotations__["zy"].__value__.__bases__[:2] == (later_vars["A"].Z, Y), later_target
-            assert later_vars["G"].__annotations__["xy"].__value__.__bases__[:2] == (HasT, Y), later_target
+            # (below Python 3.9, a type alias with type arguments doesn't have the __value__ of the alias that it's of)
+            assert later_vars["G"].__annotations__["xy"].__origin__.__value__.__bases__[:2] == (HasT, Y), later_target
             for alias in (later_vars["XY"], later_vars["XY_expr"], later_vars["HasTY"]):
-                assert alias.__value__.__value__.__bases__[:2] == (HasT if alias is later_vars["HasTY"] else X, Y), (later_target, alias)
+                later_alias = getattr(alias.__value__, "__origin__", alias.__value__)
+                assert later_alias.__value__.__bases__[:2] == (HasT if alias is later_vars["HasTY"] else X, Y), (later_target, alias)
             local_f, local_X = later_vars["make"]()
             assert local_f.__annotations__["xy"].__value__.__bases__[:2] == (local_X, Y), later_target
             assert later_vars["both"].__annotations__["xy"].__bases__[:2] == (X, Y), later_target
-            for deep_type in (later_vars["deep"].__annotations__["xy"].__value__, later_vars["deep_after"].__annotations__["xy"].__origin__):
+            for deep_type in (later_vars["deep"].__annotations__["xy"].__origin__.__value__, later_vars["deep_after"].__annotations__["xy"].__origin__):
                 assert [cls for cls in deep_type.__mro__ if cls in (X, Y, HasT)] == [HasT, Y, X], (later_target, deep_type)
         # the classes that &: needs go before the classes that it's in the bodies of, unless they use something defined there
         for in_class_target in ("3", "3.6", "3.7", "sys"):
