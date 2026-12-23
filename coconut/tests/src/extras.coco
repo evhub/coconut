@@ -8556,6 +8556,9 @@ def test_nested_parses() -> bool:
         # named tuples, which start like the parameters of a lambda do
         "(a=@)",
         "(a=1, b=@)",
+        # partials whose operands are compiled again to check their precedence
+        "(. |> f$(@) |> g)",
+        "(@ or a == .)",
     ):
         for statement in ("x = @", "def f() = i(@)", "x = [@ for y in z]"):
             for inside in ("x", ".p", "x +"):

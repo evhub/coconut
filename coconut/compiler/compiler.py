@@ -1139,6 +1139,7 @@ class Compiler(Grammar, CompilerSettings):
         self.num_lines = 0
         self.original_lines = ()
         self.disable_name_check = False
+        self.checking_partial_op_precedence = False
         if self.operators is None or not keep_state:
             self.operators = []
             self.operator_repl_table = []
@@ -18756,6 +18757,9 @@ else:
     def check_partial_op_precedence(self, original, loc, tok_grp):
         """Check for operator function implicit partials whose operand binds less tightly than their
         operator, such as (.%2==0), which is x => x % (2==0) rather than x => x % 2 == 0."""
+        # (checking the partials in what this check compiles too would take exponentially long for partials in partials)
+        if self.checking_partial_op_precedence:
+            return
         if "right partial" in tok_grp:
             op_start, _, arg_start, _, arg_end = tok_grp
         elif "left partial" in tok_grp:
@@ -18815,6 +18819,7 @@ else:
 
     def compile_section_check_expr(self, original, loc, code):
         """Compile the given Coconut expression into a normalized form for comparing how it groups (None if it doesn't compile)."""
+        self.checking_partial_op_precedence = True
         try:
             with self.disable_checks():
                 with logger.collect_warnings():
@@ -18825,6 +18830,8 @@ else:
         except Exception:
             logger.log_exc()
             return None
+        finally:
+            self.checking_partial_op_precedence = False
         return ast.dump(AssociativeFlattener().visit(tree))
 
     def power_in_impl_call_check(self, original, loc, tokens):
