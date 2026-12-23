@@ -10570,6 +10570,7 @@ if not TYPE_CHECKING:
             # (before Python 3.12.4, typing.get_type_hints can't evaluate type parameters in the string annotations of a class,
             #  which these are, and the data type has its own for all the fields with types, which are evaluated properly)
             set_name_stmt += base_name + ".__annotations__ = _coconut.dict.fromkeys(" + base_name + "._fields, _coconut.typing.Any)\n"
+
         def get_type_checking_def(for_mypy=False):
             return self.make_data_fields_class(class_name, generic, namedtuple_args, field_types, data_ln, starred_arg, starred_typedef, new_return_type, data_ops, for_mypy)
         type_checking_def = get_type_checking_def()
