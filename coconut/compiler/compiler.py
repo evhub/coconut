@@ -15974,7 +15974,7 @@ else:
                 bound_op_suggestion = (bound_op, styled_bound_op)
             if bound_op == "<=":
                 self.strict_err_or_warn(
-                    "use of " + repr(bound_op) + " as a type parameter " + bound_op_type + " declaration operator is deprecated (Coconut style is to use '<:' for bounds and ':' for constaints)",
+                    "use of " + repr(bound_op) + " as a type parameter " + bound_op_type + " declaration operator is deprecated (Coconut style is to use '<:' for bounds and ':' for constraints)",
                     original,
                     loc,
                     suggestion=bound_op_suggestion,
@@ -15983,7 +15983,7 @@ else:
                 self.internal_assert(bound_op in (":", "<:"), original, loc, "invalid type_param bound_op", bound_op)
                 if bound_op_type == "bound" and bound_op != "<:" or bound_op_type == "constraint" and bound_op != ":":
                     self.strict_err(
-                        "found use of " + repr(bound_op) + " as a type parameter " + bound_op_type + " declaration operator (Coconut style is to use '<:' for bounds and ':' for constaints)",
+                        "found use of " + repr(bound_op) + " as a type parameter " + bound_op_type + " declaration operator (Coconut style is to use '<:' for bounds and ':' for constraints)",
                         original,
                         loc,
                         suggestion=bound_op_suggestion,
