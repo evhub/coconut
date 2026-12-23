@@ -108,6 +108,8 @@ def shadowed_builtins_test() -> bool:
     assert xs == [3]
     match (a, *mid, z) = [1, 2, 3, 4]
     assert (a, mid, z) == (1, [2, 3], 4)
+    match (fst=1, snd=b) = (fst=1, snd=2)
+    assert b == 2
     {"k": v, **rest} = {"k": 1, "j": 2}
     assert v == 1 and rest == {"j": 2}
     "pre" + suffix = "prefix"

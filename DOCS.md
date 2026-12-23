@@ -1799,7 +1799,7 @@ Match statements follow the basic syntax `match <pattern> in <value>`. The match
 
 Match statements also support, in their basic syntax, an `if <cond>` that will check the condition after executing the match before executing the code below, and an `else` statement afterwards that will only be executed if the `match` statement is not.
 
-All pattern-matching in Coconut is atomic, such that no assignments will be executed unless the whole match succeeds.
+All pattern-matching in Coconut is atomic, such that no assignments will be executed unless the whole match succeeds. (The one exception is that, unless the [target](#allowable-targets) is a version of Python 3, a name that didn't exist before a match that fails might exist after it if an expression in the pattern uses it.)
 
 ##### Syntax Specification
 

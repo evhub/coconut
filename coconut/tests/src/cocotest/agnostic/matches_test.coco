@@ -120,6 +120,19 @@ def matches_test() -> bool:
     def raises_if_checked(x) = x matches fail -> 1
     assert_raises(-> raises_if_checked(1), ValueError)
 
+    # patterns can use names for what they are outside of the test before binding them
+    n = 1
+    assert (1, 5) matches (==n, n) and (2, 5) not matches (==n, n)
+    assert (1, 5, 5) matches (==n, n, ==n) and (1, 5, 1) not matches (==n, n, ==n)
+    assert ([1, 5], 5) matches ([==n, n] | [n, ==n], ==n) and ([5, 4], 4) not matches ([==n, n] | [n, ==n], ==n)
+    assert [(1, 5) matches (==n, n) for n in range(3)] == [False, True, False]
+    assert ((n) => (1, 5) matches (==n, n))(1)
+    class OuterNames:
+        n = 1
+        tests = [(1, 5) matches (==n, n), (2, 5) matches (==n, n)]
+        def test(self, n) = (1, 5) matches (==n, n)
+    assert OuterNames.tests == [True, False] and OuterNames().test(1) and not OuterNames().test(2)
+
     # matches is still a normal name everywhere else
     matches = [1, 2]
     assert len(matches) == 2 and 1 in matches and matches[0] matches 1
