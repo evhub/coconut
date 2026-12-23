@@ -10568,7 +10568,8 @@ if not TYPE_CHECKING:
         ):
             self.plain_data_types[name] = num_fields
 
-    match_data_fields_regex = lazy_compile_regex(r"_coconut_match_data_fields\((\w+), (\w+), [^,()]+, ([0-9]+)\)")
+    # (not one that read_known_data_fields has already gotten to, in the code of a function in the one that it's in)
+    match_data_fields_regex = lazy_compile_regex(r"(?<! else )_coconut_match_data_fields\((\w+), (\w+), [^,()]+, ([0-9]+)\)")
 
     def read_known_data_fields(self, name_targets, func_code):
         """Make the code of a function, where name_targets is known_import_targets for it, get the fields of the plain data

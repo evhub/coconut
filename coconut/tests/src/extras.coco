@@ -5414,6 +5414,9 @@ class C(_coconut_data_fields_C, _coconut.object):
         assert "_coconut_match_data_fields(_coconut_match_temp_0, " + fields_cls + ", 'D', " in fields_out, fields_src
         assert ("def _coconut_match_outer_0():\n    return D\n" in fields_out) is (fields_cls != "D"), fields_src
         assert ("_coconut_match_temp_0 if _coconut_type(_coconut_match_temp_0) is D and _coconut.len(_coconut_match_temp_0) == 2 else " in fields_out) is reads_directly, fields_src
+    # (once, however many functions it's in)
+    nested_fields_out = parse("data D(x, y)\ndef f() =\n    def g() =\n        def h(d) =\n            D(x, _) = d\n            x\n        h\n    g\n", "lenient")
+    assert nested_fields_out.count(" is D and _coconut.len(") == 1, nested_fields_out
     # (and nothing else makes a function to get what a name is outside of the function)
     assert "_coconut_match_outer" not in parse("match def f(n, ==n, D(x, y) as d, ns.v, (g -> z) | z, *D2) = [a match for (a, ==a, ==b) in x]", "lenient")
     # patterns in comprehensions are only matched by functions made in the comprehensions if they use variables of theirs
