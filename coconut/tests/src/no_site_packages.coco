@@ -121,6 +121,16 @@ def no_site_packages_test() -> bool:
 
     assert Config.retries == 3
     assert Point(1) == Point(1, 0)
+
+    # what typing only makes when it's looked up, on some versions
+    if sys.version_info >= (3, 7):
+        import typing
+        from typing import Match
+        assert typing.ForwardRef("int") == typing.ForwardRef("int")
+        assert "typing.Match" in str(Match) and "typing.Pattern" in str(typing.Pattern)
+        assert "ContextManager" in str(typing.ContextManager)
+        assert not hasattr(typing, "NotInTyping")
+
     assert "typing_extensions" not in sys.modules
     return True
 

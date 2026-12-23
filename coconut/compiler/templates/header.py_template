@@ -164,6 +164,13 @@ class _coconut{object}:{COMMENT.EVERYTHING_HERE_MUST_BE_COPIED_TO_STUB_FILE}
 {import_typing}
 {import_typing_36}{import_typing_38}{import_typing_310}{import_typing_311}{import_typing_312}{import_typing_313}
     def _typing_getattr(name):
+        # (Python 3.13+ only makes some of what's in typing when it's looked up, which dir doesn't show)
+        make = _coconut.getattr(_coconut.getattr(_coconut, "_typing", None), "__getattr__", None)
+        if make is not None:
+            try:
+                return make(name)
+            except _coconut.AttributeError:
+                pass
         raise _coconut.AttributeError("typing.%s is not available on the current Python version and couldn't be looked up in typing_extensions; try hiding your typedefs behind an 'if TYPE_CHECKING:' block" % (name,))
     typing.__getattr__ = _typing_getattr
     _typing_getattr = staticmethod(_typing_getattr)
