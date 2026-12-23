@@ -482,6 +482,11 @@ def match_corner_cases_test() -> bool:
         assert_raises(-> func(HasSome(a=1, b=2)), MatchError)
     assert_raises(-> get_strict(HasSome(a=1, c=3)), AttributeError)
 
+    # lazy list patterns of a fixed length only go through as much as they need to
+    assert count() not matches (| _, _ |) and count() not matches [_] :: (| _ |)
+    pair_iter = iter([1, 2, 3, 4])
+    assert pair_iter not matches (| _, _ |) and list(pair_iter) == [4]
+
     # an argument can only be passed by one of its names
     match def either_name(*, x as y, **kwargs) = (x, kwargs)
     assert either_name(x=1, z=2) == (1, {"z": 2}) == either_name(y=1, z=2)
@@ -506,6 +511,9 @@ def match_order_test() -> bool:
     match def infix_after(0 | 1, x `(>)` 0) = x
     assert infix_after(0, 5) == 5
     assert_raises(-> infix_after(2, [[]]), MatchError)
+    match def same_name((x and list()) | 2, add_1 -> x) = x
+    assert same_name(2, 3) == 4
+    assert_raises(-> same_name([], 3), MatchError)
     case def by_kind:
         case({"kind": "number" | "count", "value": (int) -> n}) = n
         case({"kind": _, "value": value}) = value

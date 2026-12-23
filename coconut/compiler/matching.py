@@ -1252,10 +1252,10 @@ if not TYPE_CHECKING and {assign_to} is _coconut_sentinel:
                 child.names_being_bound = orig_names_being_bound
         return True
 
-    def match_in_child_group(self, code, matches, do_match):
-        """Make a child group match the given matches by calling do_match on its children, since the given code in them uses names
-        that a child group binds (see assign_names_used_by)."""
-        if not self.match_in_children(self.comp.names_used_by(code), matches, do_match):
+    def match_in_child_group(self, matches, do_match):
+        """Make a child group match the given matches by calling do_match on its children, since code in them has to come after
+        a child group (see assign_names_used_by)."""
+        if not self.match_in_children(self.get_name_uses(matches), matches, do_match):
             if self.child_groups and len(get_group_children(self.child_groups[-1])) == 1 and not isinstance(self.child_groups[-1][0], str):
                 # (nothing else makes groups of one branch, so it's from the last time that this was called)
                 (only_child,), child_matches = self.child_groups[-1], self.child_group_matches[-1][1]
@@ -1700,7 +1700,7 @@ if not TYPE_CHECKING and {assign_to} is _coconut_sentinel:
 
                 def do_match(matcher):
                     matcher.match_dict_pairs(left[0], rest, matched_keys, item)
-                self.match_in_child_group(code, [self.make_match("dict", left if rest is not None else left[:1])], do_match)
+                self.match_in_child_group([self.make_match("dict", left if rest is not None else left[:1])], do_match)
                 return
             with self.down_to(position):
                 if rest is not None and not self.is_literal_const(k):
@@ -2252,9 +2252,16 @@ if not TYPE_CHECKING and {assign_to} is _coconut_sentinel:
 
         # match sequence
         temp_item_var = self.get_temp_var()
-        self.add_def(temp_item_var + " = _coconut.tuple(" + item + ")")
+        self.add_def(temp_item_var + " = " + self.tuple_to_match(item, len(matches)))
         with self.down_a_level():
             self.handle_sequence(False, [["elem_matches", matches]], temp_item_var)
+
+    def tuple_to_match(self, item, match_len):
+        """Get code for a tuple of the items of an iterable that's only matched if there are match_len of them, without going
+        through more of it (which could be infinite) than it takes to see whether there are."""
+        # (checking for tuples and lists makes matching them about twice as fast)
+        limited = "_coconut.itertools.islice(" + item + ", " + str(match_len + 1) + ")"
+        return "_coconut.tuple(" + item + " if " + is_tuple_or_list_check(item) + " else " + limited + ")"
 
     def match_implicit_tuple(self, tokens, item):
         """Matches an implicit tuple."""
@@ -2333,7 +2340,8 @@ if not TYPE_CHECKING and {assign_to} is _coconut_sentinel:
         _, seq_groups = self.proc_sequence_match(tokens, iter_match=True)
         if seq_groups[-1][0] == "elem_matches":  # tail pattern
             temp_item_var = self.get_temp_var()
-            self.add_def(temp_item_var + " = _coconut.tuple(" + item + ")")
+            all_items = self.tuple_to_match(item, len(seq_groups[0][1])) if len(seq_groups) == 1 else "_coconut.tuple(" + item + ")"
+            self.add_def(temp_item_var + " = " + all_items)
             with self.down_a_level():
                 self.handle_sequence(None, seq_groups, temp_item_var)
         else:
@@ -3001,7 +3009,7 @@ except _coconut.Exception as _coconut_view_func_exc:
                 if position is None:
                     def do_match(matcher):
                         matcher.match(tokens, item)
-                    self.match_in_child_group(code, [tokens], do_match)
+                    self.match_in_child_group([tokens], do_match)
                     return
                 self.match_depth += 1
                 try:
