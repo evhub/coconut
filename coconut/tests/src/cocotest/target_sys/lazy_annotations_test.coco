@@ -215,6 +215,24 @@ union GenericFromBoth[T] from HasX[T] &: HasY[T]:
     union GenericFromBothInner from typing.Sized:
         data InnerFromBoth(x: T, y: T)
 
+# (what a class body defines can be used by the fields of the data types in it, which have bodies of their own)
+class InBody[S]:
+    class Z:
+        z: int = 1
+    type Num = int | float
+    class HasZ(typing.Protocol):
+        z: int
+    data Plain(z: Z, num: Num = 0)
+    data Starred(z: Z, *zs: Z)
+    data Generic[T](z: Z, t: T):
+        def get(self) -> T = self.t
+    data Both(has_z: HasZ &: HasX[int])
+    data Node(num: Num, nexts: typing.List[Node])
+    union Shape[T]:
+        data Dot(z: Z)
+        data Dots(ts: typing.List[T], *zs: Z)
+    def total(self, starred: Starred, generic: Generic[int]) -> int = sum(z.z for z in starred.zs) + generic.t
+
 # (and which can also be of what's only imported for type checkers)
 if TYPE_CHECKING:
     from typing import Sized as CheckedSized, Hashable as CheckedHashable
@@ -401,6 +419,22 @@ def lazy_annotations_test() -> bool:
     assert len(from_both_bases[0]) == 1
     assert generic_both_cases(int_xy) == 1 == generic_both_cases(int_xy, 1)
     assert checked_len("ab") == 2 == CheckedLen((1, 2)).get()
+    z = InBody.Z()
+    starred_z: InBody.Z = InBody.Starred(z, z, z).zs[0]
+    generic_int: int = InBody.Generic(z, 1).get()
+    dots_z: InBody.Z = InBody.Dots([1], z).zs[0]
+    assert starred_z is z is dots_z
+    assert generic_int == 1 == InBody.Node(1, [InBody.Node(2, [])]).num
+    assert InBody[int]().total(InBody.Starred(z, z, z), InBody.Generic(z, 1)) == 3
+    for in_body_type, in_body_hints in (
+        (InBody.Plain, {"z": InBody.Z, "num": InBody.Num}),
+        (InBody.Starred, {"z": InBody.Z, "zs": typing.Tuple[InBody.Z, ...]}),
+        (InBody.Dot, {"z": InBody.Z}),
+    ):
+        assert typing.get_type_hints(in_body_type) == in_body_hints == in_body_type.__annotations__, in_body_type
+    assert InBody.Generic.__annotations__["z"] is InBody.Z is InBody.Dots.__annotations__["zs"].__args__[0]
+    assert InBody.Both.__annotations__["has_z"].__bases__[0] is InBody.HasZ
+    assert InBody.Node.__annotations__ == {"num": InBody.Num, "nexts": typing.List[InBody.Node]}
     assert both_cases(int_xy) == 3
     for both_annotations in (
         generic_both.__annotations__,

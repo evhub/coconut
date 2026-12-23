@@ -10363,6 +10363,47 @@ class A:
 """, "block")
         for i, line_num in ((0, 5), (1, 7)):
             assert f"class _coconut_protocol_intersection_{i}(X, Y, _coconut.typing.Protocol): pass  #{line_num} (line" in in_class_code.split("class A")[0], in_class_code
+        # what a class body defines can be used by the fields of the data types in it, including once they're in the bodies of the
+        #  classes for those, which can't see it
+        for in_body_target, in_body_no_wrap in ((None, False), (None, True), ("3.7", False), ("3.7", True), ("sys", False), ("sys", True)):
+            setup(line_numbers=False, target=in_body_target, no_wrap=in_body_no_wrap)
+            in_body_vars: dict = {"__name__": "in_body_mod"}
+            exec(compile(parse("""
+from typing import Protocol
+class Y(Protocol):
+    y: int
+class A:
+    class Inner:
+        class Z(Protocol):
+            z: int
+        data D(z: Z, n: int = 0)
+        data S(z: Z, *zs: Z)
+        data G[T](z: Z, t: T)
+        data ZY(zy: Z &: Y, *zys: Z &: Y)
+        if True:
+            union U:
+                data V(z: Z)
+def make():
+    class A:
+        class Z
+        data D(z: Z)
+        data S(z: Z, *zs: Z)
+    return A
+            """, "exec"), "<in_body>", "exec", dont_inherit=True), in_body_vars)
+            Inner, LocalA = in_body_vars["A"].Inner, in_body_vars["make"]()
+            Z = Inner.Z
+            def in_body_type(cls, name) =
+                """Get the type of the given field, evaluating it if --no-wrap has left it as a string."""
+                (typing.get_type_hints(cls, in_body_vars) if in_body_no_wrap else cls.__annotations__)[name]
+            for cls in (Inner.D, Inner.S, Inner.G, Inner.V):
+                assert in_body_type(cls, "z") is Z, (in_body_target, in_body_no_wrap, cls)
+                assert typing.get_type_hints(cls, in_body_vars)["z"] is Z, (in_body_target, in_body_no_wrap, cls)
+            assert in_body_type(Inner.S, "zs") == typing.Tuple[Z, ...], (in_body_target, in_body_no_wrap)
+            for zy_type in (in_body_type(Inner.ZY, "zy"), in_body_type(Inner.ZY, "zys").__args__[0]):
+                assert zy_type.__bases__[:2] == (Z, in_body_vars["Y"]), (in_body_target, in_body_no_wrap)
+            if not in_body_no_wrap:
+                assert LocalA.D.__annotations__["z"] is LocalA.Z, in_body_target
+                assert LocalA.S.__annotations__ == {"z": LocalA.Z, "zs": typing.Tuple[LocalA.Z, ...]}, in_body_target
     # tail calls after a type that's evaluated later aren't turned into a loop, which would change what the type evaluates to
     setup(line_numbers=False, target="3.12")
     for target in ("3.11", "3.12"):

@@ -10086,8 +10086,11 @@ if not TYPE_CHECKING:
         base_args = []  # names of all the non-starred args
         req_args = 0  # number of required arguments
         starred_arg = None  # starred arg if there is one else None
-        starred_typedef = None  # typedef for the starred arg if there is one else None
+        starred_typedef = None  # typedef for the starred arg in the bodies of our classes if there is one else None
         types = {}  # arg position to typedef for arg
+        body_types = {}  # arg position to typedef for arg in the bodies of our classes (see type_in_data_body)
+        # what's before the names of the class body that the data type is directly in, if any
+        name_prefix = (self.current_parsing_context("class") if variant_of is None else variant_of[3])["name_prefix"]
         arg_defaults = {}  # arg position to default for arg
         default_exprs = {}  # arg position to code of default for arg
         for i, arg in enumerate(original_args):
@@ -10125,7 +10128,6 @@ if not TYPE_CHECKING:
                 if i != len(original_args) - 1:
                     raise CoconutDeferredSyntaxError("starred data field must come last", loc, arg_span_regex(r"\*", argname))
                 starred_arg = argname
-                starred_typedef = typedef
             else:
                 if default is not None:
                     arg_defaults[i] = "__new__.__defaults__[{i}]".format(i=len(arg_defaults))
@@ -10142,6 +10144,15 @@ if not TYPE_CHECKING:
             if typedef:
                 typedef = self.place_protocols(typedef, part="fields")
                 types[i] = "_coconut.typing.Tuple[" + typedef + ", ...]" if star else typedef
+                is_recursive = name in self.type_name_regex.findall(typedef)
+                typedef = self.type_in_data_body(typedef, name_prefix)
+                body_types[i] = self.type_in_data_body(types[i], name_prefix)
+                # (in the header, types are in strings, which typing.get_type_hints also looks up the names in later on, but
+                #  Pyright rejects a data type whose header refers to it as anything other than its name)
+                if not self.no_wrap and not is_recursive:
+                    types[i] = body_types[i]
+                if star:
+                    starred_typedef = typedef
             all_args.append((("*" if star else "") + argname, typedef))
 
         self.note_data_fields(name, original_args)
@@ -10325,7 +10336,7 @@ if not TYPE_CHECKING:
             #  type parameters, since a functional NamedTuple can't be generic (the type parameters have no meaning in
             #  its field types), such that e.g. Box[int]().x is an int, and when there's a starred field, since the data
             #  type is then the tuple of its other fields followed by the starred field's elements, which no NamedTuple is
-            fields_def, namedtuple_call = self.make_data_fields_base(name, namedtuple_args, types, paramdefs, generic_args, data_ln, starred_arg, starred_typedef, new_return_type, data_ops)
+            fields_def, namedtuple_call = self.make_data_fields_base(name, namedtuple_args, types, body_types, paramdefs, generic_args, data_ln, starred_arg, starred_typedef, new_return_type, data_ops)
         else:
             namedtuple_call = self.make_namedtuple_call(name, namedtuple_args, types)
             if data_ops:
@@ -10346,8 +10357,41 @@ if not TYPE_CHECKING:
             fields_def=defaults_def + fields_def,
             variant_of=variant_of,
             field_names=namedtuple_args,
-            field_types=tuple(types.get(i) for i in range(len(namedtuple_args))),
+            field_types=tuple(body_types.get(i) for i in range(len(namedtuple_args))),
         )
+
+    # the names in a type, other than those of attributes and keyword arguments
+    type_name_regex = lazy_compile_regex(r"(?<![\w.])[^\W\d]\w*\b(?!\s*=(?!=))", re.U)
+
+    def type_in_data_body(self, typedef, name_prefix):
+        """Get what the given type of a field of the data type that's being defined is in the bodies of the classes that we make
+        for it, rather than in its header.
+
+        In the body of another class, whose name and those of any classes that it's in are in name_prefix, the header can use
+        the names that the body has defined, but no body of a class in that body can, so they're looked up in that class
+        instead, which has to be in a string wherever the type is evaluated right away, when that class doesn't exist yet."""
+        if not name_prefix or is_private_name(name_prefix.split(".", 1)[0]):
+            return typedef
+        class_scope = self.current_parsing_context("scope")["parent"]
+        type_params = self.current_parsing_context("typevars")["own_type_params"]
+
+        def in_data_body(match):
+            """Get what the matched name is in the body of a class."""
+            name = match.group(0)
+            if is_private_name(name) or name in type_params or not (
+                name in class_scope["bindings"]
+                # (see class_typevar_defs for where the classes that &: needs go)
+                or name in self.protocol_intersections and not self.can_hoist_typevar_defs_out_of(class_scope, self.protocol_intersections[name]["used_names"])
+            ):
+                return name
+            return name_prefix + name
+
+        body_typedef = self.type_name_regex.sub(in_data_body, typedef)
+        if body_typedef != typedef and self.no_wrap and self.target_info < (3, 14):
+            # (any code that it needs goes before the header)
+            reformatted_typedef, _, _ = self.reformat_without_adding_code_before(body_typedef, ignore_errors=False)
+            body_typedef = self.wrap_annotation_str(reformatted_typedef)
+        return body_typedef
 
     def data_in_class_body(self):
         """Determine whether the data type that's being defined is directly in the body of another class."""
@@ -10484,15 +10528,18 @@ if not TYPE_CHECKING:
             param_args.append(param_name.lstrip("*") if param_name.startswith("**") else param_name)
         return param_args
 
-    def make_data_fields_base(self, name, namedtuple_args, types, paramdefs, generic_args, data_ln, starred_arg=None, starred_typedef=None, new_return_type=None, data_ops=False):
+    def make_data_fields_base(self, name, namedtuple_args, types, body_types, paramdefs, generic_args, data_ln, starred_arg=None, starred_typedef=None, new_return_type=None, data_ops=False):
         """Define a class with the given fields for a data type that is generic or has a starred field to inherit from,
-        where data_ln is the line number that the data type's generated code goes with, new_return_type is
-        what type checkers should see the data type's constructor return (see data_new_return_type), and data_ops
-        is whether type checkers should see it get its operators from _coconut.data_ops first (see make_datadef).
+        where body_types are their types in the body of a class (see type_in_data_body), data_ln is the line number
+        that the data type's generated code goes with, new_return_type is what type checkers should see the data
+        type's constructor return (see data_new_return_type), and data_ops is whether type checkers should see it
+        get its operators from _coconut.data_ops first (see make_datadef).
 
         Returns (definition, base class)."""
         base_name = data_fields_prefix + name
-        field_types = [types.get(i, "_coconut.typing.Any") for i in range(len(namedtuple_args))]
+        field_types = [body_types.get(i, "_coconut.typing.Any") for i in range(len(namedtuple_args))]
+        if starred_arg is not None and len(field_types) - 1 not in body_types:
+            field_types[-1] = "_coconut.typing.Tuple[_coconut.typing.Any, ...]"
         # (type parameters that no field's type can refer to are left to the data type itself)
         is_generic = bool(types and generic_args)
         if not is_generic:
@@ -10614,10 +10661,10 @@ if not TYPE_CHECKING:
         return " " + self.type_ignore_comment() if argname in ("count", "index") else ""
 
     def make_data_fields_class(self, class_name, generic, namedtuple_args, field_types, data_ln, starred_arg=None, starred_typedef=None, new_return_type=None, data_ops=False, for_mypy=False):
-        """Define the class that type checkers (or just MyPy, if for_mypy) see the fields of a data type as coming from where they can't be shown
-        a NamedTuple: a tuple of the fields' types whose constructor and attributes are the fields (everything else
-        that a NamedTuple has comes from _coconut.data_fields, which only exists for type checkers), which gets its
-        operators from _coconut.data_ops first if data_ops (see make_datadef).
+        """Define the class that type checkers (or just MyPy, if for_mypy) see the fields of a data type as coming from where
+        they can't be shown a NamedTuple: a tuple of the fields' types whose constructor and attributes are the fields
+        (everything else that a NamedTuple has comes from _coconut.data_fields, which only exists for type checkers), which
+        gets its operators from _coconut.data_ops first if data_ops (see make_datadef).
 
         A starred field, which is always the last one, is the tuple of all the elements after the other fields.
 
@@ -10636,7 +10683,6 @@ if not TYPE_CHECKING:
         else:
             num_base_args = len(namedtuple_args) - 1
             starred_typedef = starred_typedef or "_coconut.typing.Any"
-            field_types = field_types[:-1] + ["_coconut.typing.Tuple[" + starred_typedef + ", ...]"]
             tuple_types = [always_wrap(field_type, duplicate=False) for field_type in field_types[:-1]]
             starred_type = always_wrap(starred_typedef, duplicate=False)
             if not tuple_types:
