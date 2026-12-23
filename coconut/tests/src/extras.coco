@@ -7230,7 +7230,8 @@ def f[T](x):
             (["x: int, *, key: int", "x: int, y: int"], "x", "this case can't match any call that the type(...) signatures allow, since one requires the keyword argument 'key', which this case doesn't take; another takes 2 positional arguments (this case takes 1)"),
             ([], "x, y, z", None),
         ):
-            if case_args_target != "2.7" or "*, " not in "".join(sig_args):
+            # (Python 2 has no keyword-only arguments)
+            if "*, " not in "".join(sig_args) or case_args_target != "2.7" and (case_args_target != "sys" or sys.version_info >= (3,)):
                 assert case_args_warnings(sig_args, case_args) == ([] if case_args_message is None else [case_args_message + " (add '# NOQA' to suppress)"]), (case_args_target, sig_args, case_args)
     setup(line_numbers=False, target="sys")
 
