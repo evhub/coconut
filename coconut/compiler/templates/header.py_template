@@ -515,13 +515,37 @@ def _coconut_name_to_pickle_by(obj):
     for attr in name.split("."):
         found = _coconut.getattr(found, attr, None)
     return _coconut_py_str(name) if found is obj else None{COMMENT.reduce_must_return_a_native_str_on_py2_rather_than_unicode}
+_coconut_FunctionType, _coconut_copied_func_attrs = _coconut.types.FunctionType, _coconut.functools.WRAPPER_ASSIGNMENTS
+_coconut_copies_annotate, _coconut_copies_type_params = "__annotate__" in _coconut_copied_func_attrs, "__type_params__" in _coconut_copied_func_attrs
+_coconut_knows_copied_func_attrs = _coconut_copied_func_attrs == ("__module__", "__name__", "__qualname__", "__doc__", "__annotate__" if _coconut_copies_annotate else "__annotations__") + (("__type_params__",) if _coconut_copies_type_params else ()){COMMENT.never_on_py2_or_if_a_later_python_copies_something_else}
 def _coconut_update_wrapper(wrapper, func):
     """functools.update_wrapper, except that the attributes of a class (which include its methods) aren't copied, and __wrapped__ is set on Python 2 too."""
-    try:
-        _coconut.functools.update_wrapper(wrapper, func, updated=() if _coconut.isinstance(func, _coconut_type) else _coconut.functools.WRAPPER_UPDATES)
-    except _coconut.AttributeError:{COMMENT.on_py2_update_wrapper_requires_func_to_have_all_the_attributes}
-        pass
-    wrapper.__wrapped__ = func{COMMENT.py2_update_wrapper_doesnt_set_wrapped}
+    if _coconut_knows_copied_func_attrs and _coconut_type(func) is _coconut_FunctionType:{COMMENT.much_faster_which_matters_since_this_runs_for_every_function_made_by_every_call_of_the_function_that_its_in}
+        wrapper.__module__ = func.__module__
+        wrapper.__name__ = func.__name__
+        wrapper.__qualname__ = func.__qualname__
+        wrapper.__doc__ = func.__doc__
+        if _coconut_copies_annotate:
+            wrapper.__annotate__ = func.__annotate__
+        else:
+            wrapper.__annotations__ = func.__annotations__
+        if _coconut_copies_type_params:
+            wrapper.__type_params__ = func.__type_params__
+        if func.__dict__:
+            wrapper.__dict__.update(func.__dict__)
+    elif _coconut_sys.version_info < (3,):
+        try:
+            _coconut.functools.update_wrapper(wrapper, func, updated=() if _coconut.isinstance(func, _coconut_type) else _coconut.functools.WRAPPER_UPDATES)
+        except _coconut.AttributeError:{COMMENT.update_wrapper_requires_func_to_have_all_the_attributes_on_py2}
+            pass
+    else:
+        for attr in _coconut_copied_func_attrs:
+            value = _coconut.getattr(func, attr, _coconut_sentinel){COMMENT.much_faster_than_an_attribute_error}
+            if value is not _coconut_sentinel:
+                _coconut.setattr(wrapper, attr, value)
+        if not _coconut.isinstance(func, _coconut_type):
+            wrapper.__dict__.update(_coconut.getattr(func, "__dict__", ()))
+    wrapper.__wrapped__ = func
 def _coconut_get_base_module(obj):
     return obj.__class__.__module__.split(".", 1)[0]
 def _coconut_array_namespace(obj):
@@ -616,7 +640,7 @@ class _coconut_base_FunctionMatchError(MatchError):
             {_coconut_}MatchError.__init__(self, *self.args[:2])
         # (not object.__getattribute__, which on Python 2 is that of Coconut's own object class, which PyPy only lets take instances of it)
         return _coconut.Exception.__getattribute__(self, name)
-_coconut_tuple, _coconut_FunctionType, _coconut_MethodType, _coconut_BuiltinFunctionType, _coconut_functools_partial = _coconut.tuple, _coconut.types.FunctionType, _coconut.types.MethodType, _coconut.types.BuiltinFunctionType, _coconut.functools.partial{COMMENT.faster_to_look_up_in_the_functions_below_which_run_for_every_tail_call}
+_coconut_tuple, _coconut_MethodType, _coconut_BuiltinFunctionType, _coconut_functools_partial = _coconut.tuple, _coconut.types.MethodType, _coconut.types.BuiltinFunctionType, _coconut.functools.partial{COMMENT.faster_to_look_up_in_the_functions_below_which_run_for_every_tail_call}
 def _coconut_tail_call(_coconut_func, *args, **kwargs):
     """Make a tail call of _coconut_func, for the loop of the tail call optimized function that it's returned to to make.
 
@@ -637,7 +661,10 @@ def _coconut_tco(func):
             result = call_func(*args, **kwargs) if kwargs else call_func(*args)  # use 'coconut --no-tco' to clean up your traceback
         return result
         tail_caller{COMMENT.never_run_but_puts_tail_caller_in_the_closure_where_coconut_tail_call_of_finds_it}
-    _coconut.functools.update_wrapper(tail_call_optimized_func, func)
+    if _coconut_knows_copied_func_attrs:
+        _coconut_update_wrapper(tail_call_optimized_func, func)
+    else:
+        _coconut.functools.update_wrapper(tail_call_optimized_func, func)
     tail_call_optimized_func._coconut_tco_func = func{COMMENT._coconut_tco_func_attr_is_used_in_main_coco}
     return tail_call_optimized_func
 _coconut_tco_code = _coconut_tco(lambda: None).__code__{COMMENT.every_tail_call_optimized_function_has_this_code}
@@ -1118,21 +1145,29 @@ class _coconut_attritemgetter(_coconut_base_callable):
         return parts
 class _coconut_compostion_baseclass(_coconut_base_callable):{COMMENT.no_slots_to_allow_update_wrapper}{COMMENT.must_use_coconut_attrs_to_avoid_interacting_with_update_wrapper}
     def __init__(self, func, *func_infos):
+        self._coconut_set_funcs(func, func_infos)
+    def _coconut_set_funcs(self, func, func_infos):{COMMENT.a_method_since_calling_the_base_class_init_with_star_func_infos_is_much_slower}
         _coconut_update_wrapper(self, func)
         if _coconut.isinstance(func, self.__class__):
             self._coconut_func = func._coconut_func
             func_infos = func._coconut_func_infos + func_infos
         else:
             self._coconut_func = func
-        self._coconut_func_infos = []
+        for f_info in func_infos:
+            if _coconut.isinstance(f_info[0], self.__class__):
+                func_infos = _coconut.tuple(self._coconut_flatten_infos(func_infos))
+                break
+        self._coconut_func_infos = func_infos
+    def _coconut_flatten_infos(self, func_infos):
+        """Replace the functions in func_infos that are compositions themselves with the functions that they compose."""
         for f_info in func_infos:
             f = f_info[0]
             if _coconut.isinstance(f, self.__class__):
-                self._coconut_func_infos.append((f._coconut_func,) + f_info[1:])
-                self._coconut_func_infos += f._coconut_func_infos
+                yield (f._coconut_func,) + f_info[1:]
+                for inner_info in f._coconut_func_infos:
+                    yield inner_info
             else:
-                self._coconut_func_infos.append(f_info)
-        self._coconut_func_infos = _coconut.tuple(self._coconut_func_infos)
+                yield f_info
     def __reduce__(self):
         return (self.__class__, (self._coconut_func,) + self._coconut_func_infos)
     def _coconut_parts(self):
@@ -1143,11 +1178,13 @@ class _coconut_compostion_baseclass(_coconut_base_callable):{COMMENT.no_slots_to
 class _coconut_base_compose(_coconut_compostion_baseclass):
     __slots__ = ()
     def __init__(self, func, *func_infos):
-        _coconut_compostion_baseclass.__init__(self, func, *func_infos)
-        if _coconut.all(stars == 0 and not none_aware for f, stars, none_aware in self._coconut_func_infos):
-            self._coconut_plain_funcs = _coconut.tuple(f for f, stars, none_aware in self._coconut_func_infos)
-        else:
-            self._coconut_plain_funcs = None
+        self._coconut_set_funcs(func, func_infos)
+        for f, stars, none_aware in self._coconut_func_infos:
+            if stars != 0 or none_aware:
+                self._coconut_plain_funcs = None
+                break
+        else:{COMMENT.no_break}
+            self._coconut_plain_funcs = _coconut.tuple([f_info[0] for f_info in self._coconut_func_infos])
     def __call__(_coconut_self, *args, **kwargs):
         arg = _coconut_self._coconut_func(*args, **kwargs) if kwargs else _coconut_self._coconut_func(*args)
         plain_funcs = _coconut_self._coconut_plain_funcs
@@ -1216,7 +1253,7 @@ def _coconut_forward_compose(func, *funcs):
     """Forward composition operator (..>).
 
     (..>)(f, g) is effectively equivalent to (*args, **kwargs) => g(f(*args, **kwargs))."""
-    return _coconut_base_compose(func, *((f, 0, False) for f in funcs))
+    return _coconut_base_compose(func, *[(f, 0, False) for f in funcs])
 def _coconut_back_compose(*funcs):
     """Backward composition operator (<..).
 
@@ -1226,7 +1263,7 @@ def _coconut_forward_none_compose(func, *funcs):
     """Forward none-aware composition operator (..?>).
 
     (..?>)(f, g) is effectively equivalent to (*args, **kwargs) => g?(f(*args, **kwargs))."""
-    return _coconut_base_compose(func, *((f, 0, True) for f in funcs))
+    return _coconut_base_compose(func, *[(f, 0, True) for f in funcs])
 def _coconut_back_none_compose(*funcs):
     """Backward none-aware composition operator (<..?).
 
@@ -1236,7 +1273,7 @@ def _coconut_forward_star_compose(func, *funcs):
     """Forward star composition operator (..*>).
 
     (..*>)(f, g) is effectively equivalent to (*args, **kwargs) => g(*f(*args, **kwargs))."""
-    return _coconut_base_compose(func, *((f, 1, False) for f in funcs))
+    return _coconut_base_compose(func, *[(f, 1, False) for f in funcs])
 def _coconut_back_star_compose(*funcs):
     """Backward star composition operator (<*..).
 
@@ -1246,7 +1283,7 @@ def _coconut_forward_none_star_compose(func, *funcs):
     """Forward none-aware star composition operator (..?*>).
 
     (..?*>)(f, g) is effectively equivalent to (*args, **kwargs) => g?(*f(*args, **kwargs))."""
-    return _coconut_base_compose(func, *((f, 1, True) for f in funcs))
+    return _coconut_base_compose(func, *[(f, 1, True) for f in funcs])
 def _coconut_back_none_star_compose(*funcs):
     """Backward none-aware star composition operator (<*?..).
 
@@ -1256,7 +1293,7 @@ def _coconut_forward_dubstar_compose(func, *funcs):
     """Forward double star composition operator (..**>).
 
     (..**>)(f, g) is effectively equivalent to (*args, **kwargs) => g(**f(*args, **kwargs))."""
-    return _coconut_base_compose(func, *((f, 2, False) for f in funcs))
+    return _coconut_base_compose(func, *[(f, 2, False) for f in funcs])
 def _coconut_back_dubstar_compose(*funcs):
     """Backward double star composition operator (<**..).
 
@@ -1266,7 +1303,7 @@ def _coconut_forward_none_dubstar_compose(func, *funcs):
     """Forward none-aware double star composition operator (..?**>).
 
     (..?**>)(f, g) is effectively equivalent to (*args, **kwargs) => g?(**f(*args, **kwargs))."""
-    return _coconut_base_compose(func, *((f, 2, True) for f in funcs))
+    return _coconut_base_compose(func, *[(f, 2, True) for f in funcs])
 def _coconut_back_none_dubstar_compose(*funcs):
     """Backward none-aware double star composition operator (<**?..).
 
