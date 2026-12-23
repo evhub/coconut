@@ -1178,7 +1178,7 @@ class Compiler(Grammar, CompilerSettings):
         else:
             self.f_str_expr_key = (f_str_expr_key, old_f_str_expr_key)
             inner_scope = self.get_empty_scope()
-        inner_scope["outside_f_str"] = outer_scope
+        inner_scope["assigns_to"] = outer_scope
         try:
             with self.add_to_parsing_context({
                 "scope": inner_scope,
@@ -1352,6 +1352,16 @@ class Compiler(Grammar, CompilerSettings):
             cls.union_class_variant_ref,
             cls.method("union_class_variant_handle"),
             cls.method("union_variant_manage"),
+            include_in_packrat_context=False,
+        )
+        cls.classlist <<= manage(
+            cls.classlist_ref,
+            cls.method("class_bases_manage"),
+            include_in_packrat_context=False,
+        )
+        cls.inherit_testlist <<= manage(
+            cls.inherit_testlist_ref,
+            cls.method("class_bases_manage"),
             include_in_packrat_context=False,
         )
 
@@ -7791,8 +7801,8 @@ if TYPE_CHECKING:
             # (the names of each scope aren't known here (see get_empty_scope), so it might be shadowed)
             if scope["all_vars"] is None or (visible and name in scope["all_vars"]):
                 return False
-            # (what's in an f-string can see the same names as what's around it)
-            in_scope = in_scope and scope.get("outside_f_str") is not None
+            # (what's in an f-string, or in the base classes of a class, can see the same names as what's around it)
+            in_scope = in_scope and scope.get("assigns_to") is not None
             scope = scope["parent"]
         return False
 
@@ -16107,11 +16117,12 @@ else:
             scope = scope["parent"]
         return scope
 
-    def outside_f_strs(self, scope):
+    def scope_assigned_to(self, scope):
         """Get the scope that what's assigned in the given scope is assigned in, which, for the scope of an expression in
-        an f-string (see inner_environment), is the one that the f-string is in."""
-        while scope.get("outside_f_str") is not None:
-            scope = scope["outside_f_str"]
+        an f-string (see inner_environment), is the one that the f-string is in, and, for the scope of a class whose base
+        classes are being parsed (see class_bases_manage), the one that the class is in."""
+        while scope.get("assigns_to") is not None:
+            scope = scope["assigns_to"]
         return scope
 
     def is_implicit_lambda_param(self, original, expr_setnames_context):
@@ -16245,6 +16256,17 @@ else:
                 # (which is needed to make the variant, in the handler for the (outermost) union; see make_union)
                 if variant_class is not None:
                     outer_class.setdefault("variant_classes", {})[variant_class["name"]] = variant_class
+
+    @contextmanager
+    def class_bases_manage(self, original, loc, item):
+        """Manage the base classes (and keyword arguments) of a class, which, unlike its decorators, can use its type
+        parameters, so they still see its scope, but what they assign is assigned in the scope that the class is in."""
+        scope = self.current_parsing_context("scope")
+        scope["assigns_to"] = scope["parent"]
+        try:
+            yield
+        finally:
+            del scope["assigns_to"]
 
     @contextmanager
     def func_manage(self, original, loc, item, is_async=False, is_stmt_lambda=False):
@@ -16679,7 +16701,7 @@ else:
                 self.name_info[name]["f_str_expr_assigned"].add((outer_loc, loc))
             # (assignments in the module's own scope, rather than to, say, the parameters of a function or lambda defined
             #  in it or the variables of a comprehension in it)
-            assigned_scope = scope["parent"] if outer_setname else self.outside_f_strs(scope)
+            assigned_scope = scope["parent"] if outer_setname else self.scope_assigned_to(scope)
             if not expr_setname and assigned_scope is not None and assigned_scope["parent"] is None:
                 self.name_info[name]["module_assigned"].add(outer_loc)
             if (
@@ -16689,7 +16711,7 @@ else:
             ):
                 scope["parent"]["all_vars"].add(name)
             elif not expr_setname:
-                var_scope = self.outside_f_strs(scope)
+                var_scope = self.scope_assigned_to(scope)
                 if var_scope["all_vars"] is not None:
                     var_scope["all_vars"].add(name)
         else:

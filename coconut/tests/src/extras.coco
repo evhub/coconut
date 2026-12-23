@@ -2845,6 +2845,17 @@ found undefined name 'न\u094dx' (use explicit '\\न\u094dx' syntax to bypass)
         # (so the defaults of a data type's fields have to get the ones of a class body that it's in from outside of it)
         in_class_body = parse_f_str('class A:\n    print(f"{(x := 1)}")\n    data B(y=x)\n')
         assert "_coconut_data_default_x_0" in in_class_body, in_class_body
+    # (as do those in the base classes and keyword arguments of a class, which can still use its type parameters)
+    setup(line_numbers=False, strict=True, target="3.8")
+    for bases_src in (
+        "class A((y := object)): pass\nprint(y)",
+        "class C:\n    class D[T](list[T], metaclass=(y := type)): pass\n    z = y",
+        "def f():\n    data D[T](x: T) from (y := list)[T]\n    return y",
+        "union U[T] from (y := list)[T]:\n    match data D(int(x)) from (z := object)\n    class E((w := object))\nprint(y, z, w)",
+    ):
+        assert parse(bases_src, "lenient"), bases_src
+    assert_raises(-> parse("class A(object if (y := int) else int):\n    x = 1\nprint(y, x)", "lenient"), CoconutStyleError, err_has="undefined name 'x'")
+    assert_raises(-> parse("class A((y => y)(int)): pass\nprint(y)", "lenient"), CoconutStyleError, err_has="undefined name 'y'")
     setup(line_numbers=False, strict=True)
 
     # forward references shouldn't hide actual errors later in the file

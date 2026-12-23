@@ -2711,7 +2711,8 @@ class Grammar(object):
             star_subscript,
         )
         class_star_subscript <<= _class_star_subscript
-        classlist = Group(
+        classlist = Forward()
+        classlist_ref = Group(
             Optional(class_function_call_tokens)
             + ~equals,  # don't match class destructuring assignment
         )
@@ -3767,7 +3768,9 @@ class Grammar(object):
                 | (unsafe_name + colon.suppress() + typedef_test + arg_comma.suppress())("type")
             )) + rparen.suppress()
         ))
-        data_inherit = Optional(keyword("from").suppress() + testlist)
+        inherit_testlist = Forward()
+        inherit_testlist_ref = testlist
+        data_inherit = Optional(keyword("from").suppress() + inherit_testlist)
         # (assemble_data gives the first statement of a complex body its line number)
         data_suite = Group(
             colon.suppress() - (
@@ -3817,7 +3820,7 @@ class Grammar(object):
             + keyword("data").suppress()
             + classname
             + Optional(type_params, default=())
-            + Optional(keyword("from").suppress() + testlist, default="")
+            + Optional(keyword("from").suppress() + inherit_testlist, default="")
             + colon.suppress()
             - newline.suppress()
             - indent.suppress()
@@ -3841,7 +3844,7 @@ class Grammar(object):
             + classname
             + Optional(type_params, default=())
             + data_args
-            + Optional(keyword("from").suppress() + testlist, default="")
+            + Optional(keyword("from").suppress() + inherit_testlist, default="")
             + data_suite
         )
         # (which, as for match_datadef, is only tried after union_data_variant, and only takes
@@ -3854,7 +3857,7 @@ class Grammar(object):
             + classname
             + Optional(type_params, default=())
             + match_data_args
-            + Optional(keyword("from").suppress() + testlist, default="")
+            + Optional(keyword("from").suppress() + inherit_testlist, default="")
             + data_suite
         )
         union_class_variant = Forward()
@@ -3875,7 +3878,7 @@ class Grammar(object):
             + keyword("union").suppress()
             + classname
             + Optional(type_params, default=())
-            + Optional(keyword("from").suppress() + testlist, default="")
+            + Optional(keyword("from").suppress() + inherit_testlist, default="")
             + colon.suppress()
             - union_body
         )
