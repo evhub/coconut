@@ -134,7 +134,7 @@ def format_code(
     line_length: Optional[int] = None,
     line_ranges: Optional[Iterable[Tuple[int, int]]] = None,
 ) -> Text:
-    """Format Coconut code (as with coconut --format), splitting lines that are line_length (default 120) characters
+    """Format Coconut code (as with coconut --format), splitting lines that are line_length (default 90) characters
     or longer where possible, and raising CoconutSyntaxError if it doesn't compile. If line_ranges is given, as
     (first, last) pairs of line numbers (counting from 1), only the statements on those lines are formatted."""
     ...

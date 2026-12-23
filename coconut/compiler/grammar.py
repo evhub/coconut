@@ -1800,8 +1800,9 @@ class Grammar(object):
         partial_arr_concat = attach(partial_arr_concat_tokens, partial_arr_concat_handle)
 
         # we include (var)arg_comma to ensure the pattern matches the whole arg
-        arg_comma = comma | fixto(FollowedBy(rparen), "")
-        setarg_comma = arg_comma | fixto(FollowedBy(colon), "")
+        #  (and leave out trailing commas, which Python only allows after *args, **kwargs, and keyword-only arguments on 3.6+)
+        arg_comma = comma + ~rparen | fixto(Optional(comma) + FollowedBy(rparen), "")
+        setarg_comma = comma + ~(rparen | colon) | fixto(Optional(comma) + FollowedBy(rparen | colon), "")
         typedef_ref = setname + colon.suppress() + typedef_test + arg_comma
         # *args: *Ts (PEP 646) and **kwargs: **TD (PEP 692)
         star_unpack_typedef_ref = star.suppress() + typedef_test

@@ -7570,8 +7570,8 @@ class TestShell(unittest.TestCase):
         format_dir = tempfile.mkdtemp()
         try:
             long_file = os.path.join(format_dir, "long.coco")
-            long_code = "result = some_function(argument_number_one, argument_number_two, argument_number_three, x)\n"
-            split_code = "result = some_function(\n    argument_number_one, argument_number_two, argument_number_three, x\n)\n"
+            long_code = "value = some_function(argument_number_one, argument_number_two, argument_number_three, x)\n"
+            split_code = "value = some_function(\n    argument_number_one, argument_number_two, argument_number_three, x\n)\n"
 
             def format_long_file_with(cmd, expected, **kwargs):
                 with univ_open(long_file, "w") as f:
@@ -7580,7 +7580,7 @@ class TestShell(unittest.TestCase):
                 with univ_open(long_file, "r") as f:
                     assert f.read() == expected
 
-            # lines are split when they're longer than 120 characters by default, or than --line-length
+            # lines are split when they're 90 characters or longer by default, or --line-length
             format_long_file_with(call_python, long_code, args=["-m", "coconut.formatter"])
             format_long_file_with(call_python, split_code, args=["-m", "coconut.formatter", "--line-length", "88"])
             format_long_file_with(call_coconut, split_code, more_args=["--no-write", "--format", "--line-length=88"])
@@ -7591,7 +7591,7 @@ class TestShell(unittest.TestCase):
                 check_errors=False,
                 expect_retcode=2,
             )
-            # or than the line-length in the project's [tool.coconut] configuration (unless --line-length says otherwise)
+            # or the line-length in the project's [tool.coconut] configuration (unless --line-length says otherwise)
             with univ_open(os.path.join(format_dir, "pyproject.toml"), "w") as config_file:
                 config_file.write("[tool.coconut]\nline-length = 88\n")
             format_long_file_with(call_python, split_code, args=["-m", "coconut.formatter"])
