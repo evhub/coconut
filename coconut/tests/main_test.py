@@ -2740,6 +2740,8 @@ type Tree = Leaf | Node
 class Box:
     def __init__(self, val: int) -> None:
         self.val = val
+data Wrap[T](val: T)
+data Empty()
 
 # results
 case def result:
@@ -2873,6 +2875,11 @@ case def generic_body[T, K, V]:
         def apply(x: T) -> str = func(x)
         ys: List[T] = xs
         return [apply(x) for x in ys]
+case def fields_of_some:
+    type(x: Empty | Leaf | Node | List[int] | (int; str)) -> object
+    case([a, b, *_]) = (a, b)
+    case([a] + rest) = (a, rest)
+    case(x) = x
 
 # kinds of functions
 case def gen:
@@ -3003,6 +3010,36 @@ case def earlier_first:
     type(x: object) -> object
     case(Box() as box) = box.val
     case(x) = x
+case def by_items:
+    type(x: List[int]) -> int
+    type(x: List[str]) -> str
+    type(x: List[Leaf]) -> Leaf
+    case([0, *_]) = 1
+    case(["a", x]) = x
+    case([Leaf(1) as x] + _) = x
+    case([x] + _) = x
+case def by_items_left:
+    type(x: Optional[List[int]]) -> str
+    type(x: List[str]) -> bytes
+    case([int(_), *_]) = "a"
+    case([_, *_]) = b"b"
+case def by_field:
+    type(x: Wrap[str]) -> str
+    type(x: Wrap[int]) -> int
+    case(Wrap(str(x))) = x
+    case(Wrap(x)) = x
+case def by_mapping:
+    type(x: Dict[str, int]) -> str
+    type(x: Dict[str, str] | None) -> bytes
+    case({"a": int(_), **_}) = "a"
+    case({"a": _, **_}) = b"b"
+    case(_) = b"c"
+case def by_sequence_err:
+    type(x: Sequence[int]) -> str
+    type(x: int) -> bytes
+    case([x, _]) = x  # ERR
+    case([*_]) = b"a"  # ERR
+    case(int(_)) = "b"  # ERR
 case def for_all_err:
     type(x: int) -> int
     type(x: str) -> str

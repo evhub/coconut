@@ -33,7 +33,8 @@ type for the parameter doesn't have anything to do with that class (which type c
 both), and _coconut.match_must_be_first makes it unreachable for one that comes after another signature that already takes it
 (or a match statement does the same; see case_checks_code). A case that finds out which signature it's for in some other way,
 such as with a function that it calls in its guard, isn't checked, and neither are those after it that could then only be for
-some of the signatures (see SignatureSeparator.get_reach).
+some of the signatures (see SignatureSeparator.get_reach). The same goes for one that finds that out from something in an
+argument (see SignatureSeparator.unsure_conds).
 """
 
 # -----------------------------------------------------------------------------------------------------------------------
@@ -82,6 +83,9 @@ from coconut.compiler.exhaustiveness import (
 # what the parameters of the type signatures are called while the variables of the cases get renamed
 param_prefix = reserved_prefix + "_param_"
 param_regex = lazy_regex(r"\b" + param_prefix + r"(\w+)", re.U)
+
+# getting an item of what a sequence pattern matches
+index_regex = lazy_regex(r"(?<!\))\[-?[0-9]+\]")
 
 # what type checkers see as an Any, and one that they can't narrow
 any_value = "_coconut_sentinel"
@@ -332,6 +336,17 @@ def is_class_like(tokens):
     return any(kind in tokens for kind in ("infix", "isinstance_is", "is", "const", "data", "class", "data_or_class"))
 
 
+# what needed_types gives for a sequence pattern
+sequence_need = ("class", "_coconut.abc.Sequence")
+
+# {generic class that needed_types gives: (start of the code that checks whether a type is one of it, the most common classes that
+#  inherit from it, for the types that are only sometimes one)}
+generic_fits = {
+    "_coconut.abc.Sequence": ("_coconut.sequence_fits(", ("_coconut.list", "_coconut.tuple")),
+    "_coconut.abc.Mapping": ("_coconut.mapping_fits(", ("_coconut.dict",)),
+}
+
+
 def needed_types(tokens):
     """Get [("class" or "value", what everything that the given pattern matches is an instance of, or is, one of), ...], or None
     if it isn't known to be."""
@@ -352,7 +367,7 @@ def needed_types(tokens):
                 return needs
         return None
     if "sequence" in tokens or "implicit_tuple" in tokens or "star" in tokens:
-        return [("class", "_coconut.abc.Sequence")]
+        return [sequence_need]
     if "dict" in tokens:
         return [("class", "_coconut.abc.Mapping")]
     if "string_sequence" in tokens:
@@ -554,6 +569,10 @@ class CaseChecks(object):
                 names.append(name)
         return names
 
+    def checks_inside(self, item):
+        """Whether this case checks anything about part of the given thing that it matches."""
+        return any(pos[0] == item and len(pos) > 1 for checks in (self.checks, self.any_of_checks) for pos in checks)
+
     def might_be_handled(self, pos, earlier, uses_field=lambda field: False, only_fields=False):
         """Whether the given CaseChecks of the earlier cases might handle everything that's of some type for the given thing (unless
         only_fields), or for any of its fields that uses_field is true for, without type checkers knowing that."""
@@ -618,7 +637,7 @@ def checked_name_regex(name):
 
 class CaseCode(object):
     """The code that shows type checkers what the patterns of a case bind for a type signature of the case def."""
-    __slots__ = ("items", "matches", "conds", "conds_comment", "binds", "aliases", "own_names", "names", "unknown_names", "pre", "setup", "handles_all", "checks")
+    __slots__ = ("items", "matches", "conds", "conds_comment", "index_comment", "binds", "aliases", "own_names", "names", "unknown_names", "pre", "setup", "handles_all", "checks")
 
     def __init__(self):
         # [(what's matched, or None if that isn't known, [("class" or "value", what the case needs it to be one of), ...] or None,
@@ -629,6 +648,7 @@ class CaseCode(object):
         # below Python 3.10, conditions for what the patterns match instead, and a comment for them
         self.conds = []
         self.conds_comment = ""
+        self.index_comment = ""
         # [(name, what to bind it to), ...], and the same for the ones that are just a parameter, which any guard has to use
         #  instead of the name, since checking the name wouldn't tell type checkers anything about the parameter
         self.binds = []
@@ -722,6 +742,9 @@ def make_case_code(matcher, bound_args, takes_all, guard, body, param_types, ear
             if translator.compares and comp.use_mypy_types and not code.conds_comment:
                 # (with --strict-equality, MyPy reports comparing something to what its type says that it can't be)
                 code.conds_comment = "  " + comp.wrap_comment(" type: ignore[comparison-overlap, unused-ignore]")
+            elif translator.indexes and not comp.use_mypy_types and not code.index_comment:
+                # (Pyright doesn't narrow data types on how many fields they have, so it reports the ones that don't have enough)
+                code.index_comment = "  " + comp.wrap_comment(" pyright: ignore[reportGeneralTypeIssues]")
             code.setup += translator.setup
             code.binds += translator.binds
             code.handles_all = code.handles_all and translator.exact
@@ -790,6 +813,8 @@ class ConditionMaker(object):
         self.exact = True
         # whether any of them compare something to a constant
         self.compares = False
+        # whether any of what's matched is an item of a sequence
+        self.indexes = False
 
     def bind(self, name, item):
         """Bind a name."""
@@ -864,6 +889,7 @@ class ConditionMaker(object):
             translator.match(match, item)
             self.exact = self.exact and translator.exact
             self.compares = self.compares or translator.compares
+            self.indexes = self.indexes or translator.indexes
             if not translator.conds:
                 return
             alternatives.append(" and ".join(translator.conds))
@@ -894,12 +920,7 @@ class ConditionMaker(object):
                 pass
             elif fields is None and item != any_item and not ("class" in tokens and is_data_type):
                 field_item = fields_func + "(" + cls_name + ")(" + item + ")[" + str(i) + "]"
-                if "var" not in match:
-                    # (type checkers can only narrow a name)
-                    field_var = self.comp.get_temp_var("case_item")
-                    self.setup += field_var + " = " + field_item + "\n"
-                    field_item = field_var
-                self.match(match, field_item)
+                self.match_part(match, field_item)
             else:
                 self.exact = False
         for name, (match, _) in name_matches.items():
@@ -908,6 +929,14 @@ class ConditionMaker(object):
             # (type checkers would report an attribute that they don't know about)
             elif "var" not in match:
                 self.exact = False
+
+    def match_part(self, tokens, item):
+        """Translate the given pattern, which matches something that type checkers can't, or can't always, narrow without a name."""
+        if "var" not in tokens:
+            item_var = self.comp.get_temp_var("case_item")
+            self.setup += item_var + " = " + item + "\n"
+            item = item_var
+        self.match(tokens, item)
 
     def match_sequence(self, tokens, item):
         """Translate a sequence pattern."""
@@ -919,14 +948,15 @@ class ConditionMaker(object):
         # (sequence patterns only still match strings with a deprecation warning)
         self.check(item, "_coconut.isinstance({item}, _coconut.abc.Sequence) and not _coconut.isinstance({item}, (_coconut.str, _coconut.bytes))".format(item=item))
         num_elems = len(before) + len(after)
+        self.indexes = self.indexes or num_elems > 0
         if capture is None:
             self.check(item, "_coconut.len(" + item + ") == " + str(num_elems))
         elif num_elems:
             self.check(item, "_coconut.len(" + item + ") >= " + str(num_elems))
         for i, match in enumerate(before):
-            self.match(match, item + "[" + str(i) + "]")
+            self.match_part(match, item + "[" + str(i) + "]")
         for i, match in enumerate(after):
-            self.match(match, item + "[" + str(i - len(after)) + "]")
+            self.match_part(match, item + "[" + str(i - len(after)) + "]")
         if capture is not None:
             capture = strip_parens(capture)
             if "var" in capture and seq_type in ("(", "["):
@@ -943,16 +973,27 @@ class ConditionMaker(object):
 def case_code_blocks(code):
     """Get the code for a CaseCode: (code that goes before the case, [the header of each block that it goes in, from the outermost
     to the innermost], code that goes in those before the code of the case)."""
+    def add_comments(lines):
+        """Add conds_comment to the lines that check something, and index_comment to those that get an item of something."""
+        if not code.conds_comment and not code.index_comment:
+            return lines
+        return "".join(
+            line
+            + (code.conds_comment if line.startswith(("if ", "assert ")) else "")
+            + (code.index_comment if index_regex.search(line) else "")
+            + "\n" for line in lines.splitlines()
+        )
+
     headers = []
     for item, pattern in code.matches:
         headers += ["match " + item + ":\n", "case " + pattern + ":\n"]
     conds = code.conds + ([] if code.handles_all else [unknown_cond])
     if conds:
-        headers.append("if " + " and ".join(conds) + ":" + code.conds_comment + "\n")
+        headers.append(add_comments("if " + " and ".join(conds) + ":\n"))
     before = ""
     if code.unknown_names:
         before += " = ".join(code.unknown_names) + " = " + any_value + "\n"
-    before += code.setup + "".join(name + " = " + item + "\n" for name, item in code.binds)
+    before += add_comments(code.setup + "".join(name + " = " + item + "\n" for name, item in code.binds))
     return code.pre, headers, before
 
 
@@ -1000,13 +1041,7 @@ class SignatureSeparator(object):
         for item, (type_code, type_text), needs, _ in items:
             cls_names = [need_class(*need) for need in needs or ()]
             if type_code is not None and cls_names and None not in cls_names and not all(cls_name == type_text for cls_name in cls_names):
-                checks.append(("match_must_fit", " or ".join(
-                    "_coconut.class_fits({param}, {cls_name}) or _coconut.value_fits(_coconut.exact_instance({cls_name}), {value})".format(
-                        param=exact_type(type_code),
-                        value=type_value(type_code),
-                        cls_name=cls_name,
-                    ) for cls_name in cls_names
-                )))
+                checks.append(("match_must_fit", could_fit(type_code, needs)))
             if item is not None and is_param(item) and any(self.guards[other_ind] is not None for other_ind in self.sig_codes[sig_ind] if other_ind < case_ind):
                 checks.append(("nothing_left", item))
         for other_ind in range(sig_ind):
@@ -1016,7 +1051,45 @@ class SignatureSeparator(object):
                     if not conds:
                         return None
                     checks.append(("match_must_be_first", " and ".join(conds)))
+        for other_ind in range(len(self.sig_codes)):
+            if other_ind != sig_ind and case_ind in self.sig_codes[other_ind]:
+                conds = self.unsure_conds(case_ind, sig_ind, items, self.get_items(case_ind, other_ind))
+                if conds is not None:
+                    if not conds:
+                        return None
+                    checks.append(("match_must_be_first", "_coconut.maybe_fits(" + " and ".join(conds) + ")"))
         return tuple(checks)
+
+    def unsure_conds(self, case_ind, sig_ind, items, other_items):
+        """Get the conditions for the given case, which has the given items for the given signature, to be able to get what's for
+        another signature, for which it has other_items, if whether it does depends on what's inside of an argument, as in
+        'case([int(x)])' for both a List[int] and a List[str], or 'case([x])' after that, or None if it doesn't. Type checkers can
+        only follow some of that, so they could think that it gets what's only for one of the signatures for the other one too."""
+        conds = []
+        unsure_conds = []
+        is_unsure = False
+        for (item, (type_code, type_text), needs, _), (_, (other_type_code, other_type_text), _, _) in zip(items, other_items):
+            if type_text == other_type_text:
+                continue
+            elif self.sig_codes[sig_ind][case_ind].checks.checks_inside(item):
+                is_unsure = True
+            else:
+                for earlier_ind, code in self.sig_codes[sig_ind].items():
+                    if earlier_ind < case_ind and code.checks.checks_inside(item):
+                        earlier_needs = next(earlier_needs for earlier_item, earlier_needs, _ in code.items if earlier_item == item)
+                        if type_code is None or earlier_needs is None:
+                            is_unsure = True
+                        else:
+                            unsure_conds.append(could_fit(type_code, earlier_needs))
+            if needs == [sequence_need] and other_type_text in ("str", "bytes"):
+                return None
+            elif needs is not None and other_type_code is not None:
+                conds.append("(" + could_fit(other_type_code, needs) + ")")
+        if not is_unsure:
+            if not unsure_conds:
+                return None
+            conds.append("(" + " or ".join(OrderedDict.fromkeys(unsure_conds)) + ")")
+        return conds
 
     def taken_conds(self, case_ind, items, other_items):
         """Get the conditions for an earlier signature, for which the given case has other_items, to always take the calls that the
@@ -1141,6 +1214,20 @@ def need_class(kind, value):
     elif value.endswith(unwrapper):
         return "_coconut.bytes" if value.startswith("b") else "_coconut.str"
     return "_coconut.float" if "." in value else "_coconut.int"
+
+
+def could_fit(type_code, needs):
+    """Get a condition for whether something of the given type could be one of the things that needed_types returned."""
+    conds = []
+    for cls_name in OrderedDict.fromkeys(need_class(*need) for need in needs):
+        if cls_name is None:
+            conds.append("_coconut.value_fits(" + exact_type(type_code) + ", None)")
+        else:
+            fits_func, sub_cls_names = generic_fits.get(cls_name, ("_coconut.value_fits(_coconut.exact_instance(" + cls_name + "), ", ()))
+            for name in (cls_name,) + sub_cls_names:
+                conds.append("_coconut.class_fits(" + exact_type(type_code) + ", " + name + ")")
+            conds.append(fits_func + type_value(type_code) + ")")
+    return " or ".join(conds)
 
 
 def type_value(type_code):

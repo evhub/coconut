@@ -366,6 +366,21 @@ def class_fits(exact: exactly[_T_exact], cls: _t.Callable[..., _T_exact]) -> fit
     """Checks whether the type that exact is for allows any instance of the given class."""
 @_t.overload
 def class_fits(exact: object, cls: object) -> doesnt_fit: ...
+# (value_fits can't check for a generic class)
+@_t.overload
+def sequence_fits(value: None) -> doesnt_fit: ...  # type: ignore[overload-overlap]
+@_t.overload
+def sequence_fits(value: _t.Optional[_t.Sequence[object]]) -> fits:  # type: ignore[overload-overlap]
+    """Checks whether something of the type of the given value is a sequence, or could be if it isn't None."""
+@_t.overload
+def sequence_fits(value: object) -> doesnt_fit: ...
+@_t.overload
+def mapping_fits(value: None) -> doesnt_fit: ...  # type: ignore[overload-overlap]
+@_t.overload
+def mapping_fits(value: _t.Optional[_t.Mapping[_T_exact, object]]) -> fits:  # type: ignore[overload-overlap]
+    """Checks whether something of the type of the given value is a mapping, or could be if it isn't None."""
+@_t.overload
+def mapping_fits(value: object) -> doesnt_fit: ...
 @_t.overload
 def match_must_fit(fit: doesnt_fit) -> _t.NoReturn:
     """Marks a case for a class that a type signature doesn't allow an instance of as unreachable for it."""
@@ -376,6 +391,11 @@ def match_must_be_first(fit: fits) -> _t.NoReturn:
     """Marks a case that only gets what an earlier type signature takes as unreachable for a later one."""
 @_t.overload
 def match_must_be_first(fit: object) -> None: ...
+@_t.overload
+def maybe_fits(fit: doesnt_fit) -> doesnt_fit:  # type: ignore[overload-overlap]
+    """Whether any of what a type allows (if it's a union, only some of that might) fits."""
+@_t.overload
+def maybe_fits(fit: object) -> fits: ...
 @_t.overload
 def misfit(fit: doesnt_fit) -> fits:  # type: ignore[overload-overlap]
     """Whether match_must_fit would mark a case as unreachable."""
