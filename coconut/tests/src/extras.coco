@@ -9262,6 +9262,14 @@ def test_typecheck_messages() -> bool:
         ('"_coconut_op_U2295" is unknown import symbol and "_coconut_op_U24_U24" is not defined', '"(\u2295)" is unknown import symbol and "($$)" is not defined'),
         ('Name "ops._coconut_op_U70_U6c_U75_U73" is not defined  [name-defined]', 'Name "ops.(plus)" is not defined  [name-defined]'),
         ('"my_coconut_op_U24" and "_coconut_op_" and "_coconut_op_Uzz"', '"my_coconut_op_U24" and "_coconut_op_" and "_coconut_op_Uzz"'),
+        # (as are the variables of where blocks and of the cases of case defs, and type parameters below Python 3.12)
+        ('"_coconut_where_x_0" is unbound', '"x" is unbound'),
+        (
+            'Argument of type "Literal[1]" cannot be assigned to parameter "y" of type "_coconut_typevar_T_12@g" in function "_coconut_where_go_1"\n  Type "Literal[1]" is not assignable to type "_coconut_typevar_T_12@g"',
+            'Argument of type "Literal[1]" cannot be assigned to parameter "y" of type "T@g" in function "go"\n  Type "Literal[1]" is not assignable to type "T@g"',
+        ),
+        ('Name "_coconut_case_my_name_1_0" is used before definition  [used-before-def]', 'Name "my_name_1" is used before definition  [used-before-def]'),
+        ('"_coconut_case_match_to_0" and "_coconut_where_" and "my_coconut_where_x_0"', '"_coconut_case_match_to_0" and "_coconut_where_" and "my_coconut_where_x_0"'),
         # (the exhaustiveness checks are rewritten entirely, including the explanation after the first line)
         (
             'Argument of type "UnhandledUnionVariants[Square | Rect]" cannot be assigned to parameter "leftover" of type "ExhaustiveMatch" in function "match_must_handle_union"\n  "UnhandledUnionVariants[Square | Rect]" is not assignable to "ExhaustiveMatch"',

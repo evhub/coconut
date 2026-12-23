@@ -128,6 +128,9 @@ quoted_compose_regex = re.compile(r'"_coconut_base_compose"')
 # the name of a custom operator's function: _coconut_op, then _U and the hex code point of each of its characters,
 #  as in _coconut_op_U3c_U2b_U3e for <+>
 custom_op_regex = re.compile(r"(?<!\w)_coconut_op((?:_U[0-9a-f]+)+)\b")
+# the names that Coconut gives the variables of where blocks and of the cases of case defs, type parameters below Python 3.12,
+#  and dotted functions, as in _coconut_where_x_0 for x (but not _coconut_case_match_to_0, which is what a case matches)
+scoped_name_regex = re.compile(r"(?<!\w)_coconut_(?:where|typevar|dotted|case(?!_match_(?:to|check)_\d|_def_exhaustiveness_check_))_(\w+?)_\d+\b", re.U)
 
 # the checks that Coconut generates for type checkers to make sure that pattern-matching
 #  handles everything it has to (see coconut/compiler/exhaustiveness.py), as Pyright and MyPy report them
@@ -429,6 +432,7 @@ def clean_message(message):
         return check_message
 
     message = custom_op_regex.sub(render_custom_op, message)
+    message = scoped_name_regex.sub(r"\1", message)
     message = internal_module_regex.sub("", message)
     message = internal_scope_regex.sub(r"\1", message)
     message = rewrite_generics(message, section_regex, render_section)
