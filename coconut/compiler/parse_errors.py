@@ -3092,6 +3092,12 @@ def pattern_text_at(original, endpoint):
 pattern_end_re = lazy_regex(r"(?<![\w.])if\b|(?<![=!<>:])=(?!=)|(?<!:):(?![:=])", re.U)
 # what a pattern with an expression in it has: a view pattern's '->', an infix check's '`', or an '==' or 'is' check
 expression_in_pattern_re = lazy_regex(r"->|`|(?:\A|[(\[{,|:]|(?<![\w.])(?:and|or))[ \t\x0c]*(?:==|is\b)", re.U)
+# an '==' pattern joined with '+', where it comes first (as group 1, with its value as group 2 or 3), as in '==start + rest',
+#  or last (as group 4, with its value as group 5 or 6), as in 'rest + ==end'
+joined_equality_re = lazy_regex(
+    r"(\([ \t]*==[ \t]*([\w.]+)[ \t]*\)|==[ \t]*([\w.]+))[ \t\x0c]*\+(?!=)|\+[ \t\x0c]*(\([ \t]*==[ \t]*([\w.]+)[ \t]*\)|==[ \t]*([\w.]+))",
+    re.U,
+)
 # JavaScript's '...rest' and Rust's '..rest' and '..'
 rest_pattern_re = lazy_regex(r"(?:\A|[(\[,])[ \t\x0c]*(\.\.\.?[ \t]*([^\W\d]\w*)?)[ \t\x0c]*(?=[)\],]|\Z)", re.U)
 # a range, as in '1..5' or Rust's '1..=5'
@@ -3167,6 +3173,16 @@ def foreign_pattern_message(original, endpoint):
         when = when_match.group(1)
         example = "case n if n > 0" + (" = <result>" if in_match_expr(original, endpoint) else ":")
         return ("use 'if' instead of '" + when + "' for a case's guard (as in '" + example + "')", start + when_match.start(1), (when, "if"))
+
+    joined_match = find(joined_equality_re, 0)
+    if joined_match:
+        is_start = joined_match.group(1) is not None
+        value = joined_match.group(2) or joined_match.group(3) if is_start else joined_match.group(5) or joined_match.group(6)
+        return (
+            "a '==' pattern can't be joined to others with '+' (to match a string that " + ("starts" if is_start else "ends") + " with the value of '" + value
+            + "', use a guard, as in '" + (header or "case ") + "s if s." + ("starts" if is_start else "ends") + "with(" + value + ")" + close + "')",
+            start + joined_match.start(1 if is_start else 4),
+        )
 
     # (which can have an expression, comprehension, or guard in it, if this isn't really a case or function)
     if expression_in_pattern_re.search(text) or re.search(r"(?<![\w.])(?:if|for)\b", text):

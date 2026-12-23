@@ -901,6 +901,8 @@ duplicate data field 'x' (line 1)
         ("_ + [a b] = [0, 1, 2, 3]", "expected ',' between patterns"),
         ("match xs:\n    case x :: rest:\n        pass", "the patterns on both sides of '::' are names, but one of them has to be a sequence pattern in brackets (to match the first item, use '[x] :: rest') (line 2)"),
         ("def f(h + t) = h", "the patterns on both sides of '+' are names, but one of them has to be a sequence pattern in brackets (to match the first item, use '[h] + t')"),
+        ("match x:\n    case ==start + rest:\n        pass", "a '==' pattern can't be joined to others with '+' (to match a string that starts with the value of 'start', use a guard, as in 'case s if s.startswith(start)') (line 2)"),
+        ("def f(rest + (==end)) = rest", "a '==' pattern can't be joined to others with '+' (to match a string that ends with the value of 'end', use a guard, as in 'def f(s if s.endswith(end))')"),
         ("match x :: rest in xs:\n    print(x)", "use '[x] :: rest') (line 1)"),
         ("x :: rest = xs", "use '[x] :: rest')"),
         ("x = [a] + rest = xs", "only names, attributes, indexes, and tuples or lists of them can be chained in an assignment (to bind a name and destructure with a pattern at once, use an 'and' pattern, as in 'x and [a] + rest = ...') (line 1)"),
