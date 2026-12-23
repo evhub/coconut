@@ -14807,7 +14807,7 @@ __annotations__["{name}"] = {annotation}
         """Compile a match expression into a case block that does set_result (an assignment or a return) on the result of whichever
         case matches, after first_stmt and followed by final_stmt. If it's the result of a case of another match expression, outer_where_names
         are the names that the where blocks of the match expressions that it's in bind. If put_in is given, it's the header of a
-        block to put everything other than final_stmt in, for a match expression without a where block."""
+        block to put everything other than final_stmt in, which first_stmt then can't use the names from any where block in."""
         item, cases, default, where = self.split_match_expr_tokens(tokens)
         nested = outer_where_names is not None
         where_names = (outer_where_names or ()) + (() if where is None else tuple(where[0].split()))
@@ -14878,7 +14878,9 @@ __annotations__["{name}"] = {annotation}
         if where is not None:
             where_init = "".join(where[1:])
             out = self.back_to_last_line_number(out, original, loc, code_before=where_init)
-            return first_stmt + self.add_where_block(original, loc, where[0].split(), where_init, final_stmt, value_code=out)
+            if put_in is not None:
+                first_stmt, where_init = "", first_stmt + where_init
+            return first_stmt + self.add_where_block(original, loc, where[0].split(), where_init, final_stmt, value_code=out, put_in=put_in)
         out = first_stmt + out
         if put_in is not None:
             out = put_in + self.wrap_loc(original, loc) + "\n" + openindent + out + closeindent
@@ -14970,8 +14972,9 @@ __annotations__["{name}"] = {annotation}
         #  does anything; class_temp_vars_proc is what keeps the variables from being part of the class)
         put_in = None
         class_header = self.enclosing_class_header(original)
-        # (the annotation could use the names that a where block binds)
-        if self.split_match_expr_tokens(tokens[2:])[-1] is not None:
+        where = self.split_match_expr_tokens(tokens[2:])[-1]
+        # (type checkers have to see what a where block binds if the annotation, which could be a string, uses it)
+        if where is not None and not set(where[0].split()).isdisjoint(word_regex.findall(self.reformat(typedef, ignore_errors=True))):
             pass
         elif "NamedTuple" in class_header:
             put_in = "if True: " + self.type_ignore_comment()
@@ -16376,13 +16379,16 @@ else:
             )
         return self.add_where_block(original, loc, where_assigns, where_init, where_final)
 
-    def add_where_block(self, original, loc, where_assigns, where_init, main_stmt, value_code=""):
+    def add_where_block(self, original, loc, where_assigns, where_init, main_stmt, value_code="", put_in=None):
         """Put where_init, the code of a where block that binds the names in where_assigns, before the code of the statement
         it's for, with its variables renamed in both. value_code is any code that gets the value for main_stmt, everything in
-        which uses the block's variables, even if it assigns to them too (as an assignment expression in main_stmt does)."""
-        out = where_init + value_code + main_stmt
+        which uses the block's variables, even if it assigns to them too (as an assignment expression in main_stmt does).
+        If put_in is given, it's the header of a block to put everything other than main_stmt in."""
+        block_start, block_end = "", ""
+        if put_in is not None:
+            block_start, block_end = put_in + self.wrap_loc(original, loc) + "\n" + openindent, closeindent
         if not where_assigns:
-            return out.replace(where_target_prefix, "")
+            return (block_start + where_init + value_code + block_end + main_stmt).replace(where_target_prefix, "")
 
         parts = [self.process_deferred_code(part) for part in (where_init, value_code, main_stmt)]
 
@@ -16392,7 +16398,8 @@ else:
         # (all the code in value_code can be seen now, so this is where the marks for the names of cases in it are handled)
         parts[1] = separate_case_names(self, parts[1], **scope_kwargs)
         renamer = WhereRenamer(self, where_assigns, **scope_kwargs)
-        out = "".join(renamer.rename(*parts, get_new_name=lambda name: self.get_temp_var(("where", name), loc)))
+        where_init, value_code, main_stmt = renamer.rename(*parts, get_new_name=lambda name: self.get_temp_var(("where", name), loc))
+        out = block_start + where_init + value_code + block_end + main_stmt
 
         # keep the final newline outside of the passthrough so that the next statement
         #  starts on its own line (otherwise e.g. a following function definition breaks)
