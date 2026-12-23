@@ -373,11 +373,12 @@ class _coconut{object}:{COMMENT.EVERYTHING_HERE_MUST_BE_COPIED_TO_STUB_FILE}
             return _coconut.property(data_field_get, doc="Alias for field number %d" % (index,))
         return _coconut.tuple(field_getter(index) for index in _coconut.range(num_fields))
     @staticmethod
-    def data_star_field_getter(index):
+    def data_star_field_getter(index, name):
         """The property for the starred field of a data type, which is all the elements of the tuple of its fields from the given index on."""
         field_slice = _coconut.slice(index, None)
         def data_star_field_get(self):
             return _coconut_tuple_getitem(self, field_slice)
+        data_star_field_get.__name__ = _coconut_py_str(name){COMMENT.which_the_error_for_assigning_to_the_field_shows}
         return _coconut.property(data_star_field_get, doc="Alias for all the fields from field number %d on" % (index,))
     @staticmethod
     def match_must_be_total(unhandled):
@@ -675,16 +676,19 @@ _coconut_CoconutWarning = CoconutWarning
 class MatchError(_coconut_baseclass, Exception):
     """Pattern-matching error. Has attributes .pattern, .value, and .message."""{COMMENT.no_slots_to_allow_setattr_below}
     max_val_repr_len = 500
-    _coconut_shared_version = 1
-    def __init__(self, pattern=None, value=None):
+    _coconut_shared_version = 2
+    def __init__(self, pattern=None, value=None, _unmatched_kwargs=()):
         self.pattern = pattern
         self.value = value
+        self._unmatched_kwargs = _coconut.tuple(_unmatched_kwargs)
         self._message = None
     @property
     def message(self):
         if self._message is None:
             val_repr = _coconut.repr(self.value)
             self._message = "pattern-matching failed for %s in %s" % (_coconut.repr(self.pattern), val_repr if _coconut.len(val_repr) <= self.max_val_repr_len else val_repr[:self.max_val_repr_len] + "...")
+            if self._unmatched_kwargs:
+                self._message += " (unmatched keyword arguments: " + ", ".join(self._unmatched_kwargs) + ")"
             _coconut.Exception.__init__(self, self._message)
         return self._message
     def __repr__(self):
@@ -697,7 +701,7 @@ class MatchError(_coconut_baseclass, Exception):
         self.message
         return _coconut.Exception.__unicode__(self)
     def __reduce__(self):
-        return (self.__class__, (self.pattern, self.value), {lbrace}"_message": self._message{rbrace})
+        return (self.__class__, (self.pattern, self.value), {lbrace}"_message": self._message, "_unmatched_kwargs": self._unmatched_kwargs{rbrace})
     def __setstate__(self, state):
         _coconut_baseclass.__setstate__(self, state)
         if self._message is not None:
@@ -707,11 +711,11 @@ class _coconut_base_FunctionMatchError(MatchError):
     """Base class for the MatchErrors that the patterns of an addpattern function raise when they don't match.
 
     Each pattern that doesn't match raises one, so these skip MatchError.__init__ (which would make every
-    one of them slower to raise) and only fill in .pattern and .value from .args when they're needed."""
+    one of them slower to raise) and only fill in .pattern and .value (and _unmatched_kwargs) from .args when they're needed."""
     __init__ = _coconut.Exception.__init__
     def __getattr__(self, name):
-        if name in ("pattern", "value", "_message"):
-            {_coconut_}MatchError.__init__(self, *self.args[:2])
+        if name in ("pattern", "value", "_message", "_unmatched_kwargs"):
+            {_coconut_}MatchError.__init__(self, *self.args[:3])
         # (not object.__getattribute__, which on Python 2 is that of Coconut's own object class, which PyPy only lets take instances of it)
         return _coconut.Exception.__getattribute__(self, name)
 _coconut_tuple, _coconut_MethodType, _coconut_BuiltinFunctionType, _coconut_functools_partial = _coconut.tuple, _coconut.types.MethodType, _coconut.types.BuiltinFunctionType, _coconut.functools.partial{COMMENT.faster_to_look_up_in_the_functions_below_which_run_for_every_tail_call}

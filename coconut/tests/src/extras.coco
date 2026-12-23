@@ -5561,7 +5561,7 @@ match a.b:
             raise _coconut.NotImplementedError()
 else:
     _coconut_data_fields_D = _coconut.typing.NamedTuple("D", [("a", 'int'), ("b", 'str'), ("rest", '_coconut.typing.Tuple[float, ...]')])
-    _coconut_data_fields_D.rest = _coconut.data_star_field_getter(2)
+    _coconut_data_fields_D.rest = _coconut.data_star_field_getter(2, "rest")
 class D(_coconut_data_fields_D):
     __slots__ = ()
     _coconut_is_data = True
@@ -5581,7 +5581,7 @@ class D(_coconut_data_fields_D):
             raise _coconut.NotImplementedError()
 else:
     _coconut_data_fields_S = _coconut.collections.namedtuple("S", ('xs',))
-    _coconut_data_fields_S.xs = _coconut.data_star_field_getter(0)
+    _coconut_data_fields_S.xs = _coconut.data_star_field_getter(0, "xs")
 class S(_coconut_data_fields_S):
 """ in parse("data S(*xs)", "lenient")
     assert "class _coconut_data_fields_V(_coconut.typing.Tuple['_coconut.typing.Any', _coconut.typing.Unpack[_coconut.typing.Tuple['_coconut.typing.Any', ...]]], _coconut.data_fields):\n        __match_args__ = ('a',)\n        def __new__(cls, a: '_coconut.typing.Any', *rest: '_coconut.typing.Any'):" in parse("data V(a, *rest)", "lenient")
@@ -5597,12 +5597,12 @@ class S(_coconut_data_fields_S):
     assert """else:
     class _coconut_data_fields_G(_coconut.typing.NamedTuple("G", [("a", 'int'), ("rest", '_coconut.typing.Tuple[_coconut_typevar_A_0, ...]')]), _coconut.typing.Generic[_coconut_typevar_A_0]):
         __slots__ = ()
-    _coconut_data_fields_G.rest = _coconut.data_star_field_getter(1)
+    _coconut_data_fields_G.rest = _coconut.data_star_field_getter(1, "rest")
 class G(_coconut_data_fields_G[_coconut_typevar_A_0], _coconut.typing.Generic[_coconut_typevar_A_0]):
 """ in starred_generic_data, starred_generic_data
     assert """else:
     _coconut_data_fields_U = _coconut.collections.namedtuple("U", ('xs',))
-    _coconut_data_fields_U.xs = _coconut.data_star_field_getter(0)
+    _coconut_data_fields_U.xs = _coconut.data_star_field_getter(0, "xs")
 class U(_coconut_data_fields_U, _coconut.typing.Generic[_coconut_typevar_A_0]):
 """ in parse("data U[A](*xs)", "lenient")
     # (a pattern-matching data type's star pattern is just a field)
@@ -5634,7 +5634,7 @@ class U(_coconut_data_fields_U, _coconut.typing.Generic[_coconut_typevar_A_0]):
             return self[1:]
 else:
     _coconut_data_fields_C = _coconut.typing.NamedTuple("C", [("cls", 'int'), ("count", '_coconut.typing.Tuple[str, ...]')])
-    _coconut_data_fields_C.count = _coconut.data_star_field_getter(1)
+    _coconut_data_fields_C.count = _coconut.data_star_field_getter(1, "count")
 class C(_coconut_data_fields_C, _coconut.object):
 """ in parse("data C(cls: int, *count: str)", "lenient")
     # an object base class at the end of those that a data type is given goes after everything that Coconut adds, and is left out
@@ -5871,7 +5871,7 @@ x = _coconut_where_a_0, _coconut_where_b_0, _coconut_where_c_0""" in where_submo
     assert '{"_coconut_where_T_0": lambda: _coconut_where_T_0}' in parse("def g():\n    return f where:\n        class T\n        def f(x: T) = x", "sys")
     assert """("a", '_coconut_where_T_0')""" in parse("y = D where:\n    class T\n    data D(a: \"T\")", "sys")
     # (and what else says what a name was, like the errors for pattern-matching functions, still does)
-    assert "'match def f([x]) = x', _coconut_match_args)" in parse("y = f([1]) where:\n    match def f([x]) = x", "sys")
+    assert "'match def f([x]) = x', _coconut_match_args, _coconut_match_kwargs)" in parse("y = f([1]) where:\n    match def f([x]) = x", "sys")
     # nonlocal reaches the variables of a where statement at the top level of a module, where they're globals
     where_nonlocal_compiled = parse("def f():\n    y = 1\n    x = g() where:\n        z = 2\n        def g():\n            nonlocal y, z\n            y = z = 3\n    return x", "sys")
     assert "nonlocal y, _coconut_where_z_0" in where_nonlocal_compiled, where_nonlocal_compiled
@@ -5973,7 +5973,7 @@ def f(v):
     # and each case of a case def, as well as the code around them
     case_def_line_numbers_out = parse("case def g:\n    case(0) = 1\n\n    case(_) = 2\nw = [\n    1]\n", "lenient")
     assert "if not _coconut_match_check_0:  #4 (line in Coconut source)" in case_def_line_numbers_out, case_def_line_numbers_out
-    assert "raise _coconut_FunctionMatchError('case def g:', _coconut_match_args)  #1 (line in Coconut source)" in case_def_line_numbers_out, case_def_line_numbers_out
+    assert "raise _coconut_FunctionMatchError('case def g:', _coconut_match_args, _coconut_match_kwargs)  #1 (line in Coconut source)" in case_def_line_numbers_out, case_def_line_numbers_out
     assert "w = [  #5 (line in Coconut source)\n    1,]  #6 (line in Coconut source)" in case_def_line_numbers_out, case_def_line_numbers_out
     # (and a type: ignore never ends up on a line of its own)
     assert not re.search(r"^\s*# type: ignore", parse("class H:\n    pass\ndef H.m(self, x):\n    return x\ndef H.n(self) = 1  # type: ignore\n", "lenient"), re.M)
@@ -6064,10 +6064,10 @@ def f(v):
     match_def_line_numbers_out = parse('match def f(0):\n    """doc"""\n    return (\n        1)\n\n@ident\n# c\nmatch data M(int() as y)\nz = 1\n', "lenient")
     for expected in (
         "    _coconut_FunctionMatchError = _coconut_get_function_match_error() if _coconut_pattern_calls else _coconut_MatchError  #1 (line in Coconut source)",
-        "        raise _coconut_FunctionMatchError('match def f(0):', _coconut_match_args)  #1 (line in Coconut source)",
+        "        raise _coconut_FunctionMatchError('match def f(0):', _coconut_match_args, _coconut_match_kwargs)  #1 (line in Coconut source)",
         "    return (  #3 (line in Coconut source)\n        1)  #4 (line in Coconut source)\n",
         "    __slots__ = ()  #8 (line in Coconut source)",
-        "            raise _coconut_FunctionMatchError('match data M(int() as y)', _coconut_match_args)  #8 (line in Coconut source)",
+        "            raise _coconut_FunctionMatchError('match data M(int() as y)', _coconut_match_args, _coconut_match_kwargs)  #8 (line in Coconut source)",
         "z = 1  #9 (line in Coconut source)",
     ):
         assert expected in match_def_line_numbers_out, (expected, match_def_line_numbers_out)

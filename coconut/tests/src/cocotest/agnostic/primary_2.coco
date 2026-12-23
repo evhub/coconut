@@ -2800,6 +2800,10 @@ def primary_test_2_part_4() -> bool:
     assert tuple(tsd) == (1, "a", "b")
     assert repr(tsd) == "TypedStarData(tsd_x=1, *tsd_ys=" + repr(("a", "b")) + ")"
     assert tsd._replace(tsd_ys=("c",)) == TypedStarData(1, "c")
+    tsd_any: Any = tsd
+    assert_raises(-> tsd_any._replace(tsd_z=1), TypeError, err_has="Got unexpected field names: [")
+    # (the error for assigning to the field shows its name)
+    assert type(tsd_any).tsd_ys.fget.__name__ == "tsd_ys"
     data UntypedStarData(usd_x, *usd_ys)
     assert UntypedStarData(1, 2, 3)._replace(usd_x=4) == UntypedStarData(4, 2, 3)
     otsd = OnlyTypedStarData(1.0, 2.0)
@@ -4225,6 +4229,20 @@ cd' == b"abcd"
     assert fme_f(0) == "zero" and fme_f(3) == "int"
     # (a float, since Python 2 shows the repr of a string with a u prefix)
     assert_raises(-> fme_f(1.5), MatchError, err_has="pattern-matching failed for 'addpattern def fme_f(int(x)) = \"int\"' in (1.5,)")
+    # (the message, but not .value, has any keyword arguments that the pattern doesn't)
+    any_fme_f: Any = fme_f
+    assert_raises(-> any_fme_f(1.5, fme_y=2), MatchError, err_has="in (1.5,) (unmatched keyword arguments: fme_y)")
+    match def fme_one(int(x), y=1) = x
+    any_fme_one: Any = fme_one
+    for fme_kwargs, fme_unmatched in (({"x": 1.5}, ""), ({"x": 1, "z": 2}, " (unmatched keyword arguments: z)"), ({"y": 2}, " (unmatched keyword arguments: y)")):
+        try:
+            any_fme_one(**fme_kwargs)
+        except MatchError as err:
+            assert err.message.endswith(" in ()" + fme_unmatched), err
+            assert err.value == ()
+            assert pickle_round_trip(err).message == err.message
+        else:
+            assert False, fme_kwargs
     FME: type[MatchError] = getattr(fme_f, "FunctionMatchError")
     fme = FME("def fme_f(0)", (5,))
     assert isinstance(fme, MatchError)

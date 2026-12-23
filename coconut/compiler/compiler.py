@@ -9120,7 +9120,7 @@ if TYPE_CHECKING:
 
         matching = matcher.out()
         # (the error shows the data line, rather than the first decorator's line)
-        pattern_error = self.pattern_error(original, self.get_data_loc(original, loc, decorators), match_to_args_var, check_var, function_match_error_var)
+        pattern_error = self.match_func_error(original, self.get_data_loc(original, loc, decorators), check_var, matcher)
         # (if the patterns use the name cls, it can't also be the usual name for __new__'s first argument)
         new_cls = "_coconut_cls" if "cls" in self.get_code_names(matching) else "cls"
         new_def = handle_indentation(
@@ -10149,7 +10149,7 @@ def _asdict(self):
 def _replace(_self, **kwds):
     result = _self._make(_coconut.tuple(_coconut.map(kwds.pop, {quoted_base_args_tuple}, {self_iter})) + kwds.pop("{starred_arg}", _self.{starred_arg}))
     if kwds:
-        raise _coconut.TypeError("Got unexpected field names: " + _coconut.repr(kwds.keys()))
+        raise _coconut.TypeError("Got unexpected field names: " + _coconut.repr(_coconut.list(kwds)))
     return result
                     '''),
                 ).format(
@@ -10199,7 +10199,7 @@ def _asdict(self):
 def _replace(_self, **kwds):
     result = _self._make(kwds.pop("{arg}", {self_iter}))
     if kwds:
-        raise _coconut.TypeError("Got unexpected field names: " + _coconut.repr(kwds.keys()))
+        raise _coconut.TypeError("Got unexpected field names: " + _coconut.repr(_coconut.list(kwds)))
     return result
                     '''),
                 ).format(
@@ -10476,7 +10476,7 @@ if not TYPE_CHECKING:
                 ])
             if starred_arg is not None:
                 # (not in the data type itself, whose body doesn't define it, so annotations in it shouldn't find it)
-                runtime_def += base_name + "." + starred_arg + " = _coconut.data_star_field_getter(" + str(len(namedtuple_args) - 1) + ")\n"
+                runtime_def += base_name + "." + starred_arg + " = _coconut.data_star_field_getter(" + str(len(namedtuple_args) - 1) + ', "' + starred_arg + '")\n'
             fields_def = "".join([
                 "if TYPE_CHECKING:\n",
                 openindent, type_checking_def, closeindent,
@@ -12200,6 +12200,15 @@ raise {raise_from_var}
             return raise_stmt
         return "if " + check_var + " is False:" + ln_marker + "\n" + openindent + raise_stmt + closeindent
 
+    def match_func_error(self, original, loc, check_var, last_matcher):
+        """Construct the pattern-matching error for a pattern-matching function, given the matcher for its (last) pattern."""
+        value = match_to_args_var
+        # (matching takes keyword arguments out of match_to_kwargs_var, so what's left in it are those that the pattern doesn't
+        #  have, or all of them if the pattern has any required arguments that weren't given)
+        if not last_matcher.kwargs_bound:
+            value += ", " + match_to_kwargs_var
+        return self.pattern_error(original, loc, value, check_var, function_match_error_var)
+
     def full_match_handle(self, original, loc, tokens):
         """Process match blocks (or destructuring statements, whose stmts are None)."""
         else_suite = None
@@ -12417,8 +12426,7 @@ raise {raise_from_var}
             openindent
             + check_var + " = False\n"
             + matcher.out()
-            # we only include match_to_args_var here because match_to_kwargs_var is modified during matching
-            + self.pattern_error(original, loc, match_to_args_var, check_var, function_match_error_var)
+            + self.match_func_error(original, loc, check_var, matcher)
             + matcher.guards_for_type_checkers()
             # closeindent because the suite will have its own openindent/closeindent
             + closeindent
@@ -12894,7 +12902,7 @@ if TYPE_CHECKING:
             all_case_code = self.wrap_passthrough(all_case_code, early=True)
         after_cases = self.mark_lines_with_ln(
             after_cases.format(
-                error=self.pattern_error(original, loc, match_to_args_var, check_var, function_match_error_var),
+                error=self.match_func_error(original, loc, check_var, matchers[max(matchers)]),
             ),
             case_def_ln,
         )
