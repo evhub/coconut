@@ -462,7 +462,7 @@ if TYPE_CHECKING:
             assert_type(maybe, int)
     def matches_none(opt: int | str | None) -> None:
         if opt matches str() | None:
-            assert_type(opt, str?)
+            assert_type(opt, str | None)
         else:
             assert_type(opt, int)
 
