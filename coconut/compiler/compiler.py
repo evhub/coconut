@@ -3305,9 +3305,6 @@ class Compiler(Grammar, CompilerSettings):
                 loc = type_match.start()
                 new_code = ":type " + new_code
             old, new = (self.reformat(code, ignore_errors=True) for code in (original[loc:endpoint], new_code))
-            # ((;) is too new to require it yet, since code that uses it doesn't compile with the last stable version)
-            if new == "(;)":
-                continue
             self.strict_err(
                 "use Coconut's type syntax '{new}' rather than '{old}' (add '# NOQA' to suppress)".format(
                     new=" ".join(new.split()),

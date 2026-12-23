@@ -9657,6 +9657,7 @@ def test_annotation_typing_forms() -> bool:
         ("Opt[int]", "int?"),
         ("Union[int, str, None]", "int | str | None"),
         ("Tuple[int, str]", "(int; str)"),
+        ("Tuple[()]", "(;)"),
         ("Tuple[int]", "(int;)"),
         ("Sequence[int]", "int[]"),
         ("abc.Sequence[int]", "int[]"),
@@ -9726,8 +9727,6 @@ def test_annotation_typing_forms() -> bool:
         "def f(x: Union['A', None]) -> Union[int]: pass",
         "def f(x: Callable[[int, ...], int]) -> Callable[[*Ts], int]: pass",
         "def f(x: Callable[[()], int]): pass",
-        # (since (;) is too new to require)
-        "def f(x: Tuple[()]) -> List[Tuple[()]]: pass",
         "def f(x: Optional) -> Callable: pass",
         "def f(x: tuple[int, str]) -> int | None: pass",
         "x = cast(Optional[int], None)\ny = isinstance(x, Callable) or Sequence[int]",
