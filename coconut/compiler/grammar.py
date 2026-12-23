@@ -117,6 +117,7 @@ from coconut.compiler.util import (
     longest,
     disable_inside,
     disable_outside,
+    disable_unbracketed_inside,
     split_trailing_indent,
     split_leading_indent,
     collapse_indents,
@@ -124,6 +125,8 @@ from coconut.compiler.util import (
     disallow_keywords,
     regex_item,
     LastIndentedBlock,
+    FirstOnLine,
+    TypeExprKeyword,
     stores_loc_item,
     invalid_syntax,
     skip_to_in_line,
@@ -1905,7 +1908,9 @@ class Grammar(object):
         # for .[]
         subscript_star = Forward()
         subscript_star_ref = star
-        slicetest = Optional(test_no_chain)
+        # (a colon in a slice is always one of the slice's own, as in x[:type(y)] and x[a::await y], even where it could be the colon
+        #  that can come before a keyword)
+        slicetest = Optional(~indexing_colon + test_no_chain)
         sliceop = condense(indexing_colon + slicetest)
         # *Ts in subscripts in type annotations and class bases (compiled to Unpack[Ts] on < 3.11)
         star_subscript_ref = star.suppress() + new_namedexpr_test
@@ -1919,7 +1924,7 @@ class Grammar(object):
         subscriptlist_ref = tokenlist(subscript, comma, suppress=False, suppress_trailing=False)
 
         # for .$[]
-        slicetestgroup = Optional(test_no_chain, default="")
+        slicetestgroup = Optional(~indexing_colon + test_no_chain, default="")
         sliceopgroup = indexing_colon.suppress() + slicetestgroup
         subscriptgroup = attach(
             slicetestgroup + sliceopgroup + Optional(sliceopgroup)
@@ -2288,13 +2293,19 @@ class Grammar(object):
         type_params = Group(lbrack.suppress() + tokenlist(type_param, comma) + rbrack.suppress())
 
         type_alias_stmt = Forward()
-        type_alias_stmt_ref = keyword("type").suppress() + outer_setname + Optional(type_params) + equals.suppress() + typedef_test
+        type_alias_stmt_ref = (
+            # (a subscript without an = after it is part of a type expression, as in 'type list[int] |> f', so it shouldn't be
+            #  handled as type parameters)
+            ~regex_item(r"type\s+\w+\s*\[(?:[^\[\]]|\[(?:[^\[\]]|\[[^\[\]]*\])*\])*\]\s*(?!\s|=(?!=))")
+            + keyword("type").suppress() + outer_setname + Optional(type_params) + equals.suppress() + typedef_test
+        )
 
         await_expr = Forward()
         await_expr_ref = keyword("await").suppress() + atom_item
+        type_expr = Forward()
         await_item = (
-            # (await, or the colon that can come before it, is checked first since this is tried at every operand)
-            FollowedBy(regex_item(r":|await\b")) + await_expr
+            # (await or type, or the colon that can come before them, is checked first since this is tried at every operand)
+            FollowedBy(regex_item(r":|(?:await|type)\b")) + (await_expr | type_expr)
             | atom_item
         )
 
@@ -2307,9 +2318,8 @@ class Grammar(object):
         power_ref = exp_dubstar + ZeroOrMore(unary) + await_item + Optional(power)
         power_in_impl_call = Forward()
 
-        # (every argument starts with a word character, a backslash, or a dot, checked first since an argument is tried
-        #  after every operand that could be a function, and almost never there)
-        impl_call_arg = FollowedBy(regex_item(r"[\w\\.]")) + condense((
+        impl_call_arg = Forward()
+        unsafe_impl_call_arg = condense((
             disallow_keywords(reserved_vars) + dotted_refname
             | number
             | keyword_atom
@@ -2668,8 +2678,28 @@ class Grammar(object):
 
         unsafe_typedef_op_item = attach(base_op_item, typedef_op_item_handle)
 
-        unsafe_typedef_test, typedef_callable, _typedef_trailer, _typedef_or_expr, _typedef_tuple, _typedef_ellipsis, _typedef_op_item, _typedef_star_subscript = disable_outside(
-            test,
+        # type expressions, type <type>, where the type goes only as far as | does (as opposed to in an annotation), so that what
+        #  comes after it (such as in type int |> f or type int if x else y) is ordinary code
+        unsafe_type_expr_typedef = Forward()
+        # (type x y stays a syntax error, since it's most likely type x = y without the =)
+        no_impl_call_type_expr_typedef, _impl_call_arg = disable_unbracketed_inside(
+            unsafe_type_expr_typedef,
+            unsafe_impl_call_arg,
+        )
+        # (every argument starts with a word character, a backslash, or a dot, checked first since an argument is tried
+        #  after every operand that could be a function, and almost never there)
+        impl_call_arg <<= FollowedBy(regex_item(r"[\w\\.]")) + _impl_call_arg
+        type_expr_callable = Forward()
+        type_expr_callable_ref = (
+            Optional(keyword("async"), default="")
+            + typedef_callable_params
+            + arrow.suppress()
+            + unsafe_type_expr_typedef
+        )
+        unsafe_type_expr_typedef <<= type_expr_callable | or_expr
+
+        unsafe_typedef_test, _type_expr_typedef, typedef_callable, _typedef_trailer, _typedef_or_expr, _typedef_tuple, _typedef_ellipsis, _typedef_op_item, _typedef_star_subscript = disable_outside(
+            (test, no_impl_call_type_expr_typedef),
             unsafe_typedef_callable,
             unsafe_typedef_trailer,
             unsafe_typedef_or_expr,
@@ -2685,11 +2715,14 @@ class Grammar(object):
         typedef_ellipsis <<= _typedef_ellipsis
         typedef_op_item <<= _typedef_op_item
 
-        _typedef_test, _lambda_arrow = disable_inside(
-            unsafe_typedef_test,
+        _typedef_test, type_expr_typedef, _lambda_arrow = disable_inside(
+            (unsafe_typedef_test, _type_expr_typedef),
             unsafe_lambda_arrow,
         )
         typedef_test_ref = _typedef_test
+        # (in xonsh, a line that starts with type is a command to pass through, since type is one on Windows)
+        xonsh_type_command = Forward()
+        type_expr_ref = ~xonsh_type_command + TypeExprKeyword() + type_expr_typedef
         # (checked first since a lambda arrow is tried wherever a lambda could start and after the parameters of
         #  every lambda without a keyword, which are just names, and is almost never there)
         lambda_arrow <<= FollowedBy(regex_item(r"[=-]>|[\u21d2\u2192]")) + _lambda_arrow
@@ -2736,10 +2769,11 @@ class Grammar(object):
         )
         class_star_subscript <<= _class_star_subscript
         classlist = Forward()
-        classlist_ref = Group(
+        unchecked_classlist = Group(
             Optional(class_function_call_tokens)
             + ~equals,  # don't match class destructuring assignment
         )
+        classlist_ref = Forward()
         class_suite = suite | attach(newline, class_suite_handle)
         classdef_ref = (
             Optional(decorators, default="")
@@ -3794,7 +3828,8 @@ class Grammar(object):
             )) + rparen.suppress()
         ))
         inherit_testlist = Forward()
-        inherit_testlist_ref = testlist
+        unchecked_inherit_testlist = testlist
+        inherit_testlist_ref = Forward()
         data_inherit = Optional(keyword("from").suppress() + inherit_testlist)
         # (assemble_data gives the first statement of a complex body its line number)
         data_suite = Group(
@@ -4099,15 +4134,17 @@ class Grammar(object):
             unsafe_impl_call_ref,
         )
         impl_call_ref <<= _impl_call_ref
-        _xonsh_parser, _xonsh_exec_parser, _anything_stmt, _xonsh_command = disable_outside(
+        _xonsh_parser, _xonsh_exec_parser, _anything_stmt, _xonsh_command, _xonsh_type_command = disable_outside(
             (unsafe_xonsh_parser, unsafe_xonsh_exec_parser),
             unsafe_anything_stmt,
             unsafe_xonsh_command,
+            FirstOnLine(),
         )
         xonsh_parser = StartOfStrGrammar(_xonsh_parser)
         xonsh_exec_parser = StartOfStrGrammar(_xonsh_exec_parser)
         anything_stmt <<= _anything_stmt
         xonsh_command <<= _xonsh_command
+        xonsh_type_command <<= _xonsh_type_command
 
 # end: MAIN GRAMMAR
 # -----------------------------------------------------------------------------------------------------------------------
@@ -4145,6 +4182,12 @@ class Grammar(object):
         async_generator_yield_from_regex = lazy_compile_regex(r"\b_coconut\.async_generator\.yield_from_\(")
         stmt_lambdef_async_regex = lazy_compile_regex(r"\s*(?:(?:match|copyclosure)\s+)*async\b")
 
+        # (compiled code that defines a type alias, whose type is only evaluated later, for a type expression or type statement)
+        deferred_type_regex = lazy_compile_regex(
+            r"(?:type\s+)?(?P<type_expr>_*coconut_type_expr_\d+)\s*(?:=|\[)"
+            + r"|type\s+[^\W\d]\w*\s*(?:=|\[)"
+            + r"|[^\W\d]\w*\s*=\s*_coconut_type_alias\(",
+        )
         tco_disable_regex = lazy_compile_regex(r"\b(try\b|(async\s+)?(with\b|for\b)|while\b)")
         return_regex = lazy_compile_regex(r"\breturn\b")
 

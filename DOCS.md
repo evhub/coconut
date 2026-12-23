@@ -563,7 +563,9 @@ The style issues which will cause `--strict` to throw an error are:
 - use of backslash continuation (use [parenthetical continuation](#enhanced-parenthetical-continuation) instead)
 - Python-3.10/PEP-634-style dotted names in pattern-matching (Coconut style is to preface these with `==`), except for ones like `x.y` in a pattern that also binds `x`, where [`==x.y` can mean something else](#match)
 - use of `:` instead of `<:` to specify upper bounds in [Coconut's type parameter syntax](#type-parameter-syntax)
-- use of the forms of `typing` that [Coconut's type syntax](#enhanced-type-annotation) replaces (`Callable`, `Optional`, `Union`, fixed-length `Tuple`, `Sequence`, and `Iterable`) in type annotations and `type` statements, as in `Optional[int]` rather than `int?` (the error says what to write instead)
+- use of the forms of `typing` that [Coconut's type syntax](#enhanced-type-annotation) replaces (`Callable`, `Optional`, `Union`, fixed-length `Tuple`, `Sequence`, and `Iterable`) in type annotations, `type` statements, and [type expressions](#type-expressions), as in `Optional[int]` rather than `int?` (the error says what to write instead)
+- calls of the built-in `type` that look like [type expressions](#type-expressions), such as `type (+)` or `type (int)[]` (use `:type (+)` for the type, or `type(+)`, without the space, for the call)
+- lambdas that look like function types in the subscripts of base classes, as in `class T(Box[int -> str])` (use a [type expression](#type-expressions), as in `class T(Box[type int -> str])`)
 - ambiguous [operator implicit partials](#implicit-partial-application) whose operand binds less tightly than their operator, as in `(.%2==0)` (which means `x => x % (2==0)`; these will be a syntax error in Coconut v4)
 - unreachable code after a `return`, `raise`, `break`, or `continue` statement in the same block (other than a bare `yield` or `yield None` after a `return`, the standard way to make a function a generator)
 - `return`, `break`, or `continue` statements that exit a `finally` block, which silently swallow any exception being raised (Python 3.14 warns about these, per [PEP 765](https://peps.python.org/pep-0765/); Coconut warns about them on every target)
@@ -769,7 +771,8 @@ To explicitly annotate your code with types to be checked, Coconut supports (on 
 * [Python 3 function type annotations](https://www.python.org/dev/peps/pep-0484/),
 * [Python 3.6 variable type annotations](https://www.python.org/dev/peps/pep-0526/),
 * [Python 3.12 type parameter syntax](#type-parameter-syntax) for easily adding type parameters to classes, functions, [`data` types](#data), and type aliases,
-* Coconut's own [enhanced type annotation syntax](#enhanced-type-annotation), and
+* Coconut's own [enhanced type annotation syntax](#enhanced-type-annotation),
+* Coconut's [type expressions](#type-expressions) for using types outside of type annotations, and
 * Coconut's [protocol intersection operator](#protocol-intersection).
 
 By default, all type annotations are compiled to Python-2-compatible type comments, which means they should all work on any Python version.
@@ -2917,6 +2920,7 @@ In Coconut, the following keywords are also valid variable names:
 - `matches`
 - `operator`
 - `then`
+- `type`
 - `λ` (a [Unicode alternative](#unicode-alternatives) for `lambda`)
 
 While Coconut can usually disambiguate these two use cases, special syntax is available for disambiguating them if necessary. Note that, if what you're writing can be interpreted as valid Python 3, Coconut will always prefer that interpretation by default.
@@ -3263,7 +3267,7 @@ Furthermore, Coconut backports Python 3.14's [lazy evaluation of annotations](ht
 
 If you'd rather have your annotations stay strings, use `from __future__ import annotations`, which Coconut respects on every target. If you'd rather have them evaluated eagerly when they're defined, as Python 3.13 and earlier do by default, pass `--no-wrap-types`. On `--target 3.14` and above, Python's own lazy annotations are used, so `--no-wrap-types` does nothing.
 
-Additionally, Coconut adds special syntax for making type annotations easier and simpler to write. When inside of a type annotation or a `type` statement (see below), Coconut treats certain syntax constructs differently, compiling them to type annotations instead of what they would normally represent. Specifically, Coconut applies the following transformations:
+Additionally, Coconut adds special syntax for making type annotations easier and simpler to write. When inside of a type annotation, a `type` statement (see below), or a [type expression](#type-expressions), Coconut treats certain syntax constructs differently, compiling them to type annotations instead of what they would normally represent. Specifically, Coconut applies the following transformations:
 ```coconut
 A | B
     => typing.Union[A, B]
@@ -3296,13 +3300,13 @@ where `typing` is the Python 3.5 built-in [`typing` module](https://docs.python.
 
 `(;)` is the type of an empty tuple, as in `def f(x: str) -> (;)`, `int | (;)`, `dict[str, (;)]`, or `() -> (;)`, a function that takes no arguments and returns an empty tuple (while `(;) -> int` and `((;)) -> int` take an empty tuple as their one argument). As in Python, `()` in a type annotation is just the value `()`, which isn't a type, so Coconut warns about it (or raises an error with [`--strict`](#strict-mode)) if it's part of a type in Coconut's syntax, as in `()?` or `() -> ()`, if it's in a `|`, or if it's an annotation in a function signature that also has type annotations. Add a `# NOQA` comment to dismiss the warning.
 
-Since Coconut's syntax is the idiomatic way to write these types, [`--strict`](#strict-mode) disallows writing the `typing` forms that these compile to in type annotations and `type` statements (wherever they're imported from, including `typing_extensions` and, for `Callable`, `Sequence`, and `Iterable`, `collections.abc`), and the error says what to write instead, as in `int?` for `Optional[int]` or `(int -> str)?` for `Optional[Callable[[int], str]]`. Variadic tuples like `Tuple[int, ...]`, which have no such syntax, and uses outside of them, as in `cast(Optional[int], x)`, are fine, as is any annotation with a `# NOQA` comment.
+Since Coconut's syntax is the idiomatic way to write these types, [`--strict`](#strict-mode) disallows writing the `typing` forms that these compile to in type annotations, `type` statements, and [type expressions](#type-expressions) (wherever they're imported from, including `typing_extensions` and, for `Callable`, `Sequence`, and `Iterable`, `collections.abc`), and the error says what to write instead, as in `int?` for `Optional[int]` or `(int -> str)?` for `Optional[Callable[[int], str]]`. Variadic tuples like `Tuple[int, ...]`, which have no such syntax, and uses outside of them, as in `cast(Optional[int], x)`, are fine, as is any annotation with a `# NOQA` comment.
 
-Additionally, many of Coconut's [operator functions](#operator-functions) will compile into equivalent [`Protocol`s](https://docs.python.org/3/library/typing.html#typing.Protocol) instead when inside a type annotation or `type` statement. See below for the full list and specification.
+Additionally, many of Coconut's [operator functions](#operator-functions) will compile into equivalent [`Protocol`s](https://docs.python.org/3/library/typing.html#typing.Protocol) instead when inside a type annotation, `type` statement, or type expression. See below for the full list and specification.
 
 _Note: The transformation to `Union` is not done on Python 3.10 as Python 3.10 has native [PEP 604](https://www.python.org/dev/peps/pep-0604) support._
 
-Outside of type annotations, `type` statements, and type parameters, `|` is always Python's own operator, since Coconut can't tell whether it's between types or between, e.g., ints or sets. Using `A | B` as a type there, as in `cast(A | B, x)` or `isinstance(x, A | B)`, thus needs Python 3.10+ at runtime. On targets below 3.10, use a `type` alias (see below) or `typing.Union[A, B]` instead, or, for `isinstance` and `issubclass`, a tuple of the types, as in `isinstance(x, (A, B))`. Coconut warns about `A | B` as the type in a call of `cast`, `isinstance`, or `issubclass` when compiling for such targets.
+Outside of type annotations, `type` statements, [type expressions](#type-expressions), and type parameters, `|` is always Python's own operator, since Coconut can't tell whether it's between types or between, e.g., ints or sets. Using `A | B` as a type there, as in `cast(A | B, x)` or `isinstance(x, A | B)`, thus needs Python 3.10+ at runtime. On targets below 3.10, use a type expression instead, as in `cast(type A | B, x)`, or, for `isinstance` and `issubclass`, a tuple of the types, as in `isinstance(x, (A, B))`. Coconut warns about `A | B` as the type in a call of `cast`, `isinstance`, or `issubclass` when compiling for such targets.
 
 Coconut also supports special syntax for annotating variadic arguments with [`typing.Unpack`](https://docs.python.org/3/library/typing.html#typing.Unpack):
 ```coconut
@@ -3317,17 +3321,17 @@ To use these transformations in a [type alias](https://peps.python.org/pep-0484/
 ```
 type <name> = <type>
 ```
-which will allow `<type>` to include Coconut's special type annotation syntax and type `<name>` as a [`typing.TypeAlias`](https://docs.python.org/3/library/typing.html#typing.TypeAlias). If you try to instead just do a naked `<name> = <type>` type alias, Coconut won't be able to tell you're attempting a type alias and thus won't apply any of the above transformations.
+which will allow `<type>` to include Coconut's special type annotation syntax and type `<name>` as a [`typing.TypeAlias`](https://docs.python.org/3/library/typing.html#typing.TypeAlias). If you try to instead just do a naked `<name> = <type>` type alias, Coconut won't be able to tell you're attempting a type alias and thus won't apply any of the above transformations (though `<name> = type <type>`, using a [type expression](#type-expressions), works).
 
 Such type alias statements—as well as all `class`, `data`, and function definitions in Coconut—also support Coconut's [type parameter syntax](#type-parameter-syntax), allowing you to do things like `type OrStr[T] = T | str`.
 
 As with Python 3.12's `type` statement, the value of a type alias is only evaluated when it's first accessed, so type aliases can refer to themselves or to things that are defined later (e.g. `type Tree = int | list[Tree]`). On targets below 3.12, type checkers see a [`typing_extensions.TypeAliasType`](https://typing-extensions.readthedocs.io/en/latest/#typing_extensions.TypeAliasType), which they treat the same way as a `type` statement, while at runtime the type alias is a [`typing.TypeAliasType`](https://docs.python.org/3/library/typing.html#typing.TypeAliasType) on Python 3.12+ and, before that, an object that works the same way: its value is `.__value__` (evaluated the first time it's accessed), its type parameters are `.__type_params__`, and it can be subscripted (if it has type parameters), combined with `|`, and pickled. With `--no-wrap-types`, the value is instead evaluated right away, as with any other assignment, so on targets below 3.12 the type alias is just its value, with no `.__value__`, and type checkers see a plain [`typing.TypeAlias`](https://docs.python.org/3/library/typing.html#typing.TypeAlias), whose type parameters are only the ones that its value uses, in the order that it uses them in.
 
-A type alias is thus also how to use Coconut's type syntax outside of type annotations. Wherever a type is expected, pass the type alias itself, as in `cast(P, x)` for `type P = (int; str)`, which type checkers understand (at runtime, `typing.cast` ignores its first argument), rather than `P.__value__`, which type checkers reject there. For the `typing` form itself at runtime (e.g. to inspect it or to check values against it), use `.__value__`: `P.__value__` is `typing.Tuple[int, str]`. Since Coconut can't provide all of `typing` at runtime below Python 3.5, that only works on Python 3.5 and above.
+To use Coconut's type syntax outside of type annotations, you can use a type alias or, without having to name the type, a [type expression](#type-expressions). Wherever a type is expected, pass the type alias itself, as in `cast(P, x)` for `type P = (int; str)`, which type checkers understand (at runtime, `typing.cast` ignores its first argument), rather than `P.__value__`, which type checkers reject there. For the `typing` form itself at runtime (e.g. to inspect it or to check values against it), use `.__value__`: `P.__value__` is `typing.Tuple[int, str]`. Since Coconut can't provide all of `typing` at runtime below Python 3.5, that only works on Python 3.5 and above.
 
 ##### Supported Protocols
 
-Using Coconut's [operator function](#operator-functions) syntax inside of a type annotation or `type` statement will instead produce a [`Protocol`](https://docs.python.org/3/library/typing.html#typing.Protocol) corresponding to that operator (or raise a syntax error if no such `Protocol` is available). All available `Protocol`s are listed below.
+Using Coconut's [operator function](#operator-functions) syntax inside of a type annotation, `type` statement, or [type expression](#type-expressions) will instead produce a [`Protocol`](https://docs.python.org/3/library/typing.html#typing.Protocol) corresponding to that operator (or raise a syntax error if no such `Protocol` is available). All available `Protocol`s are listed below.
 
 For the operator functions
 ```
@@ -3417,6 +3421,54 @@ class CanAddAndSub(typing.Protocol, typing.Generic[T, U, V]):
         raise NotImplementedError
 ```
 
+
+### Type Expressions
+
+Coconut lets you use a type anywhere that you can use a value with the syntax
+```
+type <type>
+```
+where `<type>` can use Coconut's [enhanced type annotation syntax](#enhanced-type-annotation), as in `cast(type int?, x)`. To type checkers, a type expression is just `<type>` itself, so it can go wherever they expect a type outside of a type annotation, such as in a call of `cast`, `assert_type`, or `TypeVar`, or in the type arguments of a base class (one exception is that Pyright doesn't allow anything but a class in a call of `NewType`).
+
+At runtime, a type expression is a type alias, the same thing that a `type <name> = <type>` statement makes, just without needing a name. Thus, as with any [type alias](#enhanced-type-annotation), the type is only evaluated when it's needed: the first time its `.__value__` is accessed. That means a type expression can use things that are only defined later, including the very class that it's a part of, as in `class Node(Box[type Node?])`, that types only imported for type checkers inside of an `if TYPE_CHECKING:` are fine as long as nothing accesses `.__value__`, and that any variables used will have whatever values they have by then (though the variables of lambdas and comprehensions stay the same, as in `[type t? for t in types]`). Unlike with a `type` statement, that's even true when passing `--no-wrap-types`.
+
+The type goes on for as long as it would in a type annotation, so `type A | B` is the type `A | B`, and anything after that is ordinary code, as in `type int? if is_optional else type int`. In a type annotation, a `type` statement, or another type expression, `type` isn't needed, and is an error. It's also an error for an entire base class to be a type expression, as in `class T(type Box[T])`, since Python needs to know what `Box` is right away. Only use `type` in its type arguments instead, as in `class T(Box[type T?])`. Note that, without `type`, Coconut's type syntax means something else there, just as it would in any other expression: in `class T(Box[() -> int])`, for example, `() -> int` is a lambda (which Coconut warns about).
+
+Since all valid Python is valid Coconut, `type` is still the built-in wherever what's after it could also come after any other name. In particular, `type (x)` calls `type`, `type [x]` subscripts it, and `type -x` subtracts from it, though what comes after the parentheses can still make it a type expression, as in `type (int; str)` or `type (int) -> str`. For a type that starts that way, use `:type` instead, as in `:type (+)` or `:type (int -> str)[]`. Coconut warns about `type (+)`, `type (<type>)[]`, and `type (<type>)$[]`, which call the built-in. In a subscript, where `[:` starts a slice, `:type` needs parentheses around it, as in `Box[(:type (+))]`.
+
+##### Example
+
+**Coconut:**
+```coconut
+from typing import Any, cast
+
+class Parser[T]:
+    def __init__(self, parse: str -> T):
+        self.parse = parse
+
+# the type of what's parsed uses the class that's being defined
+class TreeParser(Parser[type (int; TreeParser[])])
+
+def get_port(config: dict[str, Any]) -> int? =
+    cast(type int?, config.get("port"))
+```
+
+**Python:**
+```coconut_python
+from typing import Any, Callable, Optional, Sequence, Tuple, cast
+
+class Parser[T]:
+    def __init__(self, parse: Callable[[str], T]):
+        self.parse = parse
+
+# the type of what's parsed uses the class that's being defined
+type TreeParserType = Tuple[int, Sequence[TreeParser]]
+class TreeParser(Parser[TreeParserType]):
+    pass
+
+def get_port(config: dict[str, Any]) -> Optional[int]:
+    return cast("Optional[int]", config.get("port"))
+```
 
 ### Multidimensional Array Literal/Concatenation Syntax
 
@@ -3913,7 +3965,7 @@ To have the compiler check that tail recursion elimination turns _all_ of a func
 
 #### Tail Recursion Elimination and Python lambdas
 
-Coconut does not perform tail recursion elimination on tail calls that come after a lambda, generator expression, or inner function in the same function (or on the same line as one, or in the statement of a [`where`](#where) block with one in it). Tail calls that come before the first of those are still eliminated, and list, set, and dictionary comprehensions, which are evaluated right away, don't get in the way. This is because of the way that Python handles lambdas.
+Coconut does not perform tail recursion elimination on tail calls that come after a lambda, generator expression, inner function, [type expression](#type-expressions), or `type` statement in the same function (or on the same line as one, or in the statement of a [`where`](#where) block with one in it). Tail calls that come before the first of those are still eliminated, and list, set, and dictionary comprehensions, which are evaluated right away, don't get in the way. This is because of the way that Python handles lambdas, and everything else that's only evaluated later.
 
 Each lambda stores a pointer to the namespace enclosing it, rather than a copy of the namespace. Thus, if the Coconut compiler tries to recycle anything in the namespace that produced the lambda, which needs to be done for TRE, the lambda can be changed retroactively.
 
@@ -3927,7 +3979,7 @@ x = 2         # Directly alter the values in the namespace enclosing foo
 print(foo())  # 2 (!)
 ```
 
-Because this could have unintended and potentially damaging consequences, Coconut opts to not perform TRE on anything that comes after a lambda, generator expression, or inner function.
+Because this could have unintended and potentially damaging consequences, Coconut opts to not perform TRE on anything that comes after a lambda, generator expression, inner function, type expression, or `type` statement.
 
 
 ### Assignment Functions
@@ -4201,7 +4253,7 @@ to define a function that the compiler checks [tail recursion elimination](#tail
 
 1. tail recursion elimination is done on it at all: it isn't a generator or an `async` function, has no decorators (including `@staticmethod` and `@classmethod`), isn't an [`addpattern def`](#addpattern-functions) function or extended by one (put all of its patterns in one [`case def`](#case-functions) instead), isn't defined with a dotted name or as a method of a class that's defined inside of a function, and, if it's a method, has a first argument to call itself on (for a pattern-matching method, one that its patterns give a name, the same name in every case of a `case def`),
 2. it calls itself at least once, and
-3. every use that it makes of itself is a tail call that is turned into a loop iteration: not a call whose result is used for something else (as in `1 + f(n - 1)`), not passing the function itself somewhere (as in `map(f, xs)`), not in a lambda or inner function, not in a `try`, `with`, `for`, or `while` block, and not after a lambda, generator expression, or inner function in the same function, including one in the [`where`](#where) block of the tail call (see [Tail Recursion Elimination and Python lambdas](#tail-recursion-elimination-and-python-lambdas)).
+3. every use that it makes of itself is a tail call that is turned into a loop iteration: not a call whose result is used for something else (as in `1 + f(n - 1)`), not passing the function itself somewhere (as in `map(f, xs)`), not in a lambda or inner function, not in a `try`, `with`, `for`, or `while` block, and not after a lambda, generator expression, inner function, [type expression](#type-expressions), or `type` statement in the same function, including one in the [`where`](#where) block of the tail call (see [Tail Recursion Elimination and Python lambdas](#tail-recursion-elimination-and-python-lambdas)).
 
 Otherwise, compilation fails with an error that points at the use of the function that isn't turned into a loop (or at the reason tail recursion elimination isn't done) and says what to do instead. For a method, its recursion is calling itself on its first argument, as in `return self.method(...)`. Looking up an attribute of the function, as in `f.calls += 1`, doesn't count as a use of it.
 

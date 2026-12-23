@@ -141,6 +141,9 @@ from typing_extensions import Self as _Self
 # (likewise only used in code that only type checkers see, namely the type aliases that type statements define
 #  below Python 3.12; typeshed only has typing.TypeAliasType on Python 3.12+)
 from typing_extensions import TypeAliasType as TypeAliasType
+# (what makes the type aliases for type expressions, type <type>, which type checkers see as Annotated[<type>, ...]; the name has
+#  to stay the same, since type checkers don't recognize Annotated under another name that a stub gives it)
+from typing_extensions import Annotated as Annotated
 class data_fields:
     """What the classes that type checkers see the fields of generic data types as coming from have in addition
     to those fields, namely everything else that a NamedTuple has.

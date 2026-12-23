@@ -1610,6 +1610,13 @@ def test_docs():
     assert docs.keyword_entry("union Shape:", 0, 5) == "union"
     assert docs.keyword_entry("    with:  # shared", 4, 8) == "union"
     assert docs.keyword_entry("union = {1} | {2}", 0, 5) is None
+    for type_expr in ("type int?", "type (int; str)", "type (int) -> str", "type 'T'", "type None", ":type (+)"):
+        type_line = "x = cast(" + type_expr + ", y)"
+        assert docs.keyword_entry(type_line, type_line.index("type"), type_line.index("type") + 4) == "type", type_line
+    for type_call in ("type(y)", "type (y)", "type [y]", "type if y else z", "type is y", "type, y", "type", "y.type", "y[:type(z)]"):
+        type_line = "x = cast(" + type_call + ")"
+        assert docs.keyword_entry(type_line, type_line.index("type"), type_line.index("type") + 4) is None, type_line
+    assert docs.lookup("type")["url"].endswith("#type-expressions")
     # (the name a definition declared final defines, as in 'def final f', is the one after 'final')
     from coconut.lsp.symbols import scan_symbols, KIND_FUNCTION, KIND_CLASS, KIND_STRUCT
     assert [sym[:2] for sym in scan_symbols("def final f(x) = x\nmatch def final g(int(x)) = x\nclass final C: pass\ndata final D(x)\n")] == [

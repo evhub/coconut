@@ -67,6 +67,7 @@ from coconut.constants import (
     default_whitespace_chars,
     keyword_vars,
     const_vars,
+    self_match_types,
     python_op_magic_methods,
     file_directive_flags,
     deprecated_file_directive_flags,
@@ -398,6 +399,7 @@ from coconut.compiler.util import (
     add_stmt_to_end_of_block,
     is_atomic_source,
     import_stmt_end,
+    TypeExprKeyword,
     TypeSyntaxConverter,
     tokenize_type,
     match_type_brackets,
@@ -1378,11 +1380,13 @@ class Compiler(Grammar, CompilerSettings):
             cls.method("union_variant_manage"),
             include_in_packrat_context=False,
         )
+        cls.classlist_ref <<= attach(cls.unchecked_classlist, cls.method("class_bases_handle"))
         cls.classlist <<= manage(
             cls.classlist_ref,
             cls.method("class_bases_manage"),
             include_in_packrat_context=False,
         )
+        cls.inherit_testlist_ref <<= attach(cls.unchecked_inherit_testlist, cls.method("class_bases_handle"))
         cls.inherit_testlist <<= manage(
             cls.inherit_testlist_ref,
             cls.method("class_bases_manage"),
@@ -1722,6 +1726,13 @@ class Compiler(Grammar, CompilerSettings):
             cls.method("typedef_manage"),
             include_in_packrat_context=True,
         )
+        cls.type_expr <<= handle_and_manage(
+            cls.type_expr_ref,
+            cls.method("type_expr_handle"),
+            cls.method("type_expr_manage"),
+            include_in_packrat_context=True,
+        )
+        cls.type_expr_callable <<= attach(cls.type_expr_callable_ref, cls.method("unsafe_typedef_callable_handle"))
         cls.typedef_default <<= attach(cls.typedef_default_ref, cls.method("signature_typedef_handle"))
         cls.unsafe_typedef_default <<= attach(cls.unsafe_typedef_default_ref, cls.method("unsafe_typedef_handle"))
         cls.typed_assign_stmt <<= attach(cls.typed_assign_stmt_ref, cls.method("typed_assign_stmt_handle"))
@@ -3259,6 +3270,10 @@ class Compiler(Grammar, CompilerSettings):
                 resolved[dotted_name] = forms.pop() if len(forms) == 1 else None
         return resolved[dotted_name]
 
+    # (the type before the type in a type expression, unless it's an explicit :type)
+    implicit_type_expr_regex = lazy_compile_regex(r"(?<![:\w.])type\s+\Z")
+    type_expr_keyword = TypeExprKeyword()
+
     def check_annotation_typing_forms(self, original):
         """Disallow, with --strict, the forms of typing that Coconut has its own type syntax for in type annotations,
         as in 'Optional[int]' rather than 'int?' (which can only be checked once all the imports are known)."""
@@ -3284,6 +3299,11 @@ class Compiler(Grammar, CompilerSettings):
             checked_until = endpoint
             if self.has_noqa_comment(original, loc):
                 continue
+            # (a type expression whose type would then start with the parentheses of a call needs an explicit :type)
+            type_match = self.implicit_type_expr_regex.search(original, line_start, loc)
+            if type_match and self.type_expr_keyword.find_end("type " + new_code + original[endpoint:line_end], 0)[0] is None:
+                loc = type_match.start()
+                new_code = ":type " + new_code
             old, new = (self.reformat(code, ignore_errors=True) for code in (original[loc:endpoint], new_code))
             # ((;) is too new to require it yet, since code that uses it doesn't compile with the last stable version)
             if new == "(;)":
@@ -5315,9 +5335,18 @@ else:
 
             # check if there is anything that stores a scope reference, and if so,
             #  disable TRE, since it can't handle that
-            if attempt_tre and stores_scope(self.with_f_str_exprs(base), partial(self.is_known_builtin, name_targets)):
-                tre_stopped_by = ("lambda" if stored_lambda_regex.search(self.with_f_str_exprs(base)) else "generator expression", line_ln)
-                attempt_tre = False
+            if attempt_tre:
+                deferred_type_match = self.deferred_type_regex.match(base)
+                if deferred_type_match:
+                    # (the definition of a type expression has no line number either)
+                    tre_stopped_by = (
+                        "type expression" if deferred_type_match.group("type_expr") else "type statement",
+                        next_lns[line_ind] if line_ln is None and next_lns else line_ln,
+                    )
+                    attempt_tre = False
+                elif stores_scope(self.with_f_str_exprs(base), partial(self.is_known_builtin, name_targets)):
+                    tre_stopped_by = ("lambda" if stored_lambda_regex.search(self.with_f_str_exprs(base)) else "generator expression", line_ln)
+                    attempt_tre = False
 
             # attempt tco/tre/async universalization
             if disabled_until_level is None:
@@ -7383,11 +7412,10 @@ if TYPE_CHECKING:
         # (on one line, for arguments that span several)
         one_line_arg = re.sub(r"\s*\n\s*", " ", shown_arg)
         if name == "cast":
-            fix = "use a type alias ('type Alias = {arg}', then 'cast(Alias, ...)') or 'typing.Union[{items}]' instead".format(
-                arg=one_line_arg,
-                items=", ".join(types) if types is not None else "A, B",
-            )
-            suggestion = None
+            # (type (A) | B would be a call of type)
+            type_expr = (":type " if shown_arg.startswith("(") else "type ") + shown_arg
+            fix = "use a type expression instead ('cast({type_expr}, ...)')".format(type_expr=re.sub(r"\s*\n\s*", " ", type_expr))
+            suggestion = None if types is None or "\n" in shown_arg else (shown_arg, type_expr)
         else:
             fix = "use a tuple of the types instead ('{name}(..., ({items}))')".format(
                 name=name,
@@ -8137,13 +8165,14 @@ if TYPE_CHECKING:
             return None
         end = original.find("\n", loc)
         continued = self.continued_line_regex.match(original, end) if end != -1 else None
-        may_be_inert = self.inert_expr_start_regex.match(original, loc) or self.inert_lambda_regex.match(stmt)
+        is_type_expr = self.type_expr_only_regex.match(stmt)
+        may_be_inert = is_type_expr or self.inert_expr_start_regex.match(original, loc) or self.inert_lambda_regex.match(stmt)
         if not continued and not may_be_inert:
             return None
 
         stmts = split_top_level(self.comment_ref_regex.sub("", original[loc:end if end != -1 else len(original)]), ";")
         source = stmts[0].rstrip()
-        kind = None
+        kind = "type expression" if is_type_expr else None
         if may_be_inert:
             # (what's in a string doesn't matter here, other than for an f-string, which has a prefix)
             for code in (source, stmt) if self.inert_lambda_regex.match(stmt) else (source,):
@@ -8177,6 +8206,8 @@ if TYPE_CHECKING:
 
         if kind is not None:
             msg = "this statement does nothing, since it's just an expression whose value is thrown away"
+            if is_type_expr:
+                msg += " (to define a type alias, use 'type <name> = <type>')"
             hint = " (the '{op}' that {line} starts with doesn't continue {continues}; put parentheses around the whole expression if it's supposed to)"
         elif continued or continues_prev:
             msg = "the value of this expression is thrown away"
@@ -8388,6 +8419,28 @@ if TYPE_CHECKING:
             runtime=runtime,
         )
 
+    # type and then whitespace and parentheses, with just an operator in them if in the op group
+    spaced_type_call_regex = lazy_compile_regex(r"type[ \t\f]+\((?:\s*(?P<op>\*\*|//|<<|>>|[-+*/%@&|^~])\s*\))?")
+
+    def check_type_call(self, original, loc, trailers):
+        """Warn about a call of type at loc, with the given trailers, that looks like a type expression, but isn't one since
+        what's in the parentheses after type could always be the arguments of a call."""
+        type_call_match = self.spaced_type_call_regex.match(original, loc)
+        if type_call_match is None or self.current_parsing_context("typedef") is not None:
+            return
+        if type_call_match.group("op") is not None:
+            shown = "type (" + type_call_match.group("op") + ")"
+        elif len(trailers) > 1 and not isinstance(trailers[1], str) and trailers[1][0] in ("[]", "$[]"):
+            shown = "type (...)" + trailers[1][0]
+        else:
+            return
+        self.strict_err_or_warn(
+            "'{shown}' calls the built-in 'type' rather than being a type expression, since parentheses after 'type' are those of a call in Python (use ':{shown}' for the type, or remove the space for the call)".format(shown=shown),
+            original,
+            loc,
+            noqa_able=True,
+        )
+
     def item_handle(self, original, loc, tokens):
         """Process trailers."""
         # (subscripted dotted names in type annotations, as in 'typing.Optional[int]', are checked for the forms of typing
@@ -8400,6 +8453,8 @@ if TYPE_CHECKING:
                     self.annotation_subscript_locs.add(loc)
                     break
         out = tokens.pop(0)
+        if out == "type":
+            self.check_type_call(original, loc, tokens)
         for i, trailer in enumerate(tokens):
             if isinstance(trailer, str):
                 # (calls of cast, isinstance and issubclass with 'A | B' as their type, below Python 3.10)
@@ -8445,7 +8500,10 @@ if TYPE_CHECKING:
                                 span_regex=r"\?[ \t]*:",
                                 suggestion=(elvis_match.group(1), "??"),
                             )
-                        raise CoconutDeferredSyntaxError("None-coalescing '?' must have something after it", loc)
+                        raise CoconutDeferredSyntaxError(
+                            "None-coalescing '?' must have something after it (or, if it's in a type outside of a type annotation, 'type' before that type, as in 'type int?')",
+                            loc,
+                        )
 
                     def make_code(first_ref, ref):
                         not_none_tokens = [ref]
@@ -10776,6 +10834,39 @@ if not TYPE_CHECKING:
                 if indent == body_indent:
                     yield line_start + content_start, content
             line_start = line_end + 1
+
+    # a compiled expression that's just a type expression (whose type is a placeholder while parsing)
+    type_expr_only_regex = lazy_compile_regex(r"\s*(?:\(\s*)*_coconut\.Annotated\[[^\[\]]*\](?:\s*\))*\s*\Z")
+    # a function type from and to built-in types in the subscript of a base class (in the source)
+    callable_type_arg_regex = lazy_compile_regex(
+        r"\s*\(?[^()\n]*\[(?:[^()\n]*,)?\s*(?P<type>(?:\((?:\s*(?:{type})\s*(?:,|(?=\))))*\s*\)|(?:{type})\b)\s*(?:->|\u2192)\s*(?:{type})\b)".format(
+            type="|".join(("None", "object") + self_match_types),
+        ),
+    )
+
+    def class_bases_handle(self, original, loc, tokens):
+        """Check the base classes of a class or data type for misplaced types."""
+        bases, = tokens
+        for base in split_at_top_level(bases, ",")[0] if isinstance(bases, str) else ["".join(arg) for arg in bases]:
+            if self.type_expr_only_regex.match(base):
+                raise CoconutDeferredSyntaxError(
+                    "a type expression can't be a base class, since what it stands for is only evaluated later"
+                    + " (put 'type' only before the type arguments that need it, as in 'class T(Base[type T?])')",
+                    loc,
+                    r"(?:\btype|:type)\b",
+                )
+        callable_type_match = self.callable_type_arg_regex.match(original, loc)
+        if callable_type_match:
+            callable_type = callable_type_match.group("type")
+            self.strict_err_or_warn(
+                "'{callable_type}' is a lambda rather than a type here, since the subscripts of base classes are ordinary expressions (use a type expression, 'type {callable_type}', for the type of a function)".format(callable_type=callable_type),
+                original,
+                callable_type_match.start("type"),
+                endpoint=callable_type_match.end("type"),
+                noqa_able=True,
+                suggestion=(callable_type, "type " + callable_type),
+            )
+        return tokens
 
     def split_base_classes(self, inherit):
         """Split the code of the base classes that a data type or union is given with from (or None) into a list of them."""
@@ -14485,7 +14576,7 @@ __annotations__["{name}"] = {annotation}
                     ''',
                 ).format(
                     name=name,
-                    annotation=self.wrap_typedef(typedef, for_py_typedef=False, duplicate=True, for_runtime=True),
+                    annotation=self.wrap_typedef(typedef, for_py_typedef=False, duplicate=True, always_wrap=True, for_runtime=True),
                 )
 
         # backport Python 3.14's lazy annotations for classes and modules
@@ -16523,6 +16614,7 @@ else:
             typevar_info = self.current_parsing_context("typevars")
             if typevar_info is not None:
                 typevar_info["own_type_params"].append(name)
+                typevar_info["own_type_param_stars"][name] = stars
             return stars + name + (": " + raw_bound if raw_bound is not None else "") + raw_default
 
         # on < 3.12, return a type variable assignment
@@ -16644,13 +16736,29 @@ else:
 
         # otherwise, type checkers see a plain type alias, but at runtime, as on 3.12+, the value is only evaluated when it's accessed
         #  (the header defines TYPE_CHECKING, and pyright only recognizes the bare name, not _coconut.typing.TYPE_CHECKING)
+        return "".join(paramdefs) + handle_indentation(
+            """
+if TYPE_CHECKING:
+    {type_alias_def}
+else:
+    {name} = {type_alias_call}
+            """,
+            add_newline=True,
+        ).format(
+            type_alias_def=type_alias_def,
+            name=name,
+            type_alias_call=self.type_alias_call(name, typedef, self.annotation_scope_kind(), type_params),
+        )
+
+    def type_alias_call(self, name, typedef, scope_kind, type_params=None):
+        """Get the code to make the type alias with the given name for the given (compiled) type at runtime below Python 3.12,
+        where scope_kind is the kind of scope that it's defined in (see annotation_scope_kind)."""
         type_alias_args = [
             repr(name),
-            self.wrap_typedef(typedef, for_py_typedef=False, duplicate=True, for_runtime=True),
+            self.wrap_typedef(typedef, for_py_typedef=False, duplicate=True, always_wrap=True, for_runtime=True),
             "_coconut.globals()",
         ]
         closure_names = get_annotation_names(self.reformat(typedef, ignore_errors=True))
-        scope_kind = self.annotation_scope_kind()
         if scope_kind == "class":
             type_alias_args.append("_coconut.locals()")
             type_alias_args.append(self.closure_dict_str(closure_names) if self.parsing_context["func"] else "None")
@@ -16664,19 +16772,123 @@ else:
             type_alias_args.append(type_params)
         while type_alias_args[-1] == "None":
             type_alias_args.pop()
-        return "".join(paramdefs) + handle_indentation(
-            """
+        return "_coconut_type_alias(" + ", ".join(type_alias_args) + ")"
+
+    def hoisted_scope_kind(self):
+        """Determine whether code added before the statement that what's being parsed is in goes in a "class" body, at "module"
+        level, or in a "function"."""
+        cls_stack = self.parsing_context["class"]
+        # (the bases of a class are parsed in its parsing context, but what's added before it is in the scope around it)
+        if self.in_class_bases():
+            cls_stack = cls_stack[:-1]
+        if cls_stack:
+            return "function" if cls_stack[-1]["in_method"] else "class"
+        return "function" if self.parsing_context["func"] else "module"
+
+    def in_class_bases(self):
+        """Whether what's being parsed is directly in the base classes (or keyword arguments) of a class."""
+        scope = self.current_parsing_context("scope")
+        return scope.get("is_class", False) and scope.get("assigns_to") is not None
+
+    type_expr_keyword_regex = lazy_compile_regex(r":?type[ \t\f]*")
+    # a subscript up to a colon that's at its start or that of one of its items
+    slice_start_regex = lazy_compile_regex(r"\[(?:[^()\]{}]*,)?\s*:\Z")
+
+    def type_expr_handle(self, original, loc, tokens):
+        """Process type expressions (type <type>).
+
+        Compiles type <type> into
+            _coconut.Annotated["<type>", <type expr>]
+        which type checkers see as <type>, but which, at runtime, is <type expr>, a type alias like the one that a type
+        statement makes, which only evaluates its value when it's accessed. <type expr> is defined before the statement as
+            type <type expr> = <type>
+        or, below Python 3.12, as
+            <type expr> = lambda: not TYPE_CHECKING and <type>
+        since MyPy only allows names there in the first argument to cast, with the type hidden from type checkers since they
+        would otherwise check it twice (with TYPE_CHECKING or <type> instead, MyPy can give errors about the lambda's return
+        type). Any variables that it uses of the lambdas and comprehensions that it's in are passed to the lambda as additional
+        arguments to _coconut.Annotated."""
+        typedef, = tokens
+        if len(self.parsing_context["typedef"]) > 1:
+            raise CoconutDeferredSyntaxError(
+                "'type' isn't needed before a type that's already in a type annotation, a type alias, or another type expression (just remove it)",
+                loc,
+                suggestion=(self.type_expr_keyword_regex.match(original, loc).group(), ""),
+            )
+        before = original[:loc].rstrip()
+        if before.endswith(":") and self.slice_start_regex.match(before, before.rfind("[")):
+            raise CoconutDeferredSyntaxError(
+                "a ':' at the start of a subscript makes it a slice, so ':type' has to be in parentheses there, as in 'T[(:type int)]'",
+                loc,
+            )
+        disallow_yield_and_await(self.with_f_str_exprs(typedef), loc, "a type expression", "what's in it is only evaluated once it's needed")
+
+        loc_in_context = self.loc_in_context(loc)
+        name = self.get_temp_var("type_expr", loc_in_context)
+        scope_kind = self.hoisted_scope_kind()
+        contexts = self.enclosing_expr_setnames()
+
+        # (the type parameters that the type uses, if it's in the bases of the class that they're for, which are the only part of
+        #  the class's statement where they're defined on 3.12+)
+        type_params = []
+        in_class_bases = self.in_class_bases()
+        if in_class_bases:
+            typevar_info = self.current_parsing_context("typevars")
+            type_names = get_annotation_names(self.reformat(typedef, ignore_errors=True))
+            type_params = [type_param for type_param in typevar_info["own_type_params"] if type_param in type_names]
+
+        # code that the type itself needs (e.g. for &:) goes before that of the type expression, where type checkers can see it
+        _, needed_names, needed_code = self.reformat_without_adding_code_before(typedef, ignore_errors=False)
+        self.add_code_before_ignore_names[name] = needed_names
+        needed_code = "".join(code.rstrip("\n") + "\n" for code in needed_code)
+
+        def define_type_expr(enclosing_names=()):
+            """Define the type expression, given the variables of enclosing lambdas and comprehensions that it uses."""
+            args = list(enclosing_names)
+            subscript = ""
+            # (what's in a lambda or comprehension can't see the names in a class body that it's in)
+            if enclosing_names or self.target_info < (3, 12) and (contexts or scope_kind != "class"):
+                args += type_params
+                code = name + " = " + make_lambda("not TYPE_CHECKING and " + typedef, ", ".join(args))
+            # (nor can a function, but _coconut_type_alias and type statements can)
+            else:
+                param_defs = [typevar_info["own_type_param_stars"][type_param] + type_param for type_param in type_params]
+                if self.target_info < (3, 12):
+                    type_expr_def = name + " = " + self.type_alias_call(name, typedef, scope_kind)
+                elif not param_defs:
+                    type_expr_def = "type " + name + " = " + typedef
+                else:
+                    type_expr_def = "type " + name + "[" + ", ".join(param_defs) + "] = " + typedef
+                    # (not as additional arguments, where Pyright doesn't allow a ParamSpec)
+                    subscript = "[" + ", ".join(param_def.replace("**", "") for param_def in param_defs) + "]"
+                code = handle_indentation(
+                    """
 if TYPE_CHECKING:
-    {type_alias_def}
+    {name} = _coconut_sentinel
 else:
-    {name} = _coconut_type_alias({type_alias_args})
-            """,
-            add_newline=True,
-        ).format(
-            type_alias_def=type_alias_def,
-            name=name,
-            type_alias_args=", ".join(type_alias_args),
-        )
+    {type_expr_def}
+                    """,
+                ).format(
+                    name=name,
+                    type_expr_def=type_expr_def,
+                )
+            ref = name
+            if contexts and scope_kind == "class":
+                # (in_function since MyPy only allows what looks like a type in the first argument to cast, which something from
+                #  _coconut.globals() doesn't)
+                code, ref = self.def_for_class_lambda("type_expr", name, code, loc_in_context, in_function=True, class_ind=-2 if in_class_bases else -1)
+            self.add_code_before[name] = needed_code + code
+            ref = ", ".join([ref + subscript] + args)
+            if ref == name:
+                self.add_code_before_replacements.pop(name, None)
+            else:
+                self.add_code_before_replacements[name] = ref
+
+        define_type_expr()
+        self.when_expr_setnames_known(name, contexts, lambda enclosing_names: define_type_expr(
+            self.names_used_in_code_added_before(name, enclosing_names),
+        ))
+        return "_coconut.Annotated[" + self.wrap_typedef(typedef, for_py_typedef=False, duplicate=True, always_wrap=True) + ", " + name + "]"
 
     def where_item_handle(self, tokens):
         """Manage where items."""
@@ -16832,8 +17044,10 @@ else:
                 "typevar_locs": {},
                 # the names that the bounds, constraints, and defaults of each of new_typevars look up
                 "referenced_names": {},
-                # the names of the scope's own type parameters on 3.12+, where they aren't defined outside of it
+                # the names of the scope's own type parameters on 3.12+, where they aren't defined outside of it, and
+                #  {each one: the stars before it}
                 "own_type_params": [],
+                "own_type_param_stars": {},
             },
         }):
             yield
@@ -17745,11 +17959,11 @@ else:
             parent_scope = scope
             while parent_scope["parent"] is not None:
                 parent_scope = parent_scope["parent"]
-            in_stmt_lambda = any(
+            handled_early = any(
                 func_context["is_stmt_lambda"]
                 for func_context in self.parsing_context["func"] + self.parsing_context["outside_func"]
-            )
-            parent_scope["callbacks"].append(partial(self.check_undefined_name, original, loc, name, scope, expr_setnames_context, self.outer_ln, in_stmt_lambda))
+            ) or any(typedef_context["is_type_expr"] for typedef_context in self.parsing_context["typedef"])
+            parent_scope["callbacks"].append(partial(self.check_undefined_name, original, loc, name, scope, expr_setnames_context, self.outer_ln, handled_early))
 
         # in --pure mode, _ is never reassigned however many times it's bound, as a name for what goes unused, so reading it
         #  could get any of the values that it's been bound to (other than in an implicit lambda, as in '=> _ + 1', where _ is
@@ -17933,11 +18147,18 @@ else:
     @contextmanager
     def typedef_manage(self, original, loc, item):
         """Manage type annotations."""
-        with self.add_to_parsing_context({"typedef": {}}):
+        with self.add_to_parsing_context({"typedef": {"is_type_expr": False}}):
             yield
 
-    def check_undefined_name(self, original, loc, name, scope, expr_setnames_context, outer_ln, in_stmt_lambda=False):
-        """Run a deferred check for name being undefined in the scope chain.
+    @contextmanager
+    def type_expr_manage(self, original, loc, item):
+        """Manage type expressions."""
+        with self.add_to_parsing_context({"typedef": {"is_type_expr": True}}):
+            yield
+
+    def check_undefined_name(self, original, loc, name, scope, expr_setnames_context, outer_ln, handled_early=False):
+        """Run a deferred check for name being undefined in the scope chain, where handled_early is whether it's in a statement
+        lambda or type expression.
 
         We need outer_ln=self.outer_ln to be put in the partial so we know what
         the outer_ln was when this check was set up."""
@@ -17968,10 +18189,10 @@ else:
         #  brackets are replaced)
         #  (excluding the reference's own loc, since speculative parses, e.g. as
         #  lambda parameters, can record bindings there)
-        #  (the same goes for names referenced inside a statement lambda, which gets
-        #  processed as soon as it's parsed, even in a failed parse attempt before the
-        #  context of the comprehension that it's in exists)
-        if expr_setnames_context is not None or in_stmt_lambda:
+        #  (the same goes for names referenced inside a statement lambda or type expression,
+        #  which get processed as soon as they're parsed, even in a failed parse attempt
+        #  before the context of the comprehension that they're in exists)
+        if expr_setnames_context is not None or handled_early:
             outer_original, outer_loc = outer_text(original, loc)
             if any(
                 assign_loc != outer_loc and "\n" not in outer_original[min(outer_loc, assign_loc):max(outer_loc, assign_loc)]

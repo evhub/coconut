@@ -56,6 +56,7 @@ EXTRA_KEYS = {
     "None Coalescing": ["??", "??="],
     "Other None-Aware Operators": ["?.", "?[", "?("],
     "Protocol Intersection": ["&:"],
+    "Type Expressions": ["type"],
     "Statement Lambdas": ["def ="],
     "Implicit Partial Application": ["."],
     "Pattern-Matching Functions": ["match def"],

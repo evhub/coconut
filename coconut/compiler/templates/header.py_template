@@ -3775,6 +3775,27 @@ def _coconut_type_alias(name, source, globals, classdict=None, closure=None, typ
     else:
         _coconut_exec("type " + name + " = _coconut_evaluate()", namespace)
     return namespace[name]
+class _coconut_type_expr_maker{object}:
+    """The type of _coconut.Annotated, where _coconut.Annotated[source, type_expr, *args] gives the type alias for a type expression (type <type>), which type checkers see as typing.Annotated[source, type_expr, *args].
+
+    type_expr is either that type alias or a function to call with the args the first time that the value of the type alias is accessed."""
+    __slots__ = ("type_stmts",)
+    def __init__(self):
+        self.type_stmts = _coconut_py_dict(){COMMENT.module_name_to_function_that_runs_a_type_statement_in_that_module}
+    def __getitem__(self, source_type_expr_and_args):
+        type_expr, args = source_type_expr_and_args[1], source_type_expr_and_args[2:]
+        if not _coconut.isinstance(type_expr, _coconut.types.FunctionType):
+            return type_expr
+        evaluate = _coconut.functools.partial(type_expr, *args) if args else type_expr
+        module = type_expr.__module__
+        if _coconut_sys.version_info < (3, 12):
+            return _coconut_TypeAliasType(source_type_expr_and_args[0], evaluate, (), module)
+        if module not in self.type_stmts:
+            namespace = _coconut_py_dict(__name__=module)
+            _coconut_exec("def type_stmt(evaluate):\n    type type_expression = evaluate()\n    return type_expression", namespace)
+            self.type_stmts[module] = namespace["type_stmt"]
+        return self.type_stmts[module](evaluate)
+_coconut.Annotated = _coconut_type_expr_maker()
 def addpattern(base_func, *add_funcs, **kwargs):
     """Decorator to add new cases to a pattern-matching function (where the new case is checked last).
 

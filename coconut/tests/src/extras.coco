@@ -7845,15 +7845,16 @@ def f[T](x):
     assert "\n  x = isinstance(1, A | B)\n                    ^~~~~/" in str(isinstance_warnings[0]), str(isinstance_warnings[0])
     cast_warnings = type_union_call_warnings("import typing as T\nclass A\nclass B\nx = T.cast(A | B | None, 1)", target="3.9")
     assert [warn.bare_message for warn in cast_warnings] == [
-        "'A | B | None' as a type outside of type annotations and type aliases needs Python 3.10+, so this call of 'cast' raises a TypeError on the older Pythons that the current target supports; use a type alias ('type Alias = A | B | None', then 'cast(Alias, ...)') or 'typing.Union[A, B, None]' instead, or compile with '--target 3.10' (add '# NOQA' to suppress)",
+        "'A | B | None' as a type outside of type annotations and type aliases needs Python 3.10+, so this call of 'cast' raises a TypeError on the older Pythons that the current target supports; use a type expression instead ('cast(type A | B | None, ...)'), or compile with '--target 3.10' (add '# NOQA' to suppress)",
     ], cast_warnings
+    assert cast_warnings[0].suggestion == ("A | B | None", "type A | B | None"), cast_warnings[0].suggestion
     assert "\n  x = T.cast(A | B | None, 1)\n             ^~~~~~~~~~~~/" in str(cast_warnings[0]), str(cast_warnings[0])
     for warned, fix in (
-        ("from typing import cast\nclass A\nclass B\nx = cast(A | B, 1)", "'typing.Union[A, B]'"),
+        ("from typing import cast\nclass A\nclass B\nx = cast(A | B, 1)", "'cast(type A | B, ...)'"),
         ("class A\nclass B\nx = issubclass(int, A | B)", "'issubclass(..., (A, B))'"),
         ("class A\nclass B\nx = isinstance(1, (A | B))", "'isinstance(..., (A, B))'"),
         ("class A\nclass B\nclass C\nx = isinstance(1, A | (B | C))", "'isinstance(..., (A, B, C))'"),
-        ("import typing as T\nclass A\nclass B\nx = T.cast(1, 2).cast(A | B, 1)", "'typing.Union[A, B]'"),
+        ("import typing as T\nclass A\nclass B\nx = T.cast(1, 2).cast(A | B, 1)", "'cast(type A | B, ...)'"),
         ("class A\nclass B\nx = isinstance(\n    1,  # one\n    A  # a\n    | B,\n)", "'isinstance(..., (A, B))'"),
     ):
         # (for the universal target and any target below 3.10)
@@ -9319,6 +9320,7 @@ def test_annotation_typing_forms() -> bool:
             "x: {type} = cast(Any, None)",
             "class A:\n    x: {type}",
             "type X = {type}",
+            "x = cast(type {type}, 1)",
             "def f[T <: {type}](x: T) -> T = x",
             "data D(x: {type})",
             "case def f:\n    type(x: {type}) -> None\n    case(_) = None",
@@ -9333,6 +9335,13 @@ def test_annotation_typing_forms() -> bool:
         ("def f(x: Union[int, str] | None) -> None: pass", ("Union[int, str]", "int | str")),
         ("def f(x: (Callable[[int], str]; int)) -> None: pass", ("Callable[[int], str]", "int -> str")),
         ("def f(x: Callable[[int], str] -> bool) -> None: pass", ("Callable[[int], str]", "(int -> str)")),
+        ("x = type Union[int, str] if cast(Any, 1) else 2", ("Union[int, str]", "int | str")),
+        ("x = type Tuple[int, str] |> cast$(?, 1)", ("Tuple[int, str]", "(int; str)")),
+        ("x = cast(type Optional[Callable[[int], str]], 1)", ("Optional[Callable[[int], str]]", "(int -> str)?")),
+        #  (or, where the parentheses after 'type' would be those of a call, ':type')
+        ("x = cast(type Callable[[int], str] | None, 1)", ("type Callable[[int], str]", ":type (int -> str)")),
+        ("x = cast(type Sequence[Union[int, str]], 1)", ("type Sequence[Union[int, str]]", ":type (int | str)[]")),
+        ("x = cast(:type Sequence[Union[int, str]], 1)", ("Sequence[Union[int, str]]", "(int | str)[]")),
     ):
         typing_err = style_err_of(bad_code)
         assert typing_err.suggestion == suggestion, (bad_code, typing_err.suggestion)
@@ -9409,6 +9418,238 @@ def test_annotation_typing_forms() -> bool:
     return True
 
 
+def test_type_exprs() -> bool:
+    # what type checkers see is the type itself, while what's used at runtime is a type alias that evaluates it lazily
+    setup(line_numbers=False, target="3.12")
+    assert parse("x = type int?", "block") == """
+if TYPE_CHECKING:
+    _coconut_type_expr_0 = _coconut_sentinel
+else:
+    type _coconut_type_expr_0 = _coconut.typing.Optional[int]
+x = _coconut.Annotated['_coconut.typing.Optional[int]', _coconut_type_expr_0]
+""".lstrip()
+    for old_target in (None, "2", "3", "3.11"):
+        setup(line_numbers=False, target=old_target)
+        assert parse("x = type int?", "block") == """
+_coconut_type_expr_0 = lambda: not TYPE_CHECKING and _coconut.typing.Optional[int]
+x = _coconut.Annotated['_coconut.typing.Optional[int]', _coconut_type_expr_0]
+""".lstrip(), old_target
+        # (a lambda can't see the names in the class body that it's in)
+        assert " = _coconut_type_alias('__coconut_type_expr_0__', 'int', " in parse("class A:\n    x = type int", "block"), old_target
+    # (what's before the statement can't see the variables of the lambdas and comprehensions that the type is in)
+    for target in (None, "3.12"):
+        setup(line_numbers=False, target=target)
+        assert parse("xs = [type t for t in (int, str)]", "block") == """
+_coconut_type_expr_0 = lambda t: not TYPE_CHECKING and t
+xs = [_coconut.Annotated['t', _coconut_type_expr_0, t] for t in (int, str)]
+""".lstrip(), target
+
+    # a type expression goes on for as long as a type does, and what comes after it is ordinary code
+    setup(line_numbers=False, target="3.12")
+    for code, compiled_type, compiled_code in (
+        ("type int", "int", "TYPE"),
+        ("type int | str", "int | str", "TYPE"),
+        ("type int | str?", "int | _coconut.typing.Optional[str]", "TYPE"),
+        ("type int[]", "_coconut.typing.Sequence[int]", "TYPE"),
+        ("type (int; str)", "(_coconut.typing.Tuple[int, str])", "TYPE"),
+        ("type () -> int", "_coconut.typing.Callable[[], int]", "TYPE"),
+        ("type (int, str) -> int", "_coconut.typing.Callable[[int, str], int]", "TYPE"),
+        ("type 'int'", "'int'", "TYPE"),
+        ("type None", "None", "TYPE"),
+        ("type\tint", "int", "TYPE"),
+        ("(\n    type\n    int\n)", "int", "TYPE"),
+        (":type (int)[]", "_coconut.typing.Sequence[(int)]", "TYPE"),
+        (":type (+)", "(_coconut_SupportsAdd)", "TYPE"),
+        ("type int if True else 1", "int", "TYPE if True else 1"),
+        ("type int or 1", "int", "TYPE or 1"),
+        ("type int == 1", "int", "TYPE == 1"),
+        ("type int is None", "int", "TYPE is None"),
+        ("type int, 1", "int", "TYPE, 1"),
+        ("[type int, 1]", "int", "[TYPE, 1]"),
+        ("{1: type int}", "int", "{1: TYPE}"),
+        ("{type int: 1}", "int", "{TYPE: 1}"),
+        ("list[type int]", "int", "list[TYPE]"),
+        ("list[(:type (int))]", "(int)", "list[(TYPE)]"),
+        ("list[1:type int]", "int", "list[1:TYPE]"),
+        ("print(type int, end=1)", "int", "print(TYPE, end=1)"),
+        ("print(sep=type int)", "int", "print(sep=TYPE)"),
+        ("type int |> print", "int", "(print)(TYPE)"),
+        ("print <| type int", "int", "(print)(TYPE)"),
+        ("(type int).__value__", "int", "(TYPE).__value__"),
+        ("(lambda x=type int: x)", "int", "(lambda x=TYPE: x)"),
+        ("-> type int", "int", "_coconut_implicit_lambda(lambda _=None: TYPE)"),
+    ):
+        compiled = parse("x = " + code, "block")
+        assert "\n    type _coconut_type_expr_0 = " + compiled_type + "\n" in compiled, (code, compiled)
+        type_expr_regex = r"""_coconut\.Annotated\[(?:'[^']*'|"[^"]*"), _coconut_type_expr_0\]"""
+        assert compiled_code in re.sub(type_expr_regex, "TYPE", compiled), (code, compiled)
+    assert "return _coconut.Annotated['int', _coconut_type_expr_0]" in parse("def f() = type int")
+    assert "def f(x=_coconut.Annotated['int', _coconut_type_expr_0]):" in parse("def f(x=type int) = x")
+
+    # wherever what comes after it could come after any other name, 'type' is a name
+    for name_code in (
+        "NAME",
+        "NAME(x)",
+        "NAME (x)",
+        "NAME ()",
+        "NAME (x, y)",
+        "NAME (x | y)",
+        "NAME (*x)",
+        "NAME (x).y",
+        "NAME (x)[y]",
+        "NAME (x)(y)",
+        "NAME (x) is y",
+        "NAME [x]",
+        "NAME [x, y]",
+        "NAME [x:y]",
+        "NAME.x",
+        "NAME .x",
+        "NAME -1",
+        "NAME *x",
+        "NAME **x",
+        "NAME @x",
+        "NAME | x",
+        "NAME < x",
+        "NAME is x",
+        "NAME is not x",
+        "NAME in x",
+        "NAME not in x",
+        "NAME and x",
+        "NAME or x",
+        "NAME if x else y",
+        "NAME, x",
+        "x, NAME",
+        "x if NAME else y",
+        "not NAME",
+        "NAME -> x",
+        "NAME => x",
+        "NAME, x -> x",
+        "lambda NAME: x",
+        "lambda x=NAME: x",
+        "NAME |> f",
+        "NAME |?> f",
+        "NAME ..> f",
+        "NAME .. f",
+        "NAME `f` x",
+        "x `NAME` y",
+        "NAME ?? x",
+        "NAME?.x",
+        "NAME?(x)",
+        "NAME$(x)",
+        "NAME$[1]",
+        "NAME :: x",
+        "NAME matches x",
+        "NAME not matches x",
+        "[NAME for NAME in x]",
+        "{NAME: 1}",
+        "{NAME}",
+        "x[NAME:1]",
+        "x[:NAME (x)]",
+        "x[:NAME]",
+        "f(NAME)",
+        "f(NAME=x)",
+        "f(NAME (x))",
+        "f(*NAME)",
+        "f(x, NAME, y)",
+        "1\nNAME = 1",
+        "1\nNAME: int = 1",
+        "1\nNAME += 1",
+        "1\nfor NAME in x: pass",
+        "1\nmatch NAME:\n    case 1: pass",
+        "1\nmatch NAME (x):\n    case 1: pass",
+        "1\nmatch NAME in x: pass",
+        "1\ndef g(NAME) = NAME",
+        "1\ndel NAME",
+        "1\noperator op\nz = NAME op x",
+    ):
+        code = "NAME = f = x = y = z\nz = " + name_code
+        with collect_warnings():
+            compiled = parse(code.replace("NAME", "type"))
+            expected = parse(code.replace("NAME", "typ_"))
+        assert compiled.replace("type", "typ_") == expected.replace("type", "typ_"), (name_code, compiled)
+        assert "_coconut_type_expr" not in compiled, (name_code, compiled)
+    # (and so it's never called implicitly, nor is what's right after a type an argument to it)
+    for bad_code in ("type x y", "type int 5", "type (int) y", "type not int", "print type int"):
+        assert_raises(-> parse("x = " + bad_code), CoconutParseError)
+
+    # places where a type expression isn't needed or can't do anything
+    for bad_code in (
+        "x: type int? = 1",
+        "x: list[type int?] = []",
+        "def f(x: type int?) = x",
+        "def f(x) -> type int? = x",
+        "type X = type int?",
+        "x = type list[type int?]",
+    ):
+        assert_raises(-> parse(bad_code), CoconutSyntaxError, err_has="'type' isn't needed before a type that's already in a type annotation, a type alias, or another type expression (just remove it)")
+    for bad_code in ("class A(type list[int])", "class A(object, type list[int])", "data A(x) from type list[int]", "class A(type list[int], metaclass=type)"):
+        assert_raises(-> parse(bad_code), CoconutSyntaxError, err_has="a type expression can't be a base class, since what it stands for is only evaluated later (put 'type' only before the type arguments that need it, as in 'class T(Base[type T?])')")
+    assert "class A(list[_coconut.Annotated['_coconut.typing.Optional[A]', _coconut_type_expr_0]]):" in parse("class A(list[type A?])")
+    for bad_code in ("x = [1][:type int]", "x = [1][0, :type int]"):
+        assert_raises(-> parse(bad_code), CoconutSyntaxError, err_has="a ':' at the start of a subscript makes it a slice, so ':type' has to be in parentheses there, as in 'T[(:type int)]'")
+    #  (as it does before an await)
+    for valid_slice in ("x[:await y]", "x[::await y]", "x[y::await y]", "x[y, ::await y]", "x[:type(y)]", "x[::type(y)]", "x[y::type(y)]", "x[y, ::type(y)]"):
+        assert "return " + valid_slice in parse("async def f(x, y) = " + valid_slice)
+    assert "_coconut.slice(y, None, type(y))" in parse("x$[y::type (y)]")
+    for bad_code in ("async def f() = type list[await x]", "def f():\n    x = type list[(yield)]"):
+        assert_raises(-> parse(bad_code), CoconutSyntaxError, err_has="a type expression")
+    assert_raises(-> parse("x = print(int?)"), CoconutSyntaxError, err_has="None-coalescing '?' must have something after it (or, if it's in a type outside of a type annotation, 'type' before that type, as in 'type int?')")
+
+    def warnings_of(code, mode="sys"):
+        with collect_warnings() as collected:
+            parse(code, mode)
+        return [warn.bare_message for warn in collected], [warn.suggestion for warn in collected]
+    # calls of the built-in 'type' that look like type expressions
+    for called, arg in (("(+)", "(+)"), ("( ** )", "(**)"), ("(int)[]", "(...)[]"), ("(int)$[]", "(...)$[]")):
+        assert warnings_of("x = type " + called)[0] == [
+            "'type " + arg + "' calls the built-in 'type' rather than being a type expression, since parentheses after 'type' are those of a call in Python (use ':type " + arg + "' for the type, or remove the space for the call) (add '# NOQA' to suppress)",
+        ], called
+        for not_warned in ("x = type" + called, "x = :type " + called, "x = type " + called + "  # NOQA", "x = (\\type) " + called):
+            assert warnings_of(not_warned)[0] == [], not_warned
+    for not_warned in ("x = type (int)", "x = type (int)[0]", "x = type (1 + 2)", "x = type (.real)", "x = type (is not)", "x: type (int)[] = []"):
+        assert warnings_of(not_warned)[0] == [], not_warned
+    # type statements that are missing their value
+    for no_value in ("type int", "type int?", "type list[int]", "(type int)", "def f():\n    type int"):
+        assert warnings_of(no_value + "\n", "package")[0] == ["this statement does nothing, since it's just an expression whose value is thrown away (to define a type alias, use 'type <name> = <type>') (add '# NOQA' to suppress)"], no_value
+    for not_warned in ("type int |> print", "type list[int] |> print", "type int  # NOQA", "x = type int", "try:\n    type int\nexcept NameError:\n    pass"):
+        assert warnings_of(not_warned + "\n", "package")[0] == [], not_warned
+    # function types in the subscripts of base classes, which are lambdas there
+    for func_type in ("() -> int", "int -> str", "(int, str) -> bool"):
+        for bases in ("list[{}]", "object, dict[str, {}]"):
+            warning = "'" + func_type + "' is a lambda rather than a type here, since the subscripts of base classes are ordinary expressions (use a type expression, 'type " + func_type + "', for the type of a function) (add '# NOQA' to suppress)"
+            for class_def in ("class A({})", "data A(x) from {}"):
+                code = class_def.format(bases.format(func_type))
+                assert warnings_of(code)[0] == [warning], code
+                assert warnings_of(code)[1] == [(func_type, "type " + func_type)], code
+                assert warnings_of(code + "  # NOQA")[0] == [], code
+                assert warnings_of(class_def.format(bases.format("type " + func_type)))[0] == [], code
+    for not_warned in ("class A(list[-> int])", "class A(list[x -> x])", "class A(dict[int, x -> x > 0])", "class A(type(() -> int))", "x = list[() -> int]"):
+        assert warnings_of(not_warned)[0] == [], not_warned
+
+    # the names in a type expression are looked up where it is, including those of comprehensions and lambdas
+    for good_code in ("x = [type t? for t in (int, str)]", "x = [def () -> type t for t in (int, str)]", "f = (t) -> type t?", "x = type Later?\nclass Later"):
+        assert warnings_of(good_code)[0] == [], good_code
+    assert warnings_of("x = type Xyzzy?")[0] == ["found undefined name 'Xyzzy' (use explicit '\\Xyzzy' syntax to bypass) (add '# NOQA' to suppress)"]
+    setup(line_numbers=False, target="3.12", strict=True)
+    assert parse_with_state("from os import sep\nx = type sep")
+    # tail calls after a type that's evaluated later aren't turned into a loop, which would change what the type evaluates to
+    setup(line_numbers=False, target="3.12")
+    for target in ("3.11", "3.12"):
+        setup(line_numbers=False, target=target)
+        for type_def, tail_call_after in (("x = type n?", "a type expression"), ("type X = n?", "a type statement")):
+            func_def = "def f(n):\n    " + type_def + "\n    return f(n - 1)\n"
+            assert "while True:" not in parse(func_def, "block"), (target, type_def)
+            assert_raises(-> parse("recursive " + func_def), CoconutSyntaxError, err_has="this tail call comes after " + tail_call_after + " (on line 2) in the same function")
+    # (in xonsh, where a line that starts with type is a command, only the rest of the line can have type expressions)
+    setup(line_numbers=False)
+    for xonsh_command in ("type a.txt", "type a.txt b.txt", "type int?", "if True:\n    type a.txt"):
+        assert parse(xonsh_command, "xonsh") == xonsh_command + "\n"
+    assert "x = _coconut.Annotated['int', _coconut_type_expr_0]" in parse("x = type int", "xonsh")
+    assert "type X = int" in parse("type X = int", "xonsh") or "X = " in parse("type X = int", "xonsh")
+    setup()
+    return True
+
+
 def test_formatter() -> bool:
     from coconut.formatter import format_code
     for code, formatted in (
@@ -9442,6 +9683,8 @@ def test_formatter() -> bool:
         ("ys = xs |> map$(def ([a]) => a) |> list\n", "ys = xs |> map$(def ([a]) => a) |> list\n"),
         ("ys = xs |> filter$(x => x matches [_]) |> list\n", "ys = xs |> filter$(x => x matches [_]) |> list\n"),
         ("f = (x)->x\ng = x=>x\n", "f = (x) -> x\ng = x => x\n"),
+        ("x = cast( type  int|str? ,y )\nclass A(B[ type (int,str)->(A ;int) ])\n", "x = cast(type int | str?, y)\nclass A(B[type (int, str) -> (A; int)])\n"),
+        ("x = type(y)+type -1\ny = :type (+)\n", "x = type(y) + type - 1\ny = :type (+)\n"),
         ("match [a,b] in x:\n  pass\n", "match [a, b] in x:\n    pass\n"),
         ("match x:\n    case -1:\n        pass\n    case ==y:\n        pass\n", "match x:\n    case -1:\n        pass\n    case ==y:\n        pass\n"),
         ("assert p matches Point(==want, _)\n", "assert p matches Point(==want, _)\n"),
@@ -9765,6 +10008,7 @@ def test_extras() -> bool:
         assert test_all_strict_errors() is True
         assert test_other_language_errors() is True
         assert test_annotation_typing_forms() is True
+        assert test_type_exprs() is True
     assert test_doctest() is True
     assert test_interpreter_input() is True
     assert test_parse_in_threads() is True

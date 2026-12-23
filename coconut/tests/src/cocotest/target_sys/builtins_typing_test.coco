@@ -38,6 +38,7 @@ from typing import (
     Tuple,
     Type,
     Union,
+    cast,
     overload,
 )
 
@@ -1772,6 +1773,43 @@ def syntax_typing_test() -> bool:
     return True
 
 
+# (type expressions can use the class whose bases they're in, and its type parameters)
+class TreeBox(Box[type (int; TreeBox?)])
+class ThunkBox[T](Box[type () -> T])
+
+def type_expr_typing_test() -> bool:
+    """Type expressions (type <type>), which type checkers see as the type itself."""
+    def any_value() -> Any = None
+    maybe_ints = [cast(type int?, x) for x in [any_value()]]
+    if TYPE_CHECKING:
+        assert_type(cast(type int?, any_value()), type int?)
+        assert_type(cast(type int | str[], any_value()), type int | str[])
+        assert_type(cast(type (int; str), any_value()), type (int; str))
+        assert_type(cast(type (int, str) -> bool, any_value()), type (int, str) -> bool)
+        assert_type(cast(type "TreeBox", any_value()), TreeBox)
+        assert_type(inc(1), type int)
+        assert_type(maybe_ints, type list[int?])
+        assert_type(TreeBox((1, None)).item, type (int; TreeBox?))
+        assert_type(ThunkBox(-> 1).item, type () -> int)
+        get_maybe_int = (x) -> cast(type int?, x)
+        assert_type(get_maybe_int(1), type int?)
+        def local_type[T](x: T) -> T:
+            class Local(Box[type (Local[]; T)])
+            assert_type(Local(([], x)).item, type (Local[]; T))
+            return x
+        class Outer:
+            class Inner
+            inner = cast(type Inner?, any_value())
+        assert_type(Outer.inner, type Outer.Inner?)
+        cast(type NotDefined?, 1)  # type: ignore[name-defined]  # NOQA
+        TreeBox(1)  # type: ignore[arg-type]
+        ThunkBox(-> 1).item(1)  # type: ignore[call-arg]
+    assert maybe_ints == [None]
+    assert TreeBox((1, TreeBox((2, None)))).item[1] |> isinstance$(?, TreeBox)
+    assert ThunkBox(-> 1).item() == 1
+    return True
+
+
 def builtins_typing_test() -> bool:
     """Tests the type stubs for Coconut's built-ins (see the module docstring)."""
     assert enhanced_builtins_typing_test() is True
@@ -1784,6 +1822,7 @@ def builtins_typing_test() -> bool:
     assert expected_typing_test() is True
     assert function_builtins_typing_test() is True
     assert syntax_typing_test() is True
+    assert type_expr_typing_test() is True
     return True
 
 

@@ -1,0 +1,201 @@
+"""Tests for type expressions (type <type>), which make a type alias whose value is only evaluated when it's accessed."""
+
+import sys
+import typing
+
+if TYPE_CHECKING or sys.version_info >= (3, 5):
+    from typing import Any, Dict, cast
+
+
+def any_of(x: Any) -> Any = x
+
+def value_of(type_alias: Any) -> Any = type_alias.__value__
+
+def values_of(type_aliases: Any) -> Any = type_aliases |> map$(value_of) |> list
+
+
+# a type expression can use what's only defined after it
+later_type: Any = type DefinedLater
+
+class DefinedLater
+
+class Outer:
+    # (including the names in the class body that it's in and the class itself)
+    inner_type: Any = type Inner
+    outer_type: Any = type Outer
+    class Inner
+    # (while lambdas and comprehensions can't see the names in the class body that they're in)
+    lambda_types: Any = (self, x) -> (type x, type Outer)
+    stmt_lambda_types: Any = def (self, x: Any) -> (type x, type Outer.Inner)
+    comprehension_types: Any = [(type t, type Outer) for t in (int, str)]
+    def method(self, default: Any = type Inner) -> Any = (default, type Outer)
+
+
+def scope_test() -> bool:
+    assert value_of(later_type) is DefinedLater
+    assert values_of((Outer.inner_type, Outer.outer_type)) == [Outer.Inner, Outer]
+    assert values_of(Outer().method()) == [Outer.Inner, Outer]
+    assert values_of(Outer().lambda_types(int)) == [int, Outer]
+    assert values_of(Outer().stmt_lambda_types(int)) == [int, Outer.Inner]
+    assert Outer.comprehension_types |> map$(values_of) |> list == [[int, Outer], [str, Outer]]
+
+    def local_types(param: Any) -> Any:
+        local_type: Any = type Local
+        class Local
+        class HasLocal:
+            in_class: Any = type Local
+            in_comprehension: Any = [(type t, type param, type Local) for t in (int,)]
+        return Local, (type param, local_type, HasLocal.in_class), HasLocal.in_comprehension[0]
+    Local, types, comprehension_types = local_types(str)
+    assert values_of(types) == [str, Local, Local]
+    assert values_of(comprehension_types) == [int, str, Local]
+
+    # each run of a lambda or comprehension has its own variables, while a loop's have their last values
+    get_types: Any = (x) -> [type y for y in (x, str)] + [type x]
+    assert values_of(get_types(int)) == [int, str, int]
+    assert values_of(type y for x in ((int, str), (bytes,)) for y in x) == [int, str, bytes]
+    assert {x: type x for x in (int, str)}[int] |> value_of is int
+    in_loop: Any = []
+    for t in (int, str):
+        in_loop.append(type t)
+    assert values_of(in_loop) == [str, str]
+
+    # tail calls aren't turned into a loop where the type uses the function's variables
+    def tail_recursive_types(classes: Any, types: Any = ()) -> Any:
+        if not classes:
+            return types
+        return tail_recursive_types(classes[1:], types + (type classes,))
+    assert values_of(tail_recursive_types((int, str))) == [(int, str), (str,)]
+
+    # where statements and case functions rename their variables
+    where_types: Any = (type A, type B) where:
+        A = int
+        class B
+    assert values_of(where_types)[0] is int
+    case def case_type:
+        case (int() as x) = type x
+        case (x) =
+            class Local
+            type (x; Local) if False else type Local
+    assert value_of(case_type(1)) == 1
+    assert value_of(case_type("a")) |> isinstance$(?, type)
+    return True
+
+
+def syntax_test() -> bool:
+    # once evaluated, the value is remembered
+    num_evaluated: Any = [0]
+    def count_int() -> Any:
+        num_evaluated[0] += 1
+        return int
+    counted: Any = type count_int()
+    assert num_evaluated == [0]
+    assert value_of(counted) is int is value_of(counted)
+    assert num_evaluated == [1]
+    # (which it isn't if evaluating it raises an error)
+    defined_later: Any = type DefinedLater
+    try:
+        value_of(defined_later)
+    except NameError as err:
+        assert "DefinedLater" in str(err)
+    else:
+        assert False
+    class DefinedLater
+    assert value_of(defined_later) is DefinedLater
+
+    # what comes after the type is ordinary code
+    assert (type int |> value_of) is int
+    assert (type int if False else 1) == 1
+    assert values_of((type int, type str)) == [int, str] == values_of([type int, type str])
+    assert value_of({"a": type int}["a"]) is int
+    assert value_of(dict(a=type int)["a"]) is int
+    assert value_of(type "int") == "int"
+    assert value_of(:type (int)) is int
+    assert [(:type (int))] |> .[0] |> value_of is int
+    assert f"{value_of(type int).__name__}" == "int"
+    def returns(type_alias: Any) -> Any = (func) -> (-> (func(), value_of(type_alias)))
+    @returns(type int)
+    def one() -> Any = 1
+    assert one() == (1, int)
+
+    # type is an ordinary name everywhere else
+    assert type (1) is int
+    assert type ("SubInt", (int,), {}) `issubclass` int
+    assert type in (type,) and type is type and not type != type
+    assert [1, 2, 3][:type (1)(2)] == [1, 2]
+    assert type |> isinstance$(?, type)
+    assert type `isinstance` type
+    assert (type ?? int) is type
+    assert type$(1)() is int
+    def type_arg(\type: Any) -> Any = (type [0], type *2, type (1), type if type else 1, type or 1, [type for \type in type.xs])
+    class Arg:
+        xs = [1, 2]
+        def __getitem__(self, ind: Any) -> Any = ("item", ind)
+        def __mul__(self, other: Any) -> Any = ("mul", other)
+        def __call__(self, arg: Any) -> Any = ("call", arg)
+    arg = Arg()
+    assert type_arg(arg) == (("item", 0), ("mul", 2), ("call", 1), arg, arg, [1, 2])
+    return True
+
+
+def typing_test() -> bool:
+    # Coconut's type syntax
+    assert value_of(type int?) == typing.Optional[int]
+    assert value_of(type int | str) == typing.Union[int, str]
+    assert value_of(type (int; str)) == typing.Tuple[int, str]
+    assert value_of(type int[]) == typing.Sequence[int]
+    assert value_of(type (int; str)$[]) == typing.Iterable[typing.Tuple[int, str]]
+    assert value_of(type () -> int) == typing.Callable[[], int]
+    assert value_of(type (int, str) -> int?) == typing.Callable[[int, str], typing.Optional[int]]
+    assert value_of(:type (int)?) == typing.Optional[int]
+    assert value_of(:type (int -> str)[]) == typing.Sequence[typing.Callable[[int], str]]
+    assert value_of(type Dict[str, int?]) == typing.Dict[str, typing.Optional[int]]
+    assert value_of(type (
+        int;  # comment
+        str
+    )) == typing.Tuple[int, str]
+    assert cast(type int?, 1) == 1
+
+    # type aliases can be used like any other type at runtime
+    int_type: Any = type int
+    assert any_of(typing.Optional[int_type]).__args__ == (int_type, type(None))
+    assert any_of(typing.List[int_type]).__args__ == (int_type,)
+    return True
+
+
+def generics_test() -> bool:
+    class Box[T]:
+        def __init__(self, item: T) -> None:
+            self.item = item
+    def box_type_of(cls: Any) -> Any = cls.__orig_bases__[0].__args__[0] |> value_of
+    class Node(Box[type Node?])
+    assert box_type_of(Node) == typing.Optional[Node]
+    class Callback(Box[type (int, str) -> int])
+    assert box_type_of(Callback) == typing.Callable[[int, str], int]
+    data DataNode(x: int) from Box[type DataNode?]
+    assert (DataNode |> any_of).__orig_bases__[1].__args__[0] |> value_of == typing.Optional[DataNode]
+    class HasNested:
+        class Nested(Box[type (Nested; HasNested)])
+    assert box_type_of(HasNested.Nested) == typing.Tuple[HasNested.Nested, HasNested]
+
+    # the bases of a class can use its type parameters (which are a generic type alias's own type parameters on Python 3.12+)
+    class GenericNode[T](Box[type GenericNode[T]?])
+    assert box_type_of(GenericNode).__args__[0].__origin__ is GenericNode
+    def optional_of[T](x: T) -> T? = cast(type T?, x)
+    assert optional_of(1) == 1
+    return True
+
+
+def type_expr_test() -> bool:
+    """Tests type expressions."""
+    assert scope_test() is True
+    assert syntax_test() is True
+    # (Coconut can't provide all of typing on older Pythons)
+    if sys.version_info >= (3, 7):
+        assert typing_test() is True
+        assert generics_test() is True
+    return True
+
+
+if __name__ == "__main__":
+    type_expr_test() |> print
