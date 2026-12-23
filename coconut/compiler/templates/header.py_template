@@ -328,6 +328,24 @@ class _coconut{object}:{COMMENT.EVERYTHING_HERE_MUST_BE_COPIED_TO_STUB_FILE}
     def data_fields_repr(self):
         """The __repr__ of a data type, which gets its fields without going through its __len__ and __iter__ (which namedtuple's goes through on PyPy 2)."""
         return self.__class__.__name__ + "(" + ", ".join(_coconut.map("%s=%r".__mod__, _coconut.zip(self._fields, _coconut.tuple.__iter__(self)))) + ")"
+    @staticmethod
+    def with_single_constraint(type_var, constraint):
+        """Get the given type variable with the given type as its only constraint, which typing.TypeVar doesn't allow (but type parameters do)."""
+        if not _coconut.hasattr(type_var, "__constraints__"):{COMMENT.as_for_the_mock_of_typing_TypeVar_for_when_there_is_no_typing}
+            return type_var
+        constraints = _coconut.typing.TypeVar(type_var.__name__, constraint, constraint).__constraints__[:1]{COMMENT.given_twice_since_one_isnt_allowed_so_that_it_gets_processed_like_any_other}
+        if _coconut_sys.version_info < (3, 12):
+            type_var.__constraints__ = constraints
+            return type_var
+        # on Python 3.12+, __constraints__ is read-only, so a function with a type parameter has to make the type variable
+        has_default = _coconut_sys.version_info >= (3, 13) and type_var.has_default()
+        namespace = _coconut_py_dict(constraint=constraints[0], default=type_var.__default__ if has_default else None)
+        _coconut_exec("def func[" + type_var.__name__ + ": (constraint,)" + (" = default" if has_default else "") + "](): pass", namespace)
+        new_type_var, = namespace["func"].__type_params__
+        new_type_var.__module__ = type_var.__module__
+        if _coconut_sys.version_info < (3, 13) and _coconut.hasattr(type_var, "has_default"):{COMMENT.from_typing_extensions}
+            new_type_var.has_default, new_type_var.__default__ = type_var.has_default, type_var.__default__
+        return new_type_var
     class namedtuple_fields_probe(collections.namedtuple("namedtuple_fields_probe", ("field",))):
         __slots__ = ()
         def __getitem__(self, index):

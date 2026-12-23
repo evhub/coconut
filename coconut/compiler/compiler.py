@@ -16751,11 +16751,10 @@ else:
                 name = temp_name
 
         # TypeVar doesn't allow a single constraint (which type parameters do), so we set it afterwards
-        #  (using a TypeVar with the constraint twice to get it processed the same way as other constraints)
         set_single_constraint = ""
         constraint_args = args
         if bound_op_type == "constraint" and len(constraints) == 1:
-            set_single_constraint = 'if not TYPE_CHECKING: {name}.__constraints__ = _coconut.typing.TypeVar("{name}"{constraint_args}{constraint_args}).__constraints__[:1]\n'
+            set_single_constraint = 'if not TYPE_CHECKING: {name} = _coconut.with_single_constraint({name}{constraint_args})\n'
             args = ""
 
         def make_typevar_def(kwargs, type_ignore=""):

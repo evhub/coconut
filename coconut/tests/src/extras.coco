@@ -6128,6 +6128,22 @@ def f(v):
         exec(parse("class SingleConstraint[T: (int,)]: pass", "exec"), single_constraint_vars)
         single_constraint_T = single_constraint_vars["SingleConstraint"].__parameters__[0]
         assert len(single_constraint_T.__constraints__) == 1 and single_constraint_T.__bound__ is None, (single_constraint_T.__constraints__, single_constraint_T.__bound__)
+        #  (even when what's compiled for older Pythons runs on 3.12+, where a TypeVar's constraints can't be set)
+        setup(line_numbers=False)
+        single_constraint_vars = {"__name__": "single_constraint_mod"}
+        exec(parse("""
+class SingleConstraint[T: (int,) = int]: pass
+def f[T: (int,)](x: T) -> T = x
+type L[T: (int,)] = list[T]
+class A:
+    def f[T: (int,)](self, x: T) -> T = x
+        """, "exec"), single_constraint_vars)
+        single_constraint_T = single_constraint_vars["SingleConstraint"].__parameters__[0]
+        assert len(single_constraint_T.__constraints__) == 1 and single_constraint_T.__bound__ is None, (single_constraint_T.__constraints__, single_constraint_T.__bound__)
+        assert single_constraint_T.__module__ == "single_constraint_mod", single_constraint_T.__module__
+        assert single_constraint_vars["f"](1) == 1 == single_constraint_vars["A"]().f(1)
+        assert len(single_constraint_vars["L"].__type_params__[0].__constraints__) == 1
+        setup(line_numbers=False, target="sys")
         # the variants of a decorated union inherit from what its decorators return, which is what its name is bound to
         #  (this can't be in the main tests, since a decorator that returns a new class can't be typed as returning its argument)
         replaced_union_vars: dict = {}
