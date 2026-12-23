@@ -519,7 +519,16 @@ def lazy_annotations_test() -> bool:
         return unset, None
     for i in range(100):
         unset, SetLater = make_unset(i % 3 == 0)
-        assert unset.__annotations__ == {"x": SetLater ?? "SetLater", "return": int}, (i, unset.__annotations__)
+        # (Python 3.14+ evaluates these itself, and raises an error if it can't)
+        if SetLater is None and sys.version_info >= (3, 14):
+            try:
+                unset.__annotations__
+            except NameError:
+                pass
+            else:
+                assert False, i
+        else:
+            assert unset.__annotations__ == {"x": SetLater ?? "SetLater", "return": int}, (i, unset.__annotations__)
 
     # (Python 3.12 gives two functions the same version after enough functions have had their annotations set,
     #  and then crashes when one of them is called where the other was)
