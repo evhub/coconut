@@ -152,7 +152,7 @@ class BySize:
 def smallest[T <: (<)](xs: T[]) -> T = min(xs)
 def largest[T <: (>)](xs: T[]) -> T = max(xs)
 def largest_by_lt[T <: (<)](xs: T[]) -> T = xs |> sorted$(reverse=True) |> .[0]
-def sort_on[T, K <: (<)](xs: T$[], func: T -> K) -> list[T] = sorted(xs, key=func)
+def sort_on[T, K <: (<)](xs: T$[], func: T -> K) -> List[T] = sorted(xs, key=func)
 def clamped[T <: (<=) &: (>=)](x: T, lo: T, hi: T) -> T = lo if x <= lo else hi if x >= hi else x
 type Summable = (<) &: (+)
 def sum_up_to[T <: Summable](xs: T[], limit: T) -> T:
@@ -245,7 +245,7 @@ union KeyTree[K, V]:
 # (at the top level of a module, what a match in a loop does to its names can depend on what it did the last time around, which
 #  Pyright has to be able to work out)
 def checked_sqrt(n: int) -> Expected[float] = Expected(n ** 0.5) if n >= 0 else Expected(error=ValueError(n))
-sqrt_outcomes: list[str] = []
+sqrt_outcomes: List[str] = []
 for sqrt_of in (4, -1):
     match checked_sqrt(sqrt_of):
         case Expected(sqrt):
