@@ -10090,6 +10090,7 @@ xs = [_coconut.Annotated['t', _coconut_type_expr_0, t] for t in (int, str)]
     setup(line_numbers=False, target="3.12", strict=True)
     assert parse_with_state("from os import sep\nx = type sep")
     if sys.version_info >= (3, 7):
+        import typing
         # annotations that use &: can be evaluated when compiled for older Pythons too, where they're in strings (or, for the
         #  universal target, in type comments, which only leaves those of variables and fields)
         for intersect_target in (None, "3", "3.6", "sys"):
@@ -10107,6 +10108,10 @@ class A:
     xy: X &: Y
     def g(self, xy: X &: Y): pass
 data D(xy: X &: Y)
+data Starred(xy: X &: Y, *xys: X &: Y)
+data Generic[T](xy: X &: Y, z: T)
+union U:
+    data Variant(xy: X &: Y)
 def make():
     def f(xy: X &: Y): pass
     class A:
@@ -10114,7 +10119,8 @@ def make():
         def g(self, xy: X &: Y): pass
     data D(xy: X &: Y)
     return f, A, A.g, D
-annotated = (f, A, A.g, D) + make()
+top_level = (f, A, A.g, D, Variant)
+annotated = top_level + make()
             """, "exec"), "<intersect>", "exec", dont_inherit=True), intersect_vars)
             for obj in intersect_vars["annotated"]:
                 annotations = dict(obj.__annotations__)
@@ -10122,6 +10128,9 @@ annotated = (f, A, A.g, D) + make()
                     assert annotations, (intersect_target, obj)
                 for annotation in annotations.values():
                     assert annotation.__bases__[:2] == (intersect_vars["X"], intersect_vars["Y"]), (intersect_target, obj, annotations)
+            #  (including by typing.get_type_hints, which for a data type, also evaluates those of the class that has its fields)
+            for obj in intersect_vars["top_level"] + (intersect_vars["Starred"], intersect_vars["Generic"]):
+                assert typing.get_type_hints(obj, intersect_vars) == dict(obj.__annotations__), (intersect_target, obj)
         #  (but only if what they use is defined, which isn't necessary for what's in a string)
         for later_target in (None, "3", "3.6"):
             setup(line_numbers=False, target=later_target)

@@ -10270,6 +10270,10 @@ if not TYPE_CHECKING:
             field_types=tuple(types.get(i) for i in range(len(namedtuple_args))),
         )
 
+    def data_at_module_level(self):
+        """Determine whether the data type that's being defined is at the top level of the module."""
+        return not self.parsing_context["func"] and len(self.parsing_context["class"]) <= 1
+
     def data_in_class_body(self):
         """Determine whether the data type that's being defined is directly in the body of another class."""
         cls_stack = self.parsing_context["class"]
@@ -10364,6 +10368,9 @@ if not TYPE_CHECKING:
             (name, self.wrap_typedef(typedef or "_coconut.typing.Any", for_py_typedef=self.target_info >= (3, 6), duplicate=True, for_runtime=True, evaluated=True))
             for name, typedef in zip(field_names, field_types)
         ]
+        # (at runtime too, at the top level of the module; see make_namedtuple_call)
+        if self.data_at_module_level():
+            annotations = [(name, self.without_code_before(annotation)) for name, annotation in annotations]
         if self.target_info >= (3, 6):
             return [name + ": " + annotation for name, annotation in annotations]
         return ["__annotations__ = {" + ", ".join('"' + name + '": ' + annotation for name, annotation in annotations) + "}"]
@@ -10499,7 +10506,7 @@ if not TYPE_CHECKING:
         """Define a NamedTuple with the given fields using the class syntax (which is the only way to define a generic one)."""
         fields = []
         # (MyPy doesn't allow any code that a field's type needs, e.g. for &:, in the body of a NamedTuple, so that goes before the
-        #  NamedTuple, only for type checkers, and the type goes in a string, which is fine since only they look at it)
+        #  NamedTuple, as for make_namedtuple_call, and the type goes in a string)
         all_needed_names = ()
         all_needed_code = []
         for argname, field_type in zip(namedtuple_args, field_types):
@@ -10510,7 +10517,8 @@ if not TYPE_CHECKING:
             fields += [argname, ": ", typedef, self.data_field_type_ignore(argname), "\n"]
         base = "_coconut.typing.NamedTuple"
         if all_needed_code:
-            base = self.add_code_before_marker_with_replacement(base, self.wrap_code_before(all_needed_code), add_spaces=False, ignore_names=all_needed_names)
+            needed_code = self.wrap_code_before(all_needed_code, evaluated=self.data_at_module_level())
+            base = self.add_code_before_marker_with_replacement(base, needed_code, add_spaces=False, ignore_names=all_needed_names)
         return "".join(["class ", class_name, "(", base, (", " + generic if generic else ""), "):\n", openindent] + fields + [closeindent])
 
     def data_field_type_ignore(self, argname):
@@ -10656,7 +10664,11 @@ if not TYPE_CHECKING:
             for arg_str, typedef in all_args:
                 if typedef is not None:
                     argname, eq, default = arg_str.partition("=")
-                    arg_str = argname + ": " + self.wrap_typedef(typedef, for_py_typedef=True, duplicate=duplicate) + eq + default
+                    annotation = self.wrap_typedef(typedef, for_py_typedef=True, duplicate=duplicate)
+                    # (as in data_field_annotations)
+                    if self.data_at_module_level():
+                        annotation = self.without_code_before(annotation)
+                    arg_str = argname + ": " + annotation + eq + default
                 out.append(arg_str)
             return ", ".join(out)
         else:
@@ -10682,8 +10694,11 @@ if not TYPE_CHECKING:
     def make_namedtuple_call(self, name, namedtuple_args, types=None, of_args=None, duplicate=False):
         """Construct a namedtuple call."""
         if types:
+            # (typing.get_type_hints evaluates the types that a data type gets from here as well as the ones in its body, but
+            #  only with the module's variables, so that's where any code that they need, e.g. for &:, has to go, if it can)
+            evaluated = name is not None and self.data_at_module_level()
             wrapped_types = [
-                self.wrap_typedef(types.get(i, "_coconut.typing.Any"), for_py_typedef=False, duplicate=duplicate)
+                self.wrap_typedef(types.get(i, "_coconut.typing.Any"), for_py_typedef=False, duplicate=duplicate, evaluated=evaluated)
                 for i in range(len(namedtuple_args))
             ]
         else:
@@ -14547,15 +14562,16 @@ def {func_name}({params}):{type_comment}
     def wrap_code_before(self, add_code_before_list, evaluated=False, duplicate=False):
         """Wrap the code that a type that's in a string or a comment needs, e.g. for &:, to add before it.
 
-        Only type checkers see that code, unless the type is evaluated at runtime (if evaluated; see wrap_typedef), in which case
-        an error in it is ignored, since what a type in a string uses doesn't have to be defined yet. If duplicate, type checkers
-        already see it somewhere else."""
+        Only type checkers see that code, unless the type is evaluated at runtime (if evaluated; see wrap_typedef), in which case,
+        below 3.7, an error in it is ignored, since what a type in a string uses doesn't have to be defined yet. If duplicate, type
+        checkers already see it somewhere else."""
         if not add_code_before_list or duplicate and not evaluated:
             return ""
         code = "\n".join(add_code_before_list)
         if not evaluated:
             return "if TYPE_CHECKING:\n" + openindent + code + closeindent
-        code = "try:\n" + openindent + code + closeindent + "\nexcept _coconut.Exception:\n" + openindent + "pass" + closeindent
+        if self.target_info < (3, 7):
+            code = "try:\n" + openindent + code + closeindent + "\nexcept _coconut.Exception:\n" + openindent + "pass" + closeindent
         return "if not TYPE_CHECKING:\n" + openindent + code + closeindent if duplicate else code
 
     def wrap_typedef(self, typedef, for_py_typedef, duplicate=False, always_wrap=False, for_runtime=False, evaluated=False):

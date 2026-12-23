@@ -402,6 +402,7 @@ def lazy_annotations_test() -> bool:
         both_type: typing.Any = getattr(both_annotations["xy"], "__origin__", both_annotations["xy"])
         has_x, has_y = both_type.__orig_bases__[:2]
         assert has_x.__origin__ is HasX and has_y.__origin__ is HasY, both_annotations
+    assert typing.get_type_hints(GenericBothData) == GenericBothData.__annotations__, GenericBothData.__annotations__
 
     data_T, = getattr(GenericData, "__parameters__")
     assert GenericData.__annotations__ == typing.get_type_hints(GenericData) and GenericData.__annotations__["x"] is data_T, GenericData.__annotations__
