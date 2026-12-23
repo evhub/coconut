@@ -2726,6 +2726,15 @@ bad_pair: Pair[int] = (1, "a")  # ERR
 type ListOrSet[T] = list[T] | set[T]
 los: ListOrSet[int] = {1}
 bad_los: ListOrSet[int] = ["a"]  # ERR
+type Swapped[K, V] = dict[V, K]
+swapped: Swapped[int, str] = {"a": 1}
+bad_swapped: Swapped[int, str] = {1: "a"}  # ERR
+type Phantom[A, B] = list[A]
+phantom: Phantom[int, str] = [1]
+bad_phantom: Phantom[int, str] = ["a"]  # ERR
+type SwappedTree[A, B] = B | list[SwappedTree[B, A]]
+swapped_tree: SwappedTree[int, str] = ["a", [1, ["a"]]]  # ERR
+swapped_tree2: SwappedTree[int, str] = [1, ["a", [1]]]
 type OrStr[T <: int] = T | str
 os: OrStr[bool] = True
 bad_os: OrStr[str] = "a"  # ERR
@@ -5238,9 +5247,8 @@ class TestShell(unittest.TestCase):
                 with open(type_alias_coco, "w") as type_alias_file:
                     type_alias_file.write(type_alias_snip)
                 expected_errors = set(i + 1 for i, line in enumerate(type_alias_snip.splitlines()) if "# ERR" in line)
-                # (type checkers are shown type aliases differently on different targets: they're type statements from 3.12
-                #  and are annotated with TypeAlias from 3.6, but where they can't be annotated, which is below 3.6 (including
-                #  the universal target, which is the default) and for names declared global, they're TypeAliasTypes)
+                # (type checkers are shown type aliases differently on different targets: they're type statements from 3.12, and
+                #  TypeAliasTypes below it)
                 for target_args in ([], ["--target", "3.5"], ["--target", "3.8"], ["--target", "sys"]):
                     for checker_args in (["--pyright"], ["--mypy", "--cache-dir", os.path.join(type_alias_dir, ".mypy_cache")]):
                         stdout, stderr, retcode = call_output(

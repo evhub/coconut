@@ -4649,9 +4649,46 @@ found undefined name 'न\u094dx' (use explicit '\\न\u094dx' syntax to bypass)
     # TypeVarTuple defaults are only Unpacked when they're starred
     assert "TypeVarTuple(\"_coconut_typevar_Ts_0\", default='int')" in parse("def f[*Ts = int](): pass")
     assert "default=_coconut.typing.Unpack['tuple[int]']" in parse("def f[*Ts = *tuple[int]](): pass")
-    # async comprehensions nested in non-async comprehensions need Python 3.11 (except in the first iterable)
-    assert_raises(-> parse("async def f(a, b):\n    return [[i async for i in a] for j in b]"), CoconutTargetError, err_has="--target 3.11")
-    assert parse("async def f(z):\n    return [x for x in [y async for y in z]]")
+    # before Python 3.11, a comprehension has to have an await of its own for there to be an async comprehension in it (other
+    #  than in its first iterable, which isn't in its scope), which includes one that's only async because it has an await
+    never_awaits = " if _coconut_sentinel or await _coconut_sentinel"
+    for comp_target in ("3.6", "3.8", "3.10", "3.11"):
+        setup(line_numbers=False, target=comp_target)
+        for nested_comp, needs_await in (
+            ("[[i async for i in a] for j in b", True),
+            ("[[await i for i in a] for j in b", True),
+            ("[x for j in b for x in [await i for i in j]", True),
+            ("[x for x in b if [i for i in x if await i]", True),
+            ("[{i for i in x for k in await i} for x in b", True),
+            ("[f({await i: 1 for i in x}) for x in b", True),
+            ("([await i for i in x] for x in b", True),
+            ("[[x for x in [await i for i in a]] for j in b", True),
+            ("[[y async for y in (await i for i in x)] for x in b", True),
+            ("[y for y in [await i for i in b]", False),
+            ("[y for y in [i async for i in b]", False),
+            ("[await y for y in b", False),
+            # (one that already has its own doesn't need another)
+            ("[[await i for i in x] for x in b if await x", False),
+            ("[[await i for i in x] async for x in b", False),
+            ("[[await i for i in await x] for x in b", False),
+            # (generator expressions with an await are asynchronous generators, which anything can have in it)
+            ("[(await i for i in x) for x in b", False),
+            ("[(i async for i in x) for x in b", False),
+            ("[f(await i for i in x) for x in b", False),
+            ("[(x, async def => [await i for i in x]) for x in b", False),
+        ):
+            nested_out = parse("async def f(a, b):\n    return " + nested_comp + (")" if nested_comp.startswith("(") else "]"), "block")
+            assert nested_out.count(never_awaits) == int(needs_await and comp_target != "3.11"), (comp_target, nested_comp, nested_out)
+    setup(line_numbers=False, target="3.9")
+    assert parse("async def f(a, b):\n    return [[[await i for i in a] for k in b] for j in b]", "block").count(never_awaits) == 2
+    assert "in b" + never_awaits + " for _coconut_unpack_item_0 in [await i for i in x]]" in parse("async def f(b):\n    return [*[await i for i in x] for x in b]", "block")
+    assert "in _coconut_caught(A)" + never_awaits + "]) as e:\n" in parse("async def f(y):\n    try: pass\n    except A as e if [await x for x in y]: pass", "block")
+    #  (Python 3.5 doesn't allow await in comprehensions at all)
+    setup(line_numbers=False, target="3.5")
+    for await_comp in ("[await y for y in x]", "[y for y in x if await y]", "[*await y for y in x]", "{**await y for y in x}", "{await y: 1 for y in x}", "(await y for y in x)"):
+        assert_raises(-> parse("async def f(x):\n    return " + await_comp), CoconutTargetError, err_has="found Python 3.6 await in a comprehension (pass --target 3.6 to fix)")
+    assert parse("async def f(x):\n    return [y for y in await x], [async def => await y for y in x]")
+    setup(line_numbers=False, target="3.8")
     # lazy lists can't be asynchronous, and none of a lazy list comprehension is evaluated in the function it's in
     for async_comp in ["await g(x) for x in xs", "x async for x in xs", "x for x in await xs", "x for x in xs if await x"]:
         assert_raises(-> parse("async def f(xs):\n    return (| " + async_comp + " |)"), CoconutSyntaxError, err_has="lazy lists can't be asynchronous")
@@ -4705,7 +4742,7 @@ found undefined name 'न\u094dx' (use explicit '\\न\u094dx' syntax to bypass)
         assert_raises(-> parse_f_str("def f(x):\n    return [y for y in x.y ?? f'{(yield x)}']"), CoconutSyntaxError, err_has="'yield' can't be used with the None-coalescing operator here")
         assert "tco" not in parse_f_str("def f(g):\n    f'{(yield 1)}'\n    return g()")
     setup(line_numbers=False, target="3.8")
-    assert_raises(-> parse("async def f(a, b):\n    return [f'{[i async for i in a]}' for j in b]"), CoconutTargetError, err_has="--target 3.11")
+    assert "for j in b" + never_awaits + "]" in parse("async def f(a, b):\n    return [f'{[i async for i in a]}' for j in b]")
     # a guard on an except clause is evaluated while Python is looking for a clause that handles the exception (in a list
     #  comprehension, which awaits and assigns names in the scope that it's in, except where Python 2 has to be supported)
     guarded = parse("try: pass\nexcept A, B as e if e.x:\n    pass", "block")
@@ -4735,14 +4772,18 @@ found undefined name 'न\u094dx' (use explicit '\\न\u094dx' syntax to bypass)
         assert_raises(-> parse("async def f():\n    try: pass\n    " + guard_code + "\n        pass"), guard_exc, err_has=guard_err)
     setup(line_numbers=False, target="3.8")
     assert_raises(-> parse("class A:\n    try: pass\n    except B as e if (y := e): pass"), CoconutSyntaxError, err_has="assignment expressions can't be used in the guard of an 'except' clause in a class body")
-    # type aliases that can't be annotated, which are those of names declared global and every one below 3.6, are
-    #  TypeAliasTypes to type checkers (see test_type_alias_type_checks in main_test.py for the type checking itself)
+    # type aliases are TypeAliasTypes to type checkers, with the type parameters that they were given, in that order (see
+    #  test_type_alias_type_checks in main_test.py for the type checking itself)
     assert "X = _coconut.TypeAliasType(\"X\", 'int')" in parse("def f():\n    global X\n    type X = int")
+    assert "Swapped = _coconut.TypeAliasType(\"Swapped\", 'F[_coconut_typevar_B_0, _coconut_typevar_A_0]', type_params=(_coconut_typevar_A_0, _coconut_typevar_B_0,))\n" in parse("type Swapped[A, B] = F[B, A]")
     setup(line_numbers=False, target="")
     assert "if TYPE_CHECKING:\n    Pair = _coconut.TypeAliasType(\"Pair\", '(_coconut.typing.Tuple[_coconut_typevar_T_0, _coconut_typevar_T_0])', type_params=(_coconut_typevar_T_0,))\nelse:\n" in parse("type Pair[T] = (T; T)")
-    # (with --no-wrap-types, the value isn't a string, so it's annotated with a type comment)
+    # (with --no-wrap-types, they're just their value, annotated with TypeAlias, in a type comment below 3.6 and for globals)
     setup(line_numbers=False, target="", no_wrap=True)
     assert "X = int  # type: _coconut.typing.TypeAlias" in parse("type X = int")
+    setup(line_numbers=False, target="3.8", no_wrap=True)
+    assert "X: _coconut.typing.TypeAlias = int" in parse("type X = int")
+    assert "X = int  # type: _coconut.typing.TypeAlias" in parse("def f():\n    global X\n    type X = int")
     setup(line_numbers=False, target="3.8")
     # *Ts in subscripts in types and class bases compiles to Unpack (#662)
     assert "Generic[_coconut.typing.Unpack[Shape]]" in parse("class Array(Generic[*Shape]): pass")
@@ -7005,6 +7046,69 @@ def f[T](x):
         assert await_infix_warnings("async def g(a, b, f) = await a `f` b\nasync def h(a, b, f) =\n    print(a)\n    await a `f` b\n") == []
     setup(line_numbers=False, target="sys")
 
+    # cases of a case def that none of the calls that its type signatures allow passes the right arguments to
+    def case_args_warnings(types, case_args) =
+        with collect_warnings() as collected:
+            parse("case def f:\n" + "".join("    type(" + type_args + ") -> int\n" for type_args in types) + "    case(" + case_args + ") = 1\n    case(*_, **_) = 2\n", "exec")
+        [warn.bare_message for warn in collected if "this case" in warn.bare_message]
+    assert case_args_warnings(["x: int, y: int"], "0") == ["this case takes 1 argument, but the type(...) signature takes 2 (add '# NOQA' to suppress)"]
+    setup(line_numbers=False, target="sys", strict=True)
+    bad_case_def = "case def f:\n    type(x: int, y: int) -> int\n    case(x, y) = x + y\n    case(0) = 1{}\n"
+    assert_raises(-> parse(bad_case_def.format("")), CoconutStyleError, err_has="this case takes 1 argument, but the type(...) signature takes 2")
+    assert parse(bad_case_def.format("  # NOQA"))
+    for case_args_target in ("2.7", "3.8", "sys"):
+        setup(line_numbers=False, target=case_args_target)
+        for sig_args, case_args, case_args_message in (
+            (["x: int, y: int"], "", "this case takes no arguments, but the type(...) signature takes 2"),
+            (["x: int"], "_, _", "this case takes 2 arguments, but the type(...) signature takes 1"),
+            ([""], "x", "this case takes 1 argument, but the type(...) signature takes none"),
+            (["x: int, y: int = ..."], "x, y, z", "this case takes 3 arguments, but the type(...) signature takes 1 or 2"),
+            (["x: int", "x: int, y: int, z: int"], "x, y", "this case takes 2 arguments, but the type(...) signatures take 1 or 3"),
+            (["x: int", "x: int, y: int, *z: int"], "", "this case takes no arguments, but the type(...) signatures take 1 or at least 2"),
+            (["x: int"], "x, y, *_", "this case takes at least 2 arguments, but the type(...) signature takes 1"),
+            (["self, x: int"], "0", "this case takes 1 argument, but the type(...) signature takes 2"),
+            # (including a case with a guard, and whatever its patterns match)
+            (["x: int, y: int"], "x if x > 0", "this case takes 1 argument, but the type(...) signature takes 2"),
+            (["x: int, y: int"], "[x, y]", "this case takes 1 argument, but the type(...) signature takes 2"),
+            (["x: int, y: int"], '")", {"a": (1, _)}, int() | str()', "this case takes 3 arguments, but the type(...) signature takes 2"),
+            (["x: int"], '"a"', None),
+            (["x: int"], "int(x) if x > 0", None),
+            # (with defaults, *args, and **kwargs on either side)
+            (["x: int, y: int = ..."], "x", None),
+            (["x: int, y: int = ..."], "x, y", None),
+            (["x: int"], "x, y=1", None),
+            (["x: int"], "x, y=1, *_", None),
+            (["*xs: int"], "", None),
+            (["*xs: int"], "x, y", None),
+            (["x: int, *xs: int"], "", "this case takes no arguments, but the type(...) signature takes at least 1"),
+            (["x: int, y: int"], "*_", None),
+            (["x: int, y: int"], "x, *(y, z)", None),
+            (["x: int", "x: int, y: int"], "x, y", None),
+            (["x: int, *, key: int"], "**kwargs", None),
+            # (with arguments that are passed by keyword)
+            (["x: int, *, key: int"], "x", "this case doesn't take the keyword argument 'key', which the type(...) signature requires"),
+            (["x: int, *, key: int, other: int"], "x, *_", "this case doesn't take the keyword arguments 'key' and 'other', which the type(...) signature requires"),
+            (["x: int"], "x, *, key", "this case requires the keyword argument 'key', which the type(...) signature doesn't take"),
+            (["x: int", "x: str"], "x, *, key", "this case requires the keyword argument 'key', which the type(...) signatures don't take"),
+            (["x: int, *, key: int"], "x, _", "this case takes 2 positional arguments, but the type(...) signature takes 1"),
+            (["x: int, *, key: int"], "x, key", None),
+            (["x: int, *, key: int"], "x, *, key", None),
+            (["x: int, *, key: int"], "x, *, int() as key and key2", None),
+            (["x: int, *, key: int"], "x, *, key, other=1", None),
+            (["x: int, *, key: int = ..."], "x", None),
+            (["x: int, *, key: int"], "x, **_", None),
+            (["x: int, **kwargs: int"], "x, *, key", None),
+            (["x: int, **kwargs: int"], "x, y", None),
+            (["x: int, y: int"], "y, *, x", None),
+            (["x: int, y: int"], "a, *, x", "this case takes 1 positional argument, but the type(...) signature takes 2"),
+            # (and with conflicts that differ between signatures)
+            (["x: int, *, key: int", "x: int, y: int"], "x", "this case can't match any call that the type(...) signatures allow, since one requires the keyword argument 'key', which this case doesn't take; another takes 2 positional arguments (this case takes 1)"),
+            ([], "x, y, z", None),
+        ):
+            if case_args_target != "2.7" or "*, " not in "".join(sig_args):
+                assert case_args_warnings(sig_args, case_args) == ([] if case_args_message is None else [case_args_message + " (add '# NOQA' to suppress)"]), (case_args_target, sig_args, case_args)
+    setup(line_numbers=False, target="sys")
+
     # lambdas stored by a comprehension that use the variables that it binds, which have all changed once they're called
     def stored_lambda_warnings(code) =
         with collect_warnings() as collected:
@@ -7017,6 +7121,8 @@ def f[T](x):
     setup(line_numbers=False, target="sys", strict=True)
     assert_raises(-> parse("def f(xs) = [(() => x) for x in xs]\n"), CoconutStyleError, err_has="will use the latest value of 'x' when it's called")
     assert parse("def f(xs) = [(() => x) for x in xs]  # NOQA\n")
+    assert_raises(-> parse("def f(xs) = [IO(=> x) for x in xs]\ndata IO(f)\n"), CoconutStyleError, err_has="will use the latest value of 'x' when it's called")
+    assert parse("def f(xs) = [IO(=> x) for x in xs]\ndef IO(f) = f()\n")
     for lambda_target in ("2.7", "3.8", "sys", "3.15"):
         setup(line_numbers=False, target=lambda_target)
         for stored_lambda_code, late_names in (
@@ -7053,6 +7159,49 @@ def f[T](x):
             ("[y => y matches (_, (def a => a == x) -> True) for x in xs]", ["'x'"]),
             # (including in a lazy list comprehension, which only captures the variables of the comprehensions that it's in)
             ("[(| => (x, y) for y in xs |) for x in xs]", ["'y'"]),
+            # (including when they're only arguments of a call of what's probably a class, which probably keeps them)
+            ("[IO(() => print(x)) for x in xs]", ["'x'"]),
+            ("[(IO(=> print(x))) for x in xs]", ["'x'"]),
+            ("[IO(=> (def y => x + y)) for x in xs]", ["'x'"]),
+            ('[IO(1, y => f"{x}", z) for x in xs]', ["'x'"]),
+            ("[(=> x) |> IO for x in xs]", ["'x'"]),
+            ("[threading.Thread(target=(=> (y, x)), args=()) for (x, y) in zip(xs, xs)]", ["'x' and 'y'"]),
+            ("{x: _Button(\n    command=(\n        => x  # comment\n    ),\n    **z\n) for x in xs}", ["'x'"]),
+            ("[[IO(=> x) for x in xs] for y in xs]", ["'x'"]),
+            ("{(=> x): IO(=> x) for x in xs}", ["'x'"]),
+            ("{IO(=> x): Thread(=> x) for x in xs}", ["'x'"]),
+            ("def f(xs) = [IO(=> x) for x in xs]\nclass IO", ["'x'"]),
+            ("from io_lib import IO\n[IO(=> x) for x in xs]", ["'x'"]),
+            ("try:\n    from io_lib import IO\nexcept ImportError:\n    class IO\n[IO(=> x) for x in xs]", ["'x'"]),
+            # (whatever it's called, if it's only defined as one)
+            ("class io\n[io(=> x) for x in xs]", ["'x'"]),
+            ("[io(=> x) for x in xs]\nmatch data io(int() as x)", ["'x'"]),
+            ("def f(xs):\n    @z\n    data io(x)\n    return [io(=> x) for x in xs]", ["'x'"]),
+            ("union action:\n    data io(f)\n    class pure\n([io(=> x) for x in xs], [pure(=> x) for x in xs])", ["'x'", "'x'"]),
+            # (but not when it could be a function, or when what it returns isn't what's stored)
+            ("[io(=> x) for x in xs]", []),
+            ("[z.io(=> x) for x in xs]", []),
+            ("[IO.pure(=> x) for x in xs]", []),
+            ("[MAKE_IO(=> x) for x in xs]", []),
+            ("[map(y => x + y, xs) for x in xs]", []),
+            ("def IO(f) = f()\n[IO(=> x) for x in xs]", []),
+            ("[IO(=> x) for x in xs]\ncase def IO:\n    case(f) = f()", []),
+            ("def f(IO, xs) = [IO(=> x) for x in xs]", []),
+            ("IO => [IO(=> x) for x in xs]", []),
+            ("class IO\nIO = z(IO)\n[IO(=> x) for x in xs]", []),
+            ("[IO(=> x).run() for x in xs]", []),
+            ("[IO(=> x)() for x in xs]", []),
+            ("[z(IO(=> x)) for x in xs]", []),
+            ("[IO(z(=> x)) for x in xs]", []),
+            ("[IO$(=> x) for x in xs]", []),
+            ("next(IO(=> x) for x in xs)", []),
+            ("[IO(=> x) for x in xs]  # NOQA", []),
+            ("[IO(=> z) for x in xs]", []),
+            ("[IO(x => x) for x in xs]", []),
+            ("[IO(def => x) for x in xs]", []),
+            ("[IO(copyclosure def => x) for x in xs]", []),
+            ("[IO((.+x)) for x in xs]", []),
+            ("[IO(print$(x)) for x in xs]", []),
             # (when they don't use its variables, or not once they're called)
             ("[=> z for x in xs]", []),
             ("[x => x + z for x in xs]", []),

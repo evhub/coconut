@@ -214,6 +214,25 @@ async def async_match_comp_test():
     assert {**d async for (_, [dict(d)]) in match_comp_dicts()} == {"a": 1, "b": 2}
     assert [*xs async for (_, [_] + xs) in match_comp_pairs()] == [3]
 
+    # async comprehensions in ordinary ones (which makes those async too; Python only allows that by itself from 3.11)
+    assert [[p.x async for p in match_comp_points()] for i in range(2)] == [[1, 3], [1, 3]]
+    assert [y for xs in [[1], [2, 3]] for y in [await aident(x) for x in xs]] == [1, 2, 3]
+    assert [[[await aident(x) for x in xs] for xs in [[i], [i, i]]] for i in range(2)] == [[[0], [0, 0]], [[1], [1, 1]]]
+    assert {i: {await aident(i) for j in range(2)} for i in range(2) if [await aident(i) for j in range(i)]} == {1: {1}}
+    assert [f"{[await aident(x) for x in range(i)]}" for i in range(2)] == ["[]", "[0]"]
+    assert [*[await aident(x) for x in range(i)] for i in range(3)] == [0, 0, 1]
+    assert {**{await aident(i): j for j in range(2)} for i in range(2)} == {0: 1, 1: 1}
+    assert [[await aident(x + y) for x in range(2)] for MatchCompPoint(_, y) in [MatchCompPoint(1, 2)]] == [[2, 3]]
+    try:
+        raise ValueError(1)
+    except ValueError as err if [await aident(arg) for arg in err.args] == [2]:
+        assert False
+    except ValueError as err if [await aident(arg) for arg in err.args] == [1]:
+        pass
+    if platform.python_implementation() != "GraalVM":
+        nested_gen = ([await aident(x) for x in range(i)] for i in range(3))
+        assert [xs async for xs in nested_gen] == [[], [0], [0, 1]]
+
     # async statement lambdas in comprehensions
     assert [await f() for f in [async def => y for y in range(2)]] == [0, 1]
     assert [await f() async for (y, _) in match_comp_pairs() for f in [async def => await aident(y)]] == [1, 4]

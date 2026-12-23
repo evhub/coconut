@@ -380,7 +380,7 @@ from coconut.compiler.util import (
     current_pattern_start,
     same_line,
     is_same_bracket_level,
-    has_nested_async_comp,
+    get_comp_async_kind,
     async_or_await_regex,
     assignment_expr_target_regex,
     split_comp_targets,
@@ -389,6 +389,7 @@ from coconut.compiler.util import (
     find_first_comp_iterable,
     free_names_in_expr,
     stored_lambdas,
+    lambdas_in_name_call,
     is_constant_code,
     inert_expr_kind,
     split_def_annotations,
@@ -443,6 +444,7 @@ from coconut.compiler.expression_lines import (
 from coconut.compiler.exhaustiveness import (
     exhaustiveness_tree,
     case_def_exhaustiveness_tree,
+    case_def_arg_conflict,
     pattern_coverage,
     is_any,
     Unanalyzable,
@@ -471,6 +473,10 @@ from coconut.compiler.header import (
 #  '`_coconut_op_U2295`' for '\u2295', with the hex code points of its characters as group 2
 custom_op_name_re = lazy_regex(r"(?<!\w)(`)?" + custom_op_var + r"((?:_U[0-9a-f]+)+)(?(1)`)(?!\w)")
 
+
+# a condition that's always true, but has an await in it, which (as with any await in it) is what makes a comprehension
+#  asynchronous (it isn't one that's constant, since what never runs in one of those can be removed before that)
+always_true_await = "_coconut_sentinel or await _coconut_sentinel"
 
 # (the parameters of a pattern-matching function that isn't in a class; see Compiler.match_func_first_arg)
 match_args_paramdef = "*{match_to_args_var}, **{match_to_kwargs_var}".format(
@@ -3199,6 +3205,27 @@ class Compiler(Grammar, CompilerSettings):
         """Whether name is known to be a class that this module defines, where name_targets is known_import_targets for the
         scope that it's in."""
         return self.class_names is not None and name in self.class_names and name_targets(name) == set(["class " + name])
+
+    # what comes before the name that a class or data statement (or a variant of a union) defines, and a (possibly dotted) name in
+    #  CapWords style
+    class_before_name_regex = lazy_compile_regex(r"\b(?:class|data|union)[ \t]+\\?\Z")
+    capwords_name_regex = lazy_compile_regex(r"(?:.*\.)?_*(?!\d)[^\W_][^\W_]+\Z", re.U)
+
+    def is_probably_class(self, original, loc, name):
+        """Guess whether the given (possibly dotted) name, in the code at loc, is that of a class, once everything has been parsed:
+        whether that's all that this file defines by the name, or, if it doesn't define it, whether it's in CapWords style. This is
+        only good enough for warnings."""
+        original, _ = outer_text(original, loc)
+        info = self.name_info.get(name)
+        if info is not None:
+            # (names are also recorded as assigned where the parser tried them as, e.g., lambda parameters)
+            defined_locs = info["assigned"] - info["referenced"] - self.get_import_name_locs(original, name)
+            if defined_locs:
+                return all(
+                    self.class_before_name_regex.search(original[original.rfind("\n", 0, defined_loc) + 1:defined_loc])
+                    for defined_loc in defined_locs
+                )
+        return self.capwords_name_regex.match(name) is not None and name.split(".")[-1].lstrip("_")[0].isupper()
 
     def is_known_no_tco_func(self, name_targets, name, is_module):
         """Whether name is known to be what's meant by it in shadowable_no_tco_funcs, or, if is_module, in untcoable_modules,
@@ -11743,16 +11770,16 @@ raise {raise_from_var}
                 from_expr=from_expr,
             )
 
-    def check_nested_async_comp(self, original, loc, elem, comp):
-        """Check for asynchronous comprehensions nested inside non-asynchronous comprehensions (Python 3.11).
+    def check_await_in_comp(self, original, loc, elem, comp):
+        """Check for an await in the scope of the comprehension with the given (compiled) element and clauses (Python 3.6).
         Returns an error to return if there is one, otherwise None."""
-        if self.target_info < (3, 11) and has_nested_async_comp(self.with_f_str_exprs(elem), self.with_f_str_exprs(comp)):
+        if self.target_info == (3, 5) and get_comp_async_kind(self.with_f_str_exprs(elem + " " + comp)) == "own":
             return self.raise_or_wrap_error(
                 CoconutTargetError,
-                "found Python 3.11 asynchronous comprehension nested inside a non-asynchronous comprehension",
+                "found Python 3.6 await in a comprehension",
                 original,
                 loc,
-                target="311",
+                target="36",
             )
         return None
 
@@ -11820,7 +11847,15 @@ raise {raise_from_var}
             #  that its pattern uses; dictionary comprehensions are always compiled to generator expressions there)
             elem_var = self.get_temp_var("match_comp_elem", loc)
             elems, comp = [elem_var], "for " + elem_var + " in (" + elems[0] + " " + comp + ")"
-        return elems, comp
+        return elems, self.allow_nested_async_comps(": ".join(elems), comp)
+
+    def allow_nested_async_comps(self, elem, comp):
+        """Get the given (compiled) clauses of the comprehension with the given element such that there can be asynchronous
+        comprehensions in it. That makes a comprehension asynchronous itself on Python 3.11+, but before that, it's an error
+        unless the comprehension has an await of its own, so this gives it one that never runs."""
+        if (3, 6) <= self.target_info < (3, 11) and get_comp_async_kind(self.with_f_str_exprs(elem + " " + comp)) == "nested":
+            return comp + " if " + always_true_await
+        return comp
 
     def close_over_comp_names(self, loc, func_name, define_func, item_clause, comp):
         """Have the function with the given name, which matches a pattern of the comprehension with the given (compiled)
@@ -11882,9 +11917,12 @@ raise {raise_from_var}
 
     def check_stored_lambdas(self, original, loc, elems, comp):
         """Check for lambdas that the comprehension at loc, with the given (compiled) elements and clauses, stores which use a
-        variable that it binds, since they all only look it up once they're called.
+        variable that it binds, since they all only look it up once they're called. That includes lambdas that the comprehension
+        only stores what a class returns for (as in '[Thread(target=(=> f(x))) for x in xs]'), which probably keeps them, unlike a
+        function, but whether what's called is a class has to wait until every name is known.
         Returns an error to return if there is one, otherwise None."""
-        late_names = set()
+        # {the name of what's called with the lambdas, or None for the ones that are stored themselves: the names that they use}
+        late_names = defaultdict(set)
         for elem in elems:
             if "lambda" not in elem:
                 continue
@@ -11893,20 +11931,41 @@ raise {raise_from_var}
             if any(kind != "f-string" for _, _, kind in hidden):
                 full_elem = elem
             full_elem = self.show_names_used_in_code_added_before(full_elem, set(comp_target_names(comp)))
-            for lambda_code, inner_bound_names in stored_lambdas(full_elem):
-                late_names |= (
+            called_name, found_lambdas = None, stored_lambdas(full_elem)
+            if not found_lambdas:
+                called_name, found_lambdas = lambdas_in_name_call(full_elem)
+            for lambda_code, inner_bound_names in found_lambdas:
+                late_names[called_name] |= (
                     free_names_in_expr(lambda_code, only_when_called=True)
                     - inner_bound_names
                     - set(assignment_expr_target_regex.findall(lambda_code))
                 )
         # (the names in for clauses that aren't bound by them are the ones in targets like the one of 'for xs[i] in ...')
-        late_names &= self.current_parsing_context("expr_setnames")["new_names"]
-        used_names = []
+        new_names = self.current_parsing_context("expr_setnames")["new_names"]
+        used_names = defaultdict(list)
         for name in comp_target_names(comp) if late_names else ():
-            if name in late_names and name not in used_names:
-                used_names.append(name)
+            for called_name, names in late_names.items():
+                if name in names and name in new_names and name not in used_names[called_name]:
+                    used_names[called_name].append(name)
         if not used_names or self.next_call_before_regex.search(original[:loc]):
             return None
+        if None in used_names:
+            return self.stored_lambdas_err_or_warn(original, loc, used_names[None], raise_err_func=self.deferred_error)
+        self.root_scope(self.current_parsing_context("scope"))["callbacks"].append(
+            partial(self.check_lambdas_in_class_calls, original, loc, used_names, self.outer_ln),
+        )
+        return None
+
+    def check_lambdas_in_class_calls(self, original, loc, used_names, outer_ln):
+        """Run a deferred check for the comprehension at loc storing the results of calls of classes with lambdas, where used_names
+        is {the name of what's called: the variables of the comprehension that the lambdas in the call use}."""
+        for called_name in sorted(used_names):
+            if self.is_probably_class(original, loc, called_name):
+                self.stored_lambdas_err_or_warn(original, loc, used_names[called_name], ln=outer_ln)
+                break
+
+    def stored_lambdas_err_or_warn(self, original, loc, used_names, **kwargs):
+        """Warn that the lambdas that the comprehension at loc stores all look up the given variables of it once they're called."""
         plural = len(used_names) > 1
         return self.strict_err_or_warn(
             "every lambda that this comprehension makes will use the latest {values} of {names} when it's called, not the {ones} that it was made with"
@@ -11920,13 +11979,13 @@ raise {raise_from_var}
             original,
             loc,
             noqa_able=True,
-            raise_err_func=self.deferred_error,
+            **kwargs  # no comma for py2
         )
 
     def normal_comp_expr_handle(self, original, loc, tokens):
         """Process standard list/set/generator comprehensions."""
         elem, comp = tokens
-        err = self.check_nested_async_comp(original, loc, elem, comp)
+        err = self.check_await_in_comp(original, loc, elem, comp)
         if err is None:
             err = self.check_stored_lambdas(original, loc, [elem], comp)
         if err is not None:
@@ -11937,7 +11996,7 @@ raise {raise_from_var}
     def normal_dict_comp_handle(self, original, loc, tokens):
         """Process standard dictionary comprehension."""
         key, val, comp = tokens
-        err = self.check_nested_async_comp(original, loc, key + ": " + val, comp)
+        err = self.check_await_in_comp(original, loc, key + ": " + val, comp)
         if err is None:
             err = self.check_stored_lambdas(original, loc, [key, val], comp)
         if err is not None:
@@ -11958,7 +12017,9 @@ raise {raise_from_var}
     def unpack_comp_expr_handle(self, original, loc, tokens):
         """Process PEP 798 iterable unpacking in list/set/generator comprehensions."""
         item, comp = tokens
-        err = self.check_stored_lambdas(original, loc, [item], comp)
+        err = self.check_await_in_comp(original, loc, item, comp)
+        if err is None:
+            err = self.check_stored_lambdas(original, loc, [item], comp)
         if err is not None:
             return err
         (item,), comp = self.finish_comp(loc, [item], comp)
@@ -12505,7 +12566,7 @@ raise {raise_from_var}
         all_type_defs = []
         all_typed_params = []
         all_type_sigs = []
-        # the parameters of each case (None for cases that handle nothing), for the exhaustiveness checks
+        # (the location, parameters, and guard of each case)
         case_params = []
         args_len_used = False
         all_matches = [case_toks[2] for case_toks in cases if "match" in case_toks]
@@ -12551,7 +12612,7 @@ raise {raise_from_var}
                     cond = None
                 else:
                     _, case_loc, matches, cond, body = case_toks
-                case_params.append(self.get_case_def_params(matches, cond, loc))
+                case_params.append((int(case_loc), self.get_case_def_params(matches, loc), cond))
                 matcher = matchers[case_ind]
                 args_len_used = args_len_used or matcher.args_len_used
                 case_code = "if not " + check_var + ":\n" + openindent + self.prefiltered_match_code(
@@ -12593,6 +12654,11 @@ def {name}{typed_params}{typed_ret}
                 ))
             else:
                 raise CoconutInternalException("invalid case_funcdef case_toks", case_toks)
+
+        signatures = [self.get_case_def_signature(typed_params, loc) for typed_params in all_typed_params]
+        err = self.check_case_def_args(original, signatures, [(case_loc, params) for case_loc, params, _ in case_params])
+        if err is not None:
+            return err
 
         # (pointing at the 'def <name>' of the header, rather than the whole block)
         header_span_regex = r"def[ \t\f]+\w+"
@@ -12713,8 +12779,10 @@ if TYPE_CHECKING:
         check_defs = []
         # type: ignore on the case def line ignores the type errors there, including exhaustiveness errors
         if not self.has_type_ignore_comment(original, loc):
+            # (cases with a guard handle nothing)
+            unguarded_params = [params if cond is None else None for _, params, cond in case_params]
             for i, typed_params in enumerate(all_typed_params):
-                check_def = self.case_def_exhaustiveness_check(original, loc, i, type_params, typed_params, case_params)
+                check_def = self.case_def_exhaustiveness_check(original, loc, i, type_params, typed_params, signatures[i], unguarded_params)
                 if check_def is not None:
                     check_defs.append(check_def)
 
@@ -13022,11 +13090,8 @@ if TYPE_CHECKING:
             type_def = "async " + type_def
         return type_def
 
-    def get_case_def_params(self, matches, cond, loc):
-        """Get the parameters of a case def case for exhaustiveness checking (see case_def_exhaustiveness_tree),
-        or None for a case that handles nothing (one with a guard)."""
-        if cond is not None:
-            return None
+    def get_case_def_params(self, matches, loc):
+        """Get the parameters of a case def case (see case_def_exhaustiveness_tree)."""
         pos_only_args, req_args, default_args, star_arg, kwd_only_args, dubstar_arg = split_args_list(matches, loc)
         pos_params = []
         for i, arg in enumerate(pos_only_args + req_args + default_args):
@@ -13038,15 +13103,14 @@ if TYPE_CHECKING:
         kwd_params = [(match, default is not None, get_match_names(match)) for match, default in kwd_only_args]
         return pos_params, star_arg, kwd_params, dubstar_arg
 
-    def case_def_exhaustiveness_check(self, original, loc, sig_index, type_params, typed_params, case_params):
-        """Get a type-checker-only function checking that the cases of a case def handle
-        every call that the given type signature allows (just the union variants in
-        those calls, unless in --pure mode)."""
+    def get_case_def_signature(self, typed_params, loc):
+        """Get the parameters of a type signature of a case def (see case_def_exhaustiveness_tree), or None if they can't be
+        split."""
         func_arg_tokens = self.split_params(typed_params)
         if func_arg_tokens is None:
             return None
         pos_only_args, req_args, default_args, star_arg, kwd_only_args, dubstar_arg = split_args_list(func_arg_tokens, loc)
-        signature = (
+        return (
             [(arg[0], True, True) if has_default(arg) else (arg, False, True) for arg in pos_only_args]
             + [(name, False, False) for name in req_args]
             + [(name, True, False) for name, _ in default_args],
@@ -13054,6 +13118,84 @@ if TYPE_CHECKING:
             [(name, default is not None) for name, default in kwd_only_args],
             dubstar_arg,
         )
+
+    def check_case_def_args(self, original, signatures, case_params):
+        """Warn about any cases of a case def that no call that its type signatures allow passes the right arguments to, given
+        the parameters of each signature and (the location, the parameters) of each case.
+        Returns an error to return if there is one, otherwise None."""
+        if not signatures or None in signatures:
+            return None
+        for loc, params in case_params:
+            conflicts = []
+            for signature in signatures:
+                conflict = case_def_arg_conflict(signature, params)
+                if conflict is None:
+                    break
+                elif conflict not in conflicts:
+                    conflicts.append(conflict)
+            else:  # no break
+                only_positional = all(not kwd_params and dubstar_param is None for _, _, kwd_params, dubstar_param in signatures + [params])
+                case_start = original.rindex("case", 0, loc)
+                case_end = split_at_top_level(original, "", start=original.index("(", loc) + 1, stop_at=close_chars)[1] + 1
+                err = self.strict_err_or_warn(
+                    self.case_def_args_message(conflicts, len(signatures), "argument" if only_positional else "positional argument"),
+                    original,
+                    case_start,
+                    noqa_able=True,
+                    endpoint=case_end,
+                    raise_err_func=self.deferred_error,
+                )
+                if err is not None:
+                    return err
+        return None
+
+    def case_def_args_message(self, conflicts, num_signatures, noun):
+        """Get the message for a case of a case def with the given conflicts (see case_def_arg_conflict) with its num_signatures
+        type signatures, where noun is what to call an argument that's passed positionally."""
+        def describe_counts(all_counts, noun=""):
+            """Describe the given numbers of positional arguments (see case_def_arg_conflict)."""
+            at_least = min([low for low, high in all_counts if high is None] or [None])
+            counts = set(count for low, high in all_counts if high is not None for count in range(low, high + 1) if at_least is None or count < at_least)
+            described = [str(count) for count in sorted(counts)] + (["at least " + str(at_least)] if at_least is not None else [])
+            if described[0] == "0":
+                described[0] = "no" if noun else "none"
+            return join_words(described, "or") + (" " + noun + ("" if described == ["1"] else "s") if noun else "")
+
+        def describe_names(names):
+            """Describe the keyword arguments with the given names."""
+            return "the keyword argument" + ("" if len(names) == 1 else "s") + " " + join_words(["'" + name + "'" for name in names], "and")
+
+        if all(conflict[0] == "count" for conflict in conflicts):
+            _, _, case_counts = conflicts[0]
+            return "this case takes {case_counts}, but the type(...) {takes} {sig_counts}".format(
+                case_counts=describe_counts([case_counts], noun),
+                takes="signature takes" if num_signatures == 1 else "signatures take",
+                sig_counts=describe_counts([sig_counts for _, sig_counts, _ in conflicts]),
+            )
+        elif len(conflicts) == 1:
+            (kind, names), = conflicts
+            if kind == "untaken":
+                message = "this case doesn't take {names}, which the type(...) " + ("signature requires" if num_signatures == 1 else "signatures require")
+            else:
+                message = "this case requires {names}, which the type(...) " + ("signature doesn't take" if num_signatures == 1 else "signatures don't take")
+            return message.format(names=describe_names(names))
+        reasons = []
+        for conflict in conflicts:
+            if conflict[0] == "count":
+                _, sig_counts, case_counts = conflict
+                reasons.append("takes " + describe_counts([sig_counts], noun) + " (this case takes " + describe_counts([case_counts]) + ")")
+            elif conflict[0] == "untaken":
+                reasons.append("requires " + describe_names(conflict[1]) + ", which this case doesn't take")
+            else:
+                reasons.append("doesn't take " + describe_names(conflict[1]) + ", which this case requires")
+        return "this case can't match any call that the type(...) signatures allow, since one " + "; another ".join(reasons)
+
+    def case_def_exhaustiveness_check(self, original, loc, sig_index, type_params, typed_params, signature, case_params):
+        """Get a type-checker-only function checking that the cases of a case def handle
+        every call that the given type signature allows (just the union variants in
+        those calls, unless in --pure mode)."""
+        if signature is None:
+            return None
         tree = case_def_exhaustiveness_tree(
             signature,
             case_params,
@@ -15884,7 +16026,8 @@ for {match_to_var} in {item}:
             guard_var = self.get_temp_var("caught_exc", self.loc_in_context(loc))
         caught = "_coconut_caught(" + types + ")"
         if self.target.startswith("3"):
-            caught_if = "[(" + guard_var + ", " + guard + ") for " + guard_var + " in " + caught + "]"
+            guard_elem = "(" + guard_var + ", " + guard + ")"
+            caught_if = "[" + guard_elem + " " + self.allow_nested_async_comps(guard_elem, "for " + guard_var + " in " + caught) + "]"
         else:
             caught_if = caught + ", lambda " + guard_var + ": " + guard
         # (functions in the guard couldn't see the exception if it were in the scope of a class body)
@@ -16477,22 +16620,23 @@ else:
             internal_assert(typevar_info is not None, "missing typevars for type alias with type params", tokens)
             type_params = "(" + ", ".join(typevar for _, typevar in typevar_info["new_typevars"]) + ",)"
 
-        # variable annotations need 3.6+, and names declared global or nonlocal can't be annotated
-        if self.target_info >= (3, 6) and not re.search(r"\b(?:global|nonlocal)\b[^\n]*\b" + re.escape(name) + r"\b", original):
-            type_alias_def = name + ": _coconut.typing.TypeAlias = " + self.wrap_typedef(typedef, for_py_typedef=False)
-        # otherwise, with --no-wrap-types, TypeAlias goes in a type comment instead
-        elif self.no_wrap:
-            type_alias_def = name + " = " + self.wrap_typedef(typedef, for_py_typedef=False) + self.wrap_type_comment("_coconut.typing.TypeAlias")
-        # but without it, the value is a string (so that it can refer to what's defined later), which Pyright doesn't take as
-        #  a type alias with TypeAlias in a type comment, so type checkers are shown a TypeAliasType instead, which MyPy and
-        #  Pyright both treat as a type alias (with the given type parameters) whose value can be a string
-        else:
+        # type checkers are shown a TypeAliasType rather than a TypeAlias, since MyPy and Pyright both treat it as a type alias with
+        #  the given type parameters (those of a TypeAlias would be only the ones that its value uses, in the order that it uses
+        #  them in, and couldn't include the ones of a class or function that it's in), and since Pyright doesn't take what can't
+        #  be annotated as a type alias if its value is a string (as it has to be to refer to what's defined later)
+        if not self.no_wrap:
             type_alias_def = (
                 name + ' = _coconut.TypeAliasType("' + name + '", '
                 + self.wrap_typedef(typedef, for_py_typedef=False)
                 + ("" if type_params is None else ", type_params=" + type_params)
                 + ")"
             )
+        # but with --no-wrap-types, it really is just its value (variable annotations need 3.6+, and names declared global or
+        #  nonlocal can't be annotated, so TypeAlias goes in a type comment instead there)
+        elif self.target_info >= (3, 6) and not re.search(r"\b(?:global|nonlocal)\b[^\n]*\b" + re.escape(name) + r"\b", original):
+            type_alias_def = name + ": _coconut.typing.TypeAlias = " + self.wrap_typedef(typedef, for_py_typedef=False)
+        else:
+            type_alias_def = name + " = " + self.wrap_typedef(typedef, for_py_typedef=False) + self.wrap_type_comment("_coconut.typing.TypeAlias")
 
         # with --no-wrap-types, the value is evaluated right away, as with any other assignment
         if self.no_wrap:
