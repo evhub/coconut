@@ -3654,10 +3654,58 @@ def _coconut_make_lazy_annotations(annotations, globals, classdict=None, closure
     lazy_annotations._coconut_scope = (globals, classdict, closure, _coconut_type_params_dict(type_params) if type_params else (), data_fields)
     lazy_annotations._coconut_pending = None
     return lazy_annotations
+_coconut_shares_annotations, _coconut_shared_annotations = _coconut_sys.version_info[:2] == (3, 12), {empty_dict}
+def _coconut_same_contents(closure, contents):
+    """Whether the variables that the given function uses from the functions around it have the given values."""
+    try:
+        return _coconut.all(cell.cell_contents is value for cell, value in _coconut.zip(closure.__closure__, contents))
+    except _coconut.ValueError:{COMMENT.a_variable_that_isnt_defined_yet}
+        return False
+def _coconut_share_annotations(func, closure):
+    """Give the given function the annotations that all functions made by the same def have, if it makes enough of them, returning whether it did.
+
+    This is only for Python 3.12, where setting __annotations__ gives a function a new version from a different counter than
+    the one that the versions of all other functions come from. The interpreter uses versions to tell whether it already
+    knows how to call something, so once two functions have the same version, calling one of them can crash it, and
+    a def that keeps getting run uses up a lot of versions. So the annotations that it makes are only evaluated once
+    in a while, and then put in the __annotations__ that each function already has."""
+    code, annotations = func.__code__, func.__annotations__
+    made = _coconut_shared_annotations.get(_coconut.id(code))
+    if made is None:
+        if _coconut.len(_coconut_shared_annotations) >= 4096:
+            _coconut_shared_annotations.clear()
+        _coconut_shared_annotations[_coconut.id(code)] = [code, 1, None]{COMMENT.keeping_the_code_keeps_its_id_from_being_reused}
+        return False
+    shared = made[2]
+    if shared is not None:
+        # (they're only the same if they'd be evaluated in the same scope)
+        sources, globals, contents, evaluated = shared
+        if func.__globals__ is globals and annotations == sources and (not contents or _coconut_same_contents(closure, contents)):
+            annotations.update(evaluated)
+            return True
+        made[2] = None
+    made[1] += 1
+    # (evaluating them again only after making twice as many functions keeps this fast for those that don't share annotations)
+    if made[1] < 8 or made[1] & (made[1] - 1) or func.__type_params__ or _coconut.isinstance(annotations, _coconut_lazy_annotations):
+        return False
+    lazy_annotations = _coconut_make_lazy_annotations(annotations, func.__globals__, None, closure)
+    evaluated = lazy_annotations.copy()
+    # (any that can't be evaluated might just use something that isn't defined yet, but probably not after this many)
+    if lazy_annotations._coconut_pending and made[1] < 1024:
+        return False
+    try:
+        contents = _coconut.tuple(cell.cell_contents for cell in _coconut.getattr(closure, "__closure__", None) or ())
+    except _coconut.ValueError:{COMMENT.a_variable_that_isnt_defined_yet}
+        return False
+    made[2] = (_coconut_py_dict(annotations), func.__globals__, contents, evaluated)
+    annotations.update(evaluated)
+    return True
 def _coconut_lazy_annotate_def(obj, classdict=None, closure=None, data_fields=()):
     """Make the annotations of the function that obj was defined as (which may have been decorated) lazy (see _coconut_lazy_annotations)."""
     # (this should never break code that worked when annotations were strings, whatever obj is)
     try:
+        if _coconut_shares_annotations and _coconut_type(obj) is _coconut_FunctionType and classdict is None and not _coconut.hasattr(obj, "__wrapped__") and _coconut_share_annotations(obj, closure):
+            return
         # find the original function, keeping track of everything around it, which may share its annotations
         #  (including wrappers that are functions themselves, like _coconut_tco, whose globals aren't the original function's)
         func, wrappers = obj, []

@@ -486,4 +486,45 @@ def lazy_annotations_test() -> bool:
         if hasattr(tail_call, "_coconut_tco_func") and sys.version_info < (3, 14):
             assert tail_call.__annotations__ is tail_call._coconut_tco_func.__annotations__
 
+    # however many functions the same def makes, and whatever the names in their annotations are when it makes them
+    #  (which matters on Python 3.12, where they share what their annotations evaluate to; see _coconut_share_annotations)
+    def make_outer(cls: type) -> typing.Any:
+        def make_inner() -> typing.Any:
+            def inner(x: cls) -> typing.List[Later] = [x]  # type: ignore
+            return inner
+        return make_inner
+    class Other
+    for cls in (Later, Other, Later):
+        make_inner = make_outer(cls)
+        inners = [make_inner() for _ in range(100)]
+        for inner in inners:
+            assert inner.__annotations__ == {"x": cls, "return": typing.List[Later]}, inner.__annotations__
+        inners[-1].__annotations__["x"] = "changed"
+        assert inners[-2].__annotations__["x"] is cls is make_inner().__annotations__["x"]
+    def make_unset(set_it: bool) -> typing.Any:
+        def unset(x: SetLater) -> int = 1
+        if set_it:
+            class SetLater
+            return unset, SetLater
+        return unset, None
+    for i in range(100):
+        unset, SetLater = make_unset(i % 3 == 0)
+        assert unset.__annotations__ == {"x": SetLater ?? "SetLater", "return": int}, (i, unset.__annotations__)
+
+    # (Python 3.12 gives two functions the same version after enough functions have had their annotations set,
+    #  and then crashes when one of them is called where the other was)
+    if sys.version_info[:2] == (3, 12):
+        def make_annotated_const() -> typing.Any:
+            def const_one() -> int = 1
+            return const_one
+        def takes_kwargs(**kwargs) = len(kwargs)
+        def call_it(func: typing.Any) -> typing.Any:
+            result = func()
+            return result
+        for _ in range(100_000):
+            const_one = make_annotated_const()
+            for _ in range(20):
+                call_it(const_one)
+            assert call_it(takes_kwargs) == 0
+
     return True
