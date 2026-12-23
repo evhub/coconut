@@ -1899,6 +1899,102 @@ duplicate data field 'x' (line 1)
     return True
 
 
+def test_all_strict_errors() -> bool:
+    """Test that --strict finds all of the errors in the code at once, though it only raises the first of them."""
+    # (without the computation graph, some of them can't be found after the first)
+    if not USE_COMPUTATION_GRAPH:
+        return True
+
+    def get_error(code):
+        try:
+            parse(code, "file")
+        except CoconutSyntaxError as err:
+            return err
+        assert False, code
+
+    def summarize(err) = (err.__class__, err.line, err.bare_message.split(" (")[0])
+
+    def summarize_all(err) = [err, *err.other_errors] |> map$(summarize) |> list
+
+    setup(line_numbers=False, strict=True, target="sys")
+    # (including two that are only different in which line they're on)
+    err = get_error("""import os
+x = lambda: 1
+y = [
+    z
+    for z in range(3) if (def (a) -> u"a")(z)
+]
+print(y)
+len = 2
+aa = 5\x20
+bb = 6\x20
+""")
+    assert summarize_all(err) == [
+        (CoconutStyleError, 8, "found trailing whitespace"),
+        (CoconutStyleError, 0, "found unused import 'os'"),
+        (CoconutStyleError, 1, "found Python-style lambda"),
+        (CoconutStyleError, 4, "found Python-2-style unicode string"),
+        (CoconutStyleError, 7, "assignment shadows builtin 'len'"),
+        (CoconutStyleError, 9, "found trailing whitespace"),
+    ], summarize_all(err)
+    # what's raised is the same as if it were the only one, other than its notes, which tracebacks show the rest in
+    assert str(err) == str(get_error("\n" * 8 + "aa = 5\x20\n"))
+    assert err.__notes__ == ["CoconutStyleError: " + str(other_err) for other_err in err.other_errors] == err.syntax_err().__notes__
+    unpickled = pickle.loads(pickle.dumps(err))
+    assert summarize_all(unpickled) == summarize_all(err) and unpickled.__notes__ == err.__notes__
+    assert get_error("x = lambda: 1\n").other_errors == ()
+
+    # a syntax error matters more than the errors before it, and there's nothing to say about what comes after it
+    assert summarize_all(get_error("x = lambda: 1\ny = 1 +* 2\nz = lambda: 3\n")) == [
+        (CoconutParseError, 1, "unknown operator '+*'"),
+        (CoconutStyleError, 0, "found Python-style lambda"),
+    ]
+    # and a statement with a syntax error in it only gets that error
+    assert summarize_all(get_error("x = [lambda: 1, 1 +* 2]\n")) == [(CoconutParseError, 0, "unknown operator '+*'")]
+
+    # only the first error at each place is shown, since fixing it usually takes care of the rest
+    assert summarize_all(get_error("def f(x):\n    return x\n    x\ny = lambda: 1\n")) == [
+        (CoconutStyleError, 2, "found unreachable code after a return, raise, break, or continue statement"),
+        (CoconutStyleError, 3, "found Python-style lambda"),
+    ]
+
+    # what gets handled more than once, or for a parse that doesn't get used, doesn't give more errors
+    setup(line_numbers=False, strict=True, pure=True, target="sys")
+    err = get_error("x = 1\nclass x: pass\ndef g([*_, ==3], x) = x\ny = [(x := i) for i in range(3)]\nx = [_ for _ in range(3)]\n")
+    assert [line for _, line, _ in summarize_all(err)] == [1, 3, 4, 4], summarize_all(err)
+    setup(line_numbers=False, pure=True, target="sys")
+    with collect_warnings() as collected:
+        parse("def g([*_, ==3], x) = x\n", "file")
+    assert not collected, collected
+
+    # they can be collected instead, in which case the code still gets compiled, to the same thing as without --strict
+    two_errors_code = "x = lambda: 1\nlen = 2\n"
+    two_errors = [
+        (CoconutStyleError, 0, "found Python-style lambda"),
+        (CoconutStyleError, 1, "assignment shadows builtin 'len'"),
+    ]
+    setup(line_numbers=False, strict=True, target="sys")
+    assert summarize_all(get_error(two_errors_code)) == two_errors
+    with collect_warnings(strict_errors=True) as collected:
+        compiled = parse(two_errors_code, "block")
+    assert collected |> map$(summarize) |> list == two_errors, collected
+    assert_raises(-> parse(two_errors_code, "block"), CoconutStyleError, err_has="found Python-style lambda")
+    setup(line_numbers=False, target="sys")
+    with collect_warnings(strict_errors=True) as collected:
+        assert parse(two_errors_code, "block") == compiled
+    assert [warn.line for warn in collected] == [1] and not collected[0] `isinstance` CoconutStyleError, collected
+
+    # the interpreter doesn't remember anything from input that didn't compile
+    comp = Compiler(target="sys", strict=True)
+    comp.parse_block("a = 1", keep_state=True)
+    assert vars(comp)["earlier_names"]["assigned"] == {"a"}
+    assert_raises(-> comp.parse_block("b = lambda: 1\nany = lambda: 2", keep_state=True), CoconutStyleError)
+    assert vars(comp)["earlier_names"]["assigned"] == {"a"}
+
+    setup(line_numbers=False)
+    return True
+
+
 def test_other_language_errors() -> bool:
     """Test that errors for what other languages do differently say what to write instead."""
     setup(line_numbers=False, target="3.8")
@@ -7633,6 +7729,13 @@ class F:
     x = 1
     y = 2
 """)
+    # handling the same code more than once doesn't lose the warnings about it, or show them again
+    setup(line_numbers=False, pure=True, target="sys")
+    for _ in range(2):
+        with collect_warnings() as collected:
+            parse("def f(x: _) = x\ndef g([*_, ==3]) = 1\n", "file")
+        assert [warn.line for warn in collected] == [0] and "disallowed read of '_'" in collected[0].bare_message, collected
+    setup()
     return True
 
 
@@ -9472,6 +9575,7 @@ def test_extras() -> bool:
     print(".")  # ditto
     if not SKIP_API_TESTS:
         assert test_api() is True  # ....
+        assert test_all_strict_errors() is True
         assert test_other_language_errors() is True
         assert test_annotation_typing_forms() is True
     assert test_doctest() is True

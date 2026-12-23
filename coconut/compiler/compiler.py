@@ -1961,30 +1961,47 @@ class Compiler(Grammar, CompilerSettings):
             complain(err)
             return code
 
-    def strict_err(self, *args, **kwargs):
+    @property
+    def raises_style_errs(self):
+        """Whether the errors of --strict get raised, rather than collected as if they were warnings (see parse), which is
+        what to check, rather than strict, for whether to handle them the way errors or warnings have to be handled."""
+        return self.strict and not logger.collecting_style_errs
+
+    def style_err(self, message, original, loc, raise_err_func=None, **kwargs):
+        """In strict mode, raise a CoconutStyleError (or, if given raise_err_func, get what to return from it), or, if they're
+        being collected, collect it and return None, which means to carry on, as after a warning."""
+        if not self.raises_style_errs:
+            self.syntax_warning(message, original, loc, errtype=CoconutStyleError, **kwargs)
+        elif raise_err_func is None:
+            raise self.make_err(CoconutStyleError, message, original, loc, **kwargs)
+        else:
+            return raise_err_func(CoconutStyleError, message, original, loc, **kwargs)
+
+    def strict_err(self, message, original, loc, ln=None, **kwargs):
         """Raise a CoconutStyleError if in strict mode."""
         internal_assert("extra" not in kwargs, "cannot pass extra=... to strict_err")
         if self.strict:
-            raise self.make_err(CoconutStyleError, *args, **kwargs)
+            self.style_err(message, original, loc, ln=ln, **kwargs)
 
     def strict_warn(self, *args, **kwargs):
         internal_assert("extra" not in kwargs, "cannot pass extra=... to strict_warn")
         if self.strict:
             self.syntax_warning(*args, extra="remove --strict to dismiss", **kwargs)
 
-    def syntax_warning(self, message, original, loc, **kwargs):
-        """Show a CoconutSyntaxWarning. Usage:
+    def syntax_warning(self, message, original, loc, errtype=CoconutSyntaxWarning, **kwargs):
+        """Show a CoconutSyntaxWarning (or collect the CoconutStyleError; see style_err). Usage:
             self.syntax_warning(message, original, loc)
         """
         # (see name_handle)
         if self.collected_name_warnings is not None:
-            self.collected_name_warnings.append((message, loc, kwargs))
+            self.collected_name_warnings.append((message, loc, dict(kwargs, errtype=errtype)))
             return
-        # (the locations in the expressions of f-strings are relative to their starts)
-        key = (message, loc, outer_text(original, loc)[1])
+        # (the locations in the expressions of f-strings are relative to their starts, and, in what's found before
+        #  parsing, to the start of the line)
+        key = (message, loc, outer_text(original, loc)[1], kwargs.get("ln"))
         if key not in self.shown_warnings:
             dont_reuse_failures_over(original, loc)
-            warning = self.make_err(CoconutSyntaxWarning, message, original, loc, **kwargs)
+            warning = self.make_err(errtype, message, original, loc, **kwargs)
             if self.stmt_warnings is None:
                 logger.warn_err(warning)
             else:
@@ -2030,10 +2047,7 @@ class Compiler(Grammar, CompilerSettings):
                 ("remove --pure to dismiss; " if pure_err else "")
                 + "remove --strict to downgrade to a warning"
             )
-            if raise_err_func is None:
-                raise self.make_err(CoconutStyleError, msg, original, loc, **kwargs)
-            else:
-                return raise_err_func(CoconutStyleError, msg, original, loc, **kwargs)
+            return self.style_err(msg, original, loc, raise_err_func=raise_err_func, **kwargs)
         else:
             self.syntax_warning(msg, original, loc, **kwargs)
 
@@ -3692,6 +3706,18 @@ class Compiler(Grammar, CompilerSettings):
             for attr, value in old_values.items():
                 setattr(self, attr, value)
 
+    @contextmanager
+    def collecting_style_errs(self, style_errs=None):
+        """Add the errors of --strict to the given list, if there is one, rather than raising the first of them."""
+        if style_errs is None:
+            yield
+        else:
+            with logger.collect_warnings(strict_errors=True) as collected:
+                try:
+                    yield
+                finally:
+                    style_errs += [err for err in collected if isinstance(err, CoconutStyleError)]
+
     def parse(
         self,
         inputstring,
@@ -3707,14 +3733,77 @@ class Compiler(Grammar, CompilerSettings):
         """Use the parser to parse the inputstring with appropriate setup and teardown.
 
         If codepath and destpath are given, the header says where the source is relative to the compiled file
-        (which tracebacks use to show the Coconut source that each line of compiled code came from)."""
+        (which tracebacks use to show the Coconut source that each line of compiled code came from).
+
+        The first error of --strict is raised where it's found, so finding all of them costs nothing for code that has none.
+        If there is one, the code is compiled again, carrying on after each of them as if it were a warning (which works for
+        all of them, since --strict never changes what code does), to raise the first one with the rest as its
+        other_errors."""
+        parse_kwargs = dict(
+            streamline=streamline,
+            keep_state=keep_state,
+            codepath=codepath,
+            use_cache=use_cache,
+            destpath=destpath,
+        )
+        try:
+            return self.parse_once(inputstring, parser, preargs, postargs, **parse_kwargs)
+        except CoconutStyleError as err:
+            style_err = err
+        raise self.add_other_style_errs(style_err, inputstring, parser, preargs, postargs, **parse_kwargs)
+
+    def add_other_style_errs(self, style_err, inputstring, parser, preargs, postargs, **parse_kwargs):
+        """Get the error to raise for the given code, which compiling raised the given error of --strict for, with the rest of
+        the --strict errors in it as its other_errors: that one, or, if there's a syntax error after it, the syntax error."""
+        # (what the interpreter's later input can depend on isn't to change, since this input didn't compile)
+        kept_state = (self.temp_var_counts.copy(), list(self.operators), list(self.operator_repl_table)) if parse_kwargs["keep_state"] else None
+        # (and the errors are to be the same whether or not the parse cache had anything for this code)
+        parse_kwargs["use_cache"] = False
+        raised_err = style_err
+        found = []
+        try:
+            self.parse_once(inputstring, parser, preargs, postargs, style_errs=found, **parse_kwargs)
+        except CoconutException as err:
+            # (nothing else that goes wrong after the first error is worth showing)
+            if isinstance(err, CoconutSyntaxError) and not isinstance(err, CoconutInternalException):
+                raised_err = err
+            else:
+                logger.log_exc()
+        except Exception:
+            logger.log_exc()
+        finally:
+            if kept_state is not None:
+                self.temp_var_counts, self.operators, self.operator_repl_table = kept_state
+
+        # {(line, column): the first error there}, since fixing that one usually takes care of any others there (as with the
+        #  value that's thrown away in a statement that's also unreachable)
+        errs = {}
+        for err in [style_err] + found:
+            errs.setdefault((err.kwargs["ln"], 0) if err.location is None else err.location[:2], err)
+        return raised_err.set_other_errors(errs[loc] for loc in sorted(errs) if errs[loc] is not raised_err)
+
+    def parse_once(
+        self,
+        inputstring,
+        parser,
+        preargs,
+        postargs,
+        streamline=True,
+        keep_state=False,
+        codepath=None,
+        use_cache=None,
+        destpath=None,
+        style_errs=None,
+    ):
+        """Use the parser to parse the inputstring (see parse), raising the first error of --strict, or, if given a list of
+        style_errs, adding all of them to it (and not showing any warnings)."""
         # (as in Python, a UTF-8 byte order mark at the start of the code is ignored)
         if inputstring.startswith(byte_order_mark):
             inputstring = inputstring[len(byte_order_mark):]
         if use_cache is None:
             use_cache = USE_CACHE
         use_cache = use_cache and codepath is not None
-        with self.parsing(keep_state, codepath), self.using_file_directives(inputstring, codepath):
+        with self.parsing(keep_state, codepath), self.collecting_style_errs(style_errs), self.using_file_directives(inputstring, codepath):
             # (rather than code from the interpreter, a notebook, etc., which use the value of the last statement, or, as in
             #  a file with '# %%' cells, of the last one in each cell)
             self.compiling_whole_file = preargs.get("nl_at_eof_check", False) and "# %%" not in inputstring
@@ -3757,7 +3846,7 @@ class Compiler(Grammar, CompilerSettings):
                             # (before the scope's callbacks run, which are for checks that need every name to be known)
                             self.done_parsing = True
                         out = self.post(parsed, keep_state=keep_state, **postargs)
-                        if keep_state:
+                        if keep_state and style_errs is None:
                             self.remember_module_names(pre_procd)
                     except ParseBaseException as err:
                         raise self.make_parse_err(err)
@@ -6961,19 +7050,11 @@ if TYPE_CHECKING:
         ln = text_ln
         if escape_match and not escape_match.group("octal") and original[loc:endpoint] == text:
             suggestion = (text, "\\" + text)
+        kwargs = dict(ln=ln, reformat=False, endpoint=endpoint, suggestion=suggestion)
         if self.strict:
-            raise self.make_err(
-                CoconutStyleError,
-                message,
-                original,
-                loc,
-                ln=ln,
-                reformat=False,
-                endpoint=endpoint,
-                extra="remove --strict to downgrade to a warning",
-                suggestion=suggestion,
-            )
-        self.syntax_warning(message, original, loc, ln=ln, reformat=False, endpoint=endpoint, suggestion=suggestion)
+            self.style_err(message, original, loc, extra="remove --strict to downgrade to a warning", **kwargs)
+        else:
+            self.syntax_warning(message, original, loc, **kwargs)
 
 # end: PROCESSORS
 # -----------------------------------------------------------------------------------------------------------------------
@@ -16575,7 +16656,7 @@ else:
         #  of final variables, do, and as any handler can inside of a greedy one, such as the one for a lambda that a
         #  parenthesized assignment expression gets parsed as first, so, without errors to wrap, the warnings wait until
         #  everything has been parsed, which also shows each one only once)
-        if not self.strict:
+        if not self.raises_style_errs:
             root_scope["callbacks"].append(partial(self.strict_err_or_warn, msg, original, loc, ln=self.outer_ln, **kwargs))
             return True, None
         return True, self.strict_err_or_warn(msg, original, loc, raise_err_func=raise_err_func, **kwargs)
@@ -16955,10 +17036,12 @@ else:
         The names of classes and of final variables and the names that expressions bind (the parameters of lambdas,
         the variables of comprehensions, and the targets of assignment expressions) are handled greedily, as soon as
         they're parsed, so their handlers also run for parses that don't get used. What they find is an error with
-        --strict, which gets wrapped so that it's only raised if the parse gets used, so, without --strict, the warnings
-        they find go with what they return, in a WarningsNode, which shows them only once the parse it's in is final
-        (see greedy_name_warnings_handle), rather than right away (or not at all)."""
-        if not (USE_COMPUTATION_GRAPH and not self.strict and (classname or expr_setname or is_final)):
+        --strict, which gets wrapped so that it's only raised if the parse gets used, so, without --strict (or when its
+        errors are all being collected), the warnings they find go with what they return, in a WarningsNode, which shows
+        them only once the parse it's in is final (see greedy_name_warnings_handle), rather than right away (or not at
+        all). So do those for reading _ with --pure, as the _ of a pattern like '[*_, 0]' gets parsed as doing first."""
+        is_pure_wildcard_read = self.pure and not assign and tokens[0] == wildcard
+        if not (USE_COMPUTATION_GRAPH and (classname or expr_setname or is_final or is_pure_wildcard_read) and not self.raises_style_errs):
             return self.base_name_handle(original, loc, tokens, assign, outer_setname, expr_setname, classname, is_final, is_module)
         warnings = []
         collected_name_warnings, self.collected_name_warnings = self.collected_name_warnings, warnings
@@ -17173,7 +17256,7 @@ else:
 
         safe_to_show_warnings = (
             # in strict mode, errors are wrapped and we should always do that
-            self.strict
+            self.raises_style_errs
             # in non-strict mode, only check when using computation graph
             or USE_COMPUTATION_GRAPH and (
                 # (greedy handlers, which can run more than once for a name, as for parses that don't get used, show their
@@ -17416,7 +17499,9 @@ else:
             and not assign
             and not escaped
             and name == wildcard
-            and safe_to_show_warnings
+            # (even if this isn't the first time that this read is handled, since the first can be for a parse that doesn't get
+            #  used; see name_handle)
+            and (safe_to_show_warnings or USE_COMPUTATION_GRAPH)
             and not self.is_implicit_lambda_param(original, expr_setnames_context)
         ):
             err = self.pure_error(
@@ -18023,7 +18108,9 @@ else:
             else:
                 if always_warn:
                     kwargs["extra"] = "remove --strict to downgrade to a warning"
-                return self.raise_or_wrap_error(CoconutStyleError, message, original, loc, **kwargs)
+                err = self.style_err(message, original, loc, raise_err_func=self.raise_or_wrap_error, **kwargs)
+                if err is not None:
+                    return err
         elif always_warn:
             self.syntax_warning(message, original, loc, **kwargs)
         return tokens[0]

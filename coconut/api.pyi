@@ -102,9 +102,12 @@ def warm_up(
     ...
 
 
-def collect_warnings() -> ContextManager[List[Any]]:
+def collect_warnings(strict_errors: bool = False) -> ContextManager[List[Any]]:
     """Context manager that collects the CoconutSyntaxWarnings (and other CoconutWarnings)
-    issued in its block into the list it yields instead of showing them."""
+    issued in its block into the list it yields instead of showing them.
+
+    If strict_errors, the CoconutStyleErrors that --strict gives are collected into it too instead of being
+    raised, so that code that has them still gets compiled."""
     ...
 
 

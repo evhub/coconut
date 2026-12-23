@@ -661,14 +661,24 @@ def test_coconut_lsp_flags_set_defaults(project):
     # flags passed to 'coconut --lsp' become the server's default settings
     c = LspClient(project, cmd=[sys.executable, "-m", "coconut", "--lsp", "--strict", "--pure"])
     try:
-        uri = c.open(os.path.join(project, "impure_cli.coco"), PURE_CODE + "x = 1\nx = 2\n")
+        uri = c.open(os.path.join(project, "impure_cli.coco"), PURE_CODE + "x = 1\nx = 2\nf = lambda: 1\ng = u'a'\n")
         diags = c.diagnostics(uri)
         reassigned = [d for d in diags if "reassignment of variable 'x'" in d["message"]]
-        # reported once (as a style error), even though the server also recompiles without --strict
+        # reported once (as a style error)
         assert len(reassigned) == 1 and reassigned[0]["code"] == "CoconutStyleError", diags
         # only a warning, even with --strict, since whether a method mutates anything is only a guess from its name
         mutating = [d for d in diags if "mutating method" in d["message"]]
         assert len(mutating) == 1 and mutating[0]["severity"] == 2, diags
+        # and so are all of the errors that --strict would give, wherever they are
+        assert [d["severity"] for d in diags] == [2] * 4, diags
+        old_lambda, = [d for d in diags if "Python-style lambda" in d["message"]]
+        assert old_lambda["range"] == rng(6, 4, 6, 13), diags
+        u_string, = [d for d in diags if "unicode string" in d["message"]]
+        assert u_string["range"]["start"]["line"] == 7 and u_string["data"]["fix"]["title"] == "Remove 'u'", diags
+        # (even with a syntax error after them)
+        uri = c.open(os.path.join(project, "broken_cli.coco"), "f = lambda: 1\ng = 1 +* 2\n")
+        diags = c.diagnostics(uri)
+        assert [(d["code"], d["severity"], d["range"]["start"]["line"]) for d in diags] == [("CoconutParseError", 1, 1), ("CoconutStyleError", 2, 0)], diags
     finally:
         c.close()
 

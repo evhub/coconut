@@ -4398,6 +4398,22 @@ class TestShell(unittest.TestCase):
         def test_target_3_snip(self):
             call(["coconut", "-t3", "-c", target_3_snip], assert_output=True)
 
+    def test_all_strict_errors(self):
+        strict_dir = tempfile.mkdtemp()
+        try:
+            for name in ("first", "second"):
+                with open(os.path.join(strict_dir, name + ".coco"), "w") as strict_file:
+                    strict_file.write("import os\nx = lambda: 1\ny = u'a'\n")
+            # (the errors come from other processes with --jobs 2)
+            for extra_args in ([], ["--jobs", "0"], ["--jobs", "2"]):
+                stdout, stderr, retcode = call_output(["coconut", strict_dir, "--strict"] + extra_args, color=False)
+                output = "".join(stdout + stderr)
+                assert retcode == 1, output
+                for message in ("found Python-style lambda", "found unused import 'os'", "found Python-2-style unicode string"):
+                    assert output.count(message) == 2, (extra_args, output)
+        finally:
+            shutil.rmtree(strict_dir)
+
     if MYPY:
         def test_universal_mypy_snip(self):
             call(

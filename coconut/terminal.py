@@ -67,6 +67,7 @@ from coconut.util import (
 from coconut.exceptions import (
     CoconutWarning,
     CoconutException,
+    CoconutStyleError,
     CoconutInternalException,
 )
 
@@ -91,6 +92,8 @@ def format_error(err_value, err_type=None, err_trace=None):
     """Properly formats the specified error."""
     if err_type is None:
         err_type = err_value.__class__
+    # (the traceback module shows an error's notes itself on Python 3.11+)
+    notes = "" if sys.version_info >= (3, 11) else "".join("\n" + note for note in getattr(err_value, "__notes__", ()))
     if err_trace is None:
         err_parts = "".join(traceback.format_exception_only(err_type, err_value)).strip().split(": ", 1)
         if len(err_parts) == 1:
@@ -98,9 +101,9 @@ def format_error(err_value, err_type=None, err_trace=None):
         else:
             err_name, err_msg = err_parts
         err_name = err_name.split(".")[-1]
-        return err_name + ": " + err_msg
+        return err_name + ": " + err_msg + notes
     else:
-        return "".join(traceback.format_exception(err_type, err_value, err_trace)).strip()
+        return "".join(traceback.format_exception(err_type, err_value, err_trace)).strip() + notes
 
 
 def complain(error_or_msg, *args, **kwargs):
@@ -216,6 +219,8 @@ class Logger(object):
     silenced_warnings = ()
     # if not None, warnings are appended to this list instead of being shown
     collected_warnings = None
+    # whether the errors of --strict are being collected along with the warnings, rather than raised
+    collecting_style_errs = False
 
     recorded_stats = defaultdict(lambda: [0, 0])
 
@@ -455,8 +460,9 @@ class Logger(object):
         return any(regex.search(warning_str) for regex in self.silenced_warnings)
 
     def warn_err(self, warning, force=False):
-        """Displays a warning."""
-        if self.is_silenced(warning):
+        """Displays a warning (or, if they're being collected too, collects an error of --strict)."""
+        # (which can't be silenced)
+        if not isinstance(warning, CoconutStyleError) and self.is_silenced(warning):
             return
         if self.collected_warnings is not None:
             self.collected_warnings.append(warning)
@@ -467,13 +473,20 @@ class Logger(object):
                 self.warn_exc()
 
     @contextmanager
-    def collect_warnings(self):
-        """Collect the warnings issued in the block into a list instead of showing them."""
+    def collect_warnings(self, strict_errors=None):
+        """Collect the warnings issued in the block into a list instead of showing them.
+
+        If strict_errors, the errors of --strict are collected into it too, instead of raising the first one (or, if it's
+        None, they are if they already were being collected into the list of a block around this one)."""
         old_collected_warnings, self.collected_warnings = self.collected_warnings, []
+        old_collecting_style_errs = self.collecting_style_errs
+        if strict_errors is not None:
+            self.collecting_style_errs = strict_errors
         try:
             yield self.collected_warnings
         finally:
             self.collected_warnings = old_collected_warnings
+            self.collecting_style_errs = old_collecting_style_errs
 
     def log_warn(self, *args, **kwargs):
         """Log a warning."""
