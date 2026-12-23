@@ -10181,6 +10181,8 @@ data G[T](xy: HasT[T] &: Y, t: T)
 type XY = X &: Y
 type HasTY[T] = HasT[T] &: Y
 XY_expr = :type X &: Y
+# (including inside of another &:)
+def deep[T](xy: ((HasT[T] &: Y) &: X) &: Y): pass
 def make():
     def f(xy: X &: Y): pass
     class X(Protocol):
@@ -10194,6 +10196,7 @@ class Y(Protocol):
 class HasT[T](Protocol):
     t: T
 def both(xy: X &: Y): pass
+def deep_after[T](xy: ((HasT[T] &: Y) &: X) &: Y): pass
             """, "exec")
             later_vars = {"__name__": "later_mod"}
             exec(compile(later_code, "<later>", "exec", dont_inherit=True), later_vars)
@@ -10210,6 +10213,8 @@ def both(xy: X &: Y): pass
             local_f, local_X = later_vars["make"]()
             assert local_f.__annotations__["xy"].__value__.__bases__[:2] == (local_X, Y), later_target
             assert later_vars["both"].__annotations__["xy"].__bases__[:2] == (X, Y), later_target
+            for deep_type in (later_vars["deep"].__annotations__["xy"].__value__, later_vars["deep_after"].__annotations__["xy"].__origin__):
+                assert [cls for cls in deep_type.__mro__ if cls in (X, Y, HasT)] == [HasT, Y, X], (later_target, deep_type)
         # the classes that &: needs go before the classes that it's in the bodies of, unless they use something defined there
         for in_class_target in ("3", "3.6", "3.7", "sys"):
             setup(line_numbers=False, target=in_class_target)
@@ -10232,7 +10237,7 @@ class A:
     # (lambdas and comprehensions can't see what the body of the class defines either)
     get_types = staticmethod(-> ([X &: Y for _ in (1,)], X &: Later))
     types_of = [(X &: Y, HasT[X &: Y] &: Y) for _ in (1, 2)]
-    def f(self, later: Later &: Y, nested: HasT[X &: Later] &: Y) -> X &: Y: pass
+    def f(self, later: Later &: Y, nested: HasT[X &: Later] &: Y, nested_later: (Later &: X) &: Y) -> X &: Y: pass
     if True:
         def g(self, xy: X &: Y): pass
     class E(Enum):
@@ -10242,7 +10247,8 @@ class A:
     class Z(Protocol):
         z: int
         def f(self, xy: X &: Y): pass
-    data D(xy: X &: Y, zy: Z &: Y)
+    data D(xy: X &: Y)
+    data HasZ(zy: Z &: Y)
     def zy(self, zy: Z &: Y): pass
     def inner_later(self, xy: InnerLater &: Y): pass
     class InnerLater(Protocol):
@@ -10270,8 +10276,10 @@ class HasPrivate(Protocol):
             assert in_lambda_type.__bases__[:2] == A.types_of[0][0].__bases__[:2] == (X, Y), in_class_target
             assert in_lambda_later.__value__.__bases__[:2] == (X, in_class_vars["Later"]), in_class_target
             assert A.types_of[1][1].__bases__[:2] == (in_class_vars["HasT"], Y), in_class_target
+            nested_later_type = A.f.__annotations__["nested_later"].__value__
+            assert [cls for cls in nested_later_type.__mro__ if cls in (X, Y, in_class_vars["Later"])] == [in_class_vars["Later"], X, Y], in_class_target
             assert [(member.name, member.value) for member in A.E] == [("ONE", 1), ("TWO", 2)], in_class_target
-            for cls in (in_class_vars["HasXY"], A.E, A.Z, A.D, A.InnerLater, in_class_a.make(), V, in_class_vars["HasPrivate"]):
+            for cls in (in_class_vars["HasXY"], A.E, A.Z, A.D, A.HasZ, A.InnerLater, in_class_a.make(), V, in_class_vars["HasPrivate"]):
                 assert not [name for name in vars(cls) if "protocol_intersection" in name], (in_class_target, cls, vars(cls))
             for obj, name, bases in (
                 (A, "xy", (X, Y)),

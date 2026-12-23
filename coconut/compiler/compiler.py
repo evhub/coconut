@@ -398,6 +398,7 @@ from coconut.compiler.util import (
     split_named_def_annotations,
     get_annotation_names,
     is_private_name,
+    replace_names,
     add_stmt_to_end_of_block,
     is_atomic_source,
     import_stmt_end,
@@ -16660,50 +16661,65 @@ if False:
                 protocol_subscript = "[" + ", ".join(protocol_params) + "]"
             self.add_code_before_replacements[protocol_var] = protocol_var + "[" + ", ".join(param_args) + "]"
 
+        def get_defs(later_scope_kind=None, qualified_names=()):
+            """Get [(any code that has to come before the class, the definition of the class, what to use instead if something that
+            it uses is only defined after it), ...] for the classes of any intersections that this one uses, then for its own."""
+            defs = []
+            code_before = ""
+            for raw_code, info in zip(needed_code.values(), needed_infos):
+                if info is None:
+                    code_before += raw_code.rstrip("\n") + "\n"
+                else:
+                    defs += info["get_defs"](later_scope_kind, qualified_names)
+
+            code_bases = replace_names(bases, qualified_names)
+            protocol_def = "class " + protocol_var + type_param_defs + "(" + code_bases + ", _coconut.typing.Protocol" + protocol_subscript + "): pass"
+            later_def = None
+            if later_scope_kind is not None:
+                protocol_call = "_coconut.types.new_class({name!r}, ({bases}, _coconut.typing.Protocol{params}))".format(
+                    name=protocol_var,
+                    # (an alias can't be the base class of anything, only what it's an alias for can)
+                    bases=replace_names(code_bases, [(name, name + ".__value__") for name, info in zip(needed_code, needed_infos) if info is not None]),
+                    params="[" + ", ".join(protocol_params) + "]" if protocol_params else "",
+                )
+                if self.target_info >= (3, 12):
+                    later_def = "type " + protocol_var + type_param_defs + " = " + protocol_call
+                else:
+                    later_def = protocol_var + " = " + self.type_alias_call(
+                        protocol_var,
+                        protocol_call,
+                        later_scope_kind,
+                        "(" + ", ".join(protocol_params) + ",)" if protocol_params else None,
+                    )
+            defs.append((code_before + param_code, protocol_def, later_def))
+            return defs
+
         def get_code(later_scope_kind=None, qualified_names=()):
             """Get the code that defines the class.
 
             If later_scope_kind is given, which has to be the kind of scope that the code goes in (see hoisted_scope_kind), using
             something that's only defined after the class doesn't raise an error, but has the class be a type alias for one
             that's made once the alias is evaluated instead. qualified_names are [(name, what to use instead of it), ...]."""
-            code = "".join(
-                (raw_code if info is None else info["get_code"](later_scope_kind, qualified_names)).rstrip("\n") + "\n"
-                for raw_code, info in zip(needed_code.values(), needed_infos)
-            ) + param_code
-            code_bases = bases
-            for name, qualified_name in qualified_names:
-                code_bases = compile_regex(r"(?<![\w.])" + re.escape(name) + r"(?!\w)").sub(qualified_name, code_bases)
-            protocol_def = "class " + protocol_var + type_param_defs + "(" + code_bases + ", _coconut.typing.Protocol" + protocol_subscript + "): pass"
+            defs = get_defs(later_scope_kind, qualified_names)
             if later_scope_kind is None:
-                return code + protocol_def
-            protocol_call = "_coconut.types.new_class({name!r}, ({bases}, _coconut.typing.Protocol{params}))".format(
-                name=protocol_var,
-                bases=code_bases,
-                params="[" + ", ".join(protocol_params) + "]" if protocol_params else "",
-            )
-            if self.target_info >= (3, 12):
-                later_def = "type " + protocol_var + type_param_defs + " = " + protocol_call
-            else:
-                later_def = protocol_var + " = " + self.type_alias_call(
-                    protocol_var,
-                    protocol_call,
-                    later_scope_kind,
-                    "(" + ", ".join(protocol_params) + ",)" if protocol_params else None,
-                )
-            return code + handle_indentation(
+                return "\n".join(code_before + protocol_def for code_before, protocol_def, _ in defs)
+            return "".join(code_before for code_before, _, _ in defs) + handle_indentation(
                 """
 try:
-    {protocol_def}
+    {protocol_defs}
 except _coconut.NameError:
-    if not TYPE_CHECKING: {later_def}
+    {later_defs}
                 """,
             ).format(
-                protocol_def=protocol_def,
-                later_def=later_def,
+                protocol_defs="\n".join(protocol_def for _, protocol_def, _ in defs),
+                later_defs="\n".join("if not TYPE_CHECKING: " + later_def for _, _, later_def in defs),
             )
 
         self.add_code_before[protocol_var] = get_code()
-        self.add_code_before_ignore_names[protocol_var] = tuple(needed_code)
+        needed_names = tuple(OrderedDict.fromkeys(
+            needed_name for name, info in zip(needed_code, needed_infos) for needed_name in ((name,) if info is None else info["needed_names"] + (name,))
+        ))
+        self.add_code_before_ignore_names[protocol_var] = needed_names
 
         used_names = set(name for name in used_names if name not in type_params and not name.startswith(reserved_prefix))
         for needed_info in needed_infos:
@@ -16713,15 +16729,16 @@ except _coconut.NameError:
         outer_original, outer_loc = outer_text(original, loc)
         self.protocol_intersections[protocol_var] = {
             "get_code": get_code,
-            "needed_names": tuple(needed_code),
+            "get_defs": get_defs,
+            "needed_names": needed_names,
             "subscript": "[" + ", ".join(param_args) + "]" if param_args else "",
             "used_names": used_names,
             "ln": lineno(outer_loc, outer_original),
             "in_class_block": self.in_class_block(outer_original, outer_loc),
             # whether the code can go somewhere other than right before the statement, and whether that's also fine if it's
             #  evaluated right away
-            "can_hoist": None not in needed_infos,
-            "is_simple": self.call_or_assign_regex.search(bases) is None,
+            "can_hoist": all(info is not None and info["can_hoist"] for info in needed_infos),
+            "is_simple": self.call_or_assign_regex.search(bases) is None and all(info is None or info["is_simple"] for info in needed_infos),
         }
         # (types are placed once we know what they're the types of)
         if self.current_parsing_context("typedef") is None:
