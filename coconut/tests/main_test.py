@@ -131,8 +131,8 @@ TEST_ALL = get_bool_env_var("COCONUT_TEST_ALL", (
 default_recursion_limit = "6144"
 default_stack_size = "6144"
 default_jobs = (
-    # fix EOMs on GitHub actions
-    "0" if PYPY
+    # (each PyPy process takes much more memory than a CPython one, and using all of the cores ran out of it on GitHub Actions)
+    "2" if PYPY
     else None
 )
 
