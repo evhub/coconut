@@ -502,6 +502,12 @@ if TYPE_CHECKING:
             case _:
                 return value
 
+# (Pyright forgets how long a tuple is after checking it, so or patterns next to a split can't index it again)
+def keyword_and_rest(toks: Tuple[str, ...]) -> (str; int) = match toks:
+    case ("let" | "var" as keyword,) + rest = keyword, len(rest)
+    case rest + (_, ";" or ".") = "end", len(rest)
+    case _ = "", 0
+
 def count_figs(figs: frozendict[str, Fig]) -> int = len(figs)
 
 # a starred capture in a sequence pattern is a list, which is what Coconut binds it to, even when what's matched is a tuple
@@ -1178,6 +1184,7 @@ def match_narrowing_test() -> bool:
     assert matched_sizes(Circ(1), {"a": 1}, [2, 3], FigHolder(Rect(5, 6)), Box(7)) == [1, 1, 1, 2, 5, 7, 4]
     assert matched_sizes(Rect(8, 9), {"b": 1}, 2, FigHolder(None), 7) == [0, 8, 0, 2, 1, 2, 4] and matched_sizes(Dot(), None, None, FigHolder(None), 7) == []
     assert copy_dict({"a": 1}) == {"a": 1}
+    assert [keyword_and_rest(toks) for toks in (("let", "x"), ("x", "y", "."), ("x",), ())] == [("let", 1), ("end", 1), ("", 0), ("", 0)]
     # a frozendict can't change, so its values can be of any more specific type
     circs: frozendict[str, Circ] = frozendict(a=Circ(1))
     if TYPE_CHECKING:

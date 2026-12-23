@@ -3083,10 +3083,13 @@ else:
             matcher.match_or(tokens, item)
         if self.child_groups and self.match_in_children(self.get_name_uses([tokens]), [tokens], do_match):
             return
-        new_matchers = self.branches(len(tokens), do_match)
-        self.or_branches.append((tokens, new_matchers))
-        for m, tok in zip(new_matchers, tokens):
-            m.match(tok, item)
+        # (the alternatives come after this matcher's own checks, where type checkers no longer know that, for example, a sequence
+        #  is long enough for its items to be there)
+        with self.item_as_name(item) as item:
+            new_matchers = self.branches(len(tokens), do_match)
+            self.or_branches.append((tokens, new_matchers))
+            for m, tok in zip(new_matchers, tokens):
+                m.match(tok, item)
 
     def match_view(self, tokens, item):
         """Matches view patterns"""
