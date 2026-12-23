@@ -86,22 +86,23 @@ if TYPE_CHECKING:
 data Vec2(x: int, y: int)
 data Unit(pos: Vec2, hp: int, name: str, shield: int?)
 
-# data types don't have tuple's +, *, and reversed *, so their own can take and return anything
+# data types don't have tuple's +, *, and reversed *, so their own can take and return anything (Cents isn't defined yet when
+#  these annotations are evaluated with --no-wrap, so it has to be a string, and the same goes for Sum)
 data Cents(total: int):
     @overload
-    def __add__(self, other: Cents) -> Cents: ...
+    def __add__(self, other: "Cents") -> "Cents": ...
     @overload
     def __add__(self, other: int) -> int: ...
-    def __add__(self, other: Cents | int) -> Cents | int =
+    def __add__(self, other: "Cents | int") -> "Cents | int" =
         Cents(self.total + other.total) if isinstance(other, Cents) else self.total + other
-    def __mul__(self, times: float) -> Cents = Cents(int(self.total * times))
+    def __mul__(self, times: float) -> "Cents" = Cents(int(self.total * times))
     __rmul__ = __mul__
 union Sum:
     data Term(value: int)
     data Plus(left: Sum, right: Sum)
     with:
-        def __add__(self, other: Sum) -> Sum = Plus(self, other)
-        def __mul__[T](self, other: T) -> (Sum; T) = (self, other)
+        def __add__(self, other: "Sum") -> "Sum" = Plus(self, other)
+        def __mul__[T](self, other: T) -> ("Sum"; T) = (self, other)
 
 class Box[T]:
     def __init__(self, item: T) -> None:

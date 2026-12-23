@@ -14576,7 +14576,7 @@ __annotations__["{name}"] = {annotation}
                     ''',
                 ).format(
                     name=name,
-                    annotation=self.wrap_typedef(typedef, for_py_typedef=False, duplicate=True, always_wrap=True, for_runtime=True),
+                    annotation=self.wrap_typedef(typedef, for_py_typedef=False, duplicate=True, for_runtime=True),
                 )
 
         # backport Python 3.14's lazy annotations for classes and modules
