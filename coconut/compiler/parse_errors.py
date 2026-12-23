@@ -2134,7 +2134,7 @@ def plain_param(param):
     """Whether param, a parameter in a function definition, is a normal parameter (a name with an optional
     annotation and default, '*args', '**kwargs', '/', or '*') rather than a pattern."""
     param = param.strip(" \t\x0c")
-    return not param or param in ("/", "*") or re.match(r"\*{0,2}[^\W\d]\w*[ \t\x0c]*(?:[:=]|\Z)", param, re.U) is not None
+    return not param or param in ("/", "*") or re.match(r"\*{0,2}[^\W\d]\w*[ \t\x0c]*(?::(?!:)|=|\Z)", param, re.U) is not None
 
 
 def annotated_pattern_param_message(original, endpoint):
@@ -2144,7 +2144,8 @@ def annotated_pattern_param_message(original, endpoint):
     that matches instances of the type checks it instead (and a 'case def' can declare its types with a 'type(...)' line).
 
     The parser stops at the annotation's ':', or, if every parameter up to there could be a normal function's, as in
-    'def f(n: int, (a, b)) = a', at the first parameter that's a pattern."""
+    'def f(n: int, (a, b)) = a', at the first parameter that's a pattern, or after the name that it starts with, as in
+    'def f(n: int, x + [1]) = x' and 'def f(n: int, int(x)) = x'."""
     after = original[endpoint:]
     loc = endpoint + len(after) - len(after.lstrip(" \t\x0c"))
     line_start, line_end = line_bounds(original, endpoint)
@@ -2174,14 +2175,17 @@ def annotated_pattern_param_message(original, endpoint):
     top_params = top_level_text(params_text)
     params = [(match.start(), match.end()) for match in re.finditer(r"[^,]+", top_params)]
     loc_index = loc - open_index - 1
-    if original.startswith(":", loc) and not original.startswith(":=", loc):
+    if original.startswith(":", loc) and not original.startswith((":=", "::"), loc):
         colon_index = loc_index
     else:
         # (the parser only got past an annotation if the parameter it stopped at is the first one that's a pattern)
         colon_index = None
         for param_start, param_end in params:
             if param_start <= loc_index < param_end:
-                if params_text[param_start:loc_index].strip(" \t\x0c") or plain_param(params_text[param_start:param_end]):
+                if plain_param(params_text[param_start:param_end]) or params_text[param_start:loc_index].strip(" \t\x0c") and not (
+                    re.match(r"[ \t\x0c]*[^\W\d][\w.]*[ \t\x0c]*\Z", params_text[param_start:loc_index], re.U)
+                    and re.match(r"[(+|.]|::|(?:as|and|or|is|in|if)\b", params_text[loc_index:param_end])
+                ):
                     return None
                 break
             annotated_match = re.match(r"[ \t\x0c]*\*{0,2}[^\W\d]\w*[ \t\x0c]*(:)(?!=)", params_text[param_start:param_end], re.U)
