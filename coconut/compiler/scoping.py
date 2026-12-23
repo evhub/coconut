@@ -196,7 +196,7 @@ def join_toks(toks):
 
 class Scope(object):
     """A scope of compiled code."""
-    __slots__ = ("kind", "parent", "bound", "declared", "field_defaults", "leaky_brackets", "clauses_start")
+    __slots__ = ("kind", "parent", "bound", "declared", "field_defaults", "leaky_brackets", "clauses_start", "is_generator")
 
     def __init__(self, kind, parent=None):
         # one of:
@@ -220,6 +220,8 @@ class Scope(object):
         self.leaky_brackets = None
         # if it's that of a comprehension, how many uses of names came before its for clauses, which come after its elements
         self.clauses_start = None
+        # whether it's that of a generator expression
+        self.is_generator = False
 
 
 class NameUse(object):
@@ -316,6 +318,20 @@ class Renamer(object):
         for expr in exprs:
             self.go_through(expr, Scope("root"))
         return set([use.name for use in self.uses if self.is_root_var(use)])
+
+    def get_closed_over_names(self, comp_code):
+        """Get the variables of the given compiled comprehension that functions and generator expressions in it use."""
+        self.go_through("(" + comp_code + ")", Scope("root"))
+        names = set()
+        for use in self.uses:
+            closed_over = False
+            scope = use.scope
+            while scope.kind != "root" and use.name not in scope.bound:
+                closed_over = closed_over or scope.kind == "function" or scope.is_generator
+                scope = scope.parent
+            if closed_over and scope.kind == "comprehension" and scope.parent.kind == "root":
+                names.add(use.name)
+        return names
 
     def is_leaked_var(self, use):
         """Determine whether the given use of a name refers to a variable of a list comprehension that Python 2 gives to the
@@ -1093,6 +1109,7 @@ class CodeWalker(object):
         comp_scope = Scope("comprehension", scope)
         if open_tok.text == "[" and not self.comp.target.startswith("3"):
             comp_scope.leaky_brackets = (open_tok, close_tok)
+        comp_scope.is_generator = open_tok.text == "("
         self.expr(i, for_ind, comp_scope)
         comp_scope.clauses_start = len(self.renamer.uses)
         # (the first iterable is evaluated outside of the comprehension)

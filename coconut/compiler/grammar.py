@@ -3390,7 +3390,7 @@ class Grammar(object):
         # (nothing else in the place of the operator function is something that a def can define: neither another
         #  operator function, nor an operator or a name that hasn't been declared as a custom operator)
         undeclared_op = regex_item(
-            r"[^\s\w\\" + "".join(re.escape(sym) for sym in reserved_compiler_symbols + reserved_command_symbols if len(sym) == 1) + r"]+",
+            r"[^\s\w\\" + "".join(re.escape(sym) for sym in reserved_compiler_symbols + reserved_command_symbols if len(sym) == 1 and sym != ":") + r"]+",
         )
         undefinable_op = (
             labeled_group(base_op_item + rparen.suppress(), "operator function")

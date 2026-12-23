@@ -71,7 +71,15 @@ class WithPrivateNames:
     case def cases:
         type(self, u: __U) -> __U
         case(self, u) = u
+    # (as well as private attributes)
+    z: WithPrivateNames.__U
+    def attr(self, x: WithPrivateNames.__U) -> WithPrivateNames.__U = x
+    case def attr_cases:
+        type(self, u: WithPrivateNames.__U) -> WithPrivateNames.__U
+        case(self, u) = u
     def get_U(self) = self.__U
+    def get_attr_func(self) -> typing.Any =
+        def (u: WithPrivateNames.__U) -> u
 
 
 # closures, including in classes in functions, and with decorators
@@ -137,6 +145,17 @@ data Dated(date: date, when: typing.Dict[str, Later], *time: time):
     def moved(self, by: timedelta, u: U) -> Dated = self
 data DatedDefault(date: date, later: Later = Later()):
     def later_date(self) -> date = self.date
+# (the names that a data type's body defines, but not its fields, can be used in its annotations, as in any other class)
+data NamedLikeFields(x: typing.Any, V: typing.Any, *time: time):
+    class U:
+        pass
+    class V:  # pyright: ignore[reportIncompatibleMethodOverride]
+        pass
+    v: V
+    def __new__(cls, x: U, when: time) = makedata(cls, x, cls.V(), when)
+    def get(self, x: V, V: U) -> (U; V; time) = (V, x, self.time[0])
+data UntypedField(x, *time):
+    def get(self) -> time = self.time[0]
 match data MatchDated(str(label), int(n)):
     def next(self, by: timedelta) -> MatchDated = self
 
@@ -164,6 +183,41 @@ class GenericClass[T]:
 
 data GenericData[T](x: T, y: typing.List[T] = []):
     def get(self) -> T = self.x
+
+# (including with &:, which needs a class that can use them)
+class HasX[T](typing.Protocol):
+    x: T
+class HasY[T](typing.Protocol):
+    y: T
+class XY:
+    def __init__(self, x: int, y: int):
+        self.x = x
+        self.y = y
+
+def generic_both[T](xy: HasX[T] &: HasY[T]) -> (T; T) = (xy.x, xy.y)
+
+class GenericBoth[T]:
+    xy: HasX[T] &: HasY[T]
+    def __init__(self, xy: HasX[T] &: HasY[T]):
+        self.xy = xy
+    def first[U](self, xy: HasX[U] &: HasY[T]) -> (U; T) = (xy.x, self.xy.y)
+
+data GenericBothData[T](xy: HasX[T] &: HasY[T], z: T):
+    def get(self) -> HasX[T] &: HasY[T] = self.xy
+
+union GenericBothUnion[T]:
+    data BothVariant(xy: HasX[T] &: HasY[T])
+    data OtherVariant(z: T)
+
+case def generic_both_cases[T]:
+    type(xy: HasX[T] &: HasY[T]) -> T
+    type(xy: HasX[T] &: HasY[int], z: T) -> T
+    case(xy) = xy.x
+    case(xy, z) = z
+
+case def both_cases:
+    type(xy: HasX[int] &: HasY[int]) -> int
+    case(xy) = xy.x + xy.y
 
 def make_data_closures() -> typing.Any:
     class Local:
@@ -258,7 +312,10 @@ def lazy_annotations_test() -> bool:
     assert WithClassNames.Nested.n.__annotations__ == {"return": W}, WithClassNames.Nested.n.__annotations__
 
     PrivateU = WithPrivateNames().get_U()
-    assert WithPrivateNames.__annotations__ == {"y": PrivateU}, WithPrivateNames.__annotations__
+    assert WithPrivateNames.__annotations__ == {"y": PrivateU, "z": PrivateU}, WithPrivateNames.__annotations__
+    assert WithPrivateNames.attr.__annotations__ == {"x": PrivateU, "return": PrivateU}, WithPrivateNames.attr.__annotations__
+    assert WithPrivateNames.attr_cases.__annotations__ == {"u": PrivateU, "return": PrivateU}, WithPrivateNames.attr_cases.__annotations__
+    assert WithPrivateNames().get_attr_func().__annotations__ == {"u": PrivateU}
     assert WithPrivateNames.m.__annotations__ == {"x": PrivateU, "return": PrivateU}, WithPrivateNames.m.__annotations__
     assert WithPrivateNames.matched.__annotations__ == {"return": PrivateU}, WithPrivateNames.matched.__annotations__
     assert WithPrivateNames.cases.__annotations__ == {"u": PrivateU, "return": PrivateU}, WithPrivateNames.cases.__annotations__
@@ -296,8 +353,13 @@ def lazy_annotations_test() -> bool:
     assert MatchDated.next.__annotations__ == {"by": timedelta, "return": MatchDated}, MatchDated.next.__annotations__
     assert DatedDefault.__new__.__annotations__ == {"date": date, "later": Later}, DatedDefault.__new__.__annotations__
     assert Dated.moved.__annotations__ == {"by": timedelta, "u": Dated.U, "return": Dated}, Dated.moved.__annotations__
-    if sys.version_info < (3, 14):
-        assert Dated.__annotations__ == {"date": date, "when": typing.Dict[str, Later], "time": typing.Tuple[time, ...], "seen": typing.ClassVar[int]}, Dated.__annotations__
+    assert Dated.__annotations__ == {"date": date, "when": typing.Dict[str, Later], "time": typing.Tuple[time, ...], "seen": typing.ClassVar[int]}, Dated.__annotations__
+    LikeU, LikeV = NamedLikeFields.U, NamedLikeFields.V
+    assert NamedLikeFields.__annotations__ == {"x": typing.Any, "V": typing.Any, "time": typing.Tuple[time, ...], "v": LikeV}, NamedLikeFields.__annotations__
+    assert NamedLikeFields.__new__.__annotations__ == {"x": LikeU, "when": time}, NamedLikeFields.__new__.__annotations__
+    assert NamedLikeFields.get.__annotations__ == {"x": LikeV, "V": LikeU, "return": typing.Tuple[LikeU, LikeV, time]}, NamedLikeFields.get.__annotations__
+    assert UntypedField.get.__annotations__ == {"return": time}, UntypedField.get.__annotations__
+    assert UntypedField(1, time(2)).get() == time(2)
 
     lazy_union = LazyInt.__union__
     assert LazyInt.__annotations__ == {"x": int} and LazyStr.__annotations__ == {"s": str}
@@ -314,6 +376,23 @@ def lazy_annotations_test() -> bool:
     method_annotations = GenericClass.m.__annotations__
     assert method_annotations["x"] is class_T and type(method_annotations["y"]).__name__ == "TypeVar", method_annotations
     assert method_annotations["return"] == typing.Tuple[class_T, method_annotations["y"]], method_annotations
+    int_xy = XY(1, 2)
+    assert generic_both(int_xy) == (1, 2) == GenericBoth(int_xy).first(int_xy)
+    assert GenericBothData(int_xy, 3).get() is int_xy is BothVariant(int_xy).xy
+    assert generic_both_cases(int_xy) == 1 == generic_both_cases(int_xy, 1)
+    assert both_cases(int_xy) == 3
+    for both_annotations in (
+        generic_both.__annotations__,
+        GenericBoth.__annotations__,
+        GenericBoth.__init__.__annotations__,
+        GenericBoth.first.__annotations__,
+        GenericBothData.__annotations__,
+        both_cases.__annotations__,
+    ):
+        both_type: typing.Any = getattr(both_annotations["xy"], "__origin__", both_annotations["xy"])
+        has_x, has_y = both_type.__orig_bases__[:2]
+        assert has_x.__origin__ is HasX and has_y.__origin__ is HasY, both_annotations
+
     data_T, = getattr(GenericData, "__parameters__")
     assert GenericData.__annotations__ == typing.get_type_hints(GenericData) and GenericData.__annotations__["x"] is data_T, GenericData.__annotations__
     assert getattr(GenericData.__annotations__["y"], "__args__") == (data_T,), GenericData.__annotations__

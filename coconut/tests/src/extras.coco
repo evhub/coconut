@@ -268,6 +268,7 @@ case def f[T]:
         ('"+"', """'"'"""),
         ("'+'", "\"'\""),
         ("(+)", "'('"),
+        ("<:>", "':', which always separates what's before and after it, as in 'xs[i:j]'"),
     ):
         assert_raises(-> parse("operator " + bad_op), CoconutSyntaxError, err_has="invalid custom operator (cannot contain " + cannot_contain + ")")
     # operator definition syntax for Python operators (#675)
@@ -315,6 +316,7 @@ case def f[T]:
     assert_raises(-> parse("case def (..):\n    case(f, g) = f"), CoconutSyntaxError, err_has="can't define the operator '..'")
     #  (nor can an operator that hasn't been declared, or a name that isn't one)
     assert_raises(-> parse("def (<->)(x, y) = x"), CoconutSyntaxError, err_has="unknown operator '<->' (to define it as a custom operator, declare it first with 'operator <->')")
+    assert_raises(-> parse("def (<:>)(x, y) = x"), CoconutSyntaxError, err_has="unknown operator '<:>' (which can't be a custom operator, as those can't contain ':', which always separates what's before and after it, as in 'xs[i:j]')")
     assert_raises(-> parse("match def (+++)(x, y):\n    return x\noperator +++"), CoconutSyntaxError, err_has="unknown operator '+++'")
     assert_raises(-> parse("def (plus)(x, y) = x"), CoconutSyntaxError, err_has="'plus' isn't an operator, so there is no '(plus)' to define (for a function named 'plus', leave out the parentheses; for a custom operator, declare it first with 'operator plus')")
     #  (and one without its parameters isn't a function definition without its name)
@@ -607,6 +609,8 @@ duplicate data field 'x' (line 1)
         ("x = 1 !== 2", "unknown operator '!==' (did you mean '!='?)"),
         ("x = 1 <+> 2", "unknown operator '<+>' (to use it as a custom operator, declare it first with 'operator <+>')"),
         ("def (x) <+> (y) = x", "unknown operator '<+>' (to use it as a custom operator, declare it first with 'operator <+>')"),
+        ("def (x) <:> (y) = x", "unknown operator '<:>' (which can't be a custom operator, as those can't contain ':', which always separates what's before and after it, as in 'xs[i:j]')"),
+        ("if x <+>: pass", "unknown operator '<+>' (to use it as a custom operator, declare it first with 'operator <+>')"),
         ("def (x) +++ (y) = x", "unknown operator '+++' (to use it as a custom operator, declare it first with 'operator +++')"),
         ("def x +/ y = x", "unknown operator '+/' (to use it as a custom operator, declare it first with 'operator +/')"),
         ("match {\"a\": 1}:\n    case {\"b\": 2, a: x} if x:\n        pass", "a dict pattern's keys can't be plain names like 'a' (use '\"a\"' for the string key, or '==a' for the key that a holds)"),
@@ -5521,7 +5525,8 @@ match a.b:
     assert "def __new__(_coconut_cls, cls=1):" in parse("data D(cls=1)", "lenient")
     # a data type with a starred field is the tuple of its other fields followed by the starred field's elements, which
     #  no NamedTuple is, so type checkers see its fields as coming from a tuple class that declares them itself (see
-    #  test_starred_data_type_checks in main_test.py for the type checking itself), while what runs is unchanged
+    #  test_starred_data_type_checks in main_test.py for the type checking itself), while what runs is a NamedTuple whose
+    #  property for the starred field gets all of its elements
     assert """if TYPE_CHECKING:
     class _coconut_data_fields_D(_coconut.typing.Tuple['int', 'str', _coconut.typing.Unpack[_coconut.typing.Tuple['float', ...]]], _coconut.data_fields):
         __match_args__ = ('a', 'b')
@@ -5538,6 +5543,7 @@ match a.b:
             raise _coconut.NotImplementedError()
 else:
     _coconut_data_fields_D = _coconut.typing.NamedTuple("D", [("a", 'int'), ("b", 'str'), ("rest", '_coconut.typing.Tuple[float, ...]')])
+    _coconut_data_fields_D.rest = _coconut.data_star_field_getter(2)
 class D(_coconut_data_fields_D):
     __slots__ = ()
     _coconut_is_data = True
@@ -5557,6 +5563,7 @@ class D(_coconut_data_fields_D):
             raise _coconut.NotImplementedError()
 else:
     _coconut_data_fields_S = _coconut.collections.namedtuple("S", ('xs',))
+    _coconut_data_fields_S.xs = _coconut.data_star_field_getter(0)
 class S(_coconut_data_fields_S):
 """ in parse("data S(*xs)", "lenient")
     assert "class _coconut_data_fields_V(_coconut.typing.Tuple['_coconut.typing.Any', _coconut.typing.Unpack[_coconut.typing.Tuple['_coconut.typing.Any', ...]]], _coconut.data_fields):\n        __match_args__ = ('a',)\n        def __new__(cls, a: '_coconut.typing.Any', *rest: '_coconut.typing.Any'):" in parse("data V(a, *rest)", "lenient")
@@ -5572,10 +5579,12 @@ class S(_coconut_data_fields_S):
     assert """else:
     class _coconut_data_fields_G(_coconut.typing.NamedTuple("G", [("a", 'int'), ("rest", '_coconut.typing.Tuple[_coconut_typevar_A_0, ...]')]), _coconut.typing.Generic[_coconut_typevar_A_0]):
         __slots__ = ()
+    _coconut_data_fields_G.rest = _coconut.data_star_field_getter(1)
 class G(_coconut_data_fields_G[_coconut_typevar_A_0], _coconut.typing.Generic[_coconut_typevar_A_0]):
 """ in starred_generic_data, starred_generic_data
     assert """else:
     _coconut_data_fields_U = _coconut.collections.namedtuple("U", ('xs',))
+    _coconut_data_fields_U.xs = _coconut.data_star_field_getter(0)
 class U(_coconut_data_fields_U, _coconut.typing.Generic[_coconut_typevar_A_0]):
 """ in parse("data U[A](*xs)", "lenient")
     # (a pattern-matching data type's star pattern is just a field)
@@ -5607,6 +5616,7 @@ class U(_coconut_data_fields_U, _coconut.typing.Generic[_coconut_typevar_A_0]):
             return self[1:]
 else:
     _coconut_data_fields_C = _coconut.typing.NamedTuple("C", [("cls", 'int'), ("count", '_coconut.typing.Tuple[str, ...]')])
+    _coconut_data_fields_C.count = _coconut.data_star_field_getter(1)
 class C(_coconut_data_fields_C, _coconut.object):
 """ in parse("data C(cls: int, *count: str)", "lenient")
     # an object base class at the end of those that a data type is given goes after everything that Coconut adds, and is left out
@@ -9777,6 +9787,13 @@ xs = [_coconut.Annotated['t', _coconut_type_expr_0, t] for t in (int, str)]
     assert warnings_of("x = type Xyzzy?")[0] == ["found undefined name 'Xyzzy' (use explicit '\\Xyzzy' syntax to bypass) (add '# NOQA' to suppress)"]
     setup(line_numbers=False, target="3.12", strict=True)
     assert parse_with_state("from os import sep\nx = type sep")
+    # (this can't be in the main tests, since type checkers don't expect a comprehension to see the class that &: needs)
+    if sys.version_info >= (3, 7):
+        setup(target="sys")
+        class_types_vars: dict = {}
+        exec(parse("class C:\n    both = [(:type (+) &: (-)) for _ in (1,)]\n    both_and_t = [type (t; (+) &: (-)) for t in (int,)]\n", "exec"), class_types_vars)
+        for add_sub in (class_types_vars["C"].both[0].__value__, class_types_vars["C"].both_and_t[0].__value__.__args__[1]):
+            assert [base.__name__ for base in add_sub.__bases__[:2]] == ["_coconut_SupportsAdd", "_coconut_SupportsMinus"], add_sub.__bases__
     # tail calls after a type that's evaluated later aren't turned into a loop, which would change what the type evaluates to
     setup(line_numbers=False, target="3.12")
     for target in ("3.11", "3.12"):
