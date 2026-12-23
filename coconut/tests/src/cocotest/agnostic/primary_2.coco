@@ -644,7 +644,7 @@ def match_comp_names_test() -> bool:
     assert [m + n match for (m, _) | m in [(1, 2), 3] match for (n, _) | (n and other) in [(4, 5)]
         if m `isinstance` int] == [5, 7]
     assert {**{0: 0} match for FirstRest(a) | (b, _) in items} == {0: 0}
-    assert_raises(-> [b match for FirstRest(a) | (b, _) in items], NameError)
+    assert_raises(-> [b match for FirstRest(a) | (b, _) in items], NameError)  # NOQA
     # (using another variable with the same name as one of them is fine)
     def first_items(b) = [1 match for FirstRest(a) | (b, _) in b]
     assert first_items(items) == [1, 1, 1]
@@ -2874,7 +2874,7 @@ def primary_test_2_part_4() -> bool:
     assert old_rule_warns(-> case_pat("abc")) == ("abc", 0)
     assert old_rule_warns(-> case_pat([1, 2])) == (("tuple", 1, 2), 0)
     def or_pat(x):
-        match [a, b] | c in x:
+        match [a, b] | c in x:  # NOQA
             return c
         return None
     assert old_rule_warns(-> or_pat("abc")) == ("abc", 0)
@@ -2885,7 +2885,7 @@ def primary_test_2_part_4() -> bool:
     assert old_rule_warns(-> guard_pat("ab")) == (None, 0)
     assert old_rule_warns(-> guard_pat("aa")) == ("a", 1)
     def nested_or_pat(x):
-        match (([a, b] | _) and ([c] | [c, _, _])) | nop_whole in x:
+        match (([a, b] | _) and ([c] | [c, _, _])) | nop_whole in x:  # NOQA
             return nop_whole
         return None
     assert old_rule_warns(-> nested_or_pat("ab")) == ("ab", 0)

@@ -4560,8 +4560,8 @@ class Grammar(object):
         star_import_regex = lazy_compile_regex(r"\bimport[ \t(]*\*")
         # (what comes before a name that's called in the source that defines it, rather than calling it)
         def_before_name_regex = lazy_compile_regex(r"(?:\b(?:def|class|data|union|type|case)[ \t]+|`)\\?\Z")
-        # (the names declared by a compiled global statement, which might be followed by an assignment to them)
-        global_names_regex = lazy_compile_regex(r"global[ \t]*\(?([\w \t,]*)", re.U)
+        # (the names declared by a compiled global or nonlocal statement, which might be followed by an assignment to them)
+        declared_names_regex = lazy_compile_regex(r"(?:global|nonlocal)[ \t]*\(?([\w \t,]*)", re.U)
         # (the strings in the source, and those of them that look like type expressions, as in 'Optional[Node]',
         #  and the names at the start of the dotted names in those)
         string_annotation_regex = lazy_compile_regex(re.escape(strwrapper) + r"(\d+)" + re.escape(unwrapper))

@@ -1223,7 +1223,8 @@ class AlwaysRunFinder(object):
                         line_end += 1
                     line_end = walker.after(line_end)
                 i = line_end
-            elif word in ("if", "while", "for", "with", "try", "match"):
+            # (an else here is that of a loop, whose body can end the loop without getting to it)
+            elif word in ("if", "while", "for", "with", "try", "match", "else"):
                 return self.expr(word_ind + 1, header_end)
             elif word == "assert":
                 return self.expr(i + 1, walker.find((",",), i, stmt_end))

@@ -1001,6 +1001,8 @@ class Compiler(Grammar, CompilerSettings):
             "all_vars": None if inner else set(),
             # (the names that the patterns of matches tests in this scope bind, each in a scope of its own; see inner_pattern_manage)
             "matches_vars": set(),
+            # ({each name bound in this scope: {where it's bound: the outermost loop there that's in this scope}}; see record_binding)
+            "bindings": {},
             "parent": parent,
             "callbacks": [],
         }
@@ -1070,7 +1072,7 @@ class Compiler(Grammar, CompilerSettings):
         self.enclosing_setnames = defaultdict(set)
         # {the name of each function made by match_comp_for_handle: (a function that gets the code that defines it to return the
         #  given code, the function from match_func_definer for it, the names that it returns, the ones that might not be bound,
-        #  what the for clause that gets the items it matches starts with)}
+        #  the unsure_name_checks for those, what the for clause that gets the items it matches starts with)}
         self.match_comp_funcs = {}
         # {the name of each function that match_func_definer is for: its definition, without that of any function that builds it}
         self.match_func_code = {}
@@ -9101,8 +9103,13 @@ if TYPE_CHECKING:
         check_var = self.get_temp_var("match_check", loc)
         matcher = self.get_matcher(original, loc, check_var, name_list=[])
         matcher.match_function_toks(matches)
+        unsure_checks = self.unsure_name_checks(original, loc, matcher)
         if cond is not None:
             matcher.add_guard(cond)
+            self.check_unsure_own_names(original, unsure_checks, self.unsure_names_used(unsure_checks, cond, is_expr=True))
+        else:
+            # (every name that the patterns bind is a field)
+            self.check_unsure_own_names(original, unsure_checks, matcher.name_list)
 
         matching = matcher.out()
         # (the error shows the data line, rather than the first decorator's line)
@@ -11920,7 +11927,7 @@ raise {raise_from_var}
         match_calls = [self.match_comp_call_regex.match(comp, clause_loc) for _, _, clause_loc in own_clauses]
         hides_outer_names = False
         for func_name in [match_call.group(1) for match_call in match_calls if match_call]:
-            get_func_code, define_func, bound_names, unsure_names, item_clause = self.match_comp_funcs[func_name]
+            get_func_code, define_func, bound_names, unsure_names, unsure_checks, item_clause = self.match_comp_funcs[func_name]
 
             # a pattern can bind different names depending on what it matches, and it's only an error for a name that it
             #  didn't bind to be used, so the function that matches it shouldn't try to return those that nothing uses
@@ -11930,6 +11937,7 @@ raise {raise_from_var}
                 # (the first iterable is evaluated outside of the comprehension, where the names are different variables)
                 _, other_clauses = split_comp_targets(before_target + " in ((" + after_target)
                 used_names = Renamer(self, set(unsure_names)).get_outer_names(code for code, _ in self.code_used_by(elems + other_clauses[1:]))
+                self.check_unsure_own_names(original, unsure_checks, [name for name in unsure_names if name in used_names])
                 left_names = [name for name in bound_names if name not in unsure_names or name in used_names]
                 if len(left_names) < len(bound_names):
                     target = returned = tuple_str_of(left_names)
@@ -12231,6 +12239,8 @@ raise {raise_from_var}
             matched, unmatched = else_suite, stmts
         else:
             matched, unmatched = stmts, else_suite
+        if matched is not None:
+            self.check_unsure_stmt_names(original, self.stmt_pattern_loc(original, loc), matching, cond, "".join(matched))
         narrowing = self.get_match_narrowing(item, [(matches, cond, matched)], unmatched)
         matching.subject_check = narrowing.matched[0]
         matching.hides_guards = narrowing.hides_guards[0]
@@ -12259,8 +12269,14 @@ raise {raise_from_var}
     # what can come before a pattern that's in another one, other than a bracket
     before_inner_match_regex = lazy_compile_regex(r".*(?:->|,|(?<!:):(?!:)|(?<![=<>!])=(?!=))", re.S)
     or_kwd_regex = lazy_compile_regex(r"\bor\b")
+    # the keywords that a match statement, a match for loop, or a for clause has before its pattern
+    before_stmt_pattern_regex = lazy_compile_regex(r"\s*(?:async\b\s*)?(?:match\b\s*)?(?:for\b\s*)?")
     # what else can bind the names of a function's variables or look at which of them there are
     unsure_name_blockers = frozenset(("nonlocal", "locals", "vars", "dir", "globals", "exec", "eval"))
+
+    def stmt_pattern_loc(self, original, loc):
+        """Get where the pattern of the match statement, match for loop, or for clause at loc starts."""
+        return self.before_stmt_pattern_regex.match(original, loc).end()
 
     def fix_or_pattern_as(self, original, loc, as_names):
         """Get (the start, the end, what to replace it with) for the or pattern after loc that ends by binding the given names with
@@ -12288,8 +12304,9 @@ raise {raise_from_var}
         return start, as_match.end(), "(" + original[start:as_match.start()].rstrip() + ") " + as_match.group()
 
     def unsure_name_checks(self, original, loc, matcher):
-        """Get everything that check_unsure_names has to know about the given matcher, which matched the parameters of a
-        pattern-matching function, which come after loc."""
+        """Get everything that check_unsure_names has to know about the given matcher, whose patterns come after loc: (loc, {(the
+        start, the end, what to replace it with) for each or pattern from fix_or_pattern_as: the names it's for}, the other names
+        that the matcher might not bind)."""
         as_checks = OrderedDict()
         other_names = []
         for name, or_matches in matcher.get_unsure_names().items():
@@ -12310,17 +12327,22 @@ raise {raise_from_var}
                 as_checks.setdefault(fix, []).append(name)
         return loc, as_checks, other_names
 
-    def check_unsure_names(self, original, unsure_checks, code, is_expr=False):
-        """Warn about any names that not every alternative of an or pattern of a pattern-matching function binds, going by the given
-        unsure_name_checks, that the given compiled code, which is the function's guard if is_expr or its body otherwise, always
-        uses. Returns an error to return if there is one, otherwise None."""
-        loc, as_checks, other_names = unsure_checks
+    def unsure_names_used(self, unsure_checks, code, is_expr=False):
+        """Get the names from the given unsure_name_checks that the given compiled code, which is an expression if is_expr or
+        otherwise statements, always uses, other than any that it might bind itself."""
+        _, as_checks, other_names = unsure_checks
         if not as_checks and not other_names:
-            return None
+            return []
         # (the names could be bound, or looked at, by something that isn't a normal assignment)
         if self.get_code_names(code) & self.unsure_name_blockers:
-            return None
+            return []
         used_names = names_always_used(self, self.raw_funcdef_prefix_regex.sub("", self.with_raw_funcdefs(code)), is_expr)
+        return [name for name in used_names if name in other_names or any(name in names for names in as_checks.values())]
+
+    def unsure_names_err_or_warn(self, original, unsure_checks, used_names, **kwargs):
+        """Warn that it's an error for the given names to be used when the alternatives of an or pattern that don't bind them are
+        what matches, going by the given unsure_name_checks. Returns an error to return if there is one, otherwise None."""
+        loc, as_checks, other_names = unsure_checks
         for (start, end, fixed), names in as_checks.items():
             unsure_names = [name for name in names if name in used_names]
             if unsure_names:
@@ -12339,7 +12361,7 @@ raise {raise_from_var}
                     noqa_able=True,
                     endpoint=end,
                     suggestion=(old, fixed) if is_one_line else None,
-                    raise_err_func=self.deferred_error,
+                    **kwargs  # no comma for py2
                 )
                 if err is not None:
                     return err
@@ -12357,8 +12379,92 @@ raise {raise_from_var}
             loc if name_match is None else name_match.start(),
             noqa_able=True,
             endpoint=None if name_match is None else name_match.end(),
-            raise_err_func=self.deferred_error,
+            **kwargs  # no comma for py2
         )
+
+    def check_unsure_names(self, original, unsure_checks, code, is_expr=False):
+        """Warn about any names that not every alternative of an or pattern of a pattern-matching function binds, going by the given
+        unsure_name_checks, that the given compiled code, which is the function's guard if is_expr or its body otherwise, always
+        uses. Returns an error to return if there is one, otherwise None."""
+        used_names = self.unsure_names_used(unsure_checks, code, is_expr)
+        return self.unsure_names_err_or_warn(original, unsure_checks, used_names, raise_err_func=self.deferred_error) if used_names else None
+
+    def check_unsure_own_names(self, original, unsure_checks, used_names):
+        """Do the same check as check_unsure_names for patterns whose names are all variables of a function that Coconut makes to
+        match them, given the names that are always used, once everything has been parsed."""
+        if used_names:
+            self.root_scope(self.current_parsing_context("scope"))["callbacks"].append(
+                partial(self.unsure_names_err_or_warn, original, unsure_checks, used_names, ln=self.outer_ln),
+            )
+
+    def check_unsure_stmt_names(self, original, loc, matcher, guard, body, failed_case_spans=(), loop=None):
+        """Do the same check as check_unsure_names for the given matcher of a pattern after loc in a statement, whose names, unlike
+        those of a function's patterns, could have been bound before it, given its guard (or None), the code that runs if it matches,
+        where the earlier cases of the same statement that can't have bound anything are, as (start, end) for each, and the
+        loop_header_loc of the statement if it's a loop."""
+        unsure_checks = self.unsure_name_checks(original, loc, matcher)
+        # (if there's a guard, it could be what checks which alternative matched)
+        used_names = self.unsure_names_used(unsure_checks, body if guard is None else guard, is_expr=guard is not None)
+        if used_names:
+            scope = self.current_parsing_context("scope")
+            outer_loop = self.outermost_loop(scope)
+            # (everything in any loop around the statement has to have been compiled to know what it binds)
+            self.root_scope(scope)["callbacks"].append(partial(
+                self.check_unsure_names_unbound,
+                original,
+                unsure_checks,
+                used_names,
+                scope,
+                failed_case_spans,
+                loop if outer_loop is None else outer_loop,
+                self.outer_ln,
+            ))
+
+    def check_unsure_names_unbound(self, original, unsure_checks, used_names, scope, failed_case_spans, loop, outer_ln):
+        """Run a deferred check from check_unsure_stmt_names, where loop is the loop_header_loc of the outermost loop around the
+        statement in its scope or None."""
+        loc, as_checks, _ = unsure_checks
+        own_spans = dict((name, (start, end)) for (start, end, _), names in as_checks.items() for name in names)
+        unbound_names = [
+            name for name in used_names
+            if not self.might_be_bound_before(name, scope, loc, failed_case_spans, loop, own_spans.get(name))
+        ]
+        if unbound_names:
+            self.unsure_names_err_or_warn(original, unsure_checks, unbound_names, ln=outer_ln)
+
+    def might_be_bound_before(self, name, scope, loc, failed_case_spans, loop, own_span):
+        """Determine whether the given name might already have a value when what's at loc in the given scope runs, erring on the side
+        of saying that it might. See check_unsure_stmt_names for failed_case_spans and loop. If own_span is given, it's the span of
+        an or pattern after loc that's meant to always bind the name, which it then doesn't count that an earlier iteration of the
+        loop might have bound it in."""
+        # (passthroughs can have anything in them, and assignment expressions can be in patterns and guards that didn't match)
+        if name in self.passthrough_names or name in self.namedexpr_targets:
+            return True
+        for bind_loc, bind_loop in scope["bindings"].get(name, {}).items():
+            if loop is not None and bind_loop == loop:
+                if own_span is None or not own_span[0] <= bind_loc < own_span[1]:
+                    return True
+            elif bind_loc < loc and not any(start <= bind_loc < end for start, end in failed_case_spans):
+                return True
+        # what's at the top level of a module or class body looks up the names that it hasn't bound outside of it, where they
+        #  can also have been bound from elsewhere
+        if scope["parent"] is not None and not scope.get("is_class"):
+            return False
+        if (
+            name in all_builtins
+            or name in self.global_names
+            or self.star_import
+            or self.globals_modified
+            or any(func in self.name_info and self.name_info[func]["referenced"] for func in ("exec", "locals", "vars"))
+            or self.interpreter_names is not None and self.restore_name_chars(name) in self.interpreter_names
+        ):
+            return True
+        outer_scope = scope
+        while outer_scope is not None:
+            if outer_scope["all_vars"] is None or outer_scope is not scope and name in outer_scope["all_vars"]:
+                return True
+            outer_scope = outer_scope["parent"]
+        return False
 
     def join_match_funcdef_handle(self, original, loc, tokens):
         """Join the pieces of a pattern-matching function together."""
@@ -13989,7 +14095,8 @@ def {func_name}({params}):
         define_func(get_func_code(bound_tuple))
         unsure_names = [name for name in bound_names if name not in matcher.definite_names()]
         item_clause = for_kwd + item_var + " in "
-        self.match_comp_funcs[func_name] = get_func_code, define_func, bound_names, unsure_names, item_clause
+        unsure_checks = self.unsure_name_checks(original, self.stmt_pattern_loc(original, loc), matcher) if unsure_names else None
+        self.match_comp_funcs[func_name] = get_func_code, define_func, bound_names, unsure_names, unsure_checks, item_clause
 
         out = item_clause + iterable + " for " + unpack + " in (" + func_name + "(" + item_var + "),)"
         if rest:
@@ -15148,6 +15255,13 @@ __annotations__["{name}"] = {annotation}
         (or None for no default_code). If default comes from an irrefutable final case, irrefutable_case is that case, and
         bound_names has the names that default starts by binding to match_var. See with_case_names for where_names."""
         matchers = [self.match_case_matcher(match_var, check_var, original, case) for case in cases]
+        failed_case_spans = []
+        for i, (case, matching) in enumerate(zip(cases, matchers)):
+            case_loc, guard = int(case[0]), case[2] if len(case) == 4 else None
+            self.check_unsure_stmt_names(original, case_loc, matching, guard, "".join(case[-1]), tuple(failed_case_spans))
+            # (a case whose guard is false has already bound its names)
+            if guard is None and i + 1 < len(cases):
+                failed_case_spans.append((case_loc, int(cases[i + 1][0])))
         orig_var, reset_match_var = self.match_subject_reset(match_var)
         # (where there's an exhaustiveness check, it resets match_var, and then narrows it to what's left)
         default_binds = bool(bound_names) and not exhaustiveness_code
@@ -16077,6 +16191,7 @@ __annotations__["{name}"] = {annotation}
 
         matcher = self.get_matcher(original, loc, match_check_var)
         matcher.match(matches, match_to_var)
+        self.check_unsure_stmt_names(original, self.stmt_pattern_loc(original, loc), matcher, None, body, loop=self.loop_header_loc(original, loc))
 
         match_code = matcher.build()
         match_error = self.pattern_error(original, loc, match_to_var, match_check_var)
@@ -17247,9 +17362,26 @@ else:
                 "scope": self.current_parsing_context("scope"),
                 # (how many function, class, lambda, and comprehension bodies were around the loop)
                 "expr_scope_depth": len(self.parsing_context["expr_scope"]),
+                "header_loc": self.loop_header_loc(original, loc),
             },
         }):
             yield
+
+    def loop_header_loc(self, original, loc):
+        """Get where the line with the header of the loop that has one of its parts (see loop_manage) at loc starts, which is the
+        same for all of them."""
+        return original.rfind("\n", 0, loc) + 1
+
+    def outermost_loop(self, scope):
+        """Get the loop_header_loc of the outermost loop in the given scope that what's being compiled is in, or None."""
+        for loop_context in self.parsing_context["loop"]:
+            if loop_context["scope"] is scope:
+                return loop_context["header_loc"]
+        return None
+
+    def record_binding(self, scope, name, loc):
+        """Record that what's at loc might bind the given name in the given scope (see might_be_bound_before)."""
+        scope["bindings"].setdefault(name, {})[loc] = self.outermost_loop(scope)
 
     @contextmanager
     def inner_pattern_manage(self, original, loc, item, kind):
@@ -17881,8 +18013,10 @@ else:
             # (assignments in the module's own scope, rather than to, say, the parameters of a function or lambda defined
             #  in it or the variables of a comprehension in it)
             assigned_scope = scope["parent"] if outer_setname else self.scope_assigned_to(scope)
-            if not expr_setname and assigned_scope is not None and assigned_scope["parent"] is None:
-                self.name_info[name]["module_assigned"].add(outer_loc)
+            if not expr_setname and assigned_scope is not None:
+                self.record_binding(assigned_scope, name, outer_loc)
+                if assigned_scope["parent"] is None:
+                    self.name_info[name]["module_assigned"].add(outer_loc)
             if (
                 outer_setname
                 and scope["parent"] is not None
@@ -19059,7 +19193,7 @@ else:
             return err
         global_stmt, = tokens
         # (assigning a global name in a function defines it at the module level for undefined name checking)
-        names_match = self.global_names_regex.match(global_stmt)
+        names_match = self.declared_names_regex.match(global_stmt)
         if names_match:
             self.global_names.update(names_match.group(1).replace(",", " ").split())
         module_scope = self.current_parsing_context("scope")
@@ -19075,6 +19209,15 @@ else:
         err = self.pure_error("nonlocal statements are disabled in --pure mode", original, loc, noqa_able=True)
         if err is not None:
             return err
+        nonlocal_stmt, = tokens
+        names_match = self.declared_names_regex.match(nonlocal_stmt)
+        # (the function that has it might bind the names in any of the functions that it's in)
+        scope = self.current_parsing_context("scope")
+        while names_match and scope is not None:
+            scope = scope["parent"]
+            if scope is not None:
+                for name in names_match.group(1).replace(",", " ").split():
+                    self.record_binding(scope, name, loc)
         return self.check_py("3", "nonlocal statement", original, loc, tokens, syntax_regex=compile_regex(r"nonlocal\b"))
 
     def star_assign_item_check(self, original, loc, tokens):
