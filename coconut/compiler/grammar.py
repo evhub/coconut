@@ -1632,8 +1632,10 @@ class Grammar(object):
         normal_dict_comp_ref = test + colon.suppress() + test + comp_for
         match_dict_comp_ref = test + colon.suppress() + test + match_comp_for
         # PEP 798 dict unpacking in dict comprehensions
+        #  (what's unpacked gets handled as soon as it's parsed, so check that a comprehension follows it first, since
+        #   otherwise e.g. the args in (*args, **kwargs) => ... would be handled as a use of that name)
         unpack_comp_item = Forward()
-        unpack_comp_item_ref = expr
+        unpack_comp_item_ref = expr + FollowedBy(regex_item(r":?(?:async|match|for)\b"))
         unpack_dict_comp_ref = dubstar.suppress() + unpack_comp_item + (comp_for | match_comp_for)
         dict_comp = lbrace.suppress() + (
             normal_dict_comp
