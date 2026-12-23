@@ -4457,6 +4457,10 @@ found undefined name 'न\u094dx' (use explicit '\\न\u094dx' syntax to bypass)
         recursive_func("try:", "    xs[n]", "except IndexError:", "    return f(n - 1, xs)", "else:", "    return xs"),
         recursive_func("with xs:", "    pass", "for x in xs:", "    pass", "return f(n - 1, [x for x in xs]) if n else xs"),
         recursive_func("if n:", "    return f(n - 1, xs)", "g = -> xs", "return g"),
+        # (patterns in expressions need a function, but it's only used right there)
+        recursive_func("if xs matches [==n, *_] or n matches (0):", "    return xs", "return f(n - 1, xs matches [_, *_]) if n matches int(_) else 0"),
+        recursive_func("ys = [{y: x matches ==y for x in xs} match for (y, ==n) in xs]", "return f(n - 1, ys) if n else xs"),
+        "class A:\n    recursive def f(self, n, acc=0):\n        if [n, acc] matches [0, *_]:\n            return acc\n        return self.f(n - 1, acc + 1)\n",
         recursive_func('"""f(n) calls f."""', 'print(f"f({n})", "f(n - 1)", f=n)  # f(n - 1)', "return f(n - 1) if n else 'f'"),
         recursive_func("f.calls += 1", "return f(n - 1) if n else f.__name__"),
         "recursive def f(n, acc=0) = acc if n <= 0 else f(n - 1, acc + n)\n",
@@ -4570,6 +4574,13 @@ found undefined name 'न\u094dx' (use explicit '\\न\u094dx' syntax to bypass)
         ),
         (recursive_func("def g() = n", "return f(n - 1, xs + (g,)) if n else xs"), all_of_recursion + "this tail call comes after a nested function (on line 2) in the same function", 3, "f(n - 1, xs + (g,))"),
         (recursive_func("g = def (x) -> x + n", "return f(n - 1, xs + (g,)) if n else xs"), all_of_recursion + "this tail call comes after a nested function (on line 2) in the same function", 3, "f(n - 1, xs + (g,))"),
+        # (including in a pattern in an expression, whose function is only used right there)
+        (recursive_func("if xs matches ==(-> n)():", "    return xs", "return f(n - 1) if n else 0"), all_of_recursion + "this tail call comes after a lambda (on line 2) in the same function", 4, "f(n - 1)"),
+        (recursive_func("if xs matches ==(def () -> n)():", "    return xs", "return f(n - 1) if n else 0"), all_of_recursion + "this tail call comes after a nested function (on line 2) in the same function", 4, "f(n - 1)"),
+        (recursive_func("if xs matches ==xs.y(n for _ in xs):", "    return xs", "return f(n - 1) if n else 0"), all_of_recursion + "this tail call comes after a generator expression (on line 2) in the same function", 4, "f(n - 1)"),
+        (recursive_func("ys = (y match for (y, ==n) in xs)", "return f(n - 1, ys) if n else 0"), all_of_recursion + "this tail call comes after a generator expression (on line 2) in the same function", 3, "f(n - 1, ys)"),
+        (recursive_func("g = def (x) -> x matches ==n", "return f(n - 1, xs + (g,)) if n else xs"), all_of_recursion + "this tail call comes after a nested function (on line 2) in the same function", 3, "f(n - 1, xs + (g,))"),
+        (recursive_func("if n matches ==f(n - 1):", "    return xs", "return f(n - 1) if n else 0"), all_of_recursion + not_tail_call, 2, "f(n - 1)"),
         ("recursive def n `f` acc = acc if n <= 0 else 1 + ((n - 1) `f` acc)\n", all_of_recursion + not_tail_call, 1, "f"),
         ("operator \u2295\nrecursive def n \u2295 acc = acc if n <= 0 else 1 + ((n - 1) \u2295 acc)\n", "'recursive def' requires all of the recursion of '\u2295' to be turned into a loop, which is only done for tail calls of it, as in 'return (\u2295)(...)', but " + not_tail_call, 2, "\u2295"),
         ("recursive case def f:\n    case(0, acc=0) = acc\n    case(n, acc=0 if n < 0) = -f(-n, acc)\n    case(n, acc=0) = f(n - 1, acc + 1)\n", all_of_recursion + not_tail_call, 3, "f(-n, acc)"),
@@ -4684,6 +4695,15 @@ found undefined name 'न\u094dx' (use explicit '\\न\u094dx' syntax to bypass)
     # (TypedDict and NamedTuple bodies can only have annotations as far as type checkers are concerned, and some
     #  versions of MyPy only respect a type: ignore on the first line of a multi-line if, not on a one-line one)
     assert "    if not TYPE_CHECKING:  # type: ignore\n        _coconut_lazy_annotate_namespace(" in parse("import typing\nclass T(typing.TypedDict):\n    x: int", "block")
+    # (and so can those of classes that inherit from a TypedDict, but not ones that only use it or that inherit from a NamedTuple)
+    for (typed_dict_def, typed_dict_ignores) in (
+        ("class T(TypedDict):\n    x: int\nclass U(T, total=False):\n    y: int\nclass V(U):\n    z: int\n", 3),
+        ("class T[A](TypedDict):\n    x: A\nclass U(T[int]):\n    y: int\n", 2),
+        ("class T(TypedDict):\n    x: int\nclass U(list[T], key=T):\n    y: int\nclass T:\n    z: int\nclass V(T):\n    z: int\n", 1),
+        ("class T(NamedTuple):\n    x: int\nclass U(T):\n    y: int\n", 1),
+    ):
+        typed_dict_out = parse("from typing import *\n" + typed_dict_def, "block")
+        assert typed_dict_out.count("if not TYPE_CHECKING:  # type: ignore\n") == typed_dict_ignores, typed_dict_out
     class_in_func_lazy = parse("def f(T):\n    class C:\n        x: T\n    return C", "block")
     assert '_coconut_lazy_annotate_namespace(_coconut.locals(), _coconut.globals(), {"T": lambda: T})' in class_in_func_lazy
     assert "x: int = 1\n_coconut_lazy_annotate_namespace(_coconut.globals(), _coconut.globals())" in parse("x: int = 1", "block")
@@ -10173,6 +10193,8 @@ data G[T](xy: HasT[T] &: Y, t: T)
 type XY = X &: Y
 type HasTY[T] = HasT[T] &: Y
 XY_expr = :type X &: Y
+# (including inside of another &:)
+def deep[T](xy: ((HasT[T] &: Y) &: X) &: Y): pass
 def make():
     def f(xy: X &: Y): pass
     class X(Protocol):
@@ -10186,6 +10208,7 @@ class Y(Protocol):
 class HasT[T](Protocol):
     t: T
 def both(xy: X &: Y): pass
+def deep_after[T](xy: ((HasT[T] &: Y) &: X) &: Y): pass
             """, "exec")
             later_vars = {"__name__": "later_mod"}
             exec(compile(later_code, "<later>", "exec", dont_inherit=True), later_vars)
@@ -10202,6 +10225,103 @@ def both(xy: X &: Y): pass
             local_f, local_X = later_vars["make"]()
             assert local_f.__annotations__["xy"].__value__.__bases__[:2] == (local_X, Y), later_target
             assert later_vars["both"].__annotations__["xy"].__bases__[:2] == (X, Y), later_target
+            for deep_type in (later_vars["deep"].__annotations__["xy"].__value__, later_vars["deep_after"].__annotations__["xy"].__origin__):
+                assert [cls for cls in deep_type.__mro__ if cls in (X, Y, HasT)] == [HasT, Y, X], (later_target, deep_type)
+        # the classes that &: needs go before the classes that it's in the bodies of, unless they use something defined there
+        for in_class_target in ("3", "3.6", "3.7", "sys"):
+            setup(line_numbers=False, target=in_class_target)
+            in_class_vars: dict = {"__name__": "in_class_mod"}
+            exec(compile(parse("""
+from enum import Enum
+from typing import Protocol, runtime_checkable, cast
+class X(Protocol):
+    x: int
+class Y(Protocol):
+    y: int
+class HasT[T](Protocol):
+    t: T
+@runtime_checkable
+class HasXY(Protocol):
+    xy: X &: Y
+    def f(self, later: Later &: Y, nested: HasT[X &: Later] &: Y) -> X &: Y: ...
+class A:
+    xy: X &: Y = cast(X &: Y, 1)
+    # (lambdas and comprehensions can't see what the body of the class defines either)
+    get_types = staticmethod(-> ([X &: Y for _ in (1,)], X &: Later))
+    types_of = [(X &: Y, HasT[X &: Y] &: Y) for _ in (1, 2)]
+    def f(self, later: Later &: Y, nested: HasT[X &: Later] &: Y, nested_later: (Later &: X) &: Y) -> X &: Y: pass
+    if True:
+        def g(self, xy: X &: Y): pass
+    class E(Enum):
+        ONE = 1
+        TWO = cast(X &: Y, 2)
+        def f(self, xy: X &: Y): pass
+    class Z(Protocol):
+        z: int
+        def f(self, xy: X &: Y): pass
+    data D(xy: X &: Y)
+    data HasZ(zy: Z &: Y)
+    def zy(self, zy: Z &: Y): pass
+    def inner_later(self, xy: InnerLater &: Y): pass
+    class InnerLater(Protocol):
+        i: int
+    def make(self):
+        class Local:
+            xy: X &: Y
+        return Local
+union U:
+    data V(xy: X &: Y)
+    with:
+        def f(self, xy: X &: Y): pass
+class Later(Protocol):
+    y: int
+@runtime_checkable
+class HasPrivate(Protocol):
+    class __Z(Protocol):
+        z: int
+    def f(self, zy: __Z &: Y): pass
+            """, "exec"), "<in_class>", "exec", dont_inherit=True), in_class_vars)
+            X, Y, A, V = in_class_vars["X"], in_class_vars["Y"], in_class_vars["A"], in_class_vars["V"]
+            in_class_a = A()
+            assert isinstance(in_class_a, in_class_vars["HasXY"]), in_class_target
+            ([in_lambda_type], in_lambda_later) = A.get_types()
+            assert in_lambda_type.__bases__[:2] == A.types_of[0][0].__bases__[:2] == (X, Y), in_class_target
+            assert in_lambda_later.__value__.__bases__[:2] == (X, in_class_vars["Later"]), in_class_target
+            assert A.types_of[1][1].__bases__[:2] == (in_class_vars["HasT"], Y), in_class_target
+            nested_later_type = A.f.__annotations__["nested_later"].__value__
+            assert [cls for cls in nested_later_type.__mro__ if cls in (X, Y, in_class_vars["Later"])] == [in_class_vars["Later"], X, Y], in_class_target
+            assert [(member.name, member.value) for member in A.E] == [("ONE", 1), ("TWO", 2)], in_class_target
+            for cls in (in_class_vars["HasXY"], A.E, A.Z, A.D, A.HasZ, A.InnerLater, in_class_a.make(), V, in_class_vars["HasPrivate"]):
+                assert not [name for name in vars(cls) if "protocol_intersection" in name], (in_class_target, cls, vars(cls))
+            for obj, name, bases in (
+                (A, "xy", (X, Y)),
+                (A.g, "xy", (X, Y)),
+                (A.f, "return", (X, Y)),
+                (A.f, "later", (in_class_vars["Later"], Y)),
+                (A.f, "nested", (in_class_vars["HasT"], Y)),
+                (A.E.f, "xy", (X, Y)),
+                (A.Z.f, "xy", (X, Y)),
+                (A.D, "xy", (X, Y)),
+                (A.zy, "zy", (A.Z, Y)),
+                (A.inner_later, "xy", (A.InnerLater, Y)),
+                (in_class_a.make(), "xy", (X, Y)),
+                (V, "xy", (X, Y)),
+                (V.f, "xy", (X, Y)),
+            ):
+                in_class_type = obj.__annotations__[name]
+                assert getattr(in_class_type, "__value__", in_class_type).__bases__[:2] == bases, (in_class_target, obj, name)
+        setup(line_numbers=True, target="3.12")
+        #  (and have the line numbers of what they're for)
+        in_class_code = parse("""class X
+class Y
+class A:
+
+    def f(self, xy: X &: Y): pass
+    @property
+    def g(self) -> X &: Y = 1
+""", "block")
+        for i, line_num in ((0, 5), (1, 7)):
+            assert f"class _coconut_protocol_intersection_{i}(X, Y, _coconut.typing.Protocol): pass  #{line_num} (line" in in_class_code.split("class A")[0], in_class_code
     # tail calls after a type that's evaluated later aren't turned into a loop, which would change what the type evaluates to
     setup(line_numbers=False, target="3.12")
     for target in ("3.11", "3.12"):

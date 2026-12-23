@@ -3980,7 +3980,7 @@ To have the compiler check that tail recursion elimination turns _all_ of a func
 
 #### Tail Recursion Elimination and Python lambdas
 
-Coconut does not perform tail recursion elimination on tail calls that come after a lambda, generator expression, inner function, [type expression](#type-expressions), or `type` statement in the same function (or on the same line as one, or in the statement of a [`where`](#where) block with one in it). Tail calls that come before the first of those are still eliminated, and list, set, and dictionary comprehensions, which are evaluated right away, don't get in the way. This is because of the way that Python handles lambdas, and everything else that's only evaluated later.
+Coconut does not perform tail recursion elimination on tail calls that come after a lambda, generator expression, inner function, [type expression](#type-expressions), or `type` statement in the same function (or on the same line as one, or in the statement of a [`where`](#where) block with one in it). Tail calls that come before the first of those are still eliminated, and list, set, and dictionary comprehensions and [`matches`](#matches) tests, which are evaluated right away, don't get in the way unless one of those (e.g. a lambda) is inside of them. This is because of the way that Python handles lambdas, and everything else that's only evaluated later.
 
 Each lambda stores a pointer to the namespace enclosing it, rather than a copy of the namespace. Thus, if the Coconut compiler tries to recycle anything in the namespace that produced the lambda, which needs to be done for TRE, the lambda can be changed retroactively.
 

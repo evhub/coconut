@@ -4524,6 +4524,13 @@ def get_annotation_names(annotation, private_attrs=False):
     return names
 
 
+def replace_names(code, replacements):
+    """Replace names, other than in attributes, in the given (compiled) code. replacements is [(name, what to replace it with), ...]."""
+    for name, replacement in replacements:
+        code = compile_regex(r"(?<![\w.])" + re.escape(name) + r"(?!\w)").sub(lambda match: replacement, code)
+    return code
+
+
 def is_private_name(name):
     """Whether Python mangles the given name in a class body."""
     return name.startswith("__") and not name.endswith("__")
