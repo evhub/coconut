@@ -119,14 +119,15 @@ def syntax_test() -> bool:
     assert one() == (1, int)
 
     # type is an ordinary name everywhere else
-    assert type (1) is int
-    assert type ("SubInt", (int,), {}) `issubclass` int
+    # (on Python 2, Coconut's int and str aren't what type returns and takes)
+    assert type (1) == int
+    assert type (py_str("SubInt"), (int,), {}) `issubclass` int
     assert type in (type,) and type is type and not type != type
     assert [1, 2, 3][:type (1)(2)] == [1, 2]
     assert type |> isinstance$(?, type)
     assert type `isinstance` type
     assert (type ?? int) is type
-    assert type$(1)() is int
+    assert type$(1)() == int
     def type_arg(\type: Any) -> Any = (type [0], type *2, type (1), type if type else 1, type or 1, [type for \type in type.xs])
     class Arg:
         xs = [1, 2]
