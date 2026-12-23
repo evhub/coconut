@@ -1254,6 +1254,16 @@ def default_left_out(d: Defaults) -> int:
             return 1
     return 2
 
+def built_in_fields(x: Expected[int]) -> int:
+    match x:  # PURE
+        case Expected():
+            return 0
+        case Expected(1, None, None):  # NEVER Expected
+            return 1
+        case Expected(1) | Expected(_, ValueError()):
+            return 2
+    return 3
+
 def starred_field_left_out(x: Starred) -> int:
     match x:  # PURE
         case Starred(_) | Starred(_, _):
@@ -1282,7 +1292,7 @@ def left_out_of_object(x: object, y: object | int) -> None:
         case Defaults(5) | Defaults(None, 5) | Expected(5) | Starred(5):
             pass
     match y:  # PURE
-        case Expected(1, 2, 3):
+        case Expected(1, 2, 3):  # NEVER Expected
             pass
         case Defaults(5):
             pass
@@ -6471,13 +6481,13 @@ class TestShell(unittest.TestCase):
                     "sys.path.insert(0, " + repr(lib_out) + ")\n"
                     "import sepcomplib.results as lib\n"
                     "assert lib.built_ins[2] is MatchError and MatchError.__module__ == 'otherpkg.__coconut__'\n"
-                    "if version > 1:\n"
+                    "if version > 2:\n"
                     "    assert MatchError._coconut_shared_version == version and MatchError().message == 'from version ' + str(version)\n"
                     "else:\n"
-                    "    assert MatchError._coconut_shared_version == 1 and MatchError(1, 2).message == 'pattern-matching failed for 1 in 2'\n"
+                    "    assert MatchError._coconut_shared_version == 2 and MatchError(1, 2).message == 'pattern-matching failed for 1 in 2'\n"
                     "print('<success>')\n"
                 )
-            for version in ("0", "1000"):
+            for version in ("0", "1", "1000"):
                 call_python([version_check, version], assert_output=True)
         finally:
             shutil.rmtree(base_dir)

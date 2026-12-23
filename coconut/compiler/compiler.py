@@ -999,7 +999,7 @@ class Compiler(Grammar, CompilerSettings):
             # (and the locations in final_vars of those names, which, as in --pure mode, a later def can add to)
             "final_def_locs": set(),
             "all_vars": None if inner else set(),
-            # (the names in all_vars that only the patterns of matches tests bind, which are only defined inside of those patterns)
+            # (the names that the patterns of matches tests in this scope bind, each in a scope of its own; see inner_pattern_manage)
             "matches_vars": set(),
             "parent": parent,
             "callbacks": [],
@@ -1429,8 +1429,9 @@ class Compiler(Grammar, CompilerSettings):
         cls.for_loop_match_target <<= loop_part(cls.many_match_before_in, cls.method("loop_manage", kind="for", part="target"))
         cls.for_loop_body <<= loop_part(cls.nocolon_suite, cls.method("loop_manage", kind="for", part="body"))
 
-        # handle parsing_context for the patterns of matches tests
-        cls.matches_whole_pattern <<= manage_evaluation(cls.matches_whole_pattern_ref, cls.method("matches_pattern_manage"))
+        # handle parsing_context for the patterns of matches tests and comprehensions
+        cls.matches_whole_pattern <<= manage_evaluation(cls.matches_whole_pattern_ref, cls.method("inner_pattern_manage", kind="matches"))
+        cls.match_comp_pattern <<= manage_evaluation(cls.many_match_before_in, cls.method("inner_pattern_manage", kind="comprehension"))
 
         # handle parsing_context for type aliases
         cls.type_alias_stmt <<= handle_and_manage(
@@ -6576,6 +6577,15 @@ if TYPE_CHECKING:
 
         return " " + temp_marker + " " if add_spaces else temp_marker
 
+    def without_code_before(self, code):
+        """Get the given code such that any code that has to be added before it (e.g. for &:) isn't, for code that's repeated after
+        somewhere that adds it."""
+        needed_code = {}
+        replaced_code = self.deferred_code_proc(code, put_code_to_add_before_in=needed_code)
+        if not needed_code:
+            return code
+        return self.add_code_before_marker_with_replacement(replaced_code, "", add_spaces=False, ignore_names=tuple(needed_code))
+
     def get_add_code_before_regex(self, name):
         """Get the regex to use to find the given add_code_before name."""
         if name not in self.add_code_before_regexes:
@@ -8875,9 +8885,18 @@ if TYPE_CHECKING:
             return None
         all_closure_names = list(cls_context.get("lazy_annotation_closure_names", ()))
         all_closure_names += [name for name in closure_names if name not in all_closure_names]
+        closure_arg = ""
+        if all_closure_names:
+            # (the code that the annotations need, e.g. for &:, already goes before each of them)
+            closure_arg = ", " + self.add_code_before_marker_with_replacement(
+                self.closure_dict_str(all_closure_names),
+                "",
+                add_spaces=False,
+                ignore_names=tuple(all_closure_names),
+            )
         return (
             "_coconut_lazy_annotate_namespace(_coconut.locals(), _coconut.globals()"
-            + (", " + self.closure_dict_str(all_closure_names) if all_closure_names else "")
+            + closure_arg
             # (below 3.7, we wrap variable annotations in strings ourselves; see typed_assign_stmt_handle)
             + (", string_annotations=True" if cls_context.get("lazy_string_annotations") or always and data_fields and self.target_info < (3, 7) else "")
             + (", data_fields=" + tuple_str_of(data_fields, add_quotes=True) if data_fields else "")
@@ -9090,7 +9109,7 @@ if TYPE_CHECKING:
 
         matching = matcher.out()
         # (the error shows the data line, rather than the first decorator's line)
-        pattern_error = self.pattern_error(original, self.get_data_loc(original, loc, decorators), match_to_args_var, check_var, function_match_error_var)
+        pattern_error = self.match_func_error(original, self.get_data_loc(original, loc, decorators), check_var, matcher)
         # (if the patterns use the name cls, it can't also be the usual name for __new__'s first argument)
         new_cls = "_coconut_cls" if "cls" in self.get_code_names(matching) else "cls"
         new_def = handle_indentation(
@@ -9539,7 +9558,7 @@ if not TYPE_CHECKING:
         base_bases = [first_base] + self.add_base_classes(own_from_bases, last_bases, is_generic=bool(params["paramdefs"]))
         # (the base classes that the variants list again, including those of the unions that this union is in; object, which
         #  every class ends with anyway, would be a duplicate base below 3)
-        from_bases = [base for base in own_from_bases if base != "object"]
+        from_bases = [self.without_code_before(base) for base in own_from_bases if base != "object"]
 
         def add_from_bases(own_bases, variant_loc, variant_decorators, variant_name):
             """Get (the base classes of a variant at variant_loc that own_bases, which it's given, are the last of, those that
@@ -10119,7 +10138,7 @@ def _asdict(self):
 def _replace(_self, **kwds):
     result = _self._make(_coconut.tuple(_coconut.map(kwds.pop, {quoted_base_args_tuple}, {self_iter})) + kwds.pop("{starred_arg}", _self.{starred_arg}))
     if kwds:
-        raise _coconut.TypeError("Got unexpected field names: " + _coconut.repr(kwds.keys()))
+        raise _coconut.TypeError("Got unexpected field names: " + _coconut.repr(_coconut.list(kwds)))
     return result
                     '''),
                 ).format(
@@ -10169,7 +10188,7 @@ def _asdict(self):
 def _replace(_self, **kwds):
     result = _self._make(kwds.pop("{arg}", {self_iter}))
     if kwds:
-        raise _coconut.TypeError("Got unexpected field names: " + _coconut.repr(kwds.keys()))
+        raise _coconut.TypeError("Got unexpected field names: " + _coconut.repr(_coconut.list(kwds)))
     return result
                     '''),
                 ).format(
@@ -10338,7 +10357,7 @@ if not TYPE_CHECKING:
             return []
         annotations = [
             # (the necessary add_code_before will already have been done for the class that the fields come from)
-            (name, self.wrap_typedef(typedef or "_coconut.typing.Any", for_py_typedef=self.target_info >= (3, 6), duplicate=True, for_runtime=True))
+            (name, self.wrap_typedef(typedef or "_coconut.typing.Any", for_py_typedef=self.target_info >= (3, 6), duplicate=True, for_runtime=True, evaluated=True))
             for name, typedef in zip(field_names, field_types)
         ]
         if self.target_info >= (3, 6):
@@ -10446,7 +10465,7 @@ if not TYPE_CHECKING:
                 ])
             if starred_arg is not None:
                 # (not in the data type itself, whose body doesn't define it, so annotations in it shouldn't find it)
-                runtime_def += base_name + "." + starred_arg + " = _coconut.data_star_field_getter(" + str(len(namedtuple_args) - 1) + ")\n"
+                runtime_def += base_name + "." + starred_arg + " = _coconut.data_star_field_getter(" + str(len(namedtuple_args) - 1) + ', "' + starred_arg + '")\n'
             fields_def = "".join([
                 "if TYPE_CHECKING:\n",
                 openindent, type_checking_def, closeindent,
@@ -10534,7 +10553,7 @@ if not TYPE_CHECKING:
         if use_annotations:
             new_args = ", ".join(argname + ": " + always_wrap(arg_type) for argname, arg_type in zip(new_arg_names, new_arg_types))
         else:
-            new_args = self.join_data_new_args(list(zip(new_arg_names, new_arg_types)), data_ln)
+            new_args = self.join_data_new_args(list(zip(new_arg_names, new_arg_types)), data_ln, duplicate=True)
         out = [
             "class ", class_name, "(", ("_coconut.data_ops, " if data_ops else ""), "_coconut.typing.Tuple[", ", ".join(tuple_types), "], _coconut.data_fields", (", " + generic if generic else ""), "):\n",
             openindent,
@@ -10558,7 +10577,7 @@ if not TYPE_CHECKING:
             elif self.use_mypy_types:
                 # (MyPy only applies an ignore comment on a function's first line, whether ours or
                 #  one from the data line, to the function's type comment if that's on the next line)
-                property_def += ":" + type_ignore + "\n" + self.wrap_type_comment(field_type, is_return=True)
+                property_def += ":" + type_ignore + "\n" + self.wrap_type_comment(field_type, is_return=True, duplicate=True)
             elif type_ignore:
                 # (other type checkers report what's wrong with a type comment on the comment's line, which only has a line
                 #  number if it's the function's first line, which then has no room for the ignore comment, so the type is
@@ -10566,7 +10585,7 @@ if not TYPE_CHECKING:
                 property_def += ":" + type_ignore
                 property_body = "return self[" + str(i) + (":" if i >= num_base_args else "") + "]"
             else:
-                property_def += ":" + self.wrap_type_comment(field_type, is_return=True)
+                property_def += ":" + self.wrap_type_comment(field_type, is_return=True, duplicate=True)
             out += [
                 "@_coconut.property\n",
                 property_def, "\n",
@@ -10624,15 +10643,16 @@ if not TYPE_CHECKING:
         else:
             return ":" + self.wrap_type_comment(return_type, is_return=True)
 
-    def join_data_new_args(self, all_args, data_ln):
+    def join_data_new_args(self, all_args, data_ln, duplicate=False):
         """Join the (arg definition, typedef or None) pairs for a data type's __new__ into a typed argument list,
-        where data_ln is the line number that the data type's generated code goes with."""
+        where data_ln is the line number that the data type's generated code goes with (duplicate is the same as for
+        wrap_typedef)."""
         if self.target.startswith("3"):
             out = []
             for arg_str, typedef in all_args:
                 if typedef is not None:
                     argname, eq, default = arg_str.partition("=")
-                    arg_str = argname + ": " + self.wrap_typedef(typedef, for_py_typedef=True) + eq + default
+                    arg_str = argname + ": " + self.wrap_typedef(typedef, for_py_typedef=True, duplicate=duplicate) + eq + default
                 out.append(arg_str)
             return ", ".join(out)
         else:
@@ -10650,7 +10670,7 @@ if not TYPE_CHECKING:
                 if i < len(all_args) - 1:
                     out += ","
                 if typedef is not None:
-                    out += self.wrap_type_comment(typedef) + line_end
+                    out += self.wrap_type_comment(typedef, duplicate=duplicate) + line_end
                 elif i < len(all_args) - 1:
                     out += " "
             return out
@@ -12169,6 +12189,15 @@ raise {raise_from_var}
             return raise_stmt
         return "if " + check_var + " is False:" + ln_marker + "\n" + openindent + raise_stmt + closeindent
 
+    def match_func_error(self, original, loc, check_var, last_matcher):
+        """Construct the pattern-matching error for a pattern-matching function, given the matcher for its (last) pattern."""
+        value = match_to_args_var
+        # (matching takes keyword arguments out of match_to_kwargs_var, so what's left in it are those that the pattern doesn't
+        #  have, or all of them if the pattern has any required arguments that weren't given)
+        if not last_matcher.kwargs_bound:
+            value += ", " + match_to_kwargs_var
+        return self.pattern_error(original, loc, value, check_var, function_match_error_var)
+
     def full_match_handle(self, original, loc, tokens):
         """Process match blocks (or destructuring statements, whose stmts are None)."""
         else_suite = None
@@ -12386,8 +12415,7 @@ raise {raise_from_var}
             openindent
             + check_var + " = False\n"
             + matcher.out()
-            # we only include match_to_args_var here because match_to_kwargs_var is modified during matching
-            + self.pattern_error(original, loc, match_to_args_var, check_var, function_match_error_var)
+            + self.match_func_error(original, loc, check_var, matcher)
             + matcher.guards_for_type_checkers()
             # closeindent because the suite will have its own openindent/closeindent
             + closeindent
@@ -12863,7 +12891,7 @@ if TYPE_CHECKING:
             all_case_code = self.wrap_passthrough(all_case_code, early=True)
         after_cases = self.mark_lines_with_ln(
             after_cases.format(
-                error=self.pattern_error(original, loc, match_to_args_var, check_var, function_match_error_var),
+                error=self.match_func_error(original, loc, check_var, matchers[max(matchers)]),
             ),
             case_def_ln,
         )
@@ -14411,18 +14439,29 @@ def {func_name}({params}):{type_comment}
         #  but it should be empty so we don't actually put a comma in
         return self.signature_typedef_handle(original, loc, tokens.asList() + [""])
 
-    def wrap_code_before(self, add_code_before_list):
-        """Wrap code to add before by putting it behind a TYPE_CHECKING check."""
-        if not add_code_before_list:
-            return ""
-        return "if TYPE_CHECKING:\n" + openindent + "\n".join(add_code_before_list) + closeindent
+    def wrap_code_before(self, add_code_before_list, evaluated=False, duplicate=False):
+        """Wrap the code that a type that's in a string or a comment needs, e.g. for &:, to add before it.
 
-    def wrap_typedef(self, typedef, for_py_typedef, duplicate=False, always_wrap=False, for_runtime=False):
+        Only type checkers see that code, unless the type is evaluated at runtime (if evaluated; see wrap_typedef), in which case
+        an error in it is ignored, since what a type in a string uses doesn't have to be defined yet. If duplicate, type checkers
+        already see it somewhere else."""
+        if not add_code_before_list or duplicate and not evaluated:
+            return ""
+        code = "\n".join(add_code_before_list)
+        if not evaluated:
+            return "if TYPE_CHECKING:\n" + openindent + code + closeindent
+        code = "try:\n" + openindent + code + closeindent + "\nexcept _coconut.Exception:\n" + openindent + "pass" + closeindent
+        return "if not TYPE_CHECKING:\n" + openindent + code + closeindent if duplicate else code
+
+    def wrap_typedef(self, typedef, for_py_typedef, duplicate=False, always_wrap=False, for_runtime=False, evaluated=False):
         """Wrap a type definition in a string to defer it unless --no-wrap or __future__.annotations
         (always_wrap wraps it regardless, for code that only type checkers see, and for_runtime is for code that they don't).
 
         One that's just a string, which type checkers don't allow in another string, is left as it is, unless for_runtime,
-        since Coconut's lazy annotations evaluate what's in the string."""
+        since Coconut's lazy annotations evaluate what's in the string.
+
+        evaluated is whether it's an annotation that's stored at runtime, where Coconut's lazy annotations evaluate it, even if
+        it's in a string, which needs the code that goes before it (e.g. for &:) to run too."""
         typedef = self.rename_typevars_in_str_typedef(typedef)
         if not always_wrap and (self.no_wrap or for_py_typedef and self.target_info >= (3, 7)):
             if strwrapper in typedef:
@@ -14438,12 +14477,9 @@ def {func_name}({params}):{type_comment}
         else:
             reformatted_typedef, ignore_names, add_code_before_list = self.reformat_without_adding_code_before(typedef, ignore_errors=False)
             wrapped = self.wrap_annotation_str(reformatted_typedef)
-            if duplicate:
-                # duplicate means that the necessary add_code_before will already have been done
-                add_code_before = ""
-            else:
-                # since we're wrapping the typedef, also wrap the code to add before
-                add_code_before = self.wrap_code_before(add_code_before_list)
+            # since we're wrapping the typedef, also wrap the code to add before (duplicate means that the necessary
+            #  add_code_before will already have been done)
+            add_code_before = self.wrap_code_before(add_code_before_list, evaluated=evaluated, duplicate=duplicate)
             return self.add_code_before_marker_with_replacement(wrapped, add_code_before, ignore_names=ignore_names)
 
     def wrap_type_comment(self, typedef, is_return=False, add_newline=False, duplicate=False):
@@ -14543,7 +14579,7 @@ def {func_name}({params}):{type_comment}
         if len(tokens) == 1:  # return typedef
             typedef, = tokens
             if self.target.startswith("3"):
-                return " -> " + self.wrap_typedef(typedef, for_py_typedef=True) + ":"
+                return " -> " + self.wrap_typedef(typedef, for_py_typedef=True, evaluated=True) + ":"
             else:
                 # (any code that the type needs, e.g. for &:, has to go before the line of the def, rather than that of the comment)
                 _, needed_names, needed_code = self.reformat_without_adding_code_before(typedef, ignore_errors=False)
@@ -14564,7 +14600,7 @@ def {func_name}({params}):{type_comment}
             else:
                 raise CoconutInternalException("invalid type annotation tokens", tokens)
             if self.target.startswith("3"):
-                return stars + varname + ": " + self.wrap_typedef(typedef, for_py_typedef=True) + default + comma
+                return stars + varname + ": " + self.wrap_typedef(typedef, for_py_typedef=True, evaluated=True) + default + comma
             else:
                 # (each typed argument goes on its own line, since some versions of MyPy apply
                 #  an argument's type comment to the first argument on its line, and the stars of *args and **kwargs
@@ -14599,9 +14635,11 @@ if TYPE_CHECKING:
         # (the variables of a where block in a class body aren't part of the class, so their annotations mustn't be stored, since
         #  they'd e.g. become fields of a dataclass, and go in type comments, which don't make fields for type checkers either)
         is_where_var = stores_annotation and self.in_class_where_block()
+        # (functions don't evaluate or store the annotations of their variables)
+        evaluated = stores_annotation and not is_where_var and self.annotation_scope_kind() != "function"
 
         if self.target_info >= (3, 6) and not is_where_var:
-            out = name + ": " + self.wrap_typedef(typedef, for_py_typedef=True) + ("" if value is None else " = " + value)
+            out = name + ": " + self.wrap_typedef(typedef, for_py_typedef=True, evaluated=evaluated) + ("" if value is None else " = " + value)
         else:
             if name.startswith("(") and name.endswith(")"):
                 name = name[1:-1]
@@ -14612,8 +14650,7 @@ if TYPE_CHECKING:
                 #  annotated that way has no default, and self.x: int doesn't set self.x), so only type checkers
                 #  see the assignment that the type comment needs
                 out = self.type_checking_declaration(name, typedef)
-            # (functions don't evaluate or store the annotations of their variables)
-            if stores_annotation and not is_where_var and self.annotation_scope_kind() != "function":
+            if evaluated:
                 out += "\n" + handle_indentation(
                     '''
 if "__annotations__" not in _coconut.locals():
@@ -14622,7 +14659,7 @@ __annotations__["{name}"] = {annotation}
                     ''',
                 ).format(
                     name=name,
-                    annotation=self.wrap_typedef(typedef, for_py_typedef=False, duplicate=True, for_runtime=True),
+                    annotation=self.wrap_typedef(typedef, for_py_typedef=False, duplicate=True, for_runtime=True, evaluated=True),
                 )
 
         # backport Python 3.14's lazy annotations for classes and modules
@@ -16739,11 +16776,10 @@ else:
                 name = temp_name
 
         # TypeVar doesn't allow a single constraint (which type parameters do), so we set it afterwards
-        #  (using a TypeVar with the constraint twice to get it processed the same way as other constraints)
         set_single_constraint = ""
         constraint_args = args
         if bound_op_type == "constraint" and len(constraints) == 1:
-            set_single_constraint = 'if not TYPE_CHECKING: {name}.__constraints__ = _coconut.typing.TypeVar("{name}"{constraint_args}{constraint_args}).__constraints__[:1]\n'
+            set_single_constraint = 'if not TYPE_CHECKING: {name} = _coconut.with_single_constraint({name}{constraint_args})\n'
             args = ""
 
         def make_typevar_def(kwargs, type_ignore=""):
@@ -17015,6 +17051,12 @@ else:
         self.when_expr_setnames_known(name, contexts, close_over_names)
         # (Pyright doesn't accept an Annotated type that has a typing.Tuple in it for a TypeForm, but does accept one that has a tuple)
         checked_typedef = typedef.replace("_coconut.typing.Tuple[", "_coconut.tuple[")
+        if contexts and scope_kind == "class":
+            # (a lambda or comprehension can't see the names in the class body that it's in, including the ones that Coconut puts
+            #  there, except through the class)
+            cls_context = self.parsing_context["class"][-2 if in_class_bases else -1]
+            for needed_name in needed_names:
+                checked_typedef = re.sub(r"\b" + needed_name + r"\b", cls_context["name_prefix"] + cls_context["name"] + "." + needed_name, checked_typedef)
         return "_coconut.Annotated[" + self.wrap_typedef(checked_typedef, for_py_typedef=False, duplicate=True, always_wrap=True) + ", " + name + "]"
 
     def where_item_handle(self, tokens):
@@ -17212,10 +17254,11 @@ else:
             yield
 
     @contextmanager
-    def matches_pattern_manage(self, original, loc, item):
-        """Manage the pattern of a matches test, whose names are only defined inside of it."""
+    def inner_pattern_manage(self, original, loc, item, kind):
+        """Manage the pattern of a matches test or a comprehension (depending on kind), which is matched in a function of its own,
+        so the names that it binds are different variables from those of the same names outside of it."""
         with self.add_to_parsing_context({
-            "matches_pattern": {"scope": self.scope_assigned_to(self.current_parsing_context("scope"))},
+            "scope": dict(self.get_empty_scope(), inner_pattern=kind),
         }):
             yield
 
@@ -17832,8 +17875,10 @@ else:
         outer_original, outer_loc = outer_text(original, loc)
         if assign:
             self.name_info[name]["assigned"].add(outer_loc)
-            self.name_info[name]["expr_assigned" if expr_setname else "stmt_assigned"].add(outer_loc)
-            if expr_setname and outer_original is not original:
+            # (the names that the pattern of a comprehension binds are its variables)
+            is_expr_assigned = expr_setname or not outer_setname and scope.get("inner_pattern") == "comprehension"
+            self.name_info[name]["expr_assigned" if is_expr_assigned else "stmt_assigned"].add(outer_loc)
+            if is_expr_assigned and outer_original is not original:
                 self.name_info[name]["f_str_expr_assigned"].add((outer_loc, loc))
             # (assignments in the module's own scope, rather than to, say, the parameters of a function or lambda defined
             #  in it or the variables of a comprehension in it)
@@ -17846,16 +17891,12 @@ else:
                 and scope["parent"]["all_vars"] is not None
             ):
                 scope["parent"]["all_vars"].add(name)
-                scope["parent"]["matches_vars"].discard(name)
             elif not expr_setname:
-                var_scope = self.scope_assigned_to(scope)
-                if var_scope["all_vars"] is not None:
-                    matches_pattern_context = self.current_parsing_context("matches_pattern")
-                    if matches_pattern_context is None or matches_pattern_context["scope"] is not var_scope:
-                        var_scope["matches_vars"].discard(name)
-                    elif name not in var_scope["all_vars"]:
-                        var_scope["matches_vars"].add(name)
-                    var_scope["all_vars"].add(name)
+                if assigned_scope["all_vars"] is not None:
+                    assigned_scope["all_vars"].add(name)
+                while assigned_scope.get("inner_pattern") == "matches":
+                    assigned_scope = self.scope_assigned_to(assigned_scope["parent"])
+                    assigned_scope["matches_vars"].add(name)
         else:
             self.name_info[name]["referenced"].add(outer_loc)
             # globals() and enum.global_enum can define names that undefined name checking can't see
@@ -18360,11 +18401,9 @@ else:
         bound_by_matches = False
         current_scope = scope
         while current_scope is not None:
-            if current_scope["all_vars"] is None:
+            if current_scope["all_vars"] is None or name in current_scope["all_vars"]:
                 return
-            if name in current_scope["all_vars"]:
-                if name not in current_scope["matches_vars"]:
-                    return
+            if name in current_scope["matches_vars"]:
                 bound_by_matches = True
             current_scope = current_scope["parent"]
         if bound_by_matches and self.is_bound_by_matches_pattern_around(original, loc, name):
@@ -19030,9 +19069,7 @@ else:
             while module_scope["parent"] is not None:
                 module_scope = module_scope["parent"]
             if module_scope["all_vars"] is not None:
-                global_names = names_match.group(1).replace(",", " ").split()
-                module_scope["all_vars"].update(global_names)
-                module_scope["matches_vars"].difference_update(global_names)
+                module_scope["all_vars"].update(names_match.group(1).replace(",", " ").split())
         return global_stmt
 
     def nonlocal_check(self, original, loc, tokens):

@@ -257,7 +257,7 @@ class MatchError(Exception):
     max_val_repr_len: int
     pattern: _t.Optional[_t.Text]
     value: _t.Any
-    def __init__(self, pattern: _t.Optional[_t.Text] = None, value: _t.Any = None) -> None: ...
+    def __init__(self, pattern: _t.Optional[_t.Text] = None, value: _t.Any = None, _unmatched_kwargs: _t.Iterable[_t.Text] = ()) -> None: ...
     @property
     def message(self) -> _t.Text: ...
 _coconut_MatchError = MatchError
@@ -3043,7 +3043,7 @@ def _coconut_match_fields(
     item: _t.Any,
     cls: _t.Type[__coconut._DefaultedDataType],
     cls_name: _t.Text,
-    num_pos: int,
+    num_pos: _t.Literal[0],
 ) -> _t.Tuple[_t.Any, ...]: ...
 @_t.overload
 def _coconut_match_fields(
