@@ -107,6 +107,7 @@ from coconut.command.util import (
     Runner,
     multiprocess_wrapper,
     Prompt,
+    BrokenProcessPoolException,
     handling_broken_process_pool,
     kill_children,
     run_cmd,
@@ -138,16 +139,13 @@ from coconut.project_config import find_project_config_file, load_project_config
 from coconut.typecheck_messages import CopiedErrors, clean_message, is_internal_note, unused_ignore_comment_regex
 
 # matches the location at the start of a MyPy error line (path.py:line: or path.py:line:col:)
-mypy_location_regex = re.compile(r"^(?P<color>(?:\x1b\[[0-9;]*m)*)(?P<path>[^:\n\x1b]+\.pyi?):(?P<ln>\d+)(?::\d+)?(?P<rest>: .*)$")
+mypy_location_regex = re.compile(r"^(?P<path>[^:\n]+\.pyi?):(?P<ln>\d+)(?::\d+)?(?P<rest>: .*)$")
 
 # matches the compiled location that map_mypy_line puts at the end of a MyPy message
 mypy_compiled_location_regex = re.compile(r" \(compiled: [^\n]*?:\d+\)")
 
 # matches the counts in MyPy's summary line
-mypy_error_count_regex = re.compile(r"^(?P<start>(?:\x1b\[[0-9;]*m)*Found )(?P<errors>\d+) errors? in (?P<files>\d+) files?(?P<rest> \((?:checked (?P<checked>[^)]+)|[^)]*)\).*)$", re.S)
-
-# matches ANSI color codes
-ansii_escape_regex = re.compile(r"\x1b\[[0-9;]*m")
+mypy_error_count_regex = re.compile(r"^Found (?P<errors>\d+) errors? in (?P<files>\d+) files?(?P<rest> \((?:checked (?P<checked>[^)]+)|[^)]*)\).*)$", re.S)
 
 # matches where the message starts in a MyPy error line (after the location and severity)
 mypy_message_start_regex = re.compile(r": (?:error|note|warning):\s+")
@@ -186,6 +184,9 @@ class Command(object):
     runner = None  # the current Runner
     background_setup = None  # the BackgroundCall setting up the compiler and the Runner, while the interpreter's prompt comes up (see start_running)
     executor = None  # runs --jobs
+    unfinished_jobs = ()  # the paths that executor hasn't finished compiling, in the order that it compiles them in
+    broken_jobs = None  # the ones it was compiling when one of its processes died, if one has
+    shown_broken_jobs = False  # whether the error for that has been shown
     exit_code = 0  # exit status to return
     errmsg = None  # error message to display
     stop_watching = None  # stops --watch, while it's running
@@ -756,7 +757,7 @@ class Command(object):
             for filename in filenames:
                 if os.path.splitext(filename)[1] in code_exts:
                     with self.handling_exceptions(**kwargs.get("handling_exceptions_kwargs", {})):
-                        destpath = self.compile_file(os.path.join(dirpath, filename), writedir, package, **kwargs)
+                        destpath = self.compile_file(os.path.join(dirpath, filename), writedir, package, source_dir=directory, **kwargs)
                         if destpath is not None:
                             filepaths.append(destpath)
             for name in dirnames[:]:
@@ -889,13 +890,13 @@ class Command(object):
         self.compile(filepath, destpath, package, force=force, **kwargs)
         return destpath
 
-    def compile(self, codepath, destpath=None, package=False, run=False, force=False, show_unchanged=True, handling_exceptions_kwargs={}, callback=None, in_package=True):
-        """Compile a source Coconut file to a destination Python file."""
+    def compile(self, codepath, destpath=None, package=False, run=False, force=False, show_unchanged=True, handling_exceptions_kwargs={}, callback=None, in_package=True, source_dir=None):
+        """Compile a source Coconut file to a destination Python file (source_dir is the directory being compiled that it's in, if any)."""
         with univ_open(codepath, "r") as opened:
             code = opened.read()
 
         # the package level is needed even when not writing (e.g. with --no-write)
-        package_level = self.get_package_level(codepath, in_package) if package is True else -1
+        package_level = self.get_package_level(codepath, in_package, source_dir) if package is True else -1
         if destpath is not None:
             destpath = fixpath(destpath)
             destdir = os.path.dirname(destpath)
@@ -948,27 +949,32 @@ class Command(object):
             else:
                 raise CoconutInternalException("invalid value for package", package)
 
-    def get_package_level(self, codepath, in_package=True):
-        """Get the relative level to the base directory of the package (which there has to be one of if in_package)."""
-        package_level = -1
+    def get_package_level(self, codepath, in_package=True, source_dir=None):
+        """Get the relative level to the base directory of the package (which there has to be one of if in_package).
+
+        The directories in between don't all have to have an __init__ (Python treats those that don't as namespace packages),
+        so long as they're inside of source_dir, since then the whole package is getting compiled."""
         check_dir = os.path.dirname(os.path.abspath(codepath))
-        while check_dir:
-            has_init = False
-            for ext in code_exts:
-                init_file = os.path.join(check_dir, "__init__" + ext)
-                if os.path.exists(init_file):
-                    has_init = True
-                    break
-            if has_init:
-                package_level += 1
-                check_dir = os.path.dirname(check_dir)
+        source_dir = None if source_dir is None else os.path.abspath(source_dir)
+        in_source_dir = source_dir is not None and check_dir.startswith(os.path.join(source_dir, ""))
+        package_level = None
+        levels_up = 0
+        while True:
+            if any(os.path.exists(os.path.join(check_dir, "__init__" + ext)) for ext in code_exts):
+                package_level = levels_up
             else:
+                if levels_up == 0 and self.settings.strict and in_package:
+                    logger.warn("missing __init__" + code_exts[0] + " in package", check_dir, extra="remove --strict to dismiss")
+                if not in_source_dir:
+                    break
+            parent_dir = os.path.dirname(check_dir)
+            if parent_dir == check_dir:
                 break
-        if package_level < 0:
-            if self.settings.strict and in_package:
-                logger.warn("missing __init__" + code_exts[0] + " in package", check_dir, extra="remove --strict to dismiss")
-            package_level = 0
-        return package_level
+            check_dir = parent_dir
+            levels_up += 1
+            if check_dir == source_dir:
+                in_source_dir = False
+        return package_level or 0
 
     def create_package(self, dirpath, retries_left=create_package_retries):
         """Set up a package directory."""
@@ -995,6 +1001,7 @@ class Command(object):
             path = showpath(path)
             with logger.in_path(path):  # pickle the compiler in the path context
                 future = self.executor.submit(multiprocess_wrapper(self.comp, method), *args, **kwargs)
+                self.unfinished_jobs.append(path)
 
                 def callback_wrapper(completed_future):
                     """Ensures that all errors are always caught, since errors raised in a callback won't be propagated."""
@@ -1002,7 +1009,15 @@ class Command(object):
                         with self.handling_exceptions(**handling_exceptions_kwargs):
                             result = completed_future.result()
                             callback(result)
+                    self.unfinished_jobs.remove(path)
                 future.add_done_callback(callback_wrapper)
+
+    def get_broken_jobs(self):
+        """Get the paths of the files that were being compiled when one of the processes that --jobs uses died."""
+        # (every file that hasn't been compiled yet gets an error then, but only the first ones were being compiled)
+        if self.broken_jobs is None:
+            self.broken_jobs = self.unfinished_jobs[:getattr(self.executor, "_max_workers", None)]
+        return self.broken_jobs
 
     def register_exit_code(self, code=1, errmsg=None, err=None):
         """Update the exit code and errmsg."""
@@ -1030,7 +1045,7 @@ class Command(object):
             exit_on_error = self.fail_fast
         try:
             if self.using_jobs:
-                with handling_broken_process_pool():
+                with handling_broken_process_pool(self.get_broken_jobs):
                     yield
             else:
                 yield
@@ -1044,9 +1059,12 @@ class Command(object):
         except BaseException as err:
             if isinstance(err, CoconutException):
                 logger.print_exc()
-            elif not isinstance(err, KeyboardInterrupt):
+            # (when a process dies, every file that hasn't been compiled yet gets the same error, so only show it once)
+            elif not isinstance(err, KeyboardInterrupt) and not (isinstance(err, BrokenProcessPoolException) and self.shown_broken_jobs):
                 logger.print_exc()
                 logger.printerr(report_this_text)
+            if isinstance(err, BrokenProcessPoolException):
+                self.shown_broken_jobs = True
             self.register_exit_code(err=err)
             if error_callback is not None:
                 error_callback(err)
@@ -1102,6 +1120,9 @@ class Command(object):
         with self.handling_exceptions(exit_on_error=exit_on_error):
             if self.using_jobs:
                 from concurrent.futures import ProcessPoolExecutor
+                self.unfinished_jobs = []
+                self.broken_jobs = None
+                self.shown_broken_jobs = False
                 try:
                     with ProcessPoolExecutor(self.get_max_workers()) as self.executor:
                         yield
@@ -1464,7 +1485,7 @@ class Command(object):
                         logger.log("[MyPy:{std}] (hidden)".format(std="err" if is_err else "out"), line)
                         continue
                     shown_msg = mypy_compiled_location_regex.sub("", line)
-                    is_error = ": error: " in ansii_escape_regex.sub("", line)
+                    is_error = ": error: " in line
                     if shown_msg in shown_msgs:
                         is_copy = True
                     elif location is None:
@@ -1524,8 +1545,7 @@ class Command(object):
                 num_errors = int(error_count_match.group("errors")) - num_hidden
                 num_files = int(error_count_match.group("files")) - len(set(path for path, _, _ in unused_ignore_reports) - paths_with_errs)
                 if num_errors:
-                    logger.printerr("{start}{errors} in {files}{rest}".format(
-                        start=error_count_match.group("start"),
+                    logger.printerr("Found {errors} in {files}{rest}".format(
                         errors="1 error" if num_errors == 1 else str(num_errors) + " errors",
                         files="1 file" if num_files == 1 else str(num_files) + " files",
                         rest=error_count_match.group("rest"),
@@ -1692,22 +1712,22 @@ class Command(object):
         """Get the index of the last line of the message in the lines of a MyPy output line, before any code snippet."""
         # (with --pretty, the message is wrapped, and followed by an indented snippet of the offending code)
         end_of_msg_ind = 0
-        while end_of_msg_ind + 1 < len(msg_lines) and not ansii_escape_regex.sub("", msg_lines[end_of_msg_ind + 1])[:1].isspace():
+        while end_of_msg_ind + 1 < len(msg_lines) and not msg_lines[end_of_msg_ind + 1][:1].isspace():
             end_of_msg_ind += 1
         return end_of_msg_ind
 
     def get_mypy_message(self, line):
         """Get just the message, on one line, from a MyPy output line."""
         msg_lines = line.split("\n")
-        msg = " ".join(ansii_escape_regex.sub("", msg_line).strip() for msg_line in msg_lines[:self.mypy_message_end(msg_lines) + 1])
+        msg = " ".join(msg_line.strip() for msg_line in msg_lines[:self.mypy_message_end(msg_lines) + 1])
         start_match = mypy_message_start_regex.search(msg)
         return msg[start_match.end():] if start_match else msg
 
     def clean_mypy_message(self, msg_lines):
         """Rewrite the message in the lines of a MyPy output line so that it doesn't refer to Coconut's internals."""
         end_of_msg_ind = self.mypy_message_end(msg_lines)
-        # (unwrapped, since a rewritten message can't keep MyPy's wrapping, or colors)
-        msg = " ".join(ansii_escape_regex.sub("", msg_line).strip() for msg_line in msg_lines[:end_of_msg_ind + 1])
+        # (unwrapped, since a rewritten message can't keep MyPy's wrapping)
+        msg = " ".join(msg_line.strip() for msg_line in msg_lines[:end_of_msg_ind + 1])
         start_match = mypy_message_start_regex.search(msg)
         if not start_match:
             return msg_lines
@@ -1740,8 +1760,7 @@ class Command(object):
         source_path, coconut_ln = self.coconut_location_for(compiled_path, ln - 1, compiled_lines_cache)
         if coconut_ln is None:
             return "\n".join(msg_lines)
-        msg_lines[0] = "{color}{source}:{coconut_ln}{rest}".format(
-            color=match.group("color"),
+        msg_lines[0] = "{source}:{coconut_ln}{rest}".format(
             source=showpath(source_path),
             coconut_ln=coconut_ln,
             rest=match.group("rest"),
@@ -1984,6 +2003,7 @@ class Command(object):
                         show_unchanged=False,
                         handling_exceptions_kwargs=dict(error_callback=error_callback),
                         callback=inner_callback,
+                        source_dir=src if os.path.isdir(src) else None,
                         **kwargs  # no comma for py2
                     )
             else:

@@ -297,9 +297,13 @@ def interpret(code, in_vars, filename=None, ignore_warnings=False):
     _coconut_exec(exec_code, in_vars)
 
 
+class BrokenProcessPoolException(BaseCoconutException):
+    """The error for when one of the processes that --jobs uses dies."""
+
+
 @contextmanager
-def handling_broken_process_pool():
-    """Handle BrokenProcessPool error."""
+def handling_broken_process_pool(get_paths):
+    """Handle BrokenProcessPool error, where get_paths() gets the paths of the files that were being compiled."""
     if sys.version_info < (3, 3):
         yield
     else:
@@ -308,7 +312,12 @@ def handling_broken_process_pool():
             yield
         except BrokenProcessPool:
             logger.log_exc()
-            raise BaseCoconutException("broken process pool (if this is due to a stack overflow, you may be able to fix by re-running with a larger '--stack-size', otherwise try disabling multiprocessing with '--jobs 0')")
+            paths = ["'" + path + "'" for path in get_paths()]
+            raise BrokenProcessPoolException(
+                "broken process pool"
+                + (" while compiling " + ("one of " if len(paths) > 1 else "") + ", ".join(paths) if paths else "")
+                + " (if this is due to running out of memory, try re-running with fewer '--jobs'; if this is due to a stack overflow, you may be able to fix by re-running with a larger '--stack-size'; otherwise try disabling multiprocessing with '--jobs 0')"
+            )
 
 
 def kill_children():

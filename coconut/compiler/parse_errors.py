@@ -1487,6 +1487,11 @@ def closest_op(run):
     return op, kind
 
 
+# why ':' can't be in custom operators, which are found in the source before it's parsed (e.g. if ':-' could be a custom operator,
+#  'xs[:-1]' wouldn't be a slice anymore in a file that declares it)
+why_no_colon_in_op = ", which always separates what's before and after it, as in 'xs[i:j]'"
+
+
 def unknown_op_message(original, endpoint):
     """If the parser stopped in or right before a run of operator characters that isn't an operator, say so,
     as (message, where the run starts, (run, the operator it's likely a typo of) or None), or return None."""
@@ -1497,6 +1502,11 @@ def unknown_op_message(original, endpoint):
     while run_end < len(original) and original[run_end] in op_chars:
         run_end += 1
     run = original[run_start:run_end]
+    # (a ':' before or after an unknown operator, as in 'if x <+>:', isn't part of it)
+    run_without_colons = run.strip(":")
+    if len(run_without_colons) > 1 and not is_op_sequence(run_without_colons):
+        run_start += run.index(run_without_colons)
+        run = run_without_colons
     # (in an operator function definition, as in 'def (x) +++ (y) = ...', a run is one operator, even if it could be
     #  several, like '+' and unary '+'s)
     in_op_def = re.match(
@@ -1525,6 +1535,8 @@ def unknown_op_message(original, endpoint):
                 return ("expected an expression between '" + run[:i] + "' and '" + run[i:] + "'", run_start + i, None)
     if op is not None:
         return ("unknown operator '" + run + "' (did you mean '" + op + "'?)", run_start, (run, op))
+    if ":" in run:
+        return ("unknown operator '" + run + "' (which can't be a custom operator, as those can't contain ':'" + why_no_colon_in_op + ")", run_start, None)
     return ("unknown operator '" + run + "' (to use it as a custom operator, declare it first with 'operator " + run + "')", run_start, None)
 
 
@@ -2246,6 +2258,38 @@ def annotated_pattern_param_message(original, endpoint):
             + " write it as a 'case def' with a 'type(...) -> <type>' line"
         )
     return (what + " can't have type annotations (" + advice + ")", open_index + 1 + colon_index, suggestion)
+
+
+def pattern_data_type_params_message(original, endpoint):
+    """Get the message (with where it should point and no suggestion) for type parameters on a data type whose fields are
+    patterns, as in 'match data D[T](x: T, int() as n)', where the parser stops at the '[', or 'data D[T](x, int() as n)', where it
+    stops at the first field that's a pattern, or after the name that it starts with, or None."""
+    line_start, line_end = line_bounds(original, endpoint)
+    header_match = re.compile(r"[" + indent_chars + r" \t]*(match[ \t]+)?data[ \t]+[^\W\d]\w*[ \t]*\[", re.U).match(original, line_start)
+    close_index = closing_bracket(original, header_match.end(), line_end) if header_match else None
+    params_match = re.compile(r"[ \t]*\(").match(original, close_index + 1) if close_index is not None else None
+    params_end = closing_bracket(original, params_match.end(), line_end) if params_match else None
+    if params_end is None:
+        return None
+    type_params_index = header_match.end() - 1
+    all_plain = all(plain_param(param) for param in split_top_level(original[params_match.end():params_end], ","))
+    if header_match.group(1):
+        if endpoint > type_params_index:
+            return None
+        message = (
+            "a 'match data' can't have type parameters, since its fields are patterns, which can't have type annotations"
+            + " (a pattern like 'int(n)' or 'Point() as p' matches an instance of a class"
+            + ("; for annotations that aren't checked at runtime, leave off the 'match'" if all_plain else "") + ")"
+        )
+    else:
+        if all_plain or not params_match.end() <= endpoint < params_end:
+            return None
+        # (what it stopped at has to be a pattern, or what goes on with one after a name, rather than, say, 'x y')
+        at_field_start = original[:endpoint].rstrip(" \t\x0c")[-1:] in "(,"
+        if not re.match(r"[^\s=:]" if at_field_start else r"[(+|.]|::|(?:as|and|or|is|in|if)\b", original[endpoint:params_end].lstrip(" \t\x0c")):
+            return None
+        message = "a data type's fields are all patterns if one of them is, and a data type whose fields are patterns can't have type parameters"
+    return message, type_params_index, None
 
 
 # what comes before the '(' of the parameters of a function definition that can be a pattern-matching function (including
@@ -4051,6 +4095,11 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
 
     # a type annotation on a parameter of a pattern-matching function, as in 'match def f(x: int) = x'
     message = annotated_pattern_param_message(original, endpoint)
+    if message is not None:
+        return message
+
+    # type parameters on a data type with patterns as its fields, as in 'match data D[T](x: T, int() as n)'
+    message = pattern_data_type_params_message(original, endpoint)
     if message is not None:
         return message
 

@@ -1254,6 +1254,16 @@ def default_left_out(d: Defaults) -> int:
             return 1
     return 2
 
+def built_in_fields(x: Expected[int]) -> int:
+    match x:  # PURE
+        case Expected():
+            return 0
+        case Expected(1, None, None):  # NEVER Expected
+            return 1
+        case Expected(1) | Expected(_, ValueError()):
+            return 2
+    return 3
+
 def starred_field_left_out(x: Starred) -> int:
     match x:  # PURE
         case Starred(_) | Starred(_, _):
@@ -1274,6 +1284,22 @@ def left_out_of_any(x, y: Any) -> None:
         case (Left(_) | Defaults(5)) as z if z:
             pass
         case [Left(Leaf(n)), *_] | (Right(n), Nil()):
+            pass
+
+# (leaving out fields that have defaults isn't an error, whatever the type of what's matched)
+def left_out_of_object(x: object, y: object | int) -> None:
+    match x:  # PURE
+        case Defaults(5) | Defaults(None, 5) | Expected(5) | Starred(5):
+            pass
+    match y:  # PURE
+        case Expected(1, 2, 3):  # NEVER Expected
+            pass
+        case Defaults(5):
+            pass
+    match y:  # PURE
+        case Node(1):  # NEVER Node
+            pass
+        case Defaults(1, 2, 3):  # NEVER Defaults
             pass
 
 def left_out_of_destructured(x, y) -> None:
@@ -3068,6 +3094,11 @@ def decode[A](tp: TypeForm[A], x: object) -> A = typing.cast(typing.Any, x)
 num: float = decode(Num, 1)
 opt: int? = decode(type int?, 1)
 bad_opt: int = decode(type int?, 1)  # ERR
+dec_pair: (int; str) = decode(type (int; str), (1, "a"))
+bad_dec_pair: (int; int) = decode(type (int; str), (1, "a"))  # ERR
+dec_pairs: (int; (str; ...))[] = decode(type (int; (str; ...))[], [(1, ("a", "b"))])
+bad_dec_pairs: int = decode(type (int; (str; ...))[], [])  # ERR
+dec_empty: (;) = decode(type (;), ())
 def prepend[*Ts](x: (*Ts;)) -> (int; *Ts):
     raise NotImplementedError
 prepended: (int; str; str) = prepend(("a", "b"))
@@ -3696,6 +3727,28 @@ def call_with_import(module_name, extra_argv=[], assert_result=True):
         sys.stdout = old_stdout
         sys.stderr = old_stderr
     return stdout, stderr, retcode
+
+
+# runs the coconut command with the arguments that it's given, except that a process that compiles dies.coco dies
+dying_compiler_script = """
+import os
+import sys
+
+from coconut.api import cmd
+from coconut.compiler import Compiler
+
+parse_file = Compiler.parse_file
+
+def dying_parse_file(self, inputstring, *args, **kwargs):
+    if "dies" in inputstring:
+        os._exit(1)
+    return parse_file(self, inputstring, *args, **kwargs)
+
+Compiler.parse_file = dying_parse_file
+
+if __name__ == "__main__":
+    cmd(sys.argv[1:])
+"""
 
 
 def call(
@@ -4558,6 +4611,55 @@ def comp_runnable(args=[]):
 @add_test_func_names
 class TestShell(unittest.TestCase):
 
+    def test_package_header(self):
+        package_dir = tempfile.mkdtemp()
+        try:
+            def write_files(source_dir, files):
+                for path, code in files.items():
+                    path = os.path.join(package_dir, source_dir, *path.split("/"))
+                    if not os.path.isdir(os.path.dirname(path)):
+                        os.makedirs(os.path.dirname(path))
+                    with open(path, "w") as opened:
+                        opened.write(code + "\n" if code else "")
+
+            def headers_in(dest_dir):
+                return sorted(
+                    os.path.relpath(dirpath, os.path.join(package_dir, dest_dir)).replace(os.sep, "/")
+                    for dirpath, _, filenames in os.walk(os.path.join(package_dir, dest_dir)) if "__coconut__.py" in filenames
+                )
+
+            # everything in a package uses the header in its base directory, even if some directories in between have no __init__
+            write_files("pkg_src", {
+                "__init__.coco": "",
+                "a.coco": "data A(x)",
+                "ns/b.coco": "xs = [1, 2] |> map$(.+1) |> list",
+                "ns/empty/deep/__init__.coco": "ys = [1, 2] |> map$(.+1) |> list",
+                "ns/empty/deep/c.coco": "from pkg.a import A\nA(y) = A(3)",
+            })
+            pkg_src, pkg = os.path.join(package_dir, "pkg_src"), os.path.join(package_dir, "pkg")
+            stdout, stderr, retcode = call_output(["coconut", pkg_src, pkg, "--strict"], color=False)
+            output = "".join(stdout + stderr)
+            assert retcode == 0 and output.count("missing __init__") == 1, output
+            assert headers_in("pkg") == ["."], headers_in("pkg")
+            if not PY2:  # (Python 2 has no namespace packages)
+                call_python(
+                    ["-c", "import sys; from pkg.ns.b import xs; from pkg.ns.empty.deep import ys, c; assert xs == ys == [2, 3] and c.y == 3; print('<success>')"],
+                    assert_output=True,
+                    cwd=package_dir,
+                )
+            call_python([os.path.join(pkg, "ns", "b.py")])
+
+            # but separate packages in the same directory have their own
+            write_files("two_src", {"one/__init__.coco": "", "one/ns/two/__init__.coco": "", "three/__init__.coco": ""})
+            call(["coconut", os.path.join(package_dir, "two_src"), os.path.join(package_dir, "two")])
+            assert headers_in("two") == ["one", "three"], headers_in("two")
+
+            # and so does anything that's compiled without what's around it
+            call(["coconut", os.path.join(pkg_src, "ns"), os.path.join(package_dir, "ns")])
+            assert headers_in("ns") == [".", "empty/deep"], headers_in("ns")
+        finally:
+            shutil.rmtree(package_dir)
+
     def test_version(self):
         call(["coconut", "--version"])
 
@@ -4793,6 +4895,31 @@ class TestShell(unittest.TestCase):
                     assert output.count(message) == 2, (extra_args, output)
         finally:
             shutil.rmtree(strict_dir)
+
+    if not PY2:
+        def test_broken_process_pool(self):
+            temp_dir = tempfile.mkdtemp()
+            try:
+                src_dir = os.path.join(temp_dir, "src")
+                os.mkdir(src_dir)
+                for name in ("dies", "first", "second", "third"):
+                    with univ_open(os.path.join(src_dir, name + ".coco"), "w") as opened:
+                        opened.write("name = {name!r}\n".format(name=name))
+                # (this has to be a file, since, depending on the platform, the processes that compile import it)
+                script = os.path.join(temp_dir, "run_dying_compiler.py")
+                with univ_open(script, "w") as opened:
+                    opened.write(dying_compiler_script)
+                stdout, stderr, retcode = call_output([sys.executable, script, src_dir, "--standalone", "--force", "--no-cache", "--jobs", "2"])
+                output = "".join(stdout + stderr)
+                assert retcode == 1, output
+                # (the error should name the file, along with at most the one other file that was being compiled at the same time,
+                #  and only get shown once, though every file that wasn't compiled yet gets it)
+                messages = [line for line in output.splitlines() if "broken process pool while compiling" in line]
+                assert len(messages) == 1, output
+                assert "dies.coco'" in messages[0] and messages[0].count(".coco'") <= 2, output
+                assert "running out of memory" in messages[0], output
+            finally:
+                shutil.rmtree(temp_dir)
 
     if MYPY:
         def test_universal_mypy_snip(self):
@@ -5354,13 +5481,16 @@ class TestShell(unittest.TestCase):
                 messages_coco = os.path.join(messages_dir, "messages_test.coco")
                 with open(messages_coco, "w") as messages_file:
                     messages_file.write(type_checker_messages_snip)
-                for type_checking_args in (
-                    ["--pyright"],
+                for type_checking_args, env_vars in (
+                    (["--pyright"], {}),
                     # (MyPy's cache can report stale errors for files of the same name in other directories)
-                    ["--mypy", "--cache-dir", os.path.join(messages_dir, ".mypy_cache")],
+                    (["--mypy", "--cache-dir", os.path.join(messages_dir, ".mypy_cache")], {}),
+                    # (which has MyPy use colors even when it isn't running in a terminal)
+                    (["--mypy", "--cache-dir", os.path.join(messages_dir, ".mypy_cache")], {"FORCE_COLOR": "1"}),
                 ):
                     stdout, stderr, retcode = call_output(
                         ["coconut", messages_coco, "--force", "--no-cache", "--target", "sys"] + type_checking_args,
+                        env=dict(os.environ, **env_vars),
                         color=False,
                     )
                     output = "".join(stdout + stderr)
@@ -6686,13 +6816,13 @@ class TestShell(unittest.TestCase):
                     "sys.path.insert(0, " + repr(lib_out) + ")\n"
                     "import sepcomplib.results as lib\n"
                     "assert lib.built_ins[2] is MatchError and MatchError.__module__ == 'otherpkg.__coconut__'\n"
-                    "if version > 1:\n"
+                    "if version > 2:\n"
                     "    assert MatchError._coconut_shared_version == version and MatchError().message == 'from version ' + str(version)\n"
                     "else:\n"
-                    "    assert MatchError._coconut_shared_version == 1 and MatchError(1, 2).message == 'pattern-matching failed for 1 in 2'\n"
+                    "    assert MatchError._coconut_shared_version == 2 and MatchError(1, 2).message == 'pattern-matching failed for 1 in 2'\n"
                     "print('<success>')\n"
                 )
-            for version in ("0", "1000"):
+            for version in ("0", "1", "1000"):
                 call_python([version_check, version], assert_output=True)
         finally:
             shutil.rmtree(base_dir)

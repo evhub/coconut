@@ -2588,6 +2588,131 @@ class TypeExprKeyword(ScannedToken):
         return None, len(instring) - 1
 
 
+class CompAhead(ScannedToken):
+    """PyParsing token that matches, without consuming anything, right after an opening bracket, where there's a for in
+    those brackets that isn't in any other brackets in them, as there is wherever a comprehension is what's in them.
+
+    With incomplete, it also matches where there's an async or a match after something else, even without a for, since trying to
+    parse that as a comprehension is what gets the furthest. With only, it only matches where nothing else can be what's in them (nor could anything else be parsed any further
+    than the for): where there's no comma, semicolon, or = before the for (all of which could still be part of a lambda) and
+    it doesn't start with a ** (unless in_dict). With dict_comp, it only matches where it could be a dictionary comprehension:
+    where there's a colon before the for or it starts with a **.
+
+    Every bracket could be the start of many different things, most of which start with an expression, which has to be parsed
+    again for each comprehension that it could be in (see Wrap.parse_wrapped), so, without finding out first which of them
+    it can be, brackets in brackets would take exponentially long to parse."""
+    # (compiled code, unlike source code when it's parsed, can have strings in it)
+    token_regex = lazy_regex(r"[()\[\]{},;:\n]|(?<![=!<>:])=(?![=>])|(?<![\\\w])(?:for|async|match)\b|'(?:[^'\\\n]|\\.)*'|\"(?:[^\"\\\n]|\\.)*\"", re.U)
+    dubstar_regex = lazy_regex(r"[ \t\f]*(?:\*\*|\u2191)", re.U)
+
+    def __init__(self, incomplete=False, only=False, in_dict=False, dict_comp=False):
+        super(CompAhead, self).__init__("comprehension")
+        self.incomplete = incomplete
+        self.only = only
+        self.in_dict = in_dict
+        self.dict_comp = dict_comp
+
+    def find_end(self, instring, loc):
+        """Get (loc if there is such a for in the brackets that loc is in else None, how far in instring that depended on)."""
+        starts_with_dubstar = self.dubstar_regex.match(instring, loc) is not None
+        could_be_other = starts_with_dubstar and not self.in_dict
+        could_be_dict_comp = starts_with_dubstar
+        depth = 0
+        for match in self.token_regex.finditer(instring, loc):
+            token = match.group()
+            if token in open_chars:
+                depth += 1
+            elif token in close_chars:
+                depth -= 1
+                if depth < 0:
+                    return None, match.end()
+            elif token == "\n":
+                return None, match.end()
+            elif depth == 0:
+                if token == "for" or self.incomplete and token in ("async", "match") and instring[loc:match.start()].strip():
+                    matches = not (self.only and could_be_other or self.dict_comp and not could_be_dict_comp)
+                    return (loc if matches else None), match.end()
+                elif token == ":":
+                    could_be_dict_comp = True
+                elif token in ",;=":
+                    could_be_other = True
+        return None, len(instring) - 1
+
+
+class InStatementAhead(ScannedToken):
+    """PyParsing token that matches, without consuming anything, where there's an = in the statement that starts here (or, if
+    char is ";", a semicolon after it) that isn't in any brackets in it.
+
+    The statement can be in brackets itself, as in a statement lambda. With only_in_brackets, this also matches if it isn't.
+
+    What a statement starts with could be the start of many kinds of statements, so, without finding out first which ones it can
+    be, statement lambdas in statement lambdas would take exponentially long to parse (see Wrap.parse_wrapped)."""
+    token_regex = lazy_regex(r"[()\[\]{};\n]|(?<![=!<>:])=(?![=>])", re.U)
+
+    def __init__(self, char, only_in_brackets=False):
+        super(InStatementAhead, self).__init__("'" + char + "'")
+        self.char = char
+        self.only_in_brackets = only_in_brackets
+
+    def find_end(self, instring, loc):
+        """Get (loc if there is such a char there else None, how far in instring that depended on)."""
+        depth = 0
+        ended = False
+        for match in self.token_regex.finditer(instring, loc):
+            token = match.group()
+            if token in open_chars:
+                depth += 1
+            elif token in close_chars:
+                depth -= 1
+                if depth < 0:
+                    return None, match.end()
+            elif token == "\n":
+                return (loc if self.only_in_brackets else None), match.end()
+            elif depth == 0 and not ended:
+                if token == self.char:
+                    return loc, match.end()
+                ended = token == ";"
+        return (loc if self.only_in_brackets else None), len(instring) - 1
+
+
+class NamedTupleAhead(ScannedToken):
+    """PyParsing token that matches, without consuming anything, at a parenthesis where a lambda's parameters could start but
+    don't: where what comes after its closing parenthesis can't be a lambda arrow, and everything in it is <name>=<value>, so
+    that it can only be a named tuple, and trying to parse it as parameters wouldn't have gotten any further than that does.
+
+    The values of the named tuple would otherwise all be parsed again as the defaults of the lambda's parameters, taking
+    exponentially long for named tuples in named tuples (see Wrap.parse_wrapped)."""
+    token_regex = lazy_regex(r"[()\[\]{},\n]", re.U)
+    item_start_regex = lazy_regex(r"[ \t\f]*(?:\\?\w+[ \t\f]*(=(?![=>]))?|(\)))?", re.U)
+    # (a # starts a comment, which an arrow could still come after)
+    arrow_regex = lazy_regex(r"[ \t\f]*([=-]>|[\u2192\u21d2#])?", re.U)
+
+    def __init__(self):
+        super(NamedTupleAhead, self).__init__("named tuple")
+
+    def find_end(self, instring, loc):
+        """Get (loc if there is such a parenthesis there else None, how far in instring that depended on)."""
+        if not instring.startswith("(", loc):
+            return None, loc
+        depth = 0
+        for match in self.token_regex.finditer(instring, loc):
+            token = match.group()
+            if token in open_chars:
+                depth += 1
+            elif token in close_chars:
+                depth -= 1
+                if depth == 0:
+                    arrow_match = self.arrow_regex.match(instring, match.end())
+                    return (loc if arrow_match.group(1) is None else None), min(arrow_match.end() + 1, len(instring) - 1)
+            elif token == "\n":
+                return None, match.end()
+            if depth == 1 and token in "(,":
+                item_start_match = self.item_start_regex.match(instring, match.end())
+                if item_start_match.lastindex is None:
+                    return None, min(item_start_match.end() + 1, len(instring) - 1)
+        return None, len(instring) - 1
+
+
 def regex_item(regex, options=None):
     """pyparsing.Regex except it always uses unicode."""
     if options is None:
@@ -4366,8 +4491,9 @@ def split_def_annotations(def_stmt):
     return [annotation for _, annotation in split_named_def_annotations(def_stmt)]
 
 
-def get_annotation_names(annotation):
-    """Get the names that the given annotation (as Python source) looks up in its scope."""
+def get_annotation_names(annotation, private_attrs=False):
+    """Get the names that the given annotation (as Python source) looks up in its scope, as well as, if private_attrs, the
+    private attributes that it uses, each with a dot before it (as in A.__attr, which gets the name .__attr)."""
     import io
     import keyword
     import tokenize
@@ -4388,14 +4514,19 @@ def get_annotation_names(annotation):
             # (None, True, and False aren't keywords on Python 2)
             and not keyword.iskeyword(tok[1])
             and tok[1] not in ("None", "True", "False")
-            # attributes
-            and not (i > 0 and tokens[i - 1][1] == ".")
             # keyword arguments
             and not (i + 1 < len(tokens) and tokens[i + 1][1] == "=")
-            and tok[1] not in names
         ):
-            names.append(tok[1])
+            is_attr = i > 0 and tokens[i - 1][1] == "."
+            name = "." + tok[1] if is_attr else tok[1]
+            if (not is_attr or private_attrs and is_private_name(tok[1])) and name not in names:
+                names.append(name)
     return names
+
+
+def is_private_name(name):
+    """Whether Python mangles the given name in a class body."""
+    return name.startswith("__") and not name.endswith("__")
 
 
 def add_stmt_to_end_of_block(block, stmt):
@@ -4472,6 +4603,13 @@ def iter_strings(tokens):
         for tok in tokens:
             for string in iter_strings(tok):
                 yield string
+
+
+def inner_text_key(original):
+    """Get a hashable object that tells the given text apart from any other that's in a different place in the same source."""
+    if not isinstance(original, InnerText):
+        return None
+    return (str(original), original.outer_loc, inner_text_key(original.outer_original))
 
 
 def outer_text(original, loc):

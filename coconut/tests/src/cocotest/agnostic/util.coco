@@ -1624,6 +1624,10 @@ an_int: (
     &: (<<)
     &: (>>)
     &: (~)
+    &: (<)
+    &: (<=)
+    &: (>)
+    &: (>=)
 ) = 10
 
 def args_kwargs_func(args: List[Any]=[], kwargs: Dict[Any, Any]={}) -> typing.Literal[True] =
@@ -2599,7 +2603,7 @@ def outer_func_6():
 
 # case def
 
-case def my_min[T]:
+case def my_min[T <: (<=)]:
     type(xs: T[]) -> T
     case([x]) = x
     case([x] + xs) = my_min(x, my_min(xs))

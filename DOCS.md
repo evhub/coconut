@@ -428,6 +428,8 @@ If an extension other than `.py` is desired for the compiled files, then that ex
 
 Files compiled by the `coconut` command-line utility will vary based on compilation parameters. If an entire directory of files is compiled (which the compiler will search recursively for any folders containing `.coco` files), a `__coconut__.py` file will be created to house necessary functions (package mode), whereas if only a single file is compiled, that information will be stored within a header inside the file (standalone mode). Standalone mode is better for single files because it gets rid of the overhead involved in importing `__coconut__.py`, but package mode is better for large packages because it gets rid of the need to run the same Coconut header code again in every file, since it can just be imported from `__coconut__.py`.
 
+There's one `__coconut__.py` for each package, in its base directory: the outermost directory with an `__init__.coco` that a file is in. The directories in between don't need an `__init__.coco` (Python treats those that don't have one as [namespace packages](https://packaging.python.org/en/latest/guides/packaging-namespace-packages/)), though [`--strict`](#strict-mode) warns about any that `.coco` files are directly in, since it's easy to forget.
+
 By default, if the `source` argument to the command-line utility is a file, it will perform standalone compilation on it, whereas if it is a directory, it will recursively search for all `.coco` files and perform package compilation on them. Thus, in most cases, the mode chosen by Coconut automatically will be the right one. But if it is very important that no additional files like `__coconut__.py` be created, for example, then the command-line utility can also be forced to use a specific mode with the `--package` (`-p`) and `--standalone` (`-a`) flags.
 
 ##### Using Separately Compiled Code Together
@@ -1461,7 +1463,7 @@ Coconut allows you to declare your own custom operators with the syntax
 ```
 operator <op>
 ```
-where `<op>` is whatever sequence of Unicode characters you want to use as a custom operator. The `operator` statement must appear at the top level and only affects code that comes after it.
+where `<op>` is whatever sequence of Unicode characters you want to use as a custom operator (except for a few that can't be in one; see below). The `operator` statement must appear at the top level and only affects code that comes after it.
 
 Once declared, you can use your custom operator anywhere where you would be able to use an [infix function](#infix-functions) as well as refer to the actual operator itself with the same `(<op>)` syntax as in other [operator functions](#operator-functions). Since custom operators work like infix functions, they always have the same precedence as infix functions and are always left-associative. Custom operators can be used as binary, unary, or none-ary operators, and both prefix and postfix notation for unary operators is supported.
 
@@ -1511,7 +1513,7 @@ Since it names the operator rather than whatever function it is defined as, it g
 
 Custom operators will often need to be surrounded by whitespace (or parentheses when used as an operator function) to be parsed correctly.
 
-A custom operator can't contain a bracket, a quote, a backtick, `:`, `,`, `;`, or `#`, and can't start a [code passthrough](#code-passthrough) (with `\\` or `\(`).
+A custom operator can't contain a bracket, a quote, a backtick, `:`, `,`, `;`, or `#`, and can't start a [code passthrough](#code-passthrough) (with `\\` or `\(`). Since custom operators are found before the code that they're in is parsed, these always have to mean what they normally do: if `:-` could be a custom operator, for example, `xs[:-1]` could no longer be a slice.
 
 If a custom operator that is also a valid name is desired, you can use a backslash before the name to get back the name instead using Coconut's [keyword/variable disambiguation syntax](#handling-keywordvariable-name-overlap).
 
@@ -1914,7 +1916,7 @@ base_pattern ::= (
 - Class and Data Type Matching:
   - Classes or Data Types (`<name>(<args>)`): will match as a data type if given [a Coconut `data` type](#data) (or a tuple of Coconut data types) and a class otherwise. Since a data type pattern matches the data type's fields, an empty pattern like `Const()` never matches a `Const` data type with required fields; Coconut warns about that (or, with `--strict`, raises an error), since `class Const()` or `Const(*_)` is what checks only the type. Likewise, since the fields that a data pattern leaves out have to have their defaults (see `data <name>(<args>)` below), Coconut warns about a pattern like `Pair(a=x)` that leaves out a required field of `data Pair(a, b)`, which never matches; `Pair(a=x, **_)` (or `Pair(a=x, b=_)`) matches any value of `b`. Coconut can only tell that for data types defined in the same file, but [type checkers](#type-checking) also report patterns with only positional arguments (or none) that never match data types from other files.
   - Data Types (`data <name>(<args>)`): will check that whatever is in that position is of data type `<name>` and will match the attributes to `<args>`. Generally, `data <name>(<args>)` will match any data type that could have been constructed with `makedata(<name>, <args>)`. Includes support for positional arguments, named arguments, default arguments, starred arguments, and double-starred arguments (e.g. `data MyData(x=<some_pattern>, **rest)`, which matches `rest` against a `dict` of all the remaining attributes not matched by the other arguments, allowing those attributes to have any value). Also supports strict attributes by prepending a dot to the attribute name that raises `AttributeError` if the attribute is not present rather than failing the match (e.g. `data MyData(.my_attr=<some_pattern>)`).
-  - Classes (`class <name>(<args>)`): does [PEP-634-style class matching](https://www.python.org/dev/peps/pep-0634/#class-patterns). Also supports strict attribute matching and double-starred arguments (which match against a `dict` of the remaining attributes in `__match_args__`) as above.
+  - Classes (`class <name>(<args>)`): does [PEP-634-style class matching](https://www.python.org/dev/peps/pep-0634/#class-patterns). Thus, positional arguments match the attributes that the class lists in `__match_args__`, and matching an instance of a class that doesn't list enough of them raises a `TypeError`, so match the attributes of a class without a `__match_args__` by name instead (`date(year=2026)`, not `date(2026)`). Also supports strict attribute matching and double-starred arguments (which match against a `dict` of the remaining attributes in `__match_args__`) as above.
   - Anonymous Named Tuples (`(<name>=<pattern>, ...)`): checks that the object is a `tuple` of the given length with the given attributes. For matching [anonymous `namedtuple`s](#anonymous-namedtuples).
 - Dict Destructuring:
   - Dicts (`{<key>: <value>, ...}`): will match any mapping (`collections.abc.Mapping`) with the given keys and values that match the value patterns. Keys must be constants or equality checks.
@@ -2329,7 +2331,7 @@ Coconut's `matches` operator checks whether a value matches a [pattern](#match),
 ```
 where `<value>` is the item to match against and `<pattern>` is any [`match` pattern](#match), and `<value> not matches <pattern>` is the same as `not (<value> matches <pattern>)`.
 
-`matches` only tests the pattern: any names the pattern binds stay inside the test, so they can't be used afterwards (and don't overwrite variables with the same names). To use the values a pattern binds, use a [`match` statement](#match), [`case` statement](#case), or [`match` expression](#match-expressions) instead. A pattern can still use any variables in scope, e.g. in `==<expr>` checks, including the parameters of enclosing lambdas and the variables of enclosing comprehensions.
+`matches` only tests the pattern: any names the pattern binds stay inside the test, so they can't be used afterwards (and don't overwrite variables with the same names). To use the values a pattern binds, use a [`match` statement](#match), [`case` statement](#case), or [`match` expression](#match-expressions) instead (Coconut warns about a use of a name that nothing but a `matches` pattern binds, as in `a if x matches P(a) else b`; with [`--strict`](#strict-mode), that's an error). A pattern can still use any variables in scope, e.g. in `==<expr>` checks, including the parameters of enclosing lambdas and the variables of enclosing comprehensions.
 
 `matches` has the same precedence as `in`: everything to its left is the value, and the test as a whole goes inside `not`, `and`, `or`, and conditional expressions. Thus, `x matches A() and y` means `(x matches A()) and y`, so patterns using `and`, `or`, or `as` need parentheses, as in `x matches (A() as a)` (including after the `->` of a view pattern). Unlike `in`, `matches` doesn't chain with other comparisons, so `x matches 1 == y` is a syntax error. `matches` is a [soft keyword](#handling-keywordvariable-name-overlap), so it can still be used as a variable name everywhere except right after a value (where `\matches` gives the variable).
 
@@ -2532,7 +2534,7 @@ In addition to normal `data` statements, Coconut also supports pattern-matching 
 [match] data <name>(<patterns>) [from <base class>]:
     <body>
 ```
-where `<patterns>` are exactly as in [pattern-matching functions](#pattern-matching-functions).
+where `<patterns>` are exactly as in [pattern-matching functions](#pattern-matching-functions). Since patterns can't have type annotations, pattern-matching data types can't have [type parameters](#type-parameter-syntax) either.
 
 It is important to keep in mind that pattern-matching data types vary from normal data types in a variety of ways. First, like pattern-matching functions, they raise [`MatchError`](#matcherror) instead of `TypeError` when passed the wrong arguments. Second, pattern-matching data types will not do any special handling of starred arguments. Thus,
 ```
@@ -3347,6 +3349,10 @@ For the operator functions
 (<<)
 (>>)
 (@)
+(<)
+(<=)
+(>)
+(>=)
 ```
 the resulting `Protocol` is
 ```coconut
@@ -3371,6 +3377,13 @@ class SupportsInv[T, V](Protocol):
     def __invert__(self: T) -> V:
         raise NotImplementedError(...)
 ```
+
+For anything that can be sorted, use `(<)`, which is all that `sorted` needs (type checkers accept it for `min` and `max` too), as in
+```coconut
+def smallest[T <: (<)](xs: T[]) -> T = min(xs)
+def sort_on[T, K <: (<)](xs: T$[], key: T -> K) -> list[T] = sorted(xs, key=key)
+```
+where `smallest([2, 1])` and `smallest(["b", "a"])` are fine, but `smallest([1, None])` is a type error.
 
 ##### `List` vs. `Sequence`
 
@@ -5195,7 +5208,7 @@ _Can't be done without a complex `Expected` definition. See the compiled code fo
 
 #### `MatchError`
 
-A `MatchError` is raised when a [destructuring assignment](#destructuring-assignment) or [pattern-matching function](#pattern-matching-functions) fails, and thus `MatchError` is provided as a built-in for catching those errors. `MatchError` objects support three attributes: `pattern`, which is a string describing the failed pattern; `value`, which is the object that failed to match that pattern; and `message` which is the full error message. To avoid unnecessary `repr` calls, `MatchError` only computes the `message` once it is actually requested.
+A `MatchError` is raised when a [destructuring assignment](#destructuring-assignment) or [pattern-matching function](#pattern-matching-functions) fails, and thus `MatchError` is provided as a built-in for catching those errors. `MatchError` objects support three attributes: `pattern`, which is a string describing the failed pattern; `value`, which is the object that failed to match that pattern; and `message` which is the full error message. For a pattern-matching function, `value` is the tuple of the positional arguments that it was called with, and `message` also names any keyword arguments that were left unmatched. To avoid unnecessary `repr` calls, `MatchError` only computes the `message` once it is actually requested.
 
 Additionally, if you are using [view patterns](#match), you might need to raise your own `MatchError` (though you can also just use a destructuring assignment or pattern-matching function definition to do so). To raise your own `MatchError`, just `raise MatchError(pattern, value)` (both arguments are optional).
 

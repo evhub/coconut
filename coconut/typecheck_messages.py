@@ -184,6 +184,18 @@ union_attr_regexes = (
 )
 union_attr_hint = ' (type checkers see a union as the Union of its variants, so if this is one, access "{attr}" through one of its variants instead)'
 
+# what type checkers say about a class pattern with positional arguments for a class that has no __match_args__
+no_match_args_regexes = (
+    # Pyright
+    re.compile(r'^Too many positional patterns for class "(?P<cls>[^"]+)"; expected 0 but received \d+'),
+    # MyPy
+    re.compile(r'^Class\s+"(?P<cls>[^"]+)"\s+doesn\'t\s+define\s+"__match_args__"'),
+)
+no_match_args_hint = (
+    ' (positional arguments in a class pattern match the attributes that the class lists in "__match_args__", and "{cls}" doesn\'t list any,'
+    ' so match its attributes by name instead, as in "{cls}(attr=pattern)")'
+)
+
 # where type checkers suggest writing the type of a tuple in Python's syntax rather than Coconut's, for an annotation that's a tuple
 tuple_type_hints = (
     # MyPy
@@ -439,6 +451,18 @@ def add_union_attr_hint(message):
             return first_line + newline + rest
     return message
 
+
+def add_no_match_args_hint(message):
+    """Explain a type checker's message about positional arguments in a pattern for a class with no __match_args__, if it's one."""
+    for regex in no_match_args_regexes:
+        # (MyPy wraps its messages with --pretty, so this also looks past the first line)
+        match = regex.match(message)
+        if match:
+            # (MyPy also gives the module that the class is from)
+            hint = no_match_args_hint.format(cls=match.group("cls").split(".")[-1])
+            return message[:match.end()] + hint + message[match.end():]
+    return message
+
 # -----------------------------------------------------------------------------------------------------------------------
 # MAIN:
 # -----------------------------------------------------------------------------------------------------------------------
@@ -450,6 +474,7 @@ def clean_message(message):
     Pyright messages can have more lines that explain the first; a rewritten exhaustiveness check
     replaces them all, since they only explain the internals. Anything that isn't recognized is left as-is."""
     message = add_union_attr_hint(message)
+    message = add_no_match_args_hint(message)
     for hint_regex, coconut_hint in tuple_type_hints:
         message = hint_regex.sub(coconut_hint, message)
     if not mentions_internals(message) and "@base" not in message and "match_must_" not in message and "._coconut_op_" not in message:

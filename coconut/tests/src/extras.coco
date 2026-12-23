@@ -268,6 +268,7 @@ case def f[T]:
         ('"+"', """'"'"""),
         ("'+'", "\"'\""),
         ("(+)", "'('"),
+        ("<:>", "':', which always separates what's before and after it, as in 'xs[i:j]'"),
     ):
         assert_raises(-> parse("operator " + bad_op), CoconutSyntaxError, err_has="invalid custom operator (cannot contain " + cannot_contain + ")")
     # operator definition syntax for Python operators (#675)
@@ -315,6 +316,7 @@ case def f[T]:
     assert_raises(-> parse("case def (..):\n    case(f, g) = f"), CoconutSyntaxError, err_has="can't define the operator '..'")
     #  (nor can an operator that hasn't been declared, or a name that isn't one)
     assert_raises(-> parse("def (<->)(x, y) = x"), CoconutSyntaxError, err_has="unknown operator '<->' (to define it as a custom operator, declare it first with 'operator <->')")
+    assert_raises(-> parse("def (<:>)(x, y) = x"), CoconutSyntaxError, err_has="unknown operator '<:>' (which can't be a custom operator, as those can't contain ':', which always separates what's before and after it, as in 'xs[i:j]')")
     assert_raises(-> parse("match def (+++)(x, y):\n    return x\noperator +++"), CoconutSyntaxError, err_has="unknown operator '+++'")
     assert_raises(-> parse("def (plus)(x, y) = x"), CoconutSyntaxError, err_has="'plus' isn't an operator, so there is no '(plus)' to define (for a function named 'plus', leave out the parentheses; for a custom operator, declare it first with 'operator plus')")
     #  (and one without its parameters isn't a function definition without its name)
@@ -607,6 +609,8 @@ duplicate data field 'x' (line 1)
         ("x = 1 !== 2", "unknown operator '!==' (did you mean '!='?)"),
         ("x = 1 <+> 2", "unknown operator '<+>' (to use it as a custom operator, declare it first with 'operator <+>')"),
         ("def (x) <+> (y) = x", "unknown operator '<+>' (to use it as a custom operator, declare it first with 'operator <+>')"),
+        ("def (x) <:> (y) = x", "unknown operator '<:>' (which can't be a custom operator, as those can't contain ':', which always separates what's before and after it, as in 'xs[i:j]')"),
+        ("if x <+>: pass", "unknown operator '<+>' (to use it as a custom operator, declare it first with 'operator <+>')"),
         ("def (x) +++ (y) = x", "unknown operator '+++' (to use it as a custom operator, declare it first with 'operator +++')"),
         ("def x +/ y = x", "unknown operator '+/' (to use it as a custom operator, declare it first with 'operator +/')"),
         ("match {\"a\": 1}:\n    case {\"b\": 2, a: x} if x:\n        pass", "a dict pattern's keys can't be plain names like 'a' (use '\"a\"' for the string key, or '==a' for the key that a holds)"),
@@ -1852,6 +1856,13 @@ duplicate data field 'x' (line 1)
     assert parse("data Rect(w, h)\ndef f(s) = s matches Rect(Rect(final w, _), Rect(w, _))", "lenient")
     #  (but a pattern can't bind a final name bound before it)
     assert_raises(-> parse_with_state("final w = 1\nmatch [w, w] in [1, 1]:\n    print(w)"), CoconutSyntaxError, err_has="disallowed reassignment of final variable 'w'")
+    #  (other than the pattern of a matches test or of a comprehension, whose names stay inside of it)
+    for inner_pattern_code in (
+        "final w = 1\nprint(w matches [w, _], w)",
+        "final w = 1\nprint([w for [w, _] in [[2, 3]]], w)",
+        "def f():\n    final w = 1\n    return f'{w matches [w, _]}{w}'",
+    ):
+        assert parse(inner_pattern_code, "lenient"), inner_pattern_code
     assert parse("class final C: pass\nclass \\C: pass", "lenient")
     # a loop binds its variables again on every iteration, as does anything in its body that binds a name in its scope, so binding
     #  a final variable in one gets a warning (an error under --strict), and will be an error in v4
@@ -2039,6 +2050,12 @@ def test_other_language_errors() -> bool:
         ("if (match (a, b if a < b) in x): pass", "expected 'else' in conditional expression ('a if cond else b'), or, for a guard, put the 'if' after the value to match (as in 'match (a, b) in x if a < b') (line 1)", None),
         ("match (a, b if a < b):\n    case _: pass", "expected 'else' in conditional expression ('a if cond else b') (line 1)", None),
         ("match data D(x, y: str)", "the fields of a 'match data' are patterns, which can't have type annotations (use 'str(y)' to match an instance of 'str' and call it 'y'; for annotations that aren't checked at runtime, leave off the 'match') (line 1)", ("y: str", "str(y)")),
+        ("match data D[T](x: T, int() as n)", "a 'match data' can't have type parameters, since its fields are patterns, which can't have type annotations (a pattern like 'int(n)' or 'Point() as p' matches an instance of a class) (line 1)", None),
+        ("match data D[T](x: T)", "a 'match data' can't have type parameters, since its fields are patterns, which can't have type annotations (a pattern like 'int(n)' or 'Point() as p' matches an instance of a class; for annotations that aren't checked at runtime, leave off the 'match') (line 1)", None),
+        ("class A:\n    match data D[T, U: int] (x, [y]) from B[T]", "a 'match data' can't have type parameters, since its fields are patterns, which can't have type annotations (a pattern like 'int(n)' or 'Point() as p' matches an instance of a class) (line 2)", None),
+        ("match data D[T](x, y +)", "a 'match data' can't have type parameters, since its fields are patterns, which can't have type annotations (a pattern like 'int(n)' or 'Point() as p' matches an instance of a class) (line 1)", None),
+        ("data D[T](x, int() as n)", "a data type's fields are all patterns if one of them is, and a data type whose fields are patterns can't have type parameters (line 1)", None),
+        ("data D[T](x, n if n > 0)", "a data type's fields are all patterns if one of them is, and a data type whose fields are patterns can't have type parameters (line 1)", None),
         ("def f(n: int, xs + [1]) = 1", "the parameters of a pattern-matching function are patterns, which can't have type annotations (use 'int(n)' to match an instance of 'int' and call it 'n'; to give the function a type signature, write it as a 'case def' with a 'type(...) -> <type>' line) (line 1)", ("n: int", "int(n)")),
         ("def f(n: int, str() as x) = 1", "the parameters of a pattern-matching function are patterns, which can't have type annotations (use 'int(n)' to match an instance of 'int' and call it 'n'; to give the function a type signature, write it as a 'case def' with a 'type(...) -> <type>' line) (line 1)", ("n: int", "int(n)")),
         ("def f(n: int, x::[1]) = 1", "the parameters of a pattern-matching function are patterns, which can't have type annotations (use 'int(n)' to match an instance of 'int' and call it 'n'; to give the function a type signature, write it as a 'case def' with a 'type(...) -> <type>' line) (line 1)", ("n: int", "int(n)")),
@@ -3503,6 +3520,17 @@ found undefined name 'न\u094dx' (use explicit '\\न\u094dx' syntax to bypass)
         setup(line_numbers=False, strict=True, pure=True, target="sys")
     assert [warn.bare_message.split(" (")[0] for warn in collected] == ["disallowed reassignment of variable 'w'"], collected
     assert collected[0].args[1][:collected[0].args[2]].endswith("match ["), collected[0].args
+    # the names that the pattern of a matches test or of a comprehension binds stay inside of it, so they don't rebind anything
+    for inner_pattern_code in (
+        "a = 1\nprint(a matches [a, *b], a)\nb = 2\nprint(b)\n",
+        "a = 1\nprint(a matches [a, _], a matches (_, a), a matches ((x => [a for [a] in [x]]) -> a))\n",
+        "def f(a):\n    b = a matches {'k': a, **b}\n    return b if a matches [b] else a\nprint(f)\n",
+        "def f(x):\n    match [y] in x:\n        return y if x matches [_, y] else 0\n    return x\nprint(f)\n",
+        "for i in range(3):  # NOQA\n    print(i matches [i, j])\n",
+        "class A:\n    a = 1\n    b = 1 matches [a]\nprint(A)\n",
+        "a = 1\nprint([a for [a, b] in [[1, 2]]], [b for (a, b) in [[1, 2]] if b matches [a, b]], a)\nb = 1\nprint(b)\n",
+    ):
+        assert parse(inner_pattern_code), inner_pattern_code
     # but everything else that binds a name again is still a reassignment
     for reassigning_code, reassigned in (
         # (in the body of the case that bound it)
@@ -5218,6 +5246,7 @@ else:
         x: A
         y: B
     _coconut.class_named(_coconut_py_str('Pair'))(_coconut_data_fields_Pair)
+    _coconut_data_fields_Pair.__annotations__ = _coconut.dict.fromkeys(_coconut_data_fields_Pair._fields, _coconut.typing.Any)
 class Pair[A, B](_coconut_data_fields_Pair[A, B]):
 """ in py312_generic_data, py312_generic_data
     assert "\n        def count(self) -> 'int':  # type: ignore\n" in parse(odd_data_src, "lenient")
@@ -5239,7 +5268,7 @@ class Pair(_coconut_data_fields_Pair[_coconut_typevar_A_0, _coconut_typevar_B_0]
     assert "        cls: _coconut_typevar_T_0\n        count: int  # type: ignore\n        index: _coconut.typing.Any  # type: ignore\n" in parse(odd_data_src, "lenient")
     setup(line_numbers=False, target="3.12", use_mypy_types=True)
     mypy_py312_generic_data = parse(generic_data_src, "lenient")
-    assert "class _coconut_data_fields_Pair[A, B](_coconut.typing.NamedTuple):\n    x: A\n    y: B\nif not TYPE_CHECKING:\n    _coconut.class_named(_coconut_py_str('Pair'))(_coconut_data_fields_Pair)\nclass Pair[A, B](_coconut_data_fields_Pair[A, B]):\n" in mypy_py312_generic_data, mypy_py312_generic_data
+    assert "class _coconut_data_fields_Pair[A, B](_coconut.typing.NamedTuple):\n    x: A\n    y: B\nif not TYPE_CHECKING:\n    _coconut.class_named(_coconut_py_str('Pair'))(_coconut_data_fields_Pair)\n    _coconut_data_fields_Pair.__annotations__ = _coconut.dict.fromkeys(_coconut_data_fields_Pair._fields, _coconut.typing.Any)\nclass Pair[A, B](_coconut_data_fields_Pair[A, B]):\n" in mypy_py312_generic_data, mypy_py312_generic_data
     assert not re.search(r"_coconut\.data_fields\b", mypy_py312_generic_data) and "TYPE_CHECKING:\n    class" not in mypy_py312_generic_data
     setup(line_numbers=False, target="3.8")
     # type-checker-only exhaustiveness checks (see test_exhaustiveness in main_test.py for the type checking itself)
@@ -5520,7 +5549,8 @@ match a.b:
     assert "def __new__(_coconut_cls, cls=1):" in parse("data D(cls=1)", "lenient")
     # a data type with a starred field is the tuple of its other fields followed by the starred field's elements, which
     #  no NamedTuple is, so type checkers see its fields as coming from a tuple class that declares them itself (see
-    #  test_starred_data_type_checks in main_test.py for the type checking itself), while what runs is unchanged
+    #  test_starred_data_type_checks in main_test.py for the type checking itself), while what runs is a NamedTuple whose
+    #  property for the starred field gets all of its elements
     assert """if TYPE_CHECKING:
     class _coconut_data_fields_D(_coconut.typing.Tuple['int', 'str', _coconut.typing.Unpack[_coconut.typing.Tuple['float', ...]]], _coconut.data_fields):
         __match_args__ = ('a', 'b')
@@ -5537,6 +5567,7 @@ match a.b:
             raise _coconut.NotImplementedError()
 else:
     _coconut_data_fields_D = _coconut.typing.NamedTuple("D", [("a", 'int'), ("b", 'str'), ("rest", '_coconut.typing.Tuple[float, ...]')])
+    _coconut_data_fields_D.rest = _coconut.data_star_field_getter(2, "rest")
 class D(_coconut_data_fields_D):
     __slots__ = ()
     _coconut_is_data = True
@@ -5556,6 +5587,7 @@ class D(_coconut_data_fields_D):
             raise _coconut.NotImplementedError()
 else:
     _coconut_data_fields_S = _coconut.collections.namedtuple("S", ('xs',))
+    _coconut_data_fields_S.xs = _coconut.data_star_field_getter(0, "xs")
 class S(_coconut_data_fields_S):
 """ in parse("data S(*xs)", "lenient")
     assert "class _coconut_data_fields_V(_coconut.typing.Tuple['_coconut.typing.Any', _coconut.typing.Unpack[_coconut.typing.Tuple['_coconut.typing.Any', ...]]], _coconut.data_fields):\n        __match_args__ = ('a',)\n        def __new__(cls, a: '_coconut.typing.Any', *rest: '_coconut.typing.Any'):" in parse("data V(a, *rest)", "lenient")
@@ -5571,10 +5603,12 @@ class S(_coconut_data_fields_S):
     assert """else:
     class _coconut_data_fields_G(_coconut.typing.NamedTuple("G", [("a", 'int'), ("rest", '_coconut.typing.Tuple[_coconut_typevar_A_0, ...]')]), _coconut.typing.Generic[_coconut_typevar_A_0]):
         __slots__ = ()
+    _coconut_data_fields_G.rest = _coconut.data_star_field_getter(1, "rest")
 class G(_coconut_data_fields_G[_coconut_typevar_A_0], _coconut.typing.Generic[_coconut_typevar_A_0]):
 """ in starred_generic_data, starred_generic_data
     assert """else:
     _coconut_data_fields_U = _coconut.collections.namedtuple("U", ('xs',))
+    _coconut_data_fields_U.xs = _coconut.data_star_field_getter(0, "xs")
 class U(_coconut_data_fields_U, _coconut.typing.Generic[_coconut_typevar_A_0]):
 """ in parse("data U[A](*xs)", "lenient")
     # (a pattern-matching data type's star pattern is just a field)
@@ -5606,6 +5640,7 @@ class U(_coconut_data_fields_U, _coconut.typing.Generic[_coconut_typevar_A_0]):
             return self[1:]
 else:
     _coconut_data_fields_C = _coconut.typing.NamedTuple("C", [("cls", 'int'), ("count", '_coconut.typing.Tuple[str, ...]')])
+    _coconut_data_fields_C.count = _coconut.data_star_field_getter(1, "count")
 class C(_coconut_data_fields_C, _coconut.object):
 """ in parse("data C(cls: int, *count: str)", "lenient")
     # an object base class at the end of those that a data type is given goes after everything that Coconut adds, and is left out
@@ -5842,7 +5877,7 @@ x = _coconut_where_a_0, _coconut_where_b_0, _coconut_where_c_0""" in where_submo
     assert '{"_coconut_where_T_0": lambda: _coconut_where_T_0}' in parse("def g():\n    return f where:\n        class T\n        def f(x: T) = x", "sys")
     assert """("a", '_coconut_where_T_0')""" in parse("y = D where:\n    class T\n    data D(a: \"T\")", "sys")
     # (and what else says what a name was, like the errors for pattern-matching functions, still does)
-    assert "'match def f([x]) = x', _coconut_match_args)" in parse("y = f([1]) where:\n    match def f([x]) = x", "sys")
+    assert "'match def f([x]) = x', _coconut_match_args, _coconut_match_kwargs)" in parse("y = f([1]) where:\n    match def f([x]) = x", "sys")
     # nonlocal reaches the variables of a where statement at the top level of a module, where they're globals
     where_nonlocal_compiled = parse("def f():\n    y = 1\n    x = g() where:\n        z = 2\n        def g():\n            nonlocal y, z\n            y = z = 3\n    return x", "sys")
     assert "nonlocal y, _coconut_where_z_0" in where_nonlocal_compiled, where_nonlocal_compiled
@@ -5944,7 +5979,7 @@ def f(v):
     # and each case of a case def, as well as the code around them
     case_def_line_numbers_out = parse("case def g:\n    case(0) = 1\n\n    case(_) = 2\nw = [\n    1]\n", "lenient")
     assert "if not _coconut_match_check_0:  #4 (line in Coconut source)" in case_def_line_numbers_out, case_def_line_numbers_out
-    assert "raise _coconut_FunctionMatchError('case def g:', _coconut_match_args)  #1 (line in Coconut source)" in case_def_line_numbers_out, case_def_line_numbers_out
+    assert "raise _coconut_FunctionMatchError('case def g:', _coconut_match_args, _coconut_match_kwargs)  #1 (line in Coconut source)" in case_def_line_numbers_out, case_def_line_numbers_out
     assert "w = [  #5 (line in Coconut source)\n    1,]  #6 (line in Coconut source)" in case_def_line_numbers_out, case_def_line_numbers_out
     # (and a type: ignore never ends up on a line of its own)
     assert not re.search(r"^\s*# type: ignore", parse("class H:\n    pass\ndef H.m(self, x):\n    return x\ndef H.n(self) = 1  # type: ignore\n", "lenient"), re.M)
@@ -6035,10 +6070,10 @@ def f(v):
     match_def_line_numbers_out = parse('match def f(0):\n    """doc"""\n    return (\n        1)\n\n@ident\n# c\nmatch data M(int() as y)\nz = 1\n', "lenient")
     for expected in (
         "    _coconut_FunctionMatchError = _coconut_get_function_match_error() if _coconut_pattern_calls else _coconut_MatchError  #1 (line in Coconut source)",
-        "        raise _coconut_FunctionMatchError('match def f(0):', _coconut_match_args)  #1 (line in Coconut source)",
+        "        raise _coconut_FunctionMatchError('match def f(0):', _coconut_match_args, _coconut_match_kwargs)  #1 (line in Coconut source)",
         "    return (  #3 (line in Coconut source)\n        1)  #4 (line in Coconut source)\n",
         "    __slots__ = ()  #8 (line in Coconut source)",
-        "            raise _coconut_FunctionMatchError('match data M(int() as y)', _coconut_match_args)  #8 (line in Coconut source)",
+        "            raise _coconut_FunctionMatchError('match data M(int() as y)', _coconut_match_args, _coconut_match_kwargs)  #8 (line in Coconut source)",
         "z = 1  #9 (line in Coconut source)",
     ):
         assert expected in match_def_line_numbers_out, (expected, match_def_line_numbers_out)
@@ -6099,6 +6134,22 @@ def f(v):
         exec(parse("class SingleConstraint[T: (int,)]: pass", "exec"), single_constraint_vars)
         single_constraint_T = single_constraint_vars["SingleConstraint"].__parameters__[0]
         assert len(single_constraint_T.__constraints__) == 1 and single_constraint_T.__bound__ is None, (single_constraint_T.__constraints__, single_constraint_T.__bound__)
+        #  (even when what's compiled for older Pythons runs on 3.12+, where a TypeVar's constraints can't be set)
+        setup(line_numbers=False)
+        single_constraint_vars = {"__name__": "single_constraint_mod"}
+        exec(parse("""
+class SingleConstraint[T: (int,) = int]: pass
+def f[T: (int,)](x: T) -> T = x
+type L[T: (int,)] = list[T]
+class A:
+    def f[T: (int,)](self, x: T) -> T = x
+        """, "exec"), single_constraint_vars)
+        single_constraint_T = single_constraint_vars["SingleConstraint"].__parameters__[0]
+        assert len(single_constraint_T.__constraints__) == 1 and single_constraint_T.__bound__ is None, (single_constraint_T.__constraints__, single_constraint_T.__bound__)
+        assert single_constraint_T.__module__ == "single_constraint_mod", single_constraint_T.__module__
+        assert single_constraint_vars["f"](1) == 1 == single_constraint_vars["A"]().f(1)
+        assert len(single_constraint_vars["L"].__type_params__[0].__constraints__) == 1
+        setup(line_numbers=False, target="sys")
         # the variants of a decorated union inherit from what its decorators return, which is what its name is bound to
         #  (this can't be in the main tests, since a decorator that returns a new class can't be typed as returning its argument)
         replaced_union_vars: dict = {}
@@ -6817,6 +6868,85 @@ def f[T](x):
     with collect_warnings() as collected:
         parse("try:\n    pass\nexcept ValueError, err if err.args:\n    pass\n")
     assert "use 'except E as err:'" in collected[0].bare_message, collected
+    # names that only the pattern of a matches test binds, which aren't defined outside of it
+    matches_setup = "data P(a)\nx = P(1)\nxs = [x]\n"
+    for matches_code, undefined_names in (
+        ("print(a if x matches P(a) else 0)", ["a"]),
+        ("if x matches P(a):\n    print(a)", ["a"]),
+        ("if x not matches P(a):\n    print(x)\nelse:\n    print(a)", ["a"]),
+        ("while x matches P(a) and a > 1: pass", ["a"]),
+        ("def f(x) = a if x matches P(a) else 0\nprint(f)", ["a"]),
+        ("def f(x):\n    if x matches P(a):\n        return () => a\nprint(f)", ["a"]),
+        ("print([a for x in xs if x matches P(a)])", ["a"]),
+        ("print(xs |> map$(x => a if x matches P(a) else 0))", ["a"]),
+        ("print(xs |> map$(def x => a if x matches P(a) else 0))", ["a"]),
+        ("print(xs |> filter$(=> _ matches P(a)))\nprint(a)", ["a"]),
+        ("print(f'{a if x matches P(a) else 0}', f'{x matches P(b)}{b}')", ["a", "b"]),
+        ("print(x matches [a, *b] | (*b, a), a, b)", ["a", "b"]),
+        ("print(x matches {'k': a, **b}, a, b)", ["a", "b"]),
+        ("print(x matches (P(_) as a), a, x matches 'k' + b, b)", ["a", "b"]),
+        # (another pattern on the same line can't see them either)
+        ("print(x matches P(a) and x matches P(==a))", ["a"]),
+        ("print(x matches ((y => y matches P(a)) -> True), a)", ["a"]),
+        ("print(x matches ((y => a if y matches P(a) else 0) -> True))", ["a"]),
+        ("match x:\n    case P(y) if y matches P(a):\n        print(a)", ["a"]),
+        ("case def f:\n    case(y if y matches P(a)) = a\n    case(_) = 0\nprint(f)", ["a"]),
+        # (even in a method of a data type with a field of that name)
+        ("data Q(a):\n    def f(self, other) = a if other matches Q(a) else 0", ["a"]),
+        # (what's assigned in another function doesn't count)
+        ("def f() =\n    a = 1\n    a\nprint(f, a if x matches P(a) else 0)", ["a"]),
+        ("print([y for P(y) in xs if y matches P(a)], a)", ["a"]),
+    ):
+        with collect_warnings() as collected:
+            parse(matches_setup + matches_code + "\n")
+        assert [warn.bare_message for warn in collected] == [
+            f"found undefined name '{name}' (a 'matches' pattern only tests a value, so the names that it binds, like this '{name}', stay inside of it; to use them, use 'match <pattern> in <value>:' or a match expression instead) (add '# NOQA' to suppress)"
+            for name in undefined_names
+        ], (matches_code, collected)
+    for matches_code in (
+        # (what's in the pattern can use them)
+        "print(x matches (a, ==a))",
+        "print(x matches (a, (=> a) -> b, ==b), x matches (a, (def => a) -> _))",
+        "print(x matches (a, ==f'{a}{(=> a)()}'), f'{x matches (a, ==a)}')",
+        "print(x matches (a, [y for y in xs if y == a] -> _), [y => y matches (a, ==a) for x in xs])  # NOQA",
+        "print(x matches (a, (y => y matches P(==a)) -> True), x matches ((y => y matches (a, ==a)) -> True))",
+        "f = x => x matches (\n    a,\n    (=> a) -> _,  # c\n)\nprint(f)",
+        # (and something else defines the name)
+        "a = 1\nprint(a if x matches P(a) else 0)",
+        "def f(x) = a if x matches P(a) else 0\na = 1\nprint(f)",
+        "def f(a) = a if x matches P(a) else 0\nprint(f)",
+        "print(x matches P(a))\nmatch P(a) in x: print(a)",
+        "print(x matches P(a))\ndef a() = 1\nprint(a)",
+        "print(x matches P(a))\ntype a = int\nprint(a)",
+        "print(x matches P(a))\nimport a\nprint(a)",
+        "for a in xs: print(a, x matches P(a))",
+        "print([a for a in xs if x matches P(a)], (a => a if x matches P(a) else 0), (def a => a if x matches P(a) else 0))",
+        "def f(x):\n    global a\n    a = x\nprint(f, a if x matches P(a) else 0)",
+        "case def f:\n    case(y if y matches P(a)) = 1\n    case(a) = a\nprint(f)",
+        "print(a if x matches P(a) else 0)  # NOQA",
+        "print(\\a if x matches P(a) else 0)",
+    ):
+        with collect_warnings() as collected:
+            parse(matches_setup + matches_code + "\n")
+        assert not collected, (matches_code, collected)
+    # (nor are those that the pattern of a comprehension binds outside of that comprehension)
+    for match_comp_code, undefined_names in (
+        ("print([a for P(a) in xs], a)", ["a"]),
+        ("print([a for P(a) in xs])\nprint([x for x in xs if x == a])", ["a"]),
+        ("def f(xs) = [a for P(a) in xs] :: [a]\nprint(f)", ["a"]),
+        ("print([a for P(a) in xs if a for P(b) in xs if a == b], {a: b for (P(a) and P(b)) in xs})", []),
+        ("print([[(a, b) for P(b) in xs] for P(a) in xs], [(a, b) for P(a) in xs for P(b and ==a) in xs])", []),
+        ("print([(=> a + _) for P(a) in xs], [(def x => a + x) for P(a) in xs])  # NOQA", []),
+        ("print(f'{[a for P(a) in xs]}{[f\"{a}\" for P(a) in xs]}')", []),
+        ("print([type a[0] for P(a) in xs], [*(a, a) for P(a) in xs], (|a for P(a) in xs|))", []),
+        ("print([a for (a, (=> a) -> b, ==b) in xs])", []),
+    ):
+        with collect_warnings() as collected:
+            parse(matches_setup + match_comp_code + "\n")
+        assert [warn.bare_message for warn in collected] == [
+            f"found undefined name '{name}' (use explicit '\\{name}' syntax to bypass) (add '# NOQA' to suppress)"
+            for name in undefined_names
+        ], (match_comp_code, collected)
     with collect_warnings() as collected:
         parse("xs = [1]\nys = map((+ 1), xs)\nzs = xs |> map$((* 2))\n")
     assert len(collected) == 2, collected
@@ -7219,7 +7349,8 @@ def f[T](x):
             (["x: int, *, key: int", "x: int, y: int"], "x", "this case can't match any call that the type(...) signatures allow, since one requires the keyword argument 'key', which this case doesn't take; another takes 2 positional arguments (this case takes 1)"),
             ([], "x, y, z", None),
         ):
-            if case_args_target != "2.7" or "*, " not in "".join(sig_args):
+            # (Python 2 has no keyword-only arguments)
+            if "*, " not in "".join(sig_args) or case_args_target != "2.7" and (case_args_target != "sys" or sys.version_info >= (3,)):
                 assert case_args_warnings(sig_args, case_args) == ([] if case_args_message is None else [case_args_message + " (add '# NOQA' to suppress)"]), (case_args_target, sig_args, case_args)
     setup(line_numbers=False, target="sys")
 
@@ -8501,6 +8632,83 @@ def test_first_match_closes() -> bool:
     return True
 
 
+def test_nested_parses() -> bool:
+    """Check that how many parses nested code takes grows with how deeply it's nested, rather than exponentially."""
+    from coconut._pyparsing import ParserElement
+    class CountedStats(list):
+        """The packrat cache's (hits, misses), which also counts all the misses, including those from before it was reset."""
+        parses = 0
+        def __setitem__(self, i, value):
+            if i == 1 and value > self[i]:
+                self.parses += value - self[i]
+            list.__setitem__(self, i, value)
+
+    def nest_in(template, inside, depth):
+        for _ in range(depth):
+            inside = template.replace("@", inside)
+        return inside
+
+    def parses_in(code, valid):
+        """Get how many parses it takes to parse code."""
+        old_stats = ParserElement.packrat_cache_stats
+        ParserElement.packrat_cache_stats = stats = CountedStats([0, 0])
+        try:
+            with collect_warnings():
+                if valid:
+                    assert parse(code, "block")
+                else:
+                    assert_raises(-> parse(code, "block"), CoconutParseError)
+        finally:
+            ParserElement.packrat_cache_stats = old_stats
+        assert stats.parses, code
+        return stats.parses
+
+    setup(line_numbers=False, target="sys")
+    for template in (
+        # calls in tail position with pattern-matching lambdas in them, whose compiled code has comprehensions and strings in it
+        "i(def ((r, s)) => @)",
+        "(def ((r, s)) => (@))",
+        # every kind of comprehension, along with everything else that starts with the same bracket
+        "[@ for a in b]",
+        "[@ for Some(a) in b]",
+        "[a for a in @]",
+        "{@ for a in b}",
+        "{a: @ for a in b}",
+        "{a: @ for Some(a) in b}",
+        "f(@ for a in b)",
+        "(|@ for a in b|)",
+        "f(a, *[(@) for a in b])",
+        # statement lambdas, whose bodies could start with the target or pattern of an assignment
+        "f(def (a) => [@ for b in c])",
+        "f(def (a) -> (b -> @))",
+        "f(def (a) => b = 1; (c => @))",
+        "f(def (a) -> [b] = (c -> @); b)",
+        "f(def (a) -> int => @)",
+        # brackets that aren't comprehensions, but which are in one
+        "([(@)])",
+        "f(@)",
+        "{@}",
+        "{a: @}",
+        "(|@|)",
+        # named tuples, which start like the parameters of a lambda do
+        "(a=@)",
+        "(a=1, b=@)",
+        # partials whose operands are compiled again to check their precedence
+        "(. |> f$(@) |> g)",
+        "(@ or a == .)",
+    ):
+        for statement in ("x = @", "def f() = i(@)", "x = [@ for y in z]"):
+            for inside in ("x", ".p", "x +"):
+                shallow, deep = [
+                    statement.replace("@", nest_in(template, inside, depth)) |> parses_in$(?, valid=inside != "x +")
+                    for depth in (2, 6)
+                ]
+                # (three times as deep takes at most nine times as long when it's quadratic, but, even if it only takes twice as
+                #  long for each level, sixteen times as long when it's exponential)
+                assert deep < 9 * shallow, (template, statement, inside, shallow, deep)
+    return True
+
+
 def test_f_strings() -> bool:
     """Check that f-strings compile to f-strings wherever what's in them can be in one on the target, and that they evaluate
     to the same thing on every target."""
@@ -9259,6 +9467,10 @@ z = f(x) + (
 
 def test_typecheck_messages() -> bool:
     from coconut.typecheck_messages import clean_message, is_internal_note, mentions_internals
+    def no_match_args(cls) = (
+        f' (positional arguments in a class pattern match the attributes that the class lists in "__match_args__", and "{cls}" doesn\'t list any,'
+        + f' so match its attributes by name instead, as in "{cls}(attr=pattern)")'
+    )
     def never_matches(cls) = (
         f"data pattern '{cls}(...)' never matches, since it leaves out fields of '{cls}' without defaults or has too many positional patterns"
         + f" (data patterns match all of the data type's fields; use 'class {cls}()' or '{cls}(*_)' to only check the type)"
@@ -9382,7 +9594,21 @@ def test_typecheck_messages() -> bool:
             '"UnionType[Lit, Neg[int]]" has no attribute "lit"  [attr-defined]',
             '"UnionType[Lit, Neg[int]]" has no attribute "lit" (type checkers see a union as the Union of its variants, so if this is one, access "lit" through one of its variants instead)  [attr-defined]',
         ),
+        # (as are positional arguments in a pattern for a class with no __match_args__)
+        (
+            'Too many positional patterns for class "date"; expected 0 but received 1',
+            'Too many positional patterns for class "date"; expected 0 but received 1' + no_match_args("date"),
+        ),
+        (
+            'Class "datetime.date" doesn\'t define "__match_args__"  [misc]',
+            'Class "datetime.date" doesn\'t define "__match_args__"' + no_match_args("date") + "  [misc]",
+        ),
+        (
+            'Class "some.long.module.Plain" doesn\'t define\n"__match_args__"',
+            'Class "some.long.module.Plain" doesn\'t define\n"__match_args__"' + no_match_args("Plain"),
+        ),
         # (anything else is left alone)
+        ('Too many positional patterns for class "Point"; expected 2 but received 3', 'Too many positional patterns for class "Point"; expected 2 but received 3'),
         ('Cannot access attribute "x" for class "int"', 'Cannot access attribute "x" for class "int"'),
         ('Argument of type "Literal[\'a\']" cannot be assigned to parameter "x" of type "int" in function "inc"', 'Argument of type "Literal[\'a\']" cannot be assigned to parameter "x" of type "int" in function "inc"'),
         ('"is_coconut_file" is not defined', '"is_coconut_file" is not defined'),
@@ -9776,6 +10002,50 @@ xs = [_coconut.Annotated['t', _coconut_type_expr_0, t] for t in (int, str)]
     assert warnings_of("x = type Xyzzy?")[0] == ["found undefined name 'Xyzzy' (use explicit '\\Xyzzy' syntax to bypass) (add '# NOQA' to suppress)"]
     setup(line_numbers=False, target="3.12", strict=True)
     assert parse_with_state("from os import sep\nx = type sep")
+    if sys.version_info >= (3, 7):
+        # annotations that use &: can be evaluated when compiled for older Pythons too, where they're in strings (or, for the
+        #  universal target, in type comments, which only leaves those of variables and fields)
+        for intersect_target in (None, "3", "3.6", "sys"):
+            setup(line_numbers=False, target=intersect_target)
+            intersect_vars: dict = {"__name__": "intersect_mod"}
+            # (without dont_inherit, this code's own "from __future__ import annotations" would apply to it too)
+            exec(compile(parse("""
+from typing import Protocol
+class X(Protocol):
+    x: int
+class Y(Protocol):
+    y: int
+def f(xy: X &: Y, *args: X &: Y) -> X &: Y = xy
+class A:
+    xy: X &: Y
+    def g(self, xy: X &: Y): pass
+data D(xy: X &: Y)
+def make():
+    def f(xy: X &: Y): pass
+    class A:
+        xy: X &: Y
+        def g(self, xy: X &: Y): pass
+    data D(xy: X &: Y)
+    return f, A, A.g, D
+annotated = (f, A, A.g, D) + make()
+            """, "exec"), "<intersect>", "exec", dont_inherit=True), intersect_vars)
+            for obj in intersect_vars["annotated"]:
+                annotations = dict(obj.__annotations__)
+                if intersect_target is not None or isinstance(obj, type):
+                    assert annotations, (intersect_target, obj)
+                for annotation in annotations.values():
+                    assert annotation.__bases__[:2] == (intersect_vars["X"], intersect_vars["Y"]), (intersect_target, obj, annotations)
+        #  (but only if what they use is defined, which isn't necessary for what's in a string)
+        for later_target in (None, "3", "3.6"):
+            setup(line_numbers=False, target=later_target)
+            later_code = parse("def f(xy: A &: B) = xy\nclass C:\n    xy: A &: B\nclass A\nclass B\n", "exec")
+            later_vars: dict = {}
+            exec(later_code, later_vars)
+            assert later_vars["f"](1) == 1
+            #  (and type checkers only see one definition of the class that &: needs)
+            later_seen = re.sub(r"if not TYPE_CHECKING:\n\s*try:\n\s*class ", "", later_code)
+            for i in range(2):
+                assert later_seen.count(f"class _coconut_protocol_intersection_{i}(") == 1, later_code
     # tail calls after a type that's evaluated later aren't turned into a loop, which would change what the type evaluates to
     setup(line_numbers=False, target="3.12")
     for target in ("3.11", "3.12"):
@@ -10159,6 +10429,7 @@ def test_extras() -> bool:
     assert test_first_match_closes() is True
     assert test_lazy_regex() is True
     if not SKIP_API_TESTS:
+        assert test_nested_parses() is True
         assert test_f_strings() is True
         assert test_f_string_exprs() is True
         assert test_annotations_in_threads() is True

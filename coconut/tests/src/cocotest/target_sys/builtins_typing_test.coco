@@ -15,7 +15,9 @@ things like `x == 1` narrows the type of x.
 
 import array
 import collections
+import functools
 import types
+from datetime import date
 
 # (these are used in annotations, which aren't wrapped in strings with --no-wrap, so they have to exist at runtime)
 from typing import (
@@ -132,8 +134,34 @@ class NamedParamOps:
     def __lshift__(self, lshift_arg: int) -> str = "<<"
     def __rshift__(self, rshift_arg: int) -> str = ">>"
     def __matmul__(self, matmul_arg: int) -> str = "@"
+    def __lt__(self, lt_arg: int) -> str = "<"
+    def __le__(self, le_arg: int) -> str = "<="
+    def __gt__(self, gt_arg: int) -> str = ">"
+    def __ge__(self, ge_arg: int) -> str = ">="
     def __neg__(self) -> str = "-"
     def __iter_getitem__(self, at: int) -> str = "$[]"
+
+# (the operator Protocols of comparisons are what to use for anything that can be sorted)
+@functools.total_ordering
+class BySize:
+    def __init__(self, *items: object) -> None:
+        self.items = items
+    def __lt__(self, other: "BySize") -> bool = len(self.items) < len(other.items)
+    def __eq__(self, other: object) -> bool = isinstance(other, BySize) and len(self.items) == len(other.items)
+
+def smallest[T <: (<)](xs: T[]) -> T = min(xs)
+def largest[T <: (>)](xs: T[]) -> T = max(xs)
+def largest_by_lt[T <: (<)](xs: T[]) -> T = xs |> sorted$(reverse=True) |> .[0]
+def sort_on[T, K <: (<)](xs: T$[], func: T -> K) -> list[T] = sorted(xs, key=func)
+def clamped[T <: (<=) &: (>=)](x: T, lo: T, hi: T) -> T = lo if x <= lo else hi if x >= hi else x
+type Summable = (<) &: (+)
+def sum_up_to[T <: Summable](xs: T[], limit: T) -> T:
+    total = xs[0]
+    for x in xs[1:]:
+        if limit < total + x:
+            break
+        total += x
+    return total
 
 # (an __fmap__ that isn't generic only takes functions that return what it wants, or a subtype of it)
 class FloatBox:
@@ -525,6 +553,19 @@ def keyword_and_rest(toks: Tuple[str, ...]) -> (str; int) = match toks:
     case ("let" | "var" as keyword,) + rest = keyword, len(rest)
     case rest + (_, ";" or ".") = "end", len(rest)
     case _ = "", 0
+
+# (or that the second item is only 0 where the first alternative matches)
+data ZeroAnd(pair)
+def beside_zero(x) -> Any:
+    match ((s, 0) or (0, s), 1) in x:
+        return s.upper()
+    match {"k": (s, 0) or (0, s)} in x:
+        return s.upper()
+    match ZeroAnd((s, 0) or (0, s)) in x:
+        return s.upper()
+    match [(s, 0) or (0, s) or {"s": s}] + rest in x:
+        return s.upper(), rest
+    return None
 
 def count_figs(figs: frozendict[str, Fig]) -> int = len(figs)
 
@@ -1215,6 +1256,7 @@ def match_narrowing_test() -> bool:
     assert matched_sizes(Circ(1), {"a": 1}, [2, 3], FigHolder(Rect(5, 6)), Box(7)) == [1, 1, 1, 2, 5, 7, 4]
     assert matched_sizes(Rect(8, 9), {"b": 1}, 2, FigHolder(None), 7) == [0, 8, 0, 2, 1, 2, 4] and matched_sizes(Dot(), None, None, FigHolder(None), 7) == []
     assert copy_dict({"a": 1}) == {"a": 1}
+    assert [beside_zero(x) for x in (((0, "a"), 1), {"k": ("b", 0)}, ZeroAnd((0, "c")), [{"s": "d"}, 2], 0)] == ["A", "B", "C", ("D", [2]), None]
     assert [keyword_and_rest(toks) for toks in (("let", "x"), ("x", "y", "."), ("x",), ())] == [("let", 1), ("end", 1), ("", 0), ("", 0)]
     # a frozendict can't change, so its values can be of any more specific type
     circs: frozendict[str, Circ] = frozendict(a=Circ(1))
@@ -1518,7 +1560,7 @@ def syntax_typing_test() -> bool:
         assert_type((1 / .)(2), float)
         assert_type([1, 2] |> map$(10 - .) |> list, List[int])
         assert_type([1, 2] |> filter$(1 < .) |> list, List[int])
-    import functools, pickle
+    import pickle
     assert (1 < .)(2) and (10 - .)(3) == 7 and (1 / .)(2) == 0.5 and [1, 2] |> map$(10 - .) |> list == [9, 8]
     assert [1, 2] |> filter$(1 < .) |> list == [2] and (1 < .) `isinstance` functools.partial
     assert pickle.loads(pickle.dumps((10 - .)))(3) == 7
@@ -1807,8 +1849,39 @@ def syntax_typing_test() -> bool:
         named_param_lshift: (<<)[NamedParamOps, int, str] = NamedParamOps()
         named_param_rshift: (>>)[NamedParamOps, int, str] = NamedParamOps()
         named_param_matmul: (@)[NamedParamOps, int, str] = NamedParamOps()
+        named_param_lt: (<)[NamedParamOps, int, str] = NamedParamOps()
+        named_param_le: (<=)[NamedParamOps, int, str] = NamedParamOps()
+        named_param_gt: (>)[NamedParamOps, int, str] = NamedParamOps()
+        named_param_ge: (>=)[NamedParamOps, int, str] = NamedParamOps()
         assert_type(NamedParamOps()$[0], str)
     assert NamedParamOps()$[0] == "$[]"
+    if TYPE_CHECKING:
+        assert_type(smallest([2, 1]), int)
+        assert_type(smallest(["b", "a"]), str)
+        assert_type(smallest([(1, "b"), (1, "a")]), Tuple[int, str])
+        assert_type(smallest([date(2020, 1, 2)]), date)
+        assert_type(smallest([BySize(1), BySize()]), BySize)
+        assert_type(smallest([Cents(2), Cents(1)]).total, int)
+        assert_type(largest([1.5, 2.5]), float)
+        assert_type(largest_by_lt([BySize(1), BySize()]), BySize)
+        assert_type(sort_on([{1: 2}, {}], len), List[Dict[int, int]])
+        assert_type(clamped("b", "c", "d"), str)
+        assert_type(sum_up_to([1, 2, 3], 4), int)
+        assert_type(sum_up_to(["a", "b"], "c"), str)
+        not_less: (<) = object()  # type: ignore[assignment]
+        not_less_or_equal: (<=) = 1j  # type: ignore[assignment]
+        not_greater: (>) = None  # type: ignore[assignment]
+        not_greater_or_equal: (>=) = len  # type: ignore[assignment]
+        smallest([1, None])  # type: ignore[type-var]
+        sort_on([1, 2], x -> {x: x})  # type: ignore
+        sum_up_to([{1}, {2}], {3})  # type: ignore[type-var]
+    assert smallest([2, 1]) == 1 and smallest([(1, "b"), (1, "a")]) == (1, "a")
+    assert smallest([date(2020, 1, 2), date(2020, 1, 1)]) == date(2020, 1, 1)
+    assert smallest([BySize(1), BySize()]).items == () and largest_by_lt([BySize(), BySize(1)]).items == (1,)
+    assert smallest([Cents(2), Cents(1)]) == Cents(1) and largest([1.5, 2.5]) == 2.5
+    assert sort_on(["ccc", "a", "bb"], len) == ["a", "bb", "ccc"]
+    assert clamped("b", "c", "d") == "c" and clamped(3, 1, 2) == 2 and clamped(1.5, 1, 2) == 1.5
+    assert sum_up_to([1, 2, 3], 4) == 3 and sum_up_to(["a", "b"], "c") == "ab"
 
     # partials of map, filter, starmap, and scan are still functools.partials at runtime (without --use-mypy-types, i.e.
     #  when not compiling for MyPy, type checkers give them types that check their function against the iterables each

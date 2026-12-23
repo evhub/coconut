@@ -257,7 +257,7 @@ class MatchError(Exception):
     max_val_repr_len: int
     pattern: _t.Optional[_t.Text]
     value: _t.Any
-    def __init__(self, pattern: _t.Optional[_t.Text] = None, value: _t.Any = None) -> None: ...
+    def __init__(self, pattern: _t.Optional[_t.Text] = None, value: _t.Any = None, _unmatched_kwargs: _t.Iterable[_t.Text] = ()) -> None: ...
     @property
     def message(self) -> _t.Text: ...
 _coconut_MatchError = MatchError
@@ -3043,7 +3043,7 @@ def _coconut_match_fields(
     item: _t.Any,
     cls: _t.Type[__coconut._DefaultedDataType],
     cls_name: _t.Text,
-    num_pos: int,
+    num_pos: _t.Literal[0],
 ) -> _t.Tuple[_t.Any, ...]: ...
 @_t.overload
 def _coconut_match_fields(
@@ -3912,4 +3912,44 @@ class _coconut_SupportsInv(_t.Protocol, _t.Generic[_Tco, _Vco]):
                 raise NotImplementedError(...)
     """
     def __invert__(self: _Tco) -> _Vco:  # pyright: ignore[reportGeneralTypeIssues]
+        raise NotImplementedError
+
+class _coconut_SupportsLt(_t.Protocol, _t.Generic[_Tco, _Ucontra, _Vco]):
+    """Coconut (<) Protocol. Equivalent to:
+
+        class SupportsLt[T, U, V](Protocol):
+            def __lt__(self: T, other: U) -> V:
+                raise NotImplementedError(...)
+    """
+    def __lt__(self: _Tco, other: _Ucontra, /) -> _Vco:  # pyright: ignore[reportGeneralTypeIssues]
+        raise NotImplementedError
+
+class _coconut_SupportsLe(_t.Protocol, _t.Generic[_Tco, _Ucontra, _Vco]):
+    """Coconut (<=) Protocol. Equivalent to:
+
+        class SupportsLe[T, U, V](Protocol):
+            def __le__(self: T, other: U) -> V:
+                raise NotImplementedError(...)
+    """
+    def __le__(self: _Tco, other: _Ucontra, /) -> _Vco:  # pyright: ignore[reportGeneralTypeIssues]
+        raise NotImplementedError
+
+class _coconut_SupportsGt(_t.Protocol, _t.Generic[_Tco, _Ucontra, _Vco]):
+    """Coconut (>) Protocol. Equivalent to:
+
+        class SupportsGt[T, U, V](Protocol):
+            def __gt__(self: T, other: U) -> V:
+                raise NotImplementedError(...)
+    """
+    def __gt__(self: _Tco, other: _Ucontra, /) -> _Vco:  # pyright: ignore[reportGeneralTypeIssues]
+        raise NotImplementedError
+
+class _coconut_SupportsGe(_t.Protocol, _t.Generic[_Tco, _Ucontra, _Vco]):
+    """Coconut (>=) Protocol. Equivalent to:
+
+        class SupportsGe[T, U, V](Protocol):
+            def __ge__(self: T, other: U) -> V:
+                raise NotImplementedError(...)
+    """
+    def __ge__(self: _Tco, other: _Ucontra, /) -> _Vco:  # pyright: ignore[reportGeneralTypeIssues]
         raise NotImplementedError
