@@ -2845,6 +2845,17 @@ found undefined name 'न\u094dx' (use explicit '\\न\u094dx' syntax to bypass)
         # (so the defaults of a data type's fields have to get the ones of a class body that it's in from outside of it)
         in_class_body = parse_f_str('class A:\n    print(f"{(x := 1)}")\n    data B(y=x)\n')
         assert "_coconut_data_default_x_0" in in_class_body, in_class_body
+    # (as do those in the base classes and keyword arguments of a class, which can still use its type parameters)
+    setup(line_numbers=False, strict=True, target="3.8")
+    for bases_src in (
+        "class A((y := object)): pass\nprint(y)",
+        "class C:\n    class D[T](list[T], metaclass=(y := type)): pass\n    z = y",
+        "def f():\n    data D[T](x: T) from (y := list)[T]\n    return y",
+        "union U[T] from (y := list)[T]:\n    match data D(int(x)) from (z := object)\n    class E((w := object))\nprint(y, z, w)",
+    ):
+        assert parse(bases_src, "lenient"), bases_src
+    assert_raises(-> parse("class A(object if (y := int) else int):\n    x = 1\nprint(y, x)", "lenient"), CoconutStyleError, err_has="undefined name 'x'")
+    assert_raises(-> parse("class A((y => y)(int)): pass\nprint(y)", "lenient"), CoconutStyleError, err_has="undefined name 'y'")
     setup(line_numbers=False, strict=True)
 
     # forward references shouldn't hide actual errors later in the file
@@ -4713,6 +4724,9 @@ found undefined name 'न\u094dx' (use explicit '\\न\u094dx' syntax to bypass)
         ("union Shape:\n    data Circle[T](r: T)\n", "a union's variants can't have type parameters of their own (give them to the union, whose type parameters all of its variants share) (line 2)"),
         ("union Shape:\n    match data Circle[T](int(r))\n", "a union's variants can't have type parameters of their own (give them to the union, whose type parameters all of its variants share) (line 2)"),
         ("union Shape:\n    class Blob[T]:\n        pass\n", "a union's variants can't have type parameters of their own (give them to the union, whose type parameters all of its variants share) (line 2)"),
+        ("union Shape from Base, Mixin:\n    data Circle(r) from Mixin, Base\n", "'Circle' lists its base class 'Mixin' before 'Base', but the union 'Shape' that it's in has them in the opposite order, so there's no order that it could inherit from them in (list them in the same order in both) (line 2)"),
+        ("union Shape from Base, Mixin:\n    @ident\n    class Circle(Mixin, Other, Base)\n", "'Circle' lists its base class 'Mixin' before 'Base', but the union 'Shape' that it's in has them in the opposite order, so there's no order that it could inherit from them in (list them in the same order in both) (line 3)"),
+        ("union Shape from Base, Mixin:\n    union Polygon from Other:\n        union Quad from Mixin:\n            data Rect(w, h)\n        union Star from Mixin, Other:\n            data Pentagram(r)\n", "'Star' lists its base class 'Mixin' before 'Other', but the union 'Polygon' that it's in has them in the opposite order, so there's no order that it could inherit from them in (list them in the same order in both) (line 5)"),
         ("union Shape:\n    data Circle(r)\n    with:\n        __union_variants__ = ()\n", "a union's '__union_variants__' is set by Coconut to its variants, so it can't be defined in its 'with:' block (line 4)"),
         ("union Shape:\n    data Circle(r)\n    union Polygon:\n        data Rect(w, h)\n        with:\n            def __union_variants__(self) = ()\n", "a union's '__union_variants__' is set by Coconut to its variants, so it can't be defined in its 'with:' block (line 6)"),
         ("union Shape:\n    data Circle(r):\n        __union_variants__: tuple = ()\n", "a union's '__union_variants__' is set by Coconut to its variants, so it can't be defined in the body of one of its variants (line 3)"),
@@ -5348,6 +5362,8 @@ class C(_coconut_data_fields_C, _coconut.object):
         obj_data_compiled = parse(shadow + obj_data, "lenient")
         for obj_base in obj_bases:
             assert obj_base in obj_data_compiled, (target, shadow, obj_base, obj_data_compiled)
+        # (including in parentheses)
+        assert parse(shadow + obj_data.replace("Base, object", "(Base), ( (object) )").replace("from object", "from (object)"), "lenient") == obj_data_compiled, (target, shadow)
     setup(line_numbers=False, target="3.8")
     assert "if _coconut.isinstance(_coconut_match_to_0, D):\n    _coconut_match_temp_0 = _coconut_match_data_fields(_coconut_match_to_0, D, 'D', 2, star=True)\n    if _coconut_match_temp_0 is not None:\n        _coconut_match_set_name_a = _coconut_match_temp_0[0]\n        _coconut_match_set_name_b = _coconut_match_temp_0[1]\n        _coconut_match_set_name_c = _coconut_match_temp_0[2:]\n" in parse(starred_match_src, "lenient")
     # functions only get the fields directly from instances of data types that are known to be plain tuples of them
@@ -6881,6 +6897,19 @@ def f[T](x):
         "[_coconut.next(_coconut_reiterable(_coconut_lazy_item for _coconut_func in (lambda: (x,), lambda: y, lambda: f(x))"
         + " for _coconut_lazy_item in _coconut_func()) for x in (x,)) for x in xs]"
     )
+    # (None-aware operators' temporary variables can't be assigned in what a comprehension iterates over, and what they're in isn't
+    #  given to something overloaded, like map, since that would take type checkers exponentially long; see test_lazy_list_type_checks
+    #  in main_test.py)
+    setup(line_numbers=False, target="3.8")
+    assert parse("(| f()?.x, *y |)", "lenient") == (
+        "_coconut_reiterable((lambda _coconut_funcs: (_coconut_lazy_item for _coconut_func in _coconut_funcs for _coconut_lazy_item in _coconut_func()))"
+        + "((lambda: ((None if (__coconut_none_coalesce_0__ := f()) is None else __coconut_none_coalesce_0__.x),), lambda: y)))"
+    )
+    assert parse("[1] :: (f()?.x,)", "lenient") == (
+        "_coconut_flatten(_coconut_reiterable((lambda _coconut_funcs: (_coconut_func() for _coconut_func in _coconut_funcs))"
+        + "((lambda: [1,], lambda: ((None if (__coconut_none_coalesce_0__ := f()) is None else __coconut_none_coalesce_0__.x),)))))"
+    )
+    setup(line_numbers=False)
     # (once for all the comprehensions around them)
     assert parse("[[(| x, y, (| x, z |) |) for x in xs] for y in ys]", "lenient") == (
         "[[_coconut.next(_coconut_reiterable(_coconut_func() for _coconut_func in (lambda: x, lambda: y, lambda: _coconut_reiterable("

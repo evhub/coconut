@@ -51,6 +51,7 @@ from coconut.terminal import (
 )
 from coconut.command.util import (
     call_output,
+    kill_children,
     reload,
     run_cmd,
     run_file,
@@ -2502,6 +2503,23 @@ nested["r"] = {"s": 2}
 counts[1] = 2  # ERR
 wrong: Dict[str, int] = {"a": "b"}  # ERR
 wrong_comp: Dict[str, int] = {k: "v" for k in "ab"}  # ERR
+'''
+
+lazy_lists_snip = '''
+from typing import List, Optional
+def f(opt: Optional[List[int]]) -> None:
+    chain = [1] :: (opt?[0] ?? 2,) :: [opt?[1] ?? 3] :: (opt?[2] ?? 4, 5)
+    lists = (| (opt?[0] ?? 1,), [opt?[1] ?? 2], (opt?[2] ?? 3,), (4,) |)
+    items = (| opt?[0] ?? 1, *(opt?[1:] ?? []), *(| opt?[1] ?? 2, *(| opt?[2] ?? 3 |) |) |)
+    none_aware = [opt?[0] ?? 1] :: ([opt?[1] ?? 2] :: ([opt?[2] ?? 3] :: ([opt?[3] ?? 4] :: (opt?[4] ?? 5,))))
+    nested = [1] :: ([2] :: ([3] :: ([4] :: ([5] :: ([6] :: ([7] :: ([8] :: ([9] :: (10,)))))))))
+    lists_nested = (| 1, (| 2, (| 3, (| 4, (| 5, (| 6, (| 7, (| 8, (| 9, (| 10 |) |) |) |) |) |) |) |) |) |)
+    right: List[List[int]] = [list(chain), [x for xs in lists for x in xs], list(items), list(none_aware), list(nested), [len(list(lists_nested))]]
+    chain_wrong: List[str] = list(chain)  # ERR
+    lists_wrong: List[str] = [x for xs in lists for x in xs]  # ERR
+    items_wrong: List[str] = list(items)  # ERR
+    none_aware_wrong: List[str] = list(none_aware)  # ERR
+    nested_wrong: List[str] = list(nested)  # ERR
 '''
 
 class_kwargs_snip = '''
@@ -5065,6 +5083,37 @@ class TestShell(unittest.TestCase):
                     assert error_lines == expected_errors, (target_args, error_lines, expected_errors, output)
             finally:
                 shutil.rmtree(pyright_dir)
+
+        def test_lazy_list_type_checks(self):
+            import threading
+            import time
+            timeout = 180  # seconds
+            lazy_lists_dir = tempfile.mkdtemp()
+            try:
+                lazy_lists_coco = os.path.join(lazy_lists_dir, "lazy_lists_test.coco")
+                with open(lazy_lists_coco, "w") as lazy_lists_file:
+                    lazy_lists_file.write(lazy_lists_snip)
+                expected_errors = set(i + 1 for i, line in enumerate(lazy_lists_snip.splitlines()) if "# ERR" in line)
+                for target_args in ([], ["--target", "sys"]):
+                    for checker_args in (["--pyright"], ["--mypy", "--cache-dir", os.path.join(lazy_lists_dir, ".mypy_cache")]):
+                        # (if what lazy lists and chains compile to, or the types that it has in the stubs, makes type checkers
+                        #  take exponentially long to check these, this fails rather than going on for hours)
+                        killer = threading.Timer(timeout, kill_children)
+                        start_time = time.time()
+                        killer.start()
+                        try:
+                            stdout, stderr, retcode = call_output(
+                                ["coconut", lazy_lists_coco, "--force", "--no-cache"] + target_args + checker_args,
+                                color=False,
+                            )
+                        finally:
+                            killer.cancel()
+                        assert time.time() - start_time < timeout, (target_args, checker_args, "timed out")
+                        output = "".join(stdout + stderr)
+                        error_lines = set(int(ln) for ln in re.findall(r"lazy_lists_test\.coco:([0-9]+): error:", output))
+                        assert error_lines == expected_errors, (target_args, checker_args, error_lines, expected_errors, output)
+            finally:
+                shutil.rmtree(lazy_lists_dir)
 
         def test_class_kwargs_type_checks(self):
             class_kwargs_dir = tempfile.mkdtemp()

@@ -647,7 +647,8 @@ def make_lazy_list(loc, tokens, show_code, eager_names=False, unpack=False):
     'x = x :: y' refer to itself), but are still looked up lazily if they aren't yet
     defined (so that e.g. 'xs = [1] :: xs' can still refer to itself)."""
     if len(tokens) == 0:
-        return "_coconut_reiterable(())"
+        # (which is what reiterable gives for one)
+        return "()"
     else:
         for tok in tokens:
             disallow_yield_and_await(show_code(tok), loc, "a lazy list or '::' chain", "what's in one is only evaluated once it's needed")
@@ -664,21 +665,20 @@ def make_lazy_list(loc, tokens, show_code, eager_names=False, unpack=False):
         if has_assignment_expr(shown_exprs):
             raise CoconutDeferredSyntaxError("illegal assignment expression in lazy list or chain expression", loc)
         funcs = "(" + lambda_exprs + ("," if len(tokens) == 1 else "") + ")"
-        # the None-aware operators' temporary variables are fine inside the lambdas, but not in a comprehension's iterable
+        # the None-aware operators' temporary variables are fine inside the lambdas, but not in a comprehension's iterable (and
+        #  type checkers take exponentially long to check the lambdas if they're given to something overloaded, like map)
         has_temp_var = has_none_aware_temp_var(shown_exprs)
+        funcs_expr = func_var + "s" if has_temp_var else funcs
         if unpack:
             items = "{item_var} for {func_var} in {funcs} for {item_var} in {func_var}()".format(
                 item_var=lazy_item_var,
                 func_var=func_var,
-                funcs=func_var + "s" if has_temp_var else funcs,
+                funcs=funcs_expr,
             )
-            # (rather than with itertools.chain.from_iterable(map(...)), which Pyright takes exponentially long to check)
-            if has_temp_var:
-                items = "(lambda " + func_var + "s: (" + items + "))(" + funcs + ")"
-        elif has_temp_var:
-            items = "_coconut.map(lambda " + func_var + ": " + func_var + "(), " + funcs + ")"
         else:
-            items = func_var + "() for " + func_var + " in " + funcs
+            items = func_var + "() for " + func_var + " in " + funcs_expr
+        if has_temp_var:
+            items = "(lambda " + func_var + "s: (" + items + "))(" + funcs + ")"
         return "_coconut_reiterable(" + items + ")"
 
 
@@ -2711,7 +2711,8 @@ class Grammar(object):
             star_subscript,
         )
         class_star_subscript <<= _class_star_subscript
-        classlist = Group(
+        classlist = Forward()
+        classlist_ref = Group(
             Optional(class_function_call_tokens)
             + ~equals,  # don't match class destructuring assignment
         )
@@ -3767,7 +3768,9 @@ class Grammar(object):
                 | (unsafe_name + colon.suppress() + typedef_test + arg_comma.suppress())("type")
             )) + rparen.suppress()
         ))
-        data_inherit = Optional(keyword("from").suppress() + testlist)
+        inherit_testlist = Forward()
+        inherit_testlist_ref = testlist
+        data_inherit = Optional(keyword("from").suppress() + inherit_testlist)
         # (assemble_data gives the first statement of a complex body its line number)
         data_suite = Group(
             colon.suppress() - (
@@ -3817,7 +3820,7 @@ class Grammar(object):
             + keyword("data").suppress()
             + classname
             + Optional(type_params, default=())
-            + Optional(keyword("from").suppress() + testlist, default="")
+            + Optional(keyword("from").suppress() + inherit_testlist, default="")
             + colon.suppress()
             - newline.suppress()
             - indent.suppress()
@@ -3841,7 +3844,7 @@ class Grammar(object):
             + classname
             + Optional(type_params, default=())
             + data_args
-            + Optional(keyword("from").suppress() + testlist, default="")
+            + Optional(keyword("from").suppress() + inherit_testlist, default="")
             + data_suite
         )
         # (which, as for match_datadef, is only tried after union_data_variant, and only takes
@@ -3854,7 +3857,7 @@ class Grammar(object):
             + classname
             + Optional(type_params, default=())
             + match_data_args
-            + Optional(keyword("from").suppress() + testlist, default="")
+            + Optional(keyword("from").suppress() + inherit_testlist, default="")
             + data_suite
         )
         union_class_variant = Forward()
@@ -3875,7 +3878,7 @@ class Grammar(object):
             + keyword("union").suppress()
             + classname
             + Optional(type_params, default=())
-            + Optional(keyword("from").suppress() + testlist, default="")
+            + Optional(keyword("from").suppress() + inherit_testlist, default="")
             + colon.suppress()
             - union_body
         )

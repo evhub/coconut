@@ -1178,7 +1178,7 @@ class Compiler(Grammar, CompilerSettings):
         else:
             self.f_str_expr_key = (f_str_expr_key, old_f_str_expr_key)
             inner_scope = self.get_empty_scope()
-        inner_scope["outside_f_str"] = outer_scope
+        inner_scope["assigns_to"] = outer_scope
         try:
             with self.add_to_parsing_context({
                 "scope": inner_scope,
@@ -1352,6 +1352,16 @@ class Compiler(Grammar, CompilerSettings):
             cls.union_class_variant_ref,
             cls.method("union_class_variant_handle"),
             cls.method("union_variant_manage"),
+            include_in_packrat_context=False,
+        )
+        cls.classlist <<= manage(
+            cls.classlist_ref,
+            cls.method("class_bases_manage"),
+            include_in_packrat_context=False,
+        )
+        cls.inherit_testlist <<= manage(
+            cls.inherit_testlist_ref,
+            cls.method("class_bases_manage"),
             include_in_packrat_context=False,
         )
 
@@ -7791,8 +7801,8 @@ if TYPE_CHECKING:
             # (the names of each scope aren't known here (see get_empty_scope), so it might be shadowed)
             if scope["all_vars"] is None or (visible and name in scope["all_vars"]):
                 return False
-            # (what's in an f-string can see the same names as what's around it)
-            in_scope = in_scope and scope.get("outside_f_str") is not None
+            # (what's in an f-string, or in the base classes of a class, can see the same names as what's around it)
+            in_scope = in_scope and scope.get("assigns_to") is not None
             scope = scope["parent"]
         return False
 
@@ -8598,12 +8608,12 @@ if TYPE_CHECKING:
             lazy_annotate_stmt = "if not TYPE_CHECKING: " + lazy_annotate_call + last_ln_marker
         return add_stmt_to_end_of_block(body, lazy_annotate_stmt + "\n" + back_to_last_ln)
 
-    def make_classdef(self, original, loc, decorators, name, paramdefs, classlist_toks, body, variant_bases=None):
+    def make_classdef(self, original, loc, decorators, name, paramdefs, classlist_toks, body, variant_of=None):
         """Make a class definition (other than the definitions of the type variables for its type parameters
         that go before it below 3.12; see classdef_handle).
 
-        variant_bases are, for a union's class variant, (the base classes that go before its own,
-        the base classes that go after its own)."""
+        variant_of is, for a union's class variant, (the base class of the union, a function that gets
+        (the base classes of the variant that its own are the last of, those that come after them) from its own)."""
         out = ""
         class_name = name
 
@@ -8618,7 +8628,7 @@ if TYPE_CHECKING:
         base_classes = []
         known_bases = []  # None if there are any that we can't know
         universal_cls_kwargs = None
-        if classlist_toks or variant_bases is not None:
+        if classlist_toks or variant_of is not None:
             pos_args, star_args, kwd_args, dubstar_args = self.split_function_call(original, loc, classlist_toks, keep_order=True)
 
             # check for just inheriting from object
@@ -8650,10 +8660,11 @@ if TYPE_CHECKING:
 
             # the base classes of a union's class variant go around its own (except for any that it already has,
             #  which can't be repeated, and object, which would have to come last)
-            if variant_bases is not None:
-                first_bases, last_bases = variant_bases
-                pos_args = first_bases + [arg for arg in pos_args if arg != "object"]
-                last_bases = [base for base in last_bases if base not in pos_args]
+            if variant_of is not None:
+                union_base, add_from_bases = variant_of
+                own_bases = [self.unparenthesized_base_class(arg) for arg in pos_args]
+                first_bases, last_bases = add_from_bases([base for base in own_bases if base != "object"])
+                pos_args = [union_base] + first_bases
                 if star_args:
                     # (as for positional arguments after star args; see split_function_call)
                     star_args = star_args + [base if self.target_info >= (3, 5) else "*(" + base + ",)" for base in last_bases]
@@ -8693,7 +8704,7 @@ if TYPE_CHECKING:
             base_classes.append(self.get_generic_for_typevars())
 
         if not self.target.startswith("3"):
-            if not classlist_toks and variant_bases is None or universal_cls_kwargs is not None and not base_classes:
+            if not classlist_toks and variant_of is None or universal_cls_kwargs is not None and not base_classes:
                 base_classes.append("_coconut.object")
             if universal_cls_kwargs is not None:
                 # the class's keyword arguments go to its first base class, which has its metaclass create it with
@@ -9146,11 +9157,9 @@ if not TYPE_CHECKING:
                 "subscript": "[" + ", ".join(param_args) + "]" if param_args else "",
                 "any_subscript": "[" + ", ".join(any_param_args) + "]" if any_param_args else "",
             }
-            outer_from_bases = []
             outer_shared_code = ""
         else:
             params = outer["params"]
-            outer_from_bases = outer["from_bases"]
             outer_shared_code = outer["shared_code"]
         params_subscript = params["subscript"]
 
@@ -9186,21 +9195,33 @@ if not TYPE_CHECKING:
                     out += [base_var, " = ", base, endline]
                     base = base_var
                 own_from_bases.append(base)
-        # (the base classes given with from that the variants list again, including those of the unions that this union is in,
-        #  which come after its own, as its variants' own come before them; object, which every class ends with anyway,
-        #  would be a duplicate base below 3)
-        from_bases = []
-        for base in own_from_bases + outer_from_bases:
-            if base != "object" and base not in from_bases:
-                from_bases.append(base)
         if outer is None:
             first_base = "_coconut.union_base"
             last_bases = [self.get_generic_for_typevars()] if params["paramdefs"] and self.target_info < (3, 12) else []
         else:
-            # (a union in a union is a variant of it, whose own base classes come after it)
+            # (a union in a union is a variant of it, whose own base classes come after it, and before those of the unions
+            #  that it's in, as its variants' own come before them; an object at the end of them stays there)
             first_base = outer["base"]
-            last_bases = [base for base in outer_from_bases if base not in own_from_bases]
+            last_bases = []
+            object_bases = own_from_bases[-1:] if own_from_bases[-1:] == ["object"] else []
+            own_from_bases = self.merge_base_classes(
+                own_from_bases[:-1] if object_bases else own_from_bases,
+                outer["from_bases"],
+                data_loc,
+                name,
+                outer["name"],
+            ) + object_bases
         base_bases = [first_base] + self.add_base_classes(own_from_bases, last_bases, is_generic=bool(params["paramdefs"]))
+        # (the base classes that the variants list again, including those of the unions that this union is in; object, which
+        #  every class ends with anyway, would be a duplicate base below 3)
+        from_bases = [base for base in own_from_bases if base != "object"]
+
+        def add_from_bases(own_bases, variant_loc, variant_decorators, variant_name):
+            """Get (the base classes of a variant at variant_loc that own_bases, which it's given, are the last of, those that
+            come after them)."""
+            merged_bases = self.merge_base_classes(own_bases, from_bases, self.get_data_loc(original, variant_loc, variant_decorators), variant_name, name)
+            own_end = max([0] + [i + 1 for i, base in enumerate(merged_bases) if base in own_bases])
+            return merged_bases[:own_end], ["_coconut.union_variant"] + merged_bases[own_end:]
 
         # type checkers see __union_variants__ (which is set below, once the variants exist) as a ClassVar of the variants that
         #  aren't unions, including those of the unions in it (a union in a union overrides the one it inherits with a narrower
@@ -9303,7 +9324,8 @@ if not TYPE_CHECKING:
                 variant_names.append(variant_name)
                 # (object, which would have to come last, is left out, as are its union's base classes that it already has)
                 variant_bases = [variant_base for variant_base in self.split_base_classes(variant_inherit) if variant_base != "object"]
-                variant_inherit = ", ".join(variant_bases + ["_coconut.union_variant"] + [from_base for from_base in from_bases if from_base not in variant_bases])
+                first_bases, last_bases = add_from_bases(variant_bases, variant_loc, variant_decorators, variant_name)
+                variant_inherit = ", ".join(first_bases + last_bases)
                 variant_paramdefs = params["paramdefs"] if self.target_info >= (3, 12) else ()
                 variant_of = (base, shared_code, info["kind"] + " variant", union_class["variant_classes"][variant_name])
                 if variant_kind == "data":
@@ -9328,7 +9350,7 @@ if not TYPE_CHECKING:
                     params["paramdefs"] if self.target_info >= (3, 12) else (),
                     classlist_toks,
                     body,
-                    variant_bases=([base], ["_coconut.union_variant"] + from_bases),
+                    variant_of=(base, partial(add_from_bases, variant_loc=variant_loc, variant_decorators=variant_decorators, variant_name=variant_name)),
                 )
             else:
                 internal_assert(variant_kind == "union", "invalid union variant kind", variant_kind)
@@ -9338,6 +9360,7 @@ if not TYPE_CHECKING:
                     "class": union_class,
                     "params": params,
                     "base": base,
+                    "name": name,
                     "from_bases": from_bases,
                     "shared_code": shared_code,
                 })
@@ -10432,7 +10455,43 @@ if not TYPE_CHECKING:
     def split_base_classes(self, inherit):
         """Split the code of the base classes that a data type or union is given with from (or None) into a list of them."""
         bases = [base.strip() for base in split_at_top_level(inherit, ",")[0]] if inherit else []
-        return [base for base in bases if base]
+        return [self.unparenthesized_base_class(base) for base in bases if base]
+
+    # a name (which could be dotted) in parentheses
+    parenthesized_name_regex = lazy_compile_regex(r"\(\s*(?:\(\s*)*([^\W\d][\w.]*)\s*(?:\)\s*)*\)", re.U)
+
+    def unparenthesized_base_class(self, base):
+        """Get the code of the given base class without any parentheses around it if it's just a name, so that it's recognized
+        as the same base class as the name without them (such as object, which can't be a base class twice)."""
+        name_match = self.parenthesized_name_regex.match(base)
+        return name_match.group(1) if name_match and name_match.end() == len(base) else base
+
+    def merge_base_classes(self, own_bases, outer_bases, loc, name, outer_name):
+        """Merge the base classes that the variant (at loc) of the union outer_name is given with those of the unions it's in,
+        such that its own come first, except where one of its own has to come after one of outer_bases, since it's in
+        outer_bases too, whose order it has to have as well (as it inherits from its union, which has them in that order)."""
+        merged = []
+        own_bases, outer_bases = list(own_bases), list(outer_bases)
+        while own_bases or outer_bases:
+            if own_bases and own_bases[0] not in outer_bases[1:]:
+                base = own_bases.pop(0)
+                if outer_bases[:1] == [base]:
+                    outer_bases.pop(0)
+            elif outer_bases[0] not in own_bases:
+                base = outer_bases.pop(0)
+            else:
+                raise CoconutDeferredSyntaxError(
+                    "'{name}' lists its base class '{base}' before '{outer_base}', but the union '{outer_name}' that it's in has them in the opposite order, so there's no order that it could inherit from them in (list them in the same order in both)".format(
+                        name=name,
+                        base=own_bases[0],
+                        outer_base=outer_bases[0],
+                        outer_name=outer_name,
+                    ),
+                    loc,
+                    r"(?<![\w.])" + re.escape(own_bases[0]) + r"(?![\w.])",
+                )
+            merged.append(base)
+        return merged
 
     def add_base_classes(self, own_bases, new_bases, is_generic, needs_object=False):
         """Add new_bases, which Coconut gives a class, after own_bases, the base classes that it's written with, but before any
@@ -16107,11 +16166,12 @@ else:
             scope = scope["parent"]
         return scope
 
-    def outside_f_strs(self, scope):
+    def scope_assigned_to(self, scope):
         """Get the scope that what's assigned in the given scope is assigned in, which, for the scope of an expression in
-        an f-string (see inner_environment), is the one that the f-string is in."""
-        while scope.get("outside_f_str") is not None:
-            scope = scope["outside_f_str"]
+        an f-string (see inner_environment), is the one that the f-string is in, and, for the scope of a class whose base
+        classes are being parsed (see class_bases_manage), the one that the class is in."""
+        while scope.get("assigns_to") is not None:
+            scope = scope["assigns_to"]
         return scope
 
     def is_implicit_lambda_param(self, original, expr_setnames_context):
@@ -16212,6 +16272,17 @@ else:
                     yield
         finally:
             cls_stack.pop()
+
+    @contextmanager
+    def class_bases_manage(self, original, loc, item):
+        """Manage the base classes (and keyword arguments) of a class, which, unlike its decorators, can use its type
+        parameters, so they still see its scope, but what they assign is assigned in the scope that the class is in."""
+        scope = self.current_parsing_context("scope")
+        scope["assigns_to"] = scope["parent"]
+        try:
+            yield
+        finally:
+            del scope["assigns_to"]
 
     @contextmanager
     def union_variant_manage(self, original, loc, item):
@@ -16679,7 +16750,7 @@ else:
                 self.name_info[name]["f_str_expr_assigned"].add((outer_loc, loc))
             # (assignments in the module's own scope, rather than to, say, the parameters of a function or lambda defined
             #  in it or the variables of a comprehension in it)
-            assigned_scope = scope["parent"] if outer_setname else self.outside_f_strs(scope)
+            assigned_scope = scope["parent"] if outer_setname else self.scope_assigned_to(scope)
             if not expr_setname and assigned_scope is not None and assigned_scope["parent"] is None:
                 self.name_info[name]["module_assigned"].add(outer_loc)
             if (
@@ -16689,7 +16760,7 @@ else:
             ):
                 scope["parent"]["all_vars"].add(name)
             elif not expr_setname:
-                var_scope = self.outside_f_strs(scope)
+                var_scope = self.scope_assigned_to(scope)
                 if var_scope["all_vars"] is not None:
                     var_scope["all_vars"].add(name)
         else:

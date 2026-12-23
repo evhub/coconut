@@ -138,6 +138,17 @@ union ObjGenericUnion[T] from DataBase, object:
     data ObjGenericVariant(n: T) from DataMixin, object
     union ObjInnerUnion from object:
         data ObjInnerVariant(n: T)
+# (see the unions whose variants repeat base classes in primary_test_2)
+class DataOther:
+    def other_method(self) = "other"
+union RepeatUnion from DataBase, DataMixin:
+    data RepeatData(n) from DataMixin
+    match data RepeatMatch(int(n)) from DataMixin, DataOther
+    class RepeatClass(DataOther, DataMixin)
+    union RepeatInner from DataMixin:
+        data RepeatInnerData(n) from DataOther
+        union RepeatInnermost from DataOther, DataBase:
+            data RepeatInnermostData(n) from DataMixin
 
 # type checkers should be able to narrow the fields of nested data patterns and what case guards check
 class NarrowExpr
@@ -1082,6 +1093,15 @@ def starred_lazy_lists_test() -> bool:
     star_none: list? = None
     assert (| *star_none ?? [1], star_none?[0] ?? 2, *(| x for x in star_none ?? [3] |) |) |> list == [1, 2, 3]
     assert [(| x, *star_none?[x] ?? [x] |) for x in star_xs] |> map$(list) |> list == [[1, 1], [2, 2]]
+    #  (the None-aware operators don't make a lazy list any less lazy)
+    none_log: list = []
+    def none_item(x):
+        none_log.append(x)
+        return x
+    none_lazy = (| star_none?[0] ?? none_item(1), star_none?[0] ?? none_item(2) |) :: (star_none?[0] ?? none_item(3),)
+    assert none_log == []
+    assert none_lazy$[0] == 1 and none_log == [1]
+    assert list(none_lazy) == [1, 2, 3] == list(none_lazy) and none_log == [1, 2, 3]
     (| star_first, *star_rest |) = (| *star_xs, 3 |)
     assert star_first == 1 and star_rest == [2, 3]
     assert (| *star_xs, 3 |) matches (| 1, *_, 3 |) and not ((| *star_xs |) matches (| _, _, _, *_ |))
@@ -2038,6 +2058,12 @@ def primary_test_2_part_2() -> bool:
     assert ObjLast(1).base_method() == ObjGenericLast(1).base_method() == ObjMatchLast(1).base_method() == "base"
     assert ObjGenericLast(1).mixin_method() == ObjMatchLast(1).mixin_method() == ObjGenericVariant(1).mixin_method() == "mixin"
     assert ObjGenericVariant(1).base_method() == ObjInnerVariant(1).base_method() == "base"
+    # what's in a union can repeat its base classes, which stay in the order that the union has them in
+    def data_bases(obj) = [cls for cls in type(obj).__mro__ if cls in (DataBase, DataMixin, DataOther)]
+    assert data_bases(RepeatData(1)) == [DataBase, DataMixin]
+    assert data_bases(RepeatMatch(1)) == [DataBase, DataMixin, DataOther]
+    assert data_bases(RepeatClass()) == data_bases(RepeatInnerData(1)) == data_bases(RepeatInnermostData(1)) == [DataOther, DataBase, DataMixin]
+    assert RepeatInnermostData(1).n == 1 and isinstance(RepeatInnermostData(1), RepeatInner) and RepeatInnermostData(1).mixin_method() == "mixin"
     for obj_data in (ObjData, ObjTyped, ObjGeneric, ObjMatch, ObjVariant, ObjMatchVariant, ObjGenericVariant, ObjInnerVariant, ObjLast, ObjGenericLast, ObjMatchLast):
         assert obj_data(1) == obj_data(1) and obj_data(1) != obj_data(2)
         assert obj_data(1).n == 1 and isinstance(obj_data(1), object)
