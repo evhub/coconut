@@ -1698,11 +1698,9 @@ if not TYPE_CHECKING and {assign_to} is _coconut_sentinel:
         seen_keys = set()
         for pair in matches:
             k = pair[0]
-            # (different literals can still be the same key, like 1 and 1.0, which Python doesn't allow in a pattern either)
-            key_id = ("literal", self.literal_value(k)) if self.is_literal_const(k) else k
-            if key_id in seen_keys:
+            if k in seen_keys:
                 raise CoconutDeferredSyntaxError("duplicate key {k!r} in dictionary pattern".format(k=k), self.loc)
-            seen_keys.add(key_id)
+            seen_keys.add(k)
         self.match_dict_pairs(matches, None if rest == wildcard else rest, [], item)
 
     def match_dict_pairs(self, pairs, rest, matched_keys, item):
