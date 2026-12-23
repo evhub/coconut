@@ -499,6 +499,8 @@ statement_comment_regex = lazy_regex(
 )
 # the '...' default of a parameter in compiled parameters, as in a case def's type(...) signatures (see Compiler.case_def_type_default)
 ellipsis_default_regex = lazy_regex(r"=\.\.\.(?=\s*[,)])")
+# what the header of the definition of an enum almost always has in it
+enum_class_regex = lazy_regex(r"(?:Enum|Flag)\b")
 # (finds everything that might be a name, including in strings, so it can find too many but never too few)
 name_regex = lazy_regex(r"[^\W\d]\w*", re.U)
 # where names starting with reserved_prefix, like the temporary variables (see get_temp_var), might be: from reserved_prefix
@@ -14658,10 +14660,11 @@ __annotations__["{name}"] = {annotation}
                 nested += self.nested_match_exprs(nested[-1])
         return nested
 
-    def match_expr_handle(self, original, loc, set_result, tokens, outer_where_names=None, first_stmt="", final_stmt=""):
+    def match_expr_handle(self, original, loc, set_result, tokens, outer_where_names=None, first_stmt="", final_stmt="", put_in=None):
         """Compile a match expression into a case block that does set_result (an assignment or a return) on the result of whichever
         case matches, after first_stmt and followed by final_stmt. If it's the result of a case of another match expression, outer_where_names
-        are the names that the where blocks of the match expressions that it's in bind."""
+        are the names that the where blocks of the match expressions that it's in bind. If put_in is given, it's the header of a
+        block to put everything other than final_stmt in, for a match expression without a where block."""
         item, cases, default, where = self.split_match_expr_tokens(tokens)
         nested = outer_where_names is not None
         where_names = (outer_where_names or ()) + (() if where is None else tuple(where[0].split()))
@@ -14701,7 +14704,7 @@ __annotations__["{name}"] = {annotation}
         ]
         first_line = match_var + " = " + assignable_namedexpr(item) + "\n"
         # (if there's code before this that isn't on the lines before it)
-        if nested or where is not None or first_stmt:
+        if nested or where is not None or first_stmt or put_in is not None:
             first_line = self.mark_lines_with_ln(first_line, lineno(loc, original))
 
         # every case that matches either returns or assigns, so if we
@@ -14733,7 +14736,10 @@ __annotations__["{name}"] = {annotation}
             where_init = "".join(where[1:])
             out = self.back_to_last_line_number(out, original, loc, code_before=where_init)
             return first_stmt + self.add_where_block(original, loc, where[0].split(), where_init, final_stmt, value_code=out)
-        return first_stmt + out + final_stmt
+        out = first_stmt + out
+        if put_in is not None:
+            out = put_in + self.wrap_loc(original, loc) + "\n" + openindent + out + closeindent
+        return out + final_stmt
 
     def back_to_last_line_number(self, code, original, loc, code_before=""):
         """Add a line after the given code that goes back to its last line number (including that of code_before, which comes before it).
@@ -14753,10 +14759,22 @@ __annotations__["{name}"] = {annotation}
         #  of), so if it uses any of those, it has to come after the match expression
         all_match_tokens = [match_tokens] + self.nested_match_exprs(match_tokens)
         where_blocks = [self.split_match_expr_tokens(toks)[-1] for toks in all_match_tokens]
-        if any(where is not None and not names_in_target(self, lhs).isdisjoint(where[0].split()) for where in where_blocks):
+        if (
+            any(where is not None and not names_in_target(self, lhs).isdisjoint(where[0].split()) for where in where_blocks)
+            # (type checkers don't let a member of an enum be assigned in more than one place)
+            or enum_class_regex.search(self.enclosing_class_header(original))
+        ):
             result_var = self.get_temp_var("match_result", loc)
             lhs, final_stmt = result_var, lhs + " = " + result_var + "\n"
         return self.match_expr_handle(original, loc, lhs + " = ", match_tokens, final_stmt=final_stmt)
+
+    def enclosing_class_header(self, original):
+        """Get the header, as written, of the class that the statement here is directly in the body of, or "" if it isn't in one.
+        Since the names in it could be anything, it's only for deciding what type checkers should see."""
+        if not self.in_class_expr():
+            return ""
+        class_match = self.class_kwd_regex.search(original, self.current_parsing_context("class")["loc"])
+        return "" if class_match is None else original[class_match.start():].split("\n", 1)[0]
 
     # (what in an annotation is about the variable rather than its type, which can go around its type)
     type_qualifier_regex = lazy_compile_regex(r"(?:[\w.]+\.)?(?:Final|ClassVar|InitVar)(?:\[(.*)\])?\Z", re.S)
@@ -14804,10 +14822,25 @@ __annotations__["{name}"] = {annotation}
         if declaration:
             typedef = self.with_code_before_already_added(typedef)
 
+        # MyPy only allows fields and methods in the body of a NamedTuple, and doesn't look at anything else in it, while type
+        #  checkers would see the variables that we set in the body of a Protocol as part of it (at runtime, neither of these
+        #  does anything; class_temp_vars_proc is what keeps the variables from being part of the class)
+        put_in = None
+        class_header = self.enclosing_class_header(original)
+        # (the annotation could use the names that a where block binds)
+        if self.split_match_expr_tokens(tokens[2:])[-1] is not None:
+            pass
+        elif "NamedTuple" in class_header:
+            put_in = "if True: " + self.type_ignore_comment()
+        elif "Protocol" in class_header:
+            put_in = "if not TYPE_CHECKING:"
+        final_comment = "" if put_in is None else self.type_ignore_comment()
+
         return self.match_expr_handle(
             original, loc, result_var + " = ", tokens[2:],
             first_stmt=declaration,
-            final_stmt=self.typed_assign_stmt_handle([name, typedef, result_var]) + "\n",
+            final_stmt=self.typed_assign_stmt_handle([name, typedef, result_var]) + final_comment + "\n",
+            put_in=put_in,
         )
 
     def return_match_expr_handle(self, original, loc, tokens):

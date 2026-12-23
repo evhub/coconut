@@ -1,4 +1,5 @@
-from typing import get_type_hints
+from dataclasses import dataclass
+from typing import NamedTuple, Protocol, get_type_hints, runtime_checkable
 
 from .util import assert_raises
 
@@ -102,6 +103,42 @@ def py38_test() -> bool:
         RED = maybe("r")?.upper()
         BLUE = maybe() ?? "b"
     assert len(Color) == 2
+    # the variables that pattern matching uses don't become part of the class that it's in the body of
+    class Kind(Enum):
+        ONE = 1
+        TWO = match maybe("two"):
+            case "two" = 2
+            case _ = -1
+        def is_one(self) -> bool = self is Kind.ONE
+    assert list(Kind) == [Kind.ONE, Kind.TWO]
+    assert Kind.TWO.value == 2 and Kind.ONE.is_one() and not Kind.TWO.is_one()
+    @runtime_checkable
+    class HasSize(Protocol):
+        size: int = match maybe(3):
+            case int() = 1
+            case _ = 2
+    class Sized:
+        size: int = 5
+    has_size: HasSize = Sized()
+    assert has_size.size == 5
+    assert has_size `isinstance` HasSize
+    assert not 5 `isinstance` HasSize
+    class Point(NamedTuple):
+        x: int
+        y: int = match maybe(3):
+            case int() = 1
+            case _ = 2
+        def total(self) -> int = self.x + self.y
+    point: Point = Point(3)
+    assert point == Point(3, 1) and point.total() == 4
+    @dataclass
+    class DataPoint:
+        x: int
+        y: int = match maybe(3):
+            case int() = 1
+            case _ = 2
+    data_point: DataPoint = DataPoint(3)
+    assert data_point == DataPoint(3, 1)
     assert maybe({"b": 1})?.get(key := "b") == 1 and key == "b"
     def none_aware_gen():
         got = maybe([10])?.__getitem__((yield))
