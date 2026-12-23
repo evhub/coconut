@@ -2479,6 +2479,10 @@ found undefined name 'न\u094dx' (use explicit '\\न\u094dx' syntax to bypass)
     assert_raises(-> parse(d"""
     def f(xss) = [tuple(x for x in xs) for ys in xss]
     """), CoconutStyleError, err_has="undefined name 'xs'")
+    # (the defaults of a statement lambda's parameters can use the variables of the comprehension or lambda that it's in)
+    for default_lambda in ("def (a=x) => a", "match def (a=x) => a", "def (a=(def (b=x) => b)()) => a"):
+        assert parse(f"xs = [1]\nprint([({default_lambda})() for x in xs], (x => ({default_lambda})())(1), [f'{{({default_lambda})()}}' for x in xs])\n")
+        assert_raises(-> parse(f"xs = [1]\nprint([({default_lambda})() for y in xs])\n"), CoconutStyleError, err_has="undefined name 'x'")
     # names assigned under a global declaration in a function are module-level names
     assert parse(d"""
     def get() = _cache
@@ -7300,7 +7304,11 @@ def test_f_strings() -> bool:
         ("f'{ {x: y}[z] }{ {x} }'", "f'{_coconut_mk_dict(((x, y),))[z]}{ {x}}'", "f'{ {x: y}[z]}{ {x}}'"),
         # (or format specs that are nested more than twice, or that have an escaped brace)
         ("f'{x:{y:>5}}'", None, None),
-        ("f'{x:>{y:{z}}}'", "'{_coconut_format_0:>{_coconut_format_1:{_coconut_format_2}}}'.format(_coconut_format_0=(x), _coconut_format_1=(y), _coconut_format_2=(z))", None),
+        # (where what's nested twice is formatted first, since str.format doesn't support format specs nested more than once)
+        ("f'{x:>{y:{z}}}'", "'{_coconut_format_0:>{_coconut_format_1}}'.format(_coconut_format_0=(x), _coconut_format_1=('{_coconut_format_0:{_coconut_format_1}}'.format(_coconut_format_0=(y), _coconut_format_1=(z))))", None),
+        (r"f'{x:{y!r:a{z}\N{BULLET}{z:b}c}d}{y}'", r"'{_coconut_format_0:{_coconut_format_1}d}{_coconut_format_2}'.format(_coconut_format_0=(x), _coconut_format_1=('{_coconut_format_0!r:a{_coconut_format_1}\N{BULLET}{_coconut_format_2:b}c}'.format(_coconut_format_0=(y), _coconut_format_1=(z), _coconut_format_2=(z))), _coconut_format_2=(y))", None),
+        # (and there aren't any escaped braces in format specs, so this has a set in it)
+        ("f'{x:{{1}}}'", "f'{x:{ {1}}}'", "f'{x:{ {1}}}'"),
         # (but line breaks outside of strings can be left out)
         ("f'{\n    x  # comment\n}'", "f'{x}'", "f'{x}'"),
         ('f"""{\n    x[""]\n}\n"""', 'f"""{x[""]}\n"""', 'f"""{x[""]}\n"""'),
@@ -7322,6 +7330,12 @@ def test_f_strings() -> bool:
         setup(line_numbers=False, target=f_str_target)
         out = parse("async def f(x) = f'{await x}'", "block")
         assert "return " + compiled + "\n" in out, out
+    # (nor can format specs be nested more than twice in Python 3.12+)
+    for f_str_target in ("3.7", "3.12", "3.14"):
+        setup(line_numbers=False, target=f_str_target)
+        for f_str_start in ("f", "t"):
+            assert_raises(-> parse(f_str_start + "'{w:{x:{y:{z}}}}'"), CoconutSyntaxError, err_has="format specifications can only be nested two deep")
+            assert_raises(-> parse(f_str_start + "'{x:{y}'"), CoconutSyntaxError, err_has="imbalanced braces in format string")
 
     # what's in each f-string is only evaluated once, in order, and names are the same variables as outside of it
     source = r'''
@@ -7354,6 +7368,9 @@ def outer(x, y, d, log, fmt):
         f"\N{BULLET}{x:\x3e{y}}\x41", f"{'#'}{"{}"}{'}'}{":!r"}", f"%s{x}" % 1, f"{x}".join("ab"), f"{x:{fmt}}",
         Body.b, kind(3), kind(4), kind(5), in_where, *ys,
         f"{f"{x}" if x == 3 else f"{y}"}{[f"{i}{"\t"}" for i in range(2)][1]}",
+        f"{x:{y:{fmt}}}|{Num(x):{Num(y)!s:.{x}}{{y: "a"}[y]!r:{fmt[0]}{y}}b{x:0{x}}c}{y}", rf"{Num(x):\{Num(y):\{x}\}\}\{y}",
+        f"{note(8):{note(9)!s:.{note(10)}}}{note(11):{note(12)}}", f"{Num(x):\N{BULLET}{Num(y):\N{BULLET}{x}}\N{BULLET}}\N{BULLET}",
+        f"{(def (a) -> a)(Num(x)):{x matches int()!s:{(def () -> y)()}}{y=:{x}}}",
     ]
 '''
     expected = [
@@ -7365,6 +7382,9 @@ def outer(x, y, d, log, fmt):
         "\u2022   3A", "#{}}:!r", "13", "a3b", " 3",
         "7 7 \\7", "3!", "4!", "5?", "44\\\n", "03\n", "13\n",
         "31\t",
+        "   3|<3:Num 'a'b003c>4", "<3:\\<4:\\3\\>\\>\\4",
+        "        8          11", "<3:\u2022<4:\u20223>\u2022>\u2022",
+        "<3:Truey=  4>",
     ]
     setup(line_numbers=False, target="sys")
     header_vars: dict = {}
@@ -7377,7 +7397,7 @@ def outer(x, y, d, log, fmt):
             log: list = []
             results = f_str_vars["outer"](3, 4, {"a": 1}, log, ">2")
             assert results == expected, (f_str_target, [(res, exp) for res, exp in zip(results, expected) if res != exp])
-            assert log == [1, 2, 3, 4, 5, 6, 7], (f_str_target, log)
+            assert log == list(range(1, 13)), (f_str_target, log)
     return True
 
 

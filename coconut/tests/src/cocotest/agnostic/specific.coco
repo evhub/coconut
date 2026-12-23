@@ -510,6 +510,15 @@ def py310_spec_test() -> bool:
     raw_before = rt"a\{(def () -> before_xs)()}\n"
     assert raw_before.strings == ("a\\", "\\n") and raw_before.values == ([1, 2],), raw_before
 
+    # t-strings with format specs that are nested twice, or that have named characters in them
+    deep = t"\N{BULLET}{1!r:a{2:{3}}{4:>{(def () -> 3)()}}b{5}}{6:\N{BULLET}>{7}}\N{BULLET}{8:\N{BULLET}<9}"
+    assert deep.strings == ("\u2022", "", "\u2022", ""), deep
+    assert [(i.value, i.conversion, i.format_spec) for i in deep.interpolations] == [
+        (1, "r", "a  2  4b5"),
+        (6, None, "\u2022>7"),
+        (8, None, "\u2022<9"),
+    ], deep
+
     return True
 
 
