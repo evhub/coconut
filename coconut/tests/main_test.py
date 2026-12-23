@@ -5035,13 +5035,16 @@ class TestShell(unittest.TestCase):
                 messages_coco = os.path.join(messages_dir, "messages_test.coco")
                 with open(messages_coco, "w") as messages_file:
                     messages_file.write(type_checker_messages_snip)
-                for type_checking_args in (
-                    ["--pyright"],
+                for type_checking_args, env_vars in (
+                    (["--pyright"], {}),
                     # (MyPy's cache can report stale errors for files of the same name in other directories)
-                    ["--mypy", "--cache-dir", os.path.join(messages_dir, ".mypy_cache")],
+                    (["--mypy", "--cache-dir", os.path.join(messages_dir, ".mypy_cache")], {}),
+                    # (which has MyPy use colors even when it isn't running in a terminal)
+                    (["--mypy", "--cache-dir", os.path.join(messages_dir, ".mypy_cache")], {"FORCE_COLOR": "1"}),
                 ):
                     stdout, stderr, retcode = call_output(
                         ["coconut", messages_coco, "--force", "--no-cache", "--target", "sys"] + type_checking_args,
+                        env=dict(os.environ, **env_vars),
                         color=False,
                     )
                     output = "".join(stdout + stderr)

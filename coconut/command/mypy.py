@@ -66,6 +66,9 @@ def join_lines(lines):
 
 def mypy_run(args):
     """Run mypy with given arguments and return the result."""
+    # (MyPy uses colors, which would keep its messages from being recognized, if environment variables like FORCE_COLOR ask for
+    #  them, even though what's running it here isn't a terminal; the last argument wins, whatever the user passed)
+    args = args + ["--no-color-output"]
     logger.log_cmd(["mypy"] + args)
     try:
         stdout, stderr, exit_code = run(args)
