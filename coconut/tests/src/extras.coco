@@ -5379,6 +5379,8 @@ match a.b:
     assert data_with_eq.count("def __eq__(") == 1, data_with_eq
     assert "def __hash__(self):" in data_with_eq
     assert "def __add__(self, other): return _coconut.NotImplemented" in parse("data P(x):\n    addpattern def __add__(self, other) = 1\n", "lenient")
+    # (including ones with type parameters)
+    assert "__add__(self, other): return _coconut.NotImplemented" not in parse("union U:\n    data P(x)\n    with:\n        def __add__[T](self, other: T) -> T = other\n", "lenient")
     # (including pattern-matching ones)
     for pattern_matching_add in ("def __add__(self, int() as n) = n", "match def __add__(self, int() as n) = n", "case def __add__:\n        case(self, int() as n) = n"):
         pattern_matching_add_out = parse("data P(x):\n    " + pattern_matching_add + "\n", "lenient")
