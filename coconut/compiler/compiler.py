@@ -389,6 +389,7 @@ from coconut.compiler.util import (
     find_first_comp_iterable,
     free_names_in_expr,
     stored_lambdas,
+    lambdas_in_name_call,
     is_constant_code,
     inert_expr_kind,
     split_def_annotations,
@@ -3204,6 +3205,27 @@ class Compiler(Grammar, CompilerSettings):
         """Whether name is known to be a class that this module defines, where name_targets is known_import_targets for the
         scope that it's in."""
         return self.class_names is not None and name in self.class_names and name_targets(name) == set(["class " + name])
+
+    # what comes before the name that a class or data statement (or a variant of a union) defines, and a (possibly dotted) name in
+    #  CapWords style
+    class_before_name_regex = lazy_compile_regex(r"\b(?:class|data|union)[ \t]+\\?\Z")
+    capwords_name_regex = lazy_compile_regex(r"(?:.*\.)?_*(?!\d)[^\W_][^\W_]+\Z", re.U)
+
+    def is_probably_class(self, original, loc, name):
+        """Guess whether the given (possibly dotted) name, in the code at loc, is that of a class, once everything has been parsed:
+        whether that's all that this file defines by the name, or, if it doesn't define it, whether it's in CapWords style. This is
+        only good enough for warnings."""
+        original, _ = outer_text(original, loc)
+        info = self.name_info.get(name)
+        if info is not None:
+            # (names are also recorded as assigned where the parser tried them as, e.g., lambda parameters)
+            defined_locs = info["assigned"] - info["referenced"] - self.get_import_name_locs(original, name)
+            if defined_locs:
+                return all(
+                    self.class_before_name_regex.search(original[original.rfind("\n", 0, defined_loc) + 1:defined_loc])
+                    for defined_loc in defined_locs
+                )
+        return self.capwords_name_regex.match(name) is not None and name.split(".")[-1].lstrip("_")[0].isupper()
 
     def is_known_no_tco_func(self, name_targets, name, is_module):
         """Whether name is known to be what's meant by it in shadowable_no_tco_funcs, or, if is_module, in untcoable_modules,
@@ -11895,9 +11917,12 @@ raise {raise_from_var}
 
     def check_stored_lambdas(self, original, loc, elems, comp):
         """Check for lambdas that the comprehension at loc, with the given (compiled) elements and clauses, stores which use a
-        variable that it binds, since they all only look it up once they're called.
+        variable that it binds, since they all only look it up once they're called. That includes lambdas that the comprehension
+        only stores what a class returns for (as in '[Thread(target=(=> f(x))) for x in xs]'), which probably keeps them, unlike a
+        function, but whether what's called is a class has to wait until every name is known.
         Returns an error to return if there is one, otherwise None."""
-        late_names = set()
+        # {the name of what's called with the lambdas, or None for the ones that are stored themselves: the names that they use}
+        late_names = defaultdict(set)
         for elem in elems:
             if "lambda" not in elem:
                 continue
@@ -11906,20 +11931,41 @@ raise {raise_from_var}
             if any(kind != "f-string" for _, _, kind in hidden):
                 full_elem = elem
             full_elem = self.show_names_used_in_code_added_before(full_elem, set(comp_target_names(comp)))
-            for lambda_code, inner_bound_names in stored_lambdas(full_elem):
-                late_names |= (
+            called_name, found_lambdas = None, stored_lambdas(full_elem)
+            if not found_lambdas:
+                called_name, found_lambdas = lambdas_in_name_call(full_elem)
+            for lambda_code, inner_bound_names in found_lambdas:
+                late_names[called_name] |= (
                     free_names_in_expr(lambda_code, only_when_called=True)
                     - inner_bound_names
                     - set(assignment_expr_target_regex.findall(lambda_code))
                 )
         # (the names in for clauses that aren't bound by them are the ones in targets like the one of 'for xs[i] in ...')
-        late_names &= self.current_parsing_context("expr_setnames")["new_names"]
-        used_names = []
+        new_names = self.current_parsing_context("expr_setnames")["new_names"]
+        used_names = defaultdict(list)
         for name in comp_target_names(comp) if late_names else ():
-            if name in late_names and name not in used_names:
-                used_names.append(name)
+            for called_name, names in late_names.items():
+                if name in names and name in new_names and name not in used_names[called_name]:
+                    used_names[called_name].append(name)
         if not used_names or self.next_call_before_regex.search(original[:loc]):
             return None
+        if None in used_names:
+            return self.stored_lambdas_err_or_warn(original, loc, used_names[None], raise_err_func=self.deferred_error)
+        self.root_scope(self.current_parsing_context("scope"))["callbacks"].append(
+            partial(self.check_lambdas_in_class_calls, original, loc, used_names, self.outer_ln),
+        )
+        return None
+
+    def check_lambdas_in_class_calls(self, original, loc, used_names, outer_ln):
+        """Run a deferred check for the comprehension at loc storing the results of calls of classes with lambdas, where used_names
+        is {the name of what's called: the variables of the comprehension that the lambdas in the call use}."""
+        for called_name in sorted(used_names):
+            if self.is_probably_class(original, loc, called_name):
+                self.stored_lambdas_err_or_warn(original, loc, used_names[called_name], ln=outer_ln)
+                break
+
+    def stored_lambdas_err_or_warn(self, original, loc, used_names, **kwargs):
+        """Warn that the lambdas that the comprehension at loc stores all look up the given variables of it once they're called."""
         plural = len(used_names) > 1
         return self.strict_err_or_warn(
             "every lambda that this comprehension makes will use the latest {values} of {names} when it's called, not the {ones} that it was made with"
@@ -11933,7 +11979,7 @@ raise {raise_from_var}
             original,
             loc,
             noqa_able=True,
-            raise_err_func=self.deferred_error,
+            **kwargs  # no comma for py2
         )
 
     def normal_comp_expr_handle(self, original, loc, tokens):

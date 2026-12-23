@@ -4089,6 +4089,26 @@ def stored_lambdas(code):
     return [stored for item in items for stored in stored_lambdas(item)]
 
 
+# a call of a (possibly parenthesized or dotted) name, if the brackets around its arguments match, an argument passed by keyword,
+#  and what's just a lambda
+name_call_regex = lazy_regex(r"(\()?([^\W\d]\w*(?:\.[^\W\d]\w*)*)(?(1)\))(\(.*\))\Z", re.U | re.S)
+kwd_arg_regex = lazy_regex(r"\w+[ \t]*=(?!=)", re.U)
+lambda_start_regex = lazy_regex(r"(?:_coconut_implicit_lambda\()?lambda\b")
+
+
+def lambdas_in_name_call(code):
+    """If the given compiled expression is just a call of a name, get (the name, the lambdas, as in stored_lambdas, that are
+    arguments of the call themselves), or else (None, [])."""
+    call_match = name_call_regex.match(strip_enclosing_parens(code.strip()))
+    if call_match is None:
+        return None, []
+    _, name, call_args = call_match.groups()
+    if split_at_top_level(call_args, "", start=1, stop_at=close_chars)[1] != len(call_args) - 1:
+        return None, []
+    args = [strip_enclosing_parens(kwd_arg_regex.sub("", arg.strip(), count=1)) for arg in split_display(call_args[1:-1])]
+    return name, [stored for arg in args if lambda_start_regex.match(arg) for stored in stored_lambdas(arg)]
+
+
 def enclosing_comp_start(code, loc):
     """Find the opening bracket of the innermost comprehension in the given compiled code that the given index in the code is
     in the scope of, which its first iterable isn't, or None if there isn't one."""
