@@ -155,17 +155,17 @@ class Inner:
 
 def dotted_name(names, v):
     """Dotted names and class names use what a name was before the match, even once the match has assigned it."""
-    match (names, ==names.val, names.val) in v:  # NOQA
+    match (names, ==names.val, names.val) in v:
         return ("const", names.val)
     match (names, ==names.val, names.Cls() as obj) in v:
         return ("class", names.val, obj)
-    match ((names, 0) or (0, names), {names.val: x} or [*_, names.val, *_] as x) in v:  # NOQA
+    match ((names, 0) or (0, names), {names.val: x} or [*_, names.val, *_] as x) in v:
         return ("or", names.val, x)
-    match (*_, (names, ==names.val, names.val, 1), *_) in v:  # NOQA
+    match (*_, (names, ==names.val, names.val, 1), *_) in v:
         return ("search", names.val)
     return ("none", names.val)
 
-match def dotted_name_arg(names, ==names.val, names.val) = names.val  # NOQA
+match def dotted_name_arg(names, ==names.val, names.val) = names.val
 names = Outer
 
 

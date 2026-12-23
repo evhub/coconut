@@ -25,6 +25,9 @@ def py38_test() -> bool:
     assert 10 |> (x := .) |> (. + 1) == 11
     assert x == 10
     assert not consume(y := i for i in range(10))
+    # the pattern of a comprehension can use what an assignment expression in the same lambda assigns
+    assert (x => ((k := x + 1), [a match for (==k, a) in [(1, 2)]])[1])(0) == [2]
+    assert (x => [a for i in range(x) if (k := i) match for (==k, a) in [(1, i * 2)]])(2) == [2]
     assert y == 9
     # assignment expressions in where statements assign to their variables, including from comprehensions
     def where_walrus(xs) = (n, last, big, m) where:

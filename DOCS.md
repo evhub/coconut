@@ -561,7 +561,7 @@ The style issues which will cause `--strict` to throw an error are:
 - trailing whitespace at end of lines
 - use of the Python-style `lambda` statement (use [Coconut's lambda syntax](#lambdas) instead)
 - use of backslash continuation (use [parenthetical continuation](#enhanced-parenthetical-continuation) instead)
-- Python-3.10/PEP-634-style dotted names in pattern-matching (Coconut style is to preface these with `==`)
+- Python-3.10/PEP-634-style dotted names in pattern-matching (Coconut style is to preface these with `==`), except for ones like `x.y` in a pattern that also binds `x`, where [`==x.y` can mean something else](#match)
 - use of `:` instead of `<:` to specify upper bounds in [Coconut's type parameter syntax](#type-parameter-syntax)
 - use of the forms of `typing` that [Coconut's type syntax](#enhanced-type-annotation) replaces (`Callable`, `Optional`, `Union`, fixed-length `Tuple`, `Sequence`, and `Iterable`) in type annotations and `type` statements, as in `Optional[int]` rather than `int?` (the error says what to write instead)
 - ambiguous [operator implicit partials](#implicit-partial-application) whose operand binds less tightly than their operator, as in `(.%2==0)` (which means `x => x % (2==0)`; these will be a syntax error in Coconut v4)
@@ -3503,7 +3503,7 @@ which is equivalent to
 
 The `match` keyword is optional, just as in [`match for`](#match-for) loops. Match comprehensions work with all comprehension types: list, set, dict, generator, and [lazy list](#lazy-lists) comprehensions, as well as their [unpacking](https://peps.python.org/pep-0798/) forms (e.g. `[*xs for Pair(_, xs) in pairs]`). If the pattern does not match an element, a [`MatchError`](#matcherror) is raised.
 
-Pattern-matching `for` clauses can also be freely mixed with normal `for` and `if` clauses in any order, as in `[a + i for Pair(a, b) in pairs if a > 0 for i in range(b)]`, with the variables bound by the pattern available in the result expression and in all subsequent clauses. Note that a `for` clause is only treated as a pattern-matching `for` clause if it uses the `match` keyword (`match for <pattern> in <iterable>`) or its target isn't a valid Python assignment target. Additionally, patterns cannot reference variables bound by earlier clauses in the same comprehension.
+Pattern-matching `for` clauses can also be freely mixed with normal `for` and `if` clauses in any order, as in `[a + i for Pair(a, b) in pairs if a > 0 for i in range(b)]`, with the variables bound by the pattern available in the result expression and in all subsequent clauses. Expressions in the pattern can use any variables that are available where the comprehension is, such as the parameters of a lambda around it, as well as those bound by earlier clauses in the same comprehension, as in `[(x, y) for x in xs for (==x, y) in pairs]`. Note that a `for` clause is only treated as a pattern-matching `for` clause if it uses the `match` keyword (`match for <pattern> in <iterable>`) or its target isn't a valid Python assignment target.
 
 Pattern-matching can also be used in the `async for` clauses of asynchronous comprehensions, as in `[a + b async for Pair(a, b) in aiter_pairs()]`, with both `async match for` and `match async for` allowed as explicit syntaxes, just as in [`async for` loops](#match-for).
 
