@@ -1276,6 +1276,22 @@ def left_out_of_any(x, y: Any) -> None:
         case [Left(Leaf(n)), *_] | (Right(n), Nil()):
             pass
 
+# (leaving out fields that have defaults isn't an error, whatever the type of what's matched)
+def left_out_of_object(x: object, y: object | int) -> None:
+    match x:  # PURE
+        case Defaults(5) | Defaults(None, 5) | Expected(5) | Starred(5):
+            pass
+    match y:  # PURE
+        case Expected(1, 2, 3):
+            pass
+        case Defaults(5):
+            pass
+    match y:  # PURE
+        case Node(1):  # NEVER Node
+            pass
+        case Defaults(1, 2, 3):  # NEVER Defaults
+            pass
+
 def left_out_of_destructured(x, y) -> None:
     Left(_) = x
     Node(_) = y  # NEVER Node

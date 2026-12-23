@@ -218,6 +218,9 @@ at_runtime: _t.Literal[False] = ...
 class UnknownBase:
     """Nothing is one of these, so only a class with a base class that type checkers don't know anything about could be. The
     checks allow those to be left over, since when they're generic, Pyright never sees isinstance as ruling them out."""
+    # (the checks look at the fields of what a data pattern doesn't handle every instance of (see unhandled_data_type), and
+    #  this is all that's left of what could be anything, such as an object, once it's narrowed to that)
+    def __getitem__(self, index: _t.Any) -> _t.Any: ...
 def match_must_be_total(unhandled: UnknownBase) -> None:
     """Rejects anything left unhandled by a match that must be total."""
 _T_leftover = _t.TypeVar("_T_leftover")

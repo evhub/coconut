@@ -9319,6 +9319,10 @@ z = f(x) + (
 
 def test_typecheck_messages() -> bool:
     from coconut.typecheck_messages import clean_message, is_internal_note, mentions_internals
+    def no_match_args(cls) = (
+        f' (positional arguments in a class pattern match the attributes that the class lists in "__match_args__", and "{cls}" doesn\'t list any,'
+        + f' so match its attributes by name instead, as in "{cls}(attr=pattern)")'
+    )
     def never_matches(cls) = (
         f"data pattern '{cls}(...)' never matches, since it leaves out fields of '{cls}' without defaults or has too many positional patterns"
         + f" (data patterns match all of the data type's fields; use 'class {cls}()' or '{cls}(*_)' to only check the type)"
@@ -9442,7 +9446,21 @@ def test_typecheck_messages() -> bool:
             '"UnionType[Lit, Neg[int]]" has no attribute "lit"  [attr-defined]',
             '"UnionType[Lit, Neg[int]]" has no attribute "lit" (type checkers see a union as the Union of its variants, so if this is one, access "lit" through one of its variants instead)  [attr-defined]',
         ),
+        # (as are positional arguments in a pattern for a class with no __match_args__)
+        (
+            'Too many positional patterns for class "date"; expected 0 but received 1',
+            'Too many positional patterns for class "date"; expected 0 but received 1' + no_match_args("date"),
+        ),
+        (
+            'Class "datetime.date" doesn\'t define "__match_args__"  [misc]',
+            'Class "datetime.date" doesn\'t define "__match_args__"' + no_match_args("date") + "  [misc]",
+        ),
+        (
+            'Class "some.long.module.Plain" doesn\'t define\n"__match_args__"',
+            'Class "some.long.module.Plain" doesn\'t define\n"__match_args__"' + no_match_args("Plain"),
+        ),
         # (anything else is left alone)
+        ('Too many positional patterns for class "Point"; expected 2 but received 3', 'Too many positional patterns for class "Point"; expected 2 but received 3'),
         ('Cannot access attribute "x" for class "int"', 'Cannot access attribute "x" for class "int"'),
         ('Argument of type "Literal[\'a\']" cannot be assigned to parameter "x" of type "int" in function "inc"', 'Argument of type "Literal[\'a\']" cannot be assigned to parameter "x" of type "int" in function "inc"'),
         ('"is_coconut_file" is not defined', '"is_coconut_file" is not defined'),
