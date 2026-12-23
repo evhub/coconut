@@ -145,6 +145,9 @@ union RepeatUnion from DataBase, DataMixin:
     data RepeatData(n) from DataMixin
     match data RepeatMatch(int(n)) from DataMixin, DataOther
     class RepeatClass(DataOther, DataMixin)
+    class RepeatStar(*(DataOther, DataMixin, object))  # type: ignore
+    class RepeatAfterStar(*(DataOther,), DataMixin)  # type: ignore
+    class NoRepeatStar(*(DataOther,))  # type: ignore
     union RepeatInner from DataMixin:
         data RepeatInnerData(n) from DataOther
         union RepeatInnermost from DataOther, DataBase:
@@ -2063,6 +2066,8 @@ def primary_test_2_part_2() -> bool:
     assert data_bases(RepeatData(1)) == [DataBase, DataMixin]
     assert data_bases(RepeatMatch(1)) == [DataBase, DataMixin, DataOther]
     assert data_bases(RepeatClass()) == data_bases(RepeatInnerData(1)) == data_bases(RepeatInnermostData(1)) == [DataOther, DataBase, DataMixin]
+    assert data_bases(RepeatStar()) == data_bases(RepeatAfterStar()) == [DataOther, DataBase, DataMixin]
+    assert data_bases(NoRepeatStar()) == [DataOther, DataBase, DataMixin] and isinstance(NoRepeatStar(), RepeatUnion)
     assert RepeatInnermostData(1).n == 1 and isinstance(RepeatInnermostData(1), RepeatInner) and RepeatInnermostData(1).mixin_method() == "mixin"
     for obj_data in (ObjData, ObjTyped, ObjGeneric, ObjMatch, ObjVariant, ObjMatchVariant, ObjGenericVariant, ObjInnerVariant, ObjLast, ObjGenericLast, ObjMatchLast):
         assert obj_data(1) == obj_data(1) and obj_data(1) != obj_data(2)

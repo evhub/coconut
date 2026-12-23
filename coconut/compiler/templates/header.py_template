@@ -210,6 +210,18 @@ class _coconut{object}:{COMMENT.EVERYTHING_HERE_MUST_BE_COPIED_TO_STUB_FILE}
     class union_variant{object}:{COMMENT.base_class_of_all_union_variants}
         __slots__ = ()
     @staticmethod
+    def union_variant_bases(from_bases, *own_bases):
+        """Get the base classes other than its union that a class variant with the given base classes has, if from_bases are the ones that its union has, which it can't repeat."""
+        own_bases = [base for base in own_bases if base is not _coconut.object]
+        bases, from_bases = [], _coconut.list(from_bases)
+        for base in own_bases:
+            if base in from_bases:{COMMENT.what_comes_before_it_in_the_union_has_to_come_before_it_here_too}
+                index = from_bases.index(base)
+                bases += [from_base for from_base in from_bases[:index] if from_base not in own_bases]
+                from_bases = from_bases[index + 1:]
+            bases.append(base)
+        return _coconut.tuple(bases + [_coconut.union_variant] + from_bases)
+    @staticmethod
     def class_named(name, _methods=(classmethod, staticmethod)):
         """Decorator that gives a class that's defined under an internal name (the base class of a union or of a generic data type, or a class or function whose name another case of a case def uses for something else) its name, including in its methods' qualified names, which errors show, and in namedtuple's docstring."""
         def set_name(cls):

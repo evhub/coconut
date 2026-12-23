@@ -184,6 +184,8 @@ class union_base:
     """Base class of the base classes of all unions."""
 class union_variant:
     """Base class of all union variants."""
+def union_variant_bases(from_bases: _t.Tuple[_t.Any, ...], *own_bases: _t.Any) -> _t.Tuple[_t.Any, ...]:
+    """Get the base classes other than its union that a class variant with the given base classes has."""
 _T_named = _t.TypeVar("_T_named", bound=_t.Callable[..., _t.Any])
 def class_named(name: str) -> _t.Callable[[_T_named], _T_named]:
     """Decorator that gives a class or function that's defined under an internal name (such as the base class of a union) its name."""

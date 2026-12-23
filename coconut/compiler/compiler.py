@@ -8920,8 +8920,8 @@ if TYPE_CHECKING:
         """Make a class definition (other than the definitions of the type variables for its type parameters
         that go before it below 3.12; see classdef_handle).
 
-        variant_of is, for a union's class variant, (the base class of the union, a function that gets
-        (the base classes of the variant that its own are the last of, those that come after them) from its own)."""
+        variant_of is, for a union's class variant, (the base class of the union, the base classes that the union is given, a function
+        that gets (the base classes of the variant that its own are the last of, those that come after them) from its own)."""
         out = ""
         class_name = name
 
@@ -8969,15 +8969,15 @@ if TYPE_CHECKING:
             # the base classes of a union's class variant go around its own (except for any that it already has,
             #  which can't be repeated, and object, which would have to come last)
             if variant_of is not None:
-                union_base, add_from_bases = variant_of
-                own_bases = [self.unparenthesized_base_class(arg) for arg in pos_args]
-                first_bases, last_bases = add_from_bases([base for base in own_bases if base != "object"])
-                pos_args = [union_base] + first_bases
+                union_base, from_bases, add_from_bases = variant_of
                 if star_args:
-                    # (as for positional arguments after star args; see split_function_call)
-                    star_args = star_args + [base if self.target_info >= (3, 5) else "*(" + base + ",)" for base in last_bases]
+                    # (we only know which ones it already has at runtime)
+                    star_args = ["*_coconut.union_variant_bases(" + join_args([tuple_str_of(from_bases)], pos_args, star_args) + ")"]
+                    pos_args = [union_base]
                 else:
-                    pos_args = pos_args + last_bases
+                    own_bases = [self.unparenthesized_base_class(arg) for arg in pos_args]
+                    first_bases, last_bases = add_from_bases([base for base in own_bases if base != "object"])
+                    pos_args = [union_base] + first_bases + last_bases
 
             known_bases = None if star_args or kwd_args or dubstar_args else pos_args
 
@@ -9686,7 +9686,7 @@ if not TYPE_CHECKING:
                     params["paramdefs"] if self.target_info >= (3, 12) else (),
                     classlist_toks,
                     body,
-                    variant_of=(base, partial(add_from_bases, variant_loc=variant_loc, variant_decorators=variant_decorators, variant_name=variant_name)),
+                    variant_of=(base, from_bases, partial(add_from_bases, variant_loc=variant_loc, variant_decorators=variant_decorators, variant_name=variant_name)),
                 )
             else:
                 internal_assert(variant_kind == "union", "invalid union variant kind", variant_kind)
