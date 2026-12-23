@@ -159,14 +159,14 @@ use_adaptive_any_of = get_bool_env_var(adaptive_any_of_env_var, True)
 
 use_line_by_line_parser = False
 
-# 0 for always disabled; float("inf") for always enabled
+# the length of the files that aren't compiled with incremental parsing: 0 for always disabled; float("inf") for always enabled
 #  (this determines when compiler.util.enable_incremental_parsing() is used)
-# incremental parsing makes the first parse about twice as slow (it doesn't memoize successes) and takes several times
-#  the memory (for the cache of every failure), which for a large file outweighs what it saves later: recompiling after
-#  an edit takes 57-74% of the time of a plain compile at every size, but up to 40 KB the first compile takes about
-#  twice as long (3.6s rather than 1.9s for a 28 KB file, and 5.3s rather than 2.6s for a 41 KB one) with 3-4x the
-#  memory (242 MB rather than 76 MB at 41 KB), while from 60 KB the first compile takes 15s with about 600 MB
-disable_incremental_for_len = 40960
+# incremental parsing reuses the failures from parsing a file before, but doesn't memoize successes, and has to keep every
+#  failure (and, for the cache file, load and save them), which takes longer than parsing everything again: from 1 KB to
+#  40 KB, compiling a file for the first time takes 1.9x as long as without incremental parsing, with 3-4x the memory, and
+#  recompiling it after an edit takes 1.2-1.5x as long (or, without a cache file, as in the language server, 1.0-1.25x)
+incremental_parsing_env_var = "COCONUT_INCREMENTAL_PARSING"
+disable_incremental_for_len = 40960 if get_bool_env_var(incremental_parsing_env_var, False) else 0
 
 # note that _parseIncremental produces much smaller caches
 use_incremental_if_available = False

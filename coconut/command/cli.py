@@ -375,7 +375,7 @@ arguments.add_argument(
 arguments.add_argument(
     "--no-cache",
     action="store_true",
-    help="disables use of Coconut's incremental parsing cache (caches previous parses to improve recompilation performance for slightly modified files)",
+    help="disables use of Coconut's parsing cache (caches information about previous parses in __coconut_cache__ directories)",
 )
 
 arguments.add_argument(

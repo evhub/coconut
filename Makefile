@@ -210,7 +210,7 @@ test-verbose: clean
 	python ./coconut/tests/dest/runner.py
 	python ./coconut/tests/dest/extras.py
 
-# same as test-verbose but reuses the incremental cache
+# same as test-verbose but reuses the parsing cache
 .PHONY: test-verbose-cache
 test-verbose-cache: export COCONUT_USE_COLOR=TRUE
 test-verbose-cache: clean-no-tests
@@ -218,7 +218,7 @@ test-verbose-cache: clean-no-tests
 	python ./coconut/tests/dest/runner.py
 	python ./coconut/tests/dest/extras.py
 
-# same as test-verbose but doesn't use the incremental cache
+# same as test-verbose but doesn't use the parsing cache
 .PHONY: test-verbose-no-cache
 test-verbose-no-cache: export COCONUT_USE_COLOR=TRUE
 test-verbose-no-cache: clean
