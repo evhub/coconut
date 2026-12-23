@@ -210,11 +210,14 @@ class _coconut{object}:{COMMENT.EVERYTHING_HERE_MUST_BE_COPIED_TO_STUB_FILE}
         __slots__ = ()
     @staticmethod
     def class_named(name, _methods=(classmethod, staticmethod)):
-        """Decorator that gives a class that's defined under an internal name (the base class of a union or of a generic data type) its name, including in its methods' qualified names, which errors show, and in namedtuple's docstring."""
+        """Decorator that gives a class that's defined under an internal name (the base class of a union or of a generic data type, or a class or function whose name another case of a case def uses for something else) its name, including in its methods' qualified names, which errors show, and in namedtuple's docstring."""
         def set_name(cls):
+            if not _coconut.isinstance(cls, (_coconut_type, _coconut.types.FunctionType)):{COMMENT.a_metaclass_can_make_anything}
+                return cls
             old_name, old_qualname = cls.__name__, _coconut.getattr(cls, "__qualname__", "")
             cls.__name__ = name
-            cls.__qualname__ = old_qualname[:-_coconut.len(old_name)] + name if old_qualname.endswith(old_name) else name{COMMENT.python_2_classes_dont_have_one_so_this_is_none_or_a_base_classs}
+            if old_qualname.endswith(old_name):{COMMENT.a_class_can_have_one_of_its_own_and_there_isnt_one_on_python_2}
+                cls.__qualname__ = old_qualname[:-_coconut.len(old_name)] + name
             for attr in _coconut.tuple(cls.__dict__.values()):
                 func = attr.__func__ if _coconut.isinstance(attr, _methods) else attr
                 if _coconut.isinstance(func, _coconut.types.FunctionType) and _coconut.getattr(func, "__qualname__", "") in (old_qualname + "." + func.__name__, old_name + "." + func.__name__):

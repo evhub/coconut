@@ -1539,6 +1539,47 @@ def primary_test_2_part_2() -> bool:
     assert local_func(1) == 2
     assert local_class(0) == "me"
     assert local_class(1) == 8
+    # (and what a case defines keeps its name, whatever other cases use that for)
+    def make_case_defs(func, gen, fact, Class, Data, Generic, Variant):
+        names_seen = []
+        def see_name(obj):
+            names_seen.append(obj.__name__)
+            return obj
+        case def case_defs:
+            case("funcs"):
+                @see_name
+                def func(x) = x
+                def gen():
+                    yield 1
+                match def fact(0, acc) = acc
+                addpattern def fact(n, acc) = fact(n - 1, acc * n)
+                return [func, gen, fact]
+            case("classes"):
+                @see_name
+                class Class:
+                    def method(self) = self
+                    @staticmethod
+                    def static() = 1
+                data Data(x)
+                data Generic[T](x: T)
+                union Shape:
+                    data Variant(x)
+                return [Class, Data, Generic, Variant]
+            case(_) = (func, gen, fact, Class, Data, Generic, Variant)
+        return case_defs, names_seen
+    case_defs, case_names_seen = make_case_defs(1, 2, 3, 4, 5, 6, 7)
+    assert case_defs(0) == (1, 2, 3, 4, 5, 6, 7)
+    case_funcs = case_defs("funcs")
+    case_classes = case_defs("classes")
+    assert [func.__name__ for func in case_funcs] == ["func", "gen", "fact"]
+    assert [cls.__name__ for cls in case_classes] == ["Class", "Data", "Generic", "Variant"]
+    assert case_names_seen == ["func", "Class"]
+    assert case_funcs[0](1) == 1 and list(case_funcs[1]()) == [1] and case_funcs[2](4, 1) == 24
+    assert case_classes[0].static() == 1 and repr(case_classes[1](1)) == "Data(x=1)" and repr(case_classes[2](1)) == "Generic(x=1)"
+    if sys.version_info >= (3, 4):
+        for obj in [*case_funcs, *case_classes]:
+            assert obj.__qualname__.endswith("case_defs.<locals>." + obj.__name__), obj.__qualname__
+        assert case_classes[0].method.__qualname__.endswith(".Class.method") and case_classes[0].static.__qualname__.endswith(".Class.static")
     # the defaults of the fields of a data type are run where it's defined, even when they use the names of its fields or of
     #  what's in its body
     def data_defaults(x, y, fields=[1, 2]):

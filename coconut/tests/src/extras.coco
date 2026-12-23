@@ -5121,6 +5121,23 @@ x = _coconut_where_a_0, _coconut_where_b_0, _coconut_where_c_0""" in where_submo
         y = z = 2""", "sys")
     assert "_coconut_case_x_0" in case_scopes_compiled and "return (x, _coconut_case_y_0)" in case_scopes_compiled, case_scopes_compiled
     assert case_scopes_compiled.count("    global y\n") == 1 == case_scopes_compiled.count("    global z\n"), case_scopes_compiled
+    # (only the functions and classes whose names are changed have to be given their real ones, and before any decorator sees them)
+    case_defs = """case def f:
+    case(0):
+        @dec
+        async def g() = 1
+        class A
+        def h() = 1
+        return (g, A, h)
+    case(1) = """
+    assert "class_named" not in parse(case_defs + "1", "sys")
+    case_defs_compiled = parse(case_defs + "(g, A)", "sys")
+    assert """@dec
+            @_coconut.class_named(_coconut_py_str("g"))
+            async def _coconut_case_g_0():""" in case_defs_compiled, case_defs_compiled
+    assert """@_coconut.class_named(_coconut_py_str("A"))
+            class _coconut_case_A_0""" in case_defs_compiled, case_defs_compiled
+    assert case_defs_compiled.count("class_named") == 2 and " def h():" in case_defs_compiled, case_defs_compiled
     # (in Python 2, the variables of a list comprehension are those of the function that it's in)
     case_comps = """case def f:
     case(0) = x
