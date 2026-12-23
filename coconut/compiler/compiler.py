@@ -9046,10 +9046,11 @@ if TYPE_CHECKING:
         else:
             raise CoconutInternalException("invalid match_datadef tokens", tokens)
         defaults_def, new_def, replace_def, namedtuple_call, fields, field_types = self.make_match_data_parts(original, loc, decorators, name, match_tokens)
-        if self.data_defines_ops(self.data_body_code(stmts)):
+        body_code = self.data_body_code(stmts)
+        if self.data_defines_ops(body_code):
             ops_base_def, namedtuple_call = self.make_data_ops_base(name, fields, {i: field_type for i, field_type in enumerate(field_types) if field_type is not None}, namedtuple_call)
             defaults_def += ops_base_def
-        return self.assemble_data(original, loc, decorators, name, namedtuple_call, inherit, new_def + replace_def, stmts, fields, fields_def=defaults_def, field_types=field_types)
+        return self.assemble_data(original, loc, decorators, name, namedtuple_call, inherit, self.hide_replaced_new(new_def, body_code, "") + replace_def, stmts, fields, fields_def=defaults_def, field_types=field_types)
 
     def make_match_data_parts(self, original, loc, decorators, name, match_tokens):
         """Get the parts of the pattern-matching data type at loc that its patterns (match_tokens) make: (the definitions that go
@@ -9756,7 +9757,7 @@ if not TYPE_CHECKING:
         # a __new__ or _replace that the with: block of the union defines replaces the one that checks the patterns, as one
         #  that the variant's body defines would (see shared_stmts_override), but our __new__ is only deleted after the
         #  _replace that checks the patterns again has kept it, so that _replace still checks them
-        extra_stmts = new_def
+        extra_stmts = self.hide_replaced_new(new_def, body_code, shared_code)
         if not self.shared_stmts_override(body_code, shared_code, "_replace"):
             extra_stmts += replace_def
         if self.shared_stmts_override(body_code, shared_code, "__new__"):
@@ -10049,6 +10050,22 @@ if not TYPE_CHECKING:
         #  don't allow redefining it, so we leave ours out unless the body uses it first or the field defaults need it
         keep_new = arg_defaults or not self.data_body_overrides(body_code, shared_code, "__new__")
 
+        def make_new_def(base_args_code):
+            """Get the definition of our __new__."""
+            new_def = handle_indentation(
+                '''
+def __new__({new_cls}, {all_args}){new_sig_end}
+    return _coconut.tuple.__new__({new_cls}, {base_args_code})
+                ''',
+                add_newline=True,
+            ).format(
+                new_cls=new_cls,
+                all_args=self.join_data_new_args(all_args, data_ln),
+                new_sig_end=new_sig_end,
+                base_args_code=base_args_code,
+            )
+            return self.hide_replaced_new(new_def, body_code, shared_code)
+
         if generic_args is None:
             generic_args = self.get_type_param_args(paramdefs)
         new_return_type = self.data_new_return_type(name, paramdefs, generic_args, types)
@@ -10066,19 +10083,7 @@ if not TYPE_CHECKING:
                 starred_arg_property_def = "def " + starred_arg + "(self):" + self.wrap_type_comment(types[len(original_args) - 1], is_return=True)
             if base_args:
                 if keep_new:
-                    extra_stmts += handle_indentation(
-                        '''
-def __new__({new_cls}, {all_args}){new_sig_end}
-    return _coconut.tuple.__new__({new_cls}, {base_args_tuple} + {starred_arg})
-                        ''',
-                        add_newline=True,
-                    ).format(
-                        new_cls=new_cls,
-                        all_args=self.join_data_new_args(all_args, data_ln),
-                        new_sig_end=new_sig_end,
-                        base_args_tuple=tuple_str_of(base_args),
-                        starred_arg=starred_arg,
-                    )
+                    extra_stmts += make_new_def(tuple_str_of(base_args) + " + " + starred_arg)
                 extra_stmts += self.data_star_methods(
                     shared_overrides,
                     starred_arg,
@@ -10177,18 +10182,7 @@ def _replace(_self, **kwds):
                     self_iter="_coconut_tuple_getitem(_self, _coconut_all_fields)",
                 )
         elif keep_new and arg_defaults:
-            extra_stmts += handle_indentation(
-                '''
-def __new__({new_cls}, {all_args}){new_sig_end}
-    return _coconut.tuple.__new__({new_cls}, {base_args_tuple})
-                ''',
-                add_newline=True,
-            ).format(
-                new_cls=new_cls,
-                all_args=self.join_data_new_args(all_args, data_ln),
-                new_sig_end=new_sig_end,
-                base_args_tuple=tuple_str_of(base_args),
-            )
+            extra_stmts += make_new_def(tuple_str_of(base_args))
 
         if arg_defaults:
             # (only pattern-matching uses the first of these, and the second is the namedtuple attribute that other libraries
@@ -10762,6 +10756,13 @@ if not TYPE_CHECKING:
             defined_before_use(body_code, name)
             or self.shared_stmts_override(body_code, shared_code, name)
         )
+
+    def hide_replaced_new(self, new_def, body_code, shared_code):
+        """Hide the given definition of our __new__ for a data type from type checkers if its own __new__ replaces it (see
+        data_body_overrides), in which case it's only there for its defaults or for _replace to call."""
+        if self.data_body_overrides(body_code, shared_code, "__new__"):
+            return "if not TYPE_CHECKING:\n" + openindent + new_def + closeindent
+        return new_def
 
     def data_defines(self, body_code, shared_code, name):
         """Determine whether a data type (whose body is body_code) has its own version of the given method, rather than

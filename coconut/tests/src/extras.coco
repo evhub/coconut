@@ -806,6 +806,9 @@ duplicate data field 'x' (line 1)
         ("case def f:\n    case(a,\n        b) if a > b = 1", "a guard ('if <cond>') goes inside the parentheses, after the last argument (line 3)"),
         ("case def f:\n    case(n if n > 0) if n < 5 = n", "a guard ('if <cond>') goes inside the parentheses, after the last argument (line 2)"),
         ("def f(n) if", "a guard ('if <cond>') goes inside the parentheses, after the last argument (line 1)"),
+        ("case def f:\n    case(0, _) | (_, 0) = 0\n    case(a, b) = a * b", "the patterns of a 'case def' case all go in the same parentheses, one for each parameter, so '|' goes inside of them (as in 'case(<pattern> | <pattern>)'), or, for alternatives for more than one parameter, use another case (line 2)"),
+        ("case def f:\n    case(0,\n        _) or (_, 0):\n        return 0", "the patterns of a 'case def' case all go in the same parentheses, one for each parameter, so 'or' goes inside of them (as in 'case(<pattern> or <pattern>)'), or, for alternatives for more than one parameter, use another case (line 3)"),
+        ("case def f:\n    case(int()) as n = n", "the patterns of a 'case def' case all go in the same parentheses, one for each parameter, so 'as' goes inside of them (line 2)"),
         # (the cases of a 'case def' that aren't written as cases, and what else can't be in its block or its header)
         ("case def f:\n    case(0) == 1", "use '=' instead of '==' after a 'case def' case's patterns ('case(<patterns>) = <result>') (line 2)"),
         ("case def f:\n    case(n) -> int:\n        return n", "a 'case def' case can't have a return type annotation (put it in a 'type(...) -> <type>' line in the 'case def') (line 2)"),
@@ -973,7 +976,9 @@ duplicate data field 'x' (line 1)
         ("x = match y:\n    case 1 = 2\n    print(y)", "expected 'case' (the match expression on line 1 can only contain cases, as in 'case <pattern> = <result>') (line 3)"),
         ("f = x => (print(x); x)", "only statement lambdas can have more than one statement, separated by ';' (as in '(def x => print(x); ...)', which returns its last statement's value)"),
         ("ys = xs |> map$((x, y) => (print(x); y))", "only statement lambdas can have more than one statement, separated by ';' (as in '(def (x, y) => print(x); ...)'"),
-        ("f(a; b)", "';' separates statements, so it can't go inside parentheses"),
+        ("f(a; b)", "';' separates statements, so it can't go inside parentheses (line 1)"),
+        ("x = cast((int; str[]), y)", "';' separates statements, so it can't go inside parentheses (a tuple type needs a 'type' before it outside of annotations, as in 'type (int; str)')"),
+        ("x = cast((int; ...), y)", "';' separates statements, so it can't go inside parentheses (a tuple type needs a 'type' before it outside of annotations, as in 'type (int; str)')"),
         ("x = 1\n// comment", "use '#' for comments instead of '//' (which is floor division) (line 2)"),
         ("x = 1  /* comment */", "use '#' for comments instead of '/* ... */'"),
         ("f :: Int -> Int\nf x = x", "use type annotations, as in 'def f(x: int) -> int:', instead of a type signature like 'f :: Int -> Int' (line 1)"),
@@ -2029,9 +2034,20 @@ def test_other_language_errors() -> bool:
         ("y = match x:\n    case n = 1 if n > 0", "expected 'else' in conditional expression ('a if cond else b'), or, for a guard, put the 'if' before the '=' (as in 'case n if n > 0 = ...') (line 2)", None),
         ("case def f:\n    case(x) = 1 if x > 0", "expected 'else' in conditional expression ('a if cond else b'), or, for a guard, put the 'if' before the '=' (as in 'case(n if n > 0) = ...') (line 2)", None),
         ("def f(x) = 1 if x > 0", "expected 'else' in conditional expression ('a if cond else b'), or, for a guard, put the 'if' before the '=' (as in 'def f(n if n > 0) = ...') (line 1)", None),
+        ("match x:\n    case (a, b if a < b): pass", "expected 'else' in conditional expression ('a if cond else b'), or, for a guard, put the 'if' after the pattern (as in 'case (a, b) if a < b') (line 2)", None),
+        ("y = match x:\n    case P(a, b if a < b) = a", "expected 'else' in conditional expression ('a if cond else b'), or, for a guard, put the 'if' after the pattern (as in 'case (a, b) if a < b') (line 2)", None),
+        ("if (match (a, b if a < b) in x): pass", "expected 'else' in conditional expression ('a if cond else b'), or, for a guard, put the 'if' after the value to match (as in 'match (a, b) in x if a < b') (line 1)", None),
+        ("match (a, b if a < b):\n    case _: pass", "expected 'else' in conditional expression ('a if cond else b') (line 1)", None),
         ("match data D(x, y: str)", "the fields of a 'match data' are patterns, which can't have type annotations (use 'str(y)' to match an instance of 'str' and call it 'y'; for annotations that aren't checked at runtime, leave off the 'match') (line 1)", ("y: str", "str(y)")),
+        ("def f(n: int, xs + [1]) = 1", "the parameters of a pattern-matching function are patterns, which can't have type annotations (use 'int(n)' to match an instance of 'int' and call it 'n'; to give the function a type signature, write it as a 'case def' with a 'type(...) -> <type>' line) (line 1)", ("n: int", "int(n)")),
+        ("def f(n: int, str() as x) = 1", "the parameters of a pattern-matching function are patterns, which can't have type annotations (use 'int(n)' to match an instance of 'int' and call it 'n'; to give the function a type signature, write it as a 'case def' with a 'type(...) -> <type>' line) (line 1)", ("n: int", "int(n)")),
+        ("def f(n: int, x::[1]) = 1", "the parameters of a pattern-matching function are patterns, which can't have type annotations (use 'int(n)' to match an instance of 'int' and call it 'n'; to give the function a type signature, write it as a 'case def' with a 'type(...) -> <type>' line) (line 1)", ("n: int", "int(n)")),
+        ("def f(n: int, x, y if x > y) = 1", "the parameters of a pattern-matching function are patterns, which can't have type annotations (use 'int(n)' to match an instance of 'int' and call it 'n'; to give the function a type signature, write it as a 'case def' with a 'type(...) -> <type>' line) (line 1)", ("n: int", "int(n)")),
         ("data D(int(x), y: str)", "a data type's fields are all patterns if one of them is, and patterns can't have type annotations (use 'str(y)' to match an instance of 'str' and call it 'y') (line 1)", ("y: str", "str(y)")),
         ("data D([x], y: str)", "a data type's fields are all patterns if one of them is, and patterns can't have type annotations (use 'str(y)' to match an instance of 'str' and call it 'y') (line 1)", ("y: str", "str(y)")),
+        ("def `to`(a, b) = a + b", "the parameters of an infix function go on both sides of its name (as in 'def (a) `to` (b)'), or, for the usual kind of definition, leave out the '`'s, since any function can be called with them (as in 'def to(a, b)') (line 1)", None),
+        ("class A:\n    def `to`(self, other: int) -> int:\n        return other", "the parameters of an infix function go on both sides of its name (as in 'def (a) `to` (b)'), or, for the usual kind of definition, leave out the '`'s, since any function can be called with them (as in 'def to(a, b)') (line 2)", None),
+        ("def `neg` (a) = 0 -", "expected an expression after '-' (line 1)", None),
         ("f = def (x): x + 1", "use '=>' instead of ':' after a statement lambda's parameters (as in 'def (x) => x + 1') (line 1)", ("def (x):", "def (x) =>")),
         ("xs |> map$(def (x) = x + 1)", "use '=>' instead of '=' after a statement lambda's parameters (as in 'def (x) => x + 1') (line 1)", ("def (x) =", "def (x) =>")),
         ("f = def g(x) = x", "a function in an expression can't have a name (use a statement lambda, as in 'def (x) => x + 1') (line 1)", None),
@@ -5244,11 +5260,12 @@ class Pair(_coconut_data_fields_Pair[_coconut_typevar_A_0, _coconut_typevar_B_0]
     same_file_partial_cases = parse("data Circle(r)\ndata Square(s)\ndata Rect(l, w)\n" + partial_cases, "lenient")
     assert "\n            if _coconut.isinstance(_coconut_case_match_to_0, Square):\n                _coconut.match_already_handled()\n            elif _coconut.isinstance(_coconut_case_match_to_0, Circle):\n                _coconut_exhaustiveness_field_0 = _coconut_case_match_to_0[0]\n" in same_file_partial_cases, same_file_partial_cases
     assert "fields_of" not in same_file_partial_cases, same_file_partial_cases
-    assert imported_partial_cases.count("  # type: _coconut.matched_fields\n") == 2, imported_partial_cases
+    assert imported_partial_cases.count("  # type: _coconut_matched_fields\n") == 2, imported_partial_cases
     assert "unhandled_data_type" not in same_file_partial_cases and "matched_fields" not in same_file_partial_cases, same_file_partial_cases
-    # (which declares the type of its fields where they're first assigned, which is earlier if an or pattern inside of it uses them)
-    imported_or = parse("def f(x):\n    match x:\n        case Circle([r] | {'r': r}):\n            pass\n", "lenient")
-    assert " = _coconut_sentinel  # type: _coconut.matched_fields\n" in imported_or and ", Circle, 'Circle', 1)\n" in imported_or, imported_or
+    # (which declares the type of its fields where they're first assigned, which is earlier if something after an or pattern inside
+    #  of it uses them)
+    imported_or = parse("def f(x):\n    match x:\n        case Circle([r] | {'r': r}, ==r):\n            pass\n", "lenient")
+    assert " = _coconut_sentinel  # type: _coconut_matched_fields\n" in imported_or and ", Circle, 'Circle', 2)\n" in imported_or, imported_or
     assert imported_or.count("matched_fields") == 1, imported_or
     never_match = parse("def f(x):\n    match x:\n        case int(n):\n            pass\n        case _:\n            assert_never(x)\n", "lenient")
     assert "_coconut.match_must_be_total(" in never_match and "assert_never(x)  # type: ignore" in never_match
@@ -9258,6 +9275,7 @@ def test_typecheck_messages() -> bool:
         ('Type "(_coconut_obj: Unknown) -> Unknown"', 'Type "(obj: Unknown) -> Unknown"'),
         ('"_coconut_itemgetter_0" and "_coconut_itemgetter_neg_1" and "_coconut_itemgetter[str]"', '"(.[0])" and "(.[-1])" and "itemgetter[str]"'),
         ('Type "_coconut_mul_func" and "_coconut.operator._coconut_minus_func"', 'Type "(*)" and "(-)"'),
+        ('Type "_coconut_is_not_none" and "_coconut.operator._coconut_is_not_func"', 'Type "(. is not None)" and "(is not)"'),
         ('"Overload[(_x: _T@_coconut_comma_op) -> Tuple[_T@_coconut_comma_op]]"', '"Overload[(_x: _T) -> Tuple[_T]]"'),
         ('"_coconut_anon_namedtuple_1a_4b_c2[int, list[str]]" and "_coconut_anon_namedtuple_1x"', '"(a: int, b_c2: list[str])" and "(x)"'),
         ('"_coconut_updater" and "_coconut_frozendict[str, int]" and "__coconut__._coconut_map[int]"', '"update section" and "frozendict[str, int]" and "map[int]"'),
@@ -9271,6 +9289,14 @@ def test_typecheck_messages() -> bool:
         ('"_coconut_op_U2295" is unknown import symbol and "_coconut_op_U24_U24" is not defined', '"(\u2295)" is unknown import symbol and "($$)" is not defined'),
         ('Name "ops._coconut_op_U70_U6c_U75_U73" is not defined  [name-defined]', 'Name "ops.(plus)" is not defined  [name-defined]'),
         ('"my_coconut_op_U24" and "_coconut_op_" and "_coconut_op_Uzz"', '"my_coconut_op_U24" and "_coconut_op_" and "_coconut_op_Uzz"'),
+        # (as are the variables of where blocks and of the cases of case defs, and type parameters below Python 3.12)
+        ('"_coconut_where_x_0" is unbound', '"x" is unbound'),
+        (
+            'Argument of type "Literal[1]" cannot be assigned to parameter "y" of type "_coconut_typevar_T_12@g" in function "_coconut_where_go_1"\n  Type "Literal[1]" is not assignable to type "_coconut_typevar_T_12@g"',
+            'Argument of type "Literal[1]" cannot be assigned to parameter "y" of type "T@g" in function "go"\n  Type "Literal[1]" is not assignable to type "T@g"',
+        ),
+        ('Name "_coconut_case_my_name_1_0" is used before definition  [used-before-def]', 'Name "my_name_1" is used before definition  [used-before-def]'),
+        ('"_coconut_case_match_to_0" and "_coconut_where_" and "my_coconut_where_x_0"', '"_coconut_case_match_to_0" and "_coconut_where_" and "my_coconut_where_x_0"'),
         # (the exhaustiveness checks are rewritten entirely, including the explanation after the first line)
         (
             'Argument of type "UnhandledUnionVariants[Square | Rect]" cannot be assigned to parameter "leftover" of type "ExhaustiveMatch" in function "match_must_handle_union"\n  "UnhandledUnionVariants[Square | Rect]" is not assignable to "ExhaustiveMatch"',
@@ -9332,7 +9358,7 @@ def test_typecheck_messages() -> bool:
         ),
         # (as are the reports of data patterns that never match)
         (
-            'Type "_coconut_NeverMatches[Some[Unknown]]" is not assignable to declared type "matched_fields"\n  "_coconut_NeverMatches[Some[Unknown]]" is not assignable to "tuple[Any, ...]"',
+            'Type "_coconut_NeverMatches[Some[Unknown]]" is not assignable to declared type "_coconut_matched_fields"\n  "_coconut_NeverMatches[Some[Unknown]]" is not assignable to "tuple[Any, ...]"',
             never_matches("Some"),
         ),
         (

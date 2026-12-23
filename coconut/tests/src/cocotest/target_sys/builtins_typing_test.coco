@@ -214,6 +214,24 @@ union KeyTree[K, V]:
                 case KeyLeaf():
                     pass
 
+# (at the top level of a module, what a match in a loop does to its names can depend on what it did the last time around, which
+#  Pyright has to be able to work out)
+def checked_sqrt(n: int) -> Expected[float] = Expected(n ** 0.5) if n >= 0 else Expected(error=ValueError(n))
+sqrt_outcomes: list[str] = []
+for sqrt_of in (4, -1):
+    match checked_sqrt(sqrt_of):
+        case Expected(sqrt):
+            sqrt_outcomes.append(str(sqrt))
+        case Expected(error=ValueError() as sqrt_err):
+            sqrt_outcomes.append(str(sqrt_err))
+
+# (type checkers only see the __new__ that a data type's body defines, not the one that Coconut makes too, which it needs for the
+#  defaults of the fields, and for checking the patterns when making an updated copy)
+data ParsedTemp(degrees: float, unit: str = "C"):
+    def __new__(cls, degrees: float | str, unit: str = "C") = makedata(cls, float(degrees), unit)
+data ParsedPattern(int() as x):
+    def __new__(cls, x: str) = makedata(cls, int(x))
+
 # (MyPy with --allow-redefinition shouldn't see every argument of a method that takes its class first as maybe being the class)
 class MatchClassMethods:
     limit: int = 1
@@ -502,6 +520,14 @@ if TYPE_CHECKING:
             case _:
                 return value
 
+# (Pyright forgets how long a tuple is after checking it, so or patterns next to a split can't index it again)
+def keyword_and_rest(toks: Tuple[str, ...]) -> (str; int) = match toks:
+    case ("let" | "var" as keyword,) + rest = keyword, len(rest)
+    case rest + (_, ";" or ".") = "end", len(rest)
+    case _ = "", 0
+
+def count_figs(figs: frozendict[str, Fig]) -> int = len(figs)
+
 # a starred capture in a sequence pattern is a list, which is what Coconut binds it to, even when what's matched is a tuple
 def star_rest(xs: Tuple[int, ...]) -> List[int]:
     match xs:
@@ -629,11 +655,16 @@ def enhanced_builtins_typing_test() -> bool:
         assert_type(f, filter[int])
         assert_type(reversed(f), filter[int])
         assert_type(filter(None, [0, None, 3]), filter[int])
+        # ((. is not None) takes the Nones out for them too)
+        assert_type(filter((. is not None), [0, None, 3]), filter[int])
+        assert_type([1, 0] |> map$(pos_or_none) |> filter$(. is not None) |> list, List[int])
+        assert_type([1, None] |> map$(. is not None) |> list, List[bool])
         assert_type(fmap(show, f), map[str])
         len(f)  # type: ignore[arg-type]
     assert f |> list == [1, 2]
     assert reversed(f) |> list == [2, 1]
     assert filter(None, [0, None, 3]) |> list == [3]
+    assert [0, None, 3] |> filter$(. is not None) |> list == [0, 3]
 
     # enumerate
     e = enumerate(["a", "b"], start=1)
@@ -1132,6 +1163,14 @@ def union_typing_test() -> bool:
     assert tree.find("a") == 1 and tree.find("c") is None
     assert tree.first() == 2
     assert tree.pairs() |> list == [("b", 2), ("a", 1)]
+    assert sqrt_outcomes == ["2.0", "-1"]
+    temp = ParsedTemp("1.5")
+    if TYPE_CHECKING:
+        assert_type(temp, ParsedTemp)
+        assert_type(temp.degrees, float)
+        ParsedPattern(1)  # type: ignore[arg-type]
+    assert temp == ParsedTemp(1.5, "C") and temp |> (.unit = "K") == ParsedTemp(1.5, "K")
+    assert ParsedPattern("1").x == 1 and ParsedPattern("1") |> (.x = 2) == ParsedPattern("2")
     return True
 
 
@@ -1176,6 +1215,14 @@ def match_narrowing_test() -> bool:
     assert matched_sizes(Circ(1), {"a": 1}, [2, 3], FigHolder(Rect(5, 6)), Box(7)) == [1, 1, 1, 2, 5, 7, 4]
     assert matched_sizes(Rect(8, 9), {"b": 1}, 2, FigHolder(None), 7) == [0, 8, 0, 2, 1, 2, 4] and matched_sizes(Dot(), None, None, FigHolder(None), 7) == []
     assert copy_dict({"a": 1}) == {"a": 1}
+    assert [keyword_and_rest(toks) for toks in (("let", "x"), ("x", "y", "."), ("x",), ())] == [("let", 1), ("end", 1), ("", 0), ("", 0)]
+    # a frozendict can't change, so its values can be of any more specific type
+    circs: frozendict[str, Circ] = frozendict(a=Circ(1))
+    if TYPE_CHECKING:
+        assert_type(circs.get("a"), Optional[Circ])
+        assert_type(circs.get("a", Circ(2)), Circ)
+        count_figs(frozendict(a=1))  # type: ignore[arg-type]
+    assert count_figs(circs) == 1
     assert first_width((Circ(2), 0)) == 2 == first_width((Rect(2, 3), 0)) == first_width((Dot(), 2))
     return True
 

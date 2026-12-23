@@ -2796,7 +2796,7 @@ if not TYPE_CHECKING and {assign_to} is _coconut_sentinel:
                 fields_def = fields + " = " + fields_expr
                 if len(match_fields_args) == 4 and not known_data and not maybe_builtin:
                     # (which makes a pattern that never matches an error there; see _coconut_NeverMatches in the stub file)
-                    fields_def += " " + self.comp.wrap_comment(" type: _coconut.matched_fields")
+                    fields_def += " " + self.comp.wrap_comment(" type: _coconut_matched_fields")
                 self.add_def(fields_def)
 
                 with self.down_a_level():
@@ -3083,10 +3083,13 @@ else:
             matcher.match_or(tokens, item)
         if self.child_groups and self.match_in_children(self.get_name_uses([tokens]), [tokens], do_match):
             return
-        new_matchers = self.branches(len(tokens), do_match)
-        self.or_branches.append((tokens, new_matchers))
-        for m, tok in zip(new_matchers, tokens):
-            m.match(tok, item)
+        # (the alternatives come after this matcher's own checks, where type checkers no longer know that, for example, a sequence
+        #  is long enough for its items to be there)
+        with self.item_as_name(item) as item:
+            new_matchers = self.branches(len(tokens), do_match)
+            self.or_branches.append((tokens, new_matchers))
+            for m, tok in zip(new_matchers, tokens):
+                m.match(tok, item)
 
     def match_view(self, tokens, item):
         """Matches view patterns"""

@@ -2134,7 +2134,7 @@ def plain_param(param):
     """Whether param, a parameter in a function definition, is a normal parameter (a name with an optional
     annotation and default, '*args', '**kwargs', '/', or '*') rather than a pattern."""
     param = param.strip(" \t\x0c")
-    return not param or param in ("/", "*") or re.match(r"\*{0,2}[^\W\d]\w*[ \t\x0c]*(?:[:=]|\Z)", param, re.U) is not None
+    return not param or param in ("/", "*") or re.match(r"\*{0,2}[^\W\d]\w*[ \t\x0c]*(?::(?!:)|=|\Z)", param, re.U) is not None
 
 
 def annotated_pattern_param_message(original, endpoint):
@@ -2144,7 +2144,8 @@ def annotated_pattern_param_message(original, endpoint):
     that matches instances of the type checks it instead (and a 'case def' can declare its types with a 'type(...)' line).
 
     The parser stops at the annotation's ':', or, if every parameter up to there could be a normal function's, as in
-    'def f(n: int, (a, b)) = a', at the first parameter that's a pattern."""
+    'def f(n: int, (a, b)) = a', at the first parameter that's a pattern, or after the name that it starts with, as in
+    'def f(n: int, x + [1]) = x' and 'def f(n: int, int(x)) = x'."""
     after = original[endpoint:]
     loc = endpoint + len(after) - len(after.lstrip(" \t\x0c"))
     line_start, line_end = line_bounds(original, endpoint)
@@ -2174,14 +2175,17 @@ def annotated_pattern_param_message(original, endpoint):
     top_params = top_level_text(params_text)
     params = [(match.start(), match.end()) for match in re.finditer(r"[^,]+", top_params)]
     loc_index = loc - open_index - 1
-    if original.startswith(":", loc) and not original.startswith(":=", loc):
+    if original.startswith(":", loc) and not original.startswith((":=", "::"), loc):
         colon_index = loc_index
     else:
         # (the parser only got past an annotation if the parameter it stopped at is the first one that's a pattern)
         colon_index = None
         for param_start, param_end in params:
             if param_start <= loc_index < param_end:
-                if params_text[param_start:loc_index].strip(" \t\x0c") or plain_param(params_text[param_start:param_end]):
+                if plain_param(params_text[param_start:param_end]) or params_text[param_start:loc_index].strip(" \t\x0c") and not (
+                    re.match(r"[ \t\x0c]*[^\W\d][\w.]*[ \t\x0c]*\Z", params_text[param_start:loc_index], re.U)
+                    and re.match(r"[(+|.]|::|(?:as|and|or|is|in|if)\b", params_text[loc_index:param_end])
+                ):
                     return None
                 break
             annotated_match = re.match(r"[ \t\x0c]*\*{0,2}[^\W\d]\w*[ \t\x0c]*(:)(?!=)", params_text[param_start:param_end], re.U)
@@ -4145,7 +4149,19 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
             # (';' can go in square brackets, which it makes a multidimensional array literal, as in '[1, 2; 3, 4]',
             #  and a C-style 'for (...; ...; ...)' loop is explained below)
             if original[open_index] == "(" and not re.search(r"(?<![\w.])for[ \t]*\Z", before[:open_index]):
-                return ("';' separates statements, so it can't go inside parentheses", endpoint + len(after) - len(stripped_after))
+                message = "';' separates statements, so it can't go inside parentheses"
+                # (a tuple type in an expression, as in 'cast((int; str), x)')
+                close_index = closing_bracket(original, open_index + 1, len(original))
+                if (
+                    close_index is not None
+                    and not re.search(r"[\w)\]]\Z", before[:open_index])
+                    and all(
+                        re.match(r"\s*(?:\.\.\.|[^\W\d][\w.]*(?:\[[^\[\]]*\]|\?)*)\s*\Z", item, re.U)
+                        for item in top_level_text(original[open_index + 1:close_index]).split(";")
+                    )
+                ):
+                    message += " (a tuple type needs a 'type' before it outside of annotations, as in 'type (int; str)')"
+                return (message, endpoint + len(after) - len(stripped_after))
 
     # a lambda that isn't a statement lambda with an indented block that starts with an assignment to several names, as in
     #  'y =>' followed by 'a, b = y' and '[a, b]', where the parser only stops after that assignment
@@ -4431,6 +4447,25 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
         return ("expected a name after 'data'", False)
     if re.match(r"class[ \t]*[\[(:]", stripped_line):
         return ("expected a class name after 'class'", False)
+
+    # an infix function definition with all of its parameters after its name, as in 'def `to`(a, b):'
+    infix_def_match = re.match(
+        r"(?:(?:async|addpattern|copyclosure|recursive|match|yield)[ \t]+)*def[ \t]+(`[ \t]*([^\W\d][\w.]*)[ \t]*`)[ \t]*\(",
+        stripped_line,
+        re.U,
+    )
+    if infix_def_match:
+        def_loc = line_loc_of(original, endpoint)
+        params_loc = def_loc + infix_def_match.end()
+        close_index = closing_bracket(original, params_loc, len(original))
+        # (it can have one parameter after its name, which is then its only one)
+        if close_index is not None and "," in top_level_text(original[params_loc:close_index]):
+            name = infix_def_match.group(2)
+            return (
+                "the parameters of an infix function go on both sides of its name (as in 'def (a) `" + name + "` (b)'), or, for the usual"
+                + " kind of definition, leave out the '`'s, since any function can be called with them (as in 'def " + name + "(a, b)')",
+                def_loc + infix_def_match.start(1),
+            )
 
     # a function definition with two names, as in 'def int add(x, y):', with a C-style return type before the name
     two_names_match = re.match(
@@ -5006,6 +5041,16 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
         if in_match_expr(original, endpoint):
             return ("use '=' instead of '=>' after a case pattern in a match expression ('case <pattern> = <result>')", False, ("=>", "="))
         return ("use ':' instead of '=>' after a case pattern ('case <pattern>: <result>')", False, (before[len(stripped_before):] + "=>", ":"))
+    # an operator after the parentheses of a case in a 'case def', as in 'case(0, _) | (_, 0) = 0'
+    case_op_match = re.match(r"\||(?:or|and|as)\b|,", stripped_after)
+    if case_op_match and stripped_before.endswith(")") and in_case_def(original, endpoint):
+        case_open = opening_bracket(stripped_before, len(stripped_before) - 1)
+        if case_open is not None and re.match(r"case[ \t]*\Z", strip_line(original[line_bounds(original, case_open)[0]:case_open])):
+            op = case_op_match.group(0)
+            message = "the patterns of a 'case def' case all go in the same parentheses, one for each parameter, so '" + op + "' goes inside of them"
+            if op in ("|", "or"):
+                message += " (as in 'case(<pattern> " + op + " <pattern>)'), or, for alternatives for more than one parameter, use another case"
+            return (message, len(original) - len(stripped_after))
     message = lambda_params_message(stripped_before, stripped_after)
     if message is None:
         # (the parser can also stop inside the parameters, as in '(a: int) => a')
@@ -5099,6 +5144,23 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
                 # (rather than a condition missing its last operand, as in '(a if a <)')
                 and not any(item.rstrip().endswith(op) for op in operand_ops)
             ):
+                # (a guard inside the parentheses of a pattern, as in 'case (a, b if a < b):')
+                line_start, _ = line_bounds(original, open_index)
+                case_match = re.search(r"(?:^|[^\w.])(case|match)[ \t]*(?:[^\W\d][\w.]*)?\Z", original[line_start:open_index], re.U)
+                if_loc = endpoint - len(item) + list(re.finditer(r"(?<![\w.])if\b", item, re.U))[-1].start()
+                if original[open_index] == "(" and case_match and not in_case_def(original, endpoint):
+                    if case_match.group(1) == "case":
+                        return (
+                            "expected 'else' in conditional expression ('a if cond else b'), or, for a guard, put the 'if' after the pattern"
+                            + " (as in 'case (a, b) if a < b')",
+                            if_loc,
+                        )
+                    if re.match(r"\)[ \t]*(?:in|not[ \t]+in)\b", stripped_after):
+                        return (
+                            "expected 'else' in conditional expression ('a if cond else b'), or, for a guard, put the 'if' after the value"
+                            + " to match (as in 'match (a, b) in x if a < b')",
+                            if_loc,
+                        )
                 return ("expected 'else' in conditional expression ('a if cond else b')", False)
 
     # dict and set literals with both kinds of items

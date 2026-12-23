@@ -41,7 +41,6 @@ from operator import (
     ipow as ipow,
     irshift as irshift,
     is_ as is_,
-    is_not as is_not,
     isub as isub,
     itruediv as itruediv,
     ixor as ixor,
@@ -349,6 +348,11 @@ class _coconut_rshift_func:
     @_t.overload
     def __call__(self, a: _t.Any, b: _t.Any, /) -> _t.Any: ...
 rshift: _coconut_rshift_func
+
+# (this only has a class so that (. is not None) can have a more precise type)
+class _coconut_is_not_func:
+    def __call__(self, a: object, b: object, /) -> bool: ...
+is_not: _coconut_is_not_func
 
 class _coconut_lt_func:
     @_t.overload
