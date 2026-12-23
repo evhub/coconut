@@ -91,6 +91,9 @@ close_brackets = (")", "]", "}")
 
 assign_ops = frozenset(("=", "+=", "-=", "*=", "/=", "%=", "@=", "&=", "|=", "^=", "**=", "//=", ">>=", "<<="))
 
+# (is not and not in only count once)
+comparison_ops = frozenset(("<", ">", "<=", ">=", "==", "!=", "in", "is"))
+
 # what ends the body of a lambda that isn't in brackets of its own
 lambda_end_toks = frozenset((",", ":", "=", ";", "for", "async", "as"))
 
@@ -1146,6 +1149,117 @@ class CodeWalker(object):
         walker = CodeWalker(self.renamer, annotation)
         self.renamer.nested_code.append((tok, [(annotation, walker.all_toks)], make_text))
         walker.expr(0, walker.end, scope, in_annotation=True)
+
+
+class AlwaysRunFinder(object):
+    """Finds the tokens (in toks) of what the given CodeWalker is for that Python always gets to when it runs that, which leaves out
+    whatever depends on a condition or a loop, or is only run later, as in a lambda, as well as everything after a statement that
+    might keep what comes after it from being run."""
+
+    def __init__(self, walker):
+        self.walker = walker
+        self.toks = []
+
+    def stmts(self, i, end):
+        """Find the tokens of the statements between i and end."""
+        walker = self.walker
+        toks = walker.toks
+        while i < end:
+            line_end = walker.find_line_end(i, end)
+            stmt_end = walker.find((";",), i, line_end)
+            word_ind = i + 1 if toks[i].text == "async" and toks[i + 1].kind == NAME else i
+            word = toks[word_ind].text
+            header_end = walker.find((":",), i, line_end)
+            if word in ("def", "class") or word == "if" and toks[i + 1].text == "TYPE_CHECKING" and i + 2 == header_end:
+                if walker.after(header_end) >= line_end:
+                    # (what's between the header and its block is a marker for a type comment)
+                    while line_end < end and toks[line_end].kind != INDENT:
+                        line_end += 1
+                    line_end = walker.after(line_end)
+                i = line_end
+            elif word in ("if", "while", "for", "with", "try", "match"):
+                return self.expr(word_ind + 1, header_end)
+            elif word == "assert":
+                return self.expr(i + 1, walker.find((",",), i, stmt_end))
+            else:
+                # (the values of type aliases are only evaluated once they're needed)
+                if word not in ("import", "from", "global", "nonlocal") and not (word == "type" and toks[i + 1].kind == NAME):
+                    self.expr(i, stmt_end)
+                if word in ("return", "raise", "break", "continue") or any(tok.text == "yield" for tok in toks[i:stmt_end]):
+                    return
+                i = stmt_end + 1
+
+    def expr(self, i, end):
+        """Find the tokens of the expressions, which can be parts of a statement, between i and end."""
+        toks = self.walker.toks
+        while i < end:
+            # (the index of each token of the expression that isn't in brackets or a lambda)
+            inds = []
+            while i < end and toks[i].text not in (",", ":", ":=") and toks[i].text not in assign_ops:
+                if toks[i].text == "lambda":
+                    i = self.after_lambda(i, end)
+                else:
+                    inds.append(i)
+                    i = self.walker.after(i)
+            i += 1
+            texts = [toks[ind].text for ind in inds]
+            if "if" in texts:
+                if_ind = texts.index("if") + 1
+                inds, texts = inds[if_ind:], texts[if_ind:]
+            comparisons = 0
+            for ind, text in zip(inds, texts):
+                # (what comes after the second operator of a chain of comparisons only gets evaluated if the first one is true)
+                comparisons += text in comparison_ops
+                if text in ("and", "or", "else") or comparisons > 1:
+                    break
+                self.toks.append(toks[ind])
+                if text in open_brackets and toks[ind].close is not None:
+                    self.brackets(ind + 1, toks[ind].close)
+
+    def after_lambda(self, i, end):
+        """Get the index after the lambda at i."""
+        toks = self.walker.toks
+        i = self.walker.find((":",), i, end) + 1
+        while i < end and toks[i].text not in lambda_end_toks:
+            i = self.after_lambda(i, end) if toks[i].text == "lambda" else self.walker.after(i)
+        return min(i, end)
+
+    def brackets(self, i, end):
+        """Find the tokens of what's in brackets between i and end."""
+        find = self.walker.find
+        for_ind = find(("for",), i, end)
+        if for_ind < end:
+            # (only the first iterable is always evaluated)
+            i = find(("in",), for_ind, end) + 1
+            end = find(("if", "for", "async"), i, end)
+        self.expr(i, end)
+
+
+def names_always_used(comp, code, is_expr=False):
+    """Get the names that running the given compiled code, which is that of (the start of) the body of a function, or an expression
+    in one if is_expr, always uses, in order, other than those that it might bind itself anywhere in it."""
+    renamer = Renamer(comp, None)
+    walker = CodeWalker(renamer, code)
+    finder = AlwaysRunFinder(walker)
+    root = Scope("root")
+    if is_expr:
+        walker.expr(0, walker.end, root)
+        finder.expr(0, walker.end)
+    else:
+        walker.code(root)
+        finder.stmts(0, walker.end)
+    own_names = set(root.bound).union(tok.text for _, stmt_toks in renamer.declaration_stmts for tok in stmt_toks)
+    uses = dict([(use.tok, use) for use in renamer.uses if use.kind == "name"])
+    names = []
+    for tok in finder.toks:
+        if tok in uses:
+            names += [uses[tok].name] if renamer.is_root_var(uses[tok]) else []
+        elif tok.kind == STR and tok.ref in comp.f_str_exprs:
+            for expr in comp.f_str_exprs[tok.ref]:
+                names += names_always_used(comp, expr, is_expr=True)
+        elif tok.kind == PASSTHROUGH and tok.ref in comp.passthrough_exprs:
+            names += names_always_used(comp, comp.passthrough_exprs[tok.ref], is_expr=True)
+    return [name for name in OrderedDict.fromkeys(names) if name not in own_names]
 
 
 def names_in_target(comp, target):

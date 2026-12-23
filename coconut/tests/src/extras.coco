@@ -6835,6 +6835,118 @@ def f[T](x):
             assert len(stored_lambda_msgs) == len(late_names), (stored_lambda_code, lambda_target, stored_lambda_msgs)
             for msg, names in zip(stored_lambda_msgs, late_names):
                 assert f" of {names} when it's called" in msg, (stored_lambda_code, lambda_target, stored_lambda_msgs)
+    setup(line_numbers=False, target="sys")
+
+    # variables that only some of the alternatives of an or pattern bind, in functions that always use them
+    def parse_or_pattern(code) =
+        parse("data A\ndata B\ncond = False\n" + code + "\n", "exec")
+    def unsure_name_warnings(code) =
+        with collect_warnings() as collected:
+            compiled = parse_or_pattern(code)
+        (compiled, [warn.bare_message for warn in collected if "is an error when another one matches" in warn.bare_message])
+    or_as_warning = (
+        "the 'as' in 'A() or B() as x' only applies to its last alternative, so using 'x' is an error when another one matches (use '(A() or B()) as x'"
+        + " instead) (add '# NOQA' to suppress)"
+    )
+    some_bind_warning = (
+        "'{}' is only bound by some of the alternatives of an or pattern, so using it is an error when another one matches (bind it in every"
+        + " alternative) (add '# NOQA' to suppress)"
+    ).format
+    assert unsure_name_warnings("match def f([x, y] or [z]) = (z, y, x)")[1] == [
+        "'z', 'y', and 'x' are only bound by some of the alternatives of an or pattern, so using them is an error when another one matches (bind them in"
+        + " every alternative) (add '# NOQA' to suppress)",
+    ]
+    for or_target in ("2.7", "3.8", "sys", "3.15"):
+        setup(line_numbers=False, target=or_target)
+        for unsure_code, unsure_arg, unsure_warning in (
+            ("match def f(A() or B() as x) = x", "A()", or_as_warning),
+            # (what the name is outside of the function doesn't matter, since it's still a variable of the function)
+            ("x = 1\nmatch def f(A() or B() as x) = x", "A()", or_as_warning),
+            ("x = 1\ncase def f:\n    case(1) = 1\n    case(A() or B() as x) = x", "A()", or_as_warning),
+            ("def g(x):\n    return def (A() or B() as x) => x\nf = g(1)", "A()", or_as_warning),
+            ("match def f(A() or B() as x):\n    'doc'\n    y = 1\n    return [y, x]", "A()", or_as_warning),
+            ("match def f(A() or B() as x):\n    def g(y: int) -> int:\n        return y\n    if x: return g(1)\n    return 2", "A()", or_as_warning),
+            ("match def f(A() or B() as x) = f'{x}'", "A()", or_as_warning),
+            ("match def f(A() or B() as x) = [y for y in x if y]", "A()", or_as_warning),
+            ("match def f(A() or B() as x) = x |> print", "A()", or_as_warning),
+            ("match def f(A() or (B() as x)) = x", "A()", some_bind_warning("x")),
+            ("match def f([a, b] or {'a': a}) = (a, b)", "{'a': 1}", some_bind_warning("b")),
+            ("match def f([a, b] | {'a': a}) = (a, b)", "{'a': 1}", some_bind_warning("b")),
+            ("match def f([a, b] or {'a': a} if b) = a", "{'a': 1}", some_bind_warning("b")),
+            ("match def f([(_, 1) or (1, x)]) = x", "[(2, 1)]", some_bind_warning("x")),
+            ("match def f(x or [y]) = y", "[1]", some_bind_warning("y")),
+            ("match def f({'a': 1} or {'b': 2, **rest}) = rest", "{'a': 1}", some_bind_warning("rest")),
+        ):
+            unsure_compiled, unsure_msgs = unsure_name_warnings(unsure_code)
+            assert unsure_msgs == [unsure_warning], (unsure_code, or_target, unsure_msgs)
+            if or_target == "sys":
+                unsure_vars: dict = {}
+                exec(unsure_compiled, unsure_vars)
+                assert_raises(-> eval(f"f({unsure_arg})", unsure_vars), UnboundLocalError)
+        for sure_code in (
+            "match def f((A() or B()) as x) = x",
+            "match def f(A() | B() as x) = x",
+            "match def f([a, b] or {'a': a}) = a",
+            "match def f([a, b] or {'a': a}, b=1) = (a, b)",
+            "match def f([a, b] or {'a': a, 'b': b}) = (a, b)",
+            "match def f(x or [y]) = x",
+            # (where whether it gets used could depend on which alternative matched)
+            "match def f(A() or B() as x if cond) = x",
+            "match def f(A() or B() as x) = x if cond else 1",
+            "match def f(A() or B() as x) = 1 if cond else x",
+            "match def f(A() or B() as x) = cond and x",
+            "match def f(A() or B() as x) = 1 < 0 < x",
+            "match def f(([] or [first, *_]) as rows) = [row - first for row in rows]",
+            "match def f(A() or B() as x) = (def () => x)",
+            "match def f(A() or B() as x) = f'{cond and x}'",
+            "match def f(A() or B() as x):\n    if cond:\n        return 1\n    return x",
+            "match def f(A() or B() as x):\n    try:\n        return x\n    except NameError:\n        return 1",
+            "match def f(A() or B() as x):\n    def g() = x\n    return g if cond else 1",
+            "match def f(A() or B() as x):\n    def g() -> x:\n        return 1\n    return g",
+            "match def f(A() or B() as x):\n    assert cond, x",
+            # (where it could be bound by something else)
+            "match def f(A() or B() as x):\n    x = 1\n    return x",
+            "match def f(A() or B() as x):\n    print(locals())\n    return x",
+            "match def f(A() or B() as x):\n    return x where:\n        x = 1",
+            "match def f(A() or B() as x) = [x for x in (1, 2)]",
+            # (where it isn't used)
+            "match def f(A() or B() as x) = dict(x=1)",
+            "match def f(A() or B() as x) = f.x",
+            "match def f(A() or B() as x) = 'x'",
+            # (where it isn't a variable of the function)
+            "x = 1\nmatch A() or B() as x in A():\n    print(x)",
+            "x = 1\nmatch A():\n    case A() or B() as x:\n        print(x)",
+        ):
+            sure_msgs = unsure_name_warnings(sure_code)[1]
+            assert sure_msgs == [], (sure_code, or_target, sure_msgs)
+    setup(line_numbers=False, target="sys", strict=True)
+    for unsure_code, or_pattern in (
+        ("match def f(A() or B() as x) = x", "A() or B() as x"),
+        ("match def f(A() or B() as x if x) = 1", "A() or B() as x"),
+        ("case def f:\n    case(A() or B() as x) = x", "A() or B() as x"),
+        ("case def f:\n    case(A() or B() as x if x) = 1", "A() or B() as x"),
+        ("f = def (A() or B() as x) => x", "A() or B() as x"),
+        ("f = def (A() or B() as x if x) => 1", "A() or B() as x"),
+        # (what's suggested is the pattern as it was written, without anything around it)
+        ("match def f([_, {'k': [1] or  (2, _) or 'a' as x as y}], z) = (y, x, z)", "[1] or  (2, _) or 'a' as x as y"),
+        ("match def f(y, (A() | [_, 1]) or A() and B() as x) = (x, y)", "(A() | [_, 1]) or A() and B() as x"),
+        ("match def f(object(y=A() or B() as x)) = x", "A() or B() as x"),
+        ("match def f((=> _) -> A() or B() as \\match) = \\match", "A() or B() as \\match"),
+        ("match def (A() or B() as x) `f` y = (x, y)", "A() or B() as x"),
+    ):
+        fixed_pattern = "(" + or_pattern.replace(" as ", ") as ", 1)
+        try:
+            parse_or_pattern(unsure_code)
+        except CoconutStyleError as err:
+            assert f"(use '{fixed_pattern}' instead)" in str(err), (unsure_code, str(err))
+            assert err.suggestion == (or_pattern, fixed_pattern), (unsure_code, err.suggestion)
+        else:
+            assert False, unsure_code
+        assert parse_or_pattern(unsure_code.replace(or_pattern, fixed_pattern)), unsure_code
+        assert parse_or_pattern(unsure_code + "  # NOQA"), unsure_code
+    assert_raises(-> parse_or_pattern("match def f([a, b] | {'a': a}) = (a, b)"), CoconutStyleError, err_has=some_bind_warning("b"))
+    # (but a syntax error later in the statement gets reported instead)
+    assert_raises(-> parse_or_pattern("x = ((def (A() or B() as x) => x), 1 1)"), CoconutSyntaxError, not_Exc=CoconutStyleError)
     setup(line_numbers=False)
 
     # lazy lists only capture the variables of the comprehensions that they're in, and otherwise compile to what they always do

@@ -60,6 +60,11 @@ from coconut.util import (
 )
 from coconut.compiler.grammar import split_args_list
 from coconut.compiler.scoping import Renamer
+from coconut.compiler.exhaustiveness import (
+    Unanalyzable,
+    is_any,
+    pattern_coverage,
+)
 from coconut.compiler.util import (
     lineno,
     paren_join,
@@ -1360,6 +1365,48 @@ if not TYPE_CHECKING and {assign_to} is _coconut_sentinel:
                 # (if the pattern binds x, ==x.y might not mean the same thing as x.y; see get_used_code)
                 if isinstance(token, LocatedToken) and token.split(".", 1)[0] not in self.get_whole_pattern_names():
                     self.comp.match_dotted_name_const_check(self.original, token)
+
+    def get_definite_match_names(self, match, or_matches):
+        """Get the names that the given match always binds, adding each or pattern in it with alternatives that don't bind a name
+        that others do to the list that or_matches has for that name."""
+        if isinstance(match, str) or match is None:
+            return set()
+        names = set()
+        if "var" in match:
+            names.add(match[0])
+        elif "as" in match or "dict" in match:
+            names.update(name for name in match[1:] if isinstance(name, str))
+        child_names = [self.get_definite_match_names(toks, or_matches) for toks in match]
+        if "or" not in match:
+            return names.union(*child_names)
+        for i, alternative in enumerate(match):
+            try:
+                irrefutable = is_any(pattern_coverage(alternative, self.comp.data_type_fields))
+            except Unanalyzable:
+                irrefutable = False
+            if irrefutable:
+                # (nothing gets to the alternatives after this one)
+                child_names = child_names[:i + 1]
+                break
+        names = set.intersection(*child_names)
+        for name in OrderedDict.fromkeys(get_all_match_names(match)):
+            if name not in names:
+                or_matches.setdefault(name, []).append(match)
+        return names
+
+    def get_unsure_names(self):
+        """Get {each name that this matcher, which has to be the top-level one, might not bind when it succeeds: the or patterns that
+        don't bind it in all of their alternatives}."""
+        or_matches = OrderedDict()
+        definite_names = set()
+        for match in self.whole_pattern:
+            if isinstance(match, tuple):
+                match, _ = match
+            definite_names |= self.get_definite_match_names(match, or_matches)
+        if or_matches:
+            # (which doesn't count alternatives that can never match)
+            definite_names |= self.definite_names()
+        return OrderedDict((name, matches) for name, matches in or_matches.items() if name not in definite_names)
 
     def get_whole_pattern_names(self):
         """Get all the names that what the top-level matcher matches might bind."""
