@@ -215,8 +215,19 @@ else:
                 self.mayReturnEmpty |= other.mayReturnEmpty
             self.mayIndexError |= other.mayIndexError
             self.saveAsList |= other.saveAsList
+        self.streamlined = False
         return self
     ParseExpression.append = append
+
+    # [CPYPARSING] only streamline each element once, rather than every time that it's found in another element, which
+    #  takes tens of millions of calls for the whole grammar
+    def streamline_once(old_streamline):
+        """Make a version of a streamline method that does nothing if the element has already been streamlined."""
+        def streamline(self):
+            return self if self.streamlined else old_streamline(self)
+        return streamline
+    for elem_type in (ParseExpression, And, Or, MatchFirst, Each, ParseElementEnhance):
+        elem_type.streamline = streamline_once(elem_type.streamline)
 
 if SUPPORTS_PACKRAT_CONTEXT and CPYTHON and not PY2:
     # changing an attribute of ParserElement makes CPython start over caching attribute lookups on every grammar element,
