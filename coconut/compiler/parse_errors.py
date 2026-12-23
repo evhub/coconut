@@ -2111,9 +2111,9 @@ def plain_param(param):
 
 def annotated_pattern_param_message(original, endpoint):
     """Get the message (with where it should point and its suggestion) for a type annotation on a parameter of a
-    pattern-matching function, as in 'match def f(x: int) = x', 'def f((a, b), n: int) = a', or 'case(x: int) = x' in
-    a 'case def', or None. Such parameters are patterns, which can't have annotations: a pattern that matches
-    instances of the type checks it instead (and a 'case def' can declare its types with a 'type(...)' line).
+    pattern-matching function, as in 'match def f(x: int) = x', 'def f((a, b), n: int) = a', 'def ((a, b), n: int) => a',
+    or 'case(x: int) = x' in a 'case def', or None. Such parameters are patterns, which can't have annotations: a pattern
+    that matches instances of the type checks it instead (and a 'case def' can declare its types with a 'type(...)' line).
 
     The parser stops at the annotation's ':', or, if every parameter up to there could be a normal function's, as in
     'def f(n: int, (a, b)) = a', at the first parameter that's a pattern."""
@@ -2133,6 +2133,10 @@ def annotated_pattern_param_message(original, endpoint):
         before_params,
         re.U,
     )
+    is_lambda = False
+    if def_match is None:
+        def_match = re.search(r"(?<![\w.])((?:(?:async|match|copyclosure)[ \t]+)*)def[ \t]*(?:\[[^\[\]]*\][ \t]*)?\Z", before_params)
+        is_lambda = def_match is not None
     in_case = def_match is None and re.match(r"case[ \t]*\Z", before_params) is not None and in_case_def(original, endpoint)
     #  (a 'match data', or a 'data' with a pattern as one of its fields)
     data_match = re.match(r"(match[ \t]+)?data[ \t]+[^\W\d]\w*[ \t]*(?:\[[^\[\]]*\][ \t]*)?\Z", before_params, re.U)
@@ -2181,7 +2185,7 @@ def annotated_pattern_param_message(original, endpoint):
     if in_case:
         what = "a 'case def' case's patterns"
     elif def_match:
-        what = "the parameters of a pattern-matching function are patterns, which"
+        what = "the parameters of a pattern-matching " + ("lambda" if is_lambda else "function") + " are patterns, which"
     elif data_match.group(1):
         what = "the fields of a 'match data' are patterns, which"
     else:
@@ -2196,12 +2200,14 @@ def annotated_pattern_param_message(original, endpoint):
         elif data_match:
             #  (without 'match', annotations are fine, but don't check anything)
             advice += "; for annotations that aren't checked at runtime, leave off the 'match'" if all_plain else ""
+        elif is_lambda:
+            advice = "leave them off, or " + advice
         else:
             advice += "; to give the function a type signature, write it as a 'case def' with a 'type(...) -> <type>' line"
     elif in_case:
         advice = "put them in a 'type(...) -> <type>' line in the 'case def'"
-    elif data_match:
-        advice = "a pattern like 'int(n)' or 'Point() as p' matches an instance of a class"
+    elif data_match or is_lambda:
+        advice = ("leave them off; " if is_lambda else "") + "a pattern like 'int(n)' or 'Point() as p' matches an instance of a class"
     else:
         advice = (
             "a pattern like 'int(n)' or 'Point() as p' matches an instance of a class; to give the function a type signature,"
