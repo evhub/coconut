@@ -4275,6 +4275,55 @@ def comp_runnable(args=[]):
 @add_test_func_names
 class TestShell(unittest.TestCase):
 
+    def test_package_header(self):
+        package_dir = tempfile.mkdtemp()
+        try:
+            def write_files(source_dir, files):
+                for path, code in files.items():
+                    path = os.path.join(package_dir, source_dir, *path.split("/"))
+                    if not os.path.isdir(os.path.dirname(path)):
+                        os.makedirs(os.path.dirname(path))
+                    with open(path, "w") as opened:
+                        opened.write(code + "\n" if code else "")
+
+            def headers_in(dest_dir):
+                return sorted(
+                    os.path.relpath(dirpath, os.path.join(package_dir, dest_dir)).replace(os.sep, "/")
+                    for dirpath, _, filenames in os.walk(os.path.join(package_dir, dest_dir)) if "__coconut__.py" in filenames
+                )
+
+            # everything in a package uses the header in its base directory, even if some directories in between have no __init__
+            write_files("pkg_src", {
+                "__init__.coco": "",
+                "a.coco": "data A(x)",
+                "ns/b.coco": "xs = [1, 2] |> map$(.+1) |> list",
+                "ns/empty/deep/__init__.coco": "ys = [1, 2] |> map$(.+1) |> list",
+                "ns/empty/deep/c.coco": "from pkg.a import A\nA(y) = A(3)",
+            })
+            pkg_src, pkg = os.path.join(package_dir, "pkg_src"), os.path.join(package_dir, "pkg")
+            stdout, stderr, retcode = call_output(["coconut", pkg_src, pkg, "--strict"], color=False)
+            output = "".join(stdout + stderr)
+            assert retcode == 0 and output.count("missing __init__") == 1, output
+            assert headers_in("pkg") == ["."], headers_in("pkg")
+            if not PY2:  # (Python 2 has no namespace packages)
+                call_python(
+                    ["-c", "import sys; from pkg.ns.b import xs; from pkg.ns.empty.deep import ys, c; assert xs == ys == [2, 3] and c.y == 3; print('<success>')"],
+                    assert_output=True,
+                    cwd=package_dir,
+                )
+            call_python([os.path.join(pkg, "ns", "b.py")])
+
+            # but separate packages in the same directory have their own
+            write_files("two_src", {"one/__init__.coco": "", "one/ns/two/__init__.coco": "", "three/__init__.coco": ""})
+            call(["coconut", os.path.join(package_dir, "two_src"), os.path.join(package_dir, "two")])
+            assert headers_in("two") == ["one", "three"], headers_in("two")
+
+            # and so does anything that's compiled without what's around it
+            call(["coconut", os.path.join(pkg_src, "ns"), os.path.join(package_dir, "ns")])
+            assert headers_in("ns") == [".", "empty/deep"], headers_in("ns")
+        finally:
+            shutil.rmtree(package_dir)
+
     def test_version(self):
         call(["coconut", "--version"])
 

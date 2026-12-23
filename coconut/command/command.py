@@ -753,7 +753,7 @@ class Command(object):
             for filename in filenames:
                 if os.path.splitext(filename)[1] in code_exts:
                     with self.handling_exceptions(**kwargs.get("handling_exceptions_kwargs", {})):
-                        destpath = self.compile_file(os.path.join(dirpath, filename), writedir, package, **kwargs)
+                        destpath = self.compile_file(os.path.join(dirpath, filename), writedir, package, source_dir=directory, **kwargs)
                         if destpath is not None:
                             filepaths.append(destpath)
             for name in dirnames[:]:
@@ -886,13 +886,13 @@ class Command(object):
         self.compile(filepath, destpath, package, force=force, **kwargs)
         return destpath
 
-    def compile(self, codepath, destpath=None, package=False, run=False, force=False, show_unchanged=True, handling_exceptions_kwargs={}, callback=None, in_package=True):
-        """Compile a source Coconut file to a destination Python file."""
+    def compile(self, codepath, destpath=None, package=False, run=False, force=False, show_unchanged=True, handling_exceptions_kwargs={}, callback=None, in_package=True, source_dir=None):
+        """Compile a source Coconut file to a destination Python file (source_dir is the directory being compiled that it's in, if any)."""
         with univ_open(codepath, "r") as opened:
             code = opened.read()
 
         # the package level is needed even when not writing (e.g. with --no-write)
-        package_level = self.get_package_level(codepath, in_package) if package is True else -1
+        package_level = self.get_package_level(codepath, in_package, source_dir) if package is True else -1
         if destpath is not None:
             destpath = fixpath(destpath)
             destdir = os.path.dirname(destpath)
@@ -945,27 +945,32 @@ class Command(object):
             else:
                 raise CoconutInternalException("invalid value for package", package)
 
-    def get_package_level(self, codepath, in_package=True):
-        """Get the relative level to the base directory of the package (which there has to be one of if in_package)."""
-        package_level = -1
+    def get_package_level(self, codepath, in_package=True, source_dir=None):
+        """Get the relative level to the base directory of the package (which there has to be one of if in_package).
+
+        The directories in between don't all have to have an __init__ (Python treats those that don't as namespace packages),
+        so long as they're inside of source_dir, since then the whole package is getting compiled."""
         check_dir = os.path.dirname(os.path.abspath(codepath))
-        while check_dir:
-            has_init = False
-            for ext in code_exts:
-                init_file = os.path.join(check_dir, "__init__" + ext)
-                if os.path.exists(init_file):
-                    has_init = True
-                    break
-            if has_init:
-                package_level += 1
-                check_dir = os.path.dirname(check_dir)
+        source_dir = None if source_dir is None else os.path.abspath(source_dir)
+        in_source_dir = source_dir is not None and check_dir.startswith(os.path.join(source_dir, ""))
+        package_level = None
+        levels_up = 0
+        while True:
+            if any(os.path.exists(os.path.join(check_dir, "__init__" + ext)) for ext in code_exts):
+                package_level = levels_up
             else:
+                if levels_up == 0 and self.settings.strict and in_package:
+                    logger.warn("missing __init__" + code_exts[0] + " in package", check_dir, extra="remove --strict to dismiss")
+                if not in_source_dir:
+                    break
+            parent_dir = os.path.dirname(check_dir)
+            if parent_dir == check_dir:
                 break
-        if package_level < 0:
-            if self.settings.strict and in_package:
-                logger.warn("missing __init__" + code_exts[0] + " in package", check_dir, extra="remove --strict to dismiss")
-            package_level = 0
-        return package_level
+            check_dir = parent_dir
+            levels_up += 1
+            if check_dir == source_dir:
+                in_source_dir = False
+        return package_level or 0
 
     def create_package(self, dirpath, retries_left=create_package_retries):
         """Set up a package directory."""
@@ -1944,6 +1949,7 @@ class Command(object):
                         show_unchanged=False,
                         handling_exceptions_kwargs=dict(error_callback=error_callback),
                         callback=inner_callback,
+                        source_dir=src if os.path.isdir(src) else None,
                         **kwargs  # no comma for py2
                     )
             else:
