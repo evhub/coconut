@@ -1963,6 +1963,22 @@ line 6''')
     assert_raises(-> parse_with_state("f{}"), CoconutStyleError, err_has="use 'fs{}' instead")
     assert_raises(-> parse_with_state("match f{} in x: pass"), CoconutStyleError, err_has="use 'fs{}' instead")
     assert parse_with_state("f{}  # NOQA") and parse_with_state("match f{*_} in x: pass")
+    # dotted names in patterns should be ==name.attr, unless the pattern binds name, since that can then mean something else
+    for dotted_name_pattern in ("[x.y, z]", "{x.y: z}", "s{x.y, *_}", "(z, x.y) | (x.y as z)", "(==x, x.y)", "x.y"):
+        assert_raises(-> parse_with_state(f"match {dotted_name_pattern} in x: pass"), CoconutStyleError, err_has="Python-3.10-style dotted name in pattern-matching (Coconut style is to use '==x.y' not 'x.y') (add '# NOQA' to suppress) (remove --strict to dismiss) (line 1)")
+        assert parse_with_state(f"match {dotted_name_pattern} in x: pass  # NOQA")
+    assert_raises(-> parse_with_state("x.y matches (z, x.y)"), CoconutStyleError, err_has="\n  x.y matches (z, x.y)\n                  ^~~/")
+    assert_raises(-> parse_with_state("match def f(z, x.y) = z"), CoconutStyleError, err_has="use '==x.y' not 'x.y'")
+    for dotted_name_code in (
+        "match [x, x.y] in 1: pass",
+        "match {x.y: x} in 1: pass",
+        "match s{x.y, *_} as x in 1: pass",
+        "match (z, x.y) | (z, 0 as x) in 1: pass",
+        "1 matches [x.y, *x]",
+        "match def f(z, x.y, *x) = z",
+        "[z match for (z, (x, x.y)) in []]",
+    ):
+        assert parse_with_state(dotted_name_code)
     assert "_coconut.frozenset()" in parse_with_state("fs{}") and "_coconut.frozenset()" in parse_with_state("SF{}")
     assert "_coconut_frozendict()" in parse_with_state("fd{}") and "_coconut_frozendict(_coconut_mk_dict(((1, 2),)))" in parse_with_state("f{1: 2}")
     assert parse_with_state("f{1}", "lenient").startswith("_coconut.frozenset(")
@@ -5037,6 +5053,8 @@ class C(_coconut_data_fields_C, _coconut.object):
         assert ("_coconut_match_temp_0 if _coconut_type(_coconut_match_temp_0) is D and _coconut.len(_coconut_match_temp_0) == 2 else " in fields_out) is reads_directly, fields_src
     # (and nothing else makes a function to get what a name is outside of the function)
     assert "_coconut_match_outer" not in parse("match def f(n, ==n, D(x, y) as d, ns.v, (g -> z) | z, *D2) = [a match for (a, ==a, ==b) in x]", "lenient")
+    # patterns in comprehensions are only matched by functions made in the comprehensions if they use variables of theirs
+    assert "builder" not in parse("n = 1\nf = k => [(k, a) match for (==n, C.v, D(a, ==a)) in xs if k == a for k in [1]]", "lenient")
     # the methods that handle starred data fields are only for runtime, as type checkers get them from _coconut.data_fields
     starred_data = parse("data S(*xs)", "lenient")
     assert "    if TYPE_CHECKING:\n        _coconut_data_starred = True\n    else:\n        __match_args__ = ()\n" in starred_data
@@ -5044,6 +5062,12 @@ class C(_coconut_data_fields_C, _coconut.object):
     # type checkers can't tell that pattern-matching always binds its names when it succeeds, so for them they start out bound
     assert "if TYPE_CHECKING:\n        _coconut_match_set_name_x = _coconut_sentinel\n        x = _coconut_sentinel\n" in parse("match def f(x) = x", "lenient")
     assert parse("match def f(x) = x", "lenient").count("_coconut_match_set_name_x = ") == 2
+    # what a name that the pattern binds was before the match is an error if it wasn't anything, but only once it's needed
+    setup(line_numbers=False, target="sys")
+    for unbound_const in ("a.real", "a.C()", "a()"):
+        exec(parse(f"match [a, ==a.real, {unbound_const}] in [1, 1]: pass", "exec"), {})
+        assert_raises(-> exec(parse(f"match [a, ==a.real, {unbound_const}] in [1, 1, 1]: pass", "exec"), {}), NameError, err_has="name 'a' is not defined")
+    setup(line_numbers=False, target="3.8")
     # type checkers don't see a literal default, since they'd otherwise see its type as one of the types of the argument, and so
     #  reject code that uses the argument as anything else
     assert "    if not TYPE_CHECKING and _coconut_match_temp_0 is _coconut_sentinel:\n" in parse("match def f(x=()) = x", "lenient")

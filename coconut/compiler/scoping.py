@@ -40,6 +40,7 @@ from coconut.constants import (
     lnwrapper,
     unwrapper,
     reserved_prefix,
+    wildcard,
     is_data_var,
 )
 from coconut.compiler.util import (
@@ -878,8 +879,8 @@ class CodeWalker(object):
         """Go through the pattern between i and end of a case of a match statement."""
         toks = self.toks
         for i in range(i, end):
-            # (other than attributes and the names of keyword arguments)
-            if toks[i].kind == NAME and toks[i - 1].text != "." and toks[i + 1].text != "=":
+            # (other than attributes, the names of keyword arguments, and wildcards)
+            if toks[i].kind == NAME and toks[i - 1].text != "." and toks[i + 1].text != "=" and toks[i].text != wildcard:
                 if toks[i + 1].text in (".", "("):
                     self.renamer.add_use(toks[i], scope)
                 else:

@@ -4009,16 +4009,20 @@ def find_first_comp_iterable(own_clauses, code):
     return None
 
 
+def split_comp_targets(comp):
+    """Split the given (compiled) clauses of a comprehension into (the targets of its for clauses, the rest of each clause)."""
+    own_clauses, _ = find_comp_clauses(comp)
+    targets, others = [], []
+    for i, (kwd, _, loc) in enumerate(own_clauses):
+        clause_end = own_clauses[i + 1][-1] if i + 1 < len(own_clauses) else len(comp)
+        (targets if kwd == "for" else others).append(comp[loc:clause_end])
+    return targets, others
+
+
 def comp_target_names(comp):
     """Get the names that might be bound by the for clauses of the comprehension with the given (compiled) clauses, in order,
     leaving out those of any other comprehensions inside of it (unlike comprehension_target_names)."""
-    own_clauses, _ = find_comp_clauses(comp)
-    names = []
-    for i, (kwd, _, loc) in enumerate(own_clauses):
-        if kwd == "for":
-            target_end = own_clauses[i + 1][-1] if i + 1 < len(own_clauses) else len(comp)
-            names += word_regex.findall(comp[loc:target_end])
-    return [name for name in names if name not in keyword_vars]
+    return [name for target in split_comp_targets(comp)[0] for name in word_regex.findall(target) if name not in keyword_vars]
 
 
 # (what splits a display into its items, unless it's part of the parameters of a lambda)
@@ -4251,6 +4255,25 @@ class InnerText(str):
         self.outer_original = outer_original
         self.outer_loc = outer_loc
         return self
+
+
+class LocatedToken(str):
+    """A token that knows where in the original it is, for what can only be checked once more than it has been parsed."""
+
+    def __new__(cls, text, loc):
+        self = super(LocatedToken, cls).__new__(cls, text)
+        self.loc = loc
+        return self
+
+
+def iter_strings(tokens):
+    """Iterate over all the strings in the given (possibly nested) tokens."""
+    if isinstance(tokens, str):
+        yield tokens
+    elif tokens is not None:
+        for tok in tokens:
+            for string in iter_strings(tok):
+                yield string
 
 
 def outer_text(original, loc):

@@ -269,6 +269,8 @@ from coconut.compiler.parse_errors import (
 from coconut.compiler.util import (
     lineno,
     InnerText,
+    LocatedToken,
+    iter_strings,
     outer_text,
     defined_before_use,
     assigned_names,
@@ -378,7 +380,10 @@ from coconut.compiler.util import (
     has_nested_async_comp,
     async_or_await_regex,
     assignment_expr_target_regex,
+    split_comp_targets,
     comp_target_names,
+    find_comp_clauses,
+    find_first_comp_iterable,
     free_names_in_expr,
     stored_lambdas,
     is_constant_code,
@@ -528,16 +533,6 @@ def reserved_name_parts(found):
     while end > 0:
         yield found[:end]
         end = found.rfind("_", 0, end)
-
-
-def iter_strings(tokens):
-    """Iterate over all the strings in the given (possibly nested) tokens."""
-    if isinstance(tokens, str):
-        yield tokens
-    else:
-        for tok in tokens:
-            for string in iter_strings(tok):
-                yield string
 
 
 def set_to_iterable(tokens):
@@ -1046,11 +1041,14 @@ class Compiler(Grammar, CompilerSettings):
         self.source_reserved_names = frozenset()
         # but always overwrite temp_vars_by_key since they store locs that will be invalidated
         self.temp_vars_by_key = {}
-        self.matches_setnames = defaultdict(set)
-        self.lambda_setnames = defaultdict(set)
-        # {the name of each function made by match_comp_for_handle whose pattern might not bind all of its names: (a function that
-        #  defines it to return the given code, the names that it returns, the ones that might not be bound)}
-        self.match_comp_names = {}
+        # {the name of each function that when_expr_setnames_known is for: the names of the lambdas and comprehensions around it}
+        self.enclosing_setnames = defaultdict(set)
+        # {the name of each function made by match_comp_for_handle: (a function that gets the code that defines it to return the
+        #  given code, the function from match_func_definer for it, the names that it returns, the ones that might not be bound,
+        #  what the for clause that gets the items it matches starts with)}
+        self.match_comp_funcs = {}
+        # {the name of each function that match_func_definer is for: its definition, without that of any function that builds it}
+        self.match_func_code = {}
         # {the name of each builder made by handle_expr_scope_closure: the name of the function that it builds}
         self.lambda_builder_names = {}
         # the names of the variables made by class_store
@@ -1739,7 +1737,7 @@ class Compiler(Grammar, CompilerSettings):
         cls.simple_assert_stmt <<= attach(cls.simple_assert_stmt_ref, cls.method("simple_assert_stmt_handle"))
         cls.namedexpr <<= attach(cls.namedexpr_ref, cls.method("namedexpr_check"))
         cls.new_namedexpr <<= attach(cls.new_namedexpr_ref, cls.method("new_namedexpr_check"))
-        cls.match_dotted_name_const <<= attach(cls.match_dotted_name_const_ref, cls.method("match_dotted_name_const_check"))
+        cls.match_dotted_name_const <<= attach(cls.match_dotted_name_const_ref, cls.method("match_dotted_name_const_handle"))
         cls.except_types <<= attach(cls.except_types_ref, cls.method("except_types_handle"))
         cls.except_guard_clause <<= attach(cls.except_guard_clause_ref, cls.method("except_guard_clause_handle"))
         cls.except_star_clause <<= attach(cls.except_star_clause_ref, cls.method("except_star_clause_check"))
@@ -11309,6 +11307,9 @@ raise {raise_from_var}
     # (next only gets the first item of the generator expression, so nothing changes the variables after that)
     next_call_before_regex = lazy_compile_regex(r"(?<![\w.])next\s*\(\s*(?:\(\s*)?\Z")
 
+    # what gets the names that a pattern of a comprehension binds (see match_comp_for_handle)
+    match_comp_call_regex = lazy_compile_regex(r"in \((_coconut_match_comp_\d+)\(")
+
     # what comes before the def of a function that proc_funcdef hasn't processed yet, other than async
     raw_funcdef_prefix_regex = lazy_compile_regex(r"\b(?:(?:copyclosure|recursive|addpattern)\s+|(?:matchsig|matchself|case)\s+\d+" + unwrapper + r")+(?=(?:async\s+)?def\b)")
 
@@ -11327,7 +11328,8 @@ raise {raise_from_var}
         func_name = self.lambda_builder_names.get(func_name, func_name)
         if func_name in inside or func_name not in self.add_code_before:
             return None
-        func_code = self.raw_funcdef_prefix_regex.sub("", self.with_raw_funcdefs(self.add_code_before[func_name]))
+        func_code = self.match_func_code.get(func_name, self.add_code_before[func_name])
+        func_code = self.raw_funcdef_prefix_regex.sub("", self.with_raw_funcdefs(func_code))
         finder = Renamer(self, names)
         finder.go_through(self.show_names_used_in_code_added_before(func_code, names, inside + (func_name,)), Scope("root"))
         return sorted(set(use.name for use in finder.uses if finder.is_root_var(use)))
@@ -11335,23 +11337,89 @@ raise {raise_from_var}
     def finish_comp(self, loc, elems, comp):
         """Do what can only be done once all of the comprehension with the given (compiled) elements and clauses has been
         handled, returning (the elements, the clauses)."""
-        # a pattern in it can bind different names depending on what it matches, and it's only an error for a name that it
-        #  didn't bind to be used, so the function that matches it shouldn't try to return those that nothing uses
-        for func_name in self.word_regex.findall(comp) if self.match_comp_names else ():
-            set_match_func, bound_names, unsure_names = self.match_comp_names.get(func_name, (None, (), ()))
-            before_target, found_target, after_target = comp.partition(" for " + tuple_str_of(bound_names) + " in (" + func_name + "(")
-            # (another comprehension inside of this one might already have done this)
-            if set_match_func is None or not found_target:
-                continue
-            used_names = self.names_used_by(elems + [before_target, after_target])
-            left_names = [name for name in bound_names if name not in unsure_names or name in used_names]
-            if len(left_names) < len(bound_names):
-                target = returned = tuple_str_of(left_names)
-                if not left_names:
-                    target, returned = self.get_temp_var("match_comp_dummy", (func_name, loc)), "None"
-                set_match_func(returned)
-                comp = before_target + " for " + target + " in (" + func_name + "(" + after_target
-        return self.capture_in_lazy_lists(elems, comp)
+        own_clauses = find_comp_clauses(comp)[0] if self.match_comp_funcs else ()
+        # (any other comprehensions inside of this one have already done this for their own patterns)
+        match_calls = [self.match_comp_call_regex.match(comp, clause_loc) for _, _, clause_loc in own_clauses]
+        hides_outer_names = False
+        for func_name in [match_call.group(1) for match_call in match_calls if match_call]:
+            get_func_code, define_func, bound_names, unsure_names, item_clause = self.match_comp_funcs[func_name]
+
+            # a pattern can bind different names depending on what it matches, and it's only an error for a name that it
+            #  didn't bind to be used, so the function that matches it shouldn't try to return those that nothing uses
+            if unsure_names:
+                before_target, after_target = comp.split(" for " + tuple_str_of(bound_names) + " in (" + func_name + "(", 1)
+                # (the first iterable is evaluated outside of the comprehension, where the names are different variables)
+                _, other_clauses = split_comp_targets(before_target + " in ((" + after_target)
+                used_names = self.names_used_by(elems + other_clauses[1:])
+                left_names = [name for name in bound_names if name not in unsure_names or name in used_names]
+                if len(left_names) < len(bound_names):
+                    target = returned = tuple_str_of(left_names)
+                    if not left_names:
+                        target, returned = self.get_temp_var("match_comp_dummy", (func_name, loc)), "None"
+                    define_func(get_func_code(returned))
+                    comp = before_target + " for " + target + " in (" + func_name + "(" + after_target
+
+            comp, outer_names = self.close_over_comp_names(loc, func_name, define_func, item_clause, comp)
+            hides_outer_names = hides_outer_names or bool(outer_names)
+
+        elems, comp = self.capture_in_lazy_lists(elems, comp)
+        if hides_outer_names and len(elems) == 1 and not self.target.startswith("3"):
+            # (Python 2 gives the variables of a list comprehension to the scope that it's in, where they'd overwrite the ones
+            #  that its pattern uses; dictionary comprehensions are always compiled to generator expressions there)
+            elem_var = self.get_temp_var("match_comp_elem", loc)
+            elems, comp = [elem_var], "for " + elem_var + " in (" + elems[0] + " " + comp + ")"
+        return elems, comp
+
+    def close_over_comp_names(self, loc, func_name, define_func, item_clause, comp):
+        """Have the function with the given name, which matches a pattern of the comprehension with the given (compiled)
+        clauses (see match_comp_for_handle), get all the variables that it uses of that comprehension and of the lambdas and
+        comprehensions around it, returning (the new clauses, the variables of the comprehension that it uses something outside
+        of the comprehension with the same name as)."""
+        before_clause, after_clause = comp.split(item_clause, 1)
+        used_names = self.names_used_in_code_added_before(func_name, set(comp_target_names(comp)))
+        earlier_names = set(comp_target_names(before_clause)).intersection(used_names)
+        # (what the pattern uses can't be a variable that only it or a later clause binds)
+        outer_names = [name for name in used_names if name not in earlier_names]
+
+        if earlier_names:
+            # (the pattern can bind the same names itself, so it has to get what they were before its clause starts)
+            func_var = self.get_temp_var("match_comp_func", (func_name, loc))
+            comp = (
+                before_clause + "for " + func_var + " in (" + func_name + ",) " + item_clause
+                + after_clause.replace(" in (" + func_name + "(", " in (" + func_var + "(", 1)
+            )
+
+        outer_args = []
+        if outer_names:
+            # only the first iterable is evaluated outside of the comprehension, so that's where what the names are there has to
+            #  come from (the else is never needed, but, without a use of the names outside of the lambda, Python 3.12+ loses
+            #  what they are if they're variables of a function around the one that the comprehension is in)
+            names_var = self.get_temp_var("match_comp_outer", (func_name, loc))
+            iter_var = self.get_temp_var("match_comp_iter", (func_name, loc))
+            names_tuple = tuple_str_of(outer_names)
+            outer_args = ["*" + names_var + "()"]
+            iter_start, iter_end = find_first_comp_iterable(find_comp_clauses(comp)[0], comp)
+            comp = "for {names_var}, {iter_var} in (((lambda: {names}) if True else {names}, {iterable}),) {target} {iter_var}{rest}".format(
+                names_var=names_var,
+                iter_var=iter_var,
+                names=names_tuple,
+                iterable=comp[iter_start:iter_end].strip(),
+                target=comp[:iter_start],
+                rest=" " + comp[iter_end:] if comp[iter_end:] else "",
+            )
+
+        def close_over_names(enclosing_names):
+            """Have the function get the variables that it uses out of those of the comprehension and the given names."""
+            names = [
+                name for name in self.names_used_in_code_added_before(func_name, enclosing_names.union(used_names))
+                if name not in outer_names
+            ]
+            define_func(self.match_func_code[func_name], names + outer_names, names + outer_args)
+
+        if used_names:
+            close_over_names(set())
+        self.when_expr_setnames_known(func_name, self.enclosing_expr_setnames()[1:], close_over_names)
+        return comp, outer_names
 
     def capture_in_lazy_lists(self, elems, comp):
         """Make the lazy lists in the comprehension with the given (compiled) elements and clauses capture its variables (see
@@ -12956,9 +13024,11 @@ if TYPE_CHECKING:
             matches, iterable = clause
             for_kwd = "for "
 
-        func_name = self.get_temp_var("match_comp", loc)
-        item_var = self.get_temp_var("match_comp_item", loc)
-        check_var = self.get_temp_var("match_check", loc)
+        # (what the function compiles to depends on the lambdas and comprehensions it's in; see loc_in_context)
+        loc_in_context = self.loc_in_context(loc)
+        func_name = self.get_temp_var("match_comp", loc_in_context)
+        item_var = self.get_temp_var("match_comp_item", loc_in_context)
+        check_var = self.get_temp_var("match_check", loc_in_context)
 
         bound_names = []
         matcher = self.get_matcher(original, loc, check_var, name_list=bound_names)
@@ -12990,10 +13060,10 @@ if TYPE_CHECKING:
             unpack = bound_tuple
         else:
             bound_tuple = "None"
-            unpack = self.get_temp_var("match_comp_dummy", loc)
+            unpack = self.get_temp_var("match_comp_dummy", loc_in_context)
 
-        def set_match_func(returned):
-            """Define the match function, which returns the given code."""
+        def get_func_code(returned):
+            """Get the definition of the match function, which returns the given code."""
             funcdef = handle_indentation(
                 """
 def {func_name}({params}):
@@ -13021,25 +13091,65 @@ def {func_name}({params}):
                 returned=returned,
             )
 
-            # the match function only needs to evaluate the pattern (the result expression and
-            #  any other clauses stay in the comprehension), so it doesn't need to close over any
-            #  comprehension variables (note that this means patterns can't reference variables
-            #  bound by earlier comprehension clauses)
-            func_code = self.decoratable_funcdef_stmt_handle(original, loc, [funcdef], is_stmt_lambda=True)
-            if self.current_parsing_context("class") is not None and not self.in_method:
-                func_code, func_ref = self.def_for_class_lambda("match_comp", func_name, func_code, self.loc_in_context(loc), in_function=bool(self.parsing_context["func"]))
-                self.add_code_before_replacements[func_name] = func_ref
-            self.add_code_before[func_name] = func_code
+            return self.decoratable_funcdef_stmt_handle(original, loc, [funcdef], is_stmt_lambda=True)
 
-        set_match_func(bound_tuple)
+        # the match function only needs to evaluate the pattern (the result expression and any other clauses stay in the
+        #  comprehension), and what it has to close over is only known once those are parsed (see close_over_comp_names)
+        define_func = self.match_func_definer("match_comp", func_name, loc)
+        define_func(get_func_code(bound_tuple))
         unsure_names = [name for name in bound_names if name not in matcher.definite_names()]
-        if unsure_names:
-            self.match_comp_names[func_name] = set_match_func, bound_names, unsure_names
+        item_clause = for_kwd + item_var + " in "
+        self.match_comp_funcs[func_name] = get_func_code, define_func, bound_names, unsure_names, item_clause
 
-        out = for_kwd + item_var + " in " + iterable + " for " + unpack + " in (" + func_name + "(" + item_var + "),)"
+        out = item_clause + iterable + " for " + unpack + " in (" + func_name + "(" + item_var + "),)"
         if rest:
             out += " " + rest
         return out
+
+    def in_class_expr(self):
+        """Whether what's being parsed is directly in a class body, or in a lambda or comprehension there."""
+        return self.current_parsing_context("class") is not None and not self.in_method
+
+    def match_func_definer(self, kind, func_name, loc):
+        """Get a function that has the definition of the function with the given name, which matches a pattern in an expression at
+        loc, go before the statement that the expression is in.
+
+        If it's also given parameters, and the arguments for them, the function is instead built by a function with those
+        parameters, which is called with those arguments wherever func_name is used. That's how the function can use the
+        variables of the lambdas and comprehensions that it's used in, which it isn't defined inside of."""
+        loc_in_context = self.loc_in_context(loc)
+        in_class_body = self.in_class_expr()
+        in_function = bool(self.parsing_context["func"])
+
+        def define_func(func_code, params=(), args=()):
+            """Define the function with the given code (see match_func_definer)."""
+            self.match_func_code[func_name] = func_code
+            code, ref = func_code, func_name
+            if params:
+                ref = self.get_temp_var(kind + "_builder", loc_in_context)
+                code = handle_indentation(
+                    """
+def {builder_name}({params}):
+    {func_code}
+    return {func_name}
+                    """,
+                    add_newline=True,
+                ).format(
+                    builder_name=ref,
+                    params=", ".join(params),
+                    func_code=func_code.rstrip("\n"),
+                    func_name=func_name,
+                )
+            if in_class_body:
+                code, ref = self.def_for_class_lambda(kind, ref, code, loc_in_context, in_function)
+            if params:
+                ref += "(" + ", ".join(args) + ")"
+            self.add_code_before[func_name] = code
+            if ref != func_name:
+                self.add_code_before_replacements[func_name] = ref
+            else:
+                self.add_code_before_replacements.pop(func_name, None)
+        return define_func
 
     def matches_test_handle(self, original, loc, tokens):
         """Process <item> [not] matches <pattern> boolean pattern tests (#253).
@@ -13090,7 +13200,7 @@ def {func_name}({params}):
         match_code = matcher.build()
         disallow_yield_and_await(self.with_f_str_exprs(match_code), loc, "a 'matches' pattern", "patterns in expressions are matched in a function of their own")
 
-        in_class_body = self.current_parsing_context("class") is not None and not self.in_method
+        in_class_body = self.in_class_expr()
 
         # if everything the pattern matches is an instance of some class, tell type checkers
         #  that the value is one if the test is True (in a type comment, so it's never evaluated)
@@ -13120,66 +13230,16 @@ def {func_name}({params}):{type_comment}
         )
         func_code = self.decoratable_funcdef_stmt_handle(original, loc, [funcdef], is_stmt_lambda=True)
 
-        def set_func_code(code, ref):
-            """Define the match function with the given code, and refer to it with the given ref."""
-            if in_class_body:
-                ref_name = ref.split("(", 1)[0]
-                code, store_ref = self.def_for_class_lambda("matches", ref_name, code, loc_in_context, in_function=bool(self.parsing_context["func"]))
-                ref = store_ref + ref[len(ref_name):]
-            self.add_code_before[func_name] = code
-            if ref != func_name:
-                self.add_code_before_replacements[func_name] = ref
-            else:
-                self.add_code_before_replacements.pop(func_name, None)
-
-        set_func_code(func_code, func_name)
+        define_func = self.match_func_definer("matches", func_name, loc)
+        define_func(func_code)
 
         # if the pattern uses names bound by any enclosing lambdas or comprehensions, the match function
         #  has to be built inside of them; we only know all of their names once they're done being parsed
-        expr_setnames_context = self.current_parsing_context("expr_setnames")
-        if expr_setnames_context is not None:
-            # (the pattern's tokens include the compiled code for any expressions in it,
-            #  while the names that it binds are variables of the match function)
-            pattern_names = set(name_regex.findall(" ".join(iter_strings(pattern)))) - set(matcher.all_names())
-            setnames_contexts = []
-            while expr_setnames_context is not None:
-                setnames_contexts.append(expr_setnames_context)
-                expr_setnames_context = expr_setnames_context["parent"]
+        def close_over_names(enclosing_names):
+            used_names = self.names_used_in_code_added_before(func_name, enclosing_names)
+            define_func(func_code, used_names, used_names)
 
-            def use_builder_if_needed():
-                # (an attempt inside of a failed attempt at parsing one of the enclosing lambdas or comprehensions
-                #  doesn't count; see handle_expr_scope_closure)
-                if not all(setnames_context["succeeded"] for setnames_context in setnames_contexts):
-                    return
-                # names can be missing from the contexts when parts of the enclosing lambdas or comprehensions
-                #  are cached from an earlier parse attempt (which also binds them in the contexts it parsed them in),
-                #  so we use the names bound by all the enclosing contexts that any successful attempt at parsing this
-                #  has seen
-                all_setnames = self.matches_setnames[func_name]
-                for setnames_context in setnames_contexts:
-                    all_setnames |= setnames_context["new_names"] | setnames_context["namedexpr_targets"]
-                used_setnames = all_setnames & pattern_names
-                # (not the ones that are only variables of lambdas, etc. in the pattern)
-                used_setnames = used_setnames and Renamer(self, used_setnames).get_outer_names(iter_strings(pattern))
-                if used_setnames:
-                    builder_name = self.get_temp_var("matches_builder", self.loc_in_context(loc))
-                    builder_params = ", ".join(sorted(used_setnames))
-                    builder_code = handle_indentation(
-                        """
-def {builder_name}({builder_params}):
-    {func_code}
-    return {func_name}
-                        """,
-                        add_newline=True,
-                    ).format(
-                        builder_name=builder_name,
-                        builder_params=builder_params,
-                        func_code=func_code.rstrip("\n"),
-                        func_name=func_name,
-                    )
-                    set_func_code(builder_code, builder_name + "(" + builder_params + ")")
-
-            setnames_contexts[-1]["callbacks"].append(use_builder_if_needed)
+        self.when_expr_setnames_known(func_name, self.expr_setnames_contexts_out_to(None), close_over_names)
 
         return ("not " if negate else "") + func_name + "(" + ", ".join([item] + early_names) + ")"
 
@@ -13289,7 +13349,7 @@ def {builder_name}({builder_params}):
         return parent_setnames
 
     def expr_setnames_contexts_out_to(self, outermost_context):
-        """Get the expr_setnames contexts from the current one out to outermost_context."""
+        """Get the expr_setnames contexts from the current one out to outermost_context (or all of them if it's None)."""
         contexts = []
         context = self.current_parsing_context("expr_setnames")
         while context is not None:
@@ -13311,6 +13371,31 @@ def {builder_name}({builder_params}):
             context = context["parent"]
         return contexts
 
+    def when_expr_setnames_known(self, func_name, contexts, callback):
+        """Call callback with the names that the given expr_setnames contexts around what's being parsed, which uses the function
+        with the given name, bind, which are only known once what they're for is done being parsed. Does nothing if there
+        aren't any contexts."""
+        if not contexts:
+            return
+        succeeded_contexts = self.expr_setnames_contexts_out_to(contexts[-1])
+
+        def setnames_callback():
+            # (an attempt at parsing this that's inside of a failed attempt at parsing one of the enclosing lambdas or
+            #  comprehensions doesn't count, since what it found depends on what failed, and incremental parsing skips
+            #  failed attempts that it can reuse the failures of from an earlier parse)
+            if not all(context["succeeded"] for context in succeeded_contexts):
+                return
+            # this can be parsed more than once, and the last attempt at parsing it isn't necessarily the one that's
+            #  used (and names can be missing from the contexts when parts of the enclosing lambdas or comprehensions are
+            #  cached from an earlier attempt), so we use the names bound by all the enclosing contexts that any
+            #  successful attempt at parsing this has seen
+            all_setnames = self.enclosing_setnames[func_name]
+            for setnames_context in contexts:
+                all_setnames |= setnames_context["new_names"] | setnames_context["namedexpr_targets"]
+            callback(all_setnames)
+
+        contexts[-1]["callbacks"].append(setnames_callback)
+
     def handle_expr_scope_closure(self, name, loc):
         """Extracts the definition of a name to a separate function that closes on the values that
         all the variables of the enclosing lambdas and comprehensions have where it's defined."""
@@ -13324,23 +13409,10 @@ def {builder_name}({builder_params}):
         builder_name = self.get_temp_var("lambda_builder", loc_in_context)
         locals_var = self.get_temp_var("lambda_locals", loc_in_context)
         refs_var = self.get_temp_var("lambda_refs", loc_in_context)
-        succeeded_contexts = self.expr_setnames_contexts_out_to(contexts[-1])
         self.lambda_builder_names[builder_name] = name
 
-        # we only know all of the enclosing lambdas' and comprehensions' variables once they're done being parsed
-        def stmt_lambdef_callback():
-            # (an attempt at parsing this that's inside of a failed attempt at parsing one of the enclosing lambdas or
-            #  comprehensions doesn't count, since what it found depends on what failed, and incremental parsing skips
-            #  failed attempts that it can reuse the failures of from an earlier parse)
-            if not all(context["succeeded"] for context in succeeded_contexts):
-                return
-            # this can be parsed more than once, and the last attempt at parsing it isn't necessarily the one that's
-            #  used, so we use the names bound by all the enclosing contexts that any successful attempt at parsing
-            #  this has seen
-            all_setnames = self.lambda_setnames[builder_name]
-            for setnames_context in contexts:
-                all_setnames |= setnames_context["new_names"] | setnames_context["namedexpr_targets"]
-            names = sorted(all_setnames)
+        def define_builder(enclosing_names):
+            names = sorted(enclosing_names)
             # that can include names that aren't actually variables of the enclosing lambdas and comprehensions
             #  (e.g. names in a pattern that the pattern doesn't bind), which is
             #  why names that aren't local where the function is defined are looked up from there instead; names
@@ -13379,7 +13451,7 @@ def {builder_name}({builder_params}):
                 + ")"
             )
 
-        contexts[-1]["callbacks"].append(stmt_lambdef_callback)
+        self.when_expr_setnames_known(builder_name, contexts, define_builder)
         return builder_name
 
     def decoratable_funcdef_stmt_handle(self, original, loc, tokens, is_async=False, is_stmt_lambda=False):
@@ -17446,16 +17518,21 @@ else:
             endpoint=loc + 1,
         )
 
-    def match_dotted_name_const_check(self, original, loc, tokens):
-        """Check for Python-3.10-style implicit dotted name match check."""
-        return self.check_strict(
-            "Python-3.10-style dotted name in pattern-matching (Coconut style is to use '=={name}' not '{name}')".format(name=tokens[0]),
-            original,
-            loc,
-            tokens,
-            suggestion=(tokens[0], "==" + tokens[0]),
-            endpoint=loc + len(tokens[0]),
-        )
+    def match_dotted_name_const_handle(self, loc, tokens):
+        """Keep track of where the dotted names in patterns are, for match_dotted_name_const_check."""
+        name, = tokens
+        return LocatedToken(name, loc)
+
+    def match_dotted_name_const_check(self, original, name):
+        """Check for Python-3.10-style implicit dotted name match check, where name is a LocatedToken."""
+        if not self.has_noqa_comment(original, name.loc):
+            self.strict_err(
+                "found Python-3.10-style dotted name in pattern-matching (Coconut style is to use '=={name}' not '{name}') (add '# NOQA' to suppress)".format(name=name),
+                original,
+                name.loc,
+                suggestion=(name, "==" + name),
+                endpoint=name.loc + len(name),
+            )
 
     def match_check_equals_check(self, original, loc, tokens):
         """Check for old-style =item in pattern-matching (dropping the '=', but keeping the error in --strict mode)."""

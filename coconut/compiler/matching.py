@@ -70,6 +70,8 @@ from coconut.compiler.util import (
     lazy_compile_regex,
     is_literal_code,
     dont_reuse_failures_over,
+    LocatedToken,
+    iter_strings,
 )
 
 # -----------------------------------------------------------------------------------------------------------------------
@@ -1350,6 +1352,15 @@ if not TYPE_CHECKING and {assign_to} is _coconut_sentinel:
             top_matcher.whole_name_uses = top_matcher.get_name_uses(top_matcher.whole_pattern)
         return top_matcher.whole_name_uses
 
+    def set_whole_pattern(self, matches):
+        """Set everything that this matcher, which has to be the top-level one, matches."""
+        self.whole_pattern = matches
+        if self.comp.strict:
+            for token in iter_strings(matches):
+                # (if the pattern binds x, ==x.y might not mean the same thing as x.y; see get_used_code)
+                if isinstance(token, LocatedToken) and token.split(".", 1)[0] not in self.get_whole_pattern_names():
+                    self.comp.match_dotted_name_const_check(self.original, token)
+
     def get_whole_pattern_names(self):
         """Get all the names that what the top-level matcher matches might bind."""
         top_matcher = self.get_top_matcher()
@@ -1390,7 +1401,12 @@ if not TYPE_CHECKING and {assign_to} is _coconut_sentinel:
                 if name in matcher.assigned_names or matcher is not self and any(name in child.all_names() for child in matcher.iter_children()):
                     if name not in top_matcher.outer_vars:
                         top_matcher.outer_vars[name] = self.get_temp_var()
-                    return top_matcher.outer_vars[name] + dot + attrs
+                    # (see out)
+                    unbound_err = "_coconut.NameError(" + self.comp.wrap_str_of("name '" + name + "' is not defined") + ")"
+                    return "({outer_var} if {outer_var} is not _coconut_sentinel else _coconut_raise({unbound_err}))".format(
+                        outer_var=top_matcher.outer_vars[name],
+                        unbound_err=unbound_err,
+                    ) + dot + attrs
                 matcher = matcher.parent
         return code
 
@@ -1555,7 +1571,7 @@ if not TYPE_CHECKING and {assign_to} is _coconut_sentinel:
     ):
         """Matches a pattern-matching function."""
         self.names_are_new = True
-        self.whole_pattern = list(pos_only_match_args) + list(match_args) + [star_arg] + list(kwd_only_match_args) + [dubstar_arg]
+        self.set_whole_pattern(list(pos_only_match_args) + list(match_args) + [star_arg] + list(kwd_only_match_args) + [dubstar_arg])
 
         if include_setup:
             self.add_def(match_funcdef_setup_code(
@@ -3081,7 +3097,7 @@ except _coconut.Exception as _coconut_view_func_exc:
         """Performs pattern-matching processing."""
         internal_assert(not isinstance(tokens, str), "invalid match tokens", tokens)
         if not self.is_child and self.whole_pattern is None:
-            self.whole_pattern = [tokens]
+            self.set_whole_pattern([tokens])
         if not self.is_child and not self.match_depth:
             self.top_level_matches.append((tokens, item))
         for flag, get_handler in self.matchers.items():
