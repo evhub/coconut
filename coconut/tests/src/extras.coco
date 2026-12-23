@@ -5008,6 +5008,22 @@ else:
     _coconut_data_fields_C = _coconut.typing.NamedTuple("C", [("cls", 'int'), ("count", '_coconut.typing.Tuple[str, ...]')])
 class C(_coconut_data_fields_C, _coconut.object):
 """ in parse("data C(cls: int, *count: str)", "lenient")
+    # an object base class at the end of those that a data type is given goes after everything that Coconut adds, and is left out
+    #  where it can't (on 3.12+, Python adds Generic after all the base classes itself), unless it's the name of something else
+    obj_data = "data A(n) from Base, object\ndata B[T](n: T) from Base, object\nunion U[T] from object:\n    data C(x: T)"
+    for target, shadow, obj_bases in (
+        ("universal", "", ("Base, object):", "Base, _coconut.typing.Generic[_coconut_typevar_T_0], object):", "(_coconut.union_base, _coconut.typing.Generic[_coconut_typevar_T_1], object):")),
+        ("universal", "\\object = Base\n", ("Base, object, _coconut.object):", "Base, _coconut.typing.Generic[_coconut_typevar_T_0], object, _coconut.object):", "(_coconut.union_base, _coconut.typing.Generic[_coconut_typevar_T_1], object):")),
+        ("universal", "def f(\\object) = 1\n", ("Base, object):",)),
+        ("3.8", "", ("Base, object):", "Base, _coconut.typing.Generic[_coconut_typevar_T_0], object):", "(_coconut.union_base, _coconut.typing.Generic[_coconut_typevar_T_1], object):")),
+        ("3.12", "", ("Base, object):", "[T], Base):", "[T](_coconut.union_base):")),
+        ("3.12", "\\object = Base\n", ("Base, object):", "[T], Base, object):", "[T](_coconut.union_base, object):")),
+        ("3.12", "class D:\n    \\object = Base\n", ("Base, object):", "[T], Base):", "[T](_coconut.union_base):")),
+    ):
+        setup(line_numbers=False, target=target)
+        obj_data_compiled = parse(shadow + obj_data, "lenient")
+        for obj_base in obj_bases:
+            assert obj_base in obj_data_compiled, (target, shadow, obj_base, obj_data_compiled)
     setup(line_numbers=False, target="3.8")
     assert "if _coconut.isinstance(_coconut_match_to_0, D):\n    _coconut_match_temp_0 = _coconut_match_data_fields(_coconut_match_to_0, D, 'D', 2, star=True)\n    if _coconut_match_temp_0 is not None:\n        _coconut_match_set_name_a = _coconut_match_temp_0[0]\n        _coconut_match_set_name_b = _coconut_match_temp_0[1]\n        _coconut_match_set_name_c = _coconut_match_temp_0[2:]\n" in parse(starred_match_src, "lenient")
     # functions only get the fields directly from instances of data types that are known to be plain tuples of them

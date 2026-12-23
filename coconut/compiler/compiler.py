@@ -7789,6 +7789,23 @@ if TYPE_CHECKING:
             scope = scope["parent"]
         return False
 
+    def is_shadowed_in_bases(self, name):
+        """Determine whether something that's been compiled so far, other than a parameter (since those are only known after what
+        they're in), makes the given name of a built-in mean something else in the base classes of the class being compiled."""
+        # (which are evaluated in the scope around the class)
+        scope = self.current_parsing_context("scope")["parent"]
+        in_scope = True
+        while scope is not None:
+            if scope["all_vars"] is None:
+                # (this scope's names aren't tracked, so it has to be assumed that whatever's bound somewhere is bound here)
+                return name in self.name_info and bool(self.name_info[name]["stmt_assigned"])
+            # (the names of a class around the scope aren't visible in it)
+            if name in scope["all_vars"] and (in_scope or not scope.get("is_class")):
+                return True
+            in_scope = False
+            scope = scope["parent"]
+        return False
+
     # a line that starts with what looks like it was meant to go on with the line before it: a + or -, which is only a sign
     #  there, or the start of a .name or .name(...), which is only a function there
     continued_line_regex = lazy_compile_regex(r"\n(?:\s|#\d+" + unwrapper + r")*(?P<op>[+-](?!>)(?P<space>\s)?|\.[^\W\d])", re.U)
@@ -9156,14 +9173,12 @@ if not TYPE_CHECKING:
         #  a call, which might not give the same class again, is only evaluated once
         own_from_bases = []
         if info["inherit"]:
-            for base in split_at_top_level(info["inherit"], ",")[0]:
-                base = base.strip()
+            for base in self.split_base_classes(info["inherit"]):
                 if "(" in base:
                     base_var = union_base_prefix + "from_" + name + "_" + str(len(own_from_bases))
                     out += [base_var, " = ", base, endline]
                     base = base_var
-                if base:
-                    own_from_bases.append(base)
+                own_from_bases.append(base)
         # (the base classes given with from that the variants list again, including those of the unions that this union is in,
         #  which come after its own, as its variants' own come before them; object, which every class ends with anyway,
         #  would be a duplicate base below 3)
@@ -9172,12 +9187,13 @@ if not TYPE_CHECKING:
             if base != "object" and base not in from_bases:
                 from_bases.append(base)
         if outer is None:
-            base_bases = ["_coconut.union_base"] + own_from_bases
-            if params["paramdefs"] and self.target_info < (3, 12):
-                base_bases.append(self.get_generic_for_typevars())
+            first_base = "_coconut.union_base"
+            last_bases = [self.get_generic_for_typevars()] if params["paramdefs"] and self.target_info < (3, 12) else []
         else:
             # (a union in a union is a variant of it, whose own base classes come after it)
-            base_bases = [outer["base"]] + own_from_bases + [base for base in outer_from_bases if base not in own_from_bases]
+            first_base = outer["base"]
+            last_bases = [base for base in outer_from_bases if base not in own_from_bases]
+        base_bases = [first_base] + self.add_base_classes(own_from_bases, last_bases, is_generic=bool(params["paramdefs"]))
 
         # type checkers see __union_variants__ (which is set below, once the variants exist) as a ClassVar of the variants that
         #  aren't unions, including those of the unions in it (a union in a union overrides the one it inherits with a narrower
@@ -9279,8 +9295,7 @@ if not TYPE_CHECKING:
                     variant_decorators, variant_name, _, variant_inherit, variant_stmts = variant[:5]
                 variant_names.append(variant_name)
                 # (object, which would have to come last, is left out, as are its union's base classes that it already has)
-                variant_bases = [variant_base.strip() for variant_base in split_at_top_level(variant_inherit, ",")[0]] if variant_inherit else []
-                variant_bases = [variant_base for variant_base in variant_bases if variant_base and variant_base != "object"]
+                variant_bases = [variant_base for variant_base in self.split_base_classes(variant_inherit) if variant_base != "object"]
                 variant_inherit = ", ".join(variant_bases + ["_coconut.union_variant"] + [from_base for from_base in from_bases if from_base not in variant_bases])
                 variant_paramdefs = params["paramdefs"] if self.target_info >= (3, 12) else ()
                 variant_of = (base, shared_code, info["kind"] + " variant", union_class["variant_classes"][variant_name])
@@ -10407,6 +10422,29 @@ if not TYPE_CHECKING:
                     yield line_start + content_start, content
             line_start = line_end + 1
 
+    def split_base_classes(self, inherit):
+        """Split the code of the base classes that a data type or union is given with from (or None) into a list of them."""
+        bases = [base.strip() for base in split_at_top_level(inherit, ",")[0]] if inherit else []
+        return [base for base in bases if base]
+
+    def add_base_classes(self, own_bases, new_bases, is_generic, needs_object=False):
+        """Add new_bases, which Coconut gives a class, after own_bases, the base classes that it's written with, but before any
+        object at the end of those, since nothing can come after that. is_generic is whether the class has type parameters, and
+        needs_object is whether it has to have Coconut's object as a base class (see root.py for what that's for on Python 2)."""
+        last_bases = []
+        if own_bases[-1:] == ["object"]:
+            own_bases = own_bases[:-1]
+            is_shadowed = self.is_shadowed_in_bases("object")
+            # (on 3.12+, Python adds Generic after all of the base classes itself, so there, object, which every class ends with
+            #  anyway, has to be left out)
+            if not is_generic or self.target_info < (3, 12) or is_shadowed:
+                last_bases.append("object")
+            # (which can't be a base class twice)
+            needs_object = needs_object and is_shadowed
+        if needs_object:
+            last_bases.append("_coconut.object")
+        return own_bases + new_bases + last_bases
+
     def note_if_class(self, name, bases, decorators):
         """Keep track of the given name being defined as a class, unless it has decorators or keyword arguments (e.g. a
         metaclass), or bases is None because it might, since those could define it as something else."""
@@ -10640,10 +10678,8 @@ if not TYPE_CHECKING:
             self.derives_data_methods(decorators),
             field_names,
         )
-        bases = split_at_top_level(inherit, ",")[0] if inherit else []
-        if variant_of is not None:
-            bases.append(variant_of[0])
-        bases = [base for base in bases if base.strip()]
+        own_bases = self.split_base_classes(inherit)
+        bases = own_bases + ([variant_of[0]] if variant_of is not None else [])
         self.note_if_no_dict(data_name, bases, body_code)
         if not match_args_differ:
             self.note_if_plain_data(data_name, bases, body_code, decorators, len(field_names))
@@ -10712,13 +10748,12 @@ if not TYPE_CHECKING:
         #  of the union, which are in it, replace the ones the fields' tuple class has)
         if variant_of is not None:
             out += [variant_of[0], ", "]
-        out += [namedtuple_call]
-        if inherit is not None:
-            out += [", ", inherit]
-        if paramdefs and self.target_info < (3, 12):
-            out += [", ", self.get_generic_for_typevars()]
-        if not self.target.startswith("3"):
-            out.append(", _coconut.object")
+        out += [", ".join([namedtuple_call] + self.add_base_classes(
+            own_bases,
+            [self.get_generic_for_typevars()] if paramdefs and self.target_info < (3, 12) else [],
+            is_generic=bool(paramdefs),
+            needs_object=not self.target.startswith("3"),
+        ))]
         out += [
             "):",
             # (even with decorators, since the line of a decorator that's assigned to a variable

@@ -129,6 +129,16 @@ def repeated_name_match(value, pattern_name):
     return "no"
 match def repeated_name_func(RepFoo(a), a) = a
 
+# (see the data types with object as a base class in primary_test_2)
+class DataBase:
+    def base_method(self) = "base"
+class DataMixin:
+    def mixin_method(self) = "mixin"
+union ObjGenericUnion[T] from DataBase, object:
+    data ObjGenericVariant(n: T) from DataMixin, object
+    union ObjInnerUnion from object:
+        data ObjInnerVariant(n: T)
+
 # type checkers should be able to narrow the fields of nested data patterns and what case guards check
 class NarrowExpr
 data NarrowEq(a: int, b: int) from NarrowExpr
@@ -1740,6 +1750,27 @@ def primary_test_2_part_2() -> bool:
         for obj in [*case_funcs, *case_classes]:
             assert obj.__qualname__.endswith("case_defs.<locals>." + obj.__name__), obj.__qualname__
         assert case_classes[0].method.__qualname__.endswith(".Class.method") and case_classes[0].static.__qualname__.endswith(".Class.static")
+    # data types can have object as an explicit base class, on its own or after others
+    data ObjData(n) from object:
+        def get(self) = self.n
+    data ObjTyped(n: int, *rest: int) from object
+    data ObjGeneric[T](n: T) from object
+    match data ObjMatch(int(n)) from object
+    union ObjUnion from object:
+        data ObjVariant(n) from object
+        match data ObjMatchVariant(int(n)) from object
+        class ObjClassVariant(DataMixin, object)
+    data ObjLast(n) from DataBase, object
+    data ObjGenericLast[T](n: T) from DataBase, DataMixin, object
+    match data ObjMatchLast(int(n)) from DataBase, DataMixin, object
+    assert ObjData(1).get() == 1 and ObjClassVariant().mixin_method() == "mixin"
+    assert ObjTyped(1, 2, 3).rest == (2, 3)
+    assert ObjLast(1).base_method() == ObjGenericLast(1).base_method() == ObjMatchLast(1).base_method() == "base"
+    assert ObjGenericLast(1).mixin_method() == ObjMatchLast(1).mixin_method() == ObjGenericVariant(1).mixin_method() == "mixin"
+    assert ObjGenericVariant(1).base_method() == ObjInnerVariant(1).base_method() == "base"
+    for obj_data in (ObjData, ObjTyped, ObjGeneric, ObjMatch, ObjVariant, ObjMatchVariant, ObjGenericVariant, ObjInnerVariant, ObjLast, ObjGenericLast, ObjMatchLast):
+        assert obj_data(1) == obj_data(1) and obj_data(1) != obj_data(2)
+        assert obj_data(1).n == 1 and isinstance(obj_data(1), object)
     # the defaults of the fields of a data type are run where it's defined, even when they use the names of its fields or of
     #  what's in its body
     def data_defaults(x, y, fields=[1, 2]):
