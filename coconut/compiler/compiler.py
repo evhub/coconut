@@ -1485,13 +1485,8 @@ class Compiler(Grammar, CompilerSettings):
             include_in_packrat_context=True,
             packrat_nesting_group="expr_setnames",
         )
-        cls.match_comp_expr <<= handle_and_manage(
-            cls.match_comp_expr_ref,
-            cls.method("normal_comp_expr_handle"),
-            cls.method("has_expr_setname_manage"),
-            include_in_packrat_context=True,
-            packrat_nesting_group="expr_setnames",
-        )
+        # (first_comp_for_manage doesn't change what can be parsed)
+        cls.first_comp_for <<= manage(cls.comp_for, cls.method("first_comp_for_manage"), include_in_packrat_context=False, greedy=False)
         cls.normal_comp_expr <<= handle_and_manage(
             cls.normal_comp_expr_ref,
             cls.method("normal_comp_expr_handle"),
@@ -1501,13 +1496,6 @@ class Compiler(Grammar, CompilerSettings):
         )
         cls.normal_dict_comp <<= handle_and_manage(
             cls.normal_dict_comp_ref,
-            cls.method("normal_dict_comp_handle"),
-            cls.method("has_expr_setname_manage"),
-            include_in_packrat_context=True,
-            packrat_nesting_group="expr_setnames",
-        )
-        cls.match_dict_comp <<= handle_and_manage(
-            cls.match_dict_comp_ref,
             cls.method("normal_dict_comp_handle"),
             cls.method("has_expr_setname_manage"),
             include_in_packrat_context=True,
@@ -17371,6 +17359,18 @@ else:
                 yield
             finally:
                 expr_setnames_context["outside"] -= 1
+
+    @contextmanager
+    def first_comp_for_manage(self, original, loc, item):
+        """Manage the first for clause of a comprehension, which, if it turns out to be a pattern-matching one instead, doesn't
+        assign the names that parsing it as a normal one found (e.g. the 'Pair' in 'for Pair(a, b) in pairs')."""
+        new_names = self.current_parsing_context("expr_setnames")["new_names"]
+        old_names = new_names.copy()
+        try:
+            yield
+        except ParseBaseException:
+            new_names &= old_names
+            raise
 
     @contextmanager
     def comp_it_item_manage(self, original, loc, item):

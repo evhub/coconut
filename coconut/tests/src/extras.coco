@@ -8501,6 +8501,71 @@ def test_first_match_closes() -> bool:
     return True
 
 
+def test_nested_parses() -> bool:
+    """Check that how many parses nested code takes grows with how deeply it's nested, rather than exponentially."""
+    from coconut._pyparsing import ParserElement
+    class CountedStats(list):
+        """The packrat cache's (hits, misses), which also counts all the misses, including those from before it was reset."""
+        parses = 0
+        def __setitem__(self, i, value):
+            if i == 1 and value > self[i]:
+                self.parses += value - self[i]
+            list.__setitem__(self, i, value)
+
+    def nest_in(template, inside, depth):
+        for _ in range(depth):
+            inside = template.replace("@", inside)
+        return inside
+
+    def parses_in(code, valid):
+        """Get how many parses it takes to parse code."""
+        old_stats = ParserElement.packrat_cache_stats
+        ParserElement.packrat_cache_stats = stats = CountedStats([0, 0])
+        try:
+            with collect_warnings():
+                if valid:
+                    assert parse(code, "block")
+                else:
+                    assert_raises(-> parse(code, "block"), CoconutParseError)
+        finally:
+            ParserElement.packrat_cache_stats = old_stats
+        assert stats.parses, code
+        return stats.parses
+
+    setup(line_numbers=False, target="sys")
+    for template in (
+        # calls in tail position with pattern-matching lambdas in them, whose compiled code has comprehensions and strings in it
+        "i(def ((r, s)) => @)",
+        "(def ((r, s)) => (@))",
+        # every kind of comprehension, along with everything else that starts with the same bracket
+        "[@ for a in b]",
+        "[@ for Some(a) in b]",
+        "[a for a in @]",
+        "{@ for a in b}",
+        "{a: @ for a in b}",
+        "{a: @ for Some(a) in b}",
+        "f(@ for a in b)",
+        "(|@ for a in b|)",
+        "f(a, *[(@) for a in b])",
+        # brackets that aren't comprehensions, but which are in one
+        "([(@)])",
+        "f(@)",
+        "{@}",
+        "{a: @}",
+        "(|@|)",
+    ):
+        for statement in ("x = @", "def f() = i(@)", "x = [@ for y in z]"):
+            for inside in ("x", ".p", "x +"):
+                shallow, deep = [
+                    statement.replace("@", nest_in(template, inside, depth)) |> parses_in$(?, valid=inside != "x +")
+                    for depth in (2, 6)
+                ]
+                # (three times as deep takes at most nine times as long when it's quadratic, but, even if it only takes twice as
+                #  long for each level, sixteen times as long when it's exponential)
+                assert deep < 9 * shallow, (template, statement, inside, shallow, deep)
+    return True
+
+
 def test_f_strings() -> bool:
     """Check that f-strings compile to f-strings wherever what's in them can be in one on the target, and that they evaluate
     to the same thing on every target."""
@@ -10159,6 +10224,7 @@ def test_extras() -> bool:
     assert test_first_match_closes() is True
     assert test_lazy_regex() is True
     if not SKIP_API_TESTS:
+        assert test_nested_parses() is True
         assert test_f_strings() is True
         assert test_f_string_exprs() is True
         assert test_annotations_in_threads() is True

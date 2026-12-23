@@ -2588,6 +2588,57 @@ class TypeExprKeyword(ScannedToken):
         return None, len(instring) - 1
 
 
+class CompAhead(ScannedToken):
+    """PyParsing token that matches, without consuming anything, right after an opening bracket, where there's a for in
+    those brackets that isn't in any other brackets in them, as there is wherever a comprehension is what's in them.
+
+    With incomplete, it also matches where there's an async or a match after something else, even without a for, since trying to
+    parse that as a comprehension is what gets the furthest. With only, it only matches where nothing else can be what's in them (nor could anything else be parsed any further
+    than the for): where there's no comma, semicolon, or = before the for (all of which could still be part of a lambda) and
+    it doesn't start with a ** (unless in_dict). With dict_comp, it only matches where it could be a dictionary comprehension:
+    where there's a colon before the for or it starts with a **.
+
+    Every bracket could be the start of many different things, most of which start with an expression, which has to be parsed
+    again for each comprehension that it could be in (see Wrap.parse_wrapped), so, without finding out first which of them
+    it can be, brackets in brackets would take exponentially long to parse."""
+    # (compiled code, unlike source code when it's parsed, can have strings in it)
+    token_regex = lazy_regex(r"[()\[\]{},;:\n]|(?<![=!<>:])=(?![=>])|(?<![\\\w])(?:for|async|match)\b|'(?:[^'\\\n]|\\.)*'|\"(?:[^\"\\\n]|\\.)*\"", re.U)
+    dubstar_regex = lazy_regex(r"[ \t\f]*(?:\*\*|\u2191)", re.U)
+
+    def __init__(self, incomplete=False, only=False, in_dict=False, dict_comp=False):
+        super(CompAhead, self).__init__("comprehension")
+        self.incomplete = incomplete
+        self.only = only
+        self.in_dict = in_dict
+        self.dict_comp = dict_comp
+
+    def find_end(self, instring, loc):
+        """Get (loc if there is such a for in the brackets that loc is in else None, how far in instring that depended on)."""
+        starts_with_dubstar = self.dubstar_regex.match(instring, loc) is not None
+        could_be_other = starts_with_dubstar and not self.in_dict
+        could_be_dict_comp = starts_with_dubstar
+        depth = 0
+        for match in self.token_regex.finditer(instring, loc):
+            token = match.group()
+            if token in open_chars:
+                depth += 1
+            elif token in close_chars:
+                depth -= 1
+                if depth < 0:
+                    return None, match.end()
+            elif token == "\n":
+                return None, match.end()
+            elif depth == 0:
+                if token == "for" or self.incomplete and token in ("async", "match") and instring[loc:match.start()].strip():
+                    matches = not (self.only and could_be_other or self.dict_comp and not could_be_dict_comp)
+                    return (loc if matches else None), match.end()
+                elif token == ":":
+                    could_be_dict_comp = True
+                elif token in ",;=":
+                    could_be_other = True
+        return None, len(instring) - 1
+
+
 def regex_item(regex, options=None):
     """pyparsing.Regex except it always uses unicode."""
     if options is None:
