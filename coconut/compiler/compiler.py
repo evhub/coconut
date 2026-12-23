@@ -395,6 +395,7 @@ from coconut.compiler.util import (
     split_def_annotations,
     split_named_def_annotations,
     get_annotation_names,
+    is_private_name,
     add_stmt_to_end_of_block,
     is_atomic_source,
     import_stmt_end,
@@ -5469,10 +5470,11 @@ else:
         return split_def_annotations(def_stmt) or None
 
     def annotation_closure_names(self, annotations):
-        """Get the names that the given (compiled) annotations might use from the functions they're in."""
+        """Get the names (and private attributes; see get_annotation_names) that the given (compiled) annotations might use from
+        the functions they're in."""
         closure_names = []
         for annotation in annotations:
-            for name in get_annotation_names(self.compiled_annotation_source(annotation)):
+            for name in get_annotation_names(self.compiled_annotation_source(annotation), private_attrs=True):
                 if name not in closure_names:
                     closure_names.append(name)
         return closure_names
@@ -5481,13 +5483,17 @@ else:
         """Get which of the given names, which are used in what's evaluated in the scope of a class body if in_class (in a function
         if in_function), have to be in its closure dictionary: all of them in a function, and the private ones in a class body, for
         which Python only mangles the names in code, not the ones in strings (see _coconut_annotation_scope in the header)."""
-        return [name for name in names if in_function or in_class and name.startswith("__") and not name.endswith("__")]
+        return [name for name in names if in_function or in_class and is_private_name(name.lstrip("."))]
 
     def closure_dict_str(self, closure_names, hide=False):
-        """Get the code for the closure dictionary that lazy annotations use to look up the given names. If hide, type checkers
-        don't look at the names, which is for code that they see in a class body, whose names lambdas in it can't use."""
-        lambda_start = "lambda: " + ("not TYPE_CHECKING and " if hide else "")
-        return "{" + ", ".join('"' + name + '": ' + lambda_start + name for name in closure_names) + "}"
+        """Get the code for the closure dictionary that lazy annotations use to look up the given names (and private attributes; see
+        get_annotation_names). If hide, type checkers don't look at the names, which is for code that they see in a class body,
+        whose names lambdas in it can't use."""
+        lambda_body = "not TYPE_CHECKING and " if hide else ""
+        return "{" + ", ".join(
+            '"' + name + '": ' + ("lambda _: " + lambda_body + "_" if name.startswith(".") else "lambda: " + lambda_body) + name
+            for name in closure_names
+        ) + "}"
 
     def extending_addpattern_ln(self, original, loc, func_name):
         """Get the line number of an 'addpattern def' of func_name that comes after loc in the same block, if there is one."""
@@ -9602,7 +9608,7 @@ if not TYPE_CHECKING:
             lazy_annotate_call = self.lazy_annotate_class_call(
                 union_class,
                 always=self.target.startswith("3"),
-                closure_names=get_annotation_names(self.reformat(self_type, ignore_errors=True)) if self.parsing_context["func"] else (),
+                closure_names=get_annotation_names(self.reformat(self_type, ignore_errors=True), private_attrs=True) if self.parsing_context["func"] else (),
             )
             if lazy_annotate_call is not None:
                 out += ["if not TYPE_CHECKING: ", lazy_annotate_call, endline]
@@ -14579,7 +14585,7 @@ __annotations__["{name}"] = {annotation}
                 out += "\n_coconut_lazy_annotate_namespace(_coconut.globals(), _coconut.globals())"
             elif scope_kind == "class":
                 self.mark_class_lazy_annotations(
-                    get_annotation_names(self.reformat(typedef, ignore_errors=True)),
+                    get_annotation_names(self.reformat(typedef, ignore_errors=True), private_attrs=True),
                     in_function=bool(self.parsing_context["func"]),
                 )
                 # below 3.7, we wrap variable annotations in strings ourselves, which Python 3.14+ won't evaluate
@@ -16811,7 +16817,7 @@ else:
             self.wrap_typedef(typedef, for_py_typedef=False, duplicate=True, always_wrap=True, for_runtime=True),
             "_coconut.globals()",
         ]
-        closure_names = get_annotation_names(self.reformat(typedef, ignore_errors=True))
+        closure_names = get_annotation_names(self.reformat(typedef, ignore_errors=True), private_attrs=True)
         if scope_kind == "class":
             closure_names = self.names_needing_closure(closure_names, in_function=bool(self.parsing_context["func"]))
             type_alias_args.append("_coconut.locals()")

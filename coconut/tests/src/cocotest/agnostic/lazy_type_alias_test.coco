@@ -48,8 +48,9 @@ class DefinedLater:
     # (class-level type aliases can use the class's names)
     type InnerList = typing.List[Inner]
     type AddSubMul = (+) &: (-) &: (*)
-    # (including the private ones, whose names Python mangles)
+    # (including the private ones, whose names Python mangles, as it does those of private attributes)
     type InnerPrivate = typing.List[__Private]
+    type InnerPrivateAttr = typing.List[DefinedLater.__Private]
     class __Private: pass
     def get_private_expr(self, private=type __Private) = private
 
@@ -74,6 +75,7 @@ def lazy_type_alias_test() -> bool:
     assert any_of(DefinedLater.Inner).__value__ is int
     assert any_of(DefinedLater.InnerPrivate).__value__.__args__ == (any_of(DefinedLater().get_private_expr()).__value__,)
     assert any_of(DefinedLater().get_private_expr()).__value__.__name__ == "__Private"
+    assert any_of(DefinedLater.InnerPrivateAttr).__value__ == any_of(DefinedLater.InnerPrivate).__value__
     # (the class that this is in gets another name when it's compiled)
     assert any_of(InWhere.Alias).__value__.__name__ == "__Private" where:
         class InWhere:
@@ -118,11 +120,13 @@ def lazy_type_alias_test() -> bool:
         class LocalClass:
             class __Private: pass
             type Alias = __Private | local_type  # pyright: ignore
+            type AttrAlias = LocalClass.__Private | local_type  # pyright: ignore
         return LocalAlias, LocalAddSub, LocalClass
     local, local_add_sub, LocalClass = any_of(local_alias())
     assert local.__value__ == typing.Tuple[bytes, local]
     assert op_protocols_in(local_add_sub.__value__) == ["_coconut_SupportsAdd", "_coconut_SupportsMinus"]
     assert LocalClass.Alias.__value__.__args__[0].__name__ == "__Private"
     assert LocalClass.Alias.__value__.__args__[1] is bytes
+    assert LocalClass.AttrAlias.__value__ == LocalClass.Alias.__value__
 
     return True

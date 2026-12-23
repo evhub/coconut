@@ -3474,6 +3474,9 @@ def _coconut_type_params_dict(type_params):
 class _coconut_annotation_scope{object}:
     """The names (other than globals) that a _coconut_lazy_annotations can evaluate its annotations with.
 
+    closure has a function for each name, as well as, since Python only mangles the private attributes in code, one for each
+    private attribute that the annotations use, with a dot before it, whose code has what that gets mangled to.
+
     data_fields are the names of the fields of the data type that the annotations are in, if any, whose properties
     can be in classdict, even though its body doesn't define them (see data_field_getters)."""
     __slots__ = ("classdict", "closure", "type_params", "data_fields")
@@ -3501,6 +3504,13 @@ class _coconut_annotation_scope{object}:
             except _coconut.NameError:
                 pass
         raise _coconut.KeyError(name)
+    def evaluate(self, source, globals):
+        """Evaluate the source string of an annotation."""
+        for name, thunk in self.closure.items():
+            if name.startswith("."):
+                import re
+                source = re.sub(r"\.\s*" + name[1:] + r"\b", "." + thunk.__code__.co_names[-1], source)
+        return _coconut.eval(source, globals, self)
 class _coconut_lazy_annotations(_coconut_py_dict):
     # (this has to be the builtin dict, since Coconut's dict on older Pythons treats all dicts as instances of it)
     """The __annotations__ of a function, class, or module, which (as in Python 3.14) are only evaluated when they're accessed.
@@ -3545,7 +3555,7 @@ class _coconut_lazy_annotations(_coconut_py_dict):
                         self._coconut_pending.discard(name)
                         continue
                     try:
-                        value = _coconut.eval(source, globals, scope)
+                        value = scope.evaluate(source, globals)
                     except _coconut.Exception:
                         pass
                     else:
@@ -3779,7 +3789,7 @@ def _coconut_type_alias(name, source, globals, classdict=None, closure=None, typ
             names = {{}} if classdict is None else _coconut.dict(classdict)
             for old_param, new_param in _coconut.zip(type_params, params):
                 names[old_param.__name__] = new_param
-        return _coconut.eval(source, globals, _coconut_annotation_scope(names, {{}} if closure is None else closure))
+        return _coconut_annotation_scope(names, {{}} if closure is None else closure).evaluate(source, globals)
     if _coconut_sys.version_info < (3, 12):
         return _coconut_TypeAliasType(name, evaluate, _coconut.tuple(type_params), module)
     # on Python 3.12+, a type statement makes the type alias, with type parameters copied from the given ones that the value then uses

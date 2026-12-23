@@ -71,7 +71,15 @@ class WithPrivateNames:
     case def cases:
         type(self, u: __U) -> __U
         case(self, u) = u
+    # (as well as private attributes)
+    z: WithPrivateNames.__U
+    def attr(self, x: WithPrivateNames.__U) -> WithPrivateNames.__U = x
+    case def attr_cases:
+        type(self, u: WithPrivateNames.__U) -> WithPrivateNames.__U
+        case(self, u) = u
     def get_U(self) = self.__U
+    def get_attr_func(self) -> typing.Any =
+        def (u: WithPrivateNames.__U) -> u
 
 
 # closures, including in classes in functions, and with decorators
@@ -304,7 +312,10 @@ def lazy_annotations_test() -> bool:
     assert WithClassNames.Nested.n.__annotations__ == {"return": W}, WithClassNames.Nested.n.__annotations__
 
     PrivateU = WithPrivateNames().get_U()
-    assert WithPrivateNames.__annotations__ == {"y": PrivateU}, WithPrivateNames.__annotations__
+    assert WithPrivateNames.__annotations__ == {"y": PrivateU, "z": PrivateU}, WithPrivateNames.__annotations__
+    assert WithPrivateNames.attr.__annotations__ == {"x": PrivateU, "return": PrivateU}, WithPrivateNames.attr.__annotations__
+    assert WithPrivateNames.attr_cases.__annotations__ == {"u": PrivateU, "return": PrivateU}, WithPrivateNames.attr_cases.__annotations__
+    assert WithPrivateNames().get_attr_func().__annotations__ == {"u": PrivateU}
     assert WithPrivateNames.m.__annotations__ == {"x": PrivateU, "return": PrivateU}, WithPrivateNames.m.__annotations__
     assert WithPrivateNames.matched.__annotations__ == {"return": PrivateU}, WithPrivateNames.matched.__annotations__
     assert WithPrivateNames.cases.__annotations__ == {"u": PrivateU, "return": PrivateU}, WithPrivateNames.cases.__annotations__
