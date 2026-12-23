@@ -4149,7 +4149,19 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
             # (';' can go in square brackets, which it makes a multidimensional array literal, as in '[1, 2; 3, 4]',
             #  and a C-style 'for (...; ...; ...)' loop is explained below)
             if original[open_index] == "(" and not re.search(r"(?<![\w.])for[ \t]*\Z", before[:open_index]):
-                return ("';' separates statements, so it can't go inside parentheses", endpoint + len(after) - len(stripped_after))
+                message = "';' separates statements, so it can't go inside parentheses"
+                # (a tuple type in an expression, as in 'cast((int; str), x)')
+                close_index = closing_bracket(original, open_index + 1, len(original))
+                if (
+                    close_index is not None
+                    and not re.search(r"[\w)\]]\Z", before[:open_index])
+                    and all(
+                        re.match(r"\s*(?:\.\.\.|[^\W\d][\w.]*(?:\[[^\[\]]*\]|\?)*)\s*\Z", item, re.U)
+                        for item in top_level_text(original[open_index + 1:close_index]).split(";")
+                    )
+                ):
+                    message += " (a tuple type needs a 'type' before it outside of annotations, as in 'type (int; str)')"
+                return (message, endpoint + len(after) - len(stripped_after))
 
     # a lambda that isn't a statement lambda with an indented block that starts with an assignment to several names, as in
     #  'y =>' followed by 'a, b = y' and '[a, b]', where the parser only stops after that assignment
