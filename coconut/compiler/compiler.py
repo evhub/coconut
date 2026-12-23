@@ -11892,8 +11892,8 @@ raise {raise_from_var}
         finder.go_through(self.show_names_used_in_code_added_before(func_code, names, inside + (func_name,)), Scope("root"))
         return sorted(set(use.name for use in finder.uses if finder.is_root_var(use)))
 
-    def finish_comp(self, loc, elems, comp):
-        """Do what can only be done once all of the comprehension with the given (compiled) elements and clauses has been
+    def finish_comp(self, original, loc, elems, comp):
+        """Do what can only be done once all of the comprehension at loc with the given (compiled) elements and clauses has been
         handled, returning (the elements, the clauses)."""
         own_clauses = find_comp_clauses(comp)[0] if self.match_comp_funcs else ()
         # (any other comprehensions inside of this one have already done this for their own patterns)
@@ -11921,12 +11921,42 @@ raise {raise_from_var}
             hides_outer_names = hides_outer_names or bool(outer_names)
 
         elems, comp = self.capture_in_lazy_lists(elems, comp)
-        if hides_outer_names and len(elems) == 1 and not self.target.startswith("3"):
+        if (
             # (Python 2 gives the variables of a list comprehension to the scope that it's in, where they'd overwrite the ones
             #  that its pattern uses; dictionary comprehensions are always compiled to generator expressions there)
-            elem_var = self.get_temp_var("match_comp_elem", loc)
-            elems, comp = [elem_var], "for " + elem_var + " in (" + elems[0] + " " + comp + ")"
+            hides_outer_names and len(elems) == 1 and not self.target.startswith("3")
+            or self.breaks_names_in_class_body(original, loc, elems, comp)
+        ):
+            # (a generator expression always gets a scope of its own)
+            elem_vars = [self.get_temp_var("comp_elem", (loc, i)) for i in range(len(elems))]
+            comp = "for " + ", ".join(elem_vars) + " in (" + (elems[0] if len(elems) == 1 else tuple_str_of(elems)) + " " + comp + ")"
+            elems = elem_vars
         return elems, self.allow_nested_async_comps(": ".join(elems), comp)
+
+    def breaks_names_in_class_body(self, original, loc, elems, comp):
+        """Whether the comprehension at loc with the given (compiled) elements and clauses can break other uses of its variables'
+        names in the class body that it's directly in.
+
+        Python 3.12+ runs a comprehension that's directly in a class body in the class body itself (other than a generator
+        expression). If a function in the comprehension (which can be one that Coconut makes, as for 'f(x) ?? x') uses one of its
+        variables, though, and a function that the class is in has a variable of the same name, whatever else in the class body
+        uses that (including methods) raises a NameError, gets the wrong value, or even crashes Python."""
+        if not self.parsing_context["func"] or not self.in_class_expr():
+            return False
+        for expr_scope in reversed(self.parsing_context["expr_scope"]):
+            if expr_scope == "class":
+                break
+            elif expr_scope not in ("comprehension", "no_assignment_expr"):
+                return False
+        # (generator expressions and lazy lists, which already get a scope of their own)
+        if original[:loc].rstrip()[-1:] in ("(", "|"):
+            return False
+        comp_code = ", ".join(elems) + " " + comp
+        # (the functions that build statement lambdas get all of the variables around them; see handle_expr_scope_closure)
+        return (
+            any(name in self.lambda_builder_names for name in self.word_regex.findall(comp_code))
+            or bool(Renamer(self, set(comp_target_names(comp))).get_closed_over_names(comp_code))
+        )
 
     def allow_nested_async_comps(self, elem, comp):
         """Get the given (compiled) clauses of the comprehension with the given element such that there can be asynchronous
@@ -12068,7 +12098,7 @@ raise {raise_from_var}
             err = self.check_stored_lambdas(original, loc, [elem], comp)
         if err is not None:
             return err
-        (elem,), comp = self.finish_comp(loc, [elem], comp)
+        (elem,), comp = self.finish_comp(original, loc, [elem], comp)
         return elem + " " + comp
 
     def normal_dict_comp_handle(self, original, loc, tokens):
@@ -12079,7 +12109,7 @@ raise {raise_from_var}
             err = self.check_stored_lambdas(original, loc, [key, val], comp)
         if err is not None:
             return err
-        (key, val), comp = self.finish_comp(loc, [key, val], comp)
+        (key, val), comp = self.finish_comp(original, loc, [key, val], comp)
         # on < 3.9 have to use _coconut.dict since it's different than py_dict (through _coconut_mk_dict, which it is
         #  at runtime, and the _coconut.iter, which doesn't do anything to a generator, since otherwise Pyright
         #  would give the values of {k: 0 for k in ks} the type Literal[0], rather than int)
@@ -12100,7 +12130,7 @@ raise {raise_from_var}
             err = self.check_stored_lambdas(original, loc, [item], comp)
         if err is not None:
             return err
-        (item,), comp = self.finish_comp(loc, [item], comp)
+        (item,), comp = self.finish_comp(original, loc, [item], comp)
         if self.target_info >= (3, 15):
             return "*" + item + " " + comp
         # [*e for x in xs] is equivalent to [y for x in xs for y in e]
@@ -12113,7 +12143,7 @@ raise {raise_from_var}
         err = self.check_stored_lambdas(original, loc, [item], comp)
         if err is not None:
             return err
-        (item,), comp = self.finish_comp(loc, [item], comp)
+        (item,), comp = self.finish_comp(original, loc, [item], comp)
         if self.target_info >= (3, 15):
             return "{**" + item + " " + comp + "}"
         # {**e for x in xs} is equivalent to {k: m[k] for x in xs for m in (e,) for k in m.keys()}
@@ -16928,6 +16958,13 @@ else:
                     type_expr_def = "type " + name + "[" + ", ".join(param_defs) + "] = " + typedef_code
                     # (not as additional arguments, where Pyright doesn't allow a ParamSpec)
                     subscript = "[" + ", ".join(param_def.replace("**", "") for param_def in param_defs) + "]"
+                # (Python up to at least 3.15 has a bug where a type statement in a class body can't see a variable of the function
+                #  that the class is in if a comprehension before it has one of the same name, unless the class body uses it too)
+                used_names = get_annotation_names(self.reformat(typedef, ignore_errors=True)) if (
+                    self.target_info >= (3, 12) and scope_kind == "class" and self.parsing_context["func"]
+                ) else []
+                if used_names:
+                    type_expr_def += "\n    if TYPE_CHECKING: " + ", ".join(used_names)
                 code = handle_indentation(
                     """
 if TYPE_CHECKING:
