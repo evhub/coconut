@@ -1686,39 +1686,60 @@ def split_top_level(text, sep):
     return parts
 
 
-stmt_lambda_arg_re = lazy_regex(r"\s*(?:[^\W\d]\w*\s*=\s*)?((?:(?:async|copyclosure|match)\s+)*def\b(?:\s*\((?:[^()]|\([^()]*\))*\)|[^;()]*?)\s*(?:(?:->[^;=]*?)?=>|->))", re.U)
+stmt_lambda_arg_re = lazy_regex(r"\s*((?:(?:async|copyclosure|match)\s+)*def\b(?:\s*\((?:[^()]|\([^()]*\))*\)|[^;()]*?)\s*(?:(?:->[^;=]*?)?=>|->))", re.U)
+
+
+def find_stmt_lambda(arg):
+    """Get the start of the unparenthesized statement lambda that the given argument is or ends with, as in
+    'f ..> def (x) => x', or None."""
+    start_match = re.search(r"\b(?:(?:async|copyclosure|match)\s+)*def\b", top_level_text(arg), re.U)
+    lambda_match = start_match and stmt_lambda_arg_re.match(arg, start_match.start())
+    return " ".join(lambda_match.group(1).split()) if lambda_match else None
 
 
 def stmt_lambda_arg_message(original, endpoint):
-    """Get the message for parsing stopping at a keyword argument or ** in a call's arguments that comes after
-    an unparenthesized statement lambda, as in 'sorted(xs, def (x) => -x, reverse=True)', or at another statement lambda
-    that comes right after one, as in 'addpattern(def (0) => 1 def (n) => n)', or None."""
-    # (the parser stops at a keyword argument's =, and after a **)
+    """Get the message for parsing stopping at a keyword argument or ** in a call's arguments, or at the : or ** of an item
+    in a dictionary, that comes after an unparenthesized statement lambda, as in 'sorted(xs, def (x) => -x, reverse=True)', or
+    at another statement lambda that comes right after one, as in 'addpattern(def (0) => 1 def (n) => n)', or None."""
+    # (the parser stops at a keyword argument's =, and before or after a ** or an item's :)
     before = original[:endpoint].rstrip(" \t\x0c")
+    after = original[endpoint:].lstrip(" \t\x0c")
+    args_end = endpoint
     missing_comma = False
     if before.endswith("**"):
         args_end = len(before) - 2
-    elif re.match(r"[ \t\x0c]*=(?![=>])", original[endpoint:]):
-        args_end = endpoint
+        brackets = "({"
+    elif after.startswith("**"):
+        brackets = "({"
+    elif before.endswith(":"):
+        args_end = len(before) - 1
+        brackets = "{"
+    elif re.match(r":(?!=)", after):
+        brackets = "{"
+    elif re.match(r"=(?![=>])", after):
+        brackets = "("
     elif stmt_lambda_arg_re.match(original, endpoint):
-        args_end = endpoint
         missing_comma = True
+        brackets = "(["
     else:
         return None
     open_index = unclosed_bracket(original, args_end)
-    if open_index is None or original[open_index] not in ("([" if missing_comma else "("):
+    if open_index is None or original[open_index] not in brackets:
         return None
+    args = split_top_level(original[open_index + 1:args_end], ",")
     if missing_comma:
-        lambda_match = stmt_lambda_arg_re.match(split_top_level(original[open_index + 1:args_end], ",")[-1])
-        if lambda_match is None:
+        lambda_start = find_stmt_lambda(args[-1])
+        if lambda_start is None:
             return None
-        lambda_start = " ".join(lambda_match.group(1).split())
         return "each of several statement lambdas has to be wrapped in parentheses, with commas between them (as in '(" + lambda_start + " ...), ...')"
-    for arg in split_top_level(original[open_index + 1:args_end], ",")[:-1]:
-        lambda_match = stmt_lambda_arg_re.match(arg)
-        if lambda_match:
-            lambda_start = " ".join(lambda_match.group(1).split())
-            return "statement lambdas include any commas after them, so one that is followed by another argument has to be wrapped in parentheses (as in '(" + lambda_start + " ...), ...')"
+    for arg in args[:-1]:
+        lambda_start = find_stmt_lambda(arg)
+        if lambda_start is not None:
+            return (
+                "statement lambdas include any commas after them, so one that is followed by another "
+                + ("item" if original[open_index] == "{" else "argument")
+                + " has to be wrapped in parentheses (as in '(" + lambda_start + " ...), ...')"
+            )
     return None
 
 
@@ -2974,7 +2995,8 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
     if lambda_arg_match and lambda_arg_match.group(1) not in hard_keywords + reserved_vars:
         return ("statement lambdas can't be arguments in implicit function application (use '" + lambda_arg_match.group(1) + "(...)' instead)", False)
 
-    # a keyword argument or ** after a statement lambda in a call, as in 'sorted(xs, def (x) => -x, reverse=True)'
+    # a keyword argument or ** after a statement lambda in a call, as in 'sorted(xs, def (x) => -x, reverse=True)', or another
+    #  item after one in a dictionary, as in '{1: def (x) => x, 2: 3}'
     stmt_lambda_message = stmt_lambda_arg_message(original, endpoint)
     if stmt_lambda_message is not None:
         return (stmt_lambda_message, False)

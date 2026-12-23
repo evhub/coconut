@@ -2561,7 +2561,7 @@ class Grammar(object):
         ) + (
             fixto(FollowedBy(comma), ",")
             | fixto(always_match, "")
-        )
+        ) + stores_loc_item
         # what a statement lambda can start with: one of its keywords, or the colon that can come before a keyword (whether
         #  or not a keyword follows it), so that, wherever this fails, trying every kind of statement lambda would have
         #  failed without getting past where it started (which is checked first, before entering func_manage, since a
