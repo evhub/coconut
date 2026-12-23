@@ -204,6 +204,10 @@ unused_ignore_report_regex = re.compile(
     r'(?:Unused|Unnecessary)\s+"(?:#\s*)?(?:(?P<type>type):\s*ignore(?:\[[^\]]*\])?"\s+comment|pyright:\s*ignore"\s+(?:comment|rule:\s+"(?P<rule>\w+)"))',
 )
 
+# matches what type checkers put types and names in, and the number of the Coconut line at the end of a line of compiled code
+quoted_regex = re.compile(r'"[^"]*"')
+coconut_line_num_regex = re.compile(r"#\s*\d+\b[^#]*$")
+
 # matches MyPy's note about an annotation in a function with no annotations (which it can wrap with --pretty)
 unchecked_annotation_regex = re.compile(r"By\s+default\s+the\s+bodies\s+of\s+untyped\s+functions\s+are\s+not\s+checked")
 internal_var_regex = re.compile(r"\s*_coconut\w* = ")
@@ -252,6 +256,28 @@ def is_internal_note(message, compiled_lines, line_ind):
     else:
         return False
     return 0 <= line_ind < len(compiled_lines) and line_regex.match(compiled_lines[line_ind]) is not None
+
+
+class CopiedErrors(object):
+    """Finds the errors that are about another copy of code that already has the same error. Type checkers check the code of a
+    case of a case def with several type(...) signatures once for each of them (see coconut/compiler/case_checks.py), and what's
+    wrong with it for one of them is usually wrong with it for all of them, other than for the types that the message gives."""
+
+    def __init__(self):
+        # {(path, compiled line, message without its types): the index of the first such line with that error}
+        self.first_line_inds = {}
+
+    def is_copy(self, message, path, compiled_lines, line_ind):
+        """Whether the given error message for the given line of the compiled Coconut code at the given path is one."""
+        if not 0 <= line_ind < len(compiled_lines):
+            return False
+        # (which includes the number of the Coconut line that it's from)
+        compiled_line = compiled_lines[line_ind].strip()
+        if not coconut_line_num_regex.search(compiled_line):
+            return False
+        # (the other lines of a Pyright message only explain the first)
+        message = " ".join(quoted_regex.sub('""', message.split("\n", 1)[0]).split())
+        return self.first_line_inds.setdefault((path, compiled_line, message), line_ind) != line_ind
 
 
 def split_bracketed(text, start):
