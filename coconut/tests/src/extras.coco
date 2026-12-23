@@ -4671,7 +4671,7 @@ found undefined name 'न\u094dx' (use explicit '\\न\u094dx' syntax to bypass)
     case_def_method = "union E:\n    data A(x)\n    data B(x)\n    with:\n        case def f:\n            type(self, n: int) -> int\n            case(A(x), n) = n\n            case(B(x), n) = n\n        def g(self: E) = 1\n"
     case_def_method_out = parse(case_def_method, "lenient")
     assert "    if TYPE_CHECKING:\n        def f(self: E, n: int) -> int:  # pyright: ignore[reportGeneralTypeIssues]\n" in case_def_method_out, case_def_method_out
-    assert "        def _coconut_case_def_exhaustiveness_check_0_0(self: E, n: int) -> None:  # pyright: ignore[reportGeneralTypeIssues]\n            if _coconut.isinstance(self, _coconut.unhandled_data_type(A, 1)[0] or A) or _coconut.isinstance(self, _coconut.unhandled_data_type(B, 1)[0] or B):\n" in case_def_method_out, case_def_method_out
+    assert "        def _coconut_case_def_exhaustiveness_check_0_0(self: E, n: int) -> None:  # pyright: ignore[reportGeneralTypeIssues]\n            if _coconut.isinstance(self, A) or _coconut.isinstance(self, B):\n" in case_def_method_out, case_def_method_out
     assert "    def g(self: E):  # pyright: ignore[reportGeneralTypeIssues]\n        return 1\n" in case_def_method_out, case_def_method_out
     assert parse(case_def_method.replace("type(self,", "type(self: E,"), "lenient") == case_def_method_out.replace('{"n": ', '{"self": \'E\', "n": ')
     setup(line_numbers=False, target="3.5")

@@ -1339,8 +1339,9 @@ class Compiler(Grammar, CompilerSettings):
             cls.method("union_variant_manage"),
             include_in_packrat_context=False,
         )
-        cls.union_data_variant <<= manage(
+        cls.union_data_variant <<= handle_and_manage(
             cls.union_data_variant_ref,
+            cls.method("union_data_variant_handle"),
             cls.method("union_variant_manage"),
             include_in_packrat_context=False,
         )
@@ -8983,6 +8984,24 @@ if not TYPE_CHECKING:
             "kind": "case data",
         }, loc=loc)
 
+    def union_data_variant_handle(self, original, loc, tokens):
+        """Process the data variants of unions, for the handler of their union to make (see union_stmt_handle and datadef_handle),
+        once what comes after them, such as the union's with: block, has been compiled, which already needs their fields."""
+        decorators, name, paramdefs, args, inherit, stmts = tokens
+        self.note_data_fields(name, args)
+        return (decorators, name, paramdefs, args, inherit, stmts)
+
+    def note_data_fields(self, name, args):
+        """Keep track of the names of the fields of the data type with the given name and arguments (see datadef_handle)."""
+        fields = tuple(("*" if "star" in arg or "type star" in arg else "") + arg[0] for arg in args)
+        self.data_type_fields[name] = fields
+        self.data_type_required_fields[name] = tuple(
+            field for field, arg in zip(fields, args)
+            if "default" not in arg and "type default" not in arg and not field.startswith("*")
+        )
+        if any(field.startswith("*") for field in fields):
+            self.starred_data_type_names.add(name)
+
     def union_class_variant_handle(self, original, loc, tokens):
         """Process the class variants of unions, in their own parsing context, for the handler
         of their union to make (see union_stmt_handle and make_classdef)."""
@@ -9028,7 +9047,7 @@ if not TYPE_CHECKING:
                     r"\w+|\S",
                 )
             if "data" in item:
-                _, variant_decorators, variant_name, variant_paramdefs, variant_args, variant_inherit, variant_stmts = item
+                _, (variant_decorators, variant_name, variant_paramdefs, variant_args, variant_inherit, variant_stmts) = item
                 self.check_union_variant_paramdefs(original, item_loc, variant_decorators, variant_paramdefs, "data")
                 self.check_union_attrs_not_defined(original, item_loc, self.data_body_code(variant_stmts), "the body of one of its variants")
                 variants.append(("data", item_loc, [variant_decorators, variant_name, (), variant_args, variant_inherit, variant_stmts]))
@@ -9711,8 +9730,7 @@ if not TYPE_CHECKING:
                 types[i] = "_coconut.typing.Tuple[" + typedef + ", ...]" if star else typedef
             all_args.append((("*" if star else "") + argname, typedef))
 
-        self.data_type_required_fields[name] = tuple(base_args[:req_args])
-        self.data_type_fields[name] = tuple(base_args + ([] if starred_arg is None else ["*" + starred_arg]))
+        self.note_data_fields(name, original_args)
 
         # (a field named cls would conflict with the usual name for __new__'s first argument)
         new_cls = "_coconut_cls" if "cls" in base_args or starred_arg == "cls" else "cls"
