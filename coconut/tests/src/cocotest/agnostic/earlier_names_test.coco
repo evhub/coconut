@@ -98,6 +98,76 @@ def splitting(n, v):
         return ("moved f-string", (x, y, n))
     return ("none", n)
 
+# functions whose patterns use names before binding them, which are then what they are outside of the function
+early = 1
+
+match def early_arg(==early, early) = early
+
+match def early_code(Box(k), f"{early}", ((x -> x + k + early) -> early), *_) = (k, early)
+
+match def early_or((early, 0) or (_, ==early), early2, Box(==early) or ==early) = early2
+
+match def early_default(early2=early, early=early) = (early2, early)
+
+match def early_infix(_ `(>)` early, [*_, ==early, *_] or {==early: _} or s{==early}, early if early > 2) = early
+
+match def early_recursion(==early, early) = early_recursion(1, early - 1) if early else "done"
+
+match def early_yield(==early, early):
+    yield early
+    yield early + 1
+
+case def early_case:
+    case(==early) = "one"
+    case(==early, early) = ("two", early)
+    case(early, ==early, x) = ("three", early, x)
+    case(_, _, (def (x) -> x + early) -> early) = ("code", (-> early)())
+
+match def class_name(Box(Box)) = Box
+
+match data EarlyFields(==early, early)
+
+class EarlyMethods:
+    early = 5
+    match def method(self, ==early, early) = early
+    case def cases:
+        case(self, ==early, early) = early
+        case(self, (def (x) -> x - early) -> early, _) = ("code", early)
+    match def with_default(self, ==early, m=early, early=early) = (m, early)
+    comp = [early match for (==early, early) in [(1, 2)]]
+
+def early_in_func(early: int):
+    match def func(==early, early) = early
+    inc = match def ((x -> x + early) -> early) => early
+    class InFunc:
+        match def method(self, ==early, early) = early
+    res = [early for (==early, early) in [(early, 2), (early, 3)]]
+    first = func(early, 2), inc(3), InFunc().method(early, 4), res
+    early += 1
+    return first, func(early, 2), inc(3)
+
+class Outer:
+    val = 7
+    class Cls
+
+class Inner:
+    val = 8
+
+def dotted_name(names, v):
+    """Dotted names and class names use what a name was before the match, even once the match has assigned it."""
+    match (names, ==names.val, names.val) in v:  # NOQA
+        return ("const", names.val)
+    match (names, ==names.val, names.Cls() as obj) in v:
+        return ("class", names.val, obj)
+    match ((names, 0) or (0, names), {names.val: x} or [*_, names.val, *_] as x) in v:  # NOQA
+        return ("or", names.val, x)
+    match (*_, (names, ==names.val, names.val, 1), *_) in v:  # NOQA
+        return ("search", names.val)
+    return ("none", names.val)
+
+match def dotted_name_arg(names, ==names.val, names.val) = names.val  # NOQA
+names = Outer
+
 
 def earlier_names_test() -> bool:
     """Tests patterns that use names that they've already bound."""
@@ -238,6 +308,49 @@ def earlier_names_test() -> bool:
         assert n == 5
     else:
         assert False
+
+    # what comes before a name in the pattern of a function uses what it is outside of the function
+    assert early_arg(1, 2) == 2
+    assert fails_with(MatchError, early_arg, 2, 2)
+    assert early_code(Box(2), "1", 3, 4) == (2, 6)
+    assert fails_with(MatchError, early_code, Box(2), "6", 3)
+    assert early_or((3, 0), 4, Box(3)) == 4
+    assert early_or((3, 1), 4, 1) == 4
+    assert fails_with(MatchError, early_or, (3, 0), 4, 1)
+    assert early_default() == (1, 1)
+    assert early_default(2, 3) == (2, 3)
+    assert early_infix(2, [5, 1], 3) == early_infix(2, {1: 5}, 3) == early_infix(2, s{1}, 3) == 3
+    assert fails_with(MatchError, early_infix, 2, {3: 5}, 3)
+    assert fails_with(MatchError, early_infix, 1, {1: 5}, 3)
+    assert early_recursion(1, 100) == "done"
+    assert list(early_yield(1, 2)) == [2, 3]
+    assert early_case(1) == "one"
+    assert early_case(1, 2) == ("two", 2)
+    assert early_case(3, 3, 4) == ("three", 3, 4)
+    assert early_case(3, 4, 5) == ("code", 6)
+    assert class_name(Box(2)) == 2
+    assert EarlyFields(1, 2).early == 2
+    assert fails_with(MatchError, EarlyFields, 2, 2)
+    assert EarlyMethods().method(1, 2) == 2
+    assert EarlyMethods().cases(1, 2) == 2
+    assert EarlyMethods().cases(5, 2) == ("code", 4)
+    assert EarlyMethods().with_default(1) == (5, 5)
+    assert EarlyMethods.comp == [2]
+    assert early_in_func(5) == ((2, 8, 4, [2, 3]), 2, 9)
+    assert (match def (==early, early) => early)(1, 2) == 2
+    assert [early match for ((def (x) -> x + early) -> early) in [1, 2]] == [2, 3]
+
+    # dotted names and class names aren't in expressions, so they use what a name was before the match
+    assert dotted_name(Outer, (Inner, 8, 7)) == ("const", 8)
+    assert dotted_name(Outer, (Inner, 8, 8)) == ("none", 7)
+    obj = Outer.Cls()
+    assert dotted_name(Outer, (Inner, 8, obj)) == ("class", 8, obj)
+    assert dotted_name(Outer, ((Inner, 0), [1, 7])) == ("or", 8, [1, 7])
+    assert dotted_name(Outer, ((0, Inner), {7: "x"})) == ("or", 8, "x")
+    assert dotted_name(Outer, ((0, Inner), {8: "x"})) == ("none", 7)
+    assert dotted_name(Outer, ((Outer, 7, 8, 1), (Inner, 8, 7, 1))) == ("search", 8)
+    assert dotted_name_arg(Inner, 8, 7) == 8
+    assert fails_with(MatchError, dotted_name_arg, Inner, 8, 8)
 
     # (including when an expression only looks like it uses a name, as with a lambda's parameter)
     x = y = 2

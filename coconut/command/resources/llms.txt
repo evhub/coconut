@@ -336,7 +336,7 @@ assert shipping(1, ("EU", "France")) == 7
 ```
 
 Python 3.10 `match`/`case` syntax works on every target version. Other pattern forms:
-- `[x] + xs` / `xs + [x]` (head/tail and init/last splits), `"prefix_" + rest` (string splits), `(| x, y |)` / `(| x, *rest |)` (lazy lists: match any iterable), `[x] :: rest` (any iterable, lazily)
+- `[x] + xs` / `xs + [x]` (head/tail and init/last splits), `"prefix_" + rest` (string splits), `(| x, y |)` / `(| x, *rest |)` (lazy lists: match any iterable), `[x] :: rest` (any iterable, lazily); `rest` is always a `list` in `(x, *rest)`, a `tuple` in `(x,) + rest`, and an iterator in `[x] :: rest`
 - `int(n)` / ``n `isinstance` int`` (type checks), ``n `pred` `` / ``n `op` arg`` (infix checks: match only if `pred(n)` / `op(n, arg)`), `x if x > 0` (guards), `pat as name`, `pat1 and pat2`, `pat1 or pat2` (also written `pat1 | pat2`), `==expr` (equality checks), `is expr` (identity checks), `(f) -> pat` (view patterns: match `f(item)` against `pat`); expressions in patterns can use names that the pattern has already bound, so `(x, ==x)` matches two equal items
 - data patterns `Point(x=x, **rest)` (`**rest` collects the remaining fields), class patterns `class C(a, b)`, anonymous namedtuple patterns `(x=a, y=b)`, set patterns `s{1, 2, *_}` (sets containing these items; `fs{...}` for frozensets, `m{...}` for multisets)
 

@@ -12072,7 +12072,7 @@ if TYPE_CHECKING:
 
         return "case " + self.add_ref("case_def", (type_param_code, all_type_defs, check_defs)) + unwrapper + func_code
 
-    def make_match_default(self, original, loc, default_expr, names, in_data):
+    def make_match_default(self, original, loc, default_expr, names, in_data, in_pattern=False):
         """Make the function that evaluates the given default of an argument of the current pattern-matching function (or
         of a field of the current pattern-matching data type, if in_data), which goes before that function (or data type), so
         that names in the default are what they are there (except for the given names, which that function has matched so far
@@ -12081,9 +12081,17 @@ if TYPE_CHECKING:
         As for the default of an ordinary function, that includes the names of a class body that it's directly in, but, since
         nothing can see those once the class body is done, they're what they are when the function is defined.
 
+        If in_pattern, default_expr is code in one of the function's patterns instead (see Matcher.get_code_to_run), which can't
+        see the names of a class body, just like the rest of the function (and which type checkers do see, unless it's in one).
+
         Returns (its definition, how the pattern-matching function refers to it)."""
-        disallow_yield_and_await(self.with_f_str_exprs(default_expr), loc, "the default of a pattern-matching function's argument", "those are evaluated in a function of their own")
-        name = self.get_temp_var("match_default")
+        disallow_yield_and_await(
+            self.with_f_str_exprs(default_expr),
+            loc,
+            "code that uses a name before its pattern binds it" if in_pattern else "the default of a pattern-matching function's argument",
+            "that's evaluated in a function of its own" if in_pattern else "those are evaluated in a function of their own",
+        )
+        name = self.get_temp_var("match_outer" if in_pattern else "match_default")
         if in_data:
             in_class_body, in_function, class_ind = self.data_in_class_body(), bool(self.parsing_context["func"]), -2
         else:
@@ -12093,7 +12101,7 @@ if TYPE_CHECKING:
             in_function, class_ind = func_context.get("in_function", False), -1
 
         params = list(names)
-        if in_class_body:
+        if in_class_body and not in_pattern:
             maybe_class_vars = set(
                 class_var for class_var in self.get_code_names(default_expr)
                 if class_var not in names and class_var not in keyword_vars + const_vars + ("TYPE_CHECKING",) and not class_var.startswith(reserved_prefix)
@@ -12116,7 +12124,9 @@ if TYPE_CHECKING:
 
         code = "def " + name + "(" + ", ".join(params) + "):\n" + openindent + "return " + default_expr + "\n" + closeindent
         if in_class_body:
-            code, name = self.def_for_class_lambda("match_default", name, code, None, in_function, class_ind)
+            code, name = self.def_for_class_lambda("match_outer" if in_pattern else "match_default", name, code, None, in_function, class_ind)
+        elif in_pattern:
+            return code, name
         # (type checkers would see whatever type the default has as one of the types of the argument)
         return "if not TYPE_CHECKING:\n" + openindent + code + closeindent, name
 
@@ -12952,6 +12962,7 @@ if TYPE_CHECKING:
 
         bound_names = []
         matcher = self.get_matcher(original, loc, check_var, name_list=bound_names)
+        matcher.outer_params = []
         matcher.match(matches, item_var)
 
         # type checkers only infer what an unannotated function returns from the argument it's called with when
@@ -12962,7 +12973,8 @@ if TYPE_CHECKING:
         matcher.include_type_checking_shadow = not only_show_shadow
 
         match_code = matcher.build()
-        disallow_yield_and_await(self.with_f_str_exprs(match_code), loc, "a comprehension's pattern", "patterns in expressions are matched in a function of their own")
+        pattern_code = "\n".join([match_code] + [expr for _, _, expr in matcher.outer_params])
+        disallow_yield_and_await(self.with_f_str_exprs(pattern_code), loc, "a comprehension's pattern", "patterns in expressions are matched in a function of their own")
         match_error = self.pattern_error(original, loc, item_var, check_var)
 
         # the names bound by the pattern become comprehension variables; also, other names
@@ -12984,7 +12996,7 @@ if TYPE_CHECKING:
             """Define the match function, which returns the given code."""
             funcdef = handle_indentation(
                 """
-def {func_name}({item_var}):
+def {func_name}({params}):
     if TYPE_CHECKING:
         {shadow_stmts}
     else:
@@ -12992,7 +13004,7 @@ def {func_name}({item_var}):
         {match_error}
     return {returned}
                 """ if only_show_shadow else """
-def {func_name}({item_var}):
+def {func_name}({params}):
     {match_code}
     {match_error}
     return {returned}
@@ -13000,7 +13012,9 @@ def {func_name}({item_var}):
                 add_newline=True,
             ).format(
                 func_name=func_name,
-                item_var=item_var,
+                params=", ".join([item_var] + [
+                    param + "=" + make_lambda(expr, ", ".join(names)) for param, names, expr in matcher.outer_params
+                ]),
                 shadow_stmts=shadow_stmts.rstrip(),
                 match_code=match_code,
                 match_error=match_error,

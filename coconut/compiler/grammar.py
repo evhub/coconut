@@ -2882,6 +2882,7 @@ class Grammar(object):
         # (None, True, and False are only equality checks where they're in a dictionary or set)
         match_item_const = keyword_atom | match_const
         match_pair = Group(match_item_const + colon.suppress() + match)
+        match_set_item = Group(match_item_const)
         matchlist_dict = Group(Optional(tokenlist(match_pair, comma)))
         set_star = star.suppress() + (keyword(wildcard) | empty_const)
 
@@ -2942,9 +2943,9 @@ class Grammar(object):
                 Group(Optional(set_letter))
                 + lbrace.suppress()
                 + (
-                    Group(tokenlist(match_item_const, comma, allow_trailing=False)) + Optional(comma.suppress() + set_star + Optional(comma.suppress()))
+                    Group(tokenlist(match_set_item, comma, allow_trailing=False)) + Optional(comma.suppress() + set_star + Optional(comma.suppress()))
                     | Group(always_match) + set_star + Optional(comma.suppress())
-                    | Group(Optional(tokenlist(match_item_const, comma)))
+                    | Group(Optional(tokenlist(match_set_item, comma)))
                 ) + rbrace.suppress()
             )("set")
             | (keyword("data").suppress() + dotted_refname + lparen.suppress() + matchlist_data + rparen.suppress())("data")

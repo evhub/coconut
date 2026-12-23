@@ -667,6 +667,7 @@ class Matcher(object):
         "in_starred_search",
         "whole_pattern",
         "whole_name_uses",
+        "whole_pattern_names",
         "is_child",
         "top_level_matches",
         "or_branches",
@@ -693,6 +694,8 @@ class Matcher(object):
         "assigned_names",
         "names_being_bound",
         "names_are_new",
+        "outer_params",
+        "outer_vars",
         "can_be_retried",
         "subject_check",
         "hides_guards",
@@ -765,6 +768,7 @@ class Matcher(object):
         # (for the top-level matcher, everything it matches, and how many times that uses each name; see get_whole_name_uses)
         self.whole_name_uses = None
         self.whole_pattern = None
+        self.whole_pattern_names = None
         self.is_child = False
         # (False if whoever uses this matcher shows type checkers type_checking_shadow_stmts itself)
         self.include_type_checking_shadow = True
@@ -816,6 +820,11 @@ class Matcher(object):
         # (whether the names that this matcher binds are the variables of a pattern-matching function, which can't have been
         #  assigned before it, so that they don't have to be restored if it fails)
         self.names_are_new = False
+        # (for the top-level matcher, what its code uses to get what names were before the match; see get_code_to_run: if it's for
+        #  a comprehension's match function, that function's parameters for it, each as (parameter, the parameters of the lambda
+        #  that's its default, what that returns), and otherwise the variable for each of the names that it's needed for)
+        self.outer_params = None
+        self.outer_vars = OrderedDict()
         # (what's known about what's being matched wherever it matched, if there's something to tell type checkers about it, and
         #  whether the guards need it, such that type checkers should only see them after it; see Compiler.get_match_narrowing)
         self.subject_check = None
@@ -1179,7 +1188,7 @@ if {hide}{assign_to} is _coconut_sentinel:
             )))
         else:
             internal_assert("expr" in default, "invalid match default tokens", default)
-            own_type_params = self.comp.current_parsing_context("typevars", {}).get("own_type_params", ())
+            own_type_params = self.get_own_type_params()
             args = OrderedDict(
                 (name, self.get_set_name_var(name) if name in self.names or name in self.parent_names else name)
                 for name in self.comp.names_used_by(default)
@@ -1194,17 +1203,28 @@ if not TYPE_CHECKING and {assign_to} is _coconut_sentinel:
                 args=", ".join(args.values()),
             ))
 
-    def get_default_func(self, default_expr, names):
-        """Get what to call with the values that the given names have been matched to so far to evaluate the given default (see
-        Compiler.make_match_default)."""
+    def get_own_type_params(self):
+        """Get the type parameters of the function being compiled."""
+        return self.comp.current_parsing_context("typevars", {}).get("own_type_params", ())
+
+    def get_default_func(self, default_expr, names, in_pattern=False):
+        """Get what to call with the values that the given names have been matched to so far to evaluate the given default, or
+        code in the pattern if in_pattern (see Compiler.make_match_default)."""
         matcher = self.get_top_matcher()
         # (the same default can be needed in several children; see match_with_default)
-        if (default_expr, names) not in matcher.default_funcs:
-            # (only the matcher for a data type has a name_list)
-            default_def, default_func = self.comp.make_match_default(self.original, self.loc, default_expr, names, in_data=matcher.name_list is not None)
-            matcher.default_defs.append(default_def)
-            matcher.default_funcs[default_expr, names] = default_func
-        return matcher.default_funcs[default_expr, names]
+        key = default_expr, names, in_pattern
+        if key not in matcher.default_funcs:
+            if matcher.outer_params is not None:
+                default_func = self.comp.get_temp_var("match_outer")
+                matcher.outer_params.append((default_func, names, default_expr))
+            else:
+                # (only the matcher for a data type has a name_list)
+                default_def, default_func = self.comp.make_match_default(
+                    self.original, self.loc, default_expr, names, in_data=matcher.name_list is not None, in_pattern=in_pattern,
+                )
+                matcher.default_defs.append(default_def)
+            matcher.default_funcs[key] = default_func
+        return matcher.default_funcs[key]
 
     def register_name(self, name):
         """Register a new name at the current position."""
@@ -1330,6 +1350,50 @@ if not TYPE_CHECKING and {assign_to} is _coconut_sentinel:
             top_matcher.whole_name_uses = top_matcher.get_name_uses(top_matcher.whole_pattern)
         return top_matcher.whole_name_uses
 
+    def get_whole_pattern_names(self):
+        """Get all the names that what the top-level matcher matches might bind."""
+        top_matcher = self.get_top_matcher()
+        if top_matcher.whole_pattern_names is None:
+            names = top_matcher.whole_pattern_names = set()
+            for match in top_matcher.whole_pattern:
+                if isinstance(match, tuple):
+                    match, _ = match
+                if match is not None:
+                    names.update([match] if isinstance(match, str) else get_all_match_names(match))
+        return top_matcher.whole_pattern_names
+
+    def hides_outer_names(self):
+        """Whether all the names that the pattern binds are variables of the function that matches it, which then can't use what
+        they were before the match itself."""
+        top_matcher = self.get_top_matcher()
+        return top_matcher.names_are_new or top_matcher.outer_params is not None
+
+    def get_code_to_run(self, code, is_outer=False):
+        """Get what to run for the given piece of code in the pattern, once assign_names_used_by has assigned the names that it
+        uses that have already been bound, such that every other name in it (or every name, if is_outer; see get_used_code) is
+        what it was before the match."""
+        if self.hides_outer_names():
+            # (if it uses what any of the names were, a function outside of the one that matches the pattern has to run it)
+            bound_names = {} if is_outer else self.assigned_names
+            used_names = self.comp.names_used_by([code])
+            outer_names = set(name for name in used_names if name in self.get_whole_pattern_names() and name not in bound_names)
+            if outer_names and Renamer(self.comp, outer_names).get_outer_names(piece for piece, _ in self.comp.code_used_by([code])):
+                own_type_params = self.get_own_type_params()
+                args = tuple(OrderedDict.fromkeys(name for name in used_names if name in bound_names or name in own_type_params))
+                return self.get_default_func(code, args, in_pattern=True) + "(" + ", ".join(args) + ")"
+        elif is_outer:
+            name, dot, attrs = code.partition(".")
+            top_matcher = self.get_top_matcher()
+            matcher = self
+            while matcher is not None:
+                # (the child groups of a parent that it already has run before the one that this matcher is in)
+                if name in matcher.assigned_names or matcher is not self and any(name in child.all_names() for child in matcher.iter_children()):
+                    if name not in top_matcher.outer_vars:
+                        top_matcher.outer_vars[name] = self.get_temp_var()
+                    return top_matcher.outer_vars[name] + dot + attrs
+                matcher = matcher.parent
+        return code
+
     def get_top_matcher(self):
         """Get the top-level matcher that this matcher is or is a descendant of."""
         matcher = self
@@ -1379,12 +1443,11 @@ if not TYPE_CHECKING and {assign_to} is _coconut_sentinel:
             return [code for toks in tokens[1:] for code in toks], []
         elif flag == "isinstance_is":
             return tokens[1:], []
-        elif flag == "set":
-            return [const for const in tokens[1] if isinstance(const, str)], []
-        elif flag == "dict":
+        elif flag in ("dict", "set"):
+            items = tokens[0] if flag == "dict" else tokens[1]
             return (
-                [pair[0] for pair in tokens[0] if "dotted_const" not in pair],
-                [pair[0] for pair in tokens[0] if "dotted_const" in pair],
+                [item[0] for item in items if "dotted_const" not in item],
+                [item[0] for item in items if "dotted_const" in item],
             )
         elif flag == "string_sequence":
             return [code for group in tokens if "f_string" in group for code in group], []
@@ -1393,11 +1456,11 @@ if not TYPE_CHECKING and {assign_to} is _coconut_sentinel:
         else:
             return [], []
 
-    def assign_names_used_by(self, code, outer_code, calls=False):
+    def assign_names_used_by(self, code, outer_code, calls=False, last_level=0):
         """Assign the names that the given code uses and that this pattern has already bound, since names are otherwise only
         assigned once everything has matched. outer_code is code that doesn't use them, and calls is whether something in the
         code is called on what's being matched. See get_used_code. Returns the position to run the code at, or None if it has to
-        be run by a new child group."""
+        be run by a new child group. The code can also be run again up to last_level levels after that position."""
         position = self.position
         # code that might raise an error for what the patterns before it don't match has to come after everything they check
         if calls or not all(self.is_literal_const(piece) or dotted_name_regex.match(piece) for piece in code):
@@ -1435,7 +1498,7 @@ if not TYPE_CHECKING and {assign_to} is _coconut_sentinel:
                 position = max(position, self.assigned_names[name])
 
         if code or outer_code:
-            self.used_code.append((code + outer_code, position))
+            self.used_code.append((code + outer_code, position + last_level))
             self.get_top_matcher().all_used_code += [(code, tuple(self.assigned_names)), (outer_code, ())]
             parent = self.parent
             while parent is not None:
@@ -1719,6 +1782,7 @@ if not TYPE_CHECKING and {assign_to} is _coconut_sentinel:
                     matcher.match_dict_pairs(left[0], rest, matched_keys, item)
                 self.match_in_child_group([self.make_match("dict", left if rest is not None else left[:1])], do_match)
                 return
+            k = self.get_code_to_run(k, is_outer=bool(outer_code))
             with self.down_to(position):
                 if rest is not None and not self.is_literal_const(k):
                     # (the key can use a name that gets assigned before rest is matched)
@@ -1782,6 +1846,7 @@ if not TYPE_CHECKING and {assign_to} is _coconut_sentinel:
                     str_item = group[0]
                 else:
                     str_item = self.comp.string_atom_handle(self.original, self.loc, group, allow_silent_concat=True)
+                str_item = self.get_code_to_run(str_item)
                 group_contents = (str_item, "_coconut.len(" + str_item + ")")
             elif "string" in group:
                 group_type = "string"
@@ -2367,17 +2432,17 @@ if not TYPE_CHECKING and {assign_to} is _coconut_sentinel:
     def match_const(self, tokens, item):
         """Matches an equality check."""
         match, = tokens
-        self.add_check(item + " == " + match)
+        self.add_check(item + " == " + self.get_code_to_run(match, is_outer="dotted_const" in tokens))
 
     def match_is(self, tokens, item):
         """Matches an identity check."""
         match, = tokens
-        self.add_check(item + " is " + match)
+        self.add_check(item + " is " + self.get_code_to_run(match))
 
     def match_in(self, tokens, item):
         """Matches a containment check."""
         match, = tokens
-        self.add_check(item + " in " + match)
+        self.add_check(item + " in " + self.get_code_to_run(match))
 
     def is_literal_const(self, const):
         """Whether the given match constant is just a literal."""
@@ -2448,6 +2513,7 @@ if not TYPE_CHECKING and {assign_to} is _coconut_sentinel:
             raise CoconutInternalException("invalid set match letter", letter)
 
         # match set contents
+        match = [self.get_code_to_run(item_toks[0], is_outer="dotted_const" in item_toks) for item_toks in match]
         if letter == "m":
             self.add_check("_coconut_multiset(" + tuple_str_of(match) + ") " + ("== " if strict_len else "<= ") + item)
         else:
@@ -2577,16 +2643,16 @@ if not TYPE_CHECKING and {assign_to} is _coconut_sentinel:
         with self.item_as_name(item) as item:
             self.match_class_named(tokens, item)
 
-    def add_isinstance_check(self, item, cls_name):
-        """Check that item is an instance of cls_name."""
-        self.add_fact_check("_coconut.isinstance(" + item + ", " + cls_name + ")", self.isinstance_fact(item, cls_name))
+    def add_isinstance_check(self, item, cls):
+        """Check that item is an instance of cls."""
+        self.add_fact_check("_coconut.isinstance(" + item + ", " + cls + ")", self.isinstance_fact(item, cls))
 
-    def isinstance_fact(self, item, cls_name):
-        """Get the case fact that item is an instance of cls_name, or None if it isn't one."""
+    def isinstance_fact(self, item, cls):
+        """Get the case fact that item is an instance of cls, or None if it isn't one."""
         fact_item = self.resolve_fact_item(item)
-        if fact_item is None or not dotted_name_regex.match(cls_name):
+        if fact_item is None or not dotted_name_regex.match(cls):
             return None
-        return CaseFact(key=("isinstance", fact_item, cls_name), def_expr="_coconut.isinstance(" + fact_item + ", " + cls_name + ")")
+        return CaseFact(key=("isinstance", fact_item, cls), def_expr="_coconut.isinstance(" + fact_item + ", " + cls + ")")
 
     def add_type_checking_def(self, type_checking_lines, runtime_lines):
         """Add a def that type checkers see as type_checking_lines and that runs as runtime_lines
@@ -2619,13 +2685,14 @@ if not TYPE_CHECKING and {assign_to} is _coconut_sentinel:
         if may_be_data:
             self.warn_never_matching_data(cls_name, pos_matches, name_matches, star_match, dubstar_match)
 
-        self.add_isinstance_check(item, cls_name)
+        cls = self.get_code_to_run(cls_name, is_outer=True)
+        self.add_isinstance_check(item, cls)
 
         # _coconut_match_fields gets what the positional patterns match, and checks what only depends on the class (such as,
         #  for a data type, that the pattern doesn't leave out any fields without their defaults), which, for a pattern that
         #  can only be for a class, is nothing if there's nothing that uses the class's __match_args__
         if may_be_data or num_pos or star_match is not None or dubstar_match is not None:
-            match_fields_args = [item, cls_name, self.comp.wrap_str_of(self.comp.reformat(cls_name, ignore_errors=True)), str(num_pos)]
+            match_fields_args = [item, cls, self.comp.wrap_str_of(self.comp.reformat(cls_name, ignore_errors=True)), str(num_pos)]
             if star_match is not None:
                 match_fields_args.append("star=True")
             elif name_matches and (may_be_data or dubstar_match is not None):
@@ -2643,10 +2710,10 @@ if not TYPE_CHECKING and {assign_to} is _coconut_sentinel:
             # as in Python, a class pattern for a built-in type like int, or for a subclass of one that doesn't define
             #  __match_args__, matches the whole object to its positional pattern (see _coconut_self_match)
             if maybe_builtin and num_pos == 1:
-                fields_expr = "(" + item + ",) if " + cls_name + " is _coconut." + cls_name + " else " + fields_expr
+                fields_expr = "(" + item + ",) if " + cls + " is _coconut." + cls_name + " else " + fields_expr
             # (while for int(), there's nothing else to match)
             if maybe_builtin and not num_pos and star_match is None and dubstar_match is None:
-                self.add_check("(" + cls_name + " is _coconut." + cls_name + " or " + fields_expr + " is not None)")
+                self.add_check("(" + cls + " is _coconut." + cls_name + " or " + fields_expr + " is not None)")
             else:
                 fields = self.get_temp_var()
                 fields_def = fields + " = " + fields_expr
@@ -2667,9 +2734,9 @@ if not TYPE_CHECKING and {assign_to} is _coconut_sentinel:
 
             # handle double-starred arg
             if dubstar_match is not None:
-                match_args_of = cls_name
+                match_args_of = cls
                 if may_be_data:
-                    match_args_of = item + " if _coconut_is_data_type(" + cls_name + ") else " + cls_name
+                    match_args_of = item + " if _coconut_is_data_type(" + cls + ") else " + cls
                 self.match_rest_names(
                     dubstar_match,
                     item,
@@ -2740,7 +2807,7 @@ if not TYPE_CHECKING and {assign_to} is _coconut_sentinel:
         pos_matches, name_matches, star_match, dubstar_match = self.split_data_or_class_matches(matches)
         self.warn_never_matching_data(cls_name, pos_matches, name_matches, star_match, dubstar_match)
 
-        self.add_isinstance_check(item, cls_name)
+        self.add_isinstance_check(item, self.get_code_to_run(cls_name, is_outer=True))
         type_checking_lines = []
         runtime_lines = []
 
@@ -2925,7 +2992,7 @@ else:
         )
 
         for instcheck in isinstance_checks:
-            self.add_check("_coconut.isinstance(" + item + ", " + instcheck + ")")
+            self.add_check("_coconut.isinstance(" + item + ", " + self.get_code_to_run(instcheck) + ")")
         self.match(match, item)
 
     def match_and(self, tokens, item):
@@ -2963,7 +3030,7 @@ except _coconut.Exception as _coconut_view_func_exc:
                 """,
             ).format(
                 func_result_var=func_result_var,
-                view_func=view_func,
+                view_func=self.get_code_to_run(view_func),
                 item=item,
                 # (a pattern-matching function that raises a MatchError for what's being matched, which here just means
                 #  that the view pattern doesn't match, has a signature that type checkers see, which can say that it
@@ -2998,9 +3065,9 @@ except _coconut.Exception as _coconut_view_func_exc:
             else:
                 op, arg = toks
 
-            infix_check = "(" + op + ")(" + item
+            infix_check = "(" + self.get_code_to_run(op) + ")(" + item
             if arg is not None:
-                infix_check += ", " + arg
+                infix_check += ", " + self.get_code_to_run(arg)
             infix_check += ")"
             self.add_check(infix_check)
 
@@ -3026,7 +3093,8 @@ except _coconut.Exception as _coconut_view_func_exc:
                 else:
                     code, outer_code = self.get_used_code(flag, tokens)
                     calls = flag in ("view", "infix", "in")
-                position = self.assign_names_used_by(code, outer_code, calls)
+                # (match_class_named still uses the class two levels after it starts)
+                position = self.assign_names_used_by(code, outer_code, calls, last_level=2 if flag in ("data", "class", "data_or_class") else 0)
                 if position is None:
                     def do_match(matcher):
                         matcher.match(tokens, item)
@@ -3040,13 +3108,19 @@ except _coconut.Exception as _coconut_view_func_exc:
                     self.match_depth -= 1
         raise CoconutInternalException("invalid pattern-matching tokens", tokens)
 
+    def uses_bound_name(self, dotted_name, bound_names):
+        """Whether the given name of a class or constant in the pattern uses one of bound_names, or uses what a name was before
+        the match where that isn't what type checkers would see it as."""
+        name = dotted_name.split(".", 1)[0]
+        return name in bound_names or self.hides_outer_names() and name in self.get_whole_pattern_names()
+
     def python_literal_pattern(self, const, bound_names):
         """Get the Python literal or value pattern for the given match constant, or None if there isn't one. bound_names are the
         names that the match has already bound, which the constant uses, but which Python's value patterns wouldn't."""
         if self.is_literal_const(const):
             return const
         if "." in const and python_dotted_name_regex.match(const):
-            return None if const.split(".", 1)[0] in bound_names else const
+            return None if self.uses_bound_name(const, bound_names) else const
         return None
 
     def python_class_pattern(self, cls_name, class_vars, bound_names):
@@ -3061,7 +3135,7 @@ except _coconut.Exception as _coconut_view_func_exc:
         names that the match has already bound."""
         if not python_dotted_name_regex.match(cls_name) or cls_name in ("None", "True", "False"):
             return None
-        if cls_name.split(".", 1)[0] in bound_names:
+        if self.uses_bound_name(cls_name, bound_names):
             return None
         if cls_name in self_match_types or cls_name in self.comp.data_type_fields:
             return cls_name + "("
@@ -3403,11 +3477,16 @@ except _coconut.Exception as _coconut_view_func_exc:
         # remember what the names that might get assigned before this fails were
         old_vars = []
         if not self.names_are_new and (not self.is_child or self.can_be_retried):
-            old_vars = [(name, self.get_temp_var()) for name in self.names_to_restore()]
-        for name, old_var in old_vars:
+            old_vars = [(name, self.outer_vars.get(name) or self.get_temp_var()) for name in self.names_to_restore()]
+        for name, old_var in OrderedDict(old_vars + list(self.outer_vars.items())).items():
             out.append(
                 handle_indentation(
                     """
+try:
+    {old_var} = {name}
+except _coconut.NameError:
+    {old_var} = _coconut_sentinel
+                    """ if name in self.outer_vars else """
 if not TYPE_CHECKING:
     try:
         {old_var} = {name}
