@@ -1452,6 +1452,21 @@ duplicate data field 'x' (line 1)
                 assert lambda_suggestion is None, (bad_code, lambda_suggestion)
         else:
             assert False, bad_code
+    # (and a backtick call or custom operator in one's operand says that it needs its own parentheses, which make it work)
+    for bad_code, good_code in (
+        ("g = (. + x `f` 1)", "g = (. + (x `f` 1))"),
+        ("g = (x `f` 1 + .)", "g = ((x `f` 1) + .)"),
+        ("g = xs |> map$(. + x `f` 1)", "g = xs |> map$(. + (x `f` 1))"),
+        ("g = (. `f` x `f` y)", "g = (. `f` (x `f` y))"),
+        ("g = (x `f` y `f` .)", "g = ((x `f` y) `f` .)"),
+        ("operator <>\ng = (. + x <> 1)", "operator <>\ng = (. + (x <> 1))"),
+    ):
+        assert_raises(
+            -> parse_with_state(bad_code),
+            CoconutParseError,
+            err_has="a backtick call or custom operator in the operand of an operator section needs its own parentheses (as in '(. + (x `f` y))')",
+        )
+        assert parse_with_state(good_code), good_code
     assert_raises(
         -> parse_with_state("f = (. + 1 + .)"),
         CoconutParseError,
@@ -9089,6 +9104,34 @@ x = [  #2
     setup(line_numbers=False)
     assert_raises(-> parse("x = (\n    1,\n    f'{(def (a) -> await a)(1)}',\n)\n"), CoconutTargetError, err_has=["await requires a specific target", "(line 3)"])
 
+    # the expressions in f-strings can use everything that they can anywhere else, wherever the f-string is and whatever has been
+    #  parsed before it (which changes what gets tried first)
+    for f_str_source in (
+        "x = (. + (y => f'{y `f` 1}{y <> 1}'))",
+        "x = ((def (y) => f'{y `f` 1}{y <> 1}') + .)",
+        "x = (. + [f'{y `f` 1}{y <> 1}' for y in xs])",
+        "x = 1 `((y, z) => f'{y `f` z}{y <> z}')` 2",
+        "x = xs[(def (y) => f'{(y :: xs) |> list}')(1):]",
+        "x = [.; (y => f'{y `f` 1}')]",
+        "x: g(f'{(y) => 1}{y => 1}{(+)}') = 1",
+    ):
+        with collect_warnings():
+            assert parse("from ops import operator <>\nf = g = xs = 1\n" + f_str_source + "\n", "block"), f_str_source
+    any_order_source = """
+from ops import (
+    operator <>,
+)
+def act_test() -> None:
+    assert act([1], Regular([2])) == Regular([1, 2])
+SEMIS = [tag([1, 2], Endo(map$((.*2)) ..> list)), inject([5]), embed(Endo(map$((.+1)) ..> list))]
+def coproduct_test() -> None:
+    folded = foldDUAL(
+        ((d, x) => f"{x}:{d <> ''}"),
+    )
+    """
+    with collect_warnings():
+        assert "(_coconut_op_U3c_U3e)(d, " in parse(any_order_source, "block")
+
     # this has to do the same with different expressions in f-strings for each @@ as with str(...) of the same ones
     source_parts = r"""
 def deco(value) = func => value
@@ -10298,6 +10341,8 @@ class HasT[T](Protocol):
 def both(xy: X &: Y): pass
 def deep_after[T](xy: ((HasT[T] &: Y) &: X) &: Y): pass
             """, "exec")
+            # (below Python 3.9, a type alias with type arguments doesn't have the __value__ of the alias that it's of, so none can use that)
+            assert "].__value__" not in later_code, later_code
             later_vars = {"__name__": "later_mod"}
             exec(compile(later_code, "<later>", "exec", dont_inherit=True), later_vars)
             X, Y, HasT = later_vars["X"], later_vars["Y"], later_vars["HasT"]
@@ -10307,13 +10352,15 @@ def deep_after[T](xy: ((HasT[T] &: Y) &: X) &: Y): pass
                 assert hints["xy"].__value__.__bases__[:2] == (X, Y), (later_target, obj, hints)
                 assert hints["xy"].__value__ is hints["xy"].__value__, (later_target, obj, hints)
             assert later_vars["A"].zy.__annotations__["zy"].__value__.__bases__[:2] == (later_vars["A"].Z, Y), later_target
-            assert later_vars["G"].__annotations__["xy"].__value__.__bases__[:2] == (HasT, Y), later_target
+            # (below Python 3.9, a type alias with type arguments doesn't have the __value__ of the alias that it's of)
+            assert later_vars["G"].__annotations__["xy"].__origin__.__value__.__bases__[:2] == (HasT, Y), later_target
             for alias in (later_vars["XY"], later_vars["XY_expr"], later_vars["HasTY"]):
-                assert alias.__value__.__value__.__bases__[:2] == (HasT if alias is later_vars["HasTY"] else X, Y), (later_target, alias)
+                later_alias = getattr(alias.__value__, "__origin__", alias.__value__)
+                assert later_alias.__value__.__bases__[:2] == (HasT if alias is later_vars["HasTY"] else X, Y), (later_target, alias)
             local_f, local_X = later_vars["make"]()
             assert local_f.__annotations__["xy"].__value__.__bases__[:2] == (local_X, Y), later_target
             assert later_vars["both"].__annotations__["xy"].__bases__[:2] == (X, Y), later_target
-            for deep_type in (later_vars["deep"].__annotations__["xy"].__value__, later_vars["deep_after"].__annotations__["xy"].__origin__):
+            for deep_type in (later_vars["deep"].__annotations__["xy"].__origin__.__value__, later_vars["deep_after"].__annotations__["xy"].__origin__):
                 assert [cls for cls in deep_type.__mro__ if cls in (X, Y, HasT)] == [HasT, Y, X], (later_target, deep_type)
         # &: sees through type aliases, which classes can't inherit from, but only ones that are sure to be what it uses
         alias_defs = """

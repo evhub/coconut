@@ -3087,6 +3087,33 @@ def misused_section_dot_message(original, endpoint):
     )
 
 
+def unparenthesized_infix_in_section_message(original, endpoint):
+    """Get the message for a backtick call (or a custom operator, which has been replaced with one) that's in the operand of
+    an operator section without parentheses around it, as in '(. + x `f` y)' or '(x `f` y + .)', or None."""
+    open_loc = unclosed_bracket(original, endpoint)
+    if open_loc is None or original[open_loc] != "(":
+        return None
+    close_loc = closing_bracket(original, endpoint, len(original))
+    if close_loc is None:
+        return None
+    contents = original[open_loc + 1:close_loc]
+    top_contents = top_level_text(contents)
+    if "," in top_contents or not_just_operators_re.search(top_contents) or assign_eq_re.search(top_contents):
+        return None
+    # (the operator that the section is for can also be a backtick call, but then its '.' is right next to it)
+    stripped = top_contents.strip(" \t\x0c")
+    operand = re.sub(r"\A\.[ \t\x0c]*`[^`]*`|`[^`]*`[ \t\x0c]*\.\Z", "", stripped)
+    if operand == stripped and not (len(section_dots(contents)) == 1 and (stripped.startswith(".") or stripped.endswith("."))):
+        return None
+    infix_match = re.search(r"`[^`]*`", operand)
+    if not infix_match:
+        return None
+    return (
+        "a backtick call or custom operator in the operand of an operator section needs its own parentheses (as in '(. + (x `f` y))')",
+        open_loc + 1 + top_contents.index(infix_match.group(0), top_contents.index(operand)),
+    )
+
+
 def multiple_updates_message(original, endpoint):
     """Explain a ',' after the value of an update section, as in '(.x = 1, .y = 2)' or '(.x = 1, 2)' (an update
     section makes one update, and a tuple value needs its own parentheses), if that's where the parser stopped,
@@ -4364,7 +4391,7 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
         )
 
     # an operator section's '.' in the middle of a longer expression, as in '(1 + . + 2)', or more than one of them
-    section_dot_message = misused_section_dot_message(original, endpoint)
+    section_dot_message = misused_section_dot_message(original, endpoint) or unparenthesized_infix_in_section_message(original, endpoint)
     if section_dot_message is not None:
         return section_dot_message
     #  (and any other operator that has to come after an expression, as in 'x => < 0', 'x + /y', or '=> **2')

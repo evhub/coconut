@@ -2272,15 +2272,22 @@ class NoopContext(object):
 noop_context = NoopContext()
 
 
+# the identifiers in the packrat context of the items of disable_inside, disable_outside, and disable_unbracketed_inside
+disabling_identifiers = set()
+
+
 class DisableInsideItemManager(object):
     """The manager of the items of disable_inside, which counts how many of them parsing is inside of.
 
     (These managers are classes, rather than generator-based context managers, since they're
     used for some very commonly parsed items, like implicit function calls.)"""
     __slots__ = ("level",)
+    # every manager, for outside_disabled_items
+    all_managers = []
 
     def __init__(self):
         self.level = 0  # number of wrapped items deep we are
+        self.all_managers.append(self)
 
     def __call__(self, original, loc, wrap):
         return self
@@ -2317,7 +2324,9 @@ def disable_inside(item, *elems, **kwargs):
 
     manage_item = DisableInsideItemManager()
     for each_item in (item if isinstance(item, tuple) else (item,)):
-        yield Wrap(each_item, manage_item, include_in_packrat_context=True)
+        wrapped_item = Wrap(each_item, manage_item, include_in_packrat_context=True)
+        disabling_identifiers.add(wrapped_item.identifier)
+        yield wrapped_item
 
     # (the elems don't need to be in the packrat context, since whether they can match only depends on whether parsing is
     #  inside one of the items, which the items being in it already tells apart, and their managers don't change how
@@ -2327,39 +2336,202 @@ def disable_inside(item, *elems, **kwargs):
         yield Wrap(elem, manage_elem, include_in_packrat_context=False)
 
 
+class BracketRegions(object):
+    """The regions that brackets split some preprocessed code (in which every bracket is a real one, since strings and
+    comments are placeholders) into, which are only worked out as far as they're needed.
+
+    Each region is what's directly inside of a pair of brackets, other than region 0, which is what isn't in any."""
+    __slots__ = ("text", "matches", "scanned_to", "bracket_locs", "regions", "outer_regions", "depths", "ended", "elem_locs", "last_elem_locs")
+    # what disable_unbracketed_inside can stop from matching (without this, see DisableUnbracketedInside)
+    elem_strs = ("`", "::")
+    scan_regex = re.compile(r"[(\[{]|[)\]}]|" + r"|".join(re.escape(elem_str) for elem_str in elem_strs))
+    by_text = {}
+
+    def __init__(self, text):
+        self.text = text
+        self.matches = self.scan_regex.finditer(text)
+        self.scanned_to = 0
+        self.bracket_locs = []  # where each bracket found so far is
+        self.regions = [0]  # the region before the first bracket, and then the one after each of them
+        # for each region:
+        self.outer_regions = [None]  # the one that it's directly inside of
+        self.depths = [0]  # how many brackets it's inside of
+        self.ended = [False]  # whether its closing bracket has been found
+        self.elem_locs = [{}]  # {elem_str: where it was last found directly in the region}
+        # {elem_str: where it last is in the text (or -1)}
+        self.last_elem_locs = {}
+
+    @classmethod
+    def of(cls, text):
+        """Get the BracketRegions for the given text."""
+        self = cls.by_text.get(text)
+        if self is None:
+            self = cls.by_text[text] = cls(text)
+        return self
+
+    def scan_next(self):
+        """Look for the next thing that matters in the text (returning whether there was one)."""
+        match = next(self.matches, None)
+        if match is None:
+            self.scanned_to = len(self.text) + 1
+            return False
+        loc = match.start()
+        found = match.group()
+        region = self.regions[-1]
+        if found in self.elem_strs:
+            self.elem_locs[region][found] = loc
+        else:
+            if found in "([{":
+                self.outer_regions.append(region)
+                self.depths.append(self.depths[region] + 1)
+                self.ended.append(False)
+                self.elem_locs.append({})
+                region = len(self.depths) - 1
+            elif region != 0:
+                self.ended[region] = True
+                region = self.outer_regions[region]
+            self.bracket_locs.append(loc)
+            self.regions.append(region)
+        self.scanned_to = loc + 1
+        return True
+
+    def region_at(self, loc):
+        """Get the region that loc is in."""
+        while self.scanned_to < loc:
+            self.scan_next()
+        return self.regions[bisect_left(self.bracket_locs, loc)]
+
+    def depth_at(self, loc):
+        """Get how many brackets loc is inside of."""
+        return self.depths[self.region_at(loc)]
+
+    def might_find(self, elem_str, loc):
+        """Whether the elem_str is anywhere from loc on in the same region as it (or loc isn't in any brackets)."""
+        last_loc = self.last_elem_locs.get(elem_str)
+        if last_loc is None:
+            last_loc = self.last_elem_locs[elem_str] = self.text.rfind(elem_str)
+        if last_loc < loc:
+            return False
+        region = self.region_at(loc)
+        if region == 0:
+            return True
+        while not self.ended[region] and self.scan_next():
+            pass
+        return self.elem_locs[region].get(elem_str, -1) >= loc
+
+
 class DisableUnbracketedInsideManager(object):
-    """The manager for disable_unbracketed_inside."""
-    __slots__ = ("start_locs",)
+    """The manager of the elem of disable_unbracketed_inside, which stops it from matching inside of its items, except in
+    any brackets inside of them."""
+    __slots__ = ("depth",)
+    # every manager, for outside_disabled_items
+    all_managers = []
 
     def __init__(self):
-        self.start_locs = []  # where each of the items that parsing is inside of starts
+        self.depth = None  # how many brackets the innermost of the items that parsing is inside of is inside of
+        self.all_managers.append(self)
 
-    @contextmanager
-    def manage_item(self, original, loc, wrap):
-        """Manage parsing the item."""
-        self.start_locs.append(loc)
-        try:
-            yield
-        finally:
-            self.start_locs.pop()
-
-    def manage_elem(self, original, loc, wrap):
-        """Manage parsing the elem."""
-        if self.start_locs and is_same_bracket_level(original, self.start_locs[-1], loc):
+    def __call__(self, original, loc, wrap):
+        # (if an item further out is inside of just as many brackets as loc is, then so is the innermost)
+        if self.depth is not None and BracketRegions.of(original).depth_at(loc) == self.depth:
             raise ParseException(original, loc, wrap.errmsg, wrap)
         return noop_context
 
 
-def disable_unbracketed_inside(item, elem):
+class DisableUnbracketedInside(ParseElementEnhance):
+    """PyParsing token for an item of disable_unbracketed_inside.
+
+    If elem_str (one of BracketRegions.elem_strs), which has to be what the elem matches, is given, the elem is only disabled
+    where it is somewhere that disabling it matters. Everywhere else, which is almost everywhere, the item gets parsed just as
+    it does outside of this, so that where it's tried both ways (as the contents of all parentheses are, since they could
+    be the left operand of an operator section), it's only parsed once.
+
+    Whether the elem can match somewhere depends on how many brackets that is inside of (which is always the same for the
+    same place in the same code) and how many the item is inside of, so the latter goes in the packrat context."""
+    failsLikeExpr = True
+
+    def __init__(self, item, manager, elem_str=None):
+        super(DisableUnbracketedInside, self).__init__(item)
+        internal_assert(elem_str is None or elem_str in BracketRegions.elem_strs, "invalid elem_str for disable_unbracketed_inside", elem_str)
+        self.manager = manager
+        self.elem_str = elem_str
+        self.identifier = Wrap.global_instance_counter
+        Wrap.global_instance_counter += 1
+        disabling_identifiers.add(self.identifier)
+
+    @override
+    def parseImpl(self, original, loc, *args, **kwargs):
+        """Parse the item with the elem disabled if that matters."""
+        brackets = BracketRegions.of(original)
+        if self.elem_str is not None and not brackets.might_find(self.elem_str, loc):
+            return ParseElementEnhance.parseImpl(self, original, loc, *args, **kwargs)
+        manager = self.manager
+        old_depth = manager.depth
+        manager.depth = depth = brackets.depth_at(loc)
+        if SUPPORTS_PACKRAT_CONTEXT:
+            old_packrat_context = ParserElement.packrat_context
+            set_packrat_context(frozenset(
+                [identifier for identifier in old_packrat_context if not (isinstance(identifier, tuple) and identifier[0] == self.identifier)]
+                + [(self.identifier, depth)]
+            ))
+        try:
+            return ParseElementEnhance.parseImpl(self, original, loc, *args, **kwargs)
+        finally:
+            manager.depth = old_depth
+            if SUPPORTS_PACKRAT_CONTEXT:
+                set_packrat_context(old_packrat_context)
+
+    def __str__(self):
+        return get_name(self.expr) + " (Unbracketed)"
+
+    def __repr__(self):
+        return str(self)
+
+
+def disable_unbracketed_inside(item, elem, elem_str=None):
     """Prevent elem from matching inside of item, except in any brackets inside of item.
+
+    If given, elem_str has to be what elem matches (see DisableUnbracketedInside).
 
     Returns (item with elem disabled, new version of elem).
     """
     manager = DisableUnbracketedInsideManager()
     return (
-        Wrap(item, manager.manage_item, include_in_packrat_context=True),
-        Wrap(elem, manager.manage_elem, include_in_packrat_context=False),
+        DisableUnbracketedInside(item, manager, elem_str),
+        Wrap(elem, manager, include_in_packrat_context=False),
     )
+
+
+@contextmanager
+def outside_disabled_items():
+    """Parse code that isn't directly part of what's being parsed (such as an expression in an f-string, which can get parsed
+    while what the f-string is in still is) as if it weren't in any of the items of disable_inside, disable_outside, or
+    disable_unbracketed_inside that what's being parsed is in."""
+    old_levels = [(manager, manager.level) for manager in DisableInsideItemManager.all_managers if manager.level]
+    old_depths = [(manager, manager.depth) for manager in DisableUnbracketedInsideManager.all_managers if manager.depth is not None]
+    if not old_levels and not old_depths:
+        yield
+        return
+    for manager, _ in old_levels:
+        manager.level = 0
+    for manager, _ in old_depths:
+        manager.depth = None
+    # (being inside of one of them again has to change the packrat context)
+    if SUPPORTS_PACKRAT_CONTEXT:
+        old_packrat_context = ParserElement.packrat_context
+        set_packrat_context(frozenset(
+            identifier for identifier in old_packrat_context
+            if (identifier[0] if isinstance(identifier, tuple) else identifier) not in disabling_identifiers
+        ))
+    try:
+        yield
+    finally:
+        for manager, level in old_levels:
+            manager.level = level
+        for manager, depth in old_depths:
+            manager.depth = depth
+        if SUPPORTS_PACKRAT_CONTEXT:
+            set_packrat_context(old_packrat_context)
 
 
 def disable_outside(item, *elems):
