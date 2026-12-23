@@ -3347,6 +3347,10 @@ For the operator functions
 (<<)
 (>>)
 (@)
+(<)
+(<=)
+(>)
+(>=)
 ```
 the resulting `Protocol` is
 ```coconut
@@ -3371,6 +3375,13 @@ class SupportsInv[T, V](Protocol):
     def __invert__(self: T) -> V:
         raise NotImplementedError(...)
 ```
+
+For anything that can be sorted, use `(<)`, which is all that `sorted` needs (type checkers accept it for `min` and `max` too), as in
+```coconut
+def smallest[T <: (<)](xs: T[]) -> T = min(xs)
+def sort_on[T, K <: (<)](xs: T$[], key: T -> K) -> list[T] = sorted(xs, key=key)
+```
+where `smallest([2, 1])` and `smallest(["b", "a"])` are fine, but `smallest([1, None])` is a type error.
 
 ##### `List` vs. `Sequence`
 

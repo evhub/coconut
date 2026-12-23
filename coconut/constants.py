@@ -608,6 +608,10 @@ op_func_protocols = {
     "rshift": "_coconut_SupportsRshift",
     "matmul": "_coconut_SupportsMatmul",
     "inv": "_coconut_SupportsInv",
+    "lt": "_coconut_SupportsLt",
+    "le": "_coconut_SupportsLe",
+    "gt": "_coconut_SupportsGt",
+    "ge": "_coconut_SupportsGe",
 }
 
 allow_explicit_keyword_vars = (

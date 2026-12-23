@@ -4895,6 +4895,42 @@ class _coconut_SupportsInv(_coconut.typing.Protocol):
     """
     def __invert__(self):
         raise _coconut.NotImplementedError("Protocol methods cannot be called at runtime ((~) in a typing context is a Protocol)")
+class _coconut_SupportsLt(_coconut.typing.Protocol):
+    """Coconut (<) Protocol. Equivalent to:
+
+        class SupportsLt[T, U, V](Protocol):
+            def __lt__(self: T, other: U) -> V:
+                raise NotImplementedError(...)
+    """
+    def __lt__(self, other):
+        raise _coconut.NotImplementedError("Protocol methods cannot be called at runtime ((<) in a typing context is a Protocol)")
+class _coconut_SupportsLe(_coconut.typing.Protocol):
+    """Coconut (<=) Protocol. Equivalent to:
+
+        class SupportsLe[T, U, V](Protocol):
+            def __le__(self: T, other: U) -> V:
+                raise NotImplementedError(...)
+    """
+    def __le__(self, other):
+        raise _coconut.NotImplementedError("Protocol methods cannot be called at runtime ((<=) in a typing context is a Protocol)")
+class _coconut_SupportsGt(_coconut.typing.Protocol):
+    """Coconut (>) Protocol. Equivalent to:
+
+        class SupportsGt[T, U, V](Protocol):
+            def __gt__(self: T, other: U) -> V:
+                raise NotImplementedError(...)
+    """
+    def __gt__(self, other):
+        raise _coconut.NotImplementedError("Protocol methods cannot be called at runtime ((>) in a typing context is a Protocol)")
+class _coconut_SupportsGe(_coconut.typing.Protocol):
+    """Coconut (>=) Protocol. Equivalent to:
+
+        class SupportsGe[T, U, V](Protocol):
+            def __ge__(self: T, other: U) -> V:
+                raise NotImplementedError(...)
+    """
+    def __ge__(self, other):
+        raise _coconut.NotImplementedError("Protocol methods cannot be called at runtime ((>=) in a typing context is a Protocol)")
 @_coconut_wraps(_coconut.functools.reduce)
 def reduce(function, iterable, initial=_coconut_sentinel):
     if initial is _coconut_sentinel:

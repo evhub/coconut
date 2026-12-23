@@ -30,6 +30,7 @@ class DefinedLater:
     # (class-level type aliases can use the class's names)
     type InnerList = typing.List[Inner]
     type AddSubMul = (+) &: (-) &: (*)
+    type Compared = (<) &: (<=) &: (>) &: (>=)
     # (including the private ones, whose names Python mangles)
     type InnerPrivate = typing.List[__Private]
     class __Private: pass
@@ -78,6 +79,7 @@ def lazy_type_alias_test() -> bool:
     assert op_protocols_in(any_of(AddSub).__value__) == ["_coconut_SupportsAdd", "_coconut_SupportsMinus"]
     assert op_protocols_in(any_of(AddSubOr).__value__.__args__[0]) == ["_coconut_SupportsAdd", "_coconut_SupportsMinus"]
     assert op_protocols_in(any_of(DefinedLater.AddSubMul).__value__) == ["_coconut_SupportsAdd", "_coconut_SupportsMinus", "_coconut_SupportsMul"]
+    assert op_protocols_in(any_of(DefinedLater.Compared).__value__) == ["_coconut_SupportsLt", "_coconut_SupportsLe", "_coconut_SupportsGt", "_coconut_SupportsGe"]
 
     assert typing.Optional[RecList] == typing.Union[RecList, None] == rec_list | None
     assert pickle.loads(pickle.dumps(RecList)) is RecList
