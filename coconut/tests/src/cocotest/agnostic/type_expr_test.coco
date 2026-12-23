@@ -27,6 +27,9 @@ class Outer:
     # (type checkers don't expect what's in a lambda or comprehension to see the names in the class body that it's in)
     lambda_inner_type: Any = (self) -> type Inner  # type: ignore
     comprehension_inner_types: Any = [type Inner for _ in range(2)]  # type: ignore
+    # (but can see the class that &: needs, which Coconut puts there)
+    lambda_both_type: Any = (self) -> (:type (+) &: (-))
+    comprehension_both_types: Any = [type (t; (+) &: (-)) for t in (int,)]
     lambda_types: Any = (self, x) -> (type x, type Outer)
     stmt_lambda_types: Any = def (self, x: Any) -> (type x, type Outer.Inner)
     comprehension_types: Any = [(type t, type Outer) for t in (int, str)]
@@ -41,6 +44,9 @@ def scope_test() -> bool:
     assert values_of(Outer().stmt_lambda_types(int)) == [int, Outer.Inner]
     assert values_of([Outer().lambda_inner_type()] + Outer.comprehension_inner_types) == [Outer.Inner] * 3
     assert Outer.comprehension_types |> map$(values_of) |> list == [[int, Outer], [str, Outer]]
+    for both_type in (value_of(Outer().lambda_both_type()), value_of(Outer.comprehension_both_types[0]).__args__[1]):
+        both_type_bases = [base.__name__ for base in both_type.__bases__[:2]]
+        assert both_type_bases == ["_coconut_SupportsAdd", "_coconut_SupportsMinus"], both_type_bases
 
     def local_types(param: Any) -> Any:
         local_type: Any = type Local

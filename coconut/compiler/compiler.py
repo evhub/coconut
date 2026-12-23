@@ -17054,6 +17054,12 @@ else:
         self.when_expr_setnames_known(name, contexts, close_over_names)
         # (Pyright doesn't accept an Annotated type that has a typing.Tuple in it for a TypeForm, but does accept one that has a tuple)
         checked_typedef = typedef.replace("_coconut.typing.Tuple[", "_coconut.tuple[")
+        if contexts and scope_kind == "class":
+            # (a lambda or comprehension can't see the names in the class body that it's in, including the ones that Coconut puts
+            #  there, except through the class)
+            cls_context = self.parsing_context["class"][-2 if in_class_bases else -1]
+            for needed_name in needed_names:
+                checked_typedef = re.sub(r"\b" + needed_name + r"\b", cls_context["name_prefix"] + cls_context["name"] + "." + needed_name, checked_typedef)
         return "_coconut.Annotated[" + self.wrap_typedef(checked_typedef, for_py_typedef=False, duplicate=True, always_wrap=True) + ", " + name + "]"
 
     def where_item_handle(self, tokens):
