@@ -5099,6 +5099,23 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
                 # (rather than a condition missing its last operand, as in '(a if a <)')
                 and not any(item.rstrip().endswith(op) for op in operand_ops)
             ):
+                # (a guard inside the parentheses of a pattern, as in 'case (a, b if a < b):')
+                line_start, _ = line_bounds(original, open_index)
+                case_match = re.search(r"(?:^|[^\w.])(case|match)[ \t]*(?:[^\W\d][\w.]*)?\Z", original[line_start:open_index], re.U)
+                if_loc = endpoint - len(item) + list(re.finditer(r"(?<![\w.])if\b", item, re.U))[-1].start()
+                if original[open_index] == "(" and case_match and not in_case_def(original, endpoint):
+                    if case_match.group(1) == "case":
+                        return (
+                            "expected 'else' in conditional expression ('a if cond else b'), or, for a guard, put the 'if' after the pattern"
+                            + " (as in 'case (a, b) if a < b')",
+                            if_loc,
+                        )
+                    if re.match(r"\)[ \t]*(?:in|not[ \t]+in)\b", stripped_after):
+                        return (
+                            "expected 'else' in conditional expression ('a if cond else b'), or, for a guard, put the 'if' after the value"
+                            + " to match (as in 'match (a, b) in x if a < b')",
+                            if_loc,
+                        )
                 return ("expected 'else' in conditional expression ('a if cond else b')", False)
 
     # dict and set literals with both kinds of items
