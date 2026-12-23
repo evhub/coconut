@@ -1934,7 +1934,7 @@ def type_expr_typing_test() -> bool:
 
 
 # what type checkers see in the cases of case defs with type(...) signatures
-data Link(head: int, tail: Optional["Link"])
+data Link(head: int, tail: "Link"?)
 
 case def link_sum:
     type(link: Link?, start: int = ...) -> int
@@ -2033,7 +2033,7 @@ def case_def_typing_test() -> bool:
                 return [x] + xs
         case def bad_result:
             type(x: int) -> str
-            case(0) = x  # type: ignore[return-value]
+            case(0) = 0  # type: ignore[return-value]
             case(x) = x.missing  # type: ignore[attr-defined]
     links = Link(1, Link(2, Link(3, None)))
     assert link_sum(links) == 6 == link_sum(Link(1, None), 5)
