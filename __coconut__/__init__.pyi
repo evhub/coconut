@@ -3043,7 +3043,7 @@ def _coconut_match_fields(
     item: _t.Any,
     cls: _t.Type[__coconut._DefaultedDataType],
     cls_name: _t.Text,
-    num_pos: int,
+    num_pos: _t.Literal[0],
 ) -> _t.Tuple[_t.Any, ...]: ...
 @_t.overload
 def _coconut_match_fields(

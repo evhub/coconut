@@ -1254,6 +1254,16 @@ def default_left_out(d: Defaults) -> int:
             return 1
     return 2
 
+def built_in_fields(x: Expected[int]) -> int:
+    match x:  # PURE
+        case Expected():
+            return 0
+        case Expected(1, None, None):  # NEVER Expected
+            return 1
+        case Expected(1) | Expected(_, ValueError()):
+            return 2
+    return 3
+
 def starred_field_left_out(x: Starred) -> int:
     match x:  # PURE
         case Starred(_) | Starred(_, _):
@@ -1282,7 +1292,7 @@ def left_out_of_object(x: object, y: object | int) -> None:
         case Defaults(5) | Defaults(None, 5) | Expected(5) | Starred(5):
             pass
     match y:  # PURE
-        case Expected(1, 2, 3):
+        case Expected(1, 2, 3):  # NEVER Expected
             pass
         case Defaults(5):
             pass

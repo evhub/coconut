@@ -261,7 +261,7 @@ class _StarredDataType(_t.Protocol):
     """What data types with a starred field look like to type checkers."""
     _coconut_data_starred: bool
 class _DefaultedDataType(_t.Protocol):
-    """What data types with defaults that their constructors don't show look like to type checkers."""
+    """What data types that can be constructed from no arguments, but whose constructors don't show it, look like to type checkers."""
     _coconut_data_defaults: _t.Mapping[int, None]
 _T_data = _t.TypeVar("_T_data", bound=_t.Type[_DataType])
 _T_cls = _t.TypeVar("_T_cls", bound=type)
