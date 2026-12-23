@@ -50,6 +50,7 @@ op_func_symbols = {
     "ge": ">=",
     "eq": "==",
     "ne": "!=",
+    "is_not": "is not",
 }
 
 # Coconut's stubs give these built-ins (and these exceptions, warnings, and protocols) the name _coconut_<name>
@@ -99,6 +100,7 @@ renamed_names = {
     "_coconut_comma_op": "(,)",
     "_coconut_chain_op": "(::)",
     "_coconut_updater": "update section",
+    "_coconut_is_not_none": "(. is not None)",
     "_coconut_lru_cache_wrapper": "_lru_cache_wrapper",
     "_coconut_base_compose": "compose",
     "_coconut_map_using_processes": "process_map",

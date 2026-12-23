@@ -526,7 +526,7 @@ class filter(_builtins.filter[_T]):
     func: _t.Optional[_t.Callable[[_t.Any], _t.Any]]
     iter: _t.Iterable[_t.Any]
     @_t.overload
-    def __new__(cls, function: None, iterable: _t.Iterable[_t.Optional[_T]]) -> filter[_T]: ...
+    def __new__(cls, function: _t.Optional[_coconut_is_not_none], iterable: _t.Iterable[_t.Optional[_T]]) -> filter[_T]: ...
     # (operator sections, e.g. (. > 0) and (0 < .), are never type guards, but their generic __call__ overloads
     #  could match the TypeGuard overloads, which made pyright give e.g. xs |> filter$(. > 0) elements of type Any)
     @_t.overload
@@ -1655,6 +1655,14 @@ class _coconut_complex_partial(_t.Generic[_T]):
     @_t.overload
     def __new__(
         cls,
+        _coconut_func: __coconut.operator._coconut_is_not_func,
+        _coconut_argdict: _t.Dict[_t.Literal[1], None],
+        _coconut_arglen: _t.Literal[2],
+        _coconut_pos_kwargs: _t.Tuple[()],
+        ) -> _coconut_is_not_none: ...
+    @_t.overload
+    def __new__(
+        cls,
         _coconut_func: _OpF,
         _coconut_argdict: _t.Dict[_t.Literal[1], _U],
         _coconut_arglen: _t.Literal[2],
@@ -1672,6 +1680,10 @@ class _coconut_complex_partial(_t.Generic[_T]):
         ) -> _coconut_complex_partial[_T]: ...
     def __call__(self, *args: _t.Any, **kwargs: _t.Any) -> _T: ...
     __name__: str | None = ...
+
+
+class _coconut_is_not_none(_coconut_complex_partial[bool]):
+    """The operator section (. is not None), which filter takes the Nones out of an iterable with."""
 
 
 class _coconut_operator_section(_coconut_complex_partial[_t.Any], _t.Generic[_OpF, _OpB_co]):
@@ -1894,7 +1906,7 @@ class _coconut_map_partial(_coconut_partial_of_func[_Tco]):
 
 class _coconut_filter_partial(_coconut_partial_of_func[_Tco]):
     @_t.overload
-    def __call__(self: _coconut_filter_partial[None], iterable: _t.Iterable[_t.Optional[_T]], /) -> filter[_T]: ...
+    def __call__(self: _coconut_filter_partial[_t.Optional[_coconut_is_not_none]], iterable: _t.Iterable[_t.Optional[_T]], /) -> filter[_T]: ...
     @_t.overload
     def __call__(self: _coconut_filter_partial[_t.Union[_coconut_operator_section[_t.Any, _t.Any], _coconut_left_section[_t.Any, _t.Any]]], iterable: _t.Iterable[_T], /) -> filter[_T]: ...
     @_t.overload

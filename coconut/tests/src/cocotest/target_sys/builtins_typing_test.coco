@@ -637,11 +637,16 @@ def enhanced_builtins_typing_test() -> bool:
         assert_type(f, filter[int])
         assert_type(reversed(f), filter[int])
         assert_type(filter(None, [0, None, 3]), filter[int])
+        # ((. is not None) takes the Nones out for them too)
+        assert_type(filter((. is not None), [0, None, 3]), filter[int])
+        assert_type([1, 0] |> map$(pos_or_none) |> filter$(. is not None) |> list, List[int])
+        assert_type([1, None] |> map$(. is not None) |> list, List[bool])
         assert_type(fmap(show, f), map[str])
         len(f)  # type: ignore[arg-type]
     assert f |> list == [1, 2]
     assert reversed(f) |> list == [2, 1]
     assert filter(None, [0, None, 3]) |> list == [3]
+    assert [0, None, 3] |> filter$(. is not None) |> list == [0, 3]
 
     # enumerate
     e = enumerate(["a", "b"], start=1)

@@ -9249,6 +9249,7 @@ def test_typecheck_messages() -> bool:
         ('Type "(_coconut_obj: Unknown) -> Unknown"', 'Type "(obj: Unknown) -> Unknown"'),
         ('"_coconut_itemgetter_0" and "_coconut_itemgetter_neg_1" and "_coconut_itemgetter[str]"', '"(.[0])" and "(.[-1])" and "itemgetter[str]"'),
         ('Type "_coconut_mul_func" and "_coconut.operator._coconut_minus_func"', 'Type "(*)" and "(-)"'),
+        ('Type "_coconut_is_not_none" and "_coconut.operator._coconut_is_not_func"', 'Type "(. is not None)" and "(is not)"'),
         ('"Overload[(_x: _T@_coconut_comma_op) -> Tuple[_T@_coconut_comma_op]]"', '"Overload[(_x: _T) -> Tuple[_T]]"'),
         ('"_coconut_anon_namedtuple_1a_4b_c2[int, list[str]]" and "_coconut_anon_namedtuple_1x"', '"(a: int, b_c2: list[str])" and "(x)"'),
         ('"_coconut_updater" and "_coconut_frozendict[str, int]" and "__coconut__._coconut_map[int]"', '"update section" and "frozendict[str, int]" and "map[int]"'),
