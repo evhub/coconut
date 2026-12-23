@@ -316,7 +316,7 @@ case def tree_sum:                           # functions of a union are typed ca
     case(Node(*children)) = children |> map$(tree_sum) |> sum
 assert tree_sum(Node(Leaf(1), Node(Leaf(2), Leaf(3)))) == 6
 
-reply = match "say hi".split():              # match expressions: the first matching case gives the value after its =
+reply: str = match "say hi".split():         # match expressions: the first matching case gives the value after its =
     case ["quit"] = "bye"                    #  (after =, after return, or as, or at the end of, a function body or case)
     case ["say", *words] =                   # a case's body can be a block ending in its value
         text = " ".join(words)

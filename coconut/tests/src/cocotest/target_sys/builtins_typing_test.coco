@@ -242,6 +242,27 @@ def star_rest(xs: Tuple[int, ...]) -> List[int]:
             return rest
     return []
 
+# the results of a match expression that's assigned to a variable with a type annotation are inferred based on that type
+class TypedMatchHolder:
+    default: List[str] = match "":
+        case "" = []
+        case s = [s]
+
+def typed_match_types(x: int | str) -> (List[str]; int -> int):
+    strs: List[str] = match x:
+        case int() = []
+        case str(s) = match s:
+            case "" = []
+            case _ = [s]
+    f: int -> int = match strs:
+        case [] = n => (n, n)[0]
+        case _ = n => n * times
+    where:
+        times = 2
+    if TYPE_CHECKING:
+        assert_type(strs, List[str])
+    return strs, f
+
 
 class CodeError(Exception):
     code: int?
@@ -1328,7 +1349,7 @@ def syntax_typing_test() -> bool:
     assert (??)(pos_or_none(-1), 1) == 1
     assert (in)(1, {1}) and (not in)(2, {1})
 
-    # pattern matching (see later_case_total, nested_match_types, nested_match_name, and star_rest)
+    # pattern matching (see later_case_total, nested_match_types, nested_match_name, typed_match_types, and star_rest)
     assert later_case_total((1,)) == 1
     assert later_case_total((1, 2)) == 3
     assert later_case_total((1, 2, 3, 4)) == 7
@@ -1336,6 +1357,8 @@ def syntax_typing_test() -> bool:
     assert star_rest((1, 2, 3)) == [2, 3]
     assert nested_match_types([7], "ab") == 9 and nested_match_types([1], 5) == 2
     assert nested_match_name([7]) == "7" and nested_match_name([0]) == "none"
+    assert typed_match_types("a")[0] == ["a"] and typed_match_types(1)[1](3) == 3 and typed_match_types("a")[1](3) == 6
+    assert TypedMatchHolder.default == []
 
     # except clauses with guards
     for guarded_err, guarded_result in (

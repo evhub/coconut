@@ -1522,7 +1522,9 @@ duplicate data field 'x' (line 1)
         ("f = y => match y:\n    case 1 = 2", 1),
         ("x = f(a={1: 2}, b=match y:\n    case 1 = 2\n)", 1),
         ("x += match y:\n    case 1 = 2", 1),
-        ("x: int = match y:\n    case 1 = 2", 1),
+        ("x: int = 1 + match y:\n    case 1 = 2", 1),
+        ("x: int = (match y:\n    case 1 = 2)", 1),
+        ("x: match y:\n    case 1 = 2", 1),
         ("x = z = match y:\n    case 1 = 2", 1),
         ("def f(y):\n    if y:\n        yield match y:\n            case 1 = 2", 3),
         ("x = match y:\n    case 1 = 2 * match y:\n        case 1 = 2", 2),
@@ -1535,8 +1537,16 @@ duplicate data field 'x' (line 1)
             assert larger_err.args[1][larger_err.args[2]:].startswith("match y:"), larger_err.args
         else:
             assert False, larger_code
+    # (which isn't what to say about one that's in the right place when something else is wrong)
+    for larger_code in ("x = match [1, , y]:\n    case 1 = 2", "x: int = match [1, , y]:\n    case 1 = 2"):
+        assert_raises(-> parse_with_state(larger_code), CoconutParseError, err_has="expected an expression between ',' and ',' (line 1)")
     for pattern_code in ('{"a": x} = match y:\n    case 1 = 2', "[x] + xs = match y:\n    case 1 = 2", "Point(x, z) = match y:\n    case 1 = 2"):
         assert_raises(-> parse_with_state(pattern_code), CoconutParseError, err_has="a match expression can't be assigned to a pattern, so assign it to a variable first (line 1)")
+    # (what one is assigned to is only evaluated once, after its value, with or without a type annotation)
+    for annotation in ("", ": str"):
+        match_target_vars: dict = {}
+        exec(parse("ran = []\ndef record(x) =\n    ran.append(x)\n    x\nclass Obj\nobj = Obj()\n[obj][record(0)].attr" + annotation + " = match record(1):\n    case 1 = record('one')\n    case _ = record('other')\n", "exec"), match_target_vars)
+        assert match_target_vars["ran"] == [1, "one", 0] and match_target_vars["obj"].attr == "one", (annotation, match_target_vars["ran"])
     assert_raises(-> parse_with_state("x = match y\n    case 1 = 2"), CoconutParseError, err_has="expected ':' (line 1)")
     assert_raises(-> parse_with_state("x = match y: case 1 = 2"), CoconutParseError)
     # match expression cases must end in an expression
@@ -8544,6 +8554,7 @@ def test_formatter() -> bool:
         ("def f(x):\n    return match x:\n        case 1: 2\n        case _ = 3\n", "def f(x):\n    return match x:\n        case 1 = 2\n        case _ = 3\n"),
         ("case def f:\n    case(x) = match x:\n        case 1: 2\n        case _: 3\n", "case def f:\n    case(x) = match x:\n        case 1 = 2\n        case _ = 3\n"),
         ("match def f(x) = match x:\n    case 1: 2\n    case _: 3\n", "match def f(x) = match x:\n    case 1 = 2\n    case _ = 3\n"),
+        ("x:List[int]=match y:\n    case 1: []\n    else: [2]\n", "x: List[int] = match y:\n    case 1 = []\n    case _ = [2]\n"),
         #  (including when it's in a case of another one, and when it has a where block)
         ("x = match y:\n  case 1 = match z:\n    case 2: 3\n    else: 4\n  case 2 =\n    a = 1\n    match z:\n      case 1: a+b\n    where :\n      b=1\nwhere:\n  z=1\n", "x = match y:\n    case 1 = match z:\n        case 2 = 3\n        case _ = 4\n    case 2 =\n        a = 1\n        match z:\n            case 1 = a + b\n        where:\n            b = 1\nwhere:\n    z = 1\n"),
         ("def f(x) =\n    match x:\n        case 1: match y:\n            case 2: z\n    # comment\n    where:\n        y = z = 1\n", "def f(x) =\n    match x:\n        case 1 = match y:\n            case 2 = z\n    # comment\n    where:\n        y = z = 1\n"),

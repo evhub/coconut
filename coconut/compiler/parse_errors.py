@@ -881,9 +881,9 @@ def misplaced_match_expr_message(original, loc):
             if (
                 before in ("", "return")
                 or ":" in targets and block_keyword_of(before) is not None
-                or plain_assign_eq_re.search(before + " ", len(before) - 1) and not plain_assign_eq_re.search(targets) and ":" not in targets
+                or plain_assign_eq_re.search(before + " ", len(before) - 1) and not plain_assign_eq_re.search(targets) and not re.match(r"lambda\b", before)
             ):
-                if before.endswith("=") and block_keyword_of(before) is None and only_in_pattern_re.match(targets):
+                if before.endswith("=") and ":" not in targets and block_keyword_of(before) is None and only_in_pattern_re.match(targets):
                     return ("a match expression can't be assigned to a pattern, so assign it to a variable first", match_start)
                 continue
         return (

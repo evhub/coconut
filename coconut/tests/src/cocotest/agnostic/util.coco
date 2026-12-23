@@ -1653,6 +1653,12 @@ class xy:
 def take_xy(xy: X &: Y) -> (str; str) =
     xy.x, xy.y
 
+def split_xy(s: str) -> (str; str) =
+    both: X &: Y = match s.split("="):
+        case [x, y] = xy(x, y)
+        case _ = xy(s, "")
+    take_xy(both)
+
 
 # Enhanced Pattern-Matching
 
@@ -3292,6 +3298,27 @@ class MatchExprKind:
         case int() = "int"
         case str() = "str"
         case _ = "other"
+
+# (one that's assigned to a variable with a type annotation has to give that type in every case)
+
+typed_match_count: int = match [1, 2]:
+    case [] = 0
+    case xs = len(xs) + typed_match_extra
+where:
+    typed_match_extra = 1
+
+class TypedMatchExpr:
+    kind: str = "a"
+    name: str? = match kind:
+        case "a" = kind + "!"
+        case _ = None
+    val: float
+    def __init__(self, val: int | str) -> None:
+        self.val: float = match val:
+            case int(n) = n
+            case str(s) =
+                n = float(s)
+                n / 2
 
 # (the block of an assignment function can end with a match expression, which is what it returns)
 

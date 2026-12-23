@@ -1670,6 +1670,7 @@ class Compiler(Grammar, CompilerSettings):
         cls.await_expr <<= attach(cls.await_expr_ref, cls.method("await_expr_handle"))
         cls.cases_stmt <<= attach(cls.cases_stmt_ref, cls.method("cases_stmt_handle"))
         cls.assign_match_expr_stmt <<= attach(cls.assign_match_expr_stmt_ref, cls.method("assign_match_expr_stmt_handle"))
+        cls.typed_assign_match_expr_stmt <<= attach(cls.typed_assign_match_expr_stmt_ref, cls.method("typed_assign_match_expr_stmt_handle"))
         cls.return_match_expr <<= attach(cls.return_match_expr_ref, cls.method("return_match_expr_handle"))
         # (every kind of statement that can have decorators tries to parse them in its own parsing contexts)
         cls.decorators <<= handle_and_manage(
@@ -13382,6 +13383,19 @@ def {builder_name}({builder_params}):
                 #  go on the same line as their names, since MyPy 2.5 ignores the type comment of '*\nargs')
                 return non_syntactic_newline + stars + varname + default + comma + self.wrap_type_comment(typedef, add_newline=True)
 
+    def type_checking_declaration(self, name, typedef):
+        """Declare the type of the given name in a way that only type checkers see."""
+        return handle_indentation(
+            '''
+if TYPE_CHECKING:
+    {name} = {ellipsis}{comment}
+            ''',
+        ).format(
+            name=name,
+            ellipsis=self.any_type_ellipsis(),
+            comment=self.wrap_type_comment(typedef),
+        )
+
     def typed_assign_stmt_handle(self, tokens):
         """Process Python 3.6 variable type annotations."""
         if len(tokens) == 2:
@@ -13406,16 +13420,7 @@ def {builder_name}({builder_params}):
                 # an annotation without a value doesn't assign anything (so, e.g., a dataclass or NamedTuple field
                 #  annotated that way has no default, and self.x: int doesn't set self.x), so only type checkers
                 #  see the assignment that the type comment needs
-                out = handle_indentation(
-                    '''
-if TYPE_CHECKING:
-    {name} = {ellipsis}{comment}
-                    ''',
-                ).format(
-                    name=name,
-                    ellipsis=self.any_type_ellipsis(),
-                    comment=self.wrap_type_comment(typedef),
-                )
+                out = self.type_checking_declaration(name, typedef)
             # (functions don't evaluate or store the annotations of their variables)
             if stores_annotation and self.annotation_scope_kind() != "function":
                 out += "\n" + handle_indentation(
@@ -13921,10 +13926,10 @@ __annotations__["{name}"] = {annotation}
                 nested += self.nested_match_exprs(nested[-1])
         return nested
 
-    def match_expr_handle(self, original, loc, set_result, tokens, outer_where_names=None, final_stmt=""):
+    def match_expr_handle(self, original, loc, set_result, tokens, outer_where_names=None, first_stmt="", final_stmt=""):
         """Compile a match expression into a case block that does set_result (an assignment or a return) on the result of whichever
-        case matches, followed by final_stmt. If it's the result of a case of another match expression, outer_where_names are the
-        names that the where blocks of the match expressions that it's in bind."""
+        case matches, after first_stmt and followed by final_stmt. If it's the result of a case of another match expression, outer_where_names
+        are the names that the where blocks of the match expressions that it's in bind."""
         item, cases, default, where = self.split_match_expr_tokens(tokens)
         nested = outer_where_names is not None
         where_names = (outer_where_names or ()) + (() if where is None else tuple(where[0].split()))
@@ -13965,7 +13970,7 @@ __annotations__["{name}"] = {annotation}
         ]
         first_line = match_var + " = " + assignable_namedexpr(item) + "\n"
         # (if there's code before this that isn't on the lines before it)
-        if nested or where is not None:
+        if nested or where is not None or first_stmt:
             first_line = self.mark_lines_with_ln(first_line, lineno(loc, original))
         out = (
             first_line
@@ -13993,13 +13998,15 @@ __annotations__["{name}"] = {annotation}
             out += self.pattern_error(original, loc, match_var, None if returns else check_var, ln_marker=self.wrap_loc(original, loc))
             out = self.back_to_last_line_number(out, original, loc)
 
+        if first_stmt:
+            first_stmt = self.mark_lines_with_ln(first_stmt, lineno(loc, original))
         if final_stmt:
             final_stmt = self.back_to_last_line_number(self.mark_lines_with_ln(final_stmt, lineno(loc, original)), original, loc, code_before=out)
         if where is not None:
             where_init = "".join(where[1:])
             out = self.back_to_last_line_number(out, original, loc, code_before=where_init)
-            return self.add_where_block(original, loc, where[0].split(), where_init, final_stmt, value_code=out)
-        return out + final_stmt
+            return first_stmt + self.add_where_block(original, loc, where[0].split(), where_init, final_stmt, value_code=out)
+        return first_stmt + out + final_stmt
 
     def back_to_last_line_number(self, code, original, loc, code_before=""):
         """Add a line after the given code that goes back to its last line number (including that of code_before, which comes before it).
@@ -14023,6 +14030,58 @@ __annotations__["{name}"] = {annotation}
             result_var = self.get_temp_var("match_result", loc)
             lhs, final_stmt = result_var, lhs + " = " + result_var + "\n"
         return self.match_expr_handle(original, loc, lhs + " = ", match_tokens, final_stmt=final_stmt)
+
+    # (what in an annotation is about the variable rather than its type, which can go around its type)
+    type_qualifier_regex = lazy_compile_regex(r"(?:[\w.]+\.)?(?:Final|ClassVar|InitVar)(?:\[(.*)\])?\Z", re.S)
+
+    def with_code_before_already_added(self, code):
+        """Get the given code such that any code that it needs before it, which is already there, doesn't get added again."""
+        self.compile_add_code_before_regexes()
+        for name, _ in self.add_code_before_in_line_order(code):
+            marker = self.add_code_before_marker_with_replacement(name, "", add_spaces=False)
+            self.add_code_before_already_added.add(marker)
+            code = self.add_code_before_regexes[name].sub(marker, code)
+        return code
+
+    def typed_assign_match_expr_stmt_handle(self, original, loc, tokens):
+        """Process <lhs>: <type> = match <value>: ... match expressions.
+
+        The cases assign to a variable that has the given type for type checkers, so that they check each case's result
+        against it, and then <lhs>: <type> = <variable> does exactly what it would for any other value (and is the only
+        assignment to <lhs>, which might be Final)."""
+        name, typedef = tokens[:2]
+        result_var = self.get_temp_var("match_result", loc)
+
+        result_type = typedef
+        while result_type:
+            qualifier_match = self.type_qualifier_regex.match(result_type)
+            if not qualifier_match:
+                break
+            result_type = qualifier_match.group(1)
+        # (without a type, as in x: Final = ..., type checkers infer it from the results)
+        if not result_type:
+            declaration = ""
+        # (functions don't evaluate the annotations of their variables)
+        elif self.target_info >= (3, 6) and self.annotation_scope_kind() == "function":
+            declaration = result_var + ": " + self.wrap_typedef(result_type, for_py_typedef=True) + "\n"
+        # (in a class, an annotation would make it a field of a dataclass for type checkers, which a type comment doesn't)
+        else:
+            # (any code that the type needs, such as the class for a &:, isn't only for type checkers here (see wrap_typedef))
+            code_before = ""
+            if self.no_wrap or self.target_info >= (3, 7):
+                _, code_names, code_to_add = self.reformat_without_adding_code_before(result_type, ignore_errors=False)
+                if code_names:
+                    code_before = self.add_code_before_marker_with_replacement("", "\n".join(code_to_add), ignore_names=code_names)
+                    result_type = self.with_code_before_already_added(result_type)
+            declaration = self.type_checking_declaration(result_var, result_type).replace("if TYPE_CHECKING:", "if TYPE_CHECKING:" + code_before, 1) + "\n"
+        if declaration:
+            typedef = self.with_code_before_already_added(typedef)
+
+        return self.match_expr_handle(
+            original, loc, result_var + " = ", tokens[2:],
+            first_stmt=declaration,
+            final_stmt=self.typed_assign_stmt_handle([name, typedef, result_var]) + "\n",
+        )
 
     def return_match_expr_handle(self, original, loc, tokens):
         """Process return match <value>: ... match expressions (also used for def f(...) = match <value>: ...)."""

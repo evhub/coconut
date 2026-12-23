@@ -2151,6 +2151,7 @@ Since its cases give values rather than run statements, only a `match` expressio
 
 `match` expressions can only be used as an entire value, specifically:
 - as the right-hand side of an assignment (`<var> = match <value>:`, where `<var>` can be any assignment target, such as `a, b` or `obj.attr`),
+- as the right-hand side of an assignment with a type annotation (`<var>: <type> = match <value>:`, which means the same as for any other value, except that type checkers check the result of each case against `<type>`),
 - after `return` (`return match <value>:`),
 - as the body of an [assignment function](#assignment-functions) (`def <name>(<args>) = match <value>:`, including [pattern-matching](#pattern-matching-functions) and [`case`](#case-functions) functions), or as the last thing in the block of one, in place of its final `<expr>`, which lets a docstring or other statements come first:
   ```coconut
@@ -2168,7 +2169,7 @@ Thus, a `match` expression can't be used inside of a larger expression, in the a
 
 A `where:` on a line of its own right after a `match` expression, at the same indentation as the line that its `match` is on (which, for the result of a case, is the line of that case), means the same as [`where`](#where) after any other statement: `<body>` is executed first, before `<value>` is evaluated, and any new variables defined in it are available _only_ in the `match` expression, including in its patterns, guards, and results. If a case's pattern binds the same name as `<body>` does, the name refers to what the pattern bound in that case, and to the variable from `<body>` in the others.
 
-A `match` expression compiles to a normal `case` block that assigns (or returns) the result in each case, so it has no runtime overhead and type checkers infer its type from the types of the results of its cases, however deeply `match` expressions are nested. It also gets the same [exhaustiveness checking](#exhaustiveness-checking) as any other `case` block: a `match` expression on a [`union`](#union) that doesn't handle every variant is a type error, and in [`--pure`](#pure-mode) mode, every `match` expression must be total. A final unguarded catch-all case such as `case _ = <expr>` always makes a `match` expression total.
+A `match` expression compiles to a normal `case` block that assigns (or returns) the result in each case, so it has no runtime overhead and type checkers infer its type from the types of the results of its cases, however deeply `match` expressions are nested (unless it's assigned to something with a type annotation, in which case they report each result that doesn't have that type). It also gets the same [exhaustiveness checking](#exhaustiveness-checking) as any other `case` block: a `match` expression on a [`union`](#union) that doesn't handle every variant is a type error, and in [`--pure`](#pure-mode) mode, every `match` expression must be total. A final unguarded catch-all case such as `case _ = <expr>` always makes a `match` expression total.
 
 ##### Example
 
@@ -2187,7 +2188,7 @@ def area(shape: Shape) -> float = match shape:
     case Rect(w, h) = w * h
 
 def respond(command: str) -> str:
-    reply = match command.split():
+    reply: str = match command.split():
         case ["quit"] | ["exit"] = "Goodbye!"
         case ["say", *words] = " ".join(words)
         case _ = "Unknown command"
@@ -2234,6 +2235,7 @@ def area(shape: Shape) -> float:
     raise MatchError(shape)
 
 def respond(command: str) -> str:
+    reply: str
     match command.split():
         case ["quit"] | ["exit"]:
             reply = "Goodbye!"

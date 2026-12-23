@@ -2228,10 +2228,11 @@ class Grammar(object):
         )
         simple_assignlist <<= itemlist(simple_assignlist_item, comma, suppress_trailing=False)
         typed_assign_stmt = Forward()
+        # (keeping any parentheses, since e.g. (x): int doesn't make x a local variable)
+        typed_assign_target = condense(lparen + simple_assign + rparen) | simple_assign
         typed_assign_stmt_ref = (
             # with assignment value, use simple_assign
-            #  (keeping any parentheses, since e.g. (x): int doesn't make x a local variable)
-            (condense(lparen + simple_assign + rparen) | simple_assign) + colon.suppress() + typedef_test + equals.suppress() + test_expr
+            typed_assign_target + colon.suppress() + typedef_test + equals.suppress() + test_expr
             # bare annotation, use unsafe_simple_assign
             | (condense(lparen + unsafe_simple_assign + rparen) | unsafe_simple_assign) + colon.suppress() + typedef_test
         )
@@ -3405,7 +3406,7 @@ class Grammar(object):
         #         <result expr>
         # [where:
         #     <stmts>]
-        # (only allowed as <lhs> = match ..., return match ..., def f(...) = match ..., the end of the block of
+        # (only allowed as <lhs>[: <type>] = match ..., return match ..., def f(...) = match ..., the end of the block of
         #  def f(...) = <block>, or the result of a case of another match expression or the end of that case's block)
         # (the result's newline is kept separate, since it can contain comments that need to
         #  go after any type: ignore comment added to the result by the exhaustiveness check)
@@ -3478,6 +3479,8 @@ class Grammar(object):
         )
         assign_match_expr_stmt = Forward()
         assign_match_expr_stmt_ref = Group(assignlist) + equals.suppress() + match_expr_tokens
+        typed_assign_match_expr_stmt = Forward()
+        typed_assign_match_expr_stmt_ref = typed_assign_target + colon.suppress() + typedef_test + equals.suppress() + match_expr_tokens
         return_match_expr = Forward()
         return_match_expr_ref = match_expr_tokens
         return_match_expr_stmt = keyword("return").suppress() + return_match_expr
@@ -3993,6 +3996,7 @@ class Grammar(object):
             # match expressions must come before where statements, since
             #  where statements would greedily parse match as a name
             | assign_match_expr_stmt  # lhs = match <value>: <cases with results>
+            | typed_assign_match_expr_stmt  # lhs: <type> = match <value>: <cases with results>
             | return_match_expr_stmt  # return match <value>: <cases with results>
             | where_stmt  # slows down parsing when put before simple_stmt
             | block_where_stmt  # lhs = where: <body with last stmt as result>

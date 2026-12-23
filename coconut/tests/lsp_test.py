@@ -1580,6 +1580,7 @@ def test_docs():
     assert docs.operator_at("f$(x)", 1)[0] == "$"
     assert docs.keyword_entry("match def f(x) = x", 0, 5) == "match def"
     assert docs.keyword_entry("y = match x:", 4, 9) == "match expression"
+    assert docs.keyword_entry("y: List[int] = match x:", 15, 20) == "match expression"
     assert docs.keyword_entry("    return match x:", 11, 16) == "match expression"
     assert docs.keyword_entry("def f(x) = match x:", 11, 16) == "match expression"
     assert docs.keyword_entry("match x:", 0, 5) == "match"
