@@ -532,6 +532,55 @@ class CaseRenamer(Renamer):
         return self.is_root_var(use) and self.has_var(self.get_root(use), use.name) or self.is_leaked_var(use)
 
 
+class CheckedCaseRenamer(Renamer):
+    """Renames the variables of one case of a typed case def in the code that type checkers check it with, where all of the
+    cases are in one function that has the parameters of a type signature (see coconut/compiler/case_checks.py)."""
+
+    def __init__(self, comp, names):
+        super(CheckedCaseRenamer, self).__init__(comp, names)
+        self.root = Scope("root")
+        # {the number of each use in a guard}
+        self.guard_uses = set()
+
+    def add_code(self, code, is_guard=False):
+        """Add a piece of the code of the case, returning its tokens."""
+        uses_start = len(self.uses)
+        toks = self.go_through(code, self.root)
+        if is_guard:
+            self.guard_uses.update(range(uses_start, len(self.uses)))
+        return toks
+
+    def names_used(self):
+        """Get the names that the code so far uses something outside of itself for."""
+        return set(use.name for use in self.uses if self.is_root_var(use) and (use.name not in self.root.bound or use.name in self.root.declared))
+
+    def hoist_declarations(self):
+        """Remove any global and nonlocal statements for the whole case, returning (name, "global" or "nonlocal") for each name
+        in them."""
+        declared = []
+        for scope, stmt_toks in self.declaration_stmts:
+            if scope is self.root:
+                declared += [(tok.text, stmt_toks[0].text) for tok in stmt_toks[1:] if tok.kind == NAME]
+                stmt_toks[0].text = "pass"
+                for tok in stmt_toks[1:]:
+                    tok.text = ""
+        return declared
+
+    def rename(self, new_names, guard_names, tok_lists):
+        """Rename the case's variables with the given names (which guard_names takes precedence over in guards), returning the
+        new code for each of the given lists of tokens."""
+        self.rename_uses(lambda use: use.num in self.guard_uses and self.is_case_var(use), guard_names)
+        self.rename_uses(
+            lambda use: not (use.num in self.guard_uses and use.name in guard_names) and self.is_case_var(use),
+            new_names,
+        )
+        return [join_toks(toks) for toks in tok_lists]
+
+    def is_case_var(self, use):
+        """Determine whether the given use of a name refers to a variable of the case."""
+        return self.is_root_var(use) or self.is_leaked_var(use)
+
+
 class ClassBodyRenamer(Renamer):
     """Renames what the names that code in a class body uses refer to, so that it can use what the names are outside of the
     class."""

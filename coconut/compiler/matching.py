@@ -685,6 +685,7 @@ class Matcher(object):
         "names_declaration",
         "match_depth",
         "include_type_checking_shadow",
+        "hidden_from_all_type_checkers",
         "shares_subject",
         "type_checking_setup",
         "type_checking_decls",
@@ -781,6 +782,8 @@ class Matcher(object):
         self.is_child = False
         # (False if whoever uses this matcher shows type checkers type_checking_shadow_stmts itself)
         self.include_type_checking_shadow = True
+        # (whether type checkers don't see any of the code of this matcher, so that none of it has to be for them)
+        self.hidden_from_all_type_checkers = False
         # (whether what this matcher matches gets matched again after it, as by the later cases of a match or case def, so
         #  that its type checking shadow mustn't narrow it; see type_checking_shadow_stmts)
         self.shares_subject = False
@@ -3693,7 +3696,7 @@ if not {check_var} and not TYPE_CHECKING and {old_var} is not _coconut_sentinel:
             out.append("if " + self.check_var + ":\n" + openindent + "".join(name_set_code) + (closeindent if body is None else ""))
 
         # show type checkers more precise types for the names bound at the top level
-        if not self.is_child and self.include_type_checking_shadow:
+        if not self.is_child and self.include_type_checking_shadow and not self.hidden_from_all_type_checkers:
             out.append(self.type_checking_shadow())
 
         # handle guards
@@ -3768,7 +3771,7 @@ if {check_var} and not TYPE_CHECKING and ({old_rule_conds}):
             if self.guards:
                 out.append("else:\n" + openindent + self.check_var + " = False\n" + closeindent * 2)
 
-        if not self.is_child:
+        if not self.is_child and not self.hidden_from_all_type_checkers:
             type_checking_lines = self.type_checking_setup + self.all_type_checking_decls()
             # (MyPy first sees the names declared with the types the shadow gives them, if they're declared here)
             declarations = self.names_declaration
