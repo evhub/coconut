@@ -10,7 +10,7 @@ Authors: Evan Hubinger, Claude
 License: Apache 2.0
 Description: Rewrites type checkers' messages about compiled Coconut code so that they
 talk about what the Coconut code says rather than the internals it compiles to (e.g.
-"(. + int)" rather than "_coconut_operator_section[_coconut_add_func, int]"). Other than
+"(. + int)" rather than "_coconut_add_right_section[int]"). Other than
 coconut.root, it uses only the standard library, so that other tools (e.g. editor plugins) can copy it.
 """
 
@@ -91,6 +91,7 @@ builtin_names = (
 renamed_names = {
     "_coconut_partial": "partial",
     "_coconut_complex_partial": "partial",
+    "_coconut_complex_partial_of": "partial",
     "_coconut_lambda_partial": "partial",
     "_coconut_builtin_partial": "partial",
     "_coconut_map_partial": "partial",
@@ -120,7 +121,9 @@ internal_module_regex = re.compile(r"(?<![\w.])(?:__coconut__|__coconut|_coconut
 #  and MyPy's names for the NamedTuple bases of data types include their position (e.g. Point@base1)
 internal_scope_regex = re.compile(r"(?<![\w.])(\w+)@(?:_coconut\w*|base\d+)\b")
 
-section_regex = re.compile(r"(?<![\w.])_coconut_(operator|left)_section\[")
+section_regex = re.compile(r"(?<![\w.])_coconut_(\w+?)_(right|left)_section\[")
+# (as in the stubs of versions of Coconut before each operator had its own classes for its sections)
+old_section_regex = re.compile(r"(?<![\w.])_coconut_(operator|left)_section\[")
 itemgetter_regex = re.compile(r"(?<![\w.])_coconut_itemgetter_(neg_)?(\d+)\b")
 op_func_regex = re.compile(r"(?<![\w.])_coconut_(\w+?)_func\b")
 anon_namedtuple_regex = re.compile(r"(?<![\w.])_coconut_anon_namedtuple((?:_\d+\w+?)+)(?=\W|$)(\[)?")
@@ -382,6 +385,17 @@ def rewrite_generics(message, regex, render):
 
 
 def render_section(match, type_args):
+    """Render an operator section type like _coconut_add_right_section[int] as (. + int)."""
+    if len(type_args) != 1 or match.group(1) not in op_func_symbols:
+        return None
+    op = op_func_symbols[match.group(1)]
+    if match.group(2) == "left":
+        return "(" + type_args[0] + " " + op + " .)"
+    else:
+        return "(. " + op + " " + type_args[0] + ")"
+
+
+def render_old_section(match, type_args):
     """Render an operator section type like _coconut_operator_section[_coconut_add_func, int] as (. + int)."""
     if len(type_args) != 2:
         return None
@@ -509,6 +523,7 @@ def clean_message(message):
     message = internal_module_regex.sub("", message)
     message = internal_scope_regex.sub(r"\1", message)
     message = rewrite_generics(message, section_regex, render_section)
+    message = rewrite_generics(message, old_section_regex, render_old_section)
     message = rewrite_anon_namedtuples(message)
     message = itemgetter_regex.sub(lambda m: "(.[" + ("-" if m.group(1) else "") + m.group(2) + "])", message)
     message = op_func_regex.sub(lambda m: "(" + op_func_symbols[m.group(1)] + ")" if m.group(1) in op_func_symbols else m.group(0), message)

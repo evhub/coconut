@@ -5663,6 +5663,28 @@ class TestShell(unittest.TestCase):
             finally:
                 shutil.rmtree(messages_dir)
 
+        def test_pyright_node_options(self):
+            pyright_dir = tempfile.mkdtemp()
+            try:
+                pyright_coco = os.path.join(pyright_dir, "node_options_test.coco")
+                with open(pyright_coco, "w") as pyright_file:
+                    pyright_file.write("x: str = 1\n")
+                # Pyright should still run when Node doesn't allow the options that Coconut gives it, as old versions might not
+                bad_options_script = "; ".join([
+                    "import sys",
+                    "import coconut.command.command as command_module",
+                    "command_module.pyright_node_options = ('--coconut-test-not-an-option',)",
+                    "command_module.Command().cmd(sys.argv[1:], interact=False)",
+                ])
+                stdout, stderr, retcode = call_output(
+                    [sys.executable, "-c", bad_options_script, pyright_coco, "--force", "--no-cache", "--target", "sys", "--pyright"],
+                    color=False,
+                )
+                output = "".join(stdout + stderr)
+                assert retcode == 1 and "node_options_test.coco:1: error:" in output, (retcode, output)
+            finally:
+                shutil.rmtree(pyright_dir)
+
         def test_pyright_match_funcs(self):
             pyright_dir = tempfile.mkdtemp()
             try:

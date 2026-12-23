@@ -88,6 +88,7 @@ from coconut.constants import (
     coconut_sys_kwargs,
     interpreter_uses_incremental,
     pyright_config_file,
+    pyright_node_options,
     tabideal,
 )
 from coconut.util import (
@@ -1560,7 +1561,7 @@ class Command(object):
                 logger.warn("Pyright can't type check Python 2 code; skipping --pyright for --target " + self.settings.target)
             elif paths:
                 try:
-                    from pyright import run as pyright_run
+                    import pyright  # NOQA
                 except ImportError:
                     raise CoconutException(
                         "coconut --pyright requires Pyright",
@@ -1569,7 +1570,7 @@ class Command(object):
                 project_file = self.make_pyright_project_file(paths)
                 try:
                     args = ["--project", project_file, "--pythonversion", self.type_checking_version, "--outputjson"] + list(paths)
-                    result = pyright_run(*args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True)
+                    result = self.run_pyright(args)
                 finally:
                     os.remove(project_file)
                 logger.log("[Pyright:out]", result.stdout)
@@ -1612,6 +1613,21 @@ class Command(object):
                             self.register_exit_code(errmsg="Pyright error")
                         else:
                             logger.print(msg)
+
+    def run_pyright(self, args):
+        """Run Pyright with the given arguments, adding pyright_node_options to the options that the environment gives to Node."""
+        from pyright import run as pyright_run
+        run_args = dict(stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True)
+        user_options = os.environ.get("NODE_OPTIONS", "")
+        new_options = [option for option in pyright_node_options if option.split("=")[0] not in user_options.replace("_", "-")]
+        if new_options:
+            env = os.environ.copy()
+            env["NODE_OPTIONS"] = " ".join(([user_options] if user_options else []) + new_options)
+            result = pyright_run(*args, env=env, **run_args)
+            # (older versions of Node refuse to start when NODE_OPTIONS has any options that they don't allow there)
+            if not (result.returncode and "NODE_OPTIONS" in result.stderr):
+                return result
+        return pyright_run(*args, **run_args)
 
     def make_pyright_project_file(self, paths):
         """Write a Pyright configuration file for type checking the given paths.

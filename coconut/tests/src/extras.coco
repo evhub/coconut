@@ -9578,6 +9578,11 @@ def test_typecheck_messages() -> bool:
             'Type "(. + int)" is not assignable to declared type "int"\n  "(. + int)" is not assignable to "int"',
         ),
         ('"_coconut_left_section[_coconut_lt_func, list[int]]"', '"(list[int] < .)"'),
+        (
+            'Type "_coconut_add_right_section[int]" is not assignable to declared type "int"\n  "_coconut_add_right_section[int]" is not assignable to "int"',
+            'Type "(. + int)" is not assignable to declared type "int"\n  "(. + int)" is not assignable to "int"',
+        ),
+        ('"_coconut_lt_left_section[list[int]]" and "_coconut_complex_partial_of[_coconut_minus_right_section[int]]"', '"(list[int] < .)" and "partial[(. - int)]"'),
         ('"_coconut_operator_section[_coconut_contains_func, int]"', '"_coconut_operator_section[_coconut_contains_func, int]"'),
         ('Type "(_coconut_obj: Unknown) -> Unknown"', 'Type "(obj: Unknown) -> Unknown"'),
         ('"_coconut_itemgetter_0" and "_coconut_itemgetter_neg_1" and "_coconut_itemgetter[str]"', '"(.[0])" and "(.[-1])" and "itemgetter[str]"'),

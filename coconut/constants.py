@@ -1263,6 +1263,11 @@ mypy_non_err_infixes = (
 extra_pyright_args = {
     "reportPossiblyUnboundVariable": False,
 }
+# (Pyright keeps the types of everything that it's checked, but most of what it creates only lives for a moment, so with the
+#  little space (16 MB) that Node has for new objects by default, over a third of its time on a large project is garbage collection)
+pyright_node_options = (
+    "--max-semi-space-size=64",
+)
 
 oserror_retcode = 127
 
