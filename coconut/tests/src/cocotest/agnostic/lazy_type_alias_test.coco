@@ -48,6 +48,7 @@ class DefinedLater:
     # (class-level type aliases can use the class's names)
     type InnerList = typing.List[Inner]
     type AddSubMul = (+) &: (-) &: (*)
+    type Compared = (<) &: (<=) &: (>) &: (>=)
     # (including the private ones, whose names Python mangles, as it does those of private attributes)
     type InnerPrivate = typing.List[__Private]
     type InnerPrivateAttr = typing.List[DefinedLater.__Private]
@@ -102,6 +103,7 @@ def lazy_type_alias_test() -> bool:
     assert op_protocols_in(any_of(AddSub).__value__) == ["_coconut_SupportsAdd", "_coconut_SupportsMinus"]
     assert op_protocols_in(any_of(AddSubOr).__value__.__args__[0]) == ["_coconut_SupportsAdd", "_coconut_SupportsMinus"]
     assert op_protocols_in(any_of(DefinedLater.AddSubMul).__value__) == ["_coconut_SupportsAdd", "_coconut_SupportsMinus", "_coconut_SupportsMul"]
+    assert op_protocols_in(any_of(DefinedLater.Compared).__value__) == ["_coconut_SupportsLt", "_coconut_SupportsLe", "_coconut_SupportsGt", "_coconut_SupportsGe"]
 
     for has_xy in (any_of(HasXY).__value__, any_of(HasXYOr).__value__.__args__[0]):
         has_x, has_y = bases_of(has_xy)[:2]
