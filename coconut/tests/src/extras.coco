@@ -7901,7 +7901,7 @@ def doctest_failing_example() -> None:
 
 def test_doctest() -> bool:
     import doctest
-    from coconut.doctest import DocTestFinder, with_coconut_globals
+    from coconut.doctest import DocTestFinder, DocTestParser, with_coconut_globals
     for func, failures, tries in [
         (doctest_example, 0, 7),
         (doctest_failing_example, 2, 2),
@@ -7911,6 +7911,16 @@ def test_doctest() -> bool:
         for test in DocTestFinder().find(func, func.__name__, globs=globs):
             runner.run(test, out=(_ => None))
         assert (runner.failures, runner.tries) == (failures, tries), (func, runner.failures, runner.tries)
+    # the examples can use the module's custom operators
+    op_globs = with_coconut_globals({})
+    exec(parse("operator <&>\noperator then_add\ndef a <&> b = (a, b)\ndef a then_add b = a + b", "exec"), op_globs)
+    op_runner = doctest.DocTestRunner(verbose=False)
+    for op_test in (
+        DocTestParser().get_doctest(">>> 1 <&> 2\n(1, 2)\n>>> reduce((then_add), [1, 2])\n3\n", op_globs, "ops", None, 0),
+        DocTestParser().get_doctest(">>> 1 <&> 2\n", {}, "no_ops", None, 0),
+    ):
+        op_runner.run(op_test, out=(_ => None))
+    assert (op_runner.failures, op_runner.tries) == (1, 3), (op_runner.failures, op_runner.tries)
     return True
 
 

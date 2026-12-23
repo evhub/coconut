@@ -6958,7 +6958,7 @@ from coconut.builtins import process_map
 
 ### `coconut.doctest`
 
-[Doctests](https://docs.python.org/3/library/doctest.html) in Coconut code can be written in Coconut. Python's own `doctest` would run their examples as Python, so instead, run them with `coconut.doctest`, which works the same way as `doctest` but compiles each example as Coconut first (as if it had been typed into the [Coconut interpreter](#usage), such that e.g. a [custom operator](#custom-operators) declared in one example can be used in the examples after it in the same docstring).
+[Doctests](https://docs.python.org/3/library/doctest.html) in Coconut code can be written in Coconut. Python's own `doctest` would run their examples as Python, so instead, run them with `coconut.doctest`, which works the same way as `doctest` but compiles each example as Coconut first (as if it had been typed into the [Coconut interpreter](#usage), such that e.g. a [custom operator](#custom-operators) declared in one example can be used in the examples after it in the same docstring, along with those that the module defines or imports).
 
 `coconut.doctest` provides the same functions as `doctest` for running doctests: `testmod`, `testfile`, `DocTestSuite`, and `DocFileSuite` (for running doctests with `unittest` or `pytest`, e.g. through a [`load_tests` function](https://docs.python.org/3/library/unittest.html#load-tests-protocol)), along with the `DocTestParser` and `DocTestFinder` they use. They can be used on modules compiled from Coconut whether they were compiled in package mode or not (in which case they skip the doctests of the Coconut built-ins that each such module defines), and the examples always have access to all of Coconut's built-ins.
 

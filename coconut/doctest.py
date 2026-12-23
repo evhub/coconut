@@ -27,6 +27,7 @@ from __future__ import print_function, absolute_import, unicode_literals, divisi
 from coconut.root import *  # NOQA
 
 import os
+import re
 import sys
 import ast
 import doctest as _doctest
@@ -35,6 +36,7 @@ import inspect
 import importlib
 from io import StringIO
 
+from coconut.constants import custom_op_var
 from coconut.exceptions import CoconutException
 
 # -----------------------------------------------------------------------------------------------------------------------
@@ -61,6 +63,16 @@ def with_coconut_globals(globs):
     new_globs = coconut_globals()
     new_globs.update(globs)
     return new_globs
+
+
+def custom_operators(globs):
+    """Get the custom operators that the given globals define functions for."""
+    # (see Compiler.declare_operator for their names)
+    return [
+        "".join(chr(int(code_point, 16)) for code_point in name[len(custom_op_var):].split("_U")[1:])
+        for name in sorted(globs)
+        if re.match(custom_op_var + r"(?:_U[0-9a-f]+)+\Z", name)
+    ]
 
 
 def indent_code(code, indent="    "):
@@ -106,12 +118,13 @@ class DocTestParser(_doctest.DocTestParser, object):
 
     Each example is compiled as Coconut (with the given Coconut compiler options) before it's run.
     The examples in each docstring are compiled in order with shared state, so that e.g. a custom
-    operator declared in one example can be used in the later ones."""
+    operator declared in one example can be used in the later ones, as can those of the module that it's in."""
 
     def __init__(self, **compiler_kwargs):
         compiler_kwargs.setdefault("target", "sys")
         compiler_kwargs.setdefault("line_numbers", False)
         self.compiler_kwargs = compiler_kwargs
+        self.operators = []
 
     def compile_example(self, compiler, source, name, lineno):
         """Compile the source of a doctest example from Coconut to Python."""
@@ -131,11 +144,20 @@ class DocTestParser(_doctest.DocTestParser, object):
     def parse(self, string, name="<string>"):
         from coconut.compiler import Compiler
         compiler = Compiler(**self.compiler_kwargs)
+        for op in self.operators:
+            compiler.parse_block("operator " + op, keep_state=True)
         pieces = super(DocTestParser, self).parse(string, name)
         for piece in pieces:
             if isinstance(piece, _doctest.Example):
                 piece.source = self.compile_example(compiler, piece.source, name, piece.lineno)
         return pieces
+
+    def get_doctest(self, string, globs, *args, **kwargs):
+        self.operators = custom_operators(globs)
+        try:
+            return super(DocTestParser, self).get_doctest(string, globs, *args, **kwargs)
+        finally:
+            self.operators = []
 
 
 def get_header_object(path):
