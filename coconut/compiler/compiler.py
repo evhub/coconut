@@ -2462,11 +2462,15 @@ class Compiler(Grammar, CompilerSettings):
 
     def add_comments_to(self, line, comments):
         """Add the given comments to the end of the given line, except that a type: ignore comment gets merged into the one before
-        it if there is one (since type checkers don't allow multiple type: ignore comments on the same line)."""
+        it if there is one (since type checkers don't allow multiple type: ignore comments on the same line), or else goes before
+        a pyright: ignore comment there (since MyPy only looks for one at the start of a line's comments)."""
         ignore_marker, ignore_codes = None, None
+        pyright_marker = None
         if comments:
             for index in comment_marker_regex.findall(line):
                 ignore_marker = "#" + index + unwrapper
+                if pyright_marker is None and self.get_ref("comment", index).lstrip().startswith("pyright:"):
+                    pyright_marker = ignore_marker
                 ignore_codes = self.type_ignore_codes(ignore_marker)
                 if ignore_codes is not None:
                     break
@@ -2484,6 +2488,9 @@ class Compiler(Grammar, CompilerSettings):
                         ignore_marker = merged
                     continue
                 ignore_marker, ignore_codes = comment, codes
+                if pyright_marker is not None:
+                    line = line.replace(pyright_marker, comment + " " + pyright_marker)
+                    continue
             added += (" " if added else "") + comment
         return line + added
 
@@ -5975,18 +5982,12 @@ else:
             #  even though it still works out the type of the combined function)
             # (and MyPy doesn't count a star import as defining a name, so where the name might come from one, it reports
             #  that the base function is "used before definition", since the function definition after it defines it)
-            # (when compiling for MyPy, Pyright's ignore comment is left out, since a 'type: ignore' in the comment on the
-            #  source line, which goes after it, wouldn't count for MyPy if it weren't at the start of the comment, and
-            #  MyPy's own is left out when there is one there, since only one 'type: ignore' can go on the line)
             if self.def_of_name_before(original, loc, func_name):
                 type_checking_ignore = ""
-            elif self.use_mypy_types:
-                if self.might_be_star_imported_before(original, loc, func_name) and not self.has_type_ignore_comment(original, loc):
-                    type_checking_ignore = self.wrap_comment(" type: ignore[used-before-def]")
-                else:
-                    type_checking_ignore = ""
             else:
                 type_checking_ignore = self.wrap_comment(" pyright: ignore[reportGeneralTypeIssues]")
+                if self.use_mypy_types and self.might_be_star_imported_before(original, loc, func_name):
+                    type_checking_ignore = self.wrap_comment(" type: ignore[used-before-def]") + " " + type_checking_ignore
             out.append(
                 handle_indentation(
                     """
@@ -7297,16 +7298,6 @@ if TYPE_CHECKING:
         """Process the arguments of a method call implicit partial like .method(args)."""
         return join_args(*self.split_function_call(original, loc, tokens, keep_order=True))
 
-    def get_partial_func(self, args, func):
-        """Get the name of the partial function for partially applying the given compiled function to the given
-        compiled arguments (see partial_func_for).
-
-        Partials of built-ins like map (e.g. map$(.+1)) only get the types that check their function against the
-        iterables each call gives when not compiling for MyPy (--use-mypy-types, which --mypy implies), since MyPy
-        can't solve those types when they're composed (e.g.
-        making filter$(. > 0) ..> list take an Iterable[Never])."""
-        return partial_func_for(args, None if self.use_mypy_types else func)
-
     def pipe_item_split(self, original, loc, tokens):
         """Process a pipe item, which could be a partial, an attribute access, a method call, or an expression.
 
@@ -7843,7 +7834,7 @@ if TYPE_CHECKING:
                 # (a left operator section, e.g. (1+.), since other partials' functions are never bare operator functions)
                 if not kwd_args and func in left_section_ops:
                     return left_section_func_for(func, pos_args) + "(" + join_args(split_item) + ")"
-                return self.get_partial_func(join_args(split_item[1:]), func) + "(" + join_args(split_item) + ")"
+                return partial_func_for(join_args(split_item[1:]), func) + "(" + join_args(split_item) + ")"
             elif name in ("implicit partial", "paren implicit partial"):
                 return self.implicit_partial_handle(item)
             elif name == "right op partial":
@@ -8590,7 +8581,7 @@ if TYPE_CHECKING:
                     args = trailer[1][1:-1]
                     if not args:
                         raise CoconutDeferredSyntaxError("a partial application argument is required", loc)
-                    out = self.get_partial_func(args, out) + "(" + out + ", " + args + ")"
+                    out = partial_func_for(args, out) + "(" + out + ", " + args + ")"
                 elif trailer[0] == "$[":
                     out = "_coconut_iter_getitem(" + out + ", " + trailer[1] + ")"
                 elif trailer[0] == "$(?":
@@ -8651,7 +8642,7 @@ if TYPE_CHECKING:
                             raise CoconutDeferredSyntaxError("a non-? partial application argument is required", loc)
                     else:
                         args = join_args([arg for arg in pos_args if arg != "?"], star_args, kwd_args, dubstar_args)
-                        partial_code = self.get_partial_func(args, func) + "(" + func + ", " + args + ")"
+                        partial_code = partial_func_for(args, func) + "(" + func + ", " + args + ")"
 
                     # (so that piping into it can be compiled to a call; anything after it in the item makes this a plain str)
                     if pos_args.count("?") == 1 and not pos_kwargs:
@@ -9679,7 +9670,7 @@ if not TYPE_CHECKING:
         # when Pyright gets to a method in the with: block of a generic union before it knows the type of the union, whose variants'
         #  fields can refer to it, it can go around in a circle through them that leaves it with types that refer to the union's
         #  type parameters but that it doesn't see as the same as the ones in the method, so we have it look at the union first
-        if params["args"] and shared_stmts and outer is None and not self.use_mypy_types:
+        if params["args"] and shared_stmts and outer is None:
             out += [
                 "if TYPE_CHECKING: ",
                 self.union_class_var_decl("_coconut_union_type_" + name, name_prefix + name + params["any_subscript"], False),
@@ -10530,40 +10521,56 @@ if not TYPE_CHECKING:
             # (before Python 3.12.4, typing.get_type_hints can't evaluate type parameters in the string annotations of a class,
             #  which these are, and the data type has its own for all the fields with types, which are evaluated properly)
             set_name_stmt += base_name + ".__annotations__ = _coconut.dict.fromkeys(" + base_name + "._fields, _coconut.typing.Any)\n"
-        if self.use_mypy_types and self.target_info >= (3, 6) and starred_arg is None:
-            # (a NamedTuple made with the class syntax can't have other base classes, so this doesn't get data_ops, which
-            #  only helps type checkers other than MyPy anyway)
-            type_checking_def = self.make_namedtuple_class(class_name, generic, namedtuple_args, field_types)
-            runtime_is_type_checking_def = self.target_info >= (3, 12)
-        else:
-            type_checking_def = self.make_data_fields_class(class_name, generic, namedtuple_args, field_types, data_ln, starred_arg, starred_typedef, new_return_type, data_ops)
-            runtime_is_type_checking_def = False
-
-        if runtime_is_type_checking_def:
-            fields_def = type_checking_def + "if not TYPE_CHECKING:\n" + openindent + set_name_stmt + closeindent
-        else:
-            if not is_generic:
-                # (without type parameters, what the data type inherits from at runtime doesn't need a class of its own)
-                runtime_def = base_name + " = " + self.make_namedtuple_call(name, namedtuple_args, types, duplicate=True) + "\n"
-            elif self.target_info >= (3, 12):
-                runtime_def = self.make_namedtuple_class(class_name, generic, namedtuple_args, field_types) + set_name_stmt
+        def get_type_checking_def(for_mypy=False):
+            return self.make_data_fields_class(class_name, generic, namedtuple_args, field_types, data_ln, starred_arg, starred_typedef, new_return_type, data_ops, for_mypy)
+        type_checking_def = get_type_checking_def()
+        if self.use_mypy_types:
+            if starred_arg is None and self.target_info >= (3, 6):
+                # (a NamedTuple made with the class syntax can't have other base classes, so this doesn't get data_ops, which
+                #  only helps type checkers other than MyPy anyway)
+                mypy_def = self.make_namedtuple_class(class_name, generic, namedtuple_args, field_types)
             else:
-                # the class syntax only supports generic NamedTuples at runtime on 3.11+, so at runtime
-                #  a generic subclass of a functional NamedTuple stands in for it
-                runtime_def = "".join([
-                    "class ", base_name, "(", self.make_namedtuple_call(name, namedtuple_args, types, duplicate=True), ", ", generic, "):\n",
-                    openindent, "__slots__ = ()\n", closeindent,
-                ])
-            if starred_arg is not None:
-                # (not in the data type itself, whose body doesn't define it, so annotations in it shouldn't find it)
-                runtime_def += base_name + "." + starred_arg + " = _coconut.data_star_field_getter(" + str(len(namedtuple_args) - 1) + ', "' + starred_arg + '")\n'
-            fields_def = "".join([
-                "if TYPE_CHECKING:\n",
-                openindent, type_checking_def, closeindent,
-                "else:\n",
-                openindent, runtime_def, closeindent,
+                mypy_def = get_type_checking_def(for_mypy=True)
+            type_checking_def = self.show_only_mypy(mypy_def, type_checking_def)
+
+        if not is_generic:
+            # (without type parameters, what the data type inherits from at runtime doesn't need a class of its own)
+            runtime_def = base_name + " = " + self.make_namedtuple_call(name, namedtuple_args, types, duplicate=True) + "\n"
+        elif self.target_info >= (3, 12):
+            runtime_def = self.make_namedtuple_class(class_name, generic, namedtuple_args, field_types) + set_name_stmt
+        else:
+            # the class syntax only supports generic NamedTuples at runtime on 3.11+, so at runtime
+            #  a generic subclass of a functional NamedTuple stands in for it
+            runtime_def = "".join([
+                "class ", base_name, "(", self.make_namedtuple_call(name, namedtuple_args, types, duplicate=True), ", ", generic, "):\n",
+                openindent, "__slots__ = ()\n", closeindent,
             ])
+        if starred_arg is not None:
+            # (not in the data type itself, whose body doesn't define it, so annotations in it shouldn't find it)
+            runtime_def += base_name + "." + starred_arg + " = _coconut.data_star_field_getter(" + str(len(namedtuple_args) - 1) + ', "' + starred_arg + '")\n'
+        fields_def = "".join([
+            "if TYPE_CHECKING:\n",
+            openindent, type_checking_def, closeindent,
+            "else:\n",
+            openindent, runtime_def, closeindent,
+        ])
         return fields_def, base
+
+    def show_only_mypy(self, mypy_def, other_def):
+        """Get the code, for inside of an if TYPE_CHECKING block, that shows MyPy the first of the given definitions of a class,
+        and other type checkers the second.
+
+        MyPy takes anything named MYPY to always be true, and other type checkers see _coconut.only_for_mypy as never
+        returning, so to them, only the second definition ever gets to the code after this."""
+        return "".join([
+            "if _coconut.MYPY:\n",
+            openindent,
+            self.add_comment_to_first_line(mypy_def, " pyright: ignore[reportRedeclaration]"),
+            "_coconut.only_for_mypy()\n",
+            closeindent,
+            "else:\n",
+            openindent, other_def, closeindent,
+        ])
 
     def make_data_ops_base(self, name, namedtuple_args, types, namedtuple_call):
         """Define the base class of a data type whose fields can be a NamedTuple (made by the given call) that type checkers see
@@ -10605,8 +10612,8 @@ if not TYPE_CHECKING:
         which, as for a NamedTuple made by calling it, shouldn't see a field that replaces one of tuple's methods as an error."""
         return " " + self.type_ignore_comment() if argname in ("count", "index") else ""
 
-    def make_data_fields_class(self, class_name, generic, namedtuple_args, field_types, data_ln, starred_arg=None, starred_typedef=None, new_return_type=None, data_ops=False):
-        """Define the class that type checkers see the fields of a data type as coming from where they can't be shown
+    def make_data_fields_class(self, class_name, generic, namedtuple_args, field_types, data_ln, starred_arg=None, starred_typedef=None, new_return_type=None, data_ops=False, for_mypy=False):
+        """Define the class that type checkers (or just MyPy, if for_mypy) see the fields of a data type as coming from where they can't be shown
         a NamedTuple: a tuple of the fields' types whose constructor and attributes are the fields (everything else
         that a NamedTuple has comes from _coconut.data_fields, which only exists for type checkers), which gets its
         operators from _coconut.data_ops first if data_ops (see make_datadef).
@@ -10633,7 +10640,7 @@ if not TYPE_CHECKING:
             starred_type = always_wrap(starred_typedef, duplicate=False)
             if not tuple_types:
                 tuple_types = [starred_type, "..."]
-            elif self.use_mypy_types:
+            elif for_mypy:
                 # (MyPy rejects indexing a tuple of the other fields followed by the elements past the other fields,
                 #  so it sees a tuple of any number of any of them instead)
                 tuple_types = ["_coconut.typing.Union[" + ", ".join(tuple_types + [starred_type]) + "]", "..."]
@@ -10665,7 +10672,7 @@ if not TYPE_CHECKING:
             type_ignore = self.data_field_type_ignore(argname)
             if use_annotations:
                 property_def += " -> " + always_wrap(field_type) + ":" + type_ignore
-            elif self.use_mypy_types:
+            elif for_mypy:
                 # (MyPy only applies an ignore comment on a function's first line, whether ours or
                 #  one from the data line, to the function's type comment if that's on the next line)
                 property_def += ":" + type_ignore + "\n" + self.wrap_type_comment(field_type, is_return=True, duplicate=True)
@@ -13709,7 +13716,8 @@ if TYPE_CHECKING:
         unsure_guards = set()
         for i in clauses:
             check_vars[i] = None
-            if checked_cases[i][-1] and not self.use_mypy_types:
+            # (only Pyright needs this, but MyPy understands it too, other than having to skip a case below 3.10)
+            if checked_cases[i][-1] and (not self.use_mypy_types or self.target_info >= (3, 10)):
                 if self.target_info >= (3, 10):
                     if own_flow_regex.search(guard_code[i] + (case_code[i] or "")):
                         check_vars[i] = self.get_temp_var("case_misfit")
@@ -13784,12 +13792,14 @@ if TYPE_CHECKING:
                     new_names.get(name, name) for name in pattern_names[i]
                     if name in new_names or any(name not in clause[1] for _, clause in case_clauses)
                 ]
-                code += self.mark_lines_with_ln(
-                    "return" if is_gen
-                    else "return None" if self.use_mypy_types or not may_check_for_all(code, undeclared_names)
-                    else unchecked_body,
-                    checked_cases[i][0],
-                ) + "\n"
+                fall_through_code = "return" if is_gen else "return None"
+                if not is_gen and may_check_for_all(code, undeclared_names):
+                    # (which MyPy does know, so it's still shown the return; see show_only_mypy)
+                    fall_through_code = (
+                        "if _coconut.MYPY:\n" + openindent + "_coconut.only_for_mypy()\n" + fall_through_code + "\n" + closeindent
+                        if self.use_mypy_types else ""
+                    ) + unchecked_body
+                code += self.mark_lines_with_ln(fall_through_code, checked_cases[i][0]) + "\n"
             # (type parameters that a signature doesn't use don't mean anything in the function for it)
             unused_type_params = set(name for j, _ in case_clauses for name in all_sig_checks[j][1])
             if unused_type_params:
@@ -14684,7 +14694,7 @@ def {func_name}({params}):{type_comment}
         if implied is not None:
             # (if the implied condition is false, then so was the test, rather than, e.g., an Any being None; MyPy doesn't take not
             #  TYPE_CHECKING to be false here, and Pyright doesn't take _coconut.at_runtime to be)
-            at_runtime = "_coconut.at_runtime" if self.use_mypy_types else "not TYPE_CHECKING"
+            at_runtime = ("_coconut.at_runtime and " if self.use_mypy_types else "") + "not TYPE_CHECKING"
             test = "(" + test + " and (" + at_runtime + " or " + implied + " or " + handled_func + "()))"
         return ("not " if negate else "") + test
 

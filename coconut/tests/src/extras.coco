@@ -5205,14 +5205,14 @@ class Some(_coconut_union_Opt[_coconut_typevar_T_0], _coconut_data_fields_Some[_
     # MyPy only applies an ignore comment on a function's first line to its type comment if that comes on the next line
     setup(line_numbers=False, target="", use_mypy_types=True)
     mypy_univ_odd_data = parse(odd_data_src, "lenient")
-    assert """        @_coconut.property
-        def cls(self):
+    assert """            @_coconut.property
+            def cls(self):
 # type: (...) -> _coconut_typevar_T_0
-            raise _coconut.NotImplementedError()
-        @_coconut.property
-        def count(self):  # type: ignore
+                raise _coconut.NotImplementedError()
+            @_coconut.property
+            def count(self):  # type: ignore
 # type: (...) -> int
-            raise _coconut.NotImplementedError()
+                raise _coconut.NotImplementedError()
 """ in mypy_univ_odd_data, mypy_univ_odd_data
     assert "_coconut.typing.Tuple['_coconut_typevar_T_0', 'int', '_coconut.typing.Any'], _coconut.data_fields, _coconut.typing.Generic[_coconut_typevar_T_0]):" in mypy_univ_odd_data
     # targets that are always Python 3 have annotations to use rather than type comments
@@ -5286,25 +5286,27 @@ class Pair[A, B](_coconut_data_fields_Pair[A, B]):
 """ in py312_generic_data, py312_generic_data
     assert "\n        def count(self) -> 'int':  # type: ignore\n" in parse(odd_data_src, "lenient")
     # except when compiling for MyPy, which treats the type parameters of data types as invariant either way,
-    #  and so sees a NamedTuple class wherever one can be written (i.e. from 3.6)
-    setup(line_numbers=False, target="3.8", use_mypy_types=True)
-    mypy_py38_generic_data = parse(generic_data_src, "lenient")
-    assert """if TYPE_CHECKING:
-    class _coconut_data_fields_Pair(_coconut.typing.NamedTuple, _coconut.typing.Generic[_coconut_typevar_A_0, _coconut_typevar_B_0]):
-        x: _coconut_typevar_A_0
-        y: _coconut_typevar_B_0
-else:
-    class _coconut_data_fields_Pair(_coconut.typing.NamedTuple("Pair", [("x", '_coconut_typevar_A_0'), ("y", '_coconut_typevar_B_0')]), _coconut.typing.Generic[_coconut_typevar_A_0, _coconut_typevar_B_0]):
-        __slots__ = ()
-class Pair(_coconut_data_fields_Pair[_coconut_typevar_A_0, _coconut_typevar_B_0], _coconut.typing.Generic[_coconut_typevar_A_0, _coconut_typevar_B_0]):
-""" in mypy_py38_generic_data, mypy_py38_generic_data
-    assert not re.search(r"_coconut\.data_fields\b", mypy_py38_generic_data), mypy_py38_generic_data
-    # (where a field that replaces one of tuple's methods is no more an error either)
-    assert "        cls: _coconut_typevar_T_0\n        count: int  # type: ignore\n        index: _coconut.typing.Any  # type: ignore\n" in parse(odd_data_src, "lenient")
-    setup(line_numbers=False, target="3.12", use_mypy_types=True)
-    mypy_py312_generic_data = parse(generic_data_src, "lenient")
-    assert "class _coconut_data_fields_Pair[A, B](_coconut.typing.NamedTuple):\n    x: A\n    y: B\nif not TYPE_CHECKING:\n    _coconut.class_named(_coconut_py_str('Pair'))(_coconut_data_fields_Pair)\n    _coconut_data_fields_Pair.__annotations__ = _coconut.dict.fromkeys(_coconut_data_fields_Pair._fields, _coconut.typing.Any)\nclass Pair[A, B](_coconut_data_fields_Pair[A, B]):\n" in mypy_py312_generic_data, mypy_py312_generic_data
-    assert not re.search(r"_coconut\.data_fields\b", mypy_py312_generic_data) and "TYPE_CHECKING:\n    class" not in mypy_py312_generic_data
+    #  and so sees a NamedTuple class wherever one can be written (i.e. from 3.6), while other type checkers, which take
+    #  _coconut.only_for_mypy() to never return, still see the same class as above
+    for target_, plain_data_src in ("3.8", py38_generic_data), ("3.12", py312_generic_data):
+        setup(line_numbers=False, target=target_, use_mypy_types=True)
+        mypy_generic_data = parse(generic_data_src, "lenient")
+        type_params, generic_base = ("[A, B]", "") if target_ == "3.12" else ("", ", _coconut.typing.Generic[_coconut_typevar_A_0, _coconut_typevar_B_0]")
+        field_types = ("A", "B") if target_ == "3.12" else ("_coconut_typevar_A_0", "_coconut_typevar_B_0")
+        plain_fields = plain_data_src.split("if TYPE_CHECKING:\n")[1].split("\nelse:\n")[0]
+        assert f"""if TYPE_CHECKING:
+    if _coconut.MYPY:
+        class _coconut_data_fields_Pair{type_params}(_coconut.typing.NamedTuple{generic_base}):  # pyright: ignore[reportRedeclaration]
+            x: {field_types[0]}
+            y: {field_types[1]}
+        _coconut.only_for_mypy()
+    else:
+    """ + plain_fields.replace("\n", "\n    ") + "\nelse:\n" + plain_data_src.split("\nelse:\n")[1].split("\nclass Pair")[0] + "\nclass Pair" in mypy_generic_data, mypy_generic_data
+        # (where a field that replaces one of tuple's methods is no more an error either)
+        count_type = f"            cls: {'T' if target_ == '3.12' else '_coconut_typevar_T_0'}\n            count: int  # type: ignore\n            index: _coconut.typing.Any  # type: ignore\n"
+        assert count_type in parse(odd_data_src, "lenient")
+        # (and MyPy only finds a type: ignore that comes before any other comment)
+        assert "):  # type: ignore[misc]  # pyright: ignore[reportRedeclaration]\n" in parse(generic_data_src.rstrip() + "  # type: ignore[misc]", "lenient")
     setup(line_numbers=False, target="3.8")
     # type-checker-only exhaustiveness checks (see test_exhaustiveness in main_test.py for the type checking itself)
     two_cases = "def f(x):\n    match x:\n        case Circle(r):\n            pass\n        case Square(s):\n            pass\n"
@@ -5650,9 +5652,20 @@ class U(_coconut_data_fields_U, _coconut.typing.Generic[_coconut_typevar_A_0]):
     assert "_coconut_data_fields_" not in parse("match data M(int(x), *rest)", "lenient")
     # MyPy sees such a class too, even where it sees other generic data types as NamedTuples, but it rejects indexing a
     #  tuple of the other fields followed by the elements past the other fields (as in D(1, "a", "b")[2]), so it sees a
-    #  tuple of any number of any of them instead
+    #  tuple of any number of any of them instead (while other type checkers still see the same class as above)
     setup(line_numbers=False, target="3.8", use_mypy_types=True)
-    assert "class _coconut_data_fields_G(_coconut.typing.Tuple[_coconut.typing.Union['int', '_coconut_typevar_A_0'], ...], _coconut.data_fields, _coconut.typing.Generic[_coconut_typevar_A_0]):\n        __match_args__ = ('a',)\n        def __new__(cls, a: 'int', *rest: '_coconut_typevar_A_0'):" in parse("data G[A](a: int, *rest: A)", "lenient")
+    mypy_starred_data = parse("data G[A](a: int, *rest: A)", "lenient")
+    assert """if TYPE_CHECKING:
+    if _coconut.MYPY:
+        class _coconut_data_fields_G(_coconut.typing.Tuple[_coconut.typing.Union['int', '_coconut_typevar_A_0'], ...], _coconut.data_fields, _coconut.typing.Generic[_coconut_typevar_A_0]):  # pyright: ignore[reportRedeclaration]
+            __match_args__ = ('a',)
+            def __new__(cls, a: 'int', *rest: '_coconut_typevar_A_0'):
+""" in mypy_starred_data, mypy_starred_data
+    setup(line_numbers=False, target="3.8")
+    plain_starred_data = parse("data G[A](a: int, *rest: A)", "lenient")
+    plain_starred_fields = plain_starred_data.split("if TYPE_CHECKING:\n")[1].split("\nelse:\n")[0]
+    assert "        _coconut.only_for_mypy()\n    else:\n    " + plain_starred_fields.replace("\n", "\n    ") + "\nelse:\n" in mypy_starred_data, mypy_starred_data
+    setup(line_numbers=False, target="3.8", use_mypy_types=True)
     assert "class _coconut_data_fields_S(_coconut.typing.Tuple['_coconut.typing.Any', ...], _coconut.data_fields):" in parse("data S(*xs)", "lenient")
     # (which is too imprecise to index, so for MyPy, patterns index the data types with starred fields that they know of as Any,
     #  through the tuple of their fields, which type checkers otherwise see as the data type itself (see __coconut__.pyi); they

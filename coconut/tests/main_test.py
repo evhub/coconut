@@ -4575,6 +4575,13 @@ def run(
                         run_extras(convert_to_import=convert_to_import)  # **kwargs are for comp, not run
 
 
+def both_checkers_args(target_args):
+    """Get the arguments to also test that Pyright gets the types of code that's compiled for MyPy right, as with --pyright and
+    --mypy together, in a list to add to the arguments to test for each of the two, if target_args is one to do that for."""
+    # (type parameters are invariant when compiling for MyPy below 3.12)
+    return [["--use-mypy-types", "--pyright"]] if target_args == ["--target", "sys"] and sys.version_info >= (3, 12) else []
+
+
 def comp_all(args=[], agnostic_target=None, **kwargs):
     """Compile Coconut tests."""
     if agnostic_target is None:
@@ -5288,17 +5295,17 @@ class TestShell(unittest.TestCase):
                 def check_errors(target, *extra_args, **kwargs):
                     standalone_defs = kwargs.pop("standalone_defs", False)
                     assert not kwargs, kwargs
-                    for i, type_checking_args in enumerate((
+                    for i, type_checking_args in enumerate([
                         # (MyPy's cache can report stale errors for files of the same name in other directories)
                         ["--mypy", "--cache-dir", os.path.join(exhaustiveness_dir, ".mypy_cache")],
                         ["--pyright"],
-                    )):
+                    ] + both_checkers_args(["--target", target])):
                         source, dest = src_dir, os.path.join(exhaustiveness_dir, "dest_" + str(i))
                         if standalone_defs:
                             # (compiled without type checking them, which would compile them in package mode)
                             stdout, stderr, retcode = call_output(
                                 ["coconut", os.path.join(src_dir, "defs.coco"), dest, "--standalone", "--force", "--no-cache", "--target", target]
-                                + (["--use-mypy-types"] if "--mypy" in type_checking_args else []),
+                                + (["--use-mypy-types"] if type_checking_args != ["--pyright"] else []),
                             )
                             assert retcode == 0, stdout + stderr
                             source = os.path.join(src_dir, "exhaustiveness_test.coco")
@@ -5357,11 +5364,11 @@ class TestShell(unittest.TestCase):
                     ):
                         with open(os.path.join(src_dir, name + ".coco"), "w") as snip_file:
                             snip_file.write(snip)
-                    for type_checking_args in (
+                    for type_checking_args in [
                         # (MyPy's cache can report stale errors for files of the same name in other directories)
                         ["--mypy", "--cache-dir", os.path.join(narrowing_dir, ".mypy_cache")],
                         ["--pyright"],
-                    ):
+                    ] + both_checkers_args(args):
                         stdout, stderr, retcode = call_output(
                             ["coconut", src_dir, os.path.join(narrowing_dir, "dest"), "--force", "--no-cache"] + args + type_checking_args,
                             color=False,
@@ -5901,7 +5908,7 @@ class TestShell(unittest.TestCase):
                 #  type parameters are native from 3.12, and for MyPy, there are no variable annotations to write a generic
                 #  NamedTuple with below 3.6, and below 3, no annotations at all, so type comments are used instead)
                 for target_args in ([], ["--target", "3.5"], ["--target", "3.8"], ["--target", "sys"]):
-                    for checker_args in (["--pyright"], ["--mypy", "--cache-dir", os.path.join(generic_data_dir, ".mypy_cache")]):
+                    for checker_args in [["--pyright"], ["--mypy", "--cache-dir", os.path.join(generic_data_dir, ".mypy_cache")]] + both_checkers_args(target_args):
                         stdout, stderr, retcode = call_output(
                             ["coconut", generic_data_coco, "--force", "--no-cache"] + target_args + checker_args,
                             color=False,
@@ -5945,7 +5952,7 @@ class TestShell(unittest.TestCase):
                     case_def_snip = case_def_types_snip + (py35_case_def_types_snip if target_args else "")
                     with open(case_def_coco, "w") as case_def_file:
                         case_def_file.write(case_def_snip)
-                    for checker_args in (["--pyright"], ["--mypy", "--cache-dir", os.path.join(case_def_dir, ".mypy_cache"), "--warn-unused-ignores"]):
+                    for checker_args in [["--pyright"], ["--mypy", "--cache-dir", os.path.join(case_def_dir, ".mypy_cache"), "--warn-unused-ignores"]] + both_checkers_args(target_args):
                         expected_errors = [
                             i + 1 for i, line in enumerate(case_def_snip.splitlines())
                             if "# ERR" in line and (
@@ -5978,7 +5985,7 @@ class TestShell(unittest.TestCase):
                 # (a data type with a starred field is the tuple of its other fields followed by the starred field's elements,
                 #  and has to be that for type checkers too, e.g. for len, indexing, iteration, and passing it as a tuple)
                 for target_args in ([], ["--target", "3.5"], ["--target", "3.9"], ["--target", "sys"]):
-                    for checker_args in (["--pyright"], ["--mypy", "--cache-dir", os.path.join(starred_data_dir, ".mypy_cache")]):
+                    for checker_args in [["--pyright"], ["--mypy", "--cache-dir", os.path.join(starred_data_dir, ".mypy_cache")]] + both_checkers_args(target_args):
                         stdout, stderr, retcode = call_output(
                             ["coconut", starred_data_coco, "--force", "--no-cache"] + target_args + checker_args,
                             color=False,
