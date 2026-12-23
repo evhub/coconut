@@ -128,6 +128,7 @@ from coconut.compiler.util import (
     FirstOnLine,
     TypeExprKeyword,
     CompAhead,
+    NamedTupleAhead,
     stores_loc_item,
     invalid_syntax,
     skip_to_in_line,
@@ -2671,7 +2672,11 @@ class Grammar(object):
         #  whitespace between them, since that's all the tokens between them skip), so that, wherever this fails, trying it
         #  would have failed (which is checked first, before entering has_expr_setname_manage, since such a lambda is tried
         #  wherever a test could start, and a name is a test far more often than it's the parameter of a lambda)
-        expr_lambdef_start = regex_item(r"[(:\u03bb]|lambda\b|[=-]>|[\u21d2\u2192]|\\?\w+[ \t\f]*(?:[=-]>|[\u21d2\u2192])")
+        #  (a parenthesis can also start a named tuple, whose values would otherwise be parsed as the defaults of parameters first)
+        expr_lambdef_start = (
+            FollowedBy(regex_item(r"[(:\u03bb]|lambda\b|[=-]>|[\u21d2\u2192]|\\?\w+[ \t\f]*(?:[=-]>|[\u21d2\u2192])"))
+            + ~NamedTupleAhead()
+        )
 
         # (implicit lambdas, (=> <body>), are handled with their bodies, since type checkers see them differently)
         expr_lambdef_ref = (

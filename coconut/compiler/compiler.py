@@ -1473,13 +1473,13 @@ class Compiler(Grammar, CompilerSettings):
         #  (we need include_in_packrat_context here because some parses will be in an expr_setname context and some won't,
         #  and packrat_nesting_group because what's inside can depend on all of the expr_setname contexts it's in, e.g. a
         #  statement lambda, which closes over the variables of all the lambdas and comprehensions around it)
-        cls.expr_lambdef <<= FollowedBy(cls.expr_lambdef_start) + manage(
+        cls.expr_lambdef <<= cls.expr_lambdef_start + manage(
             cls.expr_lambdef_ref,
             cls.method("has_expr_setname_manage", is_lambda=True),
             include_in_packrat_context=True,
             packrat_nesting_group="expr_setnames",
         )
-        cls.lambdef_no_cond <<= FollowedBy(cls.expr_lambdef_start) + manage(
+        cls.lambdef_no_cond <<= cls.expr_lambdef_start + manage(
             cls.lambdef_no_cond_ref,
             cls.method("has_expr_setname_manage", is_lambda=True),
             include_in_packrat_context=True,

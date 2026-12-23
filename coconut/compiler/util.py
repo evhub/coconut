@@ -2639,6 +2639,44 @@ class CompAhead(ScannedToken):
         return None, len(instring) - 1
 
 
+class NamedTupleAhead(ScannedToken):
+    """PyParsing token that matches, without consuming anything, at a parenthesis where a lambda's parameters could start but
+    don't: where what comes after its closing parenthesis can't be a lambda arrow, and everything in it is <name>=<value>, so
+    that it can only be a named tuple, and trying to parse it as parameters wouldn't have gotten any further than that does.
+
+    The values of the named tuple would otherwise all be parsed again as the defaults of the lambda's parameters, taking
+    exponentially long for named tuples in named tuples (see Wrap.parse_wrapped)."""
+    token_regex = lazy_regex(r"[()\[\]{},\n]", re.U)
+    item_start_regex = lazy_regex(r"[ \t\f]*(?:\\?\w+[ \t\f]*(=(?![=>]))?|(\)))?", re.U)
+    # (a # starts a comment, which an arrow could still come after)
+    arrow_regex = lazy_regex(r"[ \t\f]*([=-]>|[\u2192\u21d2#])?", re.U)
+
+    def __init__(self):
+        super(NamedTupleAhead, self).__init__("named tuple")
+
+    def find_end(self, instring, loc):
+        """Get (loc if there is such a parenthesis there else None, how far in instring that depended on)."""
+        if not instring.startswith("(", loc):
+            return None, loc
+        depth = 0
+        for match in self.token_regex.finditer(instring, loc):
+            token = match.group()
+            if token in open_chars:
+                depth += 1
+            elif token in close_chars:
+                depth -= 1
+                if depth == 0:
+                    arrow_match = self.arrow_regex.match(instring, match.end())
+                    return (loc if arrow_match.group(1) is None else None), min(arrow_match.end() + 1, len(instring) - 1)
+            elif token == "\n":
+                return None, match.end()
+            if depth == 1 and token in "(,":
+                item_start_match = self.item_start_regex.match(instring, match.end())
+                if item_start_match.lastindex is None:
+                    return None, min(item_start_match.end() + 1, len(instring) - 1)
+        return None, len(instring) - 1
+
+
 def regex_item(regex, options=None):
     """pyparsing.Regex except it always uses unicode."""
     if options is None:
