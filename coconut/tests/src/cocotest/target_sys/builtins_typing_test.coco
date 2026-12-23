@@ -1951,18 +1951,18 @@ case def link_sum:
             assert_type(tail, Any)
         return link_sum(tail, head + start)
 case def scaled_size:
-    type(fig: Circ | Dot | None, *, scale: int, name: str?) -> int
-    case(None, *, scale=_, name=_) = 0
-    case(Circ(r), *, scale, name if name is None):
+    type(fig: Circ | Dot | None, scale: int, name: str?) -> int
+    case(None, scale=_, name=_) = 0
+    case(Circ(r), scale, name if name is None):
         if TYPE_CHECKING:
             assert_type(r, int)
             assert_type(name, None)
         return r * scale
-    case(Circ(r) as fig, *, scale, name):
+    case(Circ(r) as fig, scale, name):
         if TYPE_CHECKING:
             assert_type(fig, Circ)
         return r * scale + len(name)
-    case(fig, *, scale as k, **rest):
+    case(fig, scale as k, name):
         if TYPE_CHECKING:
             assert_type(fig, Dot)
             assert_type(k, int)

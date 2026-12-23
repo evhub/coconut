@@ -3154,7 +3154,7 @@ case def for_all_err:
 '''
 
 # (these need a specific target)
-async_case_def_types_snip = '''
+py35_case_def_types_snip = '''
 async case def coro:
     type(x: int) -> int
     case(0) = "a"  # ERR
@@ -3172,6 +3172,14 @@ async def use_async() -> None:
     async for x in async_gen(3):
         also_checked: str = x  # ERR
 from typing import AsyncIterator
+case def by_keyword:
+    type(x: int?, *, scale: int, name: str = ...) -> int
+    case(None, *, scale, name="") = scale + len(name)
+    case(n, *, scale as k, **rest) = n * k
+case def by_keyword_err:
+    type(x: int?, *, scale: int, name: str = ...) -> int
+    case(None, *, scale, name="") = name  # ERR
+    case(n, *, scale, name="") = n * scale.missing  # ERR
 '''
 
 # (lines marked "# ERR" should get errors from both type checkers on every target, which they only give if they see
@@ -5868,7 +5876,7 @@ class TestShell(unittest.TestCase):
                 case_def_coco = os.path.join(case_def_dir, "case_def_test.coco")
                 # (type checkers see the cases as match statements from 3.10, and as if statements below it)
                 for target_args in ([], ["--target", "3.5"], ["--target", "3.9", "--no-wrap-types", "--no-tco"], ["--target", "sys"]):
-                    case_def_snip = case_def_types_snip + (async_case_def_types_snip if target_args else "")
+                    case_def_snip = case_def_types_snip + (py35_case_def_types_snip if target_args else "")
                     with open(case_def_coco, "w") as case_def_file:
                         case_def_file.write(case_def_snip)
                     for checker_args in (["--pyright"], ["--mypy", "--cache-dir", os.path.join(case_def_dir, ".mypy_cache"), "--warn-unused-ignores"]):
