@@ -4474,6 +4474,13 @@ def iter_strings(tokens):
                 yield string
 
 
+def inner_text_key(original):
+    """Get a hashable object that tells the given text apart from any other that's in a different place in the same source."""
+    if not isinstance(original, InnerText):
+        return None
+    return (str(original), original.outer_loc, inner_text_key(original.outer_original))
+
+
 def outer_text(original, loc):
     """Get the (original, loc) outside of any strings that the given one is in."""
     while isinstance(original, InnerText):

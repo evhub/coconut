@@ -276,6 +276,7 @@ from coconut.compiler.util import (
     LocatedToken,
     iter_strings,
     outer_text,
+    inner_text_key,
     defined_before_use,
     assigned_names,
     isolated_packrat_cache,
@@ -996,6 +997,8 @@ class Compiler(Grammar, CompilerSettings):
             # (and the locations in final_vars of those names, which, as in --pure mode, a later def can add to)
             "final_def_locs": set(),
             "all_vars": None if inner else set(),
+            # (the names in all_vars that only the patterns of matches tests bind, which are only defined inside of those patterns)
+            "matches_vars": set(),
             "parent": parent,
             "callbacks": [],
         }
@@ -1083,6 +1086,9 @@ class Compiler(Grammar, CompilerSettings):
         #  class attributes)
         #  (with (the location of the f-string, the location in its expression) in f_str_expr_assigned)
         self.name_info = defaultdict(lambda: {"imported": set(), "imported_not_as_module": set(), "set_to_module": set(), "reexported": set(), "referenced": set(), "assigned": set(), "expr_assigned": set(), "stmt_assigned": set(), "module_assigned": set(), "f_str_expr_assigned": set(), "handled": set()})
+        # {each name that the pattern of a matches test binds: (the text that the pattern is in (see inner_text_key), where in it
+        #  the pattern starts, where it ends) for each such pattern}
+        self.matches_pattern_spans = defaultdict(set)
         # pipes into (or compositions of) calls of built-ins like xs |> map(f), to warn about if the built-in isn't shadowed,
         #  as (name, call, loc, composed)
         self.pipe_into_calls = []
@@ -1419,6 +1425,9 @@ class Compiler(Grammar, CompilerSettings):
         cls.for_loop_target <<= loop_part(cls.assignlist, cls.method("loop_manage", kind="for", part="target"))
         cls.for_loop_match_target <<= loop_part(cls.many_match_before_in, cls.method("loop_manage", kind="for", part="target"))
         cls.for_loop_body <<= loop_part(cls.nocolon_suite, cls.method("loop_manage", kind="for", part="body"))
+
+        # handle parsing_context for the patterns of matches tests
+        cls.matches_whole_pattern <<= manage_evaluation(cls.matches_whole_pattern_ref, cls.method("matches_pattern_manage"))
 
         # handle parsing_context for type aliases
         cls.type_alias_stmt <<= handle_and_manage(
@@ -13985,7 +13994,9 @@ def {builder_name}({params}):{type_comment}
         (which takes those that the pattern uses before it binds them as arguments).
         If the pattern uses any lambda parameters or comprehension variables,
         <match func> is instead built by a function that takes them as arguments."""
-        item, matches_kwd, pattern = tokens
+        item, matches_kwd, pattern_start, pattern, pattern_end = tokens
+        for name in get_all_match_names(pattern):
+            self.matches_pattern_spans[name].add((inner_text_key(original), int(pattern_start), int(pattern_end)))
         if matches_kwd == "matches":
             negate = False
         elif matches_kwd == "not matches":
@@ -17107,6 +17118,28 @@ else:
         }):
             yield
 
+    @contextmanager
+    def matches_pattern_manage(self, original, loc, item):
+        """Manage the pattern of a matches test, whose names are only defined inside of it."""
+        with self.add_to_parsing_context({
+            "matches_pattern": {"scope": self.scope_assigned_to(self.current_parsing_context("scope"))},
+        }):
+            yield
+
+    def is_bound_by_matches_pattern_around(self, original, loc, name):
+        """Determine whether what's at loc is inside of the pattern of a matches test that binds the given name."""
+        while True:
+            text_key = inner_text_key(original)
+            if any(
+                pattern_text_key == text_key and pattern_start <= loc < pattern_end
+                for pattern_text_key, pattern_start, pattern_end in self.matches_pattern_spans[name]
+            ):
+                return True
+            if not isinstance(original, InnerText):
+                return False
+            # (the pattern could also be around the f-string that this is in)
+            original, loc = original.outer_original, original.outer_loc
+
     def root_scope(self, scope):
         """Get the outermost scope around the given scope (that of the module, or of an inner environment)."""
         while scope["parent"] is not None:
@@ -17708,9 +17741,15 @@ else:
                 and scope["parent"]["all_vars"] is not None
             ):
                 scope["parent"]["all_vars"].add(name)
+                scope["parent"]["matches_vars"].discard(name)
             elif not expr_setname:
                 var_scope = self.scope_assigned_to(scope)
                 if var_scope["all_vars"] is not None:
+                    matches_pattern_context = self.current_parsing_context("matches_pattern")
+                    if matches_pattern_context is None or matches_pattern_context["scope"] is not var_scope:
+                        var_scope["matches_vars"].discard(name)
+                    elif name not in var_scope["all_vars"]:
+                        var_scope["matches_vars"].add(name)
                     var_scope["all_vars"].add(name)
         else:
             self.name_info[name]["referenced"].add(outer_loc)
@@ -18213,11 +18252,18 @@ else:
             if name in current_context["new_names"]:
                 return
             current_context = current_context["parent"]
+        bound_by_matches = False
         current_scope = scope
         while current_scope is not None:
-            if current_scope["all_vars"] is None or name in current_scope["all_vars"]:
+            if current_scope["all_vars"] is None:
                 return
+            if name in current_scope["all_vars"]:
+                if name not in current_scope["matches_vars"]:
+                    return
+                bound_by_matches = True
             current_scope = current_scope["parent"]
+        if bound_by_matches and self.is_bound_by_matches_pattern_around(original, loc, name):
+            return
         # an inner comprehension can use an outer comprehension's variable, which is bound later
         #  on the same line (e.g. '[tuple(x for x in xs) for xs in xss]'), but the inner
         #  comprehension can get processed (and cached) in a failed parse attempt before the
@@ -18394,6 +18440,14 @@ else:
         if suggestion is None and re.search(r"[ \t]//[ \t]*\Z", original[:loc]):
             message = "found undefined name '{name}' ('//' is floor division; to start a comment, use '#')".format(name=name)
             suggestion = ("//", "#")
+        # a name that only the pattern of a matches test binds, as in 'a if x matches P(a) else b', which is more likely to be
+        #  what was meant than anything above
+        if bound_by_matches:
+            message = (
+                "found undefined name '{name}' (a 'matches' pattern only tests a value, so the names that it binds, like this '{name}',"
+                + " stay inside of it; to use them, use 'match <pattern> in <value>:' or a match expression instead)"
+            ).format(name=name)
+            suggestion = None
         # (the interpreter shows a NameError for an undefined name when it runs the code anyway, so it only warns when
         #  there's more to say about it, as in 'square(n) = n * n')
         if self.interpreter_names is not None and message == generic_message:
@@ -18865,7 +18919,9 @@ else:
             while module_scope["parent"] is not None:
                 module_scope = module_scope["parent"]
             if module_scope["all_vars"] is not None:
-                module_scope["all_vars"].update(names_match.group(1).replace(",", " ").split())
+                global_names = names_match.group(1).replace(",", " ").split()
+                module_scope["all_vars"].update(global_names)
+                module_scope["matches_vars"].difference_update(global_names)
         return global_stmt
 
     def nonlocal_check(self, original, loc, tokens):

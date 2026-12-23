@@ -6817,6 +6817,66 @@ def f[T](x):
     with collect_warnings() as collected:
         parse("try:\n    pass\nexcept ValueError, err if err.args:\n    pass\n")
     assert "use 'except E as err:'" in collected[0].bare_message, collected
+    # names that only the pattern of a matches test binds, which aren't defined outside of it
+    matches_setup = "data P(a)\nx = P(1)\nxs = [x]\n"
+    for matches_code, undefined_names in (
+        ("print(a if x matches P(a) else 0)", ["a"]),
+        ("if x matches P(a):\n    print(a)", ["a"]),
+        ("if x not matches P(a):\n    print(x)\nelse:\n    print(a)", ["a"]),
+        ("while x matches P(a) and a > 1: pass", ["a"]),
+        ("def f(x) = a if x matches P(a) else 0\nprint(f)", ["a"]),
+        ("def f(x):\n    if x matches P(a):\n        return () => a\nprint(f)", ["a"]),
+        ("print([a for x in xs if x matches P(a)])", ["a"]),
+        ("print(xs |> map$(x => a if x matches P(a) else 0))", ["a"]),
+        ("print(xs |> map$(def x => a if x matches P(a) else 0))", ["a"]),
+        ("print(xs |> filter$(=> _ matches P(a)))\nprint(a)", ["a"]),
+        ("print(f'{a if x matches P(a) else 0}', f'{x matches P(b)}{b}')", ["a", "b"]),
+        ("print(x matches [a, *b] | (*b, a), a, b)", ["a", "b"]),
+        ("print(x matches {'k': a, **b}, a, b)", ["a", "b"]),
+        ("print(x matches (P(_) as a), a, x matches 'k' + b, b)", ["a", "b"]),
+        # (another pattern on the same line can't see them either)
+        ("print(x matches P(a) and x matches P(==a))", ["a"]),
+        ("print(x matches ((y => y matches P(a)) -> True), a)", ["a"]),
+        ("print(x matches ((y => a if y matches P(a) else 0) -> True))", ["a"]),
+        ("match x:\n    case P(y) if y matches P(a):\n        print(a)", ["a"]),
+        ("case def f:\n    case(y if y matches P(a)) = a\n    case(_) = 0\nprint(f)", ["a"]),
+        # (even in a method of a data type with a field of that name)
+        ("data Q(a):\n    def f(self, other) = a if other matches Q(a) else 0", ["a"]),
+        # (what's assigned in another function doesn't count)
+        ("def f() =\n    a = 1\n    a\nprint(f, a if x matches P(a) else 0)", ["a"]),
+    ):
+        with collect_warnings() as collected:
+            parse(matches_setup + matches_code + "\n")
+        assert [warn.bare_message for warn in collected] == [
+            f"found undefined name '{name}' (a 'matches' pattern only tests a value, so the names that it binds, like this '{name}', stay inside of it; to use them, use 'match <pattern> in <value>:' or a match expression instead) (add '# NOQA' to suppress)"
+            for name in undefined_names
+        ], (matches_code, collected)
+    for matches_code in (
+        # (what's in the pattern can use them)
+        "print(x matches (a, ==a))",
+        "print(x matches (a, (=> a) -> b, ==b), x matches (a, (def => a) -> _))",
+        "print(x matches (a, ==f'{a}{(=> a)()}'), f'{x matches (a, ==a)}')",
+        "print(x matches (a, [y for y in xs if y == a] -> _), [y => y matches (a, ==a) for x in xs])  # NOQA",
+        "print(x matches (a, (y => y matches P(==a)) -> True), x matches ((y => y matches (a, ==a)) -> True))",
+        "f = x => x matches (\n    a,\n    (=> a) -> _,  # c\n)\nprint(f)",
+        # (and something else defines the name)
+        "a = 1\nprint(a if x matches P(a) else 0)",
+        "def f(x) = a if x matches P(a) else 0\na = 1\nprint(f)",
+        "def f(a) = a if x matches P(a) else 0\nprint(f)",
+        "print(x matches P(a))\nmatch P(a) in x: print(a)",
+        "print(x matches P(a))\ndef a() = 1\nprint(a)",
+        "print(x matches P(a))\ntype a = int\nprint(a)",
+        "print(x matches P(a))\nimport a\nprint(a)",
+        "for a in xs: print(a, x matches P(a))",
+        "print([a for a in xs if x matches P(a)], (a => a if x matches P(a) else 0), (def a => a if x matches P(a) else 0))",
+        "def f(x):\n    global a\n    a = x\nprint(f, a if x matches P(a) else 0)",
+        "case def f:\n    case(y if y matches P(a)) = 1\n    case(a) = a\nprint(f)",
+        "print(a if x matches P(a) else 0)  # NOQA",
+        "print(\\a if x matches P(a) else 0)",
+    ):
+        with collect_warnings() as collected:
+            parse(matches_setup + matches_code + "\n")
+        assert not collected, (matches_code, collected)
     with collect_warnings() as collected:
         parse("xs = [1]\nys = map((+ 1), xs)\nzs = xs |> map$((* 2))\n")
     assert len(collected) == 2, collected
