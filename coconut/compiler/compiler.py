@@ -468,6 +468,7 @@ from coconut.compiler.case_checks import (
     any_value,
     unknown_cond,
     unchecked_body,
+    type_ignore_pyright,
     case_checks_code,
     checks_other_names,
     own_flow_regex,
@@ -13454,7 +13455,7 @@ if TYPE_CHECKING:
         reach_checks = {}
         plain_names = [None] * len(cases)
         if len(signatures) > 1:
-            reach_checks, plain_names = SignatureSeparator(sig_codes, sig_types, [cond for _, cond, _ in cases]).get_reach()
+            reach_checks, plain_names = SignatureSeparator(self, sig_codes, sig_types, [cond for _, cond, _ in cases]).get_reach()
         checked_cases = [
             (
                 lineno(case_loc, original), cond, body,
@@ -13556,7 +13557,7 @@ if TYPE_CHECKING:
                     case_code[i] = None
 
         # work out how to tell type checkers which signatures the cases aren't for (see case_checks_code)
-        type_ignore = self.wrap_comment(" type: ignore[name-defined, valid-type, misc, unused-ignore]" if self.use_mypy_types else " pyright: ignore[reportGeneralTypeIssues]")
+        type_ignore = self.wrap_comment(" type: ignore[name-defined, valid-type, type-arg, misc, unused-ignore]" if self.use_mypy_types else type_ignore_pyright)
         check_vars = {}
         unsure_guards = set()
         for i in clauses:

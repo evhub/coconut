@@ -101,6 +101,9 @@ any_item = any_value + "()"
 # what type checkers can't see the value of
 unknown_cond = "_coconut.bool()"
 
+# what hides that something isn't a type from Pyright, but not that it isn't defined
+type_ignore_pyright = " pyright: ignore[reportGeneralTypeIssues, reportInvalidTypeForm]"
+
 # what runs for a case that isn't checked for a signature
 unchecked_body = "raise _coconut.NotImplementedError"
 
@@ -283,6 +286,11 @@ def strip_parens(tokens):
     return tokens
 
 
+def could_be_union(comp, cls_name):
+    """Whether what the given name of a class in a pattern is for could be a union or a tuple of classes."""
+    return cls_name not in comp.data_type_fields and cls_name not in self_match_types and not cls_name.startswith("_coconut.")
+
+
 def infix_classes(tokens):
     """Get the classes (or tuples of them) that the given infix or isinstance pattern checks for, or None if it does anything
     else."""
@@ -351,7 +359,7 @@ def checks_anything(tokens):
     return any(not isinstance(toks, str) and checks_anything(toks) for toks in tokens)
 
 
-def only_checks_classes(tokens, data_type_fields):
+def only_checks_classes(comp, tokens):
     """Whether the given pattern only checks for instances of some classes any of which could be a union, which type checkers can
     only narrow on with isinstance, not with a class pattern."""
     checks = [strip_parens(match) for match in tokens] if "or" in tokens else [tokens]
@@ -360,16 +368,16 @@ def only_checks_classes(tokens, data_type_fields):
         if "as" in check:
             check = strip_parens(check[0])
         if "or" in check:
-            return only_checks_classes(check, data_type_fields)
+            return only_checks_classes(comp, check)
         elif ("data" in check or "class" in check or "data_or_class" in check) and not check[1]:
             cls_names.append(check[0])
         elif ("infix" in check or "isinstance_is" in check) and "var" in strip_parens(check[0]) and len(infix_classes(check) or ()) == 1:
             cls_names += infix_classes(check)
-        elif not ("const" in check and check[0] == "None"):
+        elif not (("is" in check or "const" in check) and check[0] == "None"):
             return False
     return (
         all(dotted_name_regex.match(cls_name) is not None for cls_name in cls_names)
-        and any(cls_name not in data_type_fields and cls_name not in self_match_types for cls_name in cls_names)
+        and any(could_be_union(comp, cls_name) for cls_name in cls_names)
     )
 
 
@@ -855,7 +863,7 @@ def make_case_code(matcher, bound_args, takes_all, guard, body, param_types, ear
             item = item_var
 
         old_names = [name for name in code.names if name not in new_names]
-        if comp.target_info >= (3, 10) and not only_checks_classes(match, data_type_fields):
+        if comp.target_info >= (3, 10) and not only_checks_classes(comp, match):
             bound = add_python_match(code, matcher, match, item, old_names, new_names, hidden_names)
         else:
             translator = ConditionMaker(
@@ -870,6 +878,7 @@ def make_case_code(matcher, bound_args, takes_all, guard, body, param_types, ear
             elif translator.indexes and not comp.use_mypy_types and not code.index_comment:
                 # (Pyright doesn't narrow data types on how many fields they have, so it reports the ones that don't have enough)
                 code.index_comment = "  " + comp.wrap_comment(" pyright: ignore[reportGeneralTypeIssues]")
+            code.pre += translator.pre
             code.setup += translator.setup
             code.binds += translator.binds
             code.handles_all = code.handles_all and translator.exact
@@ -936,6 +945,8 @@ class ConditionMaker(object):
         # (what's in here already doesn't get bound)
         self.bound_names = bound_names[:]
         self.conds = []
+        # code that runs before those get checked
+        self.pre = ""
         # code that runs once those are true, before what binds the names
         self.setup = ""
         self.binds = []
@@ -972,6 +983,19 @@ class ConditionMaker(object):
             and not self.matcher.uses_bound_name(cls_name, self.bound_names)
         )
 
+    def check_class(self, item, cls_name):
+        """Add a condition that the given item is an instance of just the given class."""
+        cond = "_coconut.isinstance(" + item + ", " + cls_name + ")"
+        # (type checkers don't let isinstance take a union with type parameters, and MyPy can't narrow on one any other way either)
+        if could_be_union(self.comp, cls_name):
+            if self.comp.use_mypy_types:
+                self.pre += "_coconut.match_must_be_class(" + cls_name + ")\n"
+            else:
+                instance_var = self.comp.get_temp_var("case_instance")
+                self.pre += instance_var + " = " + instance_value(self.comp, cls_name) + "  " + self.comp.wrap_comment(type_ignore_pyright) + "\n"
+                cond = "_coconut.is_instance(" + item + ", " + instance_var + ")"
+        self.check(item, cond)
+
     def match(self, tokens, item):
         """Translate the given pattern, which matches the code item."""
         if "var" in tokens:
@@ -991,7 +1015,7 @@ class ConditionMaker(object):
                 self.exact = False
             else:
                 for cls_name in cls_names:
-                    self.check(item, "_coconut.isinstance(" + item + ", " + cls_name + ")")
+                    self.check_class(item, cls_name)
             self.match(tokens[0], item)
         elif "is" in tokens or "const" in tokens:
             const, = tokens
@@ -1020,6 +1044,7 @@ class ConditionMaker(object):
         for match in tokens:
             translator = ConditionMaker(self.matcher, self.bound_names, item, is_alternative=True, sequence_item=self.sequence_item)
             translator.match(match, item)
+            self.pre += translator.pre
             self.exact = self.exact and translator.exact
             self.compares = self.compares or translator.compares
             self.indexes = self.indexes or translator.indexes
@@ -1034,7 +1059,10 @@ class ConditionMaker(object):
         if not self.class_is_usable(cls_name):
             self.exact = False
             return
-        self.check(item, "_coconut.isinstance(" + item + ", " + cls_name + ")")
+        if matches:
+            self.check(item, "_coconut.isinstance(" + item + ", " + cls_name + ")")
+        else:
+            self.check_class(item, cls_name)
         pos_matches, name_matches, star_match, dubstar_match = self.matcher.split_data_or_class_matches(matches)
         if star_match is not None or dubstar_match is not None:
             self.exact = False
@@ -1141,7 +1169,8 @@ class SignatureSeparator(object):
     each parameter: (its type's code, or None if it doesn't have one, the text of that)} for each, and guards is the guard, or
     None, of each case."""
 
-    def __init__(self, sig_codes, sig_types, guards):
+    def __init__(self, comp, sig_codes, sig_types, guards):
+        self.comp = comp
         self.sig_codes = sig_codes
         self.sig_types = sig_types
         self.guards = guards
@@ -1178,7 +1207,7 @@ class SignatureSeparator(object):
         for item, (type_code, type_text), needs, _ in items:
             cls_names = [need_class(*need) for need in needs or ()]
             if type_code is not None and cls_names and any(cls_names) and not all(cls_name == type_text for cls_name in cls_names):
-                checks.append(("match_must_fit", could_fit(type_code, needs)))
+                checks.append(("match_must_fit", self.could_fit(type_code, needs)))
             if item is not None and is_param(item) and any(self.guards[other_ind] is not None for other_ind in self.sig_codes[sig_ind] if other_ind < case_ind):
                 checks.append(("nothing_left", item))
         for other_ind in range(sig_ind):
@@ -1217,16 +1246,36 @@ class SignatureSeparator(object):
                         if type_code is None or earlier_needs is None:
                             is_unsure = True
                         else:
-                            unsure_conds.append(could_fit(type_code, earlier_needs))
+                            unsure_conds.append(self.could_fit(type_code, earlier_needs))
             if needs == [sequence_need] and other_type_text in ("str", "bytes"):
                 return None
             elif needs is not None and other_type_code is not None:
-                conds.append("(" + could_fit(other_type_code, needs) + ")")
+                conds.append("(" + self.could_fit(other_type_code, needs) + ")")
         if not is_unsure:
             if not unsure_conds:
                 return None
             conds.append("(" + " or ".join(OrderedDict.fromkeys(unsure_conds)) + ")")
         return conds
+
+    def could_fit(self, type_code, needs):
+        """Get a condition for whether something of the given type could be one of the things that needed_types returned."""
+        conds = []
+        for cls_name in OrderedDict.fromkeys(need_class(*need) for need in needs):
+            if cls_name is None:
+                conds.append("_coconut.value_fits(" + exact_type(type_code) + ", None)")
+            else:
+                if cls_name in generic_fits:
+                    fits_func, sub_cls_names = generic_fits[cls_name]
+                else:
+                    cls_value = type_value("_coconut.typing.Tuple[_coconut.object, ...]") if cls_name == "tuple" else instance_value(self.comp, cls_name)
+                    fits_func, sub_cls_names = "_coconut.instance_fits(_coconut.exactly(" + cls_value + "), ", ()
+                for name in (cls_name,) + sub_cls_names:
+                    conds.append("_coconut.class_fits(" + exact_type(type_code) + ", " + name + ")")
+                for part in split_union_type(type_code):
+                    # (sequence patterns aren't for strings)
+                    if part != "None" and not (cls_name == sequence_need[1] and part in ("str", "bytes")):
+                        conds.append(fits_func + type_value(part) + ")")
+        return " or ".join(conds)
 
     def taken_conds(self, case_ind, items, other_items):
         """Get the conditions for an earlier signature, for which the given case has other_items, to always take the calls that the
@@ -1244,7 +1293,7 @@ class SignatureSeparator(object):
                     if value != other_type_text:
                         cond = "_coconut." + kind + "_fits(" + exact_type(other_type_code) + ", " + value + ")"
                         if kind == "class":
-                            cond = "(" + cond + " or _coconut.value_fits(" + exact_type(other_type_code) + ", " + type_value(value) + "))"
+                            cond = "(" + cond + " or _coconut.value_fits(" + exact_type(other_type_code) + ", " + instance_value(self.comp, value) + "))"
                         conds.append(cond)
                 needs_any = True
             else:
@@ -1356,30 +1405,18 @@ def need_class(kind, value):
     return "_coconut.float" if "." in value else "_coconut.int"
 
 
-def could_fit(type_code, needs):
-    """Get a condition for whether something of the given type could be one of the things that needed_types returned."""
-    conds = []
-    for cls_name in OrderedDict.fromkeys(need_class(*need) for need in needs):
-        if cls_name is None:
-            conds.append("_coconut.value_fits(" + exact_type(type_code) + ", None)")
-        else:
-            # (what type checkers see a union as isn't a class, but can be used as a type)
-            cls_type = "_coconut.typing.Tuple[_coconut.object, ...]" if cls_name == "tuple" else cls_name
-            fits_func, sub_cls_names = generic_fits.get(
-                cls_name, ("_coconut.instance_fits(" + exact_type("_coconut.typing.Optional[" + cls_type + "]") + ", ", ()),
-            )
-            for name in (cls_name,) + sub_cls_names:
-                conds.append("_coconut.class_fits(" + exact_type(type_code) + ", " + name + ")")
-            for part in split_union_type(type_code):
-                # (sequence patterns aren't for strings)
-                if part != "None" and not (cls_name == sequence_need[1] and part in ("str", "bytes")):
-                    conds.append(fits_func + type_value(part) + ")")
-    return " or ".join(conds)
-
-
 def type_value(type_code):
     """Get code for something of the given type."""
     return "_coconut.typing.cast(" + type_code + ", None)"
+
+
+def instance_value(comp, cls_name):
+    """Get code for an instance of the given name of a class, or of any of several classes, in a pattern."""
+    value = type_value(cls_name)
+    # (MyPy sees what isn't a type as an Any)
+    if could_be_union(comp, cls_name) and not comp.use_mypy_types:
+        value = "_coconut.instance_of(" + cls_name + ", " + value + ")"
+    return value
 
 
 def exact_type(type_code):

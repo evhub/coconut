@@ -2766,6 +2766,10 @@ data Empty()
 union Shape:
     data Circle(r: int)
     data Square(s: int)
+union Opt[T]:
+    data Some(val: T)
+    data Nil()
+numbers = (int, float)
 
 # results
 case def result:
@@ -2931,6 +2935,18 @@ case def left_after_union:
 case def left_after_union_err:
     type(x: Union[Shape, int, str]) -> int
     case(x `isinstance` Shape) = x.r  # ERR
+    case(x) = x + 1  # ERR
+case def left_after_generic_union:
+    type(x: Union[Opt[int], str]) -> int
+    case(Opt() as opt) = len(opt)
+    case(x) = len(x.upper())
+case def left_after_classes:
+    type(x: Union[int, str]) -> str
+    case(x `isinstance` numbers) = str(x + 1)
+    case(x) = x.upper()
+case def left_after_classes_err:
+    type(x: Union[int, str]) -> str
+    case(x `isinstance` numbers) = x.upper()  # ERR
     case(x) = x + 1  # ERR
 case def left_after_fields:
     type(x: Union[Leaf, (int; str), Wrap[Leaf], int]) -> int
@@ -3108,6 +3124,18 @@ case def by_union:
     case(None or Leaf(_)) = 1
     case((_, str(_))) = b"b"
     case(_) = b"c"
+case def by_generic_union:
+    type(x: Opt[int]) -> str
+    type(x: Union[int, None]) -> int
+    case(Opt()) = "a"
+    case(int(x)) = x + 1
+    case(_) = 0
+case def by_classes:
+    type(x: Union[int, str]) -> Union[int, str]
+    type(x: Leaf) -> bytes
+    case(x `isinstance` numbers) = x + 1
+    case(Leaf(_)) = b"a"
+    case(x) = x.upper()
 case def by_const_name:
     type(x: str) -> str
     type(x: int) -> int

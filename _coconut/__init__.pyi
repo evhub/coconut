@@ -367,8 +367,8 @@ def class_fits(exact: object, cls: object) -> doesnt_fit: ...
 @_t.overload
 def instance_fits(exact: object, value: None) -> doesnt_fit: ...
 @_t.overload
-def instance_fits(exact: exactly[_t.Optional[_T_exact]], value: _t.Optional[_T_exact]) -> fits:  # type: ignore[overload-overlap]
-    """Checks whether the class that exact is for (or None) allows anything of the type of the given value."""
+def instance_fits(exact: exactly[_T_exact], value: _t.Optional[_T_exact]) -> fits:  # type: ignore[overload-overlap]
+    """Checks whether the class that exact is for allows anything, other than None, of the type of the given value."""
 @_t.overload
 def instance_fits(exact: object, value: object) -> doesnt_fit: ...
 # (instance_fits can't check for a generic class)
@@ -386,6 +386,21 @@ def mapping_fits(value: _t.Optional[_t.Mapping[_T_exact, object]]) -> fits:  # t
     """Checks whether something of the type of the given value is a mapping, or could be if it isn't None."""
 @_t.overload
 def mapping_fits(value: object) -> doesnt_fit: ...
+@_t.overload
+def instance_of(cls: _t.Type[_T_exact], as_type: object) -> _T_exact:
+    """Get an instance of what a pattern is for the instances of, which could also be several classes or a union, where as_type is
+    of that type if it's one."""
+@_t.overload
+def instance_of(cls: _t.Tuple[_t.Type[_T_exact], ...], as_type: object) -> _T_exact: ...
+@_t.overload
+def instance_of(cls: object, as_type: _T_exact) -> _T_exact: ...
+def is_instance(x: object, instance: _T_exact) -> TypeIs[_T_exact]:
+    """isinstance, but for something returned by instance_of."""
+@_t.overload
+def match_must_be_class(cls: _t.Union[TypeAliasType, _t._SpecialForm]) -> _t.NoReturn:
+    """Marks what's after it as unreachable if a pattern is for a union that isinstance doesn't take."""
+@_t.overload
+def match_must_be_class(cls: object) -> None: ...
 @_t.overload
 def match_must_fit(fit: doesnt_fit) -> _t.NoReturn:
     """Marks a case for a class that a type signature doesn't allow an instance of as unreachable for it."""
