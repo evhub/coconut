@@ -10190,6 +10190,91 @@ def both(xy: X &: Y): pass
             local_f, local_X = later_vars["make"]()
             assert local_f.__annotations__["xy"].__value__.__bases__[:2] == (local_X, Y), later_target
             assert later_vars["both"].__annotations__["xy"].__bases__[:2] == (X, Y), later_target
+        # the classes that &: needs go before the classes that it's in the bodies of, unless they use something defined there
+        for in_class_target in ("3", "3.6", "3.7", "sys"):
+            setup(line_numbers=False, target=in_class_target)
+            in_class_vars: dict = {"__name__": "in_class_mod"}
+            exec(compile(parse("""
+from enum import Enum
+from typing import Protocol, runtime_checkable
+class X(Protocol):
+    x: int
+class Y(Protocol):
+    y: int
+class HasT[T](Protocol):
+    t: T
+@runtime_checkable
+class HasXY(Protocol):
+    xy: X &: Y
+    def f(self, later: Later &: Y, nested: HasT[X &: Later] &: Y) -> X &: Y: ...
+class A:
+    xy: X &: Y = 1
+    def f(self, later: Later &: Y, nested: HasT[X &: Later] &: Y) -> X &: Y: pass
+    if True:
+        def g(self, xy: X &: Y): pass
+    class E(Enum):
+        ONE = 1
+        TWO = 2
+        def f(self, xy: X &: Y): pass
+    class Z(Protocol):
+        z: int
+        def f(self, xy: X &: Y): pass
+    data D(xy: X &: Y, zy: Z &: Y)
+    def zy(self, zy: Z &: Y): pass
+    def inner_later(self, xy: InnerLater &: Y): pass
+    class InnerLater(Protocol):
+        i: int
+    def make(self):
+        class Local:
+            xy: X &: Y
+        return Local
+union U:
+    data V(xy: X &: Y)
+    with:
+        def f(self, xy: X &: Y): pass
+class Later(Protocol):
+    y: int
+@runtime_checkable
+class HasPrivate(Protocol):
+    class __Z(Protocol):
+        z: int
+    def f(self, zy: __Z &: Y): pass
+            """, "exec"), "<in_class>", "exec", dont_inherit=True), in_class_vars)
+            X, Y, A, V = in_class_vars["X"], in_class_vars["Y"], in_class_vars["A"], in_class_vars["V"]
+            in_class_a = A()
+            assert isinstance(in_class_a, in_class_vars["HasXY"]), in_class_target
+            assert [(member.name, member.value) for member in A.E] == [("ONE", 1), ("TWO", 2)], in_class_target
+            for cls in (in_class_vars["HasXY"], A.E, A.Z, A.D, A.InnerLater, in_class_a.make(), V, in_class_vars["HasPrivate"]):
+                assert not [name for name in vars(cls) if "protocol_intersection" in name], (in_class_target, cls, vars(cls))
+            for obj, name, bases in (
+                (A, "xy", (X, Y)),
+                (A.g, "xy", (X, Y)),
+                (A.f, "return", (X, Y)),
+                (A.f, "later", (in_class_vars["Later"], Y)),
+                (A.f, "nested", (in_class_vars["HasT"], Y)),
+                (A.E.f, "xy", (X, Y)),
+                (A.Z.f, "xy", (X, Y)),
+                (A.D, "xy", (X, Y)),
+                (A.zy, "zy", (A.Z, Y)),
+                (A.inner_later, "xy", (A.InnerLater, Y)),
+                (in_class_a.make(), "xy", (X, Y)),
+                (V, "xy", (X, Y)),
+                (V.f, "xy", (X, Y)),
+            ):
+                in_class_type = obj.__annotations__[name]
+                assert getattr(in_class_type, "__value__", in_class_type).__bases__[:2] == bases, (in_class_target, obj, name)
+        setup(line_numbers=True, target="3.12")
+        #  (and have the line numbers of what they're for)
+        in_class_code = parse("""class X
+class Y
+class A:
+
+    def f(self, xy: X &: Y): pass
+    @property
+    def g(self) -> X &: Y = 1
+""", "block")
+        for i, line_num in ((0, 5), (1, 7)):
+            assert f"class _coconut_protocol_intersection_{i}(X, Y, _coconut.typing.Protocol): pass  #{line_num} (line" in in_class_code.split("class A")[0], in_class_code
     # tail calls after a type that's evaluated later aren't turned into a loop, which would change what the type evaluates to
     setup(line_numbers=False, target="3.12")
     for target in ("3.11", "3.12"):

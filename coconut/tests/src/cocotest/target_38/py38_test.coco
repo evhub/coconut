@@ -1,5 +1,8 @@
 from dataclasses import dataclass
-from typing import NamedTuple, Protocol, get_type_hints, runtime_checkable
+from enum import Enum
+from typing import NamedTuple, Protocol, TypedDict, get_type_hints, runtime_checkable
+if TYPE_CHECKING:
+    from typing_extensions import assert_type
 
 from .util import assert_raises
 
@@ -11,6 +14,85 @@ where_type_hints = (func, Annotated, AnnotatedData) |> map$(get_type_hints) |> l
         a: "T"
         b: T
     data AnnotatedData(a: T, b: T)
+
+
+# the classes that &: needs don't become part of the classes that it's in the bodies of
+class HasArea(Protocol):
+    area: float
+class HasLabel(Protocol):
+    label: str
+class Holds[T](Protocol):
+    held: T
+@dataclass
+class Picture:
+    area: float = 1.5
+    label: str = "picture"
+    held: int = 1
+@runtime_checkable
+class Gallery(Protocol):
+    def add(self, shape: HasArea &: HasLabel, *more: HasArea &: HasLabel) -> HasArea &: HasLabel: ...
+    def hold[T](self, held: Holds[T] &: HasLabel) -> T: ...
+    @property
+    def best(self) -> HasArea &: HasLabel: ...
+class PictureGallery:
+    def add(self, shape: HasArea &: HasLabel, *more: HasArea &: HasLabel) -> HasArea &: HasLabel = shape
+    def hold[T](self, held: Holds[T] &: HasLabel) -> T = held.held
+    @property
+    def best(self) -> HasArea &: HasLabel = Picture()
+class Medium(Enum):
+    OIL = 1
+    INK = 2
+    def describe(self, shape: HasArea &: HasLabel) -> str = self.name + " " + shape.label
+class Framed(NamedTuple):
+    shape: HasArea &: HasLabel
+    width: int = 1
+class FramedDict(TypedDict):
+    shape: HasArea &: HasLabel
+@dataclass
+class Exhibit[T]:
+    held: Holds[T] &: HasLabel
+    data Tour(guide: str, *shapes: HasArea &: HasLabel)
+    # (other than one that uses something that the body of the class defines)
+    class Curator(Protocol):
+        curates: str
+    def curated(self, curator: Curator &: HasLabel) -> str = curator.curates + curator.label
+
+def intersections_in_classes_test() -> bool:
+    gallery: Gallery = PictureGallery()
+    framed = Framed(Picture())
+    framed_dict = FramedDict(shape=Picture())
+    exhibit = Exhibit(Picture())
+    tour = Exhibit.Tour("me", Picture())
+    if TYPE_CHECKING:
+        assert_type(gallery.add(Picture()).label, str)
+        assert_type(gallery.hold(Picture()), int)
+        assert_type(framed.shape.area, float)
+        assert_type(framed_dict["shape"].label, str)
+        assert_type(exhibit.held.held, int)
+        assert_type(exhibit.held.label, str)
+        assert_type(tour.shapes[0].area, float)
+        gallery.add(1)  # type: ignore[arg-type]
+        gallery.hold(1)  # type: ignore[arg-type]
+        exhibit.curated(Picture())  # type: ignore[arg-type]
+        Medium.OIL.describe(1)  # type: ignore[arg-type]
+        Framed(1)  # type: ignore[arg-type]
+    assert isinstance(gallery, Gallery) and not isinstance(1, Gallery)
+    assert gallery.add(gallery.best, Picture()) == Picture() and gallery.hold(Picture()) == 1
+    assert list(Medium) == [Medium.OIL, Medium.INK] and Medium.INK.describe(Picture()) == "INK picture"
+    assert framed == (Picture(), 1) and framed_dict == {"shape": Picture()} and tour.shapes == (exhibit.held,)
+    for cls in (Gallery, PictureGallery, Medium, Framed, FramedDict, Exhibit.Tour):
+        assert not [name for name in vars(cls) if "protocol_intersection" in name], (cls, vars(cls))
+    # (including for classes in functions)
+    @runtime_checkable
+    class Shop(Protocol):
+        shape: HasArea &: HasLabel
+        def sell(self, shape: HasArea &: HasLabel) -> None: ...
+    @dataclass
+    class PictureShop:
+        shape: HasArea &: HasLabel
+        def sell(self, shape: HasArea &: HasLabel) -> None: pass
+    assert isinstance(PictureShop(Picture()), Shop)
+    return True
 
 
 def py38_test() -> bool:
@@ -59,6 +141,7 @@ def py38_test() -> bool:
     for hints in where_type_hints:
         assert hints["a"] is hints["b"] is where_type_hints[0]["a"]
     assert where_type_hints[0]["T"] is int
+    assert intersections_in_classes_test() is True
     # (nor do the cases of a case def share the variables of assignment expressions or f-strings)
     def make_case_scopes(n, last):
         case def case_scopes:
@@ -100,7 +183,6 @@ def py38_test() -> bool:
     assert NoneAwareClass.parts == ["a", "b"]
     assert NoneAwareClass.val == "d"
     assert NoneAwareClass.piped == "qd"
-    from enum import Enum
     class Color(Enum):
         RED = maybe("r")?.upper()
         BLUE = maybe() ?? "b"
