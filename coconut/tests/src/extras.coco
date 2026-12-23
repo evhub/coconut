@@ -4282,7 +4282,7 @@ found undefined name 'न\u094dx' (use explicit '\\न\u094dx' syntax to bypass)
     case_def_method = "union E:\n    data A(x)\n    data B(x)\n    with:\n        case def f:\n            type(self, n: int) -> int\n            case(A(x), n) = n\n            case(B(x), n) = n\n        def g(self: E) = 1\n"
     case_def_method_out = parse(case_def_method, "lenient")
     assert "    if TYPE_CHECKING:\n        def f(self: E, n: int) -> int:  # pyright: ignore[reportGeneralTypeIssues]\n" in case_def_method_out, case_def_method_out
-    assert "        def _coconut_case_def_exhaustiveness_check_0_0(self: E, n: int) -> None:  # pyright: ignore[reportGeneralTypeIssues]\n            if _coconut.isinstance(self, A) or _coconut.isinstance(self, B):\n" in case_def_method_out, case_def_method_out
+    assert "        def _coconut_case_def_exhaustiveness_check_0_0(self: E, n: int) -> None:  # pyright: ignore[reportGeneralTypeIssues]\n            if _coconut.isinstance(self, _coconut.unhandled_data_type(A, 1) or A) or _coconut.isinstance(self, _coconut.unhandled_data_type(B, 1) or B):\n" in case_def_method_out, case_def_method_out
     assert "    def g(self: E):  # pyright: ignore[reportGeneralTypeIssues]\n        return 1\n" in case_def_method_out, case_def_method_out
     assert parse(case_def_method.replace("type(self,", "type(self: E,"), "lenient") == case_def_method_out.replace('{"n": ', '{"self": \'E\', "n": ')
     setup(line_numbers=False, target="3.5")
@@ -4642,11 +4642,20 @@ class Pair(_coconut_data_fields_Pair[_coconut_typevar_A_0, _coconut_typevar_B_0]
     #  such class, and could have any fields, unless they're both data types from the same file)
     partial_cases = "def f(x):\n    match x:\n        case Circle(0):\n            pass\n        case Square(_):\n            pass\n        case Rect(_, w=0):\n            pass\n"
     imported_partial_cases = parse(partial_cases, "lenient")
-    assert "\n            if _coconut.isinstance(_coconut_case_match_to_0, Square) or _coconut.isinstance(_coconut_case_match_to_0, Circle) and _coconut.isinstance(_coconut_case_match_to_0, Rect):\n                _coconut.match_already_handled()\n            elif _coconut.isinstance(_coconut_case_match_to_0, Circle):\n                _coconut.match_unhandled(_coconut_case_match_to_0)\n                _coconut_exhaustiveness_field_0 = _coconut.fields_of(Circle)(_coconut_case_match_to_0)[0]\n" in imported_partial_cases, imported_partial_cases
+    # (where a data pattern doesn't handle a data type with a different number of fields, which only type checkers can tell)
+    handled = "_coconut.unhandled_data_type({0}, {1}) or {0}".format
+    is_imported = cls -> f"_coconut.isinstance(_coconut_case_match_to_0, {handled(cls, 1)})"
+    assert f"\n            if {is_imported('Square')} or {is_imported('Circle')} and _coconut.isinstance(_coconut_case_match_to_0, Rect):\n                _coconut.match_already_handled()\n            elif {is_imported('Circle')}:\n                _coconut.match_unhandled(_coconut_case_match_to_0)\n                _coconut_exhaustiveness_field_0 = _coconut.fields_of(Circle)(_coconut_case_match_to_0)[0]\n" in imported_partial_cases, imported_partial_cases
     assert " = _coconut.fields_of(Rect)(_coconut_case_match_to_0).w\n" in imported_partial_cases, imported_partial_cases
     same_file_partial_cases = parse("data Circle(r)\ndata Square(s)\ndata Rect(l, w)\n" + partial_cases, "lenient")
     assert "\n            if _coconut.isinstance(_coconut_case_match_to_0, Square):\n                _coconut.match_already_handled()\n            elif _coconut.isinstance(_coconut_case_match_to_0, Circle):\n                _coconut_exhaustiveness_field_0 = _coconut_case_match_to_0[0]\n" in same_file_partial_cases, same_file_partial_cases
     assert "fields_of" not in same_file_partial_cases, same_file_partial_cases
+    assert imported_partial_cases.count("  # type: _coconut.matched_fields\n") == 2, imported_partial_cases
+    assert "unhandled_data_type" not in same_file_partial_cases and "matched_fields" not in same_file_partial_cases, same_file_partial_cases
+    # (which declares the type of its fields where they're first assigned, which is earlier if an or pattern inside of it uses them)
+    imported_or = parse("def f(x):\n    match x:\n        case Circle([r] | {'r': r}):\n            pass\n", "lenient")
+    assert " = _coconut_sentinel  # type: _coconut.matched_fields\n" in imported_or and ", Circle, 'Circle', 1)\n" in imported_or, imported_or
+    assert imported_or.count("matched_fields") == 1, imported_or
     never_match = parse("def f(x):\n    match x:\n        case int(n):\n            pass\n        case _:\n            assert_never(x)\n", "lenient")
     assert "_coconut.match_must_be_total(" in never_match and "assert_never(x)  # type: ignore" in never_match
     never_else = parse("def f(x):\n    match x:\n        case int(n):\n            pass\n    else:\n        typing.assert_never(x)\n", "lenient")
@@ -4706,14 +4715,14 @@ class Pair(_coconut_data_fields_Pair[_coconut_typevar_A_0, _coconut_typevar_B_0]
     x_is, x_is_not = "_coconut.isinstance(x, {})".format, "not _coconut.isinstance(x, {})".format
     assert narrowing(two_cases) == []
     assert narrowing(two_cases.replace("pass", "x.y", 1)) == [x_is("Circle")]
-    assert narrowing("def f(x):\n    match x:\n        case Circle(r):\n            pass\n        case Square(s):\n            x.y\n") == [x_is_not("Circle"), x_is("Square")]
+    assert narrowing("def f(x):\n    match x:\n        case Circle(r):\n            pass\n        case Square(s):\n            x.y\n") == [x_is_not(handled("Circle", 1)), x_is("Square")]
     # (such as where the code after it only runs after some of the cases, or after they assign to it)
-    assert narrowing(two_cases.replace("pass", "return", 1)) == [x_is_not("Circle"), x_is("Square"), x_is_not("Square")]
-    assert narrowing(two_cases.replace("pass", "x = 1", 1)) == [x_is("Circle"), x_is_not("Circle"), x_is("Square"), x_is_not("Square")]
+    assert narrowing(two_cases.replace("pass", "return", 1)) == [x_is_not(handled("Circle", 1)), x_is("Square"), x_is_not(handled("Square", 1))]
+    assert narrowing(two_cases.replace("pass", "x = 1", 1)) == [x_is("Circle"), x_is_not(handled("Circle", 1)), x_is("Square"), x_is_not(handled("Square", 1))]
     assert narrowing("y = match x:\n    case A() | B.C() = x.a\n    case D(1) if x.b = -> x\n    case _ = def -> x\n") == [
-        x_is("(A, B.C)"), x_is_not("(A, B.C)"), x_is("D"),
+        x_is("(A, B.C)"), x_is_not("(" + handled("A", 0) + ", " + handled("B.C", 0) + ")"), x_is("D"),
     ]
-    assert narrowing("match A(b) in x:\n    c(f\"{x}\")\nelse:\n    x\n") == [x_is("A"), x_is_not("A")]
+    assert narrowing("match A(b) in x:\n    c(f\"{x}\")\nelse:\n    x\n") == [x_is("A"), x_is_not(handled("A", 1))]
     assert narrowing("match A(b) not in x:\n    raise y\n") == [x_is("A")]
     assert narrowing("A(b) = x\n") == [x_is("A")]
     assert narrowing("[a, 1] = x\n") == ["x is not None"] == narrowing("match {'a': 1, **b} in x:\n    x\n")
@@ -4772,7 +4781,7 @@ match a.b:
     # (the last statement of the last case is still a tail call, and every line gets the line number of what it's from)
     setup(line_numbers=True, target="3.8")
     else_lines = parse("def f(x):\n    match x:\n        case A():\n            x.b\n        case B():\n            return g(\n                x)\n\n        case _:\n            return g(x)\n", "lenient")
-    assert re.search(r"\n    else:  #5 .*\n        if TYPE_CHECKING:  #5 .*\n(?:            .*  #5 .*\n)*            try: assert not _coconut.isinstance\(x, A\)  #5 ", else_lines), else_lines
+    assert re.search(r"\n    else:  #5 .*\n        if TYPE_CHECKING:  #5 .*\n(?:            .*  #5 .*\n)*            try: assert not _coconut.isinstance\(x, _coconut.unhandled_data_type\(A, 0\) or A\)  #5 ", else_lines), else_lines
     assert re.search(r"\n        if _coconut_case_match_check_0 is False:  #9 .*\n(?:            .*  #9 .*\n)*            return _coconut_tail_call_of\(g\)\(x\)  #10 ", else_lines), else_lines
     setup(line_numbers=False, target="3.8")
     # (case def only has to handle everything its signatures accept under --pure)
@@ -7825,7 +7834,11 @@ z = f(x) + (
 
 
 def test_typecheck_messages() -> bool:
-    from coconut.typecheck_messages import clean_message, mentions_internals
+    from coconut.typecheck_messages import clean_message, is_internal_annotation_note, mentions_internals
+    def never_matches(cls) = (
+        f"data pattern '{cls}(...)' never matches, since it leaves out fields of '{cls}' without defaults or has too many positional patterns"
+        + f" (data patterns match all of the data type's fields; use 'class {cls}()' or '{cls}(*_)' to only check the type)"
+    )
     # type checkers' messages are put in terms of the Coconut code rather than Coconut's internals
     for message, cleaned in (
         ('Type "_coconut_complex_partial[int]" is not assignable to declared type "int"', 'Type "partial[int]" is not assignable to declared type "int"'),
@@ -7900,6 +7913,19 @@ def test_typecheck_messages() -> bool:
             'Argument 1 to "match_must_be_total" has incompatible type\n"int | str"; expected "Never"',
             "not every possible value is handled, but this match must be total (unhandled: int | str)",
         ),
+        # (as are the reports of data patterns that never match)
+        (
+            'Type "_coconut_NeverMatches[Some[Unknown]]" is not assignable to declared type "matched_fields"\n  "_coconut_NeverMatches[Some[Unknown]]" is not assignable to "tuple[Any, ...]"',
+            never_matches("Some"),
+        ),
+        (
+            'Incompatible types in assignment (expression has type "_coconut_NeverMatches[Circle]", variable has type "Tuple[Any, ...]")  [assignment]',
+            never_matches("Circle") + "  [assignment]",
+        ),
+        (
+            'Incompatible types in assignment (expression has type\n"_coconut_NeverMatches[Circle]", variable has type "tuple[Any, ...]")',
+            never_matches("Circle"),
+        ),
         # (accessing an attribute of a union itself, which type checkers see as the Union of its variants, is explained)
         (
             'Cannot access attribute "lit" for class "UnionType"\n  Attribute "lit" is unknown',
@@ -7919,6 +7945,11 @@ def test_typecheck_messages() -> bool:
         ('"is_coconut_file" is not defined', '"is_coconut_file" is not defined'),
     ):
         assert clean_message(message) == cleaned, (message, clean_message(message), cleaned)
+    # (MyPy's notes about annotations that it doesn't check are only for those in the Coconut code)
+    unchecked_note = "By default the bodies of untyped functions are not checked, consider\nusing --check-untyped-defs  [annotation-unchecked]"
+    compiled_lines = ["    _coconut_case_match_check_0 = False  # type: _coconut.bool  #1", "    y = 1  # type: int  #2"]
+    assert [is_internal_annotation_note(unchecked_note, compiled_lines, i) for i in range(3)] == [True, False, False]
+    assert not is_internal_annotation_note("Incompatible types in assignment", compiled_lines, 0)
     assert mentions_internals('"_coconut_case_def_exhaustiveness_check_0"') and mentions_internals('Import "__coconut__" could not be resolved')
     assert not mentions_internals('"is_coconut_file" is not defined') and not mentions_internals(clean_message('"_coconut_partial[int]"'))
     assert mentions_internals('"_coconut_op_U3c_U2b_U3e" is not defined') and not mentions_internals(clean_message('"_coconut_op_U3c_U2b_U3e" is not defined'))

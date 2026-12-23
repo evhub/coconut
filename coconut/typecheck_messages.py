@@ -155,6 +155,19 @@ total_check_regexes = (
 )
 total_check_message = "not every possible value is handled, but this match must be total (unhandled: {unhandled})"
 
+# what type checkers say about a data pattern that never matches (see _coconut_NeverMatches in Coconut's stubs), which the
+#  compiler can only warn about itself if the data type is defined in the same file
+never_matches_regexes = (
+    # Pyright
+    re.compile(r'^Type "_coconut_NeverMatches\[(?P<cls>\w+).*?" is not assignable to declared type "matched_fields"'),
+    # MyPy
+    re.compile(r'^Incompatible types in assignment\s+\(expression has type\s+"_coconut_NeverMatches\[(?P<cls>\w+).*?",\s+variable has type\s+"[Tt]uple\[Any, \.\.\.\]"\)'),
+)
+never_matches_message = (
+    "data pattern '{cls}(...)' never matches, since it leaves out fields of '{cls}' without defaults or has too many positional patterns"
+    " (data patterns match all of the data type's fields; use 'class {cls}()' or '{cls}(*_)' to only check the type)"
+)
+
 # what Pyright and MyPy say about an attribute of a Union type itself, which is what a union is to them,
 #  so they report accessing the static methods, class methods, and class attributes of a union
 #  (a generic union on a target of 3.12+ is defined with a type statement, so it's a TypeAliasType)
@@ -176,6 +189,10 @@ mypy_error_code_regex = re.compile(r"\s+\[[\w-]+\]\s*$")
 unused_ignore_report_regex = re.compile(
     r'(?:Unused|Unnecessary)\s+"(?:#\s*)?(?:(?P<type>type):\s*ignore(?:\[[^\]]*\])?"\s+comment|pyright:\s*ignore"\s+(?:comment|rule:\s+"(?P<rule>\w+)"))',
 )
+
+# matches MyPy's note about an annotation in a function with no annotations (which it can wrap with --pretty)
+unchecked_annotation_regex = re.compile(r"By\s+default\s+the\s+bodies\s+of\s+untyped\s+functions\s+are\s+not\s+checked")
+internal_var_regex = re.compile(r"\s*_coconut\w* = ")
 
 # -----------------------------------------------------------------------------------------------------------------------
 # UTILITIES:
@@ -202,6 +219,16 @@ def unused_ignore_comment_regex(message):
     if match.group("rule"):
         return re.compile(r"#\s*pyright:\s*ignore\[[^\]]*\b" + match.group("rule") + r"\b")
     return re.compile(r"#\s*pyright:\s*ignore(?!\[)")
+
+
+def is_internal_annotation_note(message, compiled_lines, line_ind):
+    """Whether the message, about the given line of compiled code, is MyPy's note that it isn't checking the function that an
+    annotation is in (since it doesn't check functions with no annotations), but for one of Coconut's own variables."""
+    return (
+        unchecked_annotation_regex.search(message) is not None
+        and 0 <= line_ind < len(compiled_lines)
+        and internal_var_regex.match(compiled_lines[line_ind]) is not None
+    )
 
 
 def split_bracketed(text, start):
@@ -319,7 +346,7 @@ def render_custom_op(match):
 
 
 def rewrite_check_message(message):
-    """Rewrite the messages of the type-checker-only exhaustiveness checks that Coconut generates, or return None."""
+    """Rewrite the messages of the checks of pattern-matching that Coconut generates for type checkers, or return None."""
     first_line, newline, rest = message.partition("\n")
     for regexes, new_message in (
         (union_check_regexes, union_check_message),
@@ -339,6 +366,11 @@ def rewrite_check_message(message):
                     unhandled += " " + " ".join(groups["after"].split())
                 code_match = mypy_error_code_regex.search(message)
                 return new_message.format(unhandled=unhandled) + ("  " + code_match.group(0).strip() if code_match else "")
+    for regex in never_matches_regexes:
+        match = regex.match(first_line) or regex.match(message)
+        if match:
+            code_match = mypy_error_code_regex.search(message)
+            return never_matches_message.format(cls=match.group("cls")) + ("  " + code_match.group(0).strip() if code_match else "")
     return None
 
 

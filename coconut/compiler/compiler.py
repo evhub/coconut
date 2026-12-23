@@ -1052,8 +1052,9 @@ class Compiler(Grammar, CompilerSettings):
         #  'Optional[int]', to check for the forms of typing that Coconut has its own type syntax for (with --strict)
         self.import_targets = defaultdict(set)
         self.annotation_subscript_locs = set()
-        # names of data types defined so far, which pattern-matching uses to tell type checkers how they'll be matched
-        self.data_type_names = set()
+        # names of all the fields of the data types defined so far, by data type name, with a * before a starred one (or None if
+        #  we don't know them), which pattern-matching uses to tell type checkers how the data types will be matched
+        self.data_type_fields = {}
         # names of the data types defined so far with a starred field, whose data patterns type checkers can't follow
         self.starred_data_type_names = set()
         # names of the classes defined so far (including data types and the base classes of unions) whose instances are known
@@ -1065,8 +1066,6 @@ class Compiler(Grammar, CompilerSettings):
         # names of the required fields of the data types defined so far, which pattern-matching uses
         #  to warn about data patterns that can never match
         self.data_type_required_fields = {}
-        # names of all the fields of the data types defined so far, to tell which data patterns match every value of one
-        self.data_type_fields = {}
         # locations of addpattern defs by function name, so that the functions they redefine can be marked as such
         self.addpattern_def_locs = defaultdict(set)
         # locations of the names of definitions reported for redefining a name that --pure mode or 'final' keeps from
@@ -8607,7 +8606,7 @@ if TYPE_CHECKING:
         """Get the parts of the pattern-matching data type at loc that its patterns (match_tokens) make: (the definitions that go
         before it for its defaults, the definition of its __new__, which checks them, the definition of its _replace, which checks
         them again, the class of its fields, its fields, their types, which are None for those that don't have one)."""
-        self.data_type_names.add(name)
+        self.data_type_fields[name] = None
 
         if len(match_tokens) == 1:
             matches, = match_tokens
@@ -8726,7 +8725,7 @@ if not TYPE_CHECKING:
                 field_types.setdefault(name, []).append(typedef)
 
         for match in [arg[0] if has_default(arg) else arg for arg in pos_only_args] + req_args + [match for match, default in default_args + kwd_only_args]:
-            add_types(match, get_match_class(match, () if self.no_wrap else self.data_type_names))
+            add_types(match, get_match_class(match, () if self.no_wrap else self.data_type_fields))
         # (with --no-wrap, types aren't deferred, so data types might not be defined yet, and typing might be a stand-in)
         if not self.no_wrap:
             if star_arg is not None:
@@ -9474,7 +9473,7 @@ if not TYPE_CHECKING:
             decorators, name, paramdefs, original_args, inherit, stmts = tokens
         else:
             raise CoconutInternalException("invalid datadef tokens", tokens)
-        self.data_type_names.add(name)
+        self.data_type_fields[name] = None
         # (the line that the generated code goes with; see assemble_data)
         data_ln = lineno(self.get_data_loc(original, loc, decorators), original)
 
@@ -9540,7 +9539,7 @@ if not TYPE_CHECKING:
             all_args.append((("*" if star else "") + argname, typedef))
 
         self.data_type_required_fields[name] = tuple(base_args[:req_args])
-        self.data_type_fields[name] = tuple(base_args + ([] if starred_arg is None else [starred_arg]))
+        self.data_type_fields[name] = tuple(base_args + ([] if starred_arg is None else ["*" + starred_arg]))
 
         # (a field named cls would conflict with the usual name for __new__'s first argument)
         new_cls = "_coconut_cls" if "cls" in base_args or starred_arg == "cls" else "cls"
@@ -12240,7 +12239,7 @@ if TYPE_CHECKING:
             signature,
             case_params,
             self.pure,
-            self.data_type_names,
+            self.data_type_fields,
             self.get_temp_var,
             self.wrap_loc(original, loc),
         )
@@ -12808,7 +12807,7 @@ def {func_name}({item_var}):
 
         # a test with a pattern that always matches is always True, which is almost certainly a mistake
         try:
-            irrefutable = is_any(pattern_coverage(pattern, self.data_type_names))
+            irrefutable = is_any(pattern_coverage(pattern, self.data_type_fields))
         except Unanalyzable:
             irrefutable = False
         if irrefutable:
@@ -13016,7 +13015,7 @@ def {builder_name}({builder_params}):
                 if cls_name not in cls_names:
                     cls_names.append(cls_name)
             return cls_names[0] if len(cls_names) == 1 else "_coconut.typing.Union[" + ", ".join(cls_names) + "]"
-        return get_match_class(pattern, self.data_type_names)
+        return get_match_class(pattern, self.data_type_fields)
 
     def get_parent_expr_setnames(self):
         """Get all expr_setnames in parent contexts, but not the current context."""
@@ -13535,7 +13534,7 @@ __annotations__["{name}"] = {annotation}
                 continue
             case_loc, matches, _ = case
             try:
-                irrefutable = is_any(pattern_coverage(matches, self.data_type_names))
+                irrefutable = is_any(pattern_coverage(matches, self.data_type_fields))
             except Unanalyzable:
                 irrefutable = False
             if irrefutable:
@@ -13644,7 +13643,7 @@ __annotations__["{name}"] = {annotation}
         if self.has_type_ignore_comment(original, loc):
             return "", default
         ln_marker = self.wrap_loc(original, loc)
-        code = exhaustiveness_tree([match_var], case_patterns, total, self.data_type_names, self.get_temp_var, ln_marker, unmatched=True)
+        code = exhaustiveness_tree([match_var], case_patterns, total, self.data_type_fields, self.get_temp_var, ln_marker, unmatched=True)
         if code is None:
             return "", default
         _, reset_match_var = self.match_subject_reset(match_var)
@@ -13691,7 +13690,7 @@ __annotations__["{name}"] = {annotation}
             if checks is not None and usable_checks(checks, bound_names) == checks:
                 # (some type checkers don't allow comparing it to a value that it's known not to be, as an earlier case handled it)
                 checks = [check for check in checks if check[0] == "class" or not any(check in earlier_checks for earlier_checks in handled[:i])] or checks
-                implied.append(implied_cond(expr, checks, self.data_type_names))
+                implied.append(implied_cond(expr, checks, self.data_type_fields))
             else:
                 implied.append(None)
         if not any(implied) and not any(handled):
@@ -13742,7 +13741,7 @@ __annotations__["{name}"] = {annotation}
         unmatched = None if unmatched is None else "".join(unmatched)
         bound_names = self.names_bound_by_patterns(matches for matches, _, _ in cases)
         handled = [
-            [] if cond else usable_checks(handled_checks(matches, self.data_type_names, self.data_type_fields), bound_names)
+            [] if cond else usable_checks(handled_checks(matches, self.data_type_fields), bound_names)
             for matches, cond, _ in cases
         ]
         ends = [code is not None and not self.may_fall_through(code) for _, _, code in cases]

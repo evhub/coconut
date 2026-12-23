@@ -135,7 +135,7 @@ from coconut.compiler_settings import (
 )
 from coconut.command.cli import arguments, cli_version
 from coconut.project_config import find_project_config_file, load_project_config
-from coconut.typecheck_messages import clean_message, unused_ignore_comment_regex
+from coconut.typecheck_messages import clean_message, is_internal_annotation_note, unused_ignore_comment_regex
 
 # matches the location at the start of a MyPy error line (path.py:line: or path.py:line:col:)
 mypy_location_regex = re.compile(r"^(?P<color>(?:\x1b\[[0-9;]*m)*)(?P<path>[^:\n\x1b]+\.pyi?):(?P<ln>\d+)(?::\d+)?(?P<rest>: .*)$")
@@ -1455,6 +1455,10 @@ class Command(object):
                         unused_ignore_reports.append((location.group("path"), int(location.group("ln")) - 1, line))
                         continue
                     line = self.map_mypy_line(line, compiled_lines_cache)
+                    # (map_mypy_line has read the compiled code if it's Coconut's)
+                    if location and is_internal_annotation_note(line, compiled_lines_cache.get(location.group("path"), []), int(location.group("ln")) - 1):
+                        logger.log("[MyPy:{std}] (hidden)".format(std="err" if is_err else "out"), line)
+                        continue
                     shown_msg = mypy_compiled_location_regex.sub("", line)
                     if shown_msg in shown_msgs:
                         logger.log("[MyPy:{std}] (repeated)".format(std="err" if is_err else "out"), line)

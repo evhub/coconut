@@ -36,7 +36,7 @@ from coconut.constants import (
     stub_dir_names,
 )
 from coconut.util import python_module_argv
-from coconut.typecheck_messages import clean_message, mentions_internals, unused_ignore_comment_regex
+from coconut.typecheck_messages import clean_message, is_internal_annotation_note, mentions_internals, unused_ignore_comment_regex
 from coconut.lsp.compiler import SEVERITY_ERROR, SEVERITY_WARNING, SEVERITY_INFORMATION, make_range
 from coconut.lsp.environment import find_environment, environment_python
 from coconut.lsp.sourcemap import CompiledDocument
@@ -363,6 +363,8 @@ def parse_mypy_output(output, target, source, compiled, cwd=None):
         if mentions_internals(message):
             continue
         cline = int(m.group("line")) - 1
+        if is_internal_annotation_note(message, doc.compiled_lines, cline):
+            continue
         col = int(m.group("col")) - 1 if m.group("col") else None
         mapped = doc.compiled_to_source(cline, col)
         if mapped is None:

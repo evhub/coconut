@@ -2508,7 +2508,7 @@ if not TYPE_CHECKING and {assign_to} is _coconut_sentinel:
         cls_name, matches = tokens
         pos_matches, name_matches, star_match, dubstar_match = self.split_data_or_class_matches(matches)
         num_pos = len(pos_matches)
-        known_data = may_be_data and cls_name in self.comp.data_type_names
+        known_data = may_be_data and cls_name in self.comp.data_type_fields
         # (whether cls_name is a built-in type like int unless it's been redefined, which could be as a data type, so what's
         #  only right for the built-in has to check that it still is; py_int etc. aren't in the _coconut namespace)
         maybe_builtin = cls_name in self_match_types and not cls_name.startswith("py_") and not known_data
@@ -2545,7 +2545,11 @@ if not TYPE_CHECKING and {assign_to} is _coconut_sentinel:
                 self.add_check("(" + cls_name + " is _coconut." + cls_name + " or " + fields_expr + " is not None)")
             else:
                 fields = self.get_temp_var()
-                self.add_def(fields + " = " + fields_expr)
+                fields_def = fields + " = " + fields_expr
+                if len(match_fields_args) == 4 and not known_data and not maybe_builtin:
+                    # (which makes a pattern that never matches an error there; see _coconut_NeverMatches in the stub file)
+                    fields_def += " " + self.comp.wrap_comment(" type: _coconut.matched_fields")
+                self.add_def(fields_def)
 
                 with self.down_a_level():
                     self.add_check(fields + " is not None")
@@ -2950,7 +2954,7 @@ except _coconut.Exception as _coconut_view_func_exc:
             return None
         if cls_name.split(".", 1)[0] in bound_names:
             return None
-        if cls_name in self_match_types or cls_name in self.comp.data_type_names:
+        if cls_name in self_match_types or cls_name in self.comp.data_type_fields:
             return cls_name + "("
         if cls_name not in class_vars:
             class_vars[cls_name] = self.get_temp_var()
@@ -3128,12 +3132,12 @@ except _coconut.Exception as _coconut_view_func_exc:
             if cls_pattern_start is None:
                 return wildcard, True
             pos_matches, name_matches, _, _ = self.split_data_or_class_matches(matches)
-            if cls_name in self_match_types and cls_name not in self.comp.data_type_names:
+            if cls_name in self_match_types and cls_name not in self.comp.data_type_fields:
                 # Python only allows a built-in type a single positional pattern, which matches the whole
                 #  value, as in Coconut's class patterns, but Coconut's data patterns match their elements
                 if "data" in tokens or len(pos_matches) > 1 or name_matches:
                     return cls_pattern_start + ")", False
-            elif "class" not in tokens and (cls_name in self.comp.starred_data_type_names or cls_name not in self.comp.data_type_names and "data" in tokens):
+            elif "class" not in tokens and (cls_name in self.comp.starred_data_type_names or cls_name not in self.comp.data_type_fields and "data" in tokens):
                 # data patterns match positional patterns to the data type's elements, which Python's
                 #  class patterns only do for data types without a starred field
                 pos_matches = []
@@ -3440,8 +3444,7 @@ if {check_var} and not ({guards}):
 
         # the code after the checks (that of the children, the shadow, and the guards) only runs when they all pass, which
         #  type checkers can't tell, so the temporary variables that the checks define and it reads get declared first
-        #  (unless type checkers always see them defined, since the checks around them always pass for type checkers,
-        #  or they're declared with a type comment where they're defined, which only their first definition can have)
+        #  (unless type checkers always see them defined, since the checks around them always pass for type checkers)
         #  (and those that only the code of children hidden from type checkers reads don't need to be)
         after_checks = "".join(out[after_checks_ind:])
         for hidden_child_out in hidden_child_outs:
@@ -3450,14 +3453,18 @@ if {check_var} and not ({guards}):
         for def_item in conditional_defs:
             for def_line in def_item.splitlines():
                 assigned_name_match = assigned_name_regex.match(def_line)
-                if assigned_name_match is None or "#" in def_line:
+                if assigned_name_match is None:
                     continue
                 temp_var = assigned_name_match.group(1)
                 if (
                     temp_var in self.comp.temp_var_bases
                     and re.search(r"\b" + temp_var + r"\b", after_checks)
                 ):
-                    self.escaping_temp_decls.append(temp_var + " = _coconut_sentinel")
+                    # (only a variable's first definition can have a type comment)
+                    untyped_def_line, _, type_comment = def_line.partition(" #")
+                    if type_comment:
+                        out[:after_checks_ind] = [code.replace(def_line, untyped_def_line) for code in out[:after_checks_ind]]
+                    self.escaping_temp_decls.append(temp_var + " = _coconut_sentinel" + (" #" + type_comment if type_comment else ""))
 
         # handle use of old sequence matching rules (which type checkers don't need to see)
         if old_rule_conds:

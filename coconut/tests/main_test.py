@@ -586,6 +586,24 @@ def int_partial(x: int | str) -> None:
         case int(_):
             pass
 
+# (data patterns only match if the fields that they leave out have their defaults)
+union Opts:
+    data Named(name: str, size: int = 1)
+    data Flag(on: bool = False)
+def opts_missing(o: Opts) -> int = match o:  # ERR
+    case Named(name) = len(name)
+    case Flag(_) = 1
+def opts_missing_field(o: Opts) -> int = match o:  # ERR
+    case Named(name=_, size=_) = 0
+    case Flag() = 1
+def opts_complete(o: Opts) -> int = match o:
+    case Named(name, *_) = len(name)
+    case Named(name="", size=n) = n
+    case Flag(**_) = 1
+def opts_types_complete(o: Opts) -> int = match o:
+    case class Named() = 0
+    case Flag(on=_) = 1
+
 def int_total_missing(x: int | str) -> None:
     match x:  # ERR
         case int(_):
@@ -1172,6 +1190,93 @@ def defaults_missing(d: Defaults) -> None:
     match d:  # PURE
         case Defaults(int(n), _):
             pass
+
+# (a data pattern that leaves out some fields only matches if they have their defaults, and never does if they don't have any,
+#  which Coconut can only warn about itself for a data type defined in the same file)
+def fields_left_out(e: Either[int, str]) -> int:
+    match e:  # ERR
+        case Left():  # NEVER Left
+            return 1
+        case Right(_):
+            return 2
+    return 3
+
+def some_fields_left_out(t: Tree) -> int = match t:  # ERR
+    case Leaf(n) = n
+    case defs.Node(Leaf(n)) = n  # NEVER Node
+    case N(Node(_, _)) = 0  # NEVER Node
+
+def too_many_fields(t: Tree) -> int = match t:  # ERR
+    case Leaf(_, _) = 1  # NEVER Leaf
+    case Node(_, _) = 2
+
+def nested_fields_left_out(e: Either[Tree, int]) -> int = match e:  # ERR
+    case Left(Leaf(n)) | Right(n) = n
+    case Left(Node()) = 0  # NEVER Node
+
+def default_left_out(d: Defaults) -> int:
+    match d:  # PURE
+        case Defaults(_):
+            return 1
+    return 2
+
+def starred_field_left_out(x: Starred) -> int:
+    match x:  # PURE
+        case Starred(_) | Starred(_, _):
+            return 1
+        case Starred():  # NEVER Starred
+            return 2
+    return 3
+
+def left_out_of_any(x, y: Any) -> None:
+    match x:
+        case Left(_) | Defaults(_) | Starred(_) | Expected() | Expected(_):
+            pass
+        case Untyped(_):  # NEVER Untyped
+            pass
+        case SubUntyped():  # NEVER SubUntyped
+            pass
+    match y:
+        case (Left(_) | Defaults(5)) as z if z:
+            pass
+        case [Left(Leaf(n)), *_] | (Right(n), Nil()):
+            pass
+
+def left_out_of_destructured(x, y) -> None:
+    Left(_) = x
+    Node(_) = y  # NEVER Node
+
+def type_only_complete(t: Tree) -> int:
+    match t:
+        case class Leaf():
+            return 1
+        case Node(*_):
+            return 2
+
+def type_only_keywords_complete(t: Tree) -> int:
+    match t:
+        case Leaf(**_):
+            return 1
+        case Node(left=_, right=_):
+            return 2
+
+def classes_complete(x: Tree | Op | Dog | Cat | Pair | Point | Named | Color | Subint | Hole | None) -> int:
+    match x:
+        case Tree() | Op() | animals():
+            return 1
+        case Pair() | Point() | Color() | Subint() | Hole():
+            return 2
+        case Named():
+            return 3
+        case None:
+            return 4
+
+def any_class_complete(cls: Any, t: Tree) -> int:
+    match t:
+        case cls():
+            return 1
+        case Leaf(_) | Node(_, _):
+            return 2
 """
 
 # (calls that pass or omit optional arguments are checked separately, against the cases that take what they pass)
@@ -1181,6 +1286,9 @@ union Shape:
     data Square(s: int)
     data Tri(b: int, h: int)
 
+union Size:
+    data Sized(w: int, h: int = 1)
+    data Unsized(v: int = 0)
 class Plain:
     v: int = 1
 class Other:
@@ -1192,7 +1300,7 @@ match_narrowing_snip = """
 from typing import Any, Callable, Dict, Iterator, List, Mapping, Sequence, TypeVar
 from typing_extensions import Final, Literal, Protocol, TypedDict  # NOQA
 
-from .defs import Shape, Circle, Square, Tri, Plain, Other
+from .defs import Shape, Circle, Square, Tri, Size, Sized, Unsized, Plain, Other
 from . import defs
 from untyped_module import Untyped  # type: ignore
 
@@ -1436,6 +1544,29 @@ def captured_elems(elems: List[int] | Dict[str, int] | Circle) -> int:
             return first + len(rest)
         case empty:
             return empty.count(1)
+# (data patterns that leave out fields don't rule anything out, except for the ones that have their defaults)
+def fields_left_out(shape: Shape) -> int:
+    match shape:
+        case Tri(5, _) | Circle(*_):
+            return 0
+        case defs.Square(s):
+            return s
+        case rest:
+            return rest.h + shape.h
+def default_left_out(size: Size) -> int:
+    match size:
+        case Sized(_):
+            return 0
+        case Unsized():
+            return 1
+        case left:
+            return left.h + size.h  # ERR
+def default_not_left_out(size: Size) -> int:
+    match size:
+        case Sized(_, _):
+            return 0
+        case left:
+            return left.v + size.v
 # (which don't get a narrower type that they then can't be assigned anything else)
 def captured_again(num: int | None, other: int | None) -> int:
     match num:
@@ -4169,6 +4300,24 @@ class TestShell(unittest.TestCase):
             finally:
                 shutil.rmtree(mypy_dir)
 
+        def test_mypy_unannotated_functions(self):
+            mypy_dir = tempfile.mkdtemp()
+            try:
+                mypy_coco = os.path.join(mypy_dir, "mypy_notes_test.coco")
+                with open(mypy_coco, "w") as mypy_file:
+                    mypy_file.write("from collections import UserDict, OrderedDict\ndef f(x):\n    match x:\n        case UserDict():\n            return 1\n        case OrderedDict():\n            return 2\n    y: int = x\n    return y\n")
+                # MyPy's notes that it isn't checking the annotations in a function without any in its signature are only
+                #  shown for those that are in the Coconut code, not for what compiled matches annotate
+                stdout, stderr, retcode = call_output(
+                    ["coconut", mypy_coco, "--target", "sys", "--force", "--no-cache", "--mypy", "--cache-dir", os.path.join(mypy_dir, ".mypy_cache")],
+                    color=False,
+                )
+                output = "".join(stdout + stderr)
+                assert retcode == 0, output
+                assert re.findall(r"mypy_notes_test\.coco:([0-9]+): note:", output) == ["8"], output
+            finally:
+                shutil.rmtree(mypy_dir)
+
         def test_mypy_source_lines(self):
             mypy_dir = tempfile.mkdtemp()
             try:
@@ -4268,12 +4417,16 @@ class TestShell(unittest.TestCase):
                             color=False,
                         )
                         output = "".join(stdout + stderr)
-                        # lines marked "# ERR" should get exhaustiveness errors, and lines marked "# PURE" only under --pure, and
-                        #  nothing should get any other errors, such as for returning from every case but not after them
-                        error_lines = set(re.findall(r"(\w+)\.coco:([0-9]+): error: (not every (?:union variant|possible value) is handled)?", output))
+                        # lines marked "# ERR" should get exhaustiveness errors, lines marked "# PURE" only under --pure, and lines
+                        #  marked "# NEVER" errors for data patterns that never match, and nothing should get any other errors,
+                        #  such as for returning from every case but not after them
+                        error_lines = set(re.findall(r"(\w+)\.coco:([0-9]+): error: (not every (?:union variant|possible value) is handled|data pattern '\w+\(\.\.\.\)' never matches)?", output))
                         expected_errors = set(
                             ("exhaustiveness_test", str(i + 1), "not every " + ("possible value" if "--pure" in extra_args else "union variant") + " is handled")
                             for i, line in enumerate(snip_lines) if "# ERR" in line or "--pure" in extra_args and "# PURE" in line
+                        ) | set(
+                            ("exhaustiveness_test", str(i + 1), "data pattern '" + line.split("# NEVER ")[1] + "(...)' never matches")
+                            for i, line in enumerate(snip_lines) if "# NEVER" in line
                         )
                         assert error_lines == expected_errors, (target, extra_args, type_checking_args[0], error_lines ^ expected_errors, output)
                         # the errors say what's unhandled, rather than talking about the checks Coconut generates

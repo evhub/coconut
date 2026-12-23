@@ -236,6 +236,9 @@ class _DataType(_t.Protocol):
 class _StarredDataType(_t.Protocol):
     """What data types with a starred field look like to type checkers."""
     _coconut_data_starred: bool
+class _DefaultedDataType(_t.Protocol):
+    """What data types with defaults that their constructors don't show look like to type checkers."""
+    _coconut_data_defaults: _t.Mapping[int, None]
 _T_data = _t.TypeVar("_T_data", bound=_t.Type[_DataType])
 _T_cls = _t.TypeVar("_T_cls", bound=type)
 _P_cls = _t.ParamSpec("_P_cls")
@@ -255,6 +258,36 @@ def match_class(cls: _t.Type[_t.Tuple[_t.Any, ...]], cls_again: object) -> _t.An
 def match_class(cls: _T_cls, cls_again: _t.Callable[_P_cls, object]) -> _T_cls: ...
 @_t.overload
 def match_class(cls: object, cls_again: object) -> _t.Any: ...
+_Tco_fields = _t.TypeVar("_Tco_fields", covariant=True)
+class _DataTypeWithFields(_t.Protocol[_Tco_fields]):
+    """What data types whose __match_args__ has the given type look like to type checkers."""
+    _coconut_is_data: bool
+    @property
+    def __match_args__(self) -> _Tco_fields: ...
+# unhandled_data_type(cls, num_pos) is None if a pattern for cls with just that many positional patterns, which match anything,
+#  matches every instance of cls, as far as we can tell, and otherwise a tuple of a class that nothing is an instance of, so that
+#  isinstance(x, unhandled_data_type(cls, num_pos) or cls) is only true for what such a pattern handles (type checkers only
+#  know what class cls is in the second one if it's a union, which is why this doesn't just return cls)
+@_t.overload
+def unhandled_data_type(cls: _t.Type[_StarredDataType], num_pos: int) -> _t.Tuple[_t.Type[UnknownBase]]: ...  # type: ignore[overload-overlap]
+@_t.overload
+def unhandled_data_type(cls: _t.Type[_DataTypeWithFields[_t.Tuple[()]]], num_pos: _t.Literal[0]) -> None: ...  # type: ignore[overload-overlap]
+@_t.overload
+def unhandled_data_type(cls: _t.Type[_DataTypeWithFields[_t.Tuple[object]]], num_pos: _t.Literal[1]) -> None: ...  # type: ignore[overload-overlap]
+@_t.overload
+def unhandled_data_type(cls: _t.Type[_DataTypeWithFields[_t.Tuple[object, object]]], num_pos: _t.Literal[2]) -> None: ...  # type: ignore[overload-overlap]
+@_t.overload
+def unhandled_data_type(cls: _t.Type[_DataTypeWithFields[_t.Tuple[object, object, object]]], num_pos: _t.Literal[3]) -> None: ...  # type: ignore[overload-overlap]
+@_t.overload
+def unhandled_data_type(cls: _t.Type[_DataTypeWithFields[_t.Tuple[object, object, object, object]]], num_pos: _t.Literal[4]) -> None: ...  # type: ignore[overload-overlap]
+@_t.overload
+def unhandled_data_type(cls: _t.Type[_DataTypeWithFields[_t.Tuple[object, object, object, object, object]]], num_pos: _t.Literal[5]) -> None: ...  # type: ignore[overload-overlap]
+@_t.overload
+def unhandled_data_type(cls: _t.Type[_DataTypeWithFields[_t.Tuple[object, ...]]], num_pos: _t.Literal[0, 1, 2, 3, 4, 5]) -> _t.Tuple[_t.Type[UnknownBase]]: ...  # type: ignore[overload-overlap]
+@_t.overload
+def unhandled_data_type(cls: object, num_pos: int) -> None: ...
+# (what the code that type checkers see assigns the result of _coconut_match_fields to)
+matched_fields = _t.Tuple[_t.Any, ...]
 _T_instance = _t.TypeVar("_T_instance")
 # (type checkers only see data types without a starred field as the tuple of what positional patterns for them match)
 @_t.overload

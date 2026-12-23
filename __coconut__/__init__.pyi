@@ -2932,6 +2932,68 @@ def _coconut_self_match(cls: _t.Any, item: _t.Any) -> bool: ...
 def _coconut_is_data_type(cls: _t.Any) -> bool: ...
 # (these can also return None, but the code that uses them checks for that before it does anything else with what they
 #  return, which type checkers don't see where it's used in another block, as by the alternatives of an or pattern)
+_T_data = _t.TypeVar("_T_data", bound=__coconut._DataType)
+class _coconut_NeverMatches(_t.Generic[_T_data]):
+    """What _coconut_match_fields returns for a data pattern that never matches, since it leaves out fields without defaults
+    or has more patterns than fields, which isn't a _coconut.matched_fields, what it always gets assigned to."""
+# (a data type that can be constructed from just that many arguments has defaults for the rest)
+@_t.overload
+def _coconut_match_fields(
+    item: _t.Any,
+    cls: _t.Type[__coconut._DefaultedDataType],
+    cls_name: _t.Text,
+    num_pos: int,
+) -> _t.Tuple[_t.Any, ...]: ...
+@_t.overload
+def _coconut_match_fields(
+    item: _t.Any,
+    cls: _t.Union[_t.Callable[[], object], _t.Type[__coconut._DataTypeWithFields[_t.Tuple[()]]]],
+    cls_name: _t.Text,
+    num_pos: _t.Literal[0],
+) -> _t.Tuple[_t.Any, ...]: ...
+@_t.overload
+def _coconut_match_fields(
+    item: _t.Any,
+    cls: _t.Union[_t.Callable[[_t.Any], object], _t.Type[__coconut._DataTypeWithFields[_t.Tuple[object]]]],
+    cls_name: _t.Text,
+    num_pos: _t.Literal[1],
+) -> _t.Tuple[_t.Any, ...]: ...
+@_t.overload
+def _coconut_match_fields(
+    item: _t.Any,
+    cls: _t.Union[_t.Callable[[_t.Any, _t.Any], object], _t.Type[__coconut._DataTypeWithFields[_t.Tuple[object, object]]]],
+    cls_name: _t.Text,
+    num_pos: _t.Literal[2],
+) -> _t.Tuple[_t.Any, ...]: ...
+@_t.overload
+def _coconut_match_fields(
+    item: _t.Any,
+    cls: _t.Union[_t.Callable[[_t.Any, _t.Any, _t.Any], object], _t.Type[__coconut._DataTypeWithFields[_t.Tuple[object, object, object]]]],
+    cls_name: _t.Text,
+    num_pos: _t.Literal[3],
+) -> _t.Tuple[_t.Any, ...]: ...
+@_t.overload
+def _coconut_match_fields(
+    item: _t.Any,
+    cls: _t.Union[_t.Callable[[_t.Any, _t.Any, _t.Any, _t.Any], object], _t.Type[__coconut._DataTypeWithFields[_t.Tuple[object, object, object, object]]]],
+    cls_name: _t.Text,
+    num_pos: _t.Literal[4],
+) -> _t.Tuple[_t.Any, ...]: ...
+@_t.overload
+def _coconut_match_fields(
+    item: _t.Any,
+    cls: _t.Union[_t.Callable[[_t.Any, _t.Any, _t.Any, _t.Any, _t.Any], object], _t.Type[__coconut._DataTypeWithFields[_t.Tuple[object, object, object, object, object]]]],
+    cls_name: _t.Text,
+    num_pos: _t.Literal[5],
+) -> _t.Tuple[_t.Any, ...]: ...
+@_t.overload
+def _coconut_match_fields(
+    item: _t.Any,
+    cls: _t.Type[_T_data],
+    cls_name: _t.Text,
+    num_pos: _t.Literal[0, 1, 2, 3, 4, 5],
+) -> _coconut_NeverMatches[_T_data]: ...
+@_t.overload
 def _coconut_match_fields(
     item: _t.Any,
     cls: _t.Any,

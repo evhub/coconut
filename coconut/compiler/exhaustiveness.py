@@ -65,6 +65,11 @@ tuple_leftover_template = "_coconut.tuple_leftover({expr}, {expr} if not _coconu
 #  of its fields), or an Any, for anything else that a pattern can use as a class, since getting its fields could be an error
 fields_func = "_coconut.fields_of"
 
+# gives None, unless the class is a data type that has more or fewer fields than the given number of positional patterns, which
+#  a data pattern with only those doesn't match every instance of (since the fields that it leaves out have to have their
+#  defaults), in which case it gives something to use in place of the class that nothing is an instance of
+unhandled_class_func = "_coconut.unhandled_data_type"
+
 # union mode: only union variants left over are an error
 union_check_func = "_coconut.match_must_handle_union"
 union_leftover_func = "_coconut.union_leftover"
@@ -93,9 +98,21 @@ def is_any(cov):
     return cov == ANY
 
 
-def class_coverage(cls_name, pos_covs=(), kwd_covs=()):
-    """Coverage of instances of cls_name whose positional fields match pos_covs and named fields match kwd_covs."""
-    return ("class", cls_name, tuple(pos_covs), tuple(sorted(kwd_covs)))
+# what a pattern that never matches everything that passes some check covers
+NOTHING = ("or", ())
+
+
+def class_coverage(cls_name, num_pos=None, pos_covs=(), kwd_covs=()):
+    """Coverage of instances of cls_name whose positional fields match pos_covs and named fields match kwd_covs, where num_pos
+    is how many fields cls_name has to have if it's a data type, or None if any number will do (or if it's known not to be one)."""
+    return ("class", cls_name, num_pos, tuple(pos_covs), tuple(sorted(kwd_covs)))
+
+
+def handled_class(cls_name, num_pos):
+    """The code for the class that a pattern with class_coverage(cls_name, num_pos) handles the instances of."""
+    if num_pos is None:
+        return cls_name
+    return unhandled_class_func + "(" + cls_name + ", " + str(num_pos) + ") or " + cls_name
 
 
 def split_class_args(matches):
@@ -139,17 +156,17 @@ def is_literal(const):
     return const.startswith(strwrapper) or const.lstrip("-").replace(".", "", 1).isdigit()
 
 
-def pattern_coverage(tokens, data_type_names):
+def pattern_coverage(tokens, data_type_fields):
     """Get the coverage of the given pattern tokens: what values the pattern definitely matches."""
     if "var" in tokens:
         return ANY
     if "paren" in tokens:
         match, = tokens
-        return pattern_coverage(match, data_type_names)
+        return pattern_coverage(match, data_type_fields)
     if "as" in tokens:
-        return pattern_coverage(tokens[0], data_type_names)
+        return pattern_coverage(tokens[0], data_type_fields)
     if "and" in tokens:
-        covs = [pattern_coverage(match, data_type_names) for match in tokens]
+        covs = [pattern_coverage(match, data_type_fields) for match in tokens]
         non_any = [cov for cov in covs if not is_any(cov)]
         if len(non_any) > 1:
             raise Unanalyzable()
@@ -157,7 +174,7 @@ def pattern_coverage(tokens, data_type_names):
     if "or" in tokens:
         covs = []
         for match in tokens:
-            cov = pattern_coverage(match, data_type_names)
+            cov = pattern_coverage(match, data_type_fields)
             if is_any(cov):
                 return ANY
             covs.extend(cov[1] if cov[0] == "or" else [cov])
@@ -178,28 +195,43 @@ def pattern_coverage(tokens, data_type_names):
         raise Unanalyzable()
     if "isinstance_is" in tokens:
         match, isinstance_checks = tokens[0], tokens[1:]
-        if len(isinstance_checks) != 1 or not is_any(pattern_coverage(match, data_type_names)):
+        if len(isinstance_checks) != 1 or not is_any(pattern_coverage(match, data_type_fields)):
             raise Unanalyzable()
         return class_coverage(isinstance_checks[0])
     if "data" in tokens or "class" in tokens or "data_or_class" in tokens:
         cls_name, matches = tokens
         pos_matches, name_matches = split_class_args(matches)
-        pos_covs = [pattern_coverage(match, data_type_names) for match in pos_matches]
-        kwd_covs = [(name, pattern_coverage(match, data_type_names)) for name, match in name_matches.items()]
+        pos_covs = [pattern_coverage(match, data_type_fields) for match in pos_matches]
+        kwd_covs = [(name, pattern_coverage(match, data_type_fields)) for name, match in name_matches.items()]
         if any(not is_any(cov) for cov in pos_covs):
             # (the positional pattern of a built-in type matches the whole object instead of a field, and those of a class
             #  pattern match what its __match_args__ says)
-            if "class" in tokens or cls_name in self_match_types and cls_name not in data_type_names:
+            if "class" in tokens or cls_name in self_match_types and cls_name not in data_type_fields:
                 raise Unanalyzable()
+        num_pos = None
+        # (a data pattern without a starred argument only matches if the fields that it leaves out have their defaults)
+        if "class" not in tokens and not any(len(match_arg) == 2 for match_arg in matches):
+            if cls_name in data_type_fields:
+                fields = data_type_fields[cls_name]
+                if fields is not None and (
+                    len(pos_matches) > len(fields)
+                    or any(field not in name_matches for field in fields[len(pos_matches):])
+                    or any(field.startswith("*") for field in fields)
+                ):
+                    return NOTHING
+            # (a keyword argument can also be for an attribute that isn't one of the fields)
+            elif cls_name not in self_match_types and not name_matches:
+                num_pos = len(pos_matches)
         return class_coverage(
             cls_name,
+            num_pos,
             [] if all(is_any(cov) for cov in pos_covs) else pos_covs,
             [(name, cov) for name, cov in kwd_covs if not is_any(cov)],
         )
     elem_matches = tuple_elem_patterns(tokens)
     if elem_matches is not None:
         # (the pattern also matches other sequences, but tuples are the only ones that type checkers know the length of)
-        return ("tuple", tuple(pattern_coverage(match, data_type_names) for match in elem_matches))
+        return ("tuple", tuple(pattern_coverage(match, data_type_fields) for match in elem_matches))
     # other sequence patterns and mapping, string, view, search, etc. patterns can't be expressed to type checkers
     raise Unanalyzable()
 
@@ -257,7 +289,7 @@ def pattern_names(tokens):
 def constructor_key(cov):
     """The constructor that the given (non-ANY, non-or) coverage tests for."""
     if cov[0] == "class":
-        return ("class", cov[1])
+        return ("class", cov[1], cov[2])
     if cov[0] == "literal":
         return ("literal", cov[1], cov[2])
     if cov[0] == "tuple":
@@ -265,7 +297,7 @@ def constructor_key(cov):
     raise Unanalyzable()
 
 
-def may_overlap(key, other_key, data_type_names):
+def may_overlap(key, other_key, data_type_fields):
     """Whether, as far as we know, there could be something that the constructors with the given keys (from the same column, so
     not both a class and a tuple) both match."""
     if key[0] == "tuple" or other_key[0] == "tuple" or key[0] == other_key[0] == "literal":
@@ -275,9 +307,9 @@ def may_overlap(key, other_key, data_type_names):
     cls_name = key[1]
     if other_key[0] == "literal":
         # (e.g. an int can be 0, and a class from another file can be an enum)
-        return cls_name not in data_type_names and other_key[2] != "None"
+        return cls_name not in data_type_fields and other_key[2] != "None"
     # (a class from another file could be a base class of anything, a data type is a tuple, and a bool is an int)
-    known_names = [name for name in (cls_name, other_key[1]) if name in data_type_names or name in self_match_types and not name.startswith("py_")]
+    known_names = [name for name in (cls_name, other_key[1]) if name in data_type_fields or name in self_match_types and not name.startswith("py_")]
     return len(known_names) < 2 or "tuple" in known_names or set(known_names) == set(("bool", "int"))
 
 
@@ -296,9 +328,9 @@ def expand_ors(rows, col):
 class TreeBuilder(object):
     """Builds the decision tree for an exhaustiveness check."""
 
-    def __init__(self, check_func, data_type_names, get_temp_var, ln_marker="", unmatched=False):
+    def __init__(self, check_func, data_type_fields, get_temp_var, ln_marker="", unmatched=False):
         self.check_func = check_func
-        self.data_type_names = data_type_names
+        self.data_type_fields = data_type_fields
         self.get_temp_var = get_temp_var
         self.ln_marker = ln_marker
         # whether the tree goes where no case matched, so that the branches for anything a case
@@ -337,12 +369,12 @@ class TreeBuilder(object):
 
     def is_unknown_class(self, key):
         """Whether the given key is for a class that we don't know to be a data type or a built-in type."""
-        return key[0] == "class" and key[1] not in self.data_type_names and key[1] not in self_match_types
+        return key[0] == "class" and key[1] not in self.data_type_fields and key[1] not in self_match_types
 
     def cond(self, expr, key):
         """The condition for whether expr is something that the constructor with the given key matches."""
         if key[0] == "class":
-            return "_coconut.isinstance(" + expr + ", " + key[1] + ")"
+            return "_coconut.isinstance(" + expr + ", " + handled_class(key[1], key[2]) + ")"
         if key[0] == "tuple":
             return "_coconut.isinstance(" + expr + ", _coconut.tuple) and _coconut.len(" + expr + ") == " + str(key[1])
         _, op, value = key
@@ -361,7 +393,7 @@ class TreeBuilder(object):
                 if constructor_key(row[col]) != key:
                     continue
                 if key[0] != "literal":
-                    pos_covs, kwd_covs = row[col][2:] if key[0] == "class" else (row[col][1], ())
+                    pos_covs, kwd_covs = row[col][3:] if key[0] == "class" else (row[col][1], ())
                     # (all of the positional fields, by index, sort before all of the named ones)
                     fields = dict(((0, i), cov) for i, cov in enumerate(pos_covs) if not is_any(cov))
                     fields.update(((1, name), cov) for name, cov in kwd_covs)
@@ -428,7 +460,7 @@ class TreeBuilder(object):
         #  most pairs of classes (namely an instance of a subclass of both), and wouldn't know the types of its fields
         handled_conds = [self.cond(expr, key) for key in handled_keys]
         for i, key in enumerate(partial_keys):
-            overlapping_conds = [self.cond(expr, other_key) for other_key in partial_keys[i + 1:] if may_overlap(key, other_key, self.data_type_names)]
+            overlapping_conds = [self.cond(expr, other_key) for other_key in partial_keys[i + 1:] if may_overlap(key, other_key, self.data_type_fields)]
             if overlapping_conds:
                 handled_conds.append(self.cond(expr, key) + " and " + (
                     "(" + " or ".join(overlapping_conds) + ")" if len(overlapping_conds) > 1 else overlapping_conds[0]
@@ -458,7 +490,7 @@ class TreeBuilder(object):
         return "".join(out)
 
 
-def exhaustiveness_tree(subject_exprs, case_patterns, total, data_type_names, get_temp_var, ln_marker="", unmatched=False):
+def exhaustiveness_tree(subject_exprs, case_patterns, total, data_type_fields, get_temp_var, ln_marker="", unmatched=False):
     """Get the decision tree code checking that the given cases handle everything they should.
 
     case_patterns is a list of lists of pattern tokens (one per subject expression), or None for
@@ -471,11 +503,11 @@ def exhaustiveness_tree(subject_exprs, case_patterns, total, data_type_names, ge
         for patterns in case_patterns:
             if patterns is None:
                 continue
-            row = tuple(pattern_coverage(pattern, data_type_names) for pattern in patterns)
+            row = tuple(pattern_coverage(pattern, data_type_fields) for pattern in patterns)
             # (a case that binds the same name twice only matches when the values it binds are equal, like one with a guard)
             if combine_names([pattern_names(pattern) for pattern in patterns]) is not None:
                 rows.append(row)
-        builder = TreeBuilder(total_check_func if total else union_check_func, data_type_names, get_temp_var, ln_marker, unmatched)
+        builder = TreeBuilder(total_check_func if total else union_check_func, data_type_fields, get_temp_var, ln_marker, unmatched)
         # trivially exhaustive matches don't need checking (though where no case
         #  matched, type checkers still need to be told that that can't happen)
         if any(all(is_any(cov) for cov in row) for row in rows):
@@ -493,6 +525,7 @@ def exhaustiveness_tree(subject_exprs, case_patterns, total, data_type_names, ge
 narrowable_regex = lazy_regex(r"[^\W\d]\w*(?:\.[^\W\d]\w*|\[(?:-?\d+|" + strwrapper + r"\d+" + unwrapper + r")\])*\Z", re.U)
 walrus_regex = lazy_regex(r"\(*([^\W\d]\w*)[ \t]*:=", re.U)
 dotted_name_regex = lazy_regex(r"[^\W\d]\w*(?:\.[^\W\d]\w*)*\Z", re.U)
+used_name_regex = lazy_regex(r"(?<![\w.])[^\W\d]\w*", re.U)
 
 # the kinds of patterns that never match None, in addition to those that python literals and classes make
 not_none_pattern_kinds = (
@@ -583,41 +616,32 @@ def implied_checks(tokens):
     return None
 
 
-def handled_checks(tokens, data_type_names, data_type_fields):
+def handled_checks(tokens, data_type_fields):
     """Get the checks such that the given pattern matches everything that passes any of them."""
     # (a pattern that binds the same name twice only matches when the values it binds are equal, like one with a guard)
     if pattern_names(tokens) is None:
         return []
     if "paren" in tokens or "as" in tokens:
-        return handled_checks(tokens[0], data_type_names, data_type_fields)
+        return handled_checks(tokens[0], data_type_fields)
     if "or" in tokens:
         checks = []
         for match in tokens:
-            checks += [check for check in handled_checks(match, data_type_names, data_type_fields) if check not in checks]
+            checks += [check for check in handled_checks(match, data_type_fields) if check not in checks]
         return checks
     if "is" in tokens:
         return implied_checks(tokens) or []
     try:
-        cov = pattern_coverage(tokens, data_type_names)
+        cov = pattern_coverage(tokens, data_type_fields)
         if "and" in tokens:
-            matches = [match for match in tokens if not is_any(pattern_coverage(match, data_type_names))]
-            return handled_checks(matches[0], data_type_names, data_type_fields) if matches else []
+            matches = [match for match in tokens if not is_any(pattern_coverage(match, data_type_fields))]
+            return handled_checks(matches[0], data_type_fields) if matches else []
     except Unanalyzable:
         return []
     if cov[0] == "literal":
         return [("==", cov[2])]
-    if cov[0] != "class" or cov[2] or cov[3]:
+    if cov[0] != "class" or cov[3] or cov[4]:
         return []
-    cls_name = cov[1]
-    if ("data" in tokens or "data_or_class" in tokens) and cls_name in data_type_fields:
-        # (a data pattern only matches if the fields that it leaves out have their defaults)
-        pos_matches, name_matches = split_class_args(tokens[1])
-        if (
-            any(field not in name_matches for field in data_type_fields[cls_name][len(pos_matches):])
-            and not any(len(match_arg) == 2 for match_arg in tokens[1])
-        ):
-            return []
-    return [("class", cls_name)]
+    return [("class", handled_class(cov[1], cov[2]))]
 
 
 def adds_to_checks(tokens, excluded):
@@ -629,7 +653,7 @@ def adds_to_checks(tokens, excluded):
 
 def usable_checks(checks, bound_names):
     """Get the given checks without those that use any of bound_names, which the patterns of the match bind."""
-    return [(kind, value) for kind, value in checks if value is None or value.split(".", 1)[0] not in bound_names]
+    return [(kind, value) for kind, value in checks if value is None or bound_names.isdisjoint(used_name_regex.findall(value))]
 
 
 def class_cond(expr, checks):
@@ -640,7 +664,7 @@ def class_cond(expr, checks):
     return "_coconut.isinstance(" + expr + ", " + (cls_names[0] if len(cls_names) == 1 else "(" + ", ".join(cls_names) + ")") + ")"
 
 
-def implied_cond(expr, checks, data_type_names):
+def implied_cond(expr, checks, data_type_fields):
     """Get the condition for expr to pass any of the given checks, or, if some of them are for literals (or are for something
     that type checkers can't see), just the condition for it to not be None, if passing them implies that, since type checkers
     think that an Any that's equal to a literal can't be anything else (unlike one that a literal pattern matched).
@@ -650,7 +674,7 @@ def implied_cond(expr, checks, data_type_names):
             # (what isn't a literal could be None, and some classes, such as object, have None as an instance)
             if value is not None and not (
                 value in ("True", "False") or is_literal(value)
-                or kind == "class" and (value in self_match_types or value in data_type_names)
+                or kind == "class" and (value in self_match_types or value in data_type_fields)
             ):
                 return None
         return expr + " is not None"
@@ -675,7 +699,7 @@ def excluded_cond(expr, checks):
 # -----------------------------------------------------------------------------------------------------------------------
 
 
-def bind_case_def_case(case, num_args, kwd_args, extras, num_pos_subjects, sig_kwd_names, data_type_names):
+def bind_case_def_case(case, num_args, kwd_args, extras, num_pos_subjects, sig_kwd_names, data_type_fields):
     """Get what the patterns of the given case of a case def look at in a call that passes num_args positional arguments,
     the keyword arguments named in kwd_args, and, if extras, other keyword arguments that only a **kwargs parameter takes
     (see case_def_exhaustiveness_tree): a dict from the index of each argument that a pattern looks at (the first
@@ -699,7 +723,7 @@ def bind_case_def_case(case, num_args, kwd_args, extras, num_pos_subjects, sig_k
 
     def check_default(match):
         """Check a pattern that gets its default, which we can only analyze if it matches anything."""
-        if not is_any(pattern_coverage(match, data_type_names)):
+        if not is_any(pattern_coverage(match, data_type_fields)):
             raise Unanalyzable()
 
     arg_patterns = {}
@@ -749,7 +773,7 @@ def bind_case_def_case(case, num_args, kwd_args, extras, num_pos_subjects, sig_k
     return arg_patterns
 
 
-def case_def_exhaustiveness_tree(signature, cases, total, data_type_names, get_temp_var, ln_marker=""):
+def case_def_exhaustiveness_tree(signature, cases, total, data_type_fields, get_temp_var, ln_marker=""):
     """Get the code checking that the cases of a case def handle every call that the given type signature of it allows
     (just the union variants in them, unless total), or None if no check is needed or none can be done.
 
@@ -799,10 +823,10 @@ def case_def_exhaustiveness_tree(signature, cases, total, data_type_names, get_t
                 try:
                     rows = []
                     for case in cases:
-                        arg_patterns = bind_case_def_case(case, num_args, kwd_args, extras, num_pos_subjects, sig_kwd_names, data_type_names)
+                        arg_patterns = bind_case_def_case(case, num_args, kwd_args, extras, num_pos_subjects, sig_kwd_names, data_type_fields)
                         if arg_patterns is not None:
                             rows.append(tuple(
-                                pattern_coverage(arg_patterns[j], data_type_names) if j in arg_patterns else ANY
+                                pattern_coverage(arg_patterns[j], data_type_fields) if j in arg_patterns else ANY
                                 for j in range(len(subjects))
                             ))
                 except Unanalyzable:
@@ -840,7 +864,7 @@ def case_def_exhaustiveness_tree(signature, cases, total, data_type_names, get_t
                         arg_var = get_temp_var("exhaustiveness_arg")
                         setup.append((arg_var, arg_var + " = _coconut.next(_coconut.iter(" + sig_star_param + "))"))
                         exprs.append(arg_var)
-                builder = TreeBuilder(total_check_func if total else union_check_func, data_type_names, get_temp_var, ln_marker)
+                builder = TreeBuilder(total_check_func if total else union_check_func, data_type_fields, get_temp_var, ln_marker)
                 try:
                     if rows:
                         tree = builder.build(tuple(exprs), rows)
