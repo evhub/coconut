@@ -228,10 +228,32 @@ class _coconut{object}:{COMMENT.EVERYTHING_HERE_MUST_BE_COPIED_TO_STUB_FILE}
             return cls
         return set_name
     @staticmethod
-    def delete_pattern_vars(namespace):
-        """Delete the temporary variables that the pattern matching in the body of a class set from the given namespace of the class (see class_temp_vars_proc in Coconut's compiler)."""
+    def where_func(func):
+        """Decorator for the functions of a where block in a class body, which type checkers see as staticmethod, since those functions aren't methods."""
+        return func
+    @staticmethod
+    def hide_temp_vars(namespace):
+        """Delete the temporary variables that the pattern matching in the body of a class set from the given namespace of the class, and have the rest be deleted from the class once it's made if they would otherwise become members of it (see class_temp_vars_proc in Coconut's compiler)."""
         for name in [name for name in namespace if name.startswith(("__coconut_match_", "__coconut_case_match_", "__coconut_case_fact_", "__coconut_m_"))]:
             del namespace[name]
+        if _coconut_sys.version_info >= (3, 6):
+            namespace["__coconut_temp_vars_hook__"] = _coconut.temp_vars_hook(namespace)
+    class temp_vars_hook{object}:
+        """Deletes the temporary variables in the body of the class that this is defined in from the class if it's a Protocol, which would otherwise require everything that's checked against it to have them. What's evaluated later can still get them from the namespace that the body was run in."""
+        __slots__ = ("namespace",)
+        def __init__(self, namespace):
+            self.namespace = namespace
+        def __get__(self, obj, objtype=None):{COMMENT.being_a_descriptor_keeps_things_like_Enum_from_treating_this_as_a_normal_class_attribute}
+            return self
+        def __set_name__(self, owner, name):
+            _coconut_type.__delattr__(owner, name)
+            if _coconut.any(base.__name__ == "Protocol" and base.__dict__.get("_is_protocol") for base in owner.__bases__):{COMMENT.that_of_typing_or_of_typing_extensions}
+                classdict_cell = self.namespace.get("__classdictcell__")
+                if classdict_cell is not None:{COMMENT.where_type_aliases_and_annotations_that_Python_itself_evaluates_later_look_names_up_which_would_otherwise_be_the_class}
+                    classdict_cell.cell_contents = self.namespace
+                for attr in _coconut.tuple(owner.__dict__):
+                    if attr.startswith(("_coconut_", "__coconut_")) and attr.rstrip("_")[-1:].isdigit():
+                        _coconut_type.__delattr__(owner, attr)
     @staticmethod
     def next_data_method(self, name, own):
         """Get the method of self with the given name that comes after own, the one that Coconut gave its data type, other than tuple's (which comes before those of the data type's other base classes), or None if there isn't one."""
@@ -3457,13 +3479,14 @@ class _coconut_annotation_scope{object}:
     def __getitem__(self, name):
         if name in self.type_params:
             return self.type_params[name]
+        thunk = self.closure.get(name)
         if self.classdict is not None:
-            if not self.is_field_type and name not in self.data_fields and name in self.classdict:
-                return self.classdict[name]
+            class_name = name if thunk is None else ((name,) + thunk.__code__.co_names + thunk.__code__.co_freevars)[-1]{COMMENT.the_code_of_the_thunk_has_the_mangled_name_if_the_name_is_private}
+            if not self.is_field_type and name not in self.data_fields and class_name in self.classdict:
+                return self.classdict[class_name]
             class_type_params = _coconut_type_params_dict(self.classdict.get("__type_params__"))
             if name in class_type_params:
                 return class_type_params[name]
-        thunk = self.closure.get(name)
         if thunk is not None:
             try:
                 return thunk()
@@ -3640,9 +3663,10 @@ def _coconut_lazy_annotate_def(obj, classdict=None, closure=None, data_fields=()
         pass
 class _coconut_lazy_annotations_hook{object}:
     """Make the annotations of the class this is defined in lazy once the class is created (see _coconut_lazy_annotate_namespace)."""
-    __slots__ = ("globals", "closure", "data_fields")
-    def __init__(self, globals, closure=None, data_fields=()):
+    __slots__ = ("globals", "classdict", "closure", "data_fields")
+    def __init__(self, globals, classdict, closure=None, data_fields=()):
         self.globals = globals
+        self.classdict = classdict
         self.closure = closure
         self.data_fields = data_fields
     # (being a descriptor keeps things like Enum from treating this as a normal class attribute)
@@ -3655,7 +3679,7 @@ class _coconut_lazy_annotations_hook{object}:
         except _coconut.Exception:
             return
         if annotations and not _coconut.isinstance(annotations, _coconut_lazy_annotations):
-            owner.__annotations__ = _coconut_make_lazy_annotations(annotations, self.globals, owner.__dict__, self.closure, data_fields=self.data_fields)
+            owner.__annotations__ = _coconut_make_lazy_annotations(annotations, self.globals, self.classdict, self.closure, data_fields=self.data_fields)
 def _coconut_lazy_annotate_func(annotate, globals):
     """Make the annotations returned by the given module __annotate__ function lazy (see _coconut_lazy_annotate_namespace)."""
     def __annotate__(format):
@@ -3684,7 +3708,7 @@ def _coconut_lazy_annotate_namespace(namespace, globals, closure=None, string_an
         if classdict is not None:
             # the class's __annotate__ only exists once the class has been created
             if string_annotations:
-                namespace["_coconut_lazy_annotations_hook"] = _coconut_lazy_annotations_hook(globals, closure, data_fields)
+                namespace["_coconut_lazy_annotations_hook"] = _coconut_lazy_annotations_hook(globals, namespace, closure, data_fields)
         elif "__annotate__" in namespace and not _coconut.getattr(namespace["__annotate__"], "_coconut_is_lazy", False):
             namespace["__annotate__"] = _coconut_lazy_annotate_func(namespace["__annotate__"], globals)
     qualname = namespace.get("__qualname__")

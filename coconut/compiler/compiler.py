@@ -389,7 +389,7 @@ from coconut.compiler.util import (
     find_comp_clauses,
     find_first_comp_iterable,
     free_names_in_expr,
-    stored_lambdas,
+    stored_exprs,
     lambdas_in_name_call,
     is_constant_code,
     inert_expr_kind,
@@ -1257,7 +1257,7 @@ class Compiler(Grammar, CompilerSettings):
             if got_name is not None:
                 return got_name
         is_pattern_var = base_name in pattern_temp_var_names
-        # (make_lambda has to be able to tell which functions are those of statement lambdas, and delete_pattern_vars in the
+        # (make_lambda has to be able to tell which functions are those of statement lambdas, and hide_temp_vars in the
         #  header which variables are for pattern matching)
         if self.minify and base_name != "lambda":
             base_name = "m" if is_pattern_var else ""
@@ -5500,9 +5500,17 @@ else:
                     closure_names.append(name)
         return closure_names
 
-    def closure_dict_str(self, closure_names):
-        """Get the code for the closure dictionary that lazy annotations use to look up the given names."""
-        return "{" + ", ".join('"' + name + '": lambda: ' + name for name in closure_names) + "}"
+    def names_needing_closure(self, names, in_function, in_class=True):
+        """Get which of the given names, which are used in what's evaluated in the scope of a class body if in_class (in a function
+        if in_function), have to be in its closure dictionary: all of them in a function, and the private ones in a class body, for
+        which Python only mangles the names in code, not the ones in strings (see _coconut_annotation_scope in the header)."""
+        return [name for name in names if in_function or in_class and name.startswith("__") and not name.endswith("__")]
+
+    def closure_dict_str(self, closure_names, hide=False):
+        """Get the code for the closure dictionary that lazy annotations use to look up the given names. If hide, type checkers
+        don't look at the names, which is for code that they see in a class body, whose names lambdas in it can't use."""
+        lambda_start = "lambda: " + ("not TYPE_CHECKING and " if hide else "")
+        return "{" + ", ".join('"' + name + '": ' + lambda_start + name for name in closure_names) + "}"
 
     def extending_addpattern_ln(self, original, loc, func_name):
         """Get the line number of an 'addpattern def' of func_name that comes after loc in the same block, if there is one."""
@@ -6795,16 +6803,18 @@ if TYPE_CHECKING:
             out = out.replace("from __future__ import generator_stop\n", "from __future__ import generator_stop, annotations\n", 1)
         return out
 
-    # (the names of variables where they're assigned to in statements that the compiler makes)
+    # (the names of variables where they're assigned to in statements that the compiler makes, other than those of where blocks,
+    #  which can be assigned to in any statement; see add_where_block)
     assigned_temp_var_regex = lazy_compile_regex(
         r"(?<![\w.]){prefix}_\w+(?=(?:, {prefix}_\w+)* = )|(?:(?<=^for )|(?<= as )){prefix}_\w+".format(prefix=reserved_prefix),
         re.U,
     )
     match_set_name_regex = lazy_compile_regex(r"(?<![\w.])" + match_set_name_var + r"_\w+", re.U)
     block_header_regex = lazy_compile_regex(
-        r"\s*(?:(?P<class_body>class)\b|(?:async\s+)?def\s+(?P<function>\w+)|(?P<type_checking>if TYPE_CHECKING:)|global\s+(?P<global_name>\w+))",
+        r"\s*(?:(?P<class_body>class)\b|(?:async\s+)?def\s+(?P<function>\w+)|(?P<type_checking>if TYPE_CHECKING:)|global\s+(?P<global_name>\w+)|del\s+(?P<deleted_name>\w+))",
         re.U,
     )
+    no_bases_regex = lazy_compile_regex(r"\((?:_coconut\.object)?\)\s*:")
     indent_marker_regex = lazy_compile_regex("([" + openindent + closeindent + "])")
 
     def class_temp_vars_proc(self, inputstring, **kwargs):
@@ -6814,15 +6824,16 @@ if TYPE_CHECKING:
         and Protocol would require everything that's checked against the class to have them. So they get dunder names (see
         renumber_temp_vars_proc), which Enum ignores in every version of Python (it doesn't allow setting any others twice or
         deleting them), and the ones for pattern matching are deleted at the end of the body. The rest are left there, since
-        what's evaluated later, like the annotations in the class, can use them. Functions, which Enum doesn't make members
-        of either, and globals keep their names."""
+        what's evaluated later, like the annotations in the class, can use them, but are deleted from the class itself if it's
+        a Protocol (see hide_temp_vars in the header). Functions, which Enum doesn't make members of either, and globals keep
+        their names."""
         if self.outer_ln is not None or not self.temp_var_bases or "class" not in inputstring:
             return inputstring
 
         out = []
         other_names = set()
         # the blocks that the current line is in, from the outside in, as [what kind it is, its header, where it starts in out,
-        #  whether it's the body of a class that sets variables for pattern matching]
+        #  the temporary variables that have to be hidden if it's the body of a class]
         blocks = []
         kind, header = None, ""
         for raw_line in literal_lines(inputstring, True):
@@ -6830,10 +6841,11 @@ if TYPE_CHECKING:
             parts = self.indent_marker_regex.split(raw_line)
             for i, part in enumerate(parts):
                 if part == openindent:
-                    blocks.append([kind, header, len(out), False])
+                    blocks.append([kind, header, len(out), set()])
                 elif part == closeindent and blocks:
-                    _, class_header, start, sets_pattern_vars = blocks.pop()
-                    if sets_pattern_vars:
+                    _, class_header, start, temp_vars = blocks.pop()
+                    # (a class without any bases can't be a Protocol)
+                    if temp_vars & self.pattern_temp_vars or temp_vars and not self.no_bases_regex.search(class_header):
                         if has_code:
                             # (the line number can come after the ends of the blocks that end on the line)
                             out += [marker.group() for marker in self.ln_number_regex.finditer("".join(parts[i:]))] + ["\n"]
@@ -6842,7 +6854,7 @@ if TYPE_CHECKING:
                         out += [
                             self.runtime_class_stmt(
                                 class_header,
-                                "_coconut.delete_pattern_vars(_coconut.locals())",
+                                "_coconut.hide_temp_vars(_coconut.locals())",
                                 self.wrap_line_number(self.last_ln_in(class_code, 1, code_lines_only=True)),
                             ), "\n",
                             self.wrap_line_number(self.last_ln_in(class_code, 1)), "\n",
@@ -6866,17 +6878,24 @@ if TYPE_CHECKING:
                     if class_body is None:
                         pass
                     elif kind in ("function", "global_name"):
-                        other_names.update(reserved_name_parts(header_match.group(kind)))
+                        name_parts = tuple(reserved_name_parts(header_match.group(kind)))
+                        other_names.update(name_parts)
+                        if kind == "function" and not in_type_checking:
+                            class_body[3].update(name for name in name_parts if name in self.temp_var_bases)
+                    elif kind == "deleted_name":
+                        class_body[3].discard(header_match.group(kind))
                     elif reserved_prefix in part:
                         # (these aren't in temp_var_bases, since they're the same for the same name, but aren't in any strings;
                         #  the number is since dunder names can't have a third underscore, which the name could end with)
                         part = self.match_set_name_regex.sub(r"_\g<0>_0__", part)
-                        for found in self.assigned_temp_var_regex.findall(part.lstrip()):
+                        assigned = self.assigned_temp_var_regex.findall(part.lstrip())
+                        for found in reserved_name_regex.findall(part):
                             for name in reserved_name_parts(found):
                                 if name in self.temp_var_bases:
-                                    self.class_temp_vars.add(name)
-                                    if name in self.pattern_temp_vars and not in_type_checking:
-                                        class_body[3] = True
+                                    if found in assigned:
+                                        self.class_temp_vars.add(name)
+                                    if name in self.class_temp_vars and not in_type_checking:
+                                        class_body[3].add(name)
                                     break
                 out.append(part)
 
@@ -12022,15 +12041,14 @@ raise {raise_from_var}
             if any(kind != "f-string" for _, _, kind in hidden):
                 full_elem = elem
             full_elem = self.show_names_used_in_code_added_before(full_elem, set(comp_target_names(comp)))
-            called_name, found_lambdas = None, stored_lambdas(full_elem)
-            if not found_lambdas:
-                called_name, found_lambdas = lambdas_in_name_call(full_elem)
-            for lambda_code, inner_bound_names in found_lambdas:
-                late_names[called_name] |= (
-                    free_names_in_expr(lambda_code, only_when_called=True)
-                    - inner_bound_names
-                    - set(assignment_expr_target_regex.findall(lambda_code))
-                )
+            for stored_code, inner_bound_names in stored_exprs(full_elem):
+                called_name, found_lambdas = (None, [stored_code]) if is_lambda_expr(stored_code) else lambdas_in_name_call(stored_code)
+                for lambda_code in found_lambdas:
+                    late_names[called_name] |= (
+                        free_names_in_expr(lambda_code, only_when_called=True)
+                        - inner_bound_names
+                        - set(assignment_expr_target_regex.findall(lambda_code))
+                    )
         # (the names in for clauses that aren't bound by them are the ones in targets like the one of 'for xs[i] in ...')
         new_names = self.current_parsing_context("expr_setnames")["new_names"]
         used_names = defaultdict(list)
@@ -13118,9 +13136,13 @@ if TYPE_CHECKING:
         if def_stmt is not None and self.match_func_params_annotated() and (annotations or def_annotations):
             args.append("{" + ", ".join('"' + name + '": ' + self.wrap_annotation_str(annotation) for name, annotation in annotations) + "}")
             in_class_body, in_function = annotation_scope
-            closure_names = self.annotation_closure_names([annotation for _, annotation in annotations] + def_annotations) if in_function else []
+            closure_names = self.names_needing_closure(
+                self.annotation_closure_names([annotation for _, annotation in annotations] + def_annotations),
+                in_function,
+                in_class_body,
+            )
             if closure_names:
-                args.append("closure=" + self.closure_dict_str(closure_names))
+                args.append("closure=" + self.closure_dict_str(closure_names, hide=in_class_body))
             if in_class_body:
                 args.append("classdict=_coconut.locals()")
         return ", ".join(args)
@@ -14553,8 +14575,11 @@ if TYPE_CHECKING:
 
         # (only annotations of simple names are stored in __annotations__)
         stores_annotation = self.simple_name_regex.match(name) is not None
+        # (the variables of a where block in a class body aren't part of the class, so their annotations mustn't be stored, since
+        #  they'd e.g. become fields of a dataclass, and go in type comments, which don't make fields for type checkers either)
+        is_where_var = stores_annotation and self.in_class_where_block()
 
-        if self.target_info >= (3, 6):
+        if self.target_info >= (3, 6) and not is_where_var:
             out = name + ": " + self.wrap_typedef(typedef, for_py_typedef=True) + ("" if value is None else " = " + value)
         else:
             if name.startswith("(") and name.endswith(")"):
@@ -14567,7 +14592,7 @@ if TYPE_CHECKING:
                 #  see the assignment that the type comment needs
                 out = self.type_checking_declaration(name, typedef)
             # (functions don't evaluate or store the annotations of their variables)
-            if stores_annotation and self.annotation_scope_kind() != "function":
+            if stores_annotation and not is_where_var and self.annotation_scope_kind() != "function":
                 out += "\n" + handle_indentation(
                     '''
 if "__annotations__" not in _coconut.locals():
@@ -14581,7 +14606,7 @@ __annotations__["{name}"] = {annotation}
 
         # backport Python 3.14's lazy annotations for classes and modules
         #  (functions don't store the annotations of their variables)
-        if self.lazy_annotations and stores_annotation:
+        if self.lazy_annotations and stores_annotation and not is_where_var:
             scope_kind = self.annotation_scope_kind()
             if scope_kind == "module":
                 out += "\n_coconut_lazy_annotate_namespace(_coconut.globals(), _coconut.globals())"
@@ -14595,17 +14620,26 @@ __annotations__["{name}"] = {annotation}
                     self.current_parsing_context("class")["lazy_string_annotations"] = True
         return out
 
+    def in_class_where_block(self, scope=None):
+        """Determine whether what's assigned in the given scope (by default, the current one) is a variable of a where block
+        that's directly in a class body."""
+        if scope is None:
+            scope = self.current_parsing_context("scope")
+        return self.annotation_scope_kind() == "class" and any(
+            where_context["assigns"] is not None and where_context["scope"] is scope
+            for where_context in self.parsing_context["where"]
+        )
+
     def mark_class_lazy_annotations(self, annotation_names, in_function):
         """Mark the current class (inside a function if in_function) as needing lazy annotations that use the given names."""
         cls_context = self.current_parsing_context("class")
         internal_assert(cls_context is not None, "lazy annotations outside of a class body")
         cls_context["lazy_annotations"] = True
         # classes inside functions can use the functions' variables in their annotations
-        if in_function:
-            closure_names = cls_context.setdefault("lazy_annotation_closure_names", [])
-            for name in annotation_names:
-                if name not in closure_names:
-                    closure_names.append(name)
+        closure_names = cls_context.setdefault("lazy_annotation_closure_names", [])
+        for name in self.names_needing_closure(annotation_names, in_function):
+            if name not in closure_names:
+                closure_names.append(name)
 
     def annotation_scope_kind(self):
         """Determine whether variable annotations here are in a "class" body, at "module" level, or in a "function"."""
@@ -15458,19 +15492,8 @@ __annotations__["{name}"] = {annotation}
         if declaration:
             typedef = self.with_code_before_already_added(typedef)
 
-        # MyPy only allows fields and methods in the body of a NamedTuple, and doesn't look at anything else in it, while type
-        #  checkers would see the variables that we set in the body of a Protocol as part of it (at runtime, neither of these
-        #  does anything; class_temp_vars_proc is what keeps the variables from being part of the class)
-        put_in = None
-        class_header = self.enclosing_class_header(original)
         where = self.split_match_expr_tokens(tokens[2:])[-1]
-        # (type checkers have to see what a where block binds if the annotation, which could be a string, uses it)
-        if where is not None and not set(where[0].split()).isdisjoint(word_regex.findall(self.reformat(typedef, ignore_errors=True))):
-            pass
-        elif "NamedTuple" in class_header:
-            put_in = "if True: " + self.type_ignore_comment()
-        elif "Protocol" in class_header:
-            put_in = "if not TYPE_CHECKING:"
+        put_in = self.put_in_for_class_body(original, typedef, () if where is None else where[0].split())
         final_comment = "" if put_in is None else self.type_ignore_comment()
 
         return self.match_expr_handle(
@@ -15479,6 +15502,23 @@ __annotations__["{name}"] = {annotation}
             final_stmt=self.typed_assign_stmt_handle([name, typedef, result_var]) + final_comment + "\n",
             put_in=put_in,
         )
+
+    def put_in_for_class_body(self, original, typedef, where_names):
+        """Get the header of a block to put the code that sets the variables that the value of an annotated assignment uses in, if
+        it's in a class body that type checkers don't want any others in (in which case the assignment itself then needs a
+        type: ignore comment), where where_names are the names that any where block for it binds. MyPy only allows fields and
+        methods in the body of a NamedTuple, and doesn't look at anything else in it, while type checkers would see the variables
+        that are set in the body of a Protocol as part of it (at runtime, neither of these does anything; class_temp_vars_proc is
+        what keeps the variables from being part of the class)."""
+        class_header = self.enclosing_class_header(original)
+        # (type checkers have to see what a where block binds if the annotation, which could be a string, uses it)
+        if not class_header or not set(where_names).isdisjoint(word_regex.findall(self.reformat(typedef, ignore_errors=True))):
+            return None
+        elif "NamedTuple" in class_header:
+            return "if True: " + self.type_ignore_comment()
+        elif "Protocol" in class_header:
+            return "if not TYPE_CHECKING:"
+        return None
 
     def return_match_expr_handle(self, original, loc, tokens):
         """Process return match <value>: ... match expressions (also used for def f(...) = match <value>: ...)."""
@@ -16717,15 +16757,21 @@ else:
         #  them in, and couldn't include the ones of a class or function that it's in), and since Pyright doesn't take what can't
         #  be annotated as a type alias if its value is a string (as it has to be to refer to what's defined later)
         if not self.no_wrap:
+            _, needed_names, needed_code = self.reformat_without_adding_code_before(typedef, ignore_errors=False)
             type_alias_def = (
                 name + ' = _coconut.TypeAliasType("' + name + '", '
-                + self.wrap_typedef(typedef, for_py_typedef=False)
+                + self.wrap_typedef(typedef, for_py_typedef=False, duplicate=True)
                 + ("" if type_params is None else ", type_params=" + type_params)
                 + ")"
             )
-        # but with --no-wrap-types, it really is just its value (variable annotations need 3.6+, and names declared global or
-        #  nonlocal can't be annotated, so TypeAlias goes in a type comment instead there)
-        elif self.target_info >= (3, 6) and not re.search(r"\b(?:global|nonlocal)\b[^\n]*\b" + re.escape(name) + r"\b", original):
+        # but with --no-wrap-types, it really is just its value (variable annotations need 3.6+, names declared global or nonlocal
+        #  can't be annotated, and those of where blocks in class bodies shouldn't be (see typed_assign_stmt_handle), so TypeAlias
+        #  goes in a type comment instead there)
+        elif (
+            self.target_info >= (3, 6)
+            and not self.in_class_where_block(self.current_parsing_context("scope")["parent"])
+            and not re.search(r"\b(?:global|nonlocal)\b[^\n]*\b" + re.escape(name) + r"\b", original)
+        ):
             type_alias_def = name + ": _coconut.typing.TypeAlias = " + self.wrap_typedef(typedef, for_py_typedef=False)
         else:
             type_alias_def = name + " = " + self.wrap_typedef(typedef, for_py_typedef=False) + self.wrap_type_comment("_coconut.typing.TypeAlias")
@@ -16735,19 +16781,27 @@ else:
             return "".join(paramdefs) + type_alias_def
 
         # otherwise, type checkers see a plain type alias, but at runtime, as on 3.12+, the value is only evaluated when it's accessed
-        #  (the header defines TYPE_CHECKING, and pyright only recognizes the bare name, not _coconut.typing.TYPE_CHECKING)
+        #  (the header defines TYPE_CHECKING, and pyright only recognizes the bare name, not _coconut.typing.TYPE_CHECKING),
+        #  though, also as on 3.12+, any code that the type needs (e.g. for &:) goes before that, since both of them use it
+        type_checking = "TYPE_CHECKING"
+        type_alias_call = self.type_alias_call(name, typedef, self.annotation_scope_kind(), type_params)
+        if needed_code:
+            needed_code = "".join(code.rstrip("\n") + "\n" for code in needed_code)
+            type_checking = self.add_code_before_marker_with_replacement(type_checking, needed_code, add_spaces=False, ignore_names=needed_names)
+            type_alias_call = self.add_code_before_marker_with_replacement(type_alias_call, "", add_spaces=False, ignore_names=needed_names)
         return "".join(paramdefs) + handle_indentation(
             """
-if TYPE_CHECKING:
+if {type_checking}:
     {type_alias_def}
 else:
     {name} = {type_alias_call}
             """,
             add_newline=True,
         ).format(
+            type_checking=type_checking,
             type_alias_def=type_alias_def,
             name=name,
-            type_alias_call=self.type_alias_call(name, typedef, self.annotation_scope_kind(), type_params),
+            type_alias_call=type_alias_call,
         )
 
     def type_alias_call(self, name, typedef, scope_kind, type_params=None):
@@ -16760,8 +16814,9 @@ else:
         ]
         closure_names = get_annotation_names(self.reformat(typedef, ignore_errors=True))
         if scope_kind == "class":
+            closure_names = self.names_needing_closure(closure_names, in_function=bool(self.parsing_context["func"]))
             type_alias_args.append("_coconut.locals()")
-            type_alias_args.append(self.closure_dict_str(closure_names) if self.parsing_context["func"] else "None")
+            type_alias_args.append(self.closure_dict_str(closure_names) if closure_names else "None")
         elif scope_kind == "function":
             type_alias_args.append("None")
             type_alias_args.append(self.closure_dict_str(closure_names))
@@ -16971,12 +17026,24 @@ else:
             code = self.base_passthrough_repl(code, wrap_char=early_passthrough_wrapper)
         return code
 
+    annotated_name_regex = lazy_compile_regex(r"\w+: [^\n]*\Z", re.U)
+
     def where_stmt_handle(self, original, loc, tokens):
         """Process where statements."""
         main_stmt, body_stmts = tokens
 
         where_assigns = self.current_parsing_context("where")["assigns"]
         internal_assert(lambda: where_assigns is not None, "missing where_assigns")
+
+        # (if other code has to go before the main statement, type checkers have to see what the block binds for that)
+        put_in = None
+        annotated, equals, _ = main_stmt.partition(" = ")
+        if equals and self.annotated_name_regex.match(annotated):
+            self.compile_add_code_before_regexes()
+            if not self.could_add_code_before_in(main_stmt):
+                put_in = self.put_in_for_class_body(original, annotated, where_assigns)
+            if put_in is not None:
+                main_stmt += self.type_ignore_comment()
 
         where_init = "".join(body_stmts)
         # the main statement goes after the where block, but still needs the line number of its own line
@@ -16991,7 +17058,7 @@ else:
                 loc,
                 code_before=where_init,
             )
-        return self.add_where_block(original, loc, where_assigns, where_init, where_final)
+        return self.add_where_block(original, loc, where_assigns, where_init, where_final, put_in=put_in)
 
     def add_where_block(self, original, loc, where_assigns, where_init, main_stmt, value_code="", put_in=None):
         """Put where_init, the code of a where block that binds the names in where_assigns, before the code of the statement
@@ -17013,6 +17080,8 @@ else:
         parts[1] = separate_case_names(self, parts[1], **scope_kwargs)
         renamer = WhereRenamer(self, where_assigns, **scope_kwargs)
         where_init, value_code, main_stmt = renamer.rename(*parts, get_new_name=lambda name: self.get_temp_var(("where", name), loc))
+        if scope_kwargs["in_class"]:
+            self.class_temp_vars.update(renamer.new_names.values())
         out = block_start + where_init + value_code + block_end + main_stmt
 
         # keep the final newline outside of the passthrough so that the next statement

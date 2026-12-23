@@ -4177,34 +4177,36 @@ def split_display(code):
 display_func_regex = lazy_regex(r"(?:_coconut_mk_dict|_coconut\.iter|_coconut_implicit_lambda)(?=\()")
 
 
-def stored_lambdas(code):
-    """Get the lambdas that the given compiled expression is, or that it stores if it's a tuple, list, set, or dict display
-    or a comprehension, each along with the names that any comprehensions in the expression that it's inside of might bind."""
+def stored_exprs(code):
+    """Get the compiled expressions that the given one stores if it's a tuple, list, set, or dict display or a comprehension,
+    including in others inside of it, or otherwise just the expression itself, each along with the names that any comprehensions
+    in the given expression that it's inside of might bind."""
     code = strip_enclosing_parens(code.strip().lstrip("*"))
     for_loc = next((loc for kwd, _, loc in find_comp_clauses(code)[0] if kwd == "for"), None)
     if for_loc is not None:
         bound_names = frozenset(comp_target_names(code))
         return [
-            (lambda_code, inner_bound_names | bound_names)
+            (stored_code, inner_bound_names | bound_names)
             for item in split_display(code[:for_loc])
-            for lambda_code, inner_bound_names in stored_lambdas(item)
+            for stored_code, inner_bound_names in stored_exprs(item)
         ]
     items = split_display(code)
     if len(items) == 1:
+        just_code = [(code, frozenset())]
         if is_lambda_expr(code):
-            return [(code, frozenset())]
+            return just_code
         ternary = split_ternary_once(code)
         if isinstance(ternary, tuple):
             if_true, cond, if_false = ternary
-            return ([] if cond == "TYPE_CHECKING" else stored_lambdas(if_true)) + stored_lambdas(if_false)
+            return ([] if cond == "TYPE_CHECKING" else stored_exprs(if_true)) + stored_exprs(if_false)
         func_match = display_func_regex.match(code)
         if func_match:
             code = code[func_match.end():]
         # (get what's inside of the brackets if they enclose all of what's left of the expression)
         if not func_match and code[:1] not in ("[", "{") or split_at_top_level(code, "", start=1, stop_at=close_chars)[1] != len(code) - 1:
-            return []
+            return just_code
         items = [code[1:-1]]
-    return [stored for item in items for stored in stored_lambdas(item)]
+    return [stored for item in items for stored in stored_exprs(item)]
 
 
 # a call of a (possibly parenthesized or dotted) name, if the brackets around its arguments match, an argument passed by keyword,
@@ -4215,8 +4217,8 @@ lambda_start_regex = lazy_regex(r"(?:_coconut_implicit_lambda\()?lambda\b")
 
 
 def lambdas_in_name_call(code):
-    """If the given compiled expression is just a call of a name, get (the name, the lambdas, as in stored_lambdas, that are
-    arguments of the call themselves), or else (None, [])."""
+    """If the given compiled expression is just a call of a name, get (the name, the lambdas that are arguments of the call
+    themselves), or else (None, [])."""
     call_match = name_call_regex.match(strip_enclosing_parens(code.strip()))
     if call_match is None:
         return None, []
@@ -4224,7 +4226,10 @@ def lambdas_in_name_call(code):
     if split_at_top_level(call_args, "", start=1, stop_at=close_chars)[1] != len(call_args) - 1:
         return None, []
     args = [strip_enclosing_parens(kwd_arg_regex.sub("", arg.strip(), count=1)) for arg in split_display(call_args[1:-1])]
-    return name, [stored for arg in args if lambda_start_regex.match(arg) for stored in stored_lambdas(arg)]
+    return name, [
+        stored_code for arg in args if lambda_start_regex.match(arg)
+        for stored_code, _ in stored_exprs(arg) if is_lambda_expr(stored_code)
+    ]
 
 
 def enclosing_comp_start(code, loc):
