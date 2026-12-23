@@ -13489,9 +13489,13 @@ def {func_name}({params}):
             code, ref = func_code, func_name
             if params:
                 ref = self.get_temp_var(kind + "_builder", loc_in_context)
+                # (type checkers would see its first parameter as self in a class body)
+                type_comment = "" if not in_class_body else self.wrap_comment(
+                    " type: (" + ", ".join(["_coconut.typing.Any"] * len(params)) + ") -> _coconut.typing.Any  # pyright: ignore[reportSelfClsParameterName]",
+                )
                 code = handle_indentation(
                     """
-def {builder_name}({params}):
+def {builder_name}({params}):{type_comment}
     {func_code}
     return {func_name}
                     """,
@@ -13499,6 +13503,7 @@ def {builder_name}({params}):
                 ).format(
                     builder_name=ref,
                     params=", ".join(params),
+                    type_comment=type_comment,
                     func_code=func_code.rstrip("\n"),
                     func_name=func_name,
                 )

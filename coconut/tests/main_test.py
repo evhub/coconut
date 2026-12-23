@@ -4907,6 +4907,8 @@ class TestShell(unittest.TestCase):
                     )
                     output = "".join(stdout + stderr)
                     assert retcode == 0 and "error:" not in output, (type_checking_args, output)
+                    # (what Coconut adds to class bodies shouldn't look like it was meant to be a method)
+                    assert "reportSelfClsParameterName" not in output, output
             finally:
                 shutil.rmtree(typing_dir)
 
