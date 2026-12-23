@@ -5218,6 +5218,7 @@ else:
         x: A
         y: B
     _coconut.class_named(_coconut_py_str('Pair'))(_coconut_data_fields_Pair)
+    _coconut_data_fields_Pair.__annotations__ = _coconut.dict.fromkeys(_coconut_data_fields_Pair._fields, _coconut.typing.Any)
 class Pair[A, B](_coconut_data_fields_Pair[A, B]):
 """ in py312_generic_data, py312_generic_data
     assert "\n        def count(self) -> 'int':  # type: ignore\n" in parse(odd_data_src, "lenient")
@@ -5239,7 +5240,7 @@ class Pair(_coconut_data_fields_Pair[_coconut_typevar_A_0, _coconut_typevar_B_0]
     assert "        cls: _coconut_typevar_T_0\n        count: int  # type: ignore\n        index: _coconut.typing.Any  # type: ignore\n" in parse(odd_data_src, "lenient")
     setup(line_numbers=False, target="3.12", use_mypy_types=True)
     mypy_py312_generic_data = parse(generic_data_src, "lenient")
-    assert "class _coconut_data_fields_Pair[A, B](_coconut.typing.NamedTuple):\n    x: A\n    y: B\nif not TYPE_CHECKING:\n    _coconut.class_named(_coconut_py_str('Pair'))(_coconut_data_fields_Pair)\nclass Pair[A, B](_coconut_data_fields_Pair[A, B]):\n" in mypy_py312_generic_data, mypy_py312_generic_data
+    assert "class _coconut_data_fields_Pair[A, B](_coconut.typing.NamedTuple):\n    x: A\n    y: B\nif not TYPE_CHECKING:\n    _coconut.class_named(_coconut_py_str('Pair'))(_coconut_data_fields_Pair)\n    _coconut_data_fields_Pair.__annotations__ = _coconut.dict.fromkeys(_coconut_data_fields_Pair._fields, _coconut.typing.Any)\nclass Pair[A, B](_coconut_data_fields_Pair[A, B]):\n" in mypy_py312_generic_data, mypy_py312_generic_data
     assert not re.search(r"_coconut\.data_fields\b", mypy_py312_generic_data) and "TYPE_CHECKING:\n    class" not in mypy_py312_generic_data
     setup(line_numbers=False, target="3.8")
     # type-checker-only exhaustiveness checks (see test_exhaustiveness in main_test.py for the type checking itself)
