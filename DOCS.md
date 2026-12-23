@@ -4170,7 +4170,7 @@ Coconut also generates [exhaustiveness checks](#exhaustiveness-checking) for typ
 
 **Coconut:**
 ```coconut
-case def my_min[T]:
+case def my_min[T <: (<=)]:
     type(x: T, y: T) -> T
     case(x, y if x <= y) = x
     case(x, y) = y

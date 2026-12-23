@@ -209,7 +209,7 @@ assert fact(5) == 120
 addpattern def factorial(float(x) if x.is_integer()) = factorial(int(x))
 assert factorial(3.0) == 6
 
-case def my_min[T]:                          # many cases at once, with type parameters and
+case def my_min[T <: (<=)]:                  # many cases at once, with type parameters and
     type(xs: T[]) -> T                       #  optional (overloaded) type signatures
     case([x]) = x
     case([x] + xs) = my_min(x, my_min(xs))
