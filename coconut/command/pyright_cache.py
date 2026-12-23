@@ -11,10 +11,13 @@ License: Apache 2.0
 Description: Remembers what Pyright said about each file, so that --pyright only has to check files whose results could have changed.
 
 Pyright's command line has no cache of its own. What it says about a file can depend on everything that the file imports,
-directly or not, so each file's results are stored with a key: a hash of the contents of all of those files (see
-ImportGraph.get_key) and of everything else that Pyright's results depend on (see PyrightCache.context). A file's results are only
-used again while its key is still the same, so anything here that gets a dependency that isn't one only makes Pyright
+directly or not, so each file's results are stored with a key: a hash of the file, of all of those files (see
+ImportGraph.get_key), and of everything else that Pyright's results depend on (see PyrightCache.context). A file's results are
+only used again while its key is still the same, so anything here that gets a dependency that isn't one only makes Pyright
 check more than it has to, but missing one could hide an error.
+
+Nothing that Pyright says about one file has the line numbers of another in it, so where things are in the files that a file
+imports, and the comments in them that Pyright doesn't read, don't count (see get_tokens_hash).
 """
 
 # -----------------------------------------------------------------------------------------------------------------------
@@ -28,12 +31,14 @@ from coconut.root import *  # NOQA
 import sys
 import os
 import re
+import io
 import ast
 import json
 import time
 import shutil
 import hashlib
 import tempfile
+import tokenize
 import subprocess
 import warnings
 
@@ -108,6 +113,11 @@ import_as_regex = re.compile(_space + "(?P<module>" + _dotted_name + ")")
 not_in_module_regex = re.compile(r"[\s\\]+")
 comment_regex = re.compile(r"#[^\r\n]*")
 
+# matches a comment that Pyright could read (or that has something like one in it)
+pyright_comment_regex = re.compile(r"(?:type|pyright)\s*:")
+# matches the line number that Coconut puts at the end of a comment, if it couldn't be in a string in a type comment
+comment_line_num_regex = re.compile(r"""^([^'"]*#)[0-9]+( \(line in Coconut source\))$""")
+
 
 # -----------------------------------------------------------------------------------------------------------------------
 # UTILITIES:
@@ -159,17 +169,21 @@ def find_possible_imports(code, invalid=False):
     return sorted(imports)
 
 
-def get_imports(code):
-    """Get everything that the given Python code imports, as "module" for import module, and "module:name1,name2" or "module:*"
-    for from module import name1, name2 or *."""
+def parse_code(code):
+    """Parse the given Python code, or return None if it isn't valid in this version of Python."""
     try:
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
-            nodes = [ast.parse(code)]
+            return ast.parse(code)
     except Exception:
-        # (including when the code is for a newer version of Python than this one)
-        return find_possible_imports(code, invalid=True)
+        return None
+
+
+def get_imports(tree):
+    """Get everything that the given parsed Python code imports, as "module" for import module, and "module:name1,name2" or
+    "module:*" for from module import name1, name2 or *."""
     imports = set()
+    nodes = [tree]
     for node in nodes:
         if isinstance(node, ast.Import):
             imports.update(alias.name for alias in node.names)
@@ -178,6 +192,35 @@ def get_imports(code):
         else:
             nodes += [child for child in ast.iter_child_nodes(node) if not isinstance(child, ast.expr)]
     return sorted(imports)
+
+
+def get_tokens_hash(code):
+    """Get a hash of everything in the given Python code that what Pyright says about other files could depend on, which is its
+    tokens, without where they are, and any comments that Pyright reads, or None if there's no way to be sure what that is. The
+    code has to be valid in this version of Python, since otherwise something that looks like a comment might not be one."""
+    # (Pyright counts a carriage return on its own as the end of a line, and so of a comment, but tokenize doesn't)
+    if "\r" in code.replace("\r\n", "\n"):
+        return None
+    tokens = []
+    # the comments and ends of lines that aren't the ends of statements since the last token
+    skipped = []
+    try:
+        for token in tokenize.generate_tokens(io.StringIO(code).readline):
+            kind, text = token[:2]
+            if kind == tokenize.COMMENT:
+                skipped.append(comment_line_num_regex.sub(r"\1\2", text.rstrip()))
+            elif kind == tokenize.NL:
+                skipped.append("")
+            else:
+                # (Pyright only reads some comments when they're the first one after a token, so if it could read any of these,
+                #  all of them count)
+                if any(pyright_comment_regex.search(comment) for comment in skipped):
+                    tokens.append(skipped)
+                skipped = []
+                tokens.append([kind, "" if kind == tokenize.NEWLINE else text])
+    except Exception:
+        return None
+    return get_hash(tokens)
 
 
 def get_search_paths(cwd):
@@ -418,10 +461,11 @@ class ImportGraph(object):
         return self.resolved[key]
 
     def get_file_info(self, path):
-        """Get [the signature of the given file, if it's an installed one, the hash of its contents, what it imports]."""
+        """Get [the signature of the given file, if it's an installed one, the hash of its contents, a hash of what files that
+        import it could depend on, what it imports]."""
         info = self.file_infos.get(path)
         if info is None:
-            old_signature, old_hash, imports = self.old_file_infos.get(path) or (None, None, None)
+            old_signature, old_hash, dep_hash, imports = self.old_file_infos.get(path) or (None, None, None, None)
             signature = None
             contents_hash = None
             try:
@@ -434,19 +478,30 @@ class ImportGraph(object):
                         contents = opened.read()
                     contents_hash = hashlib.sha256(contents).hexdigest()
                     if contents_hash != old_hash:
+                        code = contents.decode(default_encoding, "replace")
                         # (parsing all of the installed files would take a while, and they don't change often enough for it to
-                        #  matter much if a few of the imports that this gets aren't really there)
-                        imports = (get_imports if signature is None else find_possible_imports)(contents.decode(default_encoding, "replace"))
+                        #  matter much if a few of the imports that this gets aren't really there, or if a comment changed)
+                        tree = parse_code(code) if signature is None else None
+                        if tree is None:
+                            # (without a signature, the code could have syntax errors, or be for a newer version of Python)
+                            imports = find_possible_imports(code, invalid=signature is None)
+                            dep_hash = contents_hash
+                        else:
+                            imports = get_imports(tree)
+                            # (what's replaced when decoding isn't in the code that gets hashed)
+                            dep_hash = None if "\ufffd" in code else get_tokens_hash(code)
+                            if dep_hash is None:
+                                dep_hash = contents_hash
             except OSError:
-                signature, contents_hash, imports = None, None, []
-            info = self.file_infos[path] = [signature, contents_hash, imports]
+                signature, contents_hash, dep_hash, imports = None, None, None, []
+            info = self.file_infos[path] = [signature, contents_hash, dep_hash, imports]
         return info
 
     def get_node(self, path):
         """Get (what the given file is like without what it imports, the files that it could import)."""
         node = self.nodes.get(path)
         if node is None:
-            _, contents_hash, imports = self.get_file_info(path)
+            _, _, dep_hash, imports = self.get_file_info(path)
             folder = os.path.dirname(path)
             parents, parent_names = self.get_parents(folder)
             resolved = []
@@ -465,11 +520,16 @@ class ImportGraph(object):
             while os.path.dirname(folder) != folder:
                 folder = os.path.dirname(folder)
                 py_typed.append(self.get_py_typed(folder))
-            node = self.nodes[path] = [path, contents_hash, py_typed, sorted(facts)], sorted(deps)
+            node = self.nodes[path] = [path, dep_hash, py_typed, sorted(facts)], sorted(deps)
         return node
 
-    def get_key(self, start):
-        """Get a hash of the given file and everything that it could import, directly or not."""
+    def get_key(self, path):
+        """Get a hash of everything that the results for the given file could depend on."""
+        return get_hash(self.get_file_info(path)[1], self.get_dep_key(path))
+
+    def get_dep_key(self, start):
+        """Get a hash of the given file and everything that it could import, directly or not, other than anything that only the
+        results for the file that it's in depend on, such as its line numbers."""
         # (this is Tarjan's algorithm, since files that import each other all need the same key)
         if start not in self.keys:
             order = {start: 0}
@@ -508,7 +568,8 @@ class PyrightCache(object):
     """What Pyright said about each of the files that it was run on with some configuration."""
 
     def __init__(self, config_dir, config, python_version, typeshed_dir, pyright_info):
-        self.path = os.path.join(pyright_cache_dir, get_hash(config_dir, config, python_version) + ".json")
+        # (what's in it can depend on the version of Python that read the files)
+        self.path = os.path.join(pyright_cache_dir, get_hash(config_dir, config, python_version, sys.version_info[:2]) + ".json")
         search_paths = get_search_paths(config_dir)
         python_dirs = [path for _, sys_path in search_paths for path in sys_path]
         # everything that the results depend on other than files that could be imported

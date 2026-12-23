@@ -5669,9 +5669,11 @@ class TestShell(unittest.TestCase):
                 write(src_dir, "uses.coco", "from cache_test_pkg.middle import g\n\ny: str = g(1)\n")
                 other = write(src_dir, "other.coco", "z: int = 'a'\n")
                 check(["other.coco:1", "uses.coco:3"], [5])
-                # errors in files that don't have to be checked again are still shown, at the lines they're at now
-                check(["other.coco:1", "uses.coco:3"], [0])
+                # errors in files that don't have to be checked again are still shown
                 write(src_dir, "other.coco", "\nz: int = 'a'\n")
+                check(["other.coco:2", "uses.coco:3"], [1])
+                # other files don't depend on the comments and the line numbers in what they import
+                write(src_dir, "base.coco", "# a comment\n\ndef f(x: int) -> int = x  # another comment\n")
                 check(["other.coco:2", "uses.coco:3"], [1])
                 # what a file imports can change its errors, even through a file that hasn't changed
                 write(src_dir, "base.coco", "def f(x: int) -> str = str(x)\n")
