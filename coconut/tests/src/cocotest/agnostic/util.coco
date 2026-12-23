@@ -1049,7 +1049,7 @@ def factorial5(value):
     raise TypeError()
 case def factorial6[Num: (int, float)]:
     """Factorial function"""
-    type(n: Num, acc: Num = ...) -> Num
+    type(n: Num, acc: Num = ...) -> Num?
     case (0, acc=1):
         return acc
     case (int(n), acc=1 if n > 0):
@@ -1057,7 +1057,7 @@ case def factorial6[Num: (int, float)]:
     case (int(n), acc=... if n < 0):
         return None
 case def factorial7[Num <: int | float]:
-    type(n: Num, acc: Num = ...) -> Num
+    type(n: Num, acc: Num = ...) -> Num?
     case(0, acc=1) = acc
     case(int(n), acc=1 if n > 0) = factorial7(n - 1, acc * n)
     case(int(n), acc=... if n < 0) = None
