@@ -5500,9 +5500,17 @@ else:
                     closure_names.append(name)
         return closure_names
 
-    def closure_dict_str(self, closure_names):
-        """Get the code for the closure dictionary that lazy annotations use to look up the given names."""
-        return "{" + ", ".join('"' + name + '": lambda: ' + name for name in closure_names) + "}"
+    def names_needing_closure(self, names, in_function, in_class=True):
+        """Get which of the given names, which are used in what's evaluated in the scope of a class body if in_class (in a function
+        if in_function), have to be in its closure dictionary: all of them in a function, and the private ones in a class body, for
+        which Python only mangles the names in code, not the ones in strings (see _coconut_annotation_scope in the header)."""
+        return [name for name in names if in_function or in_class and name.startswith("__") and not name.endswith("__")]
+
+    def closure_dict_str(self, closure_names, hide=False):
+        """Get the code for the closure dictionary that lazy annotations use to look up the given names. If hide, type checkers
+        don't look at the names, which is for code that they see in a class body, whose names lambdas in it can't use."""
+        lambda_start = "lambda: " + ("not TYPE_CHECKING and " if hide else "")
+        return "{" + ", ".join('"' + name + '": ' + lambda_start + name for name in closure_names) + "}"
 
     def extending_addpattern_ln(self, original, loc, func_name):
         """Get the line number of an 'addpattern def' of func_name that comes after loc in the same block, if there is one."""
@@ -13129,9 +13137,13 @@ if TYPE_CHECKING:
         if def_stmt is not None and self.match_func_params_annotated() and (annotations or def_annotations):
             args.append("{" + ", ".join('"' + name + '": ' + self.wrap_annotation_str(annotation) for name, annotation in annotations) + "}")
             in_class_body, in_function = annotation_scope
-            closure_names = self.annotation_closure_names([annotation for _, annotation in annotations] + def_annotations) if in_function else []
+            closure_names = self.names_needing_closure(
+                self.annotation_closure_names([annotation for _, annotation in annotations] + def_annotations),
+                in_function,
+                in_class_body,
+            )
             if closure_names:
-                args.append("closure=" + self.closure_dict_str(closure_names))
+                args.append("closure=" + self.closure_dict_str(closure_names, hide=in_class_body))
             if in_class_body:
                 args.append("classdict=_coconut.locals()")
         return ", ".join(args)
@@ -14625,11 +14637,10 @@ __annotations__["{name}"] = {annotation}
         internal_assert(cls_context is not None, "lazy annotations outside of a class body")
         cls_context["lazy_annotations"] = True
         # classes inside functions can use the functions' variables in their annotations
-        if in_function:
-            closure_names = cls_context.setdefault("lazy_annotation_closure_names", [])
-            for name in annotation_names:
-                if name not in closure_names:
-                    closure_names.append(name)
+        closure_names = cls_context.setdefault("lazy_annotation_closure_names", [])
+        for name in self.names_needing_closure(annotation_names, in_function):
+            if name not in closure_names:
+                closure_names.append(name)
 
     def annotation_scope_kind(self):
         """Determine whether variable annotations here are in a "class" body, at "module" level, or in a "function"."""
@@ -16804,8 +16815,9 @@ else:
         ]
         closure_names = get_annotation_names(self.reformat(typedef, ignore_errors=True))
         if scope_kind == "class":
+            closure_names = self.names_needing_closure(closure_names, in_function=bool(self.parsing_context["func"]))
             type_alias_args.append("_coconut.locals()")
-            type_alias_args.append(self.closure_dict_str(closure_names) if self.parsing_context["func"] else "None")
+            type_alias_args.append(self.closure_dict_str(closure_names) if closure_names else "None")
         elif scope_kind == "function":
             type_alias_args.append("None")
             type_alias_args.append(self.closure_dict_str(closure_names))

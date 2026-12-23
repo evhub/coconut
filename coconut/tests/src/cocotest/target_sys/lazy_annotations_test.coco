@@ -61,6 +61,18 @@ class WithClassNames:
             pass
         def n(self) -> W = self.W()
 
+# (including private ones, whose names Python mangles)
+class WithPrivateNames:
+    class __U:
+        pass
+    y: __U
+    def m(self, x: __U) -> __U = x
+    match def matched(self, WithPrivateNames.__U() as u) -> __U = u
+    case def cases:
+        type(self, u: __U) -> __U
+        case(self, u) = u
+    def get_U(self) = self.__U
+
 
 # closures, including in classes in functions, and with decorators
 def make_closures() -> typing.Any:
@@ -68,7 +80,11 @@ def make_closures() -> typing.Any:
         pass
     class Inner:
         z: Local
+        class __Private:
+            pass
         def m(self, x: Local) -> Local = x
+        def p(self) -> (Local; __Private) = (Local(), self.__Private())
+        match def matched_p(self, Inner.__Private() as p) -> __Private = p
         @staticmethod
         def s() -> Local = Local()
     def deco(func) = functools.wraps(func)(def (*args) -> func(*args))
@@ -241,9 +257,17 @@ def lazy_annotations_test() -> bool:
     assert WithClassNames.d.__annotations__ == {"x": V, "return": V}, WithClassNames.d.__annotations__
     assert WithClassNames.Nested.n.__annotations__ == {"return": W}, WithClassNames.Nested.n.__annotations__
 
+    PrivateU = WithPrivateNames().get_U()
+    assert WithPrivateNames.__annotations__ == {"y": PrivateU}, WithPrivateNames.__annotations__
+    assert WithPrivateNames.m.__annotations__ == {"x": PrivateU, "return": PrivateU}, WithPrivateNames.m.__annotations__
+    assert WithPrivateNames.matched.__annotations__ == {"return": PrivateU}, WithPrivateNames.matched.__annotations__
+    assert WithPrivateNames.cases.__annotations__ == {"u": PrivateU, "return": PrivateU}, WithPrivateNames.cases.__annotations__
+
     Local, Inner, inner, wrapped, cc = make_closures()
     assert Inner.__annotations__ == {"z": Local}, Inner.__annotations__
     assert Inner.m.__annotations__ == {"x": Local, "return": Local}, Inner.m.__annotations__
+    assert Inner.p.__annotations__["return"].__args__ == (Local, type(Inner().p()[1])), Inner.p.__annotations__
+    assert Inner.matched_p.__annotations__ == {"return": type(Inner().p()[1])}, Inner.matched_p.__annotations__
     assert Inner.s.__annotations__ == {"return": Local}, Inner.s.__annotations__
     assert inner.__annotations__ == {"x": Local, "y": typing.List[Local], "return": None}, inner.__annotations__  # type: ignore
     assert wrapped.__annotations__ == {"x": Local, "return": Local}, wrapped.__annotations__

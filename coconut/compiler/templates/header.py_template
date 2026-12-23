@@ -3479,13 +3479,14 @@ class _coconut_annotation_scope{object}:
     def __getitem__(self, name):
         if name in self.type_params:
             return self.type_params[name]
+        thunk = self.closure.get(name)
         if self.classdict is not None:
-            if not self.is_field_type and name not in self.data_fields and name in self.classdict:
-                return self.classdict[name]
+            class_name = name if thunk is None else ((name,) + thunk.__code__.co_names + thunk.__code__.co_freevars)[-1]{COMMENT.the_code_of_the_thunk_has_the_mangled_name_if_the_name_is_private}
+            if not self.is_field_type and name not in self.data_fields and class_name in self.classdict:
+                return self.classdict[class_name]
             class_type_params = _coconut_type_params_dict(self.classdict.get("__type_params__"))
             if name in class_type_params:
                 return class_type_params[name]
-        thunk = self.closure.get(name)
         if thunk is not None:
             try:
                 return thunk()

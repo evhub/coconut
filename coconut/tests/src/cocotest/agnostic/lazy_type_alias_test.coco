@@ -30,6 +30,10 @@ class DefinedLater:
     # (class-level type aliases can use the class's names)
     type InnerList = typing.List[Inner]
     type AddSubMul = (+) &: (-) &: (*)
+    # (including the private ones, whose names Python mangles)
+    type InnerPrivate = typing.List[__Private]
+    class __Private: pass
+    def get_private_expr(self, private=type __Private) = private
 
 
 def any_of(x: typing.Any) -> typing.Any = x
@@ -46,6 +50,13 @@ def lazy_type_alias_test() -> bool:
     assert any_of(LaterAlias).__value__ is DefinedLater
     assert any_of(DefinedLater.InnerList).__value__ == typing.List[DefinedLater.Inner]
     assert any_of(DefinedLater.Inner).__value__ is int
+    assert any_of(DefinedLater.InnerPrivate).__value__.__args__ == (any_of(DefinedLater().get_private_expr()).__value__,)
+    assert any_of(DefinedLater().get_private_expr()).__value__.__name__ == "__Private"
+    # (the class that this is in gets another name when it's compiled)
+    assert any_of(InWhere.Alias).__value__.__name__ == "__Private" where:
+        class InWhere:
+            class __Private: pass
+            type Alias = __Private
 
     (T,) = any_of(Pair).__type_params__
     assert any_of(Pair).__value__ == typing.Tuple[T, T]
@@ -75,9 +86,14 @@ def lazy_type_alias_test() -> bool:
         local_type = bytes
         type LocalAlias = (local_type; LocalAlias)  # pyright: ignore
         type LocalAddSub = (+) &: (-)  # pyright: ignore
-        return LocalAlias, LocalAddSub
-    local, local_add_sub = any_of(local_alias())
+        class LocalClass:
+            class __Private: pass
+            type Alias = __Private | local_type  # pyright: ignore
+        return LocalAlias, LocalAddSub, LocalClass
+    local, local_add_sub, LocalClass = any_of(local_alias())
     assert local.__value__ == typing.Tuple[bytes, local]
     assert op_protocols_in(local_add_sub.__value__) == ["_coconut_SupportsAdd", "_coconut_SupportsMinus"]
+    assert LocalClass.Alias.__value__.__args__[0].__name__ == "__Private"
+    assert LocalClass.Alias.__value__.__args__[1] is bytes
 
     return True
