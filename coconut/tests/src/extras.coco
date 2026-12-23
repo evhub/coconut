@@ -9437,7 +9437,9 @@ xs = [_coconut.Annotated['t', _coconut_type_expr_0, t] for t in (int, str)]
     for bad_code in ("x = [1][:type int]", "x = [1][0, :type int]"):
         assert_raises(-> parse(bad_code), CoconutSyntaxError, err_has="a ':' at the start of a subscript makes it a slice, so ':type' has to be in parentheses there, as in 'T[(:type int)]'")
     #  (as it does before an await)
-    assert "return x[:await y]" in parse("async def f(x, y) = x[:await y]")
+    for valid_slice in ("x[:await y]", "x[::await y]", "x[y::await y]", "x[y, ::await y]", "x[:type(y)]", "x[::type(y)]", "x[y::type(y)]", "x[y, ::type(y)]"):
+        assert "return " + valid_slice in parse("async def f(x, y) = " + valid_slice)
+    assert "_coconut.slice(y, None, type(y))" in parse("x$[y::type (y)]")
     for bad_code in ("async def f() = type list[await x]", "def f():\n    x = type list[(yield)]"):
         assert_raises(-> parse(bad_code), CoconutSyntaxError, err_has="a type expression")
     assert_raises(-> parse("x = print(int?)"), CoconutSyntaxError, err_has="None-coalescing '?' must have something after it (or, if it's in a type outside of a type annotation, 'type' before that type, as in 'type int?')")

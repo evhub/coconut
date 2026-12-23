@@ -1906,15 +1906,14 @@ class Grammar(object):
         # for .[]
         subscript_star = Forward()
         subscript_star_ref = star
-        slicetest = Optional(test_no_chain)
+        # (a colon in a slice is always one of the slice's own, as in x[:type(y)] and x[a::await y], even where it could be the colon
+        #  that can come before a keyword)
+        slicetest = Optional(~indexing_colon + test_no_chain)
         sliceop = condense(indexing_colon + slicetest)
         # *Ts in subscripts in type annotations and class bases (compiled to Unpack[Ts] on < 3.11)
         star_subscript_ref = star.suppress() + new_namedexpr_test
-        # (a colon at the start is always that of a slice, as in x[:type(y)] and x[:await y], even where it could be the colon
-        #  that can come before a keyword)
-        first_slicetest = Optional(~indexing_colon + test_no_chain)
         subscript = condense(
-            first_slicetest + sliceop + Optional(sliceop)
+            slicetest + sliceop + Optional(sliceop)
             | typedef_star_subscript
             | class_star_subscript
             | Optional(subscript_star) + new_namedexpr_test
@@ -1923,11 +1922,10 @@ class Grammar(object):
         subscriptlist_ref = tokenlist(subscript, comma, suppress=False, suppress_trailing=False)
 
         # for .$[]
-        slicetestgroup = Optional(test_no_chain, default="")
+        slicetestgroup = Optional(~indexing_colon + test_no_chain, default="")
         sliceopgroup = indexing_colon.suppress() + slicetestgroup
-        first_slicetestgroup = Optional(~indexing_colon + test_no_chain, default="")
         subscriptgroup = attach(
-            first_slicetestgroup + sliceopgroup + Optional(sliceopgroup)
+            slicetestgroup + sliceopgroup + Optional(sliceopgroup)
             | new_namedexpr_test,
             subscriptgroup_handle,
         )
