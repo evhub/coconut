@@ -528,9 +528,10 @@ class filter(_builtins.filter[_T]):
     @_t.overload
     def __new__(cls, function: _t.Optional[_coconut_is_not_none], iterable: _t.Iterable[_t.Optional[_T]]) -> filter[_T]: ...
     # (operator sections, e.g. (. > 0) and (0 < .), are never type guards, but their generic __call__ overloads
-    #  could match the TypeGuard overloads, which made pyright give e.g. xs |> filter$(. > 0) elements of type Any)
+    #  could match the TypeGuard overloads, which made pyright give e.g. xs |> filter$(. > 0) elements of type Any; so could
+    #  partials that return Any, which are also partials that return bool, unlike partials of type guards)
     @_t.overload
-    def __new__(cls, function: _t.Union[_coconut_operator_section[_t.Any, _t.Any], _coconut_left_section[_t.Any, _t.Any]], iterable: _t.Iterable[_T]) -> filter[_T]: ...
+    def __new__(cls, function: _t.Union[__coconut.operator._coconut_complex_partial_of[bool], __coconut.operator._coconut_left_section[_t.Any]], iterable: _t.Iterable[_T]) -> filter[_T]: ...
     @_t.overload
     def __new__(cls, function: _t.Callable[[_S], _TypeGuard[_T]], iterable: _t.Iterable[_S]) -> filter[_T]: ...
     @_t.overload
@@ -1591,263 +1592,78 @@ def _coconut_type_alias(
 ) -> _t.Any: ...
 
 
-# Coconut's operator functions that right and left operator sections (e.g. (.+1) and (1+.)) get precise types for
-_OpF = _t.TypeVar(
-    "_OpF",
-    bound=_t.Union[
-        __coconut.operator._coconut_add_func,
-        __coconut.operator._coconut_mul_func,
-        __coconut.operator._coconut_mod_func,
-        __coconut.operator._coconut_truediv_func,
-        __coconut.operator._coconut_floordiv_func,
-        __coconut.operator._coconut_pow_func,
-        __coconut.operator._coconut_matmul_func,
-        __coconut.operator._coconut_and_func,
-        __coconut.operator._coconut_or_func,
-        __coconut.operator._coconut_xor_func,
-        __coconut.operator._coconut_lshift_func,
-        __coconut.operator._coconut_rshift_func,
-        __coconut.operator._coconut_lt_func,
-        __coconut.operator._coconut_le_func,
-        __coconut.operator._coconut_gt_func,
-        __coconut.operator._coconut_ge_func,
-        __coconut.operator._coconut_eq_func,
-        __coconut.operator._coconut_ne_func,
-        _coconut_minus_func,
-    ],
-)
-_OpB_co = _t.TypeVar("_OpB_co", covariant=True)
-
-
-# the exponents of power sections (e.g. (.**2)) that make an int's power an int (or, if negative, a float), as for
-#  int.__pow__ in typeshed (since a section's operand type loses its literal type, e.g. (.**2) would be (.**int))
+# the exponents of power sections (e.g. (.**2)) whose operands get the types _coconut_positive_int and _coconut_negative_int
 _coconut_positive_int_literal = _t.Literal[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25]
 _coconut_negative_int_literal = _t.Literal[-1, -2, -3, -4, -5, -6, -7, -8, -9, -10, -11, -12, -13, -14, -15, -16, -17, -18, -19, -20]
-class _coconut_positive_int(int):
-    """The type of the operand of a power section with a positive literal integer exponent, e.g. (.**2)."""
-class _coconut_negative_int(int):
-    """The type of the operand of a power section with a negative literal integer exponent, e.g. (.**-1)."""
 
 
-class _coconut_complex_partial(_t.Generic[_T]):
-    func: _t.Callable[..., _T] = ...
-    args: _Tuple = ...
-    required_nargs: int = ...
-    keywords: _t.Dict[_t.Text, _t.Any] = ...
-    # a right operator section (e.g. (.+1)) of one of Coconut's operator functions compiles to
-    #  _coconut_complex_partial(<operator function>, {1: <operand>}, 2, ())
-    @_t.overload
-    def __new__(
-        cls,
-        _coconut_func: __coconut.operator._coconut_pow_func,
-        _coconut_argdict: _t.Dict[_t.Literal[1], _coconut_positive_int_literal],
-        _coconut_arglen: _t.Literal[2],
-        _coconut_pos_kwargs: _t.Tuple[()],
-        ) -> _coconut_operator_section[__coconut.operator._coconut_pow_func, _coconut_positive_int]: ...
-    @_t.overload
-    def __new__(
-        cls,
-        _coconut_func: __coconut.operator._coconut_pow_func,
-        _coconut_argdict: _t.Dict[_t.Literal[1], _coconut_negative_int_literal],
-        _coconut_arglen: _t.Literal[2],
-        _coconut_pos_kwargs: _t.Tuple[()],
-        ) -> _coconut_operator_section[__coconut.operator._coconut_pow_func, _coconut_negative_int]: ...
-    @_t.overload
-    def __new__(
-        cls,
-        _coconut_func: __coconut.operator._coconut_is_not_func,
-        _coconut_argdict: _t.Dict[_t.Literal[1], None],
-        _coconut_arglen: _t.Literal[2],
-        _coconut_pos_kwargs: _t.Tuple[()],
-        ) -> _coconut_is_not_none: ...
-    @_t.overload
-    def __new__(
-        cls,
-        _coconut_func: _OpF,
-        _coconut_argdict: _t.Dict[_t.Literal[1], _U],
-        _coconut_arglen: _t.Literal[2],
-        _coconut_pos_kwargs: _t.Tuple[()],
-        ) -> _coconut_operator_section[_OpF, _U]: ...
-    @_t.overload
-    def __new__(
-        cls,
-        _coconut_func: _t.Callable[..., _T],
-        _coconut_argdict: _t.Dict[int, _t.Any],
-        _coconut_arglen: int,
-        _coconut_pos_kwargs: _t.Sequence[_t.Text],
-        *args: _t.Any,
-        **kwargs: _t.Any,
-        ) -> _coconut_complex_partial[_T]: ...
-    def __call__(self, *args: _t.Any, **kwargs: _t.Any) -> _T: ...
-    __name__: str | None = ...
+# (bounded so that MyPy doesn't try to make these whatever type is expected of a section, like the list[int] in xs: list[int] = (.+1))
+_T_right_section = _t.TypeVar("_T_right_section", bound=__coconut.operator._coconut_right_section[_t.Any])
+_T_left_section = _t.TypeVar("_T_left_section", bound=__coconut.operator._coconut_left_section[_t.Any])
+
+# a right operator section (e.g. (.+1)) of one of Coconut's operator functions compiles to
+#  _coconut_complex_partial(<operator function>, {1: <operand>}, 2, ())
+# (the first overload is only for functions of type Any, which match every overload: since it returns a base class of what the
+#  others return, that's the type that type checkers give the call, rather than an unknown one; the overload for operator
+#  sections comes next, since they're the most common, and trying each overload takes time)
+@_t.overload
+def _coconut_complex_partial(
+    _coconut_func: __coconut.UnknownBase,
+    _coconut_argdict: _t.Dict[_t.Literal[1], _t.Any],
+    _coconut_arglen: _t.Literal[2],
+    _coconut_pos_kwargs: _t.Tuple[()],
+) -> __coconut.operator._coconut_complex_partial_of[_t.Any]: ...
+@_t.overload
+def _coconut_complex_partial(
+    _coconut_func: __coconut.operator._coconut_sectionable[_t.Callable[[_T], _T_right_section], _t.Any],
+    _coconut_argdict: _t.Dict[_t.Literal[1], _T],
+    _coconut_arglen: _t.Literal[2],
+    _coconut_pos_kwargs: _t.Tuple[()],
+) -> _T_right_section: ...
+@_t.overload
+def _coconut_complex_partial(
+    _coconut_func: __coconut.operator._coconut_is_not_func,
+    _coconut_argdict: _t.Dict[_t.Literal[1], None],
+    _coconut_arglen: _t.Literal[2],
+    _coconut_pos_kwargs: _t.Tuple[()],
+) -> _coconut_is_not_none: ...
+@_t.overload
+def _coconut_complex_partial(
+    _coconut_func: __coconut.operator._coconut_pow_func,
+    _coconut_argdict: _t.Dict[_t.Literal[1], _coconut_positive_int_literal],
+    _coconut_arglen: _t.Literal[2],
+    _coconut_pos_kwargs: _t.Tuple[()],
+) -> __coconut.operator._coconut_pow_right_section[__coconut.operator._coconut_positive_int]: ...
+@_t.overload
+def _coconut_complex_partial(
+    _coconut_func: __coconut.operator._coconut_pow_func,
+    _coconut_argdict: _t.Dict[_t.Literal[1], _coconut_negative_int_literal],
+    _coconut_arglen: _t.Literal[2],
+    _coconut_pos_kwargs: _t.Tuple[()],
+) -> __coconut.operator._coconut_pow_right_section[__coconut.operator._coconut_negative_int]: ...
+@_t.overload
+def _coconut_complex_partial(
+    _coconut_func: __coconut.operator._coconut_pow_func,
+    _coconut_argdict: _t.Dict[_t.Literal[1], _T],
+    _coconut_arglen: _t.Literal[2],
+    _coconut_pos_kwargs: _t.Tuple[()],
+) -> __coconut.operator._coconut_pow_right_section[_T]: ...
+@_t.overload
+def _coconut_complex_partial(
+    _coconut_func: _t.Callable[..., _T],
+    _coconut_argdict: _t.Dict[int, _t.Any],
+    _coconut_arglen: int,
+    _coconut_pos_kwargs: _t.Sequence[_t.Text],
+    *args: _t.Any,
+    **kwargs: _t.Any,
+) -> __coconut.operator._coconut_complex_partial_of[_T]: ...
 
 
-class _coconut_is_not_none(_coconut_complex_partial[bool]):
+class _coconut_is_not_none(__coconut.operator._coconut_complex_partial_of[bool]):
     """The operator section (. is not None), which filter takes the Nones out of an iterable with."""
 
 
-class _coconut_operator_section(_coconut_complex_partial[_t.Any], _t.Generic[_OpF, _OpB_co]):
-    """A right operator section (e.g. (.+1)) of one of Coconut's operator functions, typed the same as
-    calling the operator function with the section's argument first and its operand second."""
-    @_t.overload
-    def __call__(self: _coconut_operator_section[__coconut.operator._coconut_add_func, _U], a: __coconut.operator._SupportsAdd[_U, _V], /) -> _V: ...
-    @_t.overload
-    def __call__(self: _coconut_operator_section[__coconut.operator._coconut_add_func, __coconut.operator._SupportsRAdd[_T, _V]], a: _T, /) -> _V: ...
-    @_t.overload
-    def __call__(self: _coconut_operator_section[__coconut.operator._coconut_mul_func, _U], a: __coconut.operator._SupportsMul[_U, _V], /) -> _V: ...
-    @_t.overload
-    def __call__(self: _coconut_operator_section[__coconut.operator._coconut_mul_func, __coconut.operator._SupportsRMul[_T, _V]], a: _T, /) -> _V: ...
-    @_t.overload
-    def __call__(self: _coconut_operator_section[__coconut.operator._coconut_mod_func, _U], a: __coconut.operator._SupportsMod[_U, _V], /) -> _V: ...
-    @_t.overload
-    def __call__(self: _coconut_operator_section[__coconut.operator._coconut_mod_func, __coconut.operator._SupportsRMod[_T, _V]], a: _T, /) -> _V: ...
-    @_t.overload
-    def __call__(self: _coconut_operator_section[__coconut.operator._coconut_truediv_func, _U], a: __coconut.operator._SupportsTruediv[_U, _V], /) -> _V: ...
-    @_t.overload
-    def __call__(self: _coconut_operator_section[__coconut.operator._coconut_truediv_func, __coconut.operator._SupportsRTruediv[_T, _V]], a: _T, /) -> _V: ...
-    @_t.overload
-    def __call__(self: _coconut_operator_section[__coconut.operator._coconut_floordiv_func, _U], a: __coconut.operator._SupportsFloordiv[_U, _V], /) -> _V: ...
-    @_t.overload
-    def __call__(self: _coconut_operator_section[__coconut.operator._coconut_floordiv_func, __coconut.operator._SupportsRFloordiv[_T, _V]], a: _T, /) -> _V: ...
-    @_t.overload
-    def __call__(self: _coconut_operator_section[__coconut.operator._coconut_pow_func, _coconut_positive_int], a: int, /) -> int: ...
-    @_t.overload
-    def __call__(self: _coconut_operator_section[__coconut.operator._coconut_pow_func, _coconut_negative_int], a: int, /) -> float: ...
-    @_t.overload
-    def __call__(self: _coconut_operator_section[__coconut.operator._coconut_pow_func, _U], a: __coconut.operator._SupportsPow[_U, _V], /) -> _V: ...
-    @_t.overload
-    def __call__(self: _coconut_operator_section[__coconut.operator._coconut_pow_func, __coconut.operator._SupportsRPow[_T, _V]], a: _T, /) -> _V: ...
-    @_t.overload
-    def __call__(self: _coconut_operator_section[__coconut.operator._coconut_matmul_func, _U], a: __coconut.operator._SupportsMatmul[_U, _V], /) -> _V: ...
-    @_t.overload
-    def __call__(self: _coconut_operator_section[__coconut.operator._coconut_matmul_func, __coconut.operator._SupportsRMatmul[_T, _V]], a: _T, /) -> _V: ...
-    @_t.overload
-    def __call__(self: _coconut_operator_section[__coconut.operator._coconut_and_func, _U], a: __coconut.operator._SupportsAnd[_U, _V], /) -> _V: ...
-    @_t.overload
-    def __call__(self: _coconut_operator_section[__coconut.operator._coconut_and_func, __coconut.operator._SupportsRAnd[_T, _V]], a: _T, /) -> _V: ...
-    @_t.overload
-    def __call__(self: _coconut_operator_section[__coconut.operator._coconut_or_func, _U], a: __coconut.operator._SupportsOr[_U, _V], /) -> _V: ...
-    @_t.overload
-    def __call__(self: _coconut_operator_section[__coconut.operator._coconut_or_func, __coconut.operator._SupportsROr[_T, _V]], a: _T, /) -> _V: ...
-    @_t.overload
-    def __call__(self: _coconut_operator_section[__coconut.operator._coconut_xor_func, _U], a: __coconut.operator._SupportsXor[_U, _V], /) -> _V: ...
-    @_t.overload
-    def __call__(self: _coconut_operator_section[__coconut.operator._coconut_xor_func, __coconut.operator._SupportsRXor[_T, _V]], a: _T, /) -> _V: ...
-    @_t.overload
-    def __call__(self: _coconut_operator_section[__coconut.operator._coconut_lshift_func, _U], a: __coconut.operator._SupportsLshift[_U, _V], /) -> _V: ...
-    @_t.overload
-    def __call__(self: _coconut_operator_section[__coconut.operator._coconut_lshift_func, __coconut.operator._SupportsRLshift[_T, _V]], a: _T, /) -> _V: ...
-    @_t.overload
-    def __call__(self: _coconut_operator_section[__coconut.operator._coconut_rshift_func, _U], a: __coconut.operator._SupportsRshift[_U, _V], /) -> _V: ...
-    @_t.overload
-    def __call__(self: _coconut_operator_section[__coconut.operator._coconut_rshift_func, __coconut.operator._SupportsRRshift[_T, _V]], a: _T, /) -> _V: ...
-    @_t.overload
-    def __call__(self: _coconut_operator_section[__coconut.operator._coconut_lt_func, _U], a: __coconut.operator._SupportsLt[_U, _V], /) -> _V: ...
-    @_t.overload
-    def __call__(self: _coconut_operator_section[__coconut.operator._coconut_lt_func, __coconut.operator._SupportsGt[_T, _V]], a: _T, /) -> _V: ...
-    @_t.overload
-    def __call__(self: _coconut_operator_section[__coconut.operator._coconut_le_func, _U], a: __coconut.operator._SupportsLe[_U, _V], /) -> _V: ...
-    @_t.overload
-    def __call__(self: _coconut_operator_section[__coconut.operator._coconut_le_func, __coconut.operator._SupportsGe[_T, _V]], a: _T, /) -> _V: ...
-    @_t.overload
-    def __call__(self: _coconut_operator_section[__coconut.operator._coconut_gt_func, _U], a: __coconut.operator._SupportsGt[_U, _V], /) -> _V: ...
-    @_t.overload
-    def __call__(self: _coconut_operator_section[__coconut.operator._coconut_gt_func, __coconut.operator._SupportsLt[_T, _V]], a: _T, /) -> _V: ...
-    @_t.overload
-    def __call__(self: _coconut_operator_section[__coconut.operator._coconut_ge_func, _U], a: __coconut.operator._SupportsGe[_U, _V], /) -> _V: ...
-    @_t.overload
-    def __call__(self: _coconut_operator_section[__coconut.operator._coconut_ge_func, __coconut.operator._SupportsLe[_T, _V]], a: _T, /) -> _V: ...
-    @_t.overload
-    def __call__(self: _coconut_operator_section[__coconut.operator._coconut_eq_func, _U], a: __coconut.operator._SupportsEq[_U, _V], /) -> _V: ...
-    @_t.overload
-    def __call__(self: _coconut_operator_section[__coconut.operator._coconut_ne_func, _U], a: __coconut.operator._SupportsNe[_U, _V], /) -> _V: ...
-    @_t.overload
-    def __call__(self: _coconut_operator_section[_coconut_minus_func, _U], a: __coconut.operator._SupportsSub[_U, _V], /) -> _V: ...
-    @_t.overload
-    def __call__(self: _coconut_operator_section[_coconut_minus_func, __coconut.operator._SupportsRSub[_T, _V]], a: _T, /) -> _V: ...
-    @_t.overload
-    def __call__(self, a: _t.Any, /) -> _t.Any: ...
-
-
-class _coconut_left_section(_coconut.functools.partial[_t.Any], _t.Generic[_OpF, _OpB_co]):
-    """A left operator section (e.g. (1+.)) of one of Coconut's operator functions, typed the same as calling the
-    operator function with the section's operand first and its argument second. (At runtime, it's functools.partial,
-    as are the left sections of other functions, which type checkers already check as partials.)"""
-    def __new__(cls, func: _OpF, operand: _OpB_co, /) -> _coconut_left_section[_OpF, _OpB_co]: ...
-    @_t.overload
-    def __call__(self: _coconut_left_section[__coconut.operator._coconut_add_func, __coconut.operator._SupportsAdd[_T, _V]], b: _T, /) -> _V: ...
-    @_t.overload
-    def __call__(self: _coconut_left_section[__coconut.operator._coconut_add_func, _U], b: __coconut.operator._SupportsRAdd[_U, _V], /) -> _V: ...
-    @_t.overload
-    def __call__(self: _coconut_left_section[_coconut_minus_func, __coconut.operator._SupportsSub[_T, _V]], b: _T, /) -> _V: ...
-    @_t.overload
-    def __call__(self: _coconut_left_section[_coconut_minus_func, _U], b: __coconut.operator._SupportsRSub[_U, _V], /) -> _V: ...
-    @_t.overload
-    def __call__(self: _coconut_left_section[__coconut.operator._coconut_mul_func, __coconut.operator._SupportsMul[_T, _V]], b: _T, /) -> _V: ...
-    @_t.overload
-    def __call__(self: _coconut_left_section[__coconut.operator._coconut_mul_func, _U], b: __coconut.operator._SupportsRMul[_U, _V], /) -> _V: ...
-    @_t.overload
-    def __call__(self: _coconut_left_section[__coconut.operator._coconut_mod_func, __coconut.operator._SupportsMod[_T, _V]], b: _T, /) -> _V: ...
-    @_t.overload
-    def __call__(self: _coconut_left_section[__coconut.operator._coconut_mod_func, _U], b: __coconut.operator._SupportsRMod[_U, _V], /) -> _V: ...
-    @_t.overload
-    def __call__(self: _coconut_left_section[__coconut.operator._coconut_truediv_func, __coconut.operator._SupportsTruediv[_T, _V]], b: _T, /) -> _V: ...
-    @_t.overload
-    def __call__(self: _coconut_left_section[__coconut.operator._coconut_truediv_func, _U], b: __coconut.operator._SupportsRTruediv[_U, _V], /) -> _V: ...
-    @_t.overload
-    def __call__(self: _coconut_left_section[__coconut.operator._coconut_floordiv_func, __coconut.operator._SupportsFloordiv[_T, _V]], b: _T, /) -> _V: ...
-    @_t.overload
-    def __call__(self: _coconut_left_section[__coconut.operator._coconut_floordiv_func, _U], b: __coconut.operator._SupportsRFloordiv[_U, _V], /) -> _V: ...
-    @_t.overload
-    def __call__(self: _coconut_left_section[__coconut.operator._coconut_pow_func, __coconut.operator._SupportsPow[_T, _V]], b: _T, /) -> _V: ...
-    @_t.overload
-    def __call__(self: _coconut_left_section[__coconut.operator._coconut_pow_func, _U], b: __coconut.operator._SupportsRPow[_U, _V], /) -> _V: ...
-    @_t.overload
-    def __call__(self: _coconut_left_section[__coconut.operator._coconut_matmul_func, __coconut.operator._SupportsMatmul[_T, _V]], b: _T, /) -> _V: ...
-    @_t.overload
-    def __call__(self: _coconut_left_section[__coconut.operator._coconut_matmul_func, _U], b: __coconut.operator._SupportsRMatmul[_U, _V], /) -> _V: ...
-    @_t.overload
-    def __call__(self: _coconut_left_section[__coconut.operator._coconut_and_func, __coconut.operator._SupportsAnd[_T, _V]], b: _T, /) -> _V: ...
-    @_t.overload
-    def __call__(self: _coconut_left_section[__coconut.operator._coconut_and_func, _U], b: __coconut.operator._SupportsRAnd[_U, _V], /) -> _V: ...
-    @_t.overload
-    def __call__(self: _coconut_left_section[__coconut.operator._coconut_or_func, __coconut.operator._SupportsOr[_T, _V]], b: _T, /) -> _V: ...
-    @_t.overload
-    def __call__(self: _coconut_left_section[__coconut.operator._coconut_or_func, _U], b: __coconut.operator._SupportsROr[_U, _V], /) -> _V: ...
-    @_t.overload
-    def __call__(self: _coconut_left_section[__coconut.operator._coconut_xor_func, __coconut.operator._SupportsXor[_T, _V]], b: _T, /) -> _V: ...
-    @_t.overload
-    def __call__(self: _coconut_left_section[__coconut.operator._coconut_xor_func, _U], b: __coconut.operator._SupportsRXor[_U, _V], /) -> _V: ...
-    @_t.overload
-    def __call__(self: _coconut_left_section[__coconut.operator._coconut_lshift_func, __coconut.operator._SupportsLshift[_T, _V]], b: _T, /) -> _V: ...
-    @_t.overload
-    def __call__(self: _coconut_left_section[__coconut.operator._coconut_lshift_func, _U], b: __coconut.operator._SupportsRLshift[_U, _V], /) -> _V: ...
-    @_t.overload
-    def __call__(self: _coconut_left_section[__coconut.operator._coconut_rshift_func, __coconut.operator._SupportsRshift[_T, _V]], b: _T, /) -> _V: ...
-    @_t.overload
-    def __call__(self: _coconut_left_section[__coconut.operator._coconut_rshift_func, _U], b: __coconut.operator._SupportsRRshift[_U, _V], /) -> _V: ...
-    @_t.overload
-    def __call__(self: _coconut_left_section[__coconut.operator._coconut_lt_func, __coconut.operator._SupportsLt[_T, _V]], b: _T, /) -> _V: ...
-    @_t.overload
-    def __call__(self: _coconut_left_section[__coconut.operator._coconut_lt_func, _U], b: __coconut.operator._SupportsGt[_U, _V], /) -> _V: ...
-    @_t.overload
-    def __call__(self: _coconut_left_section[__coconut.operator._coconut_le_func, __coconut.operator._SupportsLe[_T, _V]], b: _T, /) -> _V: ...
-    @_t.overload
-    def __call__(self: _coconut_left_section[__coconut.operator._coconut_le_func, _U], b: __coconut.operator._SupportsGe[_U, _V], /) -> _V: ...
-    @_t.overload
-    def __call__(self: _coconut_left_section[__coconut.operator._coconut_gt_func, __coconut.operator._SupportsGt[_T, _V]], b: _T, /) -> _V: ...
-    @_t.overload
-    def __call__(self: _coconut_left_section[__coconut.operator._coconut_gt_func, _U], b: __coconut.operator._SupportsLt[_U, _V], /) -> _V: ...
-    @_t.overload
-    def __call__(self: _coconut_left_section[__coconut.operator._coconut_ge_func, __coconut.operator._SupportsGe[_T, _V]], b: _T, /) -> _V: ...
-    @_t.overload
-    def __call__(self: _coconut_left_section[__coconut.operator._coconut_ge_func, _U], b: __coconut.operator._SupportsLe[_U, _V], /) -> _V: ...
-    @_t.overload
-    def __call__(self: _coconut_left_section[__coconut.operator._coconut_eq_func, __coconut.operator._SupportsEq[_T, _V]], b: _T, /) -> _V: ...
-    @_t.overload
-    def __call__(self: _coconut_left_section[__coconut.operator._coconut_ne_func, __coconut.operator._SupportsNe[_T, _V]], b: _T, /) -> _V: ...
-    @_t.overload
-    def __call__(self, b: _t.Any, /) -> _t.Any: ...
+def _coconut_left_section(func: __coconut.operator._coconut_sectionable[_t.Any, _t.Callable[[_T], _T_left_section]], operand: _T, /) -> _T_left_section: ...
 
 
 _coconut_partial = _coconut.functools.partial
@@ -1908,7 +1724,7 @@ class _coconut_filter_partial(_coconut_partial_of_func[_Tco]):
     @_t.overload
     def __call__(self: _coconut_filter_partial[_t.Optional[_coconut_is_not_none]], iterable: _t.Iterable[_t.Optional[_T]], /) -> filter[_T]: ...
     @_t.overload
-    def __call__(self: _coconut_filter_partial[_t.Union[_coconut_operator_section[_t.Any, _t.Any], _coconut_left_section[_t.Any, _t.Any]]], iterable: _t.Iterable[_T], /) -> filter[_T]: ...
+    def __call__(self: _coconut_filter_partial[_t.Union[__coconut.operator._coconut_complex_partial_of[bool], __coconut.operator._coconut_left_section[_t.Any]]], iterable: _t.Iterable[_T], /) -> filter[_T]: ...
     @_t.overload
     def __call__(self: _coconut_filter_partial[_t.Callable[[_S], _TypeGuard[_T]]], iterable: _t.Iterable[_S], /) -> filter[_T]: ...
     @_t.overload
@@ -2693,7 +2509,7 @@ def _coconut_none_coalesce(a: _t.Optional[_T], b: _U) -> _t.Union[_T, _U]:
 
 
 # (an instance of its own class so that the right operator sections of it, e.g. (.-1), can get the same types)
-class _coconut_minus_func:
+class _coconut_minus_func(__coconut.operator._coconut_sectionable[__coconut.operator._coconut_minus_make_right, __coconut.operator._coconut_minus_make_left]):
     # (the binary overloads come first so that passing (-) where a function of two arguments is expected uses them)
     @_t.overload
     def __call__(self, a: __coconut.operator._SupportsSub[_Tcontra, _Tco], b: _Tcontra, /) -> _Tco: ...
@@ -2892,7 +2708,7 @@ _Tdata = _t.TypeVar("_Tdata", bound=_coconut_SupportsData)
 # (bytearray has to come before bytes, since older type checkers treat bytearray as a subtype of bytes)
 _Tbytes = _t.TypeVar("_Tbytes", bytearray, bytes)
 
-_coconut_section = _t.Union[_coconut_operator_section[_t.Any, _t.Any], _coconut_left_section[_t.Any, _t.Any]]
+_coconut_section = _t.Union[__coconut.operator._coconut_right_section[_t.Any], __coconut.operator._coconut_left_section[_t.Any]]
 
 
 # the overloads for Coconut's own types come first so that lambdas get the right argument types
