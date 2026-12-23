@@ -1406,7 +1406,7 @@ class Compiler(Grammar, CompilerSettings):
         cls.while_loop_cond <<= loop_part(cls.namedexpr_test, cls.method("loop_manage", kind="while", part="cond"))
         cls.while_loop_body <<= loop_part(cls.nocolon_suite, cls.method("loop_manage", kind="while", part="body"))
         cls.for_loop_target <<= loop_part(cls.assignlist, cls.method("loop_manage", kind="for", part="target"))
-        cls.for_loop_match_target <<= loop_part(cls.many_match, cls.method("loop_manage", kind="for", part="target"))
+        cls.for_loop_match_target <<= loop_part(cls.many_match_before_in, cls.method("loop_manage", kind="for", part="target"))
         cls.for_loop_body <<= loop_part(cls.nocolon_suite, cls.method("loop_manage", kind="for", part="body"))
 
         # handle parsing_context for type aliases
