@@ -1430,13 +1430,15 @@ def error_diagnostics(code):
 
 @pytest.fixture
 def incremental_compiles(monkeypatch):
-    """Compile with incremental parsing (as the language server's worker does), starting from an empty cache."""
+    """Compile with incremental parsing (as the language server's worker can), starting from an empty cache."""
+    from coconut import constants
     from coconut.api import use_incremental_parsing
     from coconut.lsp import compiler
     if not use_incremental_parsing():
         pytest.skip("incremental parsing isn't supported here")
     use_incremental_parsing(False)  # (which empties the cache)
     monkeypatch.setattr(compiler, "USE_INCREMENTAL", True)
+    monkeypatch.setattr(constants, "disable_incremental_for_len", 40960)
     yield
     use_incremental_parsing(False)
 

@@ -330,7 +330,6 @@ from coconut.compiler.util import (
     cached_parse,
     cached_try_parse,
     cached_does_parse,
-    cached_parse_where,
     cached_match_in,
     match_in,
     get_target_info_smart,
@@ -1143,15 +1142,14 @@ class Compiler(Grammar, CompilerSettings):
         if self.operators is None or not keep_state:
             self.operators = []
             self.operator_repl_table = []
+        # (each name in add_code_before is a single word, or, for yield from in async generators, a word and then '.result';
+        #  see add_code_before_name_regex)
         self.add_code_before = {}
         self.add_code_before_regexes = {}
         self.add_code_before_replacements = {}
         self.add_code_before_ignore_names = {}
         # (names whose replacements refer to other names in add_code_before whose code has already been added)
         self.add_code_before_already_added = set()
-        # (whether each name in add_code_before is made only of word characters; see could_add_code_before_in)
-        self.add_code_before_is_word = {}
-        self.add_code_before_nonword_names = []
         self.remaining_original = None
         self.shown_warnings = set()
         self.stmt_warnings = None
@@ -2897,7 +2895,7 @@ class Compiler(Grammar, CompilerSettings):
             uses_code_before = self.uses_code_added_before(parsed)
             if not uses_code_before:
                 py_expr = self.post(parsed, header="none", initial="none", final_endline=False)
-                if not self.cached_does_parse("f_string_handle", self.no_unquoted_newlines, py_expr):
+                if "\n" in self.python_quoted_string_regex.sub("", py_expr):
                     raise CoconutDeferredSyntaxError("illegal complex expression in format string: " + co_expr, loc)
         # (see stmt_warnings_manage)
         if dont_reuse_failures_over.count != dont_reuse_count:
@@ -3674,10 +3672,6 @@ class Compiler(Grammar, CompilerSettings):
         """Call cached_does_parse using self.computation_graph_caches."""
         return cached_does_parse(self.computation_graph_caches[(call_site_name, parser)], parser, text, **kwargs)
 
-    def cached_parse_where(self, call_site_name, parser, text, **kwargs):
-        """Call cached_parse_where using self.computation_graph_caches."""
-        return cached_parse_where(self.computation_graph_caches[(call_site_name, parser)], parser, text, **kwargs)
-
     def cached_match_in(self, call_site_name, parser, text, **kwargs):
         """Call cached_match_in using self.computation_graph_caches."""
         return cached_match_in(self.computation_graph_caches[(call_site_name, parser)], parser, text, **kwargs)
@@ -4031,8 +4025,7 @@ class Compiler(Grammar, CompilerSettings):
                     # if we're inside an f string expr
                     if hold.get("in_expr", False):
                         internal_assert(is_f, "in_expr should only be for f string holds, not", hold)
-                        # (only getting the rest of the text, which takes a long time in a long file, if it might be parsed)
-                        remaining_text = inputstring[i:] if c in str_chars or c in "}:!" or c.isspace() else None
+                        str_match = self.spaces_then_string_regex.match(inputstring, i)
                         if c == "#":
                             # comments are allowed in f string exprs (PEP 701), and quotes in them don't start strings
                             comment_end = inputstring.find("\n", i)
@@ -4040,26 +4033,19 @@ class Compiler(Grammar, CompilerSettings):
                                 comment_end = len(inputstring)
                             hold["exprs"][-1] += inputstring[i:comment_end]
                             i = comment_end - 1
-                            str_start = None
-                        elif remaining_text is None:
-                            str_start = None
-                        else:
-                            str_start, str_stop = self.cached_parse_where("str_proc", self.string_start, remaining_text, cache_prefixes=True)
-                        if c == "#":
-                            pass
-                        elif str_start is not None:  # str_start >= 0; if > 0 means there is whitespace before the string
-                            hold["exprs"][-1] += remaining_text[:str_stop]
+                        elif str_match is not None:
+                            hold["exprs"][-1] += str_match.group()
                             # add any skips from where we're fast-forwarding (except don't include c since we handle that below)
-                            for j in range(1, str_stop):
-                                if inputstring[i + j] == "\n":
-                                    skips = addskip(skips, self.adjust(lineno(i + j, inputstring)))
-                            i += str_stop - 1
+                            for j in range(i + 1, str_match.end()):
+                                if inputstring[j] == "\n":
+                                    skips = addskip(skips, self.adjust(lineno(j, inputstring)))
+                            i = str_match.end() - 1
                         elif hold["paren_level"] < 0:
                             hold["paren_level"] += paren_change(c)
                             hold["exprs"][-1] += c
                         elif hold["paren_level"] > 0:
                             raise self.make_err(CoconutSyntaxError, "imbalanced parentheses in format string expression", inputstring, i, reformat=False)
-                        elif remaining_text is not None and self.cached_does_parse("str_proc", self.end_f_str_expr, remaining_text, cache_prefixes=True):
+                        elif self.end_f_str_expr_regex.match(inputstring, i):
                             hold["in_expr"] = False
                             hold["str_parts"].append(c)
                         else:
@@ -4391,7 +4377,7 @@ class Compiler(Grammar, CompilerSettings):
 
             # 'operator <op>' on a line of its own
             op = None
-            if not in_import_parens:
+            if not in_import_parens and "operator" in stripped_line:
                 op = self.cached_try_parse("operator_proc", self.operator_stmt, stripped_line)
             #  (whitespace, just the word operator, or a backslash continuation means it's not
             #  an operator declaration (e.g. it's something like "operator = 1" instead)
@@ -4899,60 +4885,44 @@ class Compiler(Grammar, CompilerSettings):
         return "".join(out)
 
     comment_marker_regex = lazy_compile_regex(r"#[0-9]+" + unwrapper)
+    # (a '#' that doesn't start a comment marker is a literal '#' (e.g. in a string in a passthrough, as with f"{'#' + x}" on
+    #  targets below 3.12), but anything other than a string marker after a strwrapper is an error)
+    str_or_comment_marker_regex = lazy_compile_regex(r"#([0-9]+)" + unwrapper + "|" + strwrapper + r"([0-9]*)(" + unwrapper + ")?")
 
     def str_repl(self, inputstring, reformatting=False, ignore_errors=False, **kwargs):
         """Add back strings and comments."""
         out = []
-        comment = None
-        string = None
-
-        for i, c in enumerate(append_it(inputstring, None)):
+        loc = 0
+        while True:
+            marker = self.str_or_comment_marker_regex.search(inputstring, loc)
+            code = inputstring[loc:] if marker is None else inputstring[loc:marker.start()]
+            if code:
+                out.append(code)
+            if marker is None:
+                break
+            loc = marker.end()
+            comment, string, end = marker.groups()
             try:
 
                 if comment is not None:
-                    if c is not None and c in nums:
-                        comment += c
-                    elif c == unwrapper and comment:
-                        ref = self.get_ref("comment", comment)
-                        if out and not out[-1].endswith("\n"):
-                            out[-1] = out[-1].rstrip(" ")
-                            if not self.minify:
-                                out[-1] += "  "  # put two spaces before comment
-                        out += ["#", ref]
-                        comment = None
-                    else:
-                        raise CoconutInternalException("invalid comment marker in", getline(i, inputstring))
-                elif string is not None:
-                    if c is not None and c in nums:
-                        string += c
-                    elif c == unwrapper and string:
-                        text, strchar = self.get_str_ref(string)
-                        out += [strchar, text, strchar]
-                        string = None
-                    else:
-                        raise CoconutInternalException("invalid string marker in", getline(i, inputstring))
-                elif c is not None:
-                    # a '#' that doesn't start a comment marker is a literal '#' (e.g. in a
-                    #  string in a passthrough, as with f"{'#' + x}" on targets below 3.12)
-                    if c == "#" and self.comment_marker_regex.match(inputstring, i):
-                        comment = ""
-                    elif c == strwrapper:
-                        string = ""
-                    else:
-                        out.append(c)
+                    ref = self.get_ref("comment", comment)
+                    if out and not out[-1].endswith("\n"):
+                        # (all the spaces at the end of a comment before this one, but at most one at the end of code)
+                        out[-1] = out[-1][:-1] if code.endswith(" ") else out[-1].rstrip(" ")
+                        if not self.minify:
+                            out[-1] += "  "  # put two spaces before comment
+                    out += ["#", ref]
+                elif string and end:
+                    text, strchar = self.get_str_ref(string)
+                    out += [strchar, text, strchar]
+                else:
+                    loc = marker.end(2)
+                    raise CoconutInternalException("invalid string marker in", getline(loc, inputstring))
 
             except CoconutInternalException as err:
                 if not ignore_errors:
                     complain(err)
-                if comment is not None:
-                    internal_assert(string is None, "invalid detection of string and comment markers in", inputstring)
-                    out += ["#", comment]
-                    comment = None
-                if string is not None:
-                    out += [strwrapper, string]
-                    string = None
-                if c is not None:
-                    out.append(c)
+                out.append(inputstring[marker.start():loc])
 
         return "".join(out)
 
@@ -4964,7 +4934,7 @@ class Compiler(Grammar, CompilerSettings):
             pass
         else:
             raw_first_line = split_leading_trailing_indent(rem_comment(first_line))[1]
-            if self.cached_match_in("split_docstring", self.just_a_string, raw_first_line, inner=True):
+            if raw_first_line.endswith(unwrapper) and self.cached_match_in("split_docstring", self.just_a_string, raw_first_line, inner=True):
                 return first_line, rest_of_lines
         return None, block
 
@@ -5069,6 +5039,10 @@ else:
 
     def detect_is_gen(self, raw_lines):
         """Determine if the given function code is for a generator."""
+        # (most functions don't have a yield anywhere in them, so find that out at once)
+        if "yield" not in self.with_f_str_exprs("".join(raw_lines)):
+            return False
+
         level = 0  # indentation level
         func_until_level = None  # whether inside of an inner function
 
@@ -5196,9 +5170,9 @@ else:
         def tail_transform(base):
             """Apply TRE or TCO to the given return statement.
             Returns (the transformed statement, or None if neither applies, whether TRE was done)."""
-            # (both only match return statements, so lines without 'return' in them, which most of a function's lines
-            #  are, don't need to be parsed, unless parsing them could change the packrat cache)
-            if "return" not in base and not packrat_cache_in_use():
+            # (both only match returns of calls, so lines without 'return' in them, which most of a function's lines are, and
+            #  lines that don't end with a call don't need to be parsed, unless parsing them could change the packrat cache)
+            if ("return" not in base or not base.rstrip().endswith(")")) and not packrat_cache_in_use():
                 return None, False
             if attempt_tre:
                 tre_base = self.tre_transform(tre_return_grammar, base)
@@ -6155,7 +6129,10 @@ if False:
                 mock_var = self.get_temp_var("mock", loc)
                 always_mock = bool(tre_func_args) and bool(star_arg or kwd_only_args or dubstar_arg)
                 func_store = self.get_temp_var("recursive_func", loc)
-                tre_return_grammar = self.tre_return_grammar(func_name, tre_func_args, func_store, mock_var, always_mock, tre_self_name, tre_rebinds_self)
+                tre_return_grammar = None
+                # (most functions don't return anything with their own name in it, so don't need this, which is slow to make)
+                if is_recursive or any("return" in line and func_name in line for line in raw_lines):
+                    tre_return_grammar = self.tre_return_grammar(func_name, tre_func_args, func_store, mock_var, always_mock, tre_self_name, tre_rebinds_self)
             else:
                 mock_var = func_store = tre_return_grammar = None
 
@@ -6586,17 +6563,21 @@ if TYPE_CHECKING:
 
         return " " + temp_marker + " " if add_spaces else temp_marker
 
-    def compile_add_code_before_regexes(self):
-        """Compile all add_code_before regexes."""
-        for name in self.add_code_before:
-            if name not in self.add_code_before_regexes:
-                self.add_code_before_regexes[name] = compile_regex(r"\b%s\b" % (name,))
-            if name not in self.add_code_before_is_word:
-                word_match = self.word_regex.match(name)
-                is_word = word_match is not None and word_match.end() == len(name)
-                self.add_code_before_is_word[name] = is_word
-                if not is_word:
-                    self.add_code_before_nonword_names.append(name)
+    def get_add_code_before_regex(self, name):
+        """Get the regex to use to find the given add_code_before name."""
+        if name not in self.add_code_before_regexes:
+            self.add_code_before_regexes[name] = compile_regex(r"\b%s\b" % (name,))
+        return self.add_code_before_regexes[name]
+
+    add_code_before_name_regex = lazy_compile_regex(r"(\w+)(\.result\b)?")
+
+    def add_code_before_names_in(self, code):
+        """Iterate over the add_code_before names in code, in order (with any that are in it more than once repeated)."""
+        for word, attr in self.add_code_before_name_regex.findall(code):
+            if word in self.add_code_before:
+                yield word
+            elif attr and word + attr in self.add_code_before:
+                yield word + attr
 
     def add_code_before_in_line_order(self, line):
         """Get the (name, raw code) of each add_code_before name in line, in the order of where each name first is in
@@ -6605,29 +6586,7 @@ if TYPE_CHECKING:
         That's the order their code is added before line in, which only depends on the compiled code, whereas the order
         they were added to add_code_before in depends on the order their handlers ran in during parsing, including in
         failed attempts at parsing what they're in, which incremental parsing can skip by reusing their failures."""
-        found = []
-        for i, (name, raw_code) in enumerate(ordered(self.add_code_before.items())):
-            match = self.add_code_before_regexes[name].search(line)
-            if match is not None:
-                found.append((match.start(), i, name, raw_code))
-        found.sort()
-        return [(name, raw_code) for _, _, name, raw_code in found]
-
-    def could_add_code_before_in(self, line):
-        """Whether any add_code_before regex could match line.
-
-        For a name made only of word characters (as every name so far is), its regex (r'\\bname\\b' or
-        r'( |\\b)name( |\\b)') matches exactly when the name is one of the line's whole words, which is much faster to
-        check for every name at once than searching the line for each one."""
-        if len(self.add_code_before_is_word) != len(self.add_code_before):
-            return True
-        for name in self.add_code_before_nonword_names:
-            if self.add_code_before_regexes[name].search(line):
-                return True
-        for word in self.word_regex.findall(line):
-            if word in self.add_code_before:
-                return True
-        return False
+        return [(name, self.add_code_before[name]) for name in OrderedDict.fromkeys(self.add_code_before_names_in(line))]
 
     def get_raw_funcdef(self, func_id):
         """Get (what goes before the given deferred function, its definition), unprocessed."""
@@ -6656,7 +6615,6 @@ if TYPE_CHECKING:
         replaced with their add_code_before_replacements, except in the code (and replacements) of the names in
         no_replace_names, where it already has been or mustn't be (e.g. in the code for a name, which defines it)."""
         put_code_to_add_before_in = kwargs.get("put_code_to_add_before_in", None)  # keep put_code_to_add_before_in in kwargs
-        self.compile_add_code_before_regexes()
 
         out = []
         # the depth of the current line, and, for each depth, where the last statement at that depth starts in raw_lines and
@@ -6714,11 +6672,11 @@ if TYPE_CHECKING:
                     aft_ind,
                 ]
 
-            # look for add_code_before regexes
-            elif self.add_code_before and self.could_add_code_before_in(line):
+            # look for add_code_before names
+            else:
                 inner_ignore_names = ignore_names
-                for name, raw_code in self.add_code_before_in_line_order(line):
-                    regex = self.add_code_before_regexes[name]
+                for name, raw_code in self.add_code_before_in_line_order(line) if self.add_code_before else ():
+                    regex = self.get_add_code_before_regex(name)
                     # (replacing an earlier name can change the line)
                     if not regex.search(line):
                         continue
@@ -6769,9 +6727,6 @@ if TYPE_CHECKING:
                             out += [bef_ind, code_to_add, "\n"]
                             bef_ind = ""
 
-                out += [bef_ind, line, aft_ind]
-
-            else:
                 out += [bef_ind, line, aft_ind]
 
             # (blank lines, which can still have line numbers, and comments don't start a new statement)
@@ -13727,11 +13682,10 @@ if TYPE_CHECKING:
         (which, with incremental parsing, where successes aren't cached, depends on which attempts incremental parsing
         skips by reusing their failures from an earlier parse), nor on which other names have been made (as checking
         whether each of them is in body would, since one can start with another)."""
-        self.compile_add_code_before_regexes()
-        for name in self.word_regex.findall(code):
-            if name in self.add_code_before or name in self.lambda_builder_names:
-                return True
-        return any(code_name in code for code_name in self.add_code_before_nonword_names)
+        return (
+            any(True for _ in self.add_code_before_names_in(code))
+            or any(name in self.lambda_builder_names for name in self.word_regex.findall(code))
+        )
 
     def stmt_lambdef_type_checking_lambda(self, params, body):
         """Get the lambda that type checkers should see for a statement lambda with the given parameters
@@ -15451,11 +15405,10 @@ __annotations__["{name}"] = {annotation}
 
     def with_code_before_already_added(self, code):
         """Get the given code such that any code that it needs before it, which is already there, doesn't get added again."""
-        self.compile_add_code_before_regexes()
         for name, _ in self.add_code_before_in_line_order(code):
             marker = self.add_code_before_marker_with_replacement(name, "", add_spaces=False)
             self.add_code_before_already_added.add(marker)
-            code = self.add_code_before_regexes[name].sub(marker, code)
+            code = self.get_add_code_before_regex(name).sub(marker, code)
         return code
 
     def typed_assign_match_expr_stmt_handle(self, original, loc, tokens):
@@ -18530,26 +18483,23 @@ else:
                 return False
         return False
 
+    # (a function's name, or, as in 'def (<op>)(a, b):', the function of a custom operator, which is a name in the processed code)
+    def_name_pattern = r"(?:[ \t]+([^\W\d]\w*)|[ \t]*\([ \t]*(" + custom_op_var + r"(?:_U[0-9a-f]+)+)[ \t]*\))"
+    plain_def_regex = lazy_compile_regex(r"(?:async[ \t]+)?((?:match[ \t]+)?def" + def_name_pattern + r")[ \t]*[(\[]")
+    prev_def_regex = lazy_compile_regex(
+        r"(?:async[ \t]+)?((?:(?:match|addpattern|copyclosure|recursive)[ \t]+)*)def(?:[ \t]+final)?" + def_name_pattern + r"[ \t]*([(\[].*)",
+    )
+
     def check_redefined_func(self, original, loc, funcdef):
         """Warn on an undecorated function definition that replaces the definition of the same name right before it,
         as in 'def fact(n) = n * fact(n - 1)' after 'def fact(0) = 1'."""
-        # (the name, or, as in 'def (<op>)(a, b):', the function of a custom operator, which is a name in the processed code)
-        def_match = re.match(
-            r"(?:async[ \t]+)?((?:match[ \t]+)?def(?:[ \t]+([^\W\d]\w*)|[ \t]*\([ \t]*(" + custom_op_var + r"(?:_U[0-9a-f]+)+)[ \t]*\)))[ \t]*[(\[]",
-            original[loc:],
-            re.U,
-        )
+        def_match = self.plain_def_regex.match(original, loc)
         if not def_match:
             return
-        name = def_match.group(2)
-        if name is None:
-            name = "(" + def_match.group(3) + ")"
-            name_regex = r"[ \t]*\([ \t]*" + re.escape(def_match.group(3)) + r"[ \t]*\)"
-        else:
-            name_regex = r"[ \t]+" + re.escape(name)
+        name, op_name = def_match.group(2, 3)
         # (not if the def has already been reported for redefining a name that --pure mode or 'final' keeps from being
         #  reassigned)
-        if loc + def_match.start(2 if def_match.group(2) is not None else 3) in self.redefinition_err_locs:
+        if def_match.start(2 if name is not None else 3) in self.redefinition_err_locs:
             return
         line_start = original.rfind("\n", 0, loc) + 1
         line_end = original.find("\n", loc)
@@ -18572,13 +18522,11 @@ else:
             return
         prev_start, prev_line = prev_stmt
         # (including 'def final f', though a def that replaces it is an error, which name_handle reports)
-        prev_match = re.match(
-            r"(?:async[ \t]+)?((?:(?:match|addpattern|copyclosure|recursive)[ \t]+)*)def(?:[ \t]+final)?" + name_regex + r"[ \t]*([(\[].*)",
-            strip_comment(strip_line(prev_line)),
-            re.U,
-        )
-        if not prev_match:
+        prev_match = self.prev_def_regex.match(strip_comment(strip_line(prev_line)))
+        if not prev_match or prev_match.group(2, 3) != (name, op_name):
             return
+        if name is None:
+            name = "(" + op_name + ")"
         # (not if the definition before it is decorated, as with typing.overload)
         before_prev = next(previous_lines(original, prev_start), None)
         if before_prev is not None and indentation_of(before_prev[1]) == indentation and strip_line(before_prev[1]).startswith("@"):
@@ -18586,7 +18534,7 @@ else:
         is_match_func = (
             match_args_paramdef in next(literal_lines(funcdef, True), "")
             or "match" in prev_match.group(1) or "addpattern" in prev_match.group(1)
-            or self.looks_like_pattern_params(prev_match.group(2))
+            or self.looks_like_pattern_params(prev_match.group(4))
         )
         message = "this 'def' replaces the '{name}' defined right before it on line {ln}".format(
             name=name,
@@ -18604,9 +18552,9 @@ else:
         self.strict_err_or_warn(
             message,
             original,
-            loc + def_match.start(1),
+            def_match.start(1),
             noqa_able=True,
-            endpoint=loc + def_match.end(1),
+            endpoint=def_match.end(1),
             suggestion=suggestion,
         )
 

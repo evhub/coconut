@@ -79,6 +79,7 @@ from coconut.constants import (
     PY312,
     CPYTHON,
     adaptive_any_of_env_var,
+    incremental_parsing_env_var,
     home_env_var,
     pyright_config_file,
     extra_pyright_args,
@@ -5400,7 +5401,8 @@ class TestShell(unittest.TestCase):
             for name in ("first", "second", "third"):
                 with open(os.path.join(cache_dir, name + ".coco"), "w") as coco_file:
                     coco_file.write("x = 1 |> (.+1)\n")
-            stdout, stderr, retcode = call_output(["coconut", cache_dir, "--force", "--jobs", "0"], color=False)
+            with using_env_vars({incremental_parsing_env_var: "True"}):
+                stdout, stderr, retcode = call_output(["coconut", cache_dir, "--force", "--jobs", "0"], color=False)
             output = "".join(stdout + stderr)
             assert retcode == 0, output
             # (compiling a directory with an empty cache shows the warning once, rather than once per file, or
@@ -7286,9 +7288,10 @@ class TestCompilation(unittest.TestCase):
 
         if not PYPY:
             def test_incremental(self):
-                with using_caches():
-                    run(manage_cache=False)
-                    run(["--force"], manage_cache=False)
+                with using_env_vars({incremental_parsing_env_var: "True"}):
+                    with using_caches():
+                        run(manage_cache=False)
+                        run(["--force"], manage_cache=False)
 
     if get_bool_env_var("COCONUT_TEST_VERBOSE"):
         def test_verbose(self):

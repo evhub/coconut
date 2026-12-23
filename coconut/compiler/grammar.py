@@ -1222,7 +1222,7 @@ class Grammar(object):
         rbrace = Literal("}")
         lbanana = disambiguate_literal("(|", ["(|)", "(|>", "(|*>", "(|*?", "(|**", "(|?"])
         rbanana = Literal("|)")
-        lparen = ~lbanana + Literal("(")
+        lparen = regex_item(r"(?!" + lbanana.pattern + r")\(")
         rparen = Literal(")")
         unsafe_dot = Literal(".")
         dot = disambiguate_literal(".", [".."])
@@ -1304,7 +1304,6 @@ class Grammar(object):
         rshift = Literal(">>") | fixto(Literal("\xbb"), ">>")
         tilde = Literal("~")
         underscore = Literal("_")
-        pound = Literal("#")
         unsafe_backtick = Literal("`")
         dubbackslash = Literal("\\\\")
         backslash = disambiguate_literal("\\", ["\\\\"])
@@ -1375,13 +1374,14 @@ class Grammar(object):
         # the a that import a or import a.b binds to the module or package a
         nonfinal_module_setname = Forward()
 
-        name_ref = combine(Optional(backslash) + base_name)
+        # (names are tried in so many places that the backslash is only tried if there's no name without one)
+        name_ref = base_name | combine(backslash + base_name)
         final_setname_ref = keyword("final").suppress() + name_ref
         setname = final_setname | nonfinal_setname
         classname = final_classname | nonfinal_classname
         outer_setname = final_outer_setname | nonfinal_outer_setname
         module_setname = final_setname | nonfinal_module_setname
-        unsafe_name = combine(Optional(backslash.suppress()) + base_name)
+        unsafe_name = base_name | combine(backslash.suppress() + base_name)
 
         # use unsafe_name for dotted components since name should only be used for base names
         dotted_refname = condense(refname + ZeroOrMore(dot + unsafe_name))
@@ -1438,9 +1438,9 @@ class Grammar(object):
         moduledoc_item = Forward()
         unwrap = Literal(unwrapper)
         comment = Forward()
-        comment_tokens = combine(pound + integer + unwrap)
+        comment_tokens = regex_item(r"#[0-9]+" + unwrapper)
         string_item = (
-            combine(Literal(strwrapper) + integer + unwrap)
+            regex_item(strwrapper + "[0-9]+" + unwrapper)
             | invalid_syntax(("\u201c", "\u201d", "\u2018", "\u2019"), "invalid unicode quotation mark; strings must use \" or '", greedy=True)
         )
 
@@ -1475,7 +1475,7 @@ class Grammar(object):
         template_t = caseless_literal("t", suppress=True)
         dedent_d = caseless_literal("d", suppress=True)
 
-        string = combine(Optional(raw_r) + string_item)
+        string = string_item | combine(raw_r + string_item)
         # ur"..."/ru"..." strings are not suppored in Python 3
         u_string_ref = combine(unicode_u + string_item)
         f_string_tokens = combine((format_f + Optional(raw_r) | raw_r + format_f) + string_item)
@@ -1488,7 +1488,10 @@ class Grammar(object):
         # Python 2 only supports br"..." not rb"..."
         b_string = combine((bit_b + Optional(raw_r) | fixto(raw_r + bit_b, "br")) + string_item) | db_string
         nonbf_string = string | u_string | d_string
-        nonb_string = nonbf_string | f_string | t_string | df_string | dt_string
+        # (every string starts with a string prefix or the string itself (or one of the invalid unicode quotation marks
+        #  that string_item checks for), which is checked first, since strings are tried before names and after other strings)
+        string_start = FollowedBy(regex_item(r"[rRuUfFtTdDbB" + strwrapper + r"\u201c\u201d\u2018\u2019]"))
+        nonb_string = string_start + (nonbf_string | f_string | t_string | df_string | dt_string)
         any_string = nonb_string | b_string
         # (f-strings, t-strings, and bytes aren't docstrings, so they can't go before a module's __future__ imports, or before
         #  the code that matches a function's arguments)
@@ -1637,8 +1640,10 @@ class Grammar(object):
         normal_dict_comp_ref = test + colon.suppress() + test + comp_for
         match_dict_comp_ref = test + colon.suppress() + test + match_comp_for
         # PEP 798 dict unpacking in dict comprehensions
+        #  (what's unpacked gets handled as soon as it's parsed, so check that a comprehension follows it first, since
+        #   otherwise e.g. the args in (*args, **kwargs) => ... would be handled as a use of that name)
         unpack_comp_item = Forward()
-        unpack_comp_item_ref = expr
+        unpack_comp_item_ref = expr + FollowedBy(regex_item(r":?(?:async|match|for)\b"))
         unpack_dict_comp_ref = dubstar.suppress() + unpack_comp_item + (comp_for | match_comp_for)
         dict_comp = lbrace.suppress() + (
             normal_dict_comp
@@ -1866,11 +1871,14 @@ class Grammar(object):
         )))
 
         call_item = (
-            unsafe_name + default
-            | star + test
-            | dubstar + test
-            | refname + equals  # new long name ellision syntax
-            | ellipsis_tokens + equals.suppress() + refname  # old long name ellision syntax
+            # (what these all start with is checked first, since most arguments aren't any of them)
+            FollowedBy(regex_item(r"[*.\u2026]|\\?\w+[ \t\f]*=")) + (
+                unsafe_name + default
+                | star + test
+                | dubstar + test
+                | refname + equals  # new long name ellision syntax
+                | ellipsis_tokens + equals.suppress() + refname  # old long name ellision syntax
+            )
             # must come at end
             | namedexpr_test
         )
@@ -1993,9 +2001,6 @@ class Grammar(object):
         )
 
         string_atom = Forward()
-        # (every string starts with a string prefix or the string itself (or one of the invalid unicode quotation marks
-        #  that string_item checks for), which is checked first, since strings are tried before names)
-        string_start = FollowedBy(regex_item(r"[rRuUfFtTdDbB" + strwrapper + r"\u201c\u201d\u2018\u2019]"))
         string_atom_ref = string_start + (OneOrMore(nonb_string) | OneOrMore(b_string))
         fixed_len_string_tokens = OneOrMore(nonbf_string) | OneOrMore(b_string)
         f_string_atom = Forward()
@@ -2086,10 +2091,10 @@ class Grammar(object):
             #  as inside the combine of each kind), where no string or brace is
             | regex_item(literal_prefix_regex) + NoMatch().leaveWhitespace()
         )
+        # known_atom must come before name to properly parse string prefixes
+        non_paren_atom = known_atom | refname
         atom = (
-            # known_atom must come before name to properly parse string prefixes
-            known_atom
-            | refname
+            non_paren_atom
             | paren_atom
             | passthrough_atom
         )
@@ -2105,9 +2110,10 @@ class Grammar(object):
             + regex_item(r"__name__\b").suppress()
         )
         expr_atom = (
-            # (checked first since this is tried at every operand)
-            FollowedBy(regex_item(r"\(")) + custom_op_name_str
-            | atom
+            non_paren_atom
+            | custom_op_name_str
+            | paren_atom
+            | passthrough_atom
         )
 
         typedef_trailer = Forward()
@@ -2273,7 +2279,8 @@ class Grammar(object):
             | (condense(lparen + unsafe_simple_assign + rparen) | unsafe_simple_assign) + colon.suppress() + typedef_test
         )
         basic_stmt = Forward()
-        basic_stmt_ref = addspace(ZeroOrMore(assignlist + equals) + test_expr)
+        # (most statements don't assign anything, so check whether there's an = in the line before trying to parse a target)
+        basic_stmt_ref = addspace(ZeroOrMore(FollowedBy(regex_item(r"[^\n]*=")) + assignlist + equals) + test_expr)
 
         type_param = Forward()
         type_param_bound_op = lt_colon | colon | le
@@ -2513,7 +2520,15 @@ class Grammar(object):
             | normal_pipe_expr
         )
 
-        expr <<= pipe_expr
+        # what always ends an expr: a delimiter, a comparison, or a keyword
+        expr_end = FollowedBy(regex_item(r"[,)\]};\n#]|:(?![:=\w])|[=!<>]=|=(?!>)|(?:and|or|not|in|is|if|else|for|as)\b"))
+        # fast path for the very common case of a single atom, which would otherwise have to go through every level of
+        #  the expression grammar, all of which just pass it through unchanged (if anything comes after the atom, it
+        #  doesn't get parsed again, since the slow path tries it at the same place)
+        expr <<= (
+            trailer_atom + expr_end
+            | pipe_expr
+        )
 
         # though 3.9 allows tests in the grammar here, they still raise a SyntaxError later
         star_expr <<= Group(star + expr)
@@ -2728,12 +2743,13 @@ class Grammar(object):
         lambda_arrow <<= FollowedBy(regex_item(r"[=-]>|[\u21d2\u2192]")) + _lambda_arrow
 
         alt_ternary_expr = attach(keyword("if").suppress() + test_item + keyword("then").suppress() + test_item + keyword("else").suppress() + test, alt_ternary_handle)
-        # fast path for the very common case of a bare name followed by a delimiter,
-        #  which would otherwise have to go through every level of the expression grammar
-        #  (all of which just pass a single name through unchanged)
-        fast_name_test = refname + FollowedBy(regex_item(r"[,)\]}\n]"))
+        # fast path for the very common case of a test that's just a name or an atom (see expr)
+        #  (what's after a colon also gets tried, as it does when looking for a 'matches' there (see base_keyword), since what
+        #  a parse error says depends on how far parsing got)
+        test_end = FollowedBy(regex_item(r"[,)\]};\n#]|=(?![=>])") | regex_item(r":(?![:=\w])") + always_match)
+        fast_test = refname + test_end | trailer_atom + test_end
         test <<= (
-            fast_name_test
+            fast_test
             | typedef_callable
             | lambdef
             # must come near end since it includes plain test_item
@@ -2750,14 +2766,16 @@ class Grammar(object):
             )
         )
         namedexpr_test <<= (
-            test + ~colon_eq
+            fast_test
+            | test + ~colon_eq
             | namedexpr
         )
 
         new_namedexpr = Forward()
         new_namedexpr_ref = namedexpr_ref
         new_namedexpr_test <<= (
-            test + ~colon_eq
+            fast_test
+            | test + ~colon_eq
             | new_namedexpr
         )
 
@@ -2813,7 +2831,9 @@ class Grammar(object):
         # PEP 798 iterable unpacking in comprehensions
         unpack_comp_expr = Forward()
         unpack_comp_expr_ref = star.suppress() + unpack_comp_item + (comp_for | match_comp_for)
-        comprehension_expr <<= (
+        # (what's in brackets is always tried as a comprehension, so check whether there's a for (or what can come before it)
+        #  in the line first)
+        comprehension_expr <<= FollowedBy(regex_item(r"[^\n]*\b(?:for|async|match)\b")) + (
             normal_comp_expr
             | match_comp_expr
             | unpack_comp_expr
@@ -2891,11 +2911,15 @@ class Grammar(object):
             + refname
             + Literal("`=")
         )
-        augassign_rhs = op_may_follow + (
-            # pipe_augassign must come first
-            labeled_group(pipe_augassign + pipe_augassign_item, "pipe")
-            | labeled_group(augassign + test_expr, "simple")
-            | labeled_group(custom_op_augassign + test_expr, "simple")
+        augassign_rhs = (
+            labeled_group(custom_op_augassign + test_expr, "simple")
+            # (every other augmented assignment operator starts with a symbol, other than some that end what's before it, which is
+            #  checked first, since most statements aren't augmented assignments)
+            | FollowedBy(regex_item(r"[^\w\s)\]},;#=(\[{]")) + (
+                # pipe_augassign must come first
+                labeled_group(pipe_augassign + pipe_augassign_item, "pipe")
+                | labeled_group(augassign + test_expr, "simple")
+            )
         )
         augassign_stmt_ref = simple_assign + augassign_rhs
 
@@ -3090,7 +3114,13 @@ class Grammar(object):
             | and_match
         )
 
-        match <<= kwd_or_match
+        # fast paths for the very common cases of a name and of any other pattern that isn't part of a larger one (see expr)
+        match_end = FollowedBy(regex_item(r"[,)\]}]"))
+        match <<= (
+            Group((keyword(wildcard) | setname)("var")) + match_end
+            | base_match + match_end
+            | kwd_or_match
+        )
         # (a pattern that isn't part of another pattern, which is matched as one whole pattern)
         many_match <<= whole_pattern(
             labeled_group(matchlist_star, "star")
@@ -4506,22 +4536,18 @@ class Grammar(object):
         # (as in Python, a colon followed by an equals sign starts a format spec, e.g. f"{x:=10}" pads x to 10 characters;
         #  assignment expressions have to be parenthesized, and so does Coconut's iterator chain operator, since f"{x::>10}" pads
         #  x with colons)
-        end_f_str_expr = StartOfStrGrammar(combine(rbrace | Literal(":") | bang).leaveWhitespace())
+        end_f_str_expr_regex = lazy_compile_regex(r"[}:]|!(?!=)")
 
-        python_quoted_string = regex_item(
+        python_quoted_string_pattern = (
             # multiline strings must come first
             r'"""(?:[^"\\]|\n|""(?!")|"(?!"")|\\.)*"""'
             r"|'''(?:[^'\\]|\n|''(?!')|'(?!'')|\\.)*'''"
             r'|"(?:[^"\n\r\\]|(?:\\")|(?:\\(?:[^x]|x[0-9a-fA-F]+)))*"'
             r"|'(?:[^'\n\r\\]|(?:\\')|(?:\\(?:[^x]|x[0-9a-fA-F]+)))*'"
         )
-
-        string_start = StartOfStrGrammar(python_quoted_string)
-
-        no_unquoted_newlines = StartOfStrGrammar(
-            ZeroOrMore(python_quoted_string | ~Literal("\n") + any_char)
-            + end_marker
-        )
+        python_quoted_string_regex = lazy_compile_regex(python_quoted_string_pattern)
+        # (for finding the strings in the expression of an f-string)
+        spaces_then_string_regex = lazy_compile_regex(r"[ \t\f]*(?:" + python_quoted_string_pattern + ")")
 
         operator_stmt = StartOfStrGrammar(
             keyword("operator").suppress()

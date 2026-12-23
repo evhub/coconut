@@ -590,8 +590,12 @@ def asyncio_coroutine(gen_func):
     return coroutine_func'''
 
 
-def process_header_args(which, use_hash, target, no_tco, strict, no_wrap):
-    """Create the dictionary passed to str.format in the header."""
+@memoize(64)
+def process_header_args(which, target, no_tco, strict, no_wrap):
+    """Create the dictionary passed to str.format in the header.
+
+    Since this takes longer than everything else about compiling an empty file, it's only done once for the same arguments
+    (so what it returns mustn't be modified)."""
     target_info = get_target_info(target)
     pycondition = partial(base_pycondition, target)
     async_def = partial(base_async_def, target)
@@ -606,7 +610,6 @@ def process_header_args(which, use_hash, target, no_tco, strict, no_wrap):
         data_defaults_var=data_defaults_var,
         target_major=one_num_ver(target),
         default_encoding=default_encoding,
-        hash_line=hash_prefix + use_hash + "\n" if use_hash is not None else "",
         typing_line="# type: ignore\n" if which == "__coconut__" else "",
         _coconut_="_coconut_" if which != "__coconut__" else "",  # only for aliases defined at the end of the header
         VERSION_STR=VERSION_STR,
@@ -1582,7 +1585,7 @@ def getheader(which, use_hash, target, no_tco, strict, no_wrap):
     """Generate the specified header.
 
     IMPORTANT: Any new arguments to this function must be duplicated to
-    header_info and process_header_args.
+    header_info and (except for use_hash, which is different for every file) process_header_args.
     """
     internal_assert(
         which.startswith("package") or which in (
@@ -1602,7 +1605,7 @@ def getheader(which, use_hash, target, no_tco, strict, no_wrap):
         header_info = tuple_str_of((VERSION, target, strict), add_quotes=True)
     else:
         header_info = None
-    format_dict = process_header_args(which, use_hash, target, no_tco, strict, no_wrap)
+    format_dict = process_header_args(which, target, no_tco, strict, no_wrap)
 
     def import_handle_cls_kwargs_from(module):
         """Import _coconut_handle_cls_kwargs, which type checkers see as Annotated (so that, compiled for MyPy,
@@ -1621,7 +1624,10 @@ else:
 {hash_line}{typing_line}
 # Compiled with Coconut version {VERSION_STR}
 {generated_comments}
-{module_docstring}'''.format(**format_dict)
+{module_docstring}'''.format(
+            hash_line=hash_prefix + use_hash + "\n" if use_hash is not None else "",
+            **format_dict
+        )
     elif use_hash is not None:
         raise CoconutInternalException("can only add a hash to an initial or __coconut__ header, not", which)
     else:

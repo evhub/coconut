@@ -259,8 +259,8 @@ dest                destination directory for compiled files (defaults to
                       run the compiler in a separate thread with the given stack size in kilobytes
 --fail-fast           causes the compiler to fail immediately upon encountering a compilation error
                       rather than attempting to continue compiling other files
---no-cache            disables use of Coconut's incremental parsing cache (caches previous parses
-                      to improve recompilation performance for slightly modified files)
+--no-cache            disables use of Coconut's parsing cache (caches information about previous
+                      parses in __coconut_cache__ directories)
 --site-install, --siteinstall
                       set up coconut.api to be imported on Python start
 --site-uninstall, --siteuninstall
@@ -6845,13 +6845,13 @@ If _state_ is `False`, the global state object is used.
 
 **coconut.api.warm_up**(_streamline_=`True`, _enable\_incremental\_mode_=`False`, *, _state_=`False`)
 
-Can optionally be called to warm up the compiler and get it ready for parsing. Passing _streamline_ will cause the warm up to take longer but will substantially reduce parsing times (by default, this level of warm up is only done when the compiler encounters a large file). Passing _enable\_incremental\_mode_ will enable the compiler's incremental mode, where parsing some string, then later parsing a continuation of that string, will yield substantial performance improvements.
+Can optionally be called to warm up the compiler and get it ready for parsing. Passing _streamline_ will cause the warm up to take longer but will substantially reduce parsing times (by default, this level of warm up is only done when the compiler encounters a large file). Passing _enable\_incremental\_mode_ will enable the compiler's incremental mode, where parsing some string, then later parsing a continuation of that string, reuses parts of the first parse (see [`use_incremental_parsing`](#use_incremental_parsing)).
 
 #### `use_incremental_parsing`
 
 **coconut.api.use_incremental_parsing**(_on_=`True`)
 
-Turns the compiler's incremental parsing mode (see [`warm_up`](#warm_up)) on or off, returning whether it is now on (incremental parsing requires [`cPyparsing`](https://github.com/evhub/cpyparsing) on Python 3.8+). Incremental parsing makes recompiling a slightly modified version of previously compiled code much faster, such as when compiling code repeatedly as it is edited, but it uses more memory and is only recommended for inputs under 40 KB (`coconut.constants.disable_incremental_for_len`). Turning it off clears its cache.
+Turns the compiler's incremental parsing mode (see [`warm_up`](#warm_up)) on or off, returning whether it is now on (incremental parsing requires [`cPyparsing`](https://github.com/evhub/cpyparsing) on Python 3.8+). Incremental parsing reuses parts of the parses of previously compiled code when compiling a slightly modified version of it, but it uses several times as much memory, takes about twice as long to compile code for the first time, and usually doesn't make recompiling it after an edit any faster, so Coconut doesn't use it for files unless the `COCONUT_INCREMENTAL_PARSING` environment variable is set to `TRUE`, which makes it use incremental parsing for files under 40 KB. Turning it off clears its cache.
 
 #### `collect_warnings`
 

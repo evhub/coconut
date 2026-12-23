@@ -2958,6 +2958,12 @@ found undefined name 'न\u094dx' (use explicit '\\न\u094dx' syntax to bypass)
     assert_raises(-> parse(d"""
     def f(xss) = [tuple(x for x in xs) for ys in xss]
     """), CoconutStyleError, err_has="undefined name 'xs'")
+    # (the starred parameters of a lambda aren't uses of their names, though they start like '(*x for x in xs)' does)
+    for params in ("*args", "*args, **kwargs", "*args, y=1"):
+        for body in ("10", "args", "[x for x in args]", "(x for x in [1])"):
+            assert parse(f"f = ({params}) => {body}\nprint(f)\n")
+    assert_raises(-> parse("xs = [1]\nprint((*x for y in xs))\n"), CoconutStyleError, err_has="undefined name 'x'")
+    assert_raises(-> parse("xs = [1]\nprint({**x for y in xs})\n"), CoconutStyleError, err_has="undefined name 'x'")
     # (the defaults of a statement lambda's parameters can use the variables of the comprehension or lambda that it's in)
     for default_lambda in ("def (a=x) => a", "match def (a=x) => a", "def (a=(def (b=x) => b)()) => a"):
         assert parse(f"xs = [1]\nprint([({default_lambda})() for x in xs], (x => ({default_lambda})())(1), [f'{{({default_lambda})()}}' for x in xs])\n")
