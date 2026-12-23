@@ -106,8 +106,9 @@ class _SupportsReversed(_t.Protocol[_Tco]):
     def __reversed__(self) -> _Tco: ...
 
 class _coconut_SupportsData(_t.Protocol):
-    """Protocol satisfied by all Coconut data types."""
+    """Protocol satisfied by all Coconut data types except Expected (which has no _asdict in this stub)."""
     _coconut_is_data: bool
+    def _asdict(self) -> _t.Any: ...
 
 # -----------------------------------------------------------------------------------------------------------------------
 # IMPORTS:
@@ -2822,6 +2823,11 @@ def fmap(func: _t.Callable[[_T], _U], obj: multiset[_T]) -> multiset[_U]: ...
 if not MYPY:
     @_t.overload
     def fmap(func: _coconut_section, obj: multiset[_t.Any]) -> multiset[_t.Any]: ...
+# (Expected, which __fmap__ also covers below, has to be for just one overload in MyPy, which otherwise gives fmap of a lambda over one an
+#  Expected[Any] that it doesn't take to be an Expected of anything else)
+if MYPY:
+    @_t.overload
+    def fmap(func: _t.Callable[[_T], _U], obj: Expected[_T]) -> Expected[_U]: ...
 @_t.overload
 def fmap(func: _t.Callable[[_T], _U], obj: starmap[_T]) -> starmap[_U]: ...  # type: ignore[overload-overlap]
 @_t.overload

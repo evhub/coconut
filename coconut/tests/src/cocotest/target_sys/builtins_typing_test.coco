@@ -127,6 +127,8 @@ def box_to_list[T](box: Box[T]) -> Box[List[T]] = fmap(x -> [x], box)
 def box_to_pair[T, U](box: Box[int], other: U, func: int -> T) -> Box[(T; U)] = fmap(x -> (func(x), other), box)
 def box_to_str[T](box: Box[T]) -> Box[str] = fmap(str, box)
 def box_to_lens[T](box: Box[List[T]]) -> Box[int] = fmap(xs -> len(xs), box)
+# (which MyPy gives an Expected[Any] that it doesn't take to be an Expected[int] if several overloads of fmap take an Expected)
+def expected_to_len(exp: Expected[str]) -> Expected[int] = exp |> fmap$(s -> len(s))
 class BoxMapper[T]:
     def __init__(self, box: Box[T]) -> None:
         self.box = box
@@ -989,6 +991,7 @@ def fmap_typing_test() -> bool:
     assert fmap(inc, array.array("i", [1])) `isinstance` array.array
     assert fmap(inc, Vec2(1, 2)) == Vec2(2, 3)
     assert fmap(inc, Expected(1)) == Expected(2)
+    assert expected_to_len(Expected("ab")) == Expected(2)
     assert fmap(show, m{1, 1}) == m{"1", "1"}
     assert fmap(show, Box(1)).item == "1"
     str_box: Box[str] = fmap(str, Box(1))
