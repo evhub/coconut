@@ -4433,8 +4433,8 @@ found undefined name 'न\u094dx' (use explicit '\\न\u094dx' syntax to bypass)
     assert "_coconut_lazy_annotate" not in parse("def f(x) = x", "block")
     assert "_coconut_lazy_annotate" not in parse("match def f(x is int) = x", "block")
     nested_lazy = parse("def f(T):\n    def g(x: T) -> None: pass\n    return g", "block")
-    assert 'if not TYPE_CHECKING: _coconut_lazy_annotate_def(g, None, {"T": lambda: T, "None": lambda: None})' not in nested_lazy  # (None is a keyword)
-    assert 'if not TYPE_CHECKING: _coconut_lazy_annotate_def(g, None, {"T": lambda: T})' in nested_lazy, nested_lazy
+    assert 'if not TYPE_CHECKING: _coconut_lazy_annotate_def(g, None, lambda: {"T": lambda: T, "None": lambda: None})' not in nested_lazy  # (None is a keyword)
+    assert 'if not TYPE_CHECKING: _coconut_lazy_annotate_def(g, None, lambda: {"T": lambda: T})' in nested_lazy, nested_lazy
     method_lazy = parse("class C:\n    def m(self) -> int = 1", "block")
     assert "_coconut_lazy_annotate_def" not in method_lazy
     assert "    if not TYPE_CHECKING: _coconut_lazy_annotate_namespace(_coconut.locals(), _coconut.globals())\n" in method_lazy
@@ -5935,7 +5935,7 @@ def local():
 
     setup(line_numbers=False, target="3.6")
     # below 3.7, annotations are wrapped in strings, which lazy annotations have to look inside for closure variables
-    assert 'if not TYPE_CHECKING: _coconut_lazy_annotate_def(g, None, {"T": lambda: T})' in parse("def f(T):\n    def g(x: T) -> T = x\n    return g", "block")
+    assert 'if not TYPE_CHECKING: _coconut_lazy_annotate_def(g, None, lambda: {"T": lambda: T})' in parse("def f(T):\n    def g(x: T) -> T = x\n    return g", "block")
     assert '_coconut_lazy_annotate_namespace(_coconut.locals(), _coconut.globals(), {"T": lambda: T})' in parse("def f(T):\n    class C:\n        def m(self) -> T = 1\n    return C", "block")
     # (Python 3.14+ doesn't evaluate the string-wrapped annotations either, so classes with variable annotations get a hook for that)
     assert "_coconut_lazy_annotate_namespace(_coconut.locals(), _coconut.globals(), string_annotations=True)" in parse("class C:\n    x: int", "block")
@@ -8113,6 +8113,44 @@ def test_lazy_regex() -> bool:
     return True
 
 
+def test_annotations_in_threads() -> bool:
+    """Check that the annotations of a function are only evaluated once, even if several threads access them for the first time at once."""
+    import threading
+    setup(line_numbers=False, target="sys")
+    # (Python 3.14 evaluates annotations itself)
+    if not (3, 0) <= sys.version_info < (3, 14):
+        return True
+    annotated_vars: dict = {}
+    coconut_exec("""
+import time
+def make_annotated(T, seen):
+    def seen_type(x):
+        time.sleep(0.001)
+        seen.append(x)
+        return x
+    def annotated(x: seen_type(T), y: T) -> seen_type(annotated.__annotations__["y"]) = x
+    return annotated
+""", annotated_vars)
+    for _ in range(5):
+        seen: list = []
+        annotated = annotated_vars["make_annotated"](int, seen)
+        assert not seen
+        start = threading.Event()
+        found: list = []
+        def use_annotations():
+            start.wait()
+            found.append(dict(annotated.__annotations__))
+        threads = [threading.Thread(target=use_annotations) for _ in range(8)]
+        for thread in threads:
+            thread.start()
+        start.set()
+        for thread in threads:
+            thread.join()
+        assert len(found) == 8 and len(seen) == 2, (found, seen)
+        assert all(annotations["x"] is annotations["y"] is int for annotations in found), found
+    return True
+
+
 def test_expression_lines() -> bool:
     """Check that each line of a statement that spans several gets a line of its own in the compiled code, wherever it's
     in brackets, with the right line number."""
@@ -9145,6 +9183,7 @@ def test_extras() -> bool:
     if not SKIP_API_TESTS:
         assert test_f_strings() is True
         assert test_f_string_exprs() is True
+        assert test_annotations_in_threads() is True
         assert test_expression_lines() is True
     assert test_typecheck_messages() is True
     assert test_formatter() is True

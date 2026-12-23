@@ -499,6 +499,77 @@ def match_corner_cases_test() -> bool:
     return True
 
 
+def copied_attrs_test() -> bool:
+    """Test that compositions and tail call optimized functions have what functools.update_wrapper copies from the function that they wrap."""
+    import functools
+    import inspect
+    from copy import copy
+    class Wrapper
+    class Callable:
+        attr = "of the class"
+        def __init__(self):
+            self.on_instance = 1
+        def __call__(self, x) = x
+        def method(self, x) = x
+    data Point(x)
+    def plain(x) = x
+    def documented(x: int, y: int = 1) -> int:
+        """Has a docstring, annotations, and an attribute."""
+        return x + y
+    setattr(documented, "attr", ["value"])
+    def tail_call(x) =
+        """Is tail call optimized."""
+        plain(x)
+    wrapped: list = [
+        plain, documented, tail_call, (def (x) -> x), (x) -> x, plain$(?), documented$(1), (.+1), (.real), plain ..> plain, plain ..*> documented,
+        len, int, Point, Callable, Callable(), Callable().method, "".join, functools.partial(plain, 1), recursive_generator(plain),
+    ]
+    for func in wrapped:
+        expected: Any = Wrapper()
+        try:
+            functools.update_wrapper(expected, func, updated=() if isinstance(func, type) else ("__dict__",))
+        except AttributeError:  # (on Python 2, for functions that don't have all of the attributes)
+            pass
+        expected.__wrapped__ = func
+        compositions: list = [func ..> plain, func ..*> documented ..> plain, plain <.. func, func ..> (plain ..> plain), (..?>)(func, plain), and_then(func, plain), and_then_await(func, plain)]
+        for composition in compositions:
+            copied = {name: val for name, val in vars(composition).items() if not name.startswith("_coconut_")}
+            assert copied.keys() |> set == {name for name in vars(expected) if not name.startswith("_coconut_")}, (func, copied)
+            for name, val in copied.items():
+                assert val is getattr(expected, name) or val == getattr(expected, name), (func, name, val)
+            assert composition.__wrapped__ is func
+            assert composition == copy(composition) and hash(composition) == hash(copy(composition)), func
+            assert vars(copy(composition)).keys() |> set == vars(composition).keys() |> set, func
+    for composition in (len ..> abs, len ..?> (abs ..> str)):
+        pickled: Any = pickle_round_trip(composition)
+        assert pickled == composition and pickled("abc") == composition("abc") and vars(pickled).keys() |> set == vars(composition).keys() |> set
+    assert getattr(documented ..> plain, "attr") is getattr(documented, "attr")
+    # (as they were when the composition was made)
+    composition = plain ..> documented
+    plain.__name__ = py_str("renamed")
+    setattr(plain, "attr", 1)
+    assert composition.__name__ == "plain" and not hasattr(composition, "attr") and (plain ..> documented).__name__ == "renamed"
+    if hasattr(tail_call, "_coconut_tco_func"):
+        optimized: Any = getattr(tail_call, "_coconut_tco_func")
+        assert optimized is not tail_call
+        for name in functools.WRAPPER_ASSIGNMENTS:
+            assert getattr(tail_call, name) is getattr(optimized, name), name
+        assert tail_call.__name__ == "tail_call" and tail_call.__doc__ == "Is tail call optimized."
+    if sys.version_info >= (3, 5):
+        for func in (plain, documented, tail_call):
+            assert inspect.signature(func ..> plain) == inspect.signature(func), func
+    # (functions that compositions of compositions are flattened into)
+    calls: list = []
+    def record(name) = def (x) -> calls.append(name); x
+    a, b, c, d = map(record, "abcd")
+    nested = (a ..> b) ..> (c ..> d) ..> a
+    assert nested(5) == 5 and "".join(calls) == "abcda"
+    assert nested == a ..> b ..> c ..> d ..> a and hash(nested) == hash(a ..> b ..> c ..> d ..> a)
+    none_aware: Any = plain ..> plain ..?> (.+1) ..> (.+1)
+    assert none_aware(1) == 3 and none_aware(None) is None
+    return True
+
+
 def match_order_test() -> bool:
     """Test that code in patterns is only run once everything before it in the pattern has matched."""
     def add_1(x) = x + 1
@@ -4536,6 +4607,7 @@ line""", g=-1 if x) = (a, b, c, d, e, f, g)
     assert match_default_names_test()
     assert match_corner_cases_test()
     assert match_order_test()
+    assert copied_attrs_test()
     assert match_comp_names_test()
     assert match_comp_scopes_test()
     assert nested_match_expr_test()

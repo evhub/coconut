@@ -341,4 +341,43 @@ def lazy_annotations_test() -> bool:
     assert copied == {"x": Later, "return": Later}
     assert dict(fwd.__annotations__) == {"x": Later, "return": Later}
 
+    # changing annotations that haven't been evaluated yet
+    def new_annotations() -> typing.Any:
+        def annotated(x: Later, y: int) -> None:
+            pass
+        return annotated.__annotations__
+    all_annotations = {"x": Later, "y": int, "return": None}
+    assert len(new_annotations()) == 3 and "x" in new_annotations() and "z" not in new_annotations()
+    assert new_annotations() == all_annotations and not new_annotations() != all_annotations
+    changed = new_annotations()
+    changed["z"] = changed["x"] = str
+    del changed["y"]
+    assert changed == {"x": str, "z": str, "return": None}, changed
+    changed = new_annotations()
+    changed.update({"x": str})
+    assert changed == {"x": str, "y": int, "return": None}, changed
+    changed = new_annotations()
+    changed |= {"x": str, "z": "int"}
+    assert changed == {"x": str, "y": int, "z": "int", "return": None}, changed
+    changed = new_annotations()
+    assert changed.pop("x") is Later and changed.pop("x", 1) == 1 and changed == {"y": int, "return": None}, changed
+    changed = new_annotations()
+    assert changed.setdefault("x", str) is Later and changed.setdefault("z", str) is str and changed == all_annotations | {"z": str}, changed
+    changed = new_annotations()
+    assert changed.popitem() == ("return", None) and changed == {"x": Later, "y": int}, changed
+    changed = new_annotations()
+    changed.clear()
+    assert changed == {} and not changed
+
+    # every function has its own annotations, which it shares with the function that it wraps if it's tail call optimized
+    def make_annotated() -> typing.Any:
+        class Own
+        def plain(x: Own) -> Own = x
+        def tail_call(x: Own) -> Own = plain(x)
+        return Own, plain, tail_call
+    for Own, plain, tail_call in (make_annotated(), make_annotated()):
+        assert tail_call.__annotations__ == plain.__annotations__ == {"x": Own, "return": Own}, plain.__annotations__
+        if hasattr(tail_call, "_coconut_tco_func") and sys.version_info < (3, 14):
+            assert tail_call.__annotations__ is tail_call._coconut_tco_func.__annotations__
+
     return True
