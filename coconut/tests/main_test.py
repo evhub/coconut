@@ -1699,6 +1699,50 @@ def where_matched(num: int) -> int = match shape:
     case _ = shape.h + num
 where:
     shape: Shape = Circle(num) if num else Tri(1, 2)
+# (something without a type that a pattern doesn't match isn't any more likely to be None, or any one thing, than it was)
+class Attrs:
+    def __init__(self, v, num_vs: int = 1) -> None:
+        self.v = v
+        self.vs = [v] * num_vs
+    def minus_1(self):
+        if self.v matches 0 or self.vs[0] matches (1, _):
+            return self.v
+        return self.v - self.vs[0]
+some_attrs = Attrs(1)
+def untyped(num, nums, default=1, maybe=None):
+    if num matches 0 or default matches 0 or maybe matches 0:
+        return num + default
+    if num not matches (_, _):
+        print(num - 1)
+    if some_attrs.v matches {"a": _}:
+        return some_attrs.v["a"]
+    if maybe matches [_, *_]:
+        return maybe[0] + num[0]
+    while num matches "a" | "b":
+        num = num.upper()
+    return num - 1 - some_attrs.v if num matches 1 else num - some_attrs.v - [n - 1 for n in nums if n not matches 2][0]
+def untyped_match(num):
+    match num:
+        case 0:
+            print(num + 1)
+        case (_, _):
+            return num[0]
+        case "a":
+            print(num.upper())
+    match {"a": _} in num:
+        print(num["a"])
+    return num - 1
+case def untyped_guards:
+    case(num if num matches 0) = num + 1
+    case(num if num not matches 1) = num - 1
+    case(num) = untyped_guards(num - 1)
+print(untyped(5, [1]), untyped((1, 2), [], 0), untyped("a", [1]), untyped_match(5), untyped_guards(5))
+def optional(num: int | None, nums: List[int | None]) -> int:
+    if num not matches 0:
+        return 0 if num is None else num
+    if nums[0] matches 1:
+        return nums[0] + num
+    return nums[0]  # ERR
 """
 
 # (type checkers don't understand what variable annotations compile to without a Python 3 target)

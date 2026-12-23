@@ -462,6 +462,7 @@ from coconut.compiler.exhaustiveness import (
     implied_cond,
     excluded_cond,
     MatchNarrowing,
+    handled_func,
 )
 from coconut.compiler.case_checks import (
     param_prefix,
@@ -14681,8 +14682,10 @@ def {func_name}({params}):{type_comment}
 
         test = func_name + "(" + ", ".join([item] + early_names) + ")"
         if implied is not None:
-            # (MyPy doesn't take not TYPE_CHECKING to be false here, and Pyright doesn't take _coconut.at_runtime to be)
-            test = "(" + test + " and (" + ("_coconut.at_runtime" if self.use_mypy_types else "not TYPE_CHECKING") + " or " + implied + "))"
+            # (if the implied condition is false, then so was the test, rather than, e.g., an Any being None; MyPy doesn't take not
+            #  TYPE_CHECKING to be false here, and Pyright doesn't take _coconut.at_runtime to be)
+            at_runtime = "_coconut.at_runtime" if self.use_mypy_types else "not TYPE_CHECKING"
+            test = "(" + test + " and (" + at_runtime + " or " + implied + " or " + handled_func + "()))"
         return ("not " if negate else "") + test
 
     def get_matches_narrowing(self, item, pattern):
