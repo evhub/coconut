@@ -5029,6 +5029,16 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
         if in_match_expr(original, endpoint):
             return ("use '=' instead of '=>' after a case pattern in a match expression ('case <pattern> = <result>')", False, ("=>", "="))
         return ("use ':' instead of '=>' after a case pattern ('case <pattern>: <result>')", False, (before[len(stripped_before):] + "=>", ":"))
+    # an operator after the parentheses of a case in a 'case def', as in 'case(0, _) | (_, 0) = 0'
+    case_op_match = re.match(r"\||(?:or|and|as)\b|,", stripped_after)
+    if case_op_match and stripped_before.endswith(")") and in_case_def(original, endpoint):
+        case_open = opening_bracket(stripped_before, len(stripped_before) - 1)
+        if case_open is not None and re.match(r"case[ \t]*\Z", strip_line(original[line_bounds(original, case_open)[0]:case_open])):
+            op = case_op_match.group(0)
+            message = "the patterns of a 'case def' case all go in the same parentheses, one for each parameter, so '" + op + "' goes inside of them"
+            if op in ("|", "or"):
+                message += " (as in 'case(<pattern> " + op + " <pattern>)'), or, for alternatives for more than one parameter, use another case"
+            return (message, len(original) - len(stripped_after))
     message = lambda_params_message(stripped_before, stripped_after)
     if message is None:
         # (the parser can also stop inside the parameters, as in '(a: int) => a')

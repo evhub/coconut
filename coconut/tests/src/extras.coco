@@ -806,6 +806,9 @@ duplicate data field 'x' (line 1)
         ("case def f:\n    case(a,\n        b) if a > b = 1", "a guard ('if <cond>') goes inside the parentheses, after the last argument (line 3)"),
         ("case def f:\n    case(n if n > 0) if n < 5 = n", "a guard ('if <cond>') goes inside the parentheses, after the last argument (line 2)"),
         ("def f(n) if", "a guard ('if <cond>') goes inside the parentheses, after the last argument (line 1)"),
+        ("case def f:\n    case(0, _) | (_, 0) = 0\n    case(a, b) = a * b", "the patterns of a 'case def' case all go in the same parentheses, one for each parameter, so '|' goes inside of them (as in 'case(<pattern> | <pattern>)'), or, for alternatives for more than one parameter, use another case (line 2)"),
+        ("case def f:\n    case(0,\n        _) or (_, 0):\n        return 0", "the patterns of a 'case def' case all go in the same parentheses, one for each parameter, so 'or' goes inside of them (as in 'case(<pattern> or <pattern>)'), or, for alternatives for more than one parameter, use another case (line 3)"),
+        ("case def f:\n    case(int()) as n = n", "the patterns of a 'case def' case all go in the same parentheses, one for each parameter, so 'as' goes inside of them (line 2)"),
         # (the cases of a 'case def' that aren't written as cases, and what else can't be in its block or its header)
         ("case def f:\n    case(0) == 1", "use '=' instead of '==' after a 'case def' case's patterns ('case(<patterns>) = <result>') (line 2)"),
         ("case def f:\n    case(n) -> int:\n        return n", "a 'case def' case can't have a return type annotation (put it in a 'type(...) -> <type>' line in the 'case def') (line 2)"),
