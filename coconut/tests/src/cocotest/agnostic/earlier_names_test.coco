@@ -223,6 +223,22 @@ def earlier_names_test() -> bool:
     assert splitting("-", (["a", "b"], "c-d-e", "bc-d", "+", "b+")) == ("moved f-string", ("b", "c-d", "+"))
     assert splitting("-", (["a", "b"], "c-d-e", "bc-d", "+", "b-")) == ("none", "-")
 
+    # the keys of a dictionary pattern can use what the values before them bound
+    assert [v matches {"key": k, ==k: 1} for v in [{"key": "a", "a": 1}, {"key": "a", "a": 2}, {"key": "a"}]] == [True, False, False]
+    assert [v matches {"key": "a" | "b" as k, ==k: 1} for v in [{"key": "b", "b": 1}, {"key": "b", "a": 1}]] == [True, False]
+    k = "a"
+    match {==k: (k, ==k), **rest} in {"a": (1, 1), 1: 2}:
+        assert (k, rest) == (1, {1: 2})
+    else:
+        assert False
+    # and what's inside of an as pattern can use a name that both bind
+    n = 7
+    assert 5 matches (n `(==)` n as n) and (5, 6) not matches (n, ==n)
+    match n `(==)` n as n in 5:
+        assert n == 5
+    else:
+        assert False
+
     # (including when an expression only looks like it uses a name, as with a lambda's parameter)
     x = y = 2
     x `(x, f) -> f(x)` (.== 0) or y = 3

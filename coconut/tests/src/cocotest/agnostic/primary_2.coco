@@ -395,6 +395,153 @@ def data_base_ops_test() -> bool:
     return True
 
 
+class ListBased(collections.abc.Sequence):
+    """A sequence that doesn't support slices."""
+    def __init__(self, items):
+        self.items = items
+    def __len__(self) = len(self.items)
+    def __getitem__(self, i):
+        if isinstance(i, slice):
+            raise TypeError("slices aren't supported")
+        return self.items[i]
+
+
+class HasSome:
+    """A class whose instances might not have all of its __match_args__."""
+    __match_args__ = ("a", "b", "c")
+    def __init__(self, **attrs):
+        self.__dict__.update(attrs)
+
+
+data FirstRest(first, *rest)
+
+
+def match_corner_cases_test() -> bool:
+    """Test patterns that depend on exactly what's being matched."""
+    # sequences that don't support slices
+    for seq in collections.deque([1, 2, 3]), ListBased([1, 2, 3]):
+        match [a] + rest in seq:
+            assert (a, rest) == (1, [2, 3])
+        else:
+            assert False
+        match (*rest, c) in seq:
+            assert (rest, c) == ([1, 2], 3)
+        else:
+            assert False
+        match init + (b, c) in seq:
+            assert (init, b, c) == ((1,), 2, 3)
+        else:
+            assert False
+        match (a,) + mid + (c,) in seq:
+            assert (a, mid, c) == (1, (2,), 3)
+        else:
+            assert False
+        assert seq matches _ + [2] + xs + [3]
+        assert seq not matches _ + [4]
+
+    # set patterns whose constants are equal to each other
+    one = 1
+    assert {1} matches s{1, 1.0, *()} and {1, 5} not matches s{1, 1.0, *()}
+    assert {1} matches s{==one, 1, *()} and {1, 5} not matches s{==one, 1, *()}
+    assert {1, 2} matches s{==one, 2, *()} and {1, 2} not matches s{==one, *()}
+
+    # dictionary and set patterns with None, True, and False
+    match {None: a, True: b, 0: c} in {None: 1, True: 2, False: 3}:
+        assert (a, b, c) == (1, 2, 3)
+    else:
+        assert False
+    assert {None, 1} matches s{None, *_} and {None: 1} not matches {True: _}
+
+    # a dictionary pattern's rest leaves out its keys, whatever they're called
+    k, v = "a", "b"
+    match {==k: x, ==v: y, **rest} in {"a": 1, "b": 2, "c": 3}:
+        assert (x, y, rest) == (1, 2, {"c": 3})
+    else:
+        assert False
+    class RestInClass:
+        k = "a"
+        match {==k: x, **rest} in {"a": 1, "c": 3}:
+            found = True
+        else:
+            found = False
+    assert RestInClass.found and RestInClass.rest == {"c": 3}
+
+    # starred fields matched by name can have any length
+    for fr, rest in (FirstRest(1), ()), (FirstRest(1, 2), (2,)), (FirstRest(1, 2, 3), (2, 3)):
+        assert fr matches FirstRest(1, rest=(==rest)) and fr matches FirstRest(first=1, rest=(==rest))
+        assert fr matches data FirstRest(1, rest=(==rest)) and fr matches data FirstRest(first=1, rest=(==rest))
+        assert (fr matches FirstRest(1)) is (fr matches data FirstRest(1)) is (rest == ())
+
+    # class patterns for everything in __match_args__ don't match when some of it is missing
+    match def get_star(HasSome(1, *rest)) = rest
+    match def get_dubstar(HasSome(1, **rest)) = rest
+    match def get_strict(HasSome(1, .b=b, **rest)) = (b, rest)
+    has_all = HasSome(a=1, b=2, c=3)
+    assert get_star(has_all) == (2, 3) and get_dubstar(has_all) == {"b": 2, "c": 3} and get_strict(has_all) == (2, {"c": 3})
+    for func in get_star, get_dubstar, get_strict:
+        assert_raises(-> func(HasSome(a=1, b=2)), MatchError)
+    assert_raises(-> get_strict(HasSome(a=1, c=3)), AttributeError)
+
+    # an argument can only be passed by one of its names
+    match def either_name(*, x as y, **kwargs) = (x, kwargs)
+    assert either_name(x=1, z=2) == (1, {"z": 2}) == either_name(y=1, z=2)
+    assert_raises(-> either_name(x=1, y=1), MatchError)
+
+    return True
+
+
+def match_order_test() -> bool:
+    """Test that code in patterns is only run once everything before it in the pattern has matched."""
+    def add_1(x) = x + 1
+    match def after_class(int() and add_1 -> x) = x
+    assert after_class(1) == 2
+    assert_raises(-> after_class("a"), MatchError)
+    match def after_or(1 | 2, add_1 -> x, add_1 -> y) = (x, y)
+    assert after_or(2, 3, 4) == (4, 5)
+    assert_raises(-> after_or(3, "a", "b"), MatchError)
+    assert_raises(-> after_or(2, "a", 4), TypeError)
+    match def after_search([*_, int(x), *_], (_, add_1 -> y)) = (x, y)
+    assert after_search(["a", 1], (2, 3)) == (1, 4)
+    assert_raises(-> after_search(["a"], (2, "a")), MatchError)
+    match def infix_after(0 | 1, x `(>)` 0) = x
+    assert infix_after(0, 5) == 5
+    assert_raises(-> infix_after(2, [[]]), MatchError)
+    case def by_kind:
+        case({"kind": "number" | "count", "value": (int) -> n}) = n
+        case({"kind": _, "value": value}) = value
+    assert by_kind({"kind": "count", "value": "12"}) == 12
+    assert by_kind({"kind": "name", "value": "abc"}) == "abc"
+    # (including when there are too many of them for each to go in its own block)
+    many = "many", 0
+    match (
+        kind, add_1 -> x1, (.+x1) -> x2, (.+x2) -> x3, (.+x3) -> x4, (.+x4) -> x5, (.+x5) -> x6, (.+x6) -> x7, (.+x7) -> x8, (.+x8) -> x9,
+        (.+x9) -> x10, (.+x10) -> x11, (.+x11) -> x12, (.+x12) -> x13, (.+x13) -> x14, (.+x14) -> x15, (.+x15) -> x16, (.+x16) -> x17,
+        (.+x17) -> x18, (.+x18) -> x19, (.+x19) -> x20, (.+x20) -> x21, (.+x21) -> x22, (.+x22) -> x23, (.+x23) -> x24, (.+x24) -> x25,
+        (.+x25) -> x26, (.+x26) -> x27, (.+x27) -> x28, (.+x28) -> x29, (.+x29) -> x30, ==(x30),
+    ) in many + (0,) * 29 + (1,):
+        assert (kind, x1, x30) == ("many", 1, 1)
+    else:
+        assert False
+    return True
+
+
+def match_comp_names_test() -> bool:
+    """Test comprehensions with patterns that don't always bind all of their names."""
+    items = [FirstRest(1), ("b", 2), ("c", 3)]
+    assert [1 match for FirstRest(a) | (b, _) in items] == [1, 1, 1]
+    assert [kind match for (FirstRest(_) and (-> "first") -> kind) | (kind, n) in items] == ["first", "b", "c"]
+    assert [n match for ("b", n) | ("c" as c, n) in items[1:]] == [2, 3]
+    assert [n match for ("b", n) | ("c" as c, n) in items[1:] if n > 2] == [3]
+    assert {i: 0 match for (i, FirstRest(a) | (b, _)) in enumerate(items)} == {0: 0, 1: 0, 2: 0}
+    assert [m + n match for (m, _) | m in [(1, 2), 3] match for (n, _) | (n and other) in [(4, 5)]
+        if m `isinstance` int] == [5, 7]
+    assert_raises(-> [b match for FirstRest(a) | (b, _) in items], NameError)
+    class InClass:
+        ones = [1 match for FirstRest(a) | (b, _) in [("b", 2)]]
+    assert InClass.ones == [1]
+    return True
+
+
 def nested_match_expr_test() -> bool:
     """Test match expressions in the cases of others and the where blocks of match expressions."""
     # as the results of cases, including at the end of a case's block, at any depth
@@ -4172,6 +4319,9 @@ line""", g=-1 if x) = (a, b, c, d, e, f, g)
     assert lazy_parts_test()
     assert colliding_names_test()
     assert match_default_names_test()
+    assert match_corner_cases_test()
+    assert match_order_test()
+    assert match_comp_names_test()
     assert nested_match_expr_test()
     assert data_base_ops_test()
 

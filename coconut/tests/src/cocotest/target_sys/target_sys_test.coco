@@ -270,6 +270,15 @@ def target_sys_test() -> bool:
     else:
         assert False
 
+    # names that weren't bound before a match that fails aren't bound after it either (except on Python 2)
+    def bound_after(value):
+        match (new_name, ==new_name) in value:
+            return "matched", sorted(locals())
+        return "failed", sorted(locals())
+    assert bound_after((1, 1)) == ("matched", ["new_name", "value"])
+    assert "new_name" not in bound_after((1, 2))[1] or sys.version_info < (3,)
+    assert bound_after((1, 2))[0] == "failed"
+
     yield def f(x) = x
     l = []
     yield def g(x):
