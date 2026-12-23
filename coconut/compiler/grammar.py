@@ -2234,7 +2234,6 @@ class Grammar(object):
 
         # must be kept in sync with expr_assignlist block below
         assignlist = Forward()
-        star_assign_item = Forward()
         simple_assign = Forward()
         simple_assign_ref = maybeparens(
             target_lparen,
@@ -2254,13 +2253,13 @@ class Grammar(object):
             | target_lbrack + assignlist + rbrack
             | empty_assign_item
         )
-        star_assign_item_ref = condense(star + base_assign_item)
+        # (starred targets are universalized by Compiler.unstar_target)
+        star_assign_item = condense(star + base_assign_item)
         assign_item = base_assign_item | star_assign_item
         assignlist <<= itemlist(assign_item, comma, suppress_trailing=False)
 
         # must be kept in sync with assignlist block above (but with expr_setname)
         expr_assignlist = Forward()
-        expr_star_assign_item = Forward()
         expr_simple_assign = Forward()
         expr_simple_assign_ref = maybeparens(
             lparen,
@@ -2278,7 +2277,7 @@ class Grammar(object):
             | lbrack + expr_assignlist + rbrack
             | empty_assign_item
         )
-        expr_star_assign_item_ref = condense(star + expr_base_assign_item)
+        expr_star_assign_item = condense(star + expr_base_assign_item)
         expr_assign_item = expr_base_assign_item | expr_star_assign_item
         expr_assignlist <<= itemlist(expr_assign_item, comma, suppress_trailing=False)
 
@@ -2314,7 +2313,7 @@ class Grammar(object):
         )
         basic_stmt = Forward()
         # (most statements don't assign anything, so check whether there's an = in the line before trying to parse a target)
-        basic_stmt_ref = addspace(ZeroOrMore(FollowedBy(regex_item(r"[^\n]*=")) + assignlist + equals) + test_expr)
+        basic_stmt_ref = ZeroOrMore(FollowedBy(regex_item(r"[^\n]*=")) + assignlist + equals) + test_expr
 
         type_param = Forward()
         type_param_bound_op = lt_colon | colon | le
@@ -2860,7 +2859,8 @@ class Grammar(object):
             invalid_syntax(maybeparens(lparen, namedexpr, rparen), "PEP 572 disallows assignment expressions in comprehension iterable expressions")
             | test_item
         )
-        base_comp_for = addspace(keyword("for") + expr_assignlist + keyword("in") + comp_it_item + Optional(comp_iter))
+        base_comp_for = Forward()
+        base_comp_for_ref = keyword("for") + expr_assignlist + keyword("in") + comp_it_item + Optional(comp_iter)
         async_comp_for_ref = addspace(keyword("async") + base_comp_for)
         comp_for <<= base_comp_for | async_comp_for
         comp_if = addspace(keyword("if") + test_no_cond + Optional(comp_iter))
@@ -3297,7 +3297,8 @@ class Grammar(object):
 
         while_stmt = addspace(keyword("while") - condense(while_loop_cond - (colon + while_loop_body) - Optional(else_stmt)))
 
-        for_stmt = addspace(keyword("for") + for_loop_target + keyword("in") - condense(new_testlist_star_expr - (colon + for_loop_body) - Optional(else_stmt)))
+        for_stmt = Forward()
+        for_stmt_ref = keyword("for") + for_loop_target + keyword("in") - new_testlist_star_expr - condense((colon + for_loop_body) - Optional(else_stmt))
 
         suite_with_else_tokens = colon.suppress() + condense(for_loop_body + Optional(else_stmt))
 
@@ -3370,7 +3371,7 @@ class Grammar(object):
             )
         )
 
-        with_item = addspace(test + Optional(keyword("as") + base_assign_item))
+        with_item = Group(test + Optional(keyword("as").suppress() + base_assign_item))
         with_item_list = Group(
             # like Python 3.9+, parse 'with (a, b):' as two context managers rather than a tuple
             lparen.suppress() + tokenlist(with_item, comma) + rparen.suppress() + FollowedBy(colon)

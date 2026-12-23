@@ -1687,10 +1687,8 @@ class Compiler(Grammar, CompilerSettings):
         cls.param_default <<= attach(param_default, cls.method("param_default_handle"))
         cls.lambda_param_default <<= attach(lambda_param_default, cls.method("param_default_handle"))
         cls.basic_stmt <<= attach(cls.basic_stmt_ref, cls.method("basic_stmt_handle"))
-
-        # handle all star assignments with star_assign_item_check
-        cls.star_assign_item <<= attach(cls.star_assign_item_ref, cls.method("star_assign_item_check"))
-        cls.expr_star_assign_item <<= attach(cls.expr_star_assign_item_ref, cls.method("star_assign_item_check"))
+        cls.for_stmt <<= attach(cls.for_stmt_ref, cls.method("for_stmt_handle"))
+        cls.base_comp_for <<= attach(cls.base_comp_for_ref, cls.method("base_comp_for_handle"))
 
         # handle all string atoms with string_atom_handle
         cls.implicit_partial_chain <<= attach(cls.implicit_partial_chain_tokens, cls.method("implicit_partial_handle"))
@@ -8321,7 +8319,7 @@ if TYPE_CHECKING:
     def basic_stmt_handle(self, original, loc, tokens):
         """Process basic statements, checking for ones that are just an expression that does nothing, for those that don't await
         what was likely meant to be awaited, and for in-place mutating method calls in --pure mode."""
-        stmt, = tokens
+        stmt = self.assign_stmt(original, loc, tokens[:-1:2], tokens[-1])
         err = self.check_expr_stmt(original, loc, stmt)
         if err is None:
             err = self.check_await_infix(original, loc)
@@ -12021,6 +12019,83 @@ raise {raise_from_var}
                 from_expr=from_expr,
             )
 
+    # a star that starts one of the items of an assignment target
+    starred_target_regex = lazy_compile_regex(r"(?:\A|[,(\[])\s*\*")
+
+    def unstar_target(self, original, loc, target, allow_star=False):
+        """Backport starred items of assignment targets below Python 3, by getting the given target without any stars, along with
+        the arguments that _coconut_unpack needs after what's assigned to it, or None if it doesn't need to be called.
+
+        allow_star is whether the target is known to be a list or tuple even if there's only one item in it."""
+        if self.target.startswith("3") or not self.starred_target_regex.search(target):
+            return target, None
+        items, _ = split_at_top_level(target, ",")
+        star_ind = None
+        nested_args = []
+        for i, item in enumerate(items):
+            base_item = item.strip()
+            if base_item.startswith("*"):
+                if star_ind is not None:
+                    raise self.make_err(CoconutSyntaxError, "multiple starred expressions in assignment", original, loc)
+                if len(items) == 1 and not allow_star:
+                    raise self.make_err(CoconutSyntaxError, "starred assignment target must be in a list or tuple", original, loc)
+                star_ind = i
+                item = item.replace("*", "", 1)
+                base_item = item.strip()
+            # (a target that only starts with a bracket is that of an attribute or an index)
+            if base_item[:1] in ("(", "[") and split_at_top_level(base_item, (), start=1, stop_at=")]")[1] == len(base_item) - 1:
+                inner_target, inner_args = self.unstar_target(original, loc, base_item[1:-1], allow_star=base_item.startswith("["))
+                item = item.replace(base_item, base_item[0] + inner_target + base_item[-1])
+                if inner_args is not None:
+                    # (parentheses around just one item without a comma after it don't mean anything)
+                    if len(items) == 1 and not allow_star:
+                        return item, inner_args
+                    nested_args.append(str(i) + ": (" + inner_args + ")")
+            items[i] = item
+        num_items = len(items) - (0 if items[-1].strip() else 1)
+        args = []
+        if star_ind is not None:
+            args += [str(star_ind), str(num_items - star_ind - 1)]
+        if nested_args:
+            args += (["None", "None"] if star_ind is None else []) + ["{" + ", ".join(nested_args) + "}"]
+        return ",".join(items), ", ".join(args) if args else None
+
+    def assign_stmt(self, original, loc, targets, value):
+        """Get the statement that assigns the given value to each of the given targets, backporting any starred ones."""
+        unstarred_targets = [self.unstar_target(original, loc, target) for target in targets]
+        if all(unpack_args is None for _, unpack_args in unstarred_targets):
+            return " = ".join(list(targets) + [value])
+        stmts = []
+        if len(targets) > 1:
+            value_var = self.get_temp_var("assigned", loc)
+            stmts.append(value_var + " = " + value)
+            value = value_var
+        elif has_top_level_char(value, ",") or self.yield_regex.match(value):
+            value = "(" + value + ")"
+        for target, unpack_args in unstarred_targets:
+            stmts.append(target + " = " + (value if unpack_args is None else "_coconut_unpack(" + value + ", " + unpack_args + ")"))
+        return "\n".join(stmts)
+
+    def unstar_for(self, original, loc, target, iterable):
+        """Get the given target and iterable of a for loop or comprehension with any starred targets backported."""
+        target, unpack_args = self.unstar_target(original, loc, target)
+        if unpack_args is not None:
+            item_var = self.get_temp_var("for_item", loc)
+            iterable = "(_coconut_unpack(" + item_var + ", " + unpack_args + ") for " + item_var + " in (" + iterable + "))"
+        return target, iterable
+
+    def for_stmt_handle(self, original, loc, tokens):
+        """Process for loops."""
+        for_kwd, target, in_kwd, iterable, body = tokens
+        target, iterable = self.unstar_for(original, loc, target, iterable)
+        return " ".join((for_kwd, target, in_kwd, iterable + body))
+
+    def base_comp_for_handle(self, original, loc, tokens):
+        """Process the for clauses of comprehensions."""
+        for_kwd, target, in_kwd, iterable = tokens[:4]
+        target, iterable = self.unstar_for(original, loc, target, iterable)
+        return " ".join([for_kwd, target, in_kwd, iterable] + list(tokens[4:]))
+
     def check_await_in_comp(self, original, loc, elem, comp):
         """Check for an await in the scope of the comprehension with the given (compiled) element and clauses (Python 3.6).
         Returns an error to return if there is one, otherwise None."""
@@ -15366,17 +15441,31 @@ __annotations__["{name}"] = {annotation}
             return "function" if cls_context["in_method"] else "class"
         return "function" if self.parsing_context["func"] else "module"
 
-    def with_stmt_handle(self, tokens):
+    def with_stmt_handle(self, original, loc, tokens):
         """Process with statements."""
-        withs, body = tokens
-        if len(withs) == 1 or self.target_info >= (2, 7):
-            return "with " + ", ".join(withs) + body
-        else:
-            return (
-                "".join("with " + expr + ":\n" + openindent for expr in withs[:-1])
-                + "with " + withs[-1] + body
-                + closeindent * (len(withs) - 1)
-            )
+        with_items, body = tokens
+        withs = []
+        out = ""
+        num_indents = 0
+        for i, with_item in enumerate(with_items):
+            is_last = i == len(with_items) - 1
+            unpack_stmt = None
+            if len(with_item) == 2:
+                target, unpack_args = self.unstar_target(original, loc, with_item[1])
+                if unpack_args is not None:
+                    item_var = self.get_temp_var("with_item_" + str(i), loc)
+                    unpack_stmt = target + " = _coconut_unpack(" + item_var + ", " + unpack_args + ")\n"
+                    target = item_var
+                with_item = [with_item[0], target]
+            withs.append(" as ".join(with_item))
+            if is_last:
+                if unpack_stmt is not None:
+                    body = ":\n" + openindent + unpack_stmt + closeindent + assert_remove_prefix(body, ":")
+            elif unpack_stmt is not None or self.target_info < (2, 7):
+                out += "with " + ", ".join(withs) + ":\n" + openindent + (unpack_stmt or "")
+                withs = []
+                num_indents += 1
+        return out + "with " + ", ".join(withs) + body + closeindent * num_indents
 
     def ellipsis_handle(self, tokens=None):
         if self.target.startswith("3"):
@@ -16158,9 +16247,10 @@ __annotations__["{name}"] = {annotation}
             any(where is not None and not names_in_target(self, lhs).isdisjoint(where[0].split()) for where in where_blocks)
             # (type checkers don't let a member of an enum be assigned in more than one place)
             or enum_class_regex.search(self.enclosing_class_header(original))
+            or self.unstar_target(original, loc, lhs)[1] is not None
         ):
             result_var = self.get_temp_var("match_result", loc)
-            lhs, final_stmt = result_var, lhs + " = " + result_var + "\n"
+            lhs, final_stmt = result_var, self.assign_stmt(original, loc, [lhs], result_var) + "\n"
         return self.match_expr_handle(original, loc, lhs + " = ", match_tokens, final_stmt=final_stmt)
 
     def enclosing_class_header(self, original):
@@ -18227,7 +18317,8 @@ else:
     def block_where_stmt_handle(self, original, loc, tokens):
         """Process block where statements (<lhs> = where: <stmts> <result expr>)."""
         lhs_tokens, body_stmts, result = tokens
-        main_stmt = "".join(lhs_tokens) + " = " + result.rstrip("\n")
+        value, comment = split_comment(result.rstrip("\n"))
+        main_stmt = self.assign_stmt(original, loc, ["".join(lhs_tokens)], value) + comment
         return self.where_stmt_handle(original, loc, [main_stmt, body_stmts])
 
     @property
@@ -20130,10 +20221,6 @@ else:
                 for name in names_match.group(1).replace(",", " ").split():
                     self.record_binding(scope, name, loc)
         return self.check_py("3", "nonlocal statement", original, loc, tokens, syntax_regex=compile_regex(r"nonlocal\b"))
-
-    def star_assign_item_check(self, original, loc, tokens):
-        """Check for Python 3 starred assignment."""
-        return self.check_py("3", "starred assignment (prefix the assignment or for loop with 'match' for universal code)", original, loc, tokens, syntax_regex=compile_regex(r"\*\s*\w+(?![\w.(\[])"))
 
     def star_sep_check(self, original, loc, tokens):
         """Check for Python 3 keyword-only argument separator."""

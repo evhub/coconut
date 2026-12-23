@@ -1,0 +1,211 @@
+"""Tests that the syntax that only newer Python versions have works, and does what it does there, on every target."""
+
+import typing
+
+from .util import assert_raises
+
+
+class LoggedIter:
+    """An iterable that logs everything that's done with it."""
+    def __init__(self, log, name, items):
+        self.log = log
+        self.name = name
+        self.items = items
+    def __iter__(self):
+        self.log.append("iter " + self.name)
+        for item in self.items:
+            self.log.append(self.name + " next")
+            yield item
+
+class LoggedTargets:
+    """An object that logs everything that's assigned to it."""
+    def __init__(self, log):
+        self.__dict__["log"] = log
+    def __setattr__(self, name, value):
+        self.log.append((name, value))
+    def __setitem__(self, index, value):
+        self.log.append((index, value))
+
+class LoggedContext:
+    """A context manager that logs when it's entered and exited, and suppresses errors."""
+    def __init__(self, log, value):
+        self.log = log
+        self.value = value
+    def __enter__(self):
+        self.log.append(("enter", self.value))
+        return self.value
+    def __exit__(self, exc_type, *_):
+        self.log.append(("exit", self.value, exc_type))
+        return True
+
+class StarredInClass:
+    rows = [(1, 2, 3), (4, 5)]
+    a, *b = rows[0]
+    for c, *d in rows:
+        pass
+    firsts = [first for first, *_ in rows]
+
+
+def starred_assignment_test() -> bool:
+    a, *b = 1,
+    assert (a, b) == (1, [])
+    a, *b = "abc"
+    assert (a, b) == ("a", ["b", "c"])
+    *a, b = range(3)
+    assert (a, b) == ([0, 1], 2)
+    a, *b, c = (n for n in range(5))
+    assert (a, b, c) == (0, [1, 2, 3], 4)
+    *a, = (1, 2)
+    assert a == [1, 2]
+    [*a] = {"k": 1}
+    assert a == ["k"]
+    [a, b, *c] = [1, 2]
+    assert (a, b, c) == (1, 2, [])
+
+    # nested
+    (a, (b, *c)), *d, e = (1, "xyz"), 2, 3, 4
+    assert (a, b, c, d, e) == (1, "x", ["y", "z"], [2, 3], 4)
+    (a, *b), c = [1, 2], 3
+    assert (a, b, c) == (1, [2], 3)
+    ((a, *b)), c = [1, 2], 3
+    assert (a, b, c) == (1, [2], 3)
+    *(a, b), c = 1, 2, 3
+    assert (a, b, c) == (1, 2, 3)
+    *[a, *b], c = 1, 2, 3, 4
+    assert (a, b, c) == (1, [2, 3], 4)
+    *(), a = 1,
+    assert a == 1
+
+    # several targets, attributes, and indices
+    a, *b = c = *d, e = [1, 2, 3]
+    assert (a, b, c, d, e) == (1, [2, 3], [1, 2, 3], [1, 2], 3)
+    x = [0, 0, 0, 0]
+    x[0], *x[1], (x[2]) = 1, 2, 3, 4
+    assert x == [1, [2, 3], 4, 0]
+    (x[0:2]), *x[(0,)[0]] = [5, 6], 7
+    assert x == [[7], 6, 4, 0]
+
+    # everything happens in the same order as in Python
+    log: list = []
+    o: typing.Any = LoggedTargets(log)
+    o.a, (o.b, *o.c), o[0], *o["d"] = o.e = LoggedIter(log, "outer", [1, LoggedIter(log, "inner", [2, 3]), 4, 5])
+    assert log[:7] == ["iter outer"] + ["outer next"] * 4 + [("a", 1), "iter inner"]
+    assert log[7:-1] == ["inner next"] * 2 + [("b", 2), ("c", [3]), (0, 4), ("d", [5])]
+    assert log[-1][0] == "e"
+
+    def assign_too_few():
+        a, *b, c = [1]
+    assert_raises(assign_too_few, ValueError, err_has="not enough values to unpack (expected at least 2, got 1)")
+    def assign_uniterable():
+        a, *b = 1  # type: ignore
+    assert_raises(assign_uniterable, TypeError)
+    log = []
+    o = LoggedTargets(log)
+    def assign_nested_too_few():
+        o.a, (o.b, *o.c), o.d = 1, [], 2
+    assert_raises(assign_nested_too_few, ValueError)
+    assert log == [("a", 1)]
+    def assign_nested_too_many():
+        (a, *b), c = [1], 2, 3  # type: ignore
+    assert_raises(assign_nested_too_many, ValueError)
+
+    # in functions, generators, and classes
+    f = def xs -> (first, *rest) = xs; (rest, first)
+    assert f("abc") == (["b", "c"], "a")
+    def gen():
+        a, *b = yield 1
+        yield b, a
+    g = gen()
+    assert next(g) == 1
+    assert g.send("xyz") == (["y", "z"], "x")
+    assert (StarredInClass.a, StarredInClass.b) == (1, [2, 3])
+    assert (StarredInClass.c, StarredInClass.d) == (4, [5])
+    assert StarredInClass.firsts == [1, 4]
+
+    # with match expressions and where statements
+    a, *b = match log:
+        case [_] = (1, 2, 3)
+        case _ = (4, 5)
+    assert (a, b) == (1, [2, 3])
+    a, *b = where:
+        y = 5
+        y, y + 1
+    assert (a, b) == (5, [6])
+    a, *b = z, z where:
+        z = "z"
+    assert (a, b) == ("z", ["z"])
+    return True
+
+
+def starred_loop_test() -> bool:
+    got = []
+    for a, *b in [(1, 2, 3), "xyz"]:
+        got.append((a, b))
+    else:
+        got.append((None, []))
+    assert got == [(1, [2, 3]), ("x", ["y", "z"]), (None, [])]
+    got = []
+    for i, (*a, b) in enumerate(["xyz", "w"]):
+        if i:
+            break
+        got.append((a, b))
+    assert got == [(["x", "y"], "z")]
+    for *a, in "xy", "z":
+        pass
+    assert a == ["z"]
+
+    # nothing is taken from the iterable too early
+    it = iter(["abc", "def"])
+    for a, *b in it:
+        break
+    assert next(it) == "def"
+    def loop_too_few():
+        for a, *b in [[1], []]:
+            got.append((a, b))
+    got = []
+    assert_raises(loop_too_few, ValueError)
+    assert got == [(1, [])]
+
+    xs = ["abc", "de"]
+    assert [(b, a) for a, *b in xs] == [(["b", "c"], "a"), (["e"], "d")]
+    assert [c for a, *b in xs if a == "a" for c in b] == ["b", "c"]
+    assert [c for x in xs for *_, c in [x]] == ["c", "e"]
+    assert {a for *_, a in xs} == {"c", "e"}
+    assert {a: b for (a, *b) in xs} == {"a": ["b", "c"], "d": ["e"]}
+    assert ((a, b) for a, *b in (xs if xs else [])) |> list == [("a", ["b", "c"]), ("d", ["e"])]
+    assert (| b[0] for _, *b in xs |) |> list == ["b", "e"]
+    assert [*b for _, *b in xs] == ["b", "c", "e"]
+    return True
+
+
+def starred_with_test() -> bool:
+    log: list = []
+    with LoggedContext(log, "abc") as (a, *b):
+        log.append((a, b))
+    assert log == [("enter", "abc"), ("a", ["b", "c"]), ("exit", "abc", None)]
+    log = []
+    with (
+        LoggedContext(log, "ab") as x,
+        LoggedContext(log, x * 2) as [*c, d],
+        LoggedContext(log, d) as e,
+    ):
+        log.append((c, d, e))
+    assert log[:4] == [("enter", "ab"), ("enter", "abab"), ("enter", "b"), (["a", "b", "a"], "b", "b")]
+    assert log[4:] == [("exit", "b", None), ("exit", "abab", None), ("exit", "ab", None)]
+    # (an error in unpacking is an error in the body)
+    log = []
+    with LoggedContext(log, "ab"), LoggedContext(log, "") as (a, *b), LoggedContext(log, 1):
+        assert False
+    assert log == [("enter", "ab"), ("enter", ""), ("exit", "", ValueError), ("exit", "ab", None)]
+    return True
+
+
+def newer_syntax_test() -> bool:
+    assert starred_assignment_test() is True
+    assert starred_loop_test() is True
+    assert starred_with_test() is True
+    return True
+
+
+if __name__ == "__main__":
+    print(newer_syntax_test())

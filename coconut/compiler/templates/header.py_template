@@ -468,6 +468,22 @@ def _coconut_handle_cls_stargs(*args):
     ns = _coconut_py_dict(_coconut.zip(temp_names, args))
     _coconut_exec("class _coconut_cls_stargs_base(" + ", ".join(temp_names) + "): pass", ns)
     return ns["_coconut_cls_stargs_base"]
+def _coconut_unpack(values, before, after, nested=()):
+    """Unpack values for an assignment to starred targets, which Python 2 doesn't have, as in 'a, *b, (c, *d) = values', by giving
+    the number of targets before and after the starred one the values that go in them, and a list of the rest to the starred one.
+
+    nested has the arguments for unpacking what goes in each of the targets that have starred targets in them, which, as in
+    Python, isn't done until the targets before it have been assigned (and before and after are None if none of values's own
+    targets are starred)."""
+    values = _coconut.iter(values)
+    if after is not None:
+        values = _coconut.list(values)
+        rest_end = _coconut.len(values) - after
+        if rest_end < before:
+            raise _coconut.ValueError("not enough values to unpack (expected at least " + _coconut.str(before + after) + ", got " + _coconut.str(_coconut.len(values)) + ")")
+        values[before:rest_end] = [values[before:rest_end]]
+    for i, value in _coconut.enumerate(values):
+        yield _coconut_unpack(value, *nested[i]) if i in nested else value
 def _coconut_parts_hash(parts):{COMMENT.the_hash_that_goes_with_coconut_parts_eq__which_hashes_each_part_exactly_once_so_that_hashing_objects_nested_in_each_other_is_linear}
     hashes = []
     for part in parts:

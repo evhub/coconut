@@ -140,6 +140,7 @@ The suite is also type checked, with Pyright by `make test` and with MyPy by `ma
     - `shadowed_builtins_test.coco` shadows every builtin and Coconut built-in with an object that fails when used, so it catches compiled code that looks one up by name rather than through `_coconut`.
     - `shadowed_tail_calls_test.coco` defines its own functions with the names of built-ins, to test that tail call optimization and tail recursion elimination don't take them for the built-ins.
     - `thread_safety_test.coco` has many threads use the same built-in objects at once. It really runs them in parallel on free-threaded Python, and it doesn't run on WebAssembly.
+    - `newer_syntax_test.coco` tests that syntax that only newer Pythons have is backported to every target.
     - `matches_test.coco`, `except_guard_test.coco`, `frozendict_test.coco`, `sentinel_test.coco`, `lazy_type_alias_test.coco`, and `type_expr_test.coco`.
 - `cocotest/target_<N>/` (`target_2`, `target_3`, `target_35`, `target_36`, `target_38`, `target_311`, `target_314`) is compiled with `--target <N>` and only run on Python versions that support it. Use these folders for syntax that needs a specific target.
 - `cocotest/target_sys/` is compiled with `--target sys`. `builtins_typing_test.coco` checks that the built-in type stubs are precise, so update it along with `__coconut__/__init__.pyi` when you add or change a built-in. `target_sys_test.coco` and `lazy_annotations_test.coco` hold other tests that need `--target sys`.

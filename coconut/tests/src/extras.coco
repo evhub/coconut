@@ -2936,7 +2936,6 @@ found undefined name 'न\u094dx' (use explicit '\\न\u094dx' syntax to bypass)
     # (and so do target errors)
     assert error_span("def f(*, x) = x\n") == (1, "*")
     assert error_span("def f(x, /) = x\n") == (1, "/")
-    assert error_span("a, *b = [1, 2]\n") == (1, "*b")
     assert error_span("print(y := 1)\n") == (1, "y :=")
     assert error_span("def f():\n    x = 1\n    def g():\n        nonlocal x\n") == (4, "nonlocal")
     assert error_span("async def f(xs):\n    async for x in xs:\n        pass\n") == (2, "async for")
@@ -4004,6 +4003,20 @@ found undefined name 'न\u094dx' (use explicit '\\न\u094dx' syntax to bypass)
         assert_raises(-> parse("f = " + kwd_only_lambda), CoconutTargetError, err_has="found Python 3 keyword-only argument")
     assert "lambda *args, **kwargs: args" in parse("f = (*args, **kwargs) => args")
     assert parse("f = match def (*args, y=1) => y")
+    # starred assignment targets get unpacked by a function there, but the ones that aren't valid Python are still errors
+    assert parse("a, *b = c", "lenient") == "a, b = _coconut_unpack(c, 1, 0)"
+    assert parse("for (a, *b), c in d: pass", "lenient") |> .startswith("for (a, b), c in (_coconut_unpack(")
+    assert parse("a, b = c", "lenient") == "a, b = c"
+    assert parse("a[b * c], d = e", "lenient") == "a[b * c], d = e"
+    for bad_target, err_has in (
+        ("a, *b, *c", "multiple starred expressions in assignment"),
+        ("a, (*b, *c)", "multiple starred expressions in assignment"),
+        ("*a", "starred assignment target must be in a list or tuple"),
+        ("(*a), b", "starred assignment target must be in a list or tuple"),
+    ):
+        assert_raises(-> parse(bad_target + " = d"), CoconutSyntaxError, err_has=err_has)
+        assert_raises(-> parse("for " + bad_target + " in d: pass"), CoconutSyntaxError, err_has=err_has)
+        assert_raises(-> parse("[1 for " + bad_target + " in d]"), CoconutSyntaxError, err_has=err_has)
     # (the name of a custom operator's function is the same plain string literal on every target)
     assert '__all__ = ["plus", "_coconut_op_U3c_U2b_U3e"]' in parse('operator <+>\n__all__ = ["plus", (<+>).__name__]\n', "block")
 
