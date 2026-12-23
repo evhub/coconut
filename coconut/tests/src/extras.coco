@@ -1287,6 +1287,13 @@ duplicate data field 'x' (line 1)
     assert_raises(-> parse_with_state("match def f(x, *, x as y, x, y) = x"), CoconutSyntaxError, err_has="duplicate keyword-only pattern-matching function argument 'x'")
     assert_raises(-> parse_with_state("f(x = 1, 2)"), CoconutSyntaxError, err_has="positional arguments must come before keyword arguments")
     assert_raises(-> parse_with_state("match {==k: x, ==k: y} in d: pass"), CoconutSyntaxError, err_has="duplicate key")
+    for dup_keys, dup_err in (
+        ("1: x, 1.0: y", "duplicate key '1.0' in dictionary pattern (it's equal to '1')"),
+        ("0: x, 'a': y, ==False: z", "duplicate key 'False' in dictionary pattern (it's equal to '0')"),
+        (r"'\x61': x, 'a': y", "duplicate key ''a'' in dictionary pattern (it's equal to ''\\x61'')"),
+    ):
+        assert_raises(-> parse_with_state("match {" + dup_keys + "} in d: pass"), CoconutSyntaxError, err_has=dup_err)
+    assert parse_with_state("match {'a': x, b'a': y, 1: z, '1': w, 1.5: v} in d: pass")
     # (which is only because of what looks like a keyword argument in the block of a lambda that isn't a statement lambda, or not)
     for lambda_params, call_start, call_end in (
         ("(y) ", "f(\n", "    3)"),
