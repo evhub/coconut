@@ -1686,6 +1686,8 @@ As with anything else in a type annotation or `type` statement, the protocols ca
 
 Though Python doesn't let a class inherit from a type alias, which is what `&:` needs, a name defined in a `type` statement can be used with `&:` too, as in `type HasAdd = (+)` followed by `HasAdd &: X`, but only if the `type` statement is before it, at the top level of the same file, and doesn't have any type parameters.
 
+Each `&:` makes a `Protocol` of its own, which usually makes no difference, since type checkers compare protocols by what's in them. Pyright does need the types of mutable attributes to be exactly the same, however, so for an attribute of a `Protocol` and of a class that implements it, define the type once in a `type` statement (e.g. `type CanAddAndSub = (+) &: (-)`) and use that for both.
+
 See Coconut's [enhanced type annotation](#enhanced-type-annotation) for more information on how Coconut handles type annotations more generally.
 
 ##### Example
