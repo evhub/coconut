@@ -2652,6 +2652,34 @@ z = Sub().nope  # ERR
 w: str = Gen[int]().get(1)  # ERR
 '''
 
+imported_bases_defs_snip = """
+from typing import NamedTuple, TypedDict
+class HasX(TypedDict):
+    x: int
+class Point(NamedTuple):
+    x: int
+class Plain:
+    x: int = 1
+"""
+
+# (type checkers only allow annotations in the bodies of classes that inherit from a TypedDict, wherever that's from)
+imported_bases_snip = """
+from imported_bases_defs import HasX, Point, Plain
+class HasY(HasX):
+    y: int
+class HasZ[T](HasY, total=False):
+    z: T
+class SubPoint(Point):
+    y: int = 2
+class SubPlain(Plain):
+    y: int = 2
+xy: HasX = HasY(x=1, y=2)
+xyz: HasZ[str] = HasZ(x=1, y=2, z="a")
+no_y = HasY(x=1)  # ERR
+wrong_x = HasY(x="a", y=2)  # ERR
+total: int = xyz["x"] + SubPoint(1).y + SubPlain().x
+"""
+
 # (what Coconut generates in the body of a class isn't a member of it for type checkers, so a class implements a Protocol
 #  whenever it has what the Protocol's source says that it does)
 protocol_members_snip = '''
@@ -5973,6 +6001,29 @@ class TestShell(unittest.TestCase):
                         assert error_lines == expected_errors, (target_args, checker_args, error_lines, expected_errors, output)
             finally:
                 shutil.rmtree(protocols_dir)
+
+        def test_imported_bases_type_check(self):
+            imported_bases_dir = tempfile.mkdtemp()
+            try:
+                with open(os.path.join(imported_bases_dir, "imported_bases_defs.py"), "w") as defs_file:
+                    defs_file.write(imported_bases_defs_snip)
+                imported_bases_coco = os.path.join(imported_bases_dir, "imported_bases_test.coco")
+                with open(imported_bases_coco, "w") as imported_bases_file:
+                    imported_bases_file.write(imported_bases_snip)
+                expected_errors = set(i + 1 for i, line in enumerate(imported_bases_snip.splitlines()) if "# ERR" in line)
+                for target in ("3.8", "sys"):
+                    # (MyPy's --strict says when a type: ignore is unused)
+                    for checker_args in (["--pyright"], ["--mypy", "--strict", "--cache-dir", os.path.join(imported_bases_dir, ".mypy_cache")]):
+                        stdout, stderr, retcode = call_output(
+                            ["coconut", imported_bases_coco, "--force", "--no-cache", "--target", target] + checker_args,
+                            color=False,
+                        )
+                        output = "".join(stdout + stderr)
+                        error_lines = set(int(ln) for ln in re.findall(r"imported_bases_test\.coco:([0-9]+): error:", output))
+                        assert error_lines == expected_errors, (target, checker_args, error_lines, expected_errors, output)
+                        assert "unused-ignore" not in output, (target, checker_args, output)
+            finally:
+                shutil.rmtree(imported_bases_dir)
 
         def test_generic_data_type_checks(self):
             generic_data_dir = tempfile.mkdtemp()

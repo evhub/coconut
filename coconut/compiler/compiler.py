@@ -1143,8 +1143,6 @@ class Compiler(Grammar, CompilerSettings):
         # names of the classes defined so far (including data types and the base classes of unions) whose instances are known
         #  not to have a __dict__, to warn about data types that use functools.cached_property, which needs one
         self.no_dict_class_names = {"object", "_coconut.union_base", "_coconut.union_variant", "_coconut.typing.Generic"}
-        # names of the classes defined so far that inherit from TypedDict, which type checkers limit the bodies of
-        self.typed_dict_names = set()
         # numbers of fields of the data types defined so far that are plain tuples of them (or None for the base classes that
         #  they can have), for read_known_data_fields
         self.plain_data_types = dict.fromkeys(("object", "_coconut.union_base", "_coconut.union_variant", "_coconut.typing.Generic"))
@@ -6902,7 +6900,7 @@ if TYPE_CHECKING:
                         class_code = class_header + "\n" + "".join(out[start:])
                         out += [
                             self.runtime_class_stmt(
-                                class_header,
+                                class_header.partition("(")[2],
                                 "_coconut.hide_temp_vars(_coconut.locals())",
                                 self.wrap_line_number(self.last_ln_in(class_code, 1, code_lines_only=True)),
                             ), "\n",
@@ -8985,23 +8983,19 @@ if TYPE_CHECKING:
         lazy_annotate_stmt = self.runtime_class_stmt(classlist_code, lazy_annotate_call, last_ln_marker)
         return add_stmt_to_end_of_block(body, lazy_annotate_stmt + "\n" + back_to_last_ln)
 
-    # (without a base class's subscript, and not for a keyword argument)
-    base_class_name_regex = lazy_compile_regex(r"(?:^|[(,])\s*([\w.]+)\s*(?=[\[,)]|$)")
+    # a name in what a class inherits from that isn't one of Coconut's
+    base_class_name_regex = lazy_compile_regex(r"(?<![\w.])(?!_coconut|object\b)[^\W\d]")
 
     def runtime_class_stmt(self, classlist_code, stmt, ln_marker):
         """Get the code to run the given simple statement in the body of a class with the given bases without type checkers
         seeing it."""
-        # type checkers don't need to see this, but they don't allow any statements other than
-        #  annotations in TypedDict and NamedTuple class bodies, or in those of classes that inherit from a TypedDict (while
-        #  ones that inherit from a NamedTuple class are ordinary classes), so those need a type: ignore too
-        #  (which some versions of MyPy only respect on the first line of a multi-line if)
-        if (
-            "TypedDict" in classlist_code
-            or "NamedTuple" in classlist_code
-            or self.typed_dict_names and not self.typed_dict_names.isdisjoint(self.base_class_name_regex.findall(classlist_code))
-        ):
+        # type checkers don't allow any statements other than annotations in the bodies of classes that inherit from a TypedDict
+        #  or directly from NamedTuple, even ones that they don't otherwise look at, and since any base class that comes from
+        #  somewhere else could be a TypedDict, all classes that have base classes need a type: ignore, which other ones than
+        #  those don't use (it's on the first line of a multi-line if since MyPy doesn't respect it on a one-line one)
+        if self.base_class_name_regex.search(classlist_code):
             return (
-                "if not TYPE_CHECKING: " + self.type_ignore_comment() + ln_marker + "\n"
+                "if not TYPE_CHECKING:" + self.wrap_comment(" type: ignore[misc, unused-ignore]") + ln_marker + "\n"
                 + openindent + stmt + ln_marker + closeindent
             )
         return "if not TYPE_CHECKING: " + stmt + ln_marker
@@ -9124,10 +9118,6 @@ if TYPE_CHECKING:
         )
         self.note_if_no_dict(class_name, known_bases, self.with_raw_funcdefs(body) if has_slots else "", has_slots)
         self.note_if_class(class_name, known_bases, decorators)
-        if any("TypedDict" in base or base.split("[")[0].strip() in self.typed_dict_names for base in pos_args):
-            self.typed_dict_names.add(class_name)
-        else:
-            self.typed_dict_names.discard(class_name)
 
         joined_bases = ", ".join(base_classes)
         if lazy_get_func + "(" in joined_bases:
