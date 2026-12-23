@@ -128,6 +128,8 @@ def box_to_list[T](box: Box[T]) -> Box[List[T]] = fmap(x -> [x], box)
 def box_to_pair[T, U](box: Box[int], other: U, func: int -> T) -> Box[(T; U)] = fmap(x -> (func(x), other), box)
 def box_to_str[T](box: Box[T]) -> Box[str] = fmap(str, box)
 def box_to_lens[T](box: Box[List[T]]) -> Box[int] = fmap(xs -> len(xs), box)
+# (which MyPy gives an Expected[Any] that it doesn't take to be an Expected[int] if several overloads of fmap take an Expected)
+def expected_to_len(exp: Expected[str]) -> Expected[int] = exp |> fmap$(s -> len(s))
 class BoxMapper[T]:
     def __init__(self, box: Box[T]) -> None:
         self.box = box
@@ -170,6 +172,28 @@ class InClass:
 def some_opt(x: int) -> Opt[int] = Som(x)
 def some_res(x: int) -> InClass.Res[int] = InClass.Good(x)
 def unwrap_opt[T](opt: Opt[T]) -> T = opt.unwrap()
+# (Pyright could give types that refer to K and V that it didn't see as the same as the ones here for methods that both take and give
+#  them of a union with a variant that has a field of the union's own type)
+union KeyTree[K, V]:
+    data KeyLeaf()
+    data KeyBranch(left: "KeyTree[K, V]", key: K, value: V)
+    with:
+        def find(self, key: K) -> V? = match self:
+            case KeyLeaf() = None
+            case KeyBranch(left, k, _) if k != key = left.find(key)
+            case KeyBranch(_, _, value) = value
+        def first(self) -> V?:
+            # (which knows the variants' fields, as after the union, so that type checkers narrow what this matches)
+            if self matches KeyBranch(_, _, _):
+                return self.value
+            return None
+        yield def pairs(self) -> (K; V)$[]:
+            match self:
+                case KeyBranch(left, key, value):
+                    yield (key, value)
+                    yield from left.pairs()
+                case KeyLeaf():
+                    pass
 
 # (MyPy with --allow-redefinition shouldn't see every argument of a method that takes its class first as maybe being the class)
 class MatchClassMethods:
@@ -318,6 +342,17 @@ def fig_width(fig: Fig, other: Fig?) -> int:
         assert_type(fig, Rect)
     Circ(_) = other
     return width + fig.h + other.r
+
+# (including in a guard, which only runs once the pattern has matched)
+def is_wide(fig: Fig) -> bool = match fig:
+    case Rect(_, _) if fig.w > fig.h = True
+    case _ = False
+
+# a pattern that takes everything in a dictionary gives its type
+def copy_dict(obj: Dict[str, int]) -> Dict[str, int]:
+    match {**rest} in obj:
+        return rest
+    return {}
 
 def total_width(figs: List[Fig?]) -> int:
     """What the cases that leave the match early match is excluded after it, and what the others assign is included."""
@@ -974,6 +1009,7 @@ def fmap_typing_test() -> bool:
     assert fmap(inc, array.array("i", [1])) `isinstance` array.array
     assert fmap(inc, Vec2(1, 2)) == Vec2(2, 3)
     assert fmap(inc, Expected(1)) == Expected(2)
+    assert expected_to_len(Expected("ab")) == Expected(2)
     assert fmap(show, m{1, 1}) == m{"1", "1"}
     assert fmap(show, Box(1)).item == "1"
     str_box: Box[str] = fmap(str, Box(1))
@@ -1023,10 +1059,18 @@ def union_typing_test() -> bool:
         assert_type(Som("a").unwrap(), str)
         assert_type(unwrap_opt(some_opt(1)), int)
         assert_type(some_res(1).or_raise(), int)
+        def key_tree_types(tree: KeyTree[str, int]) -> None:
+            assert_type(tree.find("a"), Optional[int])
+            assert_type(tree.first(), Optional[int])
+            assert_type(tree.pairs(), Iterable[Tuple[str, int]])
     assert some_opt(1).unwrap() == 1 == some_opt(1).also_unwrap()
     assert some_opt(1).then(x -> Som(str(x))).unwrap() == "1"
     assert unwrap_opt(some_opt(1)) == 1
     assert some_res(1).or_raise() == 1
+    tree: KeyTree[str, int] = KeyBranch(KeyBranch(KeyLeaf(), "a", 1), "b", 2)
+    assert tree.find("a") == 1 and tree.find("c") is None
+    assert tree.first() == 2
+    assert tree.pairs() |> list == [("b", 2), ("a", 1)]
     return True
 
 
@@ -1067,6 +1111,8 @@ def match_narrowing_test() -> bool:
     else:
         assert False
     assert total_width([Circ(2), None, Rect(3, 1), Dot()]) == 108
+    assert [is_wide(fig) for fig in (Rect(2, 1), Rect(1, 2), Circ(1))] == [True, False, False]
+    assert copy_dict({"a": 1}) == {"a": 1}
     assert first_width((Circ(2), 0)) == 2 == first_width((Rect(2, 3), 0)) == first_width((Dot(), 2))
     return True
 
@@ -1098,6 +1144,14 @@ def expected_typing_test() -> bool:
         assert_type(good.result_or("s"), Union[int, str])
         assert_type(safe_call(safe_div, 1, 0), Expected[float])
         assert_type(safe_call(int, "11", base=2), Expected[int])
+        # (a partial application of safe_call is a function of however many arguments, for and_then or map)
+        shown_exp: Expected[str] = good.and_then(safe_call$(show))
+        inc_exp: Expected[int] = good.and_then(safe_call$(.+1))
+        div_exp: Expected[float] = good.and_then(safe_call$(safe_div, 1))
+        parsed_exp: Expected[int] = Expected("1").and_then(safe_call$(int))
+        parsed_exps: List[Expected[int]] = ["1", "a"] |> map$(safe_call$(int)) |> list
+        safe_call_func2: (int -> int, int) -> Expected[int] = safe_call
+        safe_call_func1: (() -> int) -> Expected[int] = safe_call
         # Expected is covariant, and Expected(error=...) works as any Expected
         float_exp: Expected[float] = good
         int_exp: Expected[int] = bad
@@ -1110,7 +1164,7 @@ def expected_typing_test() -> bool:
         good.expect_error(ValueError())  # type: ignore[arg-type]
         good.handle(ValueError, to_upper)  # type: ignore[arg-type]
         str_exp: Expected[str] = good  # type: ignore[assignment]
-        safe_call(safe_div, 1)  # type: ignore[call-arg]
+        safe_call(safe_div, 1)  # type: ignore[arg-type]
         safe_call(safe_div, 1, "0")  # type: ignore[arg-type]
         def unwrap_err() -> None:
             assert_type(bad.unwrap(), NoReturn)
@@ -1130,6 +1184,8 @@ def expected_typing_test() -> bool:
     assert bad.result_or("default") == "default"
     assert safe_call(safe_div, 1, 0).error `isinstance` ZeroDivisionError
     assert safe_call(int, "11", base=2) == Expected(3)
+    assert good.and_then(safe_call$(show)) == Expected("1")
+    assert Expected("a").and_then(safe_call$(int)).error `isinstance` ValueError
     return True
 
 

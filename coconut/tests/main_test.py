@@ -4948,6 +4948,9 @@ class TestShell(unittest.TestCase):
                     check_errors=False,
                     expect_retcode=1,
                 )
+                # (and --strict doesn't want a file on its own to be in a package just because type checking it needs package mode)
+                stdout, stderr, retcode = call_output(["coconut", pyright_coco, "--pyright", "--strict"], color=False)
+                assert retcode == 1 and "missing __init__" not in "".join(stdout + stderr), (stdout, stderr)
             finally:
                 shutil.rmtree(pyright_dir)
 

@@ -725,6 +725,8 @@ class Command(object):
                 package=package,
                 run=run,
                 force=args.force,
+                # (a file on its own that only gets compiled in package mode for type checking doesn't have to be in a package)
+                in_package=args.package or not os.path.isfile(processed_source),
             ),
         ]
         return main_compilation_tasks, extra_compilation_tasks
@@ -887,13 +889,13 @@ class Command(object):
         self.compile(filepath, destpath, package, force=force, **kwargs)
         return destpath
 
-    def compile(self, codepath, destpath=None, package=False, run=False, force=False, show_unchanged=True, handling_exceptions_kwargs={}, callback=None):
+    def compile(self, codepath, destpath=None, package=False, run=False, force=False, show_unchanged=True, handling_exceptions_kwargs={}, callback=None, in_package=True):
         """Compile a source Coconut file to a destination Python file."""
         with univ_open(codepath, "r") as opened:
             code = opened.read()
 
         # the package level is needed even when not writing (e.g. with --no-write)
-        package_level = self.get_package_level(codepath) if package is True else -1
+        package_level = self.get_package_level(codepath, in_package) if package is True else -1
         if destpath is not None:
             destpath = fixpath(destpath)
             destdir = os.path.dirname(destpath)
@@ -946,8 +948,8 @@ class Command(object):
             else:
                 raise CoconutInternalException("invalid value for package", package)
 
-    def get_package_level(self, codepath):
-        """Get the relative level to the base directory of the package."""
+    def get_package_level(self, codepath, in_package=True):
+        """Get the relative level to the base directory of the package (which there has to be one of if in_package)."""
         package_level = -1
         check_dir = os.path.dirname(os.path.abspath(codepath))
         while check_dir:
@@ -963,7 +965,7 @@ class Command(object):
             else:
                 break
         if package_level < 0:
-            if self.settings.strict:
+            if self.settings.strict and in_package:
                 logger.warn("missing __init__" + code_exts[0] + " in package", check_dir, extra="remove --strict to dismiss")
             package_level = 0
         return package_level
