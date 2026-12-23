@@ -220,9 +220,9 @@ class Scope(object):
 
 class NameUse(object):
     """A use of a name that might be one of the variables being renamed."""
-    __slots__ = ("tok", "name", "scope", "num", "kind", "last_tok")
+    __slots__ = ("tok", "name", "scope", "num", "kind", "other_tok")
 
-    def __init__(self, tok, name, scope, num, kind, last_tok=None):
+    def __init__(self, tok, name, scope, num, kind, other_tok=None):
         self.tok = tok
         self.name = name
         self.scope = scope
@@ -231,11 +231,13 @@ class NameUse(object):
         # - "name"
         # - "import": what's imported by an import without an as ('import name' or 'from module import name')
         # - "import_parts": the first part of what's imported by an import of a submodule ('import name.submodule', where
-        #    last_tok is that last part)
+        #    other_tok is that last part)
+        # - "definition": the name of a function or class in its definition (where other_tok is what that starts with, after
+        #    any decorators), unless only type checkers see it
         # - "string": a name in a string that Coconut made
         # - "annotation": a name in an annotation
         self.kind = kind
-        self.last_tok = last_tok
+        self.other_tok = other_tok
 
 
 class Renamer(object):
@@ -247,6 +249,8 @@ class Renamer(object):
 
     # whether what's being gone through is the statement of a where statement
     in_main_stmt = False
+    # whether the functions and classes that get renamed keep their __name__
+    keep_def_names = False
 
     def __init__(self, comp, names, in_module=False, in_class=False):
         self.comp = comp
@@ -269,12 +273,12 @@ class Renamer(object):
         walker.code(scope)
         return walker.all_toks
 
-    def add_use(self, tok, scope, kind="name", name=None, last_tok=None):
+    def add_use(self, tok, scope, kind="name", name=None, other_tok=None):
         """Add a use in the given scope of the name that the given token is, unless it's not one of the names to look for."""
         if name is None:
             name = tok.text
         if self.names is None or name in self.names:
-            self.uses.append(NameUse(tok, name, scope, len(self.uses), kind, last_tok))
+            self.uses.append(NameUse(tok, name, scope, len(self.uses), kind, other_tok))
 
     def add_binding(self, tok, scope, name=None, for_type_checkers=False, **kwargs):
         """Add a use of a name that binds it in the given scope (see add_use), where for_type_checkers is whether only type
@@ -338,9 +342,13 @@ class Renamer(object):
                 use.tok.text += " as " + new_name
             elif use.kind == "import_parts":
                 # (importing the submodule under a name of its own keeps that from binding the original name)
-                use.last_tok.text += " as " + self.comp.get_temp_var("import") + ", " + use.name + " as " + new_name
+                use.other_tok.text += " as " + self.comp.get_temp_var("import") + ", " + use.name + " as " + new_name
             elif use.kind == "string":
                 use.tok.text = '"' + new_name + '"'
+            elif use.kind == "definition" and self.keep_def_names:
+                use.tok.text = new_name
+                # (this has to be the innermost decorator, so that the others see the right name)
+                use.other_tok.text = '@_coconut.class_named(_coconut_py_str("' + use.name + '"))\n' + use.other_tok.text
             else:
                 use.tok.text = new_name
 
@@ -432,6 +440,7 @@ class PatternRenamer(Renamer):
 class CaseRenamer(Renamer):
     """Renames the variables of the cases of a case def, which are all in one function, so that each case only has the ones
     that it binds itself, as it would if it were a function of its own."""
+    keep_def_names = True
 
     def rename(self, cases, get_new_name):
         """Rename each name that one of the given compiled cases binds and another one uses without binding it to what
@@ -699,6 +708,13 @@ class CodeWalker(object):
             renamer.assigned_by_stmt.setdefault(tok.text, len(renamer.uses))
         return i + 1
 
+    def bind_definition(self, i, scope):
+        """Go through the name at i, which is that of a function or class in its definition, which is in the given scope."""
+        if i < self.type_checking_end:
+            return self.bind(i, scope)
+        start = i - 2 if self.toks[i - 2].text == "async" else i - 1
+        return self.bind(i, scope, kind="definition", other_tok=self.toks[start])
+
     def unmark_target(self, tok):
         """If the given token is a name with where_target_prefix, remove that and return True."""
         if tok.text.startswith(where_target_prefix):
@@ -884,7 +900,7 @@ class CodeWalker(object):
                 if i + 1 == item_end:
                     self.bind(i, scope, kind="import")
                 elif not from_module:
-                    self.bind(i, scope, kind="import_parts", last_tok=toks[item_end - 1])
+                    self.bind(i, scope, kind="import_parts", other_tok=toks[item_end - 1])
             i = item_end + 1
         return end
 
@@ -936,7 +952,7 @@ class CodeWalker(object):
             i = close + 1
         if toks[i].text == "->":
             i = self.expr(i + 1, self.find_line_end(i, end), outer_scope, stops=(":",), in_annotation=True)
-        self.bind(name_ind, def_scope)
+        self.bind_definition(name_ind, def_scope)
         return self.body(i + 1, end, inner_scope)
 
     def classdef(self, i, end, scope):
@@ -948,7 +964,7 @@ class CodeWalker(object):
             self.brackets(i, outer_scope)
             i = self.after(i)
         i = self.body(i + 1, end, Scope("class", outer_scope))
-        self.bind(name_ind, scope)
+        self.bind_definition(name_ind, scope)
         return i
 
     def type_params(self, i, scope):

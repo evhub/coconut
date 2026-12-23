@@ -2485,6 +2485,16 @@ found undefined name 'न\u094dx' (use explicit '\\न\u094dx' syntax to bypass)
     for default_lambda in ("def (a=x) => a", "match def (a=x) => a", "def (a=(def (b=x) => b)()) => a"):
         assert parse(f"xs = [1]\nprint([({default_lambda})() for x in xs], (x => ({default_lambda})())(1), [f'{{({default_lambda})()}}' for x in xs])\n")
         assert_raises(-> parse(f"xs = [1]\nprint([({default_lambda})() for y in xs])\n"), CoconutStyleError, err_has="undefined name 'x'")
+    # (and an assignment expression in the default of any function's parameter assigns to a variable outside of the function)
+    setup(line_numbers=False, strict=True, target="3.8")
+    for with_default in ("def f(x=(y := 1), z=y) = (x, z)", "async def f(x: int=(y := 1)): return x", "f = def (x=[y := 1, y]) => x", "f = (def (x=(def (z=(y := 1)) => z)) => x)"):
+        assert parse(f"{with_default}\nprint(f, y)\n")
+        assert parse(f"def g():\n    {with_default}\n    return (f, y)\n")
+        assert_raises(-> parse(f"def g():\n    {with_default}\n    return f\nprint(y)\n"), CoconutStyleError, err_has="undefined name 'y'")
+    assert_raises(-> parse("def f(x):\n    print(y := x)\nprint(f, y)\n"), CoconutStyleError, err_has="undefined name 'y'")
+    #  (which can't use its other parameters)
+    assert_raises(-> parse("def f(x, y=x) = (x, y)\n"), CoconutStyleError, err_has="undefined name 'x'")
+    setup(line_numbers=False, strict=True)
     # names assigned under a global declaration in a function are module-level names
     assert parse(d"""
     def get() = _cache
@@ -5228,6 +5238,23 @@ x = _coconut_where_a_0, _coconut_where_b_0, _coconut_where_c_0""" in where_submo
         y = z = 2""", "sys")
     assert "_coconut_case_x_0" in case_scopes_compiled and "return (x, _coconut_case_y_0)" in case_scopes_compiled, case_scopes_compiled
     assert case_scopes_compiled.count("    global y\n") == 1 == case_scopes_compiled.count("    global z\n"), case_scopes_compiled
+    # (only the functions and classes whose names are changed have to be given their real ones, and before any decorator sees them)
+    case_defs = """case def f:
+    case(0):
+        @dec
+        async def g() = 1
+        class A
+        def h() = 1
+        return (g, A, h)
+    case(1) = """
+    assert "class_named" not in parse(case_defs + "1", "sys")
+    case_defs_compiled = parse(case_defs + "(g, A)", "sys")
+    assert """@dec
+            @_coconut.class_named(_coconut_py_str("g"))
+            async def _coconut_case_g_0():""" in case_defs_compiled, case_defs_compiled
+    assert """@_coconut.class_named(_coconut_py_str("A"))
+            class _coconut_case_A_0""" in case_defs_compiled, case_defs_compiled
+    assert case_defs_compiled.count("class_named") == 2 and " def h():" in case_defs_compiled, case_defs_compiled
     # (in Python 2, the variables of a list comprehension are those of the function that it's in)
     case_comps = """case def f:
     case(0) = x
@@ -5923,8 +5950,47 @@ def f[T](x):
     assert "found statement lambda in a call's arguments with ', sep = ...' after it; the comma is inside the lambda, making that part of an assignment in the lambda's body, rather than a keyword argument to the call (wrap the lambda in parentheses)" in collected[0].bare_message, collected
     assert "with ', end = ...' after it" in collected[1].bare_message, collected
     with collect_warnings() as collected:
-        parse("f = print\nxs = [1, 2]\nf((def (x) => x, 3))\nf(def (x) => (x, 3))\nf((def (x) => x), 3, sep='')\nf(def (x) => (a, b) => a + b + x)\nf(def (x) => assert x, 'msg')\nf(def (x) => xs[0], xs[1] = x, x)\nf(def (x) => y, z = x, x; y + z)\nf(def (x) => x for y, z in [xs])\ng = def (x) => x, 3\nh = [def (x) => x, 3]\n")
+        parse("f = print\nxs = [1, 2]\nf((def (x) => x, 3))\nf(def (x) => (x, 3))\nf((def (x) => x), 3, sep='')\nf(def (x) => (a, b) => a + b + x)\nf(def (x) => assert x, 'msg')\nf(def (x) => xs[0], xs[1] = x, x)\nf(def (x) => y, z = x, x; y + z)\nf(def (x) => x for y, z in [xs])\ng = def (x) => x, 3\n")
     assert not collected, collected
+    #  (including where the lambda isn't all of the argument, or where the comma looks like it separates something else)
+    for place, separated, lambda_codes in (
+        ("a call's arguments", "the call's arguments", (
+            "f(\n    1,\n    f ..> def ((x, y)) => (y, x),\n)", "f(1 |> def (x) => x, 3)", "f(1 `f` def (x) => x, 3)", "f(1 if f else def (x) => x, 3)",
+            "f(sep=f ..> def (x) => x, 3)", "f(y => def (x) => x, 3)", "f(=> def (x) => x, 3)", "f(def (y) => def (x) => x, 3)",
+            "f(*def (x) => x, 3)", "f(lambda y, z: def (x) => x, 3)", "f$(1 |> def (x) => x, 3)", "[f(f ..> def (x) => x, 3)]", "f'{f(def (x) => x, 3)}'",
+            "@f(f ..> def (x) => x, 3)\ndef g() = 1", "f(def (x) => x, *[3])",
+        )),
+        ("a parameter's default", "the parameters", ("def g(y=def (x) => x, f) = 1", "g = def (y=f ..> def (x) => x, f) => 1", "data G(y=def (x) => x, f)")),
+        ("a tuple", "the tuple's items", (
+            "g = (1, def (x) => x, 3)", "g = 1, f ..> def (x) => x, 3", "def g() = 1, def (x) => x, 3", "f'{1, def (x) => x, 3}'", "g = (y=1, z=def (x) => x,)",
+            "g, h = f ..> def (x) => x, 3", "g, h = def (x) => x, def (y) => y", "g = def (x) => (x, 1),  # comment", "g = (\n    def (x) => x,\n)",
+        )),
+        ("a list", "the list's items", ("g = [def (x) => x, 3]", "g = [1, f ..> def (x) => x,\n]", "g = [f, def (x) => (x, 1), def (y) => y]")),
+        ("a lazy list", "the lazy list's items", ("g = (| def (x) => x, 3 |)", "g = (|1, f ..> def (x) => x, |)")),
+        ("a set", "the set's items", ("g = {def (x) => x, 3}", "g = f{1, f ..> def (x) => x, 3}")),
+        ("a dictionary", "the dictionary's items", ("g = {1: def (x) => x,}", "g = {'a': 1, 'b': f ..> def (x) => x, }")),
+        ("a subscript", "the subscript's items", ("g = [f][def (x) => x, 3]", "g = [f][0, f ..> def (x) => x, 3]", "g = [f]$[f ..> def (x) => x, 3]")),
+    ):
+        for lambda_code in lambda_codes:
+            with collect_warnings() as collected:
+                parse("f = print\n" + lambda_code + "\n")
+            assert [w.bare_message for w in collected if "undefined name" not in w.bare_message] == [
+                f"found statement lambda in {place} with a comma in its last expression; the comma is inside the lambda, making what it returns a tuple, rather than separating {separated} (wrap the lambda in parentheses, or the tuple if a tuple is what's intended)",
+            ], (lambda_code, collected)
+    with collect_warnings() as collected:
+        parse("f = [def (x) => x.y = 1, 3]\ndef g(y=def (x) => x, z=2) = 1\nh = (y=def (x) => x, z=2)\n")
+    assert len(collected) == 3, collected
+    assert "found statement lambda in a list with a comma in its last statement; the comma is inside the lambda, making what it assigns a tuple, rather than" in collected[0].bare_message, collected
+    assert "found statement lambda in a parameter's default with ', z = ...' after it" in collected[1].bare_message and "rather than another parameter (" in collected[1].bare_message, collected
+    assert "found statement lambda in a tuple with ', z = ...' after it" in collected[2].bare_message and "rather than another item (" in collected[2].bare_message, collected
+    for lambda_code in (
+        "g = [f ..> (def (x) => x), 3]", "g = [f ..> def (x) => (x, 3)]", "g = [f, def (x) => {x, 3}[x, 3](x, 3)]", "g = (f ..> def (x) => x, 3)", "g = (def (x) => x, 3)(1)",
+        "g, h = 1, 2; k = def (x) => x, 3", "for g, h in [(1, 2)]: k = f ..> def (x) => x, 3", "def g(y, z) = def (x) => x, y", "g = [def (x) => lambda a, b: a]",
+        "g = [def (x) => a, b = x; a]", "g = [def (x) => assert x, 'msg']", "g = f(1, 2), def (x) => (x, 3)", "g = {1: 2, 3: 4} |> def (x) => x, 3",
+    ):
+        with collect_warnings() as collected:
+            parse("f = print\n" + lambda_code + "\n")
+        assert not collected, (lambda_code, collected)
     #  (or, where it can't be, is where parsing fails)
     for lambda_arg_code, lambda_start in (
         ("xs = [1]\nys = sorted(xs, def (x) => -x, reverse=True)\n", "def (x) =>"),
@@ -5934,8 +6000,13 @@ def f[T](x):
         ("f = print\nf(def -> 1 + 1, sep='')\n", "def ->"),
         ("f = print\nkwargs = {}\nf(async def (x) => x, **kwargs)\n", "async def (x) =>"),
         ("f = print\nf(\n    def (x) => x + 1,\n    sep='',\n)\n", "def (x) =>"),
+        ("f = print\nf(1, f ..> def (x) => x + 1, sep='')\n", "def (x) =>"),
+        ("f = {1: def (x) => x, 2: 3}\n", "def (x) =>"),
+        ("f = {'a': print ..> def (x) => x, 'b': def (y) => y}\n", "def (x) =>"),
+        ("f = {1: def (x) => x, **{}}\n", "def (x) =>"),
     ):
-        assert_raises(-> parse(lambda_arg_code), CoconutParseError, err_has=f"statement lambdas include any commas after them, so one that is followed by another argument has to be wrapped in parentheses (as in '({lambda_start} ...), ...')")
+        after_lambda = "item" if "{1:" in lambda_arg_code or "{'a':" in lambda_arg_code else "argument"
+        assert_raises(-> parse(lambda_arg_code), CoconutParseError, err_has=f"statement lambdas include any commas after them, so one that is followed by another {after_lambda} has to be wrapped in parentheses (as in '({lambda_start} ...), ...')")
     assert_raises(-> parse("xs = [def (x) => x + 1, key=2]\n"), CoconutParseError, err_has="parsing failed")
     #  (and several of them need commas between them, too)
     for lambdas_code, lambda_start in (

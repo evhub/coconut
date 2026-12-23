@@ -12492,11 +12492,11 @@ if TYPE_CHECKING:
         # (what a statement lambda compiles to depends on the lambdas and comprehensions it's in; see loc_in_context)
         name = self.get_temp_var("lambda", self.loc_in_context(loc))
 
-        if len(tokens) == 4:
-            got_kwds, params, stmts_toks, followed_by = tokens
+        if len(tokens) == 5:
+            got_kwds, params, stmts_toks, followed_by, end_loc = tokens
             typedef = None
         else:
-            got_kwds, params, typedef, stmts_toks, followed_by = tokens
+            got_kwds, params, typedef, stmts_toks, followed_by, end_loc = tokens
 
         # since a statement lambda is a def, type checkers can't give its parameters types from where it's passed, as they
         #  can for a lambda (e.g. in xs |> map$(def ((i, x)) => i * x)), and they treat its first parameter as self when it's
@@ -12518,17 +12518,8 @@ if TYPE_CHECKING:
                 self.strict_err_or_warn("found statement lambda followed by comma; this isn't recommended as it can be unclear whether the comma is inside or outside the lambda (just wrap the lambda in parentheses)", original, loc)
             else:
                 internal_assert(followed_by == "", "invalid stmt_lambdef followed_by", followed_by)
-                # (a statement lambda's last statement includes any commas after it, so in f(def (x) => x, y), the lambda
-                #  returns a tuple and is the call's only argument, and in f(def (x) => x, key=y), it assigns to x and key)
-                if len(stmts_toks) == 2 and self.is_call_arg_position(original, loc, allow_parens=False, allow_newlines=True):
-                    has_comma, kwarg_name = self.stmt_lambdef_arg_commas(original, loc)
-                    if kwarg_name is not None:
-                        # (after an expression, parsing fails at the = or **, which gets its own explanation; see
-                        #  parse_errors.stmt_lambda_arg_message)
-                        if "tests" not in stmts_toks and kwarg_name != "**":
-                            self.strict_err_or_warn("found statement lambda in a call's arguments with ', " + kwarg_name + " = ...' after it; the comma is inside the lambda, making that part of an assignment in the lambda's body, rather than a keyword argument to the call (wrap the lambda in parentheses)", original, loc)
-                    elif has_comma and "tests" in stmts_toks:
-                        self.strict_err_or_warn("found statement lambda in a call's arguments with a comma in its last expression; the comma is inside the lambda, making what it returns a tuple, rather than separating the call's arguments (wrap the lambda in parentheses, or the tuple if a tuple is what's intended)", original, loc)
+                if len(stmts_toks) == 2:
+                    self.check_stmt_lambdef_commas(original, loc, int(end_loc), is_expr="tests" in stmts_toks)
 
             is_async = False
             add_kwds = []
@@ -12601,15 +12592,13 @@ if TYPE_CHECKING:
     plain_lambda_param_regex = lazy_compile_regex(r"\s*(?:(?:\*\*?)?[^\W\d]\w*(?:\s*=[\s\S]*)?|\*|/)?\s*\Z")
     python_name_regex = lazy_compile_regex(r"[^\W\d]\w*\Z")
 
-    def is_call_arg_position(self, original, loc, allow_parens=True, allow_newlines=False):
+    def is_call_arg_position(self, original, loc):
         """Determine whether the expression at loc in original is an argument to a call (possibly in parentheses
-        of its own, if allow_parens, and possibly on a new line inside of the call's, if allow_newlines)."""
-        i = self.last_non_space_before(original, loc, skip_newlines=allow_newlines)
+        of its own)."""
+        i = self.last_non_space_before(original, loc)
         while i >= 0 and original[i] == "(":
             if self.is_call_paren(original, i):
                 return True
-            if not allow_parens:
-                return False
             # (parentheses around the expression)
             i = self.last_non_space_before(original, i)
         if i < 0:
@@ -12640,61 +12629,158 @@ if TYPE_CHECKING:
         return False
 
     @staticmethod
-    def last_non_space_before(text, loc, skip_newlines=False):
-        """Get the index of the last character before loc in text that isn't a space or tab
-        (or a new line, if skip_newlines), or -1."""
-        skip = " \t\x0c\n" if skip_newlines else " \t\x0c"
+    def last_non_space_before(text, loc):
+        """Get the index of the last character before loc in text that isn't a space or tab, or -1."""
         i = loc - 1
-        while i >= 0 and text[i] in skip:
+        while i >= 0 and text[i] in " \t\x0c":
             i -= 1
         return i
 
-    # the brackets, and what can come between or after the commas, in a statement lambda that is an argument to a call
-    stmt_lambdef_arg_tokens_regex = lazy_compile_regex(r"[()\[\]{},:;" + openindent + closeindent + r"]|\b(?:lambda|for)\b")
-    # a name and an = after a comma, as in a keyword argument, or a **
-    kwarg_after_regex = lazy_compile_regex(r"\s*(?:([^\W\d]\w*)\s*=(?![=>])|(\*\*))")
+    # what can separate the parts of a statement, the brackets that they can be in, and what starts a lambda (whose parameters
+    #  can only have commas between them that aren't in parentheses in a keyword lambda)
+    separator_regex = lazy_compile_regex(r"[()\[\]{},:;]|(?<![=<>!:])=(?![=>])|\b(?:lambda|" + "\u03bb" + r"|def)\b")
+    # the start of a statement lambda
+    stmt_lambdef_start_regex = lazy_compile_regex(r"\s*:?\s*(?:(?:async|copyclosure|match)\s+)*def\b")
+    # what no statement lambda can have after it, so that parsing fails there, which gets its own explanation if it's because the
+    #  lambda has a comma in it (see parse_errors.stmt_lambda_arg_message)
+    not_after_stmt_lambdef_regex = lazy_compile_regex(r"\s*(?:=(?![=>])|:|\*\*)")
+    # a name and an = after a comma, as in a keyword argument
+    kwarg_after_regex = lazy_compile_regex(r"\s*([^\W\d]\w*)\s*=(?![=>])")
+    # what comes before the parentheses around the parameters of a function or the fields of a data type
+    before_params_regex = lazy_compile_regex(r"\b(?:def|data(?=[ \t\x0c]+[^\W\d]))\b[ \t\x0c]*(?:[\w.]+[ \t\x0c]*(?:\[[^()\n]*\][ \t\x0c]*)?)?\Z")
+    # what comes before the [ of a subscript (or what's in a list, if it's a keyword)
+    before_subscript_regex = lazy_compile_regex(r"(\w+|[)\]}$." + unwrapper + r"])[ \t\x0c]*\Z")
+    lazy_list_start_regex = lazy_compile_regex(r"\(\|(?![)>?]|\*[>?*])")
 
-    def stmt_lambdef_arg_commas(self, original, loc):
-        """For the statement lambda at loc in original, which is an argument to a call and isn't followed by a comma,
-        get whether its last statement has a comma in it that isn't inside of any brackets and the name in the first
-        ', name = ...' in it (or '**' for a ', **...'), if any."""
+    # what a statement lambda with a comma in it can be in, what the comma looks like it separates, and, where that can have
+    #  names, what a name after the comma looks like it's for
+    stmt_lambdef_places = {
+        "call": ("a call's arguments", "the call's arguments", "a keyword argument to the call"),
+        "params": ("a parameter's default", "the parameters", "another parameter"),
+        "tuple": ("a tuple", "the tuple's items", "another item"),
+        "list": ("a list", "the list's items", None),
+        "lazy list": ("a lazy list", "the lazy list's items", None),
+        "set": ("a set", "the set's items", None),
+        "dict": ("a dictionary", "the dictionary's items", None),
+        "subscript": ("a subscript", "the subscript's items", None),
+    }
+
+    def separators(self, text, start, end):
+        """Yield what the separator_regex finds in text[start:end], other than brackets, what's inside of them, and the parameters
+        of lambdas, and where what comes after it starts."""
         depth = 0
         in_lambda_params = 0
-        has_comma = False
-        kwarg_name = None
-        for match in self.stmt_lambdef_arg_tokens_regex.finditer(original, loc):
+        for match in self.separator_regex.finditer(text, start, end):
             tok = match.group()
             if tok in ("(", "[", "{"):
                 depth += 1
             elif tok in (")", "]", "}"):
                 depth -= 1
-                # (the end of the call's arguments)
-                if depth < 0:
-                    break
-            elif tok in (openindent, closeindent):
-                break
             elif depth == 0:
-                # (the lambda is what a generator expression yields; its for clause can have commas of its own)
-                if tok == "for":
-                    break
-                # (only the last statement matters)
-                elif tok == ";":
-                    has_comma = False
-                    kwarg_name = None
-                    in_lambda_params = 0
-                # (the commas in lambda a, b=1: ... separate its parameters)
-                elif tok == "lambda":
+                if tok in ("lambda", "\u03bb"):
                     in_lambda_params += 1
-                elif tok == ":":
-                    if in_lambda_params:
-                        in_lambda_params -= 1
                 elif not in_lambda_params:
+                    yield tok, match.end()
+                elif tok == ":":
+                    in_lambda_params -= 1
+
+    def stmt_lambdef_place(self, original, loc):
+        """Get which of the stmt_lambdef_places the statement lambda at loc in original is in, or None if there's nothing there
+        that shows that it's in one of them."""
+        # find the bracket that it's in, or, if it isn't in one, where the statement that it's in starts
+        depth = 0
+        open_index = start = None
+        for i in range(loc - 1, max(-1, loc - 1 - max_call_arg_lookbehind), -1):
+            c = original[i]
+            if c in ")]}":
+                depth += 1
+            elif c in "([{":
+                if depth == 0:
+                    open_index = i
+                    start = i + 1
+                    break
+                depth -= 1
+            elif depth == 0 and c in (openindent, closeindent, "\n"):
+                if start is None:
+                    start = i + 1
+                if c != "\n":
+                    break
+            if i == 0 and start is None:
+                start = 0
+        if start is None:
+            return None
+
+        bracket = None if open_index is None else original[open_index]
+        before = "" if open_index is None else original[max(0, open_index - max_name_lookbehind):open_index]
+        if bracket == "(":
+            if self.before_params_regex.search(before):
+                return "params"
+            if self.is_call_paren(original, open_index):
+                return "call"
+            if self.lazy_list_start_regex.match(original, open_index):
+                return "lazy list"
+        elif bracket == "[":
+            before_match = self.before_subscript_regex.search(before)
+            return "subscript" if before_match and before_match.group(1) not in keyword_vars else "list"
+        # (a comma before an = is between the things that a tuple gets assigned to)
+        last_separator = None
+        for tok, _ in self.separators(original, start, loc):
+            if tok in (",", ":", ";"):
+                last_separator = tok
+        if bracket == "{":
+            return "dict" if last_separator == ":" else "set"
+        # (in parentheses, a name and an = are the start of a tuple with named items)
+        return "tuple" if last_separator == "," or bracket == "(" and self.kwarg_after_regex.match(original, start) else None
+
+    def check_stmt_lambdef_commas(self, original, loc, end_loc, is_expr):
+        """Warn if the last statement of the statement lambda in original[loc:end_loc], which is just an expression if is_expr, has
+        a comma in it, outside of any brackets, that looks like it separates the lambda from something else, as in
+        'f(def (x) => x, y)', where the lambda returns a tuple and is the only argument, or 'f(def (x) => x, key=y)', where it
+        assigns to x and key."""
+        name_after = None
+        in_value = is_expr
+        # (whether what comes after a comma is nothing or another statement lambda, so that the comma looks like it separates
+        #  the items of a tuple even if there's nothing else that shows that there is one)
+        in_tuple = False
+        has_comma = has_targets = False
+        for tok, i in self.separators(original, self.stmt_lambdef_start_regex.match(original, loc).end(), end_loc):
+            # (any commas after another statement lambda are in that one)
+            if tok == "def":
+                break
+            elif tok == ";":
+                name_after = None
+                in_value = is_expr
+                in_tuple = has_comma = has_targets = False
+            # (assigning to several things, as in a, b = b, a, is what the commas are for)
+            elif tok == "=":
+                in_value = not has_targets
+            elif tok == ",":
+                name_match = None if is_expr else self.kwarg_after_regex.match(original, i)
+                if name_match:
+                    name_after = name_after or name_match.group(1)
+                elif not in_value:
+                    has_targets = True
+                else:
                     has_comma = True
-                    if kwarg_name is None:
-                        kwarg_match = self.kwarg_after_regex.match(original, match.end())
-                        if kwarg_match:
-                            kwarg_name = kwarg_match.group(1) or kwarg_match.group(2)
-        return has_comma, kwarg_name
+                    in_tuple = in_tuple or not original[i:end_loc].strip() or self.stmt_lambdef_start_regex.match(original, i) is not None
+        if name_after is None and not has_comma or self.not_after_stmt_lambdef_regex.match(original, end_loc):
+            return
+        place = self.stmt_lambdef_place(original, loc)
+        if place is None:
+            if not in_tuple:
+                return
+            place = "tuple"
+        where, separated, named = self.stmt_lambdef_places[place]
+        if name_after is not None and named is not None:
+            self.strict_err_or_warn("found statement lambda in " + where + " with ', " + name_after + " = ...' after it; the comma is inside the lambda, making that part of an assignment in the lambda's body, rather than " + named + " (wrap the lambda in parentheses)", original, loc)
+        elif has_comma:
+            self.strict_err_or_warn(
+                "found statement lambda in " + where + " with a comma in its last " + ("expression" if is_expr else "statement")
+                + "; the comma is inside the lambda, making what it " + ("returns" if is_expr else "assigns") + " a tuple, rather than separating "
+                + separated + " (wrap the lambda in parentheses, or the tuple if a tuple is what's intended)",
+                original,
+                loc,
+            )
 
     def is_call_paren(self, text, paren_index):
         """Determine whether the ( at paren_index in text starts the arguments of a call."""
@@ -16097,10 +16183,12 @@ else:
     def param_default_manage(self, original, loc, item):
         """Manage the defaults of a function's parameters, which are evaluated outside of the function."""
         expr_scope = self.parsing_context["expr_scope"].pop()
+        scope = self.parsing_context["scope"].pop()
         try:
             with self.outside_func_manage():
                 yield
         finally:
+            self.parsing_context["scope"].append(scope)
             self.parsing_context["expr_scope"].append(expr_scope)
 
     @contextmanager
