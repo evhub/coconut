@@ -214,6 +214,17 @@ union KeyTree[K, V]:
                 case KeyLeaf():
                     pass
 
+# (at the top level of a module, what a match in a loop does to its names can depend on what it did the last time around, which
+#  Pyright has to be able to work out)
+def checked_sqrt(n: int) -> Expected[float] = Expected(n ** 0.5) if n >= 0 else Expected(error=ValueError(n))
+sqrt_outcomes: list[str] = []
+for sqrt_of in (4, -1):
+    match checked_sqrt(sqrt_of):
+        case Expected(sqrt):
+            sqrt_outcomes.append(str(sqrt))
+        case Expected(error=ValueError() as sqrt_err):
+            sqrt_outcomes.append(str(sqrt_err))
+
 # (type checkers only see the __new__ that a data type's body defines, not the one that Coconut makes too, which it needs for the
 #  defaults of the fields, and for checking the patterns when making an updated copy)
 data ParsedTemp(degrees: float, unit: str = "C"):
@@ -1152,6 +1163,7 @@ def union_typing_test() -> bool:
     assert tree.find("a") == 1 and tree.find("c") is None
     assert tree.first() == 2
     assert tree.pairs() |> list == [("b", 2), ("a", 1)]
+    assert sqrt_outcomes == ["2.0", "-1"]
     temp = ParsedTemp("1.5")
     if TYPE_CHECKING:
         assert_type(temp, ParsedTemp)

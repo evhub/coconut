@@ -318,8 +318,6 @@ def unhandled_data_type(cls: _T_handled, num_pos: int) -> _t.Tuple[_t.Optional[_
 def index_if_known(x: UnknownBase) -> _t.Any: ...
 @_t.overload
 def index_if_known(x: object) -> _t.Literal[0]: ...
-# (what the code that type checkers see assigns the result of _coconut_match_fields to)
-matched_fields = _t.Tuple[_t.Any, ...]
 _T_instance = _t.TypeVar("_T_instance")
 # (type checkers only see data types without a starred field as the tuple of what positional patterns for them match)
 @_t.overload

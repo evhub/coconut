@@ -115,6 +115,7 @@ from __coconut__ import (
     _coconut_is_data_type as _coconut_is_data_type,
     _coconut_match_fields as _coconut_match_fields,
     _coconut_match_data_fields as _coconut_match_data_fields,
+    _coconut_matched_fields as _coconut_matched_fields,
     _coconut_chain_op as _coconut_chain_op,
     _coconut_data_reduce as _coconut_data_reduce,
     _coconut_update_target as _coconut_update_target,

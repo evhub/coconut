@@ -2796,7 +2796,7 @@ if not TYPE_CHECKING and {assign_to} is _coconut_sentinel:
                 fields_def = fields + " = " + fields_expr
                 if len(match_fields_args) == 4 and not known_data and not maybe_builtin:
                     # (which makes a pattern that never matches an error there; see _coconut_NeverMatches in the stub file)
-                    fields_def += " " + self.comp.wrap_comment(" type: _coconut.matched_fields")
+                    fields_def += " " + self.comp.wrap_comment(" type: _coconut_matched_fields")
                 self.add_def(fields_def)
 
                 with self.down_a_level():

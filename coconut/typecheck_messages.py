@@ -164,7 +164,7 @@ total_check_message = "not every possible value is handled, but this match must 
 #  compiler can only warn about itself if the data type is defined in the same file
 never_matches_regexes = (
     # Pyright
-    re.compile(r'^Type "_coconut_NeverMatches\[(?P<cls>\w+).*?" is not assignable to declared type "matched_fields"'),
+    re.compile(r'^Type "_coconut_NeverMatches\[(?P<cls>\w+).*?" is not assignable to declared type "_coconut_matched_fields"'),
     # MyPy
     re.compile(r'^Incompatible types in assignment\s+\(expression has type\s+"_coconut_NeverMatches\[(?P<cls>\w+).*?",\s+variable has type\s+"[Tt]uple\[Any, \.\.\.\]"\)'),
 )
