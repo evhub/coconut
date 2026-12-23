@@ -127,6 +127,9 @@ from coconut.compiler.util import (
     LastIndentedBlock,
     FirstOnLine,
     TypeExprKeyword,
+    CompAhead,
+    InStatementAhead,
+    NamedTupleAhead,
     stores_loc_item,
     invalid_syntax,
     skip_to_in_line,
@@ -441,6 +444,11 @@ def strip_parens_handle(tokens):
     item, = tokens
     internal_assert(item.startswith("(") and item.endswith(")"), "invalid strip_parens tokens", tokens)
     return item[1:-1]
+
+
+def strip_in_parens_handle(tokens):
+    """Strip any whitespace right inside of parentheses."""
+    return "(" + strip_parens_handle(tokens).strip() + ")"
 
 
 def comp_pipe_handle(loc, tokens):
@@ -1579,10 +1587,20 @@ class Grammar(object):
         # for namedexpr locations only supported in Python 3.10
         new_namedexpr_test = Forward()
         comp_for = Forward()
+        first_comp_for = Forward()
         match_comp_for = Forward()
         normal_comp_expr = Forward()
-        match_comp_expr = Forward()
         comprehension_expr = Forward()
+
+        # whether what's in some brackets, right after they open, could be a comprehension, whether it can't be anything else, and
+        #  whether it could be a dictionary comprehension (checking first whether there's a for in the line, or what can come
+        #  before it, which there usually isn't)
+        for_in_line = FollowedBy(regex_item(r"[^\n]*\bfor\b"))
+        comp_in_line = FollowedBy(regex_item(r"[^\n]*\b(?:for|async|match)\b"))
+        comp_ahead = comp_in_line + CompAhead(incomplete=True)
+        only_comp_ahead = for_in_line + CompAhead(only=True)
+        only_comp_in_dict_ahead = for_in_line + CompAhead(only=True, in_dict=True)
+        dict_comp_ahead = comp_in_line + CompAhead(incomplete=True, dict_comp=True)
 
         typedef = Forward()
         typedef_default = Forward()
@@ -1619,7 +1637,6 @@ class Grammar(object):
 
         yield_from = Forward()
         normal_dict_comp = Forward()
-        match_dict_comp = Forward()
         unpack_dict_comp = Forward()
         dict_literal = Forward()
         yield_classic = addspace(keyword("yield") + Optional(new_testlist_star_expr))
@@ -1637,27 +1654,29 @@ class Grammar(object):
             yield_from_stmt
             | yield_classic
         )
-        normal_dict_comp_ref = test + colon.suppress() + test + comp_for
-        match_dict_comp_ref = test + colon.suppress() + test + match_comp_for
+        normal_dict_comp_ref = test + colon.suppress() + test + (first_comp_for | match_comp_for)
         # PEP 798 dict unpacking in dict comprehensions
         #  (what's unpacked gets handled as soon as it's parsed, so check that a comprehension follows it first, since
         #   otherwise e.g. the args in (*args, **kwargs) => ... would be handled as a use of that name)
         unpack_comp_item = Forward()
         unpack_comp_item_ref = expr + FollowedBy(regex_item(r":?(?:async|match|for)\b"))
         unpack_dict_comp_ref = dubstar.suppress() + unpack_comp_item + (comp_for | match_comp_for)
-        dict_comp = lbrace.suppress() + (
+        dict_comp = lbrace.suppress() + dict_comp_ahead + (
             normal_dict_comp
-            | match_dict_comp
             | unpack_dict_comp
         ) + rbrace.suppress()
         dict_literal_ref = (
             lbrace.suppress()
-            + Optional(tokenlist(
-                Group(test + colon + test)
-                | dubstar_expr,
-                comma,
-            ))
-            + rbrace.suppress()
+            + ~only_comp_in_dict_ahead
+            + (
+                rbrace.suppress()
+                # (not optional, so that a parse error in the first item is one there, not where the item starts)
+                | tokenlist(
+                    Group(test + colon + test)
+                    | dubstar_expr,
+                    comma,
+                ) + rbrace.suppress()
+            )
         )
         test_expr = testlist_star_expr | yield_expr
 
@@ -1746,7 +1765,7 @@ class Grammar(object):
             #  (.$[0]) would be both, and which one it was compiled as would depend on the order any_of tries its alternatives
             #  in, which changes with what's been parsed before; it's also what lets one start a left partial, as in (.$[0] ..> .))
             labeled_group(~(dot + dollar + lbrack) + dot.suppress() + stores_loc_item + partialable_op + stores_loc_item + test_no_infix + stores_loc_item, "right partial")
-            | labeled_group(stores_loc_item + test_no_infix + stores_loc_item + partialable_op + stores_loc_item + dot.suppress(), "left partial")
+            | ~only_comp_ahead + labeled_group(stores_loc_item + test_no_infix + stores_loc_item + partialable_op + stores_loc_item + dot.suppress(), "left partial")
         )
         partial_op_item = Forward()
         # (.<path> <op> <value>); like operator sections, these need their own parentheses
@@ -1775,7 +1794,7 @@ class Grammar(object):
 
         partial_arr_concat_tokens = lbrack.suppress() + (
             labeled_group(dot.suppress() + multisemicolon + test_no_infix + rbrack.suppress(), "right arr concat partial")
-            | labeled_group(test_no_infix + multisemicolon + dot.suppress() + rbrack.suppress(), "left arr concat partial")
+            | ~only_comp_ahead + labeled_group(test_no_infix + multisemicolon + dot.suppress() + rbrack.suppress(), "left arr concat partial")
         )
         partial_arr_concat = attach(partial_arr_concat_tokens, partial_arr_concat_handle)
 
@@ -1888,12 +1907,12 @@ class Grammar(object):
         function_call_tokens = lparen.suppress() + (
             # everything here must end with rparen
             rparen.suppress()
-            | tokenlist(Group(call_item), comma) + rparen.suppress()
+            | ~only_comp_ahead + tokenlist(Group(call_item), comma) + rparen.suppress()
             | Group(attach(comprehension_expr, add_parens_handle)) + rparen.suppress()
             | Group(call_op_item) + rparen.suppress()
         )
         function_call = Forward()
-        questionmark_call_tokens = Group(
+        questionmark_call_tokens = ~only_comp_ahead + Group(
             tokenlist(
                 Group(
                     questionmark
@@ -1907,7 +1926,7 @@ class Grammar(object):
         methodcaller_call_args = Forward()
         methodcaller_call_args_ref = (
             Group(attach(comprehension_expr, add_parens_handle)) + FollowedBy(rparen)
-            | tokenlist(Group(call_item), comma)
+            | ~only_comp_ahead + tokenlist(Group(call_item), comma)
         )
         methodcaller_args = (
             # (arguments have to go up to the closing parenthesis that always comes next, since otherwise the start of a
@@ -1969,8 +1988,12 @@ class Grammar(object):
         paren_atom = condense(lparen + any_of(
             # everything here must end with rparen
             rparen,
-            testlist_star_namedexpr + rparen,
-            comprehension_expr + rparen,
+            ~only_comp_ahead + testlist_star_namedexpr + rparen,
+            (
+                comprehension_expr + rparen
+                # (this can never match, but it's what gets the furthest in (x + for y in z))
+                | only_comp_ahead + test_no_infix + partialable_op + dot + rparen
+            ),
             op_item + rparen,
             yield_expr + rparen,
             anon_namedtuple + rparen,
@@ -1983,8 +2006,7 @@ class Grammar(object):
         set_star_expr_ref = testlist_star_namedexpr_tokens
         array_literal_item = (
             attach(comprehension_expr, add_bracks_handle)
-            | namedexpr_test + ~comma
-            | list_expr
+            | ~only_comp_ahead + (namedexpr_test + ~comma | list_expr)
         )
         # require at least one multisemicolon for array_literal to match (with at most one item between separators)
         array_literal_contents = (
@@ -1996,8 +2018,8 @@ class Grammar(object):
             array_literal_handle,
         )
         list_item = (
-            lbrack.suppress() + list_expr + rbrack.suppress()
-            | condense(lbrack + Optional(comprehension_expr) + rbrack)
+            lbrack.suppress() + ~only_comp_ahead + list_expr + rbrack.suppress()
+            | condense(lbrack + (rbrack | comprehension_expr + rbrack))
             # partial_arr_concat and array_literal must come last
             | partial_arr_concat
             | array_literal
@@ -2027,10 +2049,12 @@ class Grammar(object):
         # (fd must come before d and f)
         dict_letter = dict_fd | dict_d | set_f
         setmaker = Group(
-            (new_namedexpr_test + FollowedBy(rbrace))("test")
-            | (new_namedexpr_testlist_has_comma + FollowedBy(rbrace))("list")
-            | (comprehension_expr + FollowedBy(rbrace))("comp")
-            | (set_star_expr + FollowedBy(rbrace))("testlist_star_expr")
+            (comprehension_expr + FollowedBy(rbrace))("comp")
+            | ~only_comp_ahead + (
+                (new_namedexpr_test + FollowedBy(rbrace))("test")
+                | (new_namedexpr_testlist_has_comma + FollowedBy(rbrace))("list")
+                | (set_star_expr + FollowedBy(rbrace))("testlist_star_expr")
+            )
         )
         set_literal_ref = lbrace.suppress() + setmaker + rbrace.suppress()
         set_letter_literal_ref = combine(set_letter + lbrace.suppress()) + Optional(setmaker) + rbrace.suppress()
@@ -2039,7 +2063,7 @@ class Grammar(object):
 
         lazy_items = Optional(tokenlist(Group(test) | star_expr, comma))
         lazy_list = Forward()
-        lazy_list_ref = lbanana.suppress() + lazy_items + rbanana.suppress()
+        lazy_list_ref = lbanana.suppress() + ~only_comp_ahead + lazy_items + rbanana.suppress()
         lazy_comp = Forward()
         lazy_comp_ref = lbanana.suppress() + comprehension_expr + rbanana.suppress()
 
@@ -2201,12 +2225,17 @@ class Grammar(object):
         no_partial_trailer_atom_ref = expr_atom + ZeroOrMore(no_partial_trailer)
         partial_atom_tokens = no_partial_trailer_atom + partial_trailer_tokens
 
+        # the bracket that some targets start with, unless what's in it is a comprehension, the start of which could still be
+        #  parsed as the start of a target with attributes, as in [(f(x)).y, z] = ...
+        target_lparen = lparen + ~only_comp_ahead
+        target_lbrack = lbrack + ~only_comp_ahead
+
         # must be kept in sync with expr_assignlist block below
         assignlist = Forward()
         star_assign_item = Forward()
         simple_assign = Forward()
         simple_assign_ref = maybeparens(
-            lparen,
+            target_lparen,
             (
                 # refname (or any other atom) if there's a trailer, setname if not
                 atom + OneOrMore(ZeroOrMore(complex_trailer) + OneOrMore(simple_trailer))
@@ -2219,8 +2248,8 @@ class Grammar(object):
         empty_assign_item = fixto(lparen + rparen | lbrack + rbrack, "[]")
         base_assign_item = condense(
             simple_assign
-            | lparen + assignlist + rparen
-            | lbrack + assignlist + rbrack
+            | target_lparen + assignlist + rparen
+            | target_lbrack + assignlist + rbrack
             | empty_assign_item
         )
         star_assign_item_ref = condense(star + base_assign_item)
@@ -2254,7 +2283,7 @@ class Grammar(object):
         # must be kept in sync with assignlist block above (but with unsafe_name)
         unsafe_simple_assign = Forward()
         unsafe_simple_assign_ref = maybeparens(
-            lparen,
+            target_lparen,
             (
                 # refname (or any other atom) if there's a trailer, unsafe_name if not
                 atom + OneOrMore(ZeroOrMore(complex_trailer) + OneOrMore(simple_trailer))
@@ -2274,12 +2303,12 @@ class Grammar(object):
         simple_assignlist <<= itemlist(simple_assignlist_item, comma, suppress_trailing=False)
         typed_assign_stmt = Forward()
         # (keeping any parentheses, since e.g. (x): int doesn't make x a local variable)
-        typed_assign_target = condense(lparen + simple_assign + rparen) | simple_assign
+        typed_assign_target = condense(target_lparen + simple_assign + rparen) | simple_assign
         typed_assign_stmt_ref = (
             # with assignment value, use simple_assign
             typed_assign_target + colon.suppress() + typedef_test + equals.suppress() + test_expr
             # bare annotation, use unsafe_simple_assign
-            | (condense(lparen + unsafe_simple_assign + rparen) | unsafe_simple_assign) + colon.suppress() + typedef_test
+            | (condense(target_lparen + unsafe_simple_assign + rparen) | unsafe_simple_assign) + colon.suppress() + typedef_test
         )
         basic_stmt = Forward()
         # (most statements don't assign anything, so check whether there's an = in the line before trying to parse a target)
@@ -2593,7 +2622,12 @@ class Grammar(object):
         )
 
         match_guard = Optional(keyword("if").suppress() + namedexpr_test)
-        closing_stmt = longest(new_testlist_star_expr("tests"), unsafe_simple_stmt_item)
+        closing_stmt = (
+            # (nothing longer can match if what comes next is a closing bracket or the end of the line, so don't parse it all
+            #  again as a statement)
+            new_testlist_star_expr("tests") + FollowedBy(regex_item(r"[)\]}\n]"))
+            | longest(new_testlist_star_expr("tests"), unsafe_simple_stmt_item)
+        )
         stmt_lambdef_match_params = Group(lparen.suppress() + match_args_list + match_guard + rparen.suppress())
         stmt_lambdef_params = Optional(
             attach(setname, add_parens_handle)
@@ -2601,9 +2635,10 @@ class Grammar(object):
             | stmt_lambdef_match_params,
             default="(_=None)",
         )
+        lambdef_stmt_item = InStatementAhead(";") + simple_stmt_item + semicolon.suppress()
         stmt_lambdef_body = Group(
-            Group(OneOrMore(simple_stmt_item + semicolon.suppress())) + Optional(closing_stmt)
-            | Group(ZeroOrMore(simple_stmt_item + semicolon.suppress())) + closing_stmt,
+            Group(OneOrMore(lambdef_stmt_item)) + Optional(closing_stmt)
+            | Group(ZeroOrMore(lambdef_stmt_item)) + closing_stmt,
         )
 
         no_fat_arrow_stmt_lambdef_body, _fat_arrow = disable_inside(stmt_lambdef_body, unsafe_fat_arrow)
@@ -2649,7 +2684,11 @@ class Grammar(object):
         #  whitespace between them, since that's all the tokens between them skip), so that, wherever this fails, trying it
         #  would have failed (which is checked first, before entering has_expr_setname_manage, since such a lambda is tried
         #  wherever a test could start, and a name is a test far more often than it's the parameter of a lambda)
-        expr_lambdef_start = regex_item(r"[(:\u03bb]|lambda\b|[=-]>|[\u21d2\u2192]|\\?\w+[ \t\f]*(?:[=-]>|[\u21d2\u2192])")
+        #  (a parenthesis can also start a named tuple, whose values would otherwise be parsed as the defaults of parameters first)
+        expr_lambdef_start = (
+            FollowedBy(regex_item(r"[(:\u03bb]|lambda\b|[=-]>|[\u21d2\u2192]|\\?\w+[ \t\f]*(?:[=-]>|[\u21d2\u2192])"))
+            + ~NamedTupleAhead()
+        )
 
         # (implicit lambdas, (=> <body>), are handled with their bodies, since type checkers see them differently)
         expr_lambdef_ref = (
@@ -2836,16 +2875,14 @@ class Grammar(object):
             + keyword("in").suppress()
             + comp_it_item
         ) + Optional(comp_iter, default="")
-        match_comp_expr_ref = namedexpr_test + match_comp_for
-        normal_comp_expr_ref = namedexpr_test + comp_for
+        # (these have to be one item, and thus one parsing context, so that what comes before the for isn't parsed twice)
+        normal_comp_expr_ref = namedexpr_test + (first_comp_for | match_comp_for)
         # PEP 798 iterable unpacking in comprehensions
         unpack_comp_expr = Forward()
         unpack_comp_expr_ref = star.suppress() + unpack_comp_item + (comp_for | match_comp_for)
-        # (what's in brackets is always tried as a comprehension, so check whether there's a for (or what can come before it)
-        #  in the line first)
-        comprehension_expr <<= FollowedBy(regex_item(r"[^\n]*\b(?:for|async|match)\b")) + (
+        # (what's in brackets is always tried as a comprehension, so check whether there's a for in them first)
+        comprehension_expr <<= comp_ahead + (
             normal_comp_expr
-            | match_comp_expr
             | unpack_comp_expr
         )
 
@@ -3037,7 +3074,8 @@ class Grammar(object):
         lazy_star_match = (lbanana.suppress() + matchlist_star + rbanana.suppress())("lazy_star")
 
         # (view patterns come first, since <expr> -> <pattern> starts with what looks like other patterns)
-        base_match_no_view = (
+        #  (nor can a comprehension be a pattern, but what it starts with could be parsed as the start of a view pattern)
+        base_match_no_view = ~(regex_item(r"\(\||[(\[{]") + only_comp_ahead) + (
             match_string
             | (match_const + always_match)("const")
             | (keyword_atom | keyword("is").suppress() + negable_atom_item)("is")
@@ -3058,9 +3096,9 @@ class Grammar(object):
                     | Group(Optional(tokenlist(match_set_item, comma)))
                 ) + rbrace.suppress()
             )("set")
-            | (keyword("data").suppress() + dotted_refname + lparen.suppress() + matchlist_data + rparen.suppress())("data")
-            | (keyword("class").suppress() + dotted_refname + lparen.suppress() + matchlist_data + rparen.suppress())("class")
-            | (dotted_refname + lparen.suppress() + matchlist_data + rparen.suppress())("data_or_class")
+            | (keyword("data").suppress() + dotted_refname + lparen.suppress() + ~only_comp_ahead + matchlist_data + rparen.suppress())("data")
+            | (keyword("class").suppress() + dotted_refname + lparen.suppress() + ~only_comp_ahead + matchlist_data + rparen.suppress())("class")
+            | (dotted_refname + lparen.suppress() + ~only_comp_ahead + matchlist_data + rparen.suppress())("data_or_class")
             | (lparen.suppress() + matchlist_anon_named_tuple + rparen.suppress())("anon_named_tuple")
             # (the wildcard doesn't bind anything, so it isn't a setname)
             | Optional(keyword("as").suppress()) + (keyword(wildcard) | setname)("var")
@@ -4081,12 +4119,15 @@ class Grammar(object):
             typed_assign_stmt,
             type_alias_stmt,
         )
-        unsafe_simple_stmt_item <<= special_stmt | longest(basic_stmt, destructuring_stmt)
+        # (what's in the body of a statement lambda would otherwise all be parsed again as a pattern)
+        #  (unless it starts with match, after which nothing but a pattern can get anywhere)
+        assign_ahead = FollowedBy(keyword("match")) | InStatementAhead("=", only_in_brackets=True)
+        unsafe_simple_stmt_item <<= special_stmt | longest(basic_stmt, assign_ahead + destructuring_stmt)
         simple_stmt_item <<= (
             # destructuring stmt must come after basic
             special_stmt
             | basic_stmt + end_simple_stmt_item
-            | destructuring_stmt + end_simple_stmt_item
+            | assign_ahead + destructuring_stmt + end_simple_stmt_item
         )
         endline_semicolon = Forward()
         endline_semicolon_ref = semicolon.suppress() + newline
@@ -4310,9 +4351,9 @@ class Grammar(object):
             lparen.suppress() + rparen.suppress()
             # we need to keep the parens here, since f(x for x in y) is fine but the tuple of the arguments that tail recursion
             #  elimination can assign to the parameters, (x for x in y,), is not
-            #  (but we only check for a comprehension if there's a for in the line, since otherwise
-            #  we'd be fully parsing every argument list just to find out it isn't a comprehension)
-            | condense(lparen + FollowedBy(regex_item(r"[^\n]*\bfor\b")) + originalTextFor(comprehension_expr) + rparen)
+            #  (that's just whether there's a for in them that isn't in any other brackets, since parsing the comprehension, which
+            #  is compiled code, wouldn't work if it has any strings in it)
+            | attach(FollowedBy(lparen + for_in_line + CompAhead()) + parens, strip_in_parens_handle)
             | attach(parens, strip_parens_handle)
         )
 

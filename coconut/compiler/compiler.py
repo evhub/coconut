@@ -1147,6 +1147,7 @@ class Compiler(Grammar, CompilerSettings):
         self.num_lines = 0
         self.original_lines = ()
         self.disable_name_check = False
+        self.checking_partial_op_precedence = False
         if self.operators is None or not keep_state:
             self.operators = []
             self.operator_repl_table = []
@@ -1484,25 +1485,20 @@ class Compiler(Grammar, CompilerSettings):
         #  (we need include_in_packrat_context here because some parses will be in an expr_setname context and some won't,
         #  and packrat_nesting_group because what's inside can depend on all of the expr_setname contexts it's in, e.g. a
         #  statement lambda, which closes over the variables of all the lambdas and comprehensions around it)
-        cls.expr_lambdef <<= FollowedBy(cls.expr_lambdef_start) + manage(
+        cls.expr_lambdef <<= cls.expr_lambdef_start + manage(
             cls.expr_lambdef_ref,
             cls.method("has_expr_setname_manage", is_lambda=True),
             include_in_packrat_context=True,
             packrat_nesting_group="expr_setnames",
         )
-        cls.lambdef_no_cond <<= FollowedBy(cls.expr_lambdef_start) + manage(
+        cls.lambdef_no_cond <<= cls.expr_lambdef_start + manage(
             cls.lambdef_no_cond_ref,
             cls.method("has_expr_setname_manage", is_lambda=True),
             include_in_packrat_context=True,
             packrat_nesting_group="expr_setnames",
         )
-        cls.match_comp_expr <<= handle_and_manage(
-            cls.match_comp_expr_ref,
-            cls.method("normal_comp_expr_handle"),
-            cls.method("has_expr_setname_manage"),
-            include_in_packrat_context=True,
-            packrat_nesting_group="expr_setnames",
-        )
+        # (first_comp_for_manage doesn't change what can be parsed)
+        cls.first_comp_for <<= manage(cls.comp_for, cls.method("first_comp_for_manage"), include_in_packrat_context=False, greedy=False)
         cls.normal_comp_expr <<= handle_and_manage(
             cls.normal_comp_expr_ref,
             cls.method("normal_comp_expr_handle"),
@@ -1512,13 +1508,6 @@ class Compiler(Grammar, CompilerSettings):
         )
         cls.normal_dict_comp <<= handle_and_manage(
             cls.normal_dict_comp_ref,
-            cls.method("normal_dict_comp_handle"),
-            cls.method("has_expr_setname_manage"),
-            include_in_packrat_context=True,
-            packrat_nesting_group="expr_setnames",
-        )
-        cls.match_dict_comp <<= handle_and_manage(
-            cls.match_dict_comp_ref,
             cls.method("normal_dict_comp_handle"),
             cls.method("has_expr_setname_manage"),
             include_in_packrat_context=True,
@@ -17506,6 +17495,18 @@ else:
                 expr_setnames_context["outside"] -= 1
 
     @contextmanager
+    def first_comp_for_manage(self, original, loc, item):
+        """Manage the first for clause of a comprehension, which, if it turns out to be a pattern-matching one instead, doesn't
+        assign the names that parsing it as a normal one found (e.g. the 'Pair' in 'for Pair(a, b) in pairs')."""
+        new_names = self.current_parsing_context("expr_setnames")["new_names"]
+        old_names = new_names.copy()
+        try:
+            yield
+        except ParseBaseException:
+            new_names &= old_names
+            raise
+
+    @contextmanager
     def comp_it_item_manage(self, original, loc, item):
         """Manage comprehension iterables, which can't contain assignment expressions, and the first of
         which is evaluated outside of the comprehension."""
@@ -18910,6 +18911,9 @@ else:
     def check_partial_op_precedence(self, original, loc, tok_grp):
         """Check for operator function implicit partials whose operand binds less tightly than their
         operator, such as (.%2==0), which is x => x % (2==0) rather than x => x % 2 == 0."""
+        # (checking the partials in what this check compiles too would take exponentially long for partials in partials)
+        if self.checking_partial_op_precedence:
+            return
         if "right partial" in tok_grp:
             op_start, _, arg_start, _, arg_end = tok_grp
         elif "left partial" in tok_grp:
@@ -18969,6 +18973,7 @@ else:
 
     def compile_section_check_expr(self, original, loc, code):
         """Compile the given Coconut expression into a normalized form for comparing how it groups (None if it doesn't compile)."""
+        self.checking_partial_op_precedence = True
         try:
             with self.disable_checks():
                 with logger.collect_warnings():
@@ -18979,6 +18984,8 @@ else:
         except Exception:
             logger.log_exc()
             return None
+        finally:
+            self.checking_partial_op_precedence = False
         return ast.dump(AssociativeFlattener().visit(tree))
 
     def power_in_impl_call_check(self, original, loc, tokens):

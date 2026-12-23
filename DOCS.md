@@ -2534,7 +2534,7 @@ In addition to normal `data` statements, Coconut also supports pattern-matching 
 [match] data <name>(<patterns>) [from <base class>]:
     <body>
 ```
-where `<patterns>` are exactly as in [pattern-matching functions](#pattern-matching-functions).
+where `<patterns>` are exactly as in [pattern-matching functions](#pattern-matching-functions). Since patterns can't have type annotations, pattern-matching data types can't have [type parameters](#type-parameter-syntax) either.
 
 It is important to keep in mind that pattern-matching data types vary from normal data types in a variety of ways. First, like pattern-matching functions, they raise [`MatchError`](#matcherror) instead of `TypeError` when passed the wrong arguments. Second, pattern-matching data types will not do any special handling of starred arguments. Thus,
 ```
