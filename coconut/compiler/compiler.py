@@ -10875,24 +10875,30 @@ if not TYPE_CHECKING:
                     endpoint=line_loc + decorator_match.end(),
                 )
 
-    # a type annotation without a value (or a ClassVar, which isn't meant to be a field), and any comment after it
-    bare_annotation_regex = lazy_compile_regex(r"([^\W\d]\w*[ \t]*:(?![:=])(?![^#]*\bClassVar\b)[^=#]*[^=#\s])[ \t]*(?:#.*)?\Z", re.U)
+    # a type annotation (other than a ClassVar, which isn't meant to be a field), and then either any value or any comment after it
+    field_annotation_regex = lazy_compile_regex(r"([^\W\d]\w*[ \t]*:(?![:=])(?![^#]*\bClassVar\b)[^=#]*[^=#\s])[ \t]*(?:(=)(?!=)|(?:#.*)?\Z)", re.U)
 
     def warn_fields_in_data_body(self, original, body_loc, name):
         """Warn about type annotations without values in the body of the data type with the given name, which has no fields and no
         base classes, where the first statement of its body is at body_loc, since they're likely meant to be its fields."""
         annotations = []
+        num_with_values = 0
         for line_loc, line in self.block_lines(original, body_loc):
-            annotation_match = self.bare_annotation_regex.match(line)
+            annotation_match = self.field_annotation_regex.match(line)
             if annotation_match:
-                annotations.append((line_loc, annotation_match.group(1)))
+                annotation, has_value = annotation_match.groups()
+                # (which is a default if the other annotations are fields, but might also just be a class attribute's value)
+                if has_value:
+                    num_with_values += 1
+                else:
+                    annotations.append((line_loc, annotation))
         if annotations:
             line_loc, annotation = annotations[0]
             self.strict_err_or_warn(
                 "data type '{name}' has no fields, since they go in parentheses after its name (as in 'data {name}({field}{rest})'), rather than in its body".format(
                     name=name,
                     field=self.reformat(annotation, ignore_errors=True),
-                    rest=", ..." if len(annotations) > 1 else "",
+                    rest=", ..." if len(annotations) + num_with_values > 1 else "",
                 ),
                 original,
                 line_loc,

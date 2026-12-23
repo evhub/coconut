@@ -2577,11 +2577,17 @@ line 6''')
     assert_raises(-> parse_with_state("import functools\nunion U:\n    data R(xs)\n    data S()\n    with:\n" + variant_total), CoconutStyleError, err_has=["cached_property doesn't work on union 'U', since its variants have no __dict__", "(as in 'union U from Base'", "(line 6)"])
     # fields in the body of a data type, as in a dataclass
     assert_raises(-> parse_with_state("data P:\n    x: int  # comment\n    y: list[str]"), CoconutStyleError, err_has="data type 'P' has no fields, since they go in parentheses after its name (as in 'data P(x: int, ...)'), rather than in its body")
+    for more_data_fields in ("y: str = 'a'", "y: str='a'  # comment", "y: list[int] = [\n        1,\n    ]", "z = 1\n    y: str = f(x=1)"):
+        assert_raises(-> parse_with_state("data P:\n    x: int\n    " + more_data_fields), CoconutStyleError, err_has="(as in 'data P(x: int, ...)')")
+        assert_raises(-> parse_with_state("data P:\n    " + more_data_fields + "\n    x: int"), CoconutStyleError, err_has="(as in 'data P(x: int, ...)')")
+    for not_data_field in ("y: ClassVar[str] = 'a'", "y = 1  # type: int", "def f(y: int) = 1"):
+        assert_raises(-> parse_with_state("data P:\n    x: int\n    " + not_data_field), CoconutStyleError, err_has="(as in 'data P(x: int)')")
     assert_raises(-> parse_with_state("union U:\n    data A(x)\n    data B():\n        y: str"), CoconutStyleError, err_has="(as in 'data B(y: str)')")
     for annotated_data_body in (
         "data P(x):\n    y: int",
         "data P from Base:\n    y: int",
         "data P:\n    y: int = 1",
+        "data P:\n    y: int = 1\n    z: str='a'",
         "data P:\n    y: ClassVar[int]",
         "data P:\n    y: int  # NOQA",
         "data P:\n    def f(self) =\n        y: int\n        1",
