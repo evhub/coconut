@@ -35,6 +35,7 @@ import io
 import ast
 import json
 import time
+import uuid
 import shutil
 import hashlib
 import tempfile
@@ -96,19 +97,20 @@ source_exts = (".py", ".pyi")
 other_module_exts = (".so", ".pyd", ".dylib", ".pyc")
 stub_package_suffix = "-stubs"
 
-# (these find everything that could be an import in any version of Python, where names can have any non-ASCII characters in
-#  them, and statements can go on after a backslash)
+# (these find everything that could be an import in valid code for any version of Python, where statements can go on after a
+#  backslash, and names can have non-ASCII characters in them, which have to be in the same set as the other characters, since
+#  otherwise trying to match a long name in other ways could take forever)
 import_keyword_regex = re.compile(r"\b(?:from|import)\b")
 _space = r"(?:[ \t\f]|\\(?:\r\n|\r|\n))*"
-_name = r"(?:\w|[^\x00-\x7f])+"
-_dotted_name = _name + "(?:" + _space + r"\." + _space + _name + ")*"
-name_regex = re.compile(_name)
+_name_char = r"[^\x00-\x2f\x3a-\x40\x5b-\x5e\x60\x7b-\x7f]"
+_dotted_name = _name_char + "+(?:" + _space + r"\." + _space + _name_char + "+)*"
+name_regex = re.compile(_name_char + "+")
 from_import_regex = re.compile(
     "from(?P<module>(?:" + _space + r"\.)*" + _space + "(?:" + _dotted_name + ")?)" + _space
     + "(?P<import>import)" + _space
-    + r"(?:(?P<all>\*)|\((?P<group>(?:#[^\r\n]*|[^()#])*)|(?P<names>(?:[\w, \t\f]|[^\x00-\x7f]|\\(?:\r\n|\r|\n))*))"
+    + r"(?:(?P<all>\*)|\((?P<group>(?:#[^\r\n]*|[^()#])*)|(?P<names>(?:" + _name_char + r"|[, \t\f]|\\(?:\r\n|\r|\n))*))"
 )
-import_regex = re.compile(r"import(?P<modules>(?:[\w., \t\f]|[^\x00-\x7f]|\\(?:\r\n|\r|\n))*)")
+import_regex = re.compile("import(?P<modules>(?:" + _name_char + r"|[., \t\f]|\\(?:\r\n|\r|\n))*)")
 import_as_regex = re.compile(_space + "(?P<module>" + _dotted_name + ")")
 not_in_module_regex = re.compile(r"[\s\\]+")
 comment_regex = re.compile(r"#[^\r\n]*")
@@ -138,16 +140,13 @@ def starts_statement(code, ind):
     return start == 0 or code[start - 1] in "\r\n;:\ufeff"
 
 
-def find_possible_imports(code, invalid=False):
-    """Get everything that the given code could import, including anything in a string that looks like it does. This works for any
-    version of Python, and is much faster than parsing the code. If invalid, the code might have syntax errors."""
+def find_possible_imports(code):
+    """Get everything that the given valid Python code could import, including anything in a string that looks like it does. This
+    works for any version of Python, and is much faster than parsing the code."""
     imports = set()
     import_of_from = None
     for keyword in import_keyword_regex.finditer(code):
-        if keyword.start() == import_of_from:
-            continue
-        # (statements can only start in the middle of a line in code with syntax errors, which Pyright skips over)
-        if not invalid and not starts_statement(code, keyword.start()):
+        if keyword.start() == import_of_from or not starts_statement(code, keyword.start()):
             continue
         from_import = from_import_regex.match(code, keyword.start())
         if from_import:
@@ -169,21 +168,17 @@ def find_possible_imports(code, invalid=False):
     return sorted(imports)
 
 
-def parse_code(code):
-    """Parse the given Python code, or return None if it isn't valid in this version of Python."""
+def get_imports(code):
+    """Get everything that the given Python code imports, as "module" for import module, and "module:name1,name2" or "module:*"
+    for from module import name1, name2 or *, or None if this version of Python can't parse the code."""
     try:
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
-            return ast.parse(code)
+            nodes = [ast.parse(code)]
     except Exception:
         return None
-
-
-def get_imports(tree):
-    """Get everything that the given parsed Python code imports, as "module" for import module, and "module:name1,name2" or
-    "module:*" for from module import name1, name2 or *."""
-    imports = set()
-    nodes = [tree]
+    # (Python changes some characters in names to others, but Pyright doesn't)
+    imports = set(imported for imported in find_possible_imports(code) if any(ord(char) > 127 for char in imported))
     for node in nodes:
         if isinstance(node, ast.Import):
             imports.update(alias.name for alias in node.names)
@@ -288,6 +283,10 @@ class ImportGraph(object):
         # maps the path of each file that was read before to [its signature then, or None, hash, imports]
         self.old_file_infos = file_infos
         self.file_infos = {}
+        # the hash to use for files that might import something that this doesn't know about, such as those with syntax errors,
+        #  where Pyright skips over the errors in its own way; since it's always different, no results that depend on one of them
+        #  are ever used again
+        self.unknown = uuid.uuid4().hex
         self.listings = {}
         self.folder_facts = {}
         self.py_typed = {}
@@ -480,7 +479,7 @@ class ImportGraph(object):
 
     def get_file_info(self, path):
         """Get [the signature of the given file, if it's an installed one, the hash of its contents, a hash of what files that
-        import it could depend on, what it imports]."""
+        import it could depend on, or None if there's no way to be sure what it imports, what it imports]."""
         info = self.file_infos.get(path)
         if info is None:
             old_signature, old_hash, dep_hash, imports = self.old_file_infos.get(path) or (None, None, None, None)
@@ -497,19 +496,20 @@ class ImportGraph(object):
                     contents_hash = hashlib.sha256(contents).hexdigest()
                     if contents_hash != old_hash:
                         code = contents.decode(default_encoding, "replace")
-                        # (parsing all of the installed files would take a while, and they don't change often enough for it to
-                        #  matter much if a few of the imports that this gets aren't really there, or if a comment changed)
-                        tree = parse_code(code) if signature is None else None
-                        if tree is None:
-                            # (without a signature, the code could have syntax errors, or be for a newer version of Python)
-                            imports = find_possible_imports(code, invalid=signature is None)
+                        if signature is not None:
+                            # (parsing all of the installed files would take a while, and they don't change often enough for it
+                            #  to matter much if a few of the imports that this gets aren't really there, or if it was only a
+                            #  comment that changed)
+                            imports = find_possible_imports(code)
                             dep_hash = contents_hash
                         else:
-                            imports = get_imports(tree)
-                            # (what's replaced when decoding isn't in the code that gets hashed)
-                            dep_hash = None if "\ufffd" in code else get_tokens_hash(code)
-                            if dep_hash is None:
-                                dep_hash = contents_hash
+                            imports = get_imports(code)
+                            if imports is None:
+                                imports = []
+                                dep_hash = None
+                            else:
+                                # (what's replaced when decoding isn't in the code that gets hashed)
+                                dep_hash = (get_tokens_hash(code) if "\ufffd" not in code else None) or contents_hash
             except OSError:
                 signature, contents_hash, dep_hash, imports = None, None, None, []
             info = self.file_infos[path] = [signature, contents_hash, dep_hash, imports]
@@ -520,6 +520,8 @@ class ImportGraph(object):
         node = self.nodes.get(path)
         if node is None:
             _, _, dep_hash, imports = self.get_file_info(path)
+            if dep_hash is None:
+                logger.log("Pyright will always check everything that depends on {path!r}, since it couldn't be parsed.".format(path=path))
             folder = os.path.dirname(path)
             parents, parent_names, parent_facts = self.get_parents(folder)
             resolved = []
@@ -539,7 +541,7 @@ class ImportGraph(object):
             while os.path.dirname(folder) != folder:
                 folder = os.path.dirname(folder)
                 py_typed.append(self.get_py_typed(folder))
-            node = self.nodes[path] = [path, dep_hash, py_typed, sorted(facts)], sorted(deps)
+            node = self.nodes[path] = [path, dep_hash or self.unknown, py_typed, sorted(facts)], sorted(deps)
         return node
 
     def get_key(self, path):
