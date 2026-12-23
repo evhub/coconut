@@ -2700,6 +2700,310 @@ def bad_box_down(b: Box[int]) -> Box[bool] = b  # ERR
 def bad_handler_up(h: Handler[bool]) -> Handler[int] = h  # ERR
 '''
 
+# (lines marked "# ERR" should get errors from both type checkers on every target, except that Pyright doesn't check what a
+#  generator yields against a return type that's in a type comment, as it is on the default target ("# ERR-TYPED-YIELD"), and
+#  that cases with functions in them that could be for several type signatures aren't checked for Pyright below 3.10
+#  ("# ERR-IN-FUNC"))
+case_def_types_snip = '''
+from typing import Any, Callable, Dict, Iterator, List, Literal, Mapping, Optional, Sequence, TypeVar, Union
+import contextlib
+
+data Leaf(n: int)
+data Node(l: "Tree", r: "Tree")
+type Tree = Leaf | Node
+class Box:
+    def __init__(self, val: int) -> None:
+        self.val = val
+
+# results
+case def result:
+    """Docstring."""
+    type(x: int) -> int
+    case(0) = "a"  # ERR
+    case(n) = n + 1
+case def falls_through:
+    type(x: int) -> int
+    case(0):  # ERR
+        pass
+    case(x):
+        if x > 3:
+            return x
+        else:
+            return -x
+case def checks_everything:
+    type(x: Union[int, str]) -> int
+    case(y):
+        if isinstance(y, int):
+            return y
+        elif isinstance(y, str):
+            return len(y)
+case def ignored:
+    type(x: int) -> int
+    case(0) = "a"  # type: ignore
+    case(n) = n + 1
+reveal: int = result(3) + falls_through(3) + ignored(3)
+
+# what the patterns bind
+case def tree_sum:
+    type(t: Tree, k: int) -> int
+    case(Leaf(n), k) = n + k
+    case(Node(l, r), k if k > 0) = tree_sum(l, k) + tree_sum(r, k)
+    case(Node(l, r), k) = l  # ERR
+case def narrows:
+    type(t: Tree) -> Tree
+    case(Leaf(n)) = Leaf(-n)
+    case(t) = t.r
+case def narrows_err:
+    type(t: Tree) -> int
+    case(Node(_, _)) = 0
+    case(t) = t.n + t.r  # ERR
+case def guard_narrows:
+    type(x: Optional[int], y: Optional[int]) -> int
+    case(n, _ if n is None) = 0
+    case(_, None) = 0
+    case(n, k) = n + k
+case def guard_doesnt_narrow:
+    type(x: Optional[int], y: int) -> int
+    case(n, k if n is None and k > 0) = 0
+    case(n, k) = n + k  # ERR
+case def sequences:
+    type(xs: List[int]) -> int
+    case([]) = 0
+    case([x] + xs) = x + sequences(xs)
+case def sequences_err:
+    type(xs: List[int]) -> int
+    case([]) = 0
+    case([x] + xs) = xs  # ERR
+case def reassigned:
+    type(x: Union[int, str]) -> str
+    case(int(x)):
+        y = x + 1
+        return str(y)
+    case(x):
+        y = x + "a"
+        x = 1
+        return x  # ERR
+case def unknown:
+    type(x: Any, d: Mapping[str, Any]) -> int
+    case({"a": a, **rest}, {"b": [b]}) = a.b + b.c + sum(rest)
+    case((.a) -> y, _) = y.whatever
+
+# what the earlier cases already handled
+data Cons(head: int, tail: Optional["Cons"])
+case def length:
+    type(l: Cons) -> int
+    case(Cons(_, None)) = 1
+    case(Cons(_, rest)) = 1 + length(rest)
+case def length_err:
+    type(l: Cons) -> int
+    case(Cons(0, None)) = 1
+    case(Cons(_, rest)) = 1 + length(rest)  # ERR
+case def both_none:
+    type(x: Optional[int], y: Optional[int]) -> int
+    case(None, None) = 0
+    case(None, y) = y
+    case(x, None) = x
+    case(x, y) = x + y
+case def both_none_err:
+    type(x: Optional[int], y: Optional[int]) -> int
+    case(None, None) = 0
+    case(x, _) = x + 1  # ERR
+def is_none(x: Any) -> bool = x is None
+case def none_by_func:
+    type(x: Optional[int]) -> int
+    case(x if is_none(x)) = 0
+    case(x) = x + 1
+case def anything:
+    type(x: Any, func: Any) -> int
+    case(Leaf(n), func if func is None) = n
+    case(Leaf(_), Leaf(_)) = 0
+    case(x, func `isinstance` int if func > 0) = func
+    case(x, func) = func(x.attr)
+
+# arguments
+case def defaults:
+    type(x: int, y: Optional[int] = ...) -> int
+    case(x, y=None if y is None) = x
+    case(x, y) = x + y
+case def star_args:
+    type(func: (...) -> int, *args: int, **kwargs: str) -> int
+    case(func, *args) = func(*args) + sum(args)
+    case(func, x, *args, **kwargs) = func(x) + kwargs  # ERR
+case def generic[T]:
+    type(x: T, func: T -> T, n: int) -> T
+    case(x, _, 0) = x
+    case(x, func, n) = generic(func(x), func, n - 1)
+case def generic_err[T, U]:
+    type(x: T, y: List[U]) -> U
+    case(x, [y]) = y
+    case(x, _) = x  # ERR
+case def generic_body[T, K, V]:
+    type(x: List[T], func: T -> str) -> List[str]
+    type(x: Dict[K, V], func: V -> str) -> Dict[K, str]
+    case(dict(d), func):
+        d2: Dict[K, V] = d
+        return {k: func(v) for k, v in d2.items()}
+    case(xs, func):
+        def apply(x: T) -> str = func(x)
+        ys: List[T] = xs
+        return [apply(x) for x in ys]
+
+# kinds of functions
+case def gen:
+    type(t: Tree) -> Iterator[int]
+    case(Leaf(n)):
+        yield n
+    case(Node(l, r)):
+        yield from gen(l)
+        yield "a"  # ERR-TYPED-YIELD
+case def gen_rest:
+    type(xs: Optional[List[int]]) -> Iterator[int]
+    case(list(xs)):
+        yield len(xs)
+    case(nothing):
+        none: None = nothing
+@contextlib.contextmanager
+case def context:
+    type(x: int) -> Iterator[int]
+    case(0):
+        yield 0
+    case(x):
+        with context(x - 1) as y:
+            yield x + y
+class Methods:
+    attr: int = 1
+    case def method:
+        type(self, x: int) -> int
+        case(self, 0) = self.attr
+        case(self, x) = self.method(x - 1) + self.missing  # ERR
+    @classmethod
+    case def cls_method:
+        type(cls, x: int) -> "Methods"
+        case(cls, 0) = cls()
+        case(cls, _) = 0  # ERR
+    @staticmethod
+    case def static:
+        type(x: int) -> int
+        case(0) = 1
+        case(x) = [x]  # ERR
+    @property
+    case def prop:
+        type(self) -> int
+        case(self) = "a"  # ERR
+case def where_block:
+    type(x: int) -> int
+    case(0) = y where:
+        y = 1
+    case(x) = y where:  # ERR
+        y = str(x)
+def nested(k: int) -> int:
+    case def inner:
+        type(x: int) -> int
+        case(0) = k
+        case(x):
+            case def innermost:
+                type(y: int) -> int
+                case(0) = "a"  # ERR
+                case(y) = x + y + k
+            return innermost(x)
+    return inner(k)
+
+# several signatures
+case def by_class:
+    type(x: int) -> str
+    type(x: str) -> int
+    type(x: Tree) -> Tree
+    case(int(x)) = str(x)
+    case(str(x)) = x  # ERR
+    case(Leaf(_) as x) = x
+    case(Node(l, _)) = l
+case def by_const:
+    type(x: None) -> None
+    type(x: Literal["a"]) -> int
+    type(x: Literal["b"]) -> str
+    case(None) = None
+    case("a") = 1
+    case(x) = x + "a"
+case def by_guard:
+    type(x: int) -> str
+    type(x: str) -> int
+    case(x if isinstance(x, int)) = str(x)
+    case(x) = len(x)
+case def by_isinstance_inside:
+    type(x: int) -> str
+    type(x: str) -> int
+    case(x) = str(x) if isinstance(x, int) else len(x)
+case def by_num_args:
+    type(x: int) -> int
+    type(x: int, y: str) -> str
+    case(x) = x + 1
+    case(x, y) = x  # ERR
+case def by_generic:
+    type(x: List[int]) -> int
+    type(x: Dict[str, int]) -> str
+    case([x]) = x
+    case([x] + xs) = x + by_generic(xs)
+    case({"a": _}) = "a"
+    case(x) = "b" if isinstance(x, dict) else 0
+case def by_length:
+    type(x: List[int]) -> int
+    type(x: int) -> str
+    case([]) = 0
+    case([x] + _) = x
+    case(x) = str(x + 1)
+case def with_funcs:
+    type(x: int, ys: List[int]) -> List[int]
+    type(x: str, ys: List[str]) -> List[str]
+    case(x, ys if isinstance(x, int)) = ys |> map$(y => y - x) |> list
+    case(x, ys):
+        for y in ys:
+            print(y.upper())
+        return ys |> map$(y => y.upper() + x.upper()) |> list
+case def with_funcs_err:
+    type(x: int) -> int
+    type(x: str) -> str
+    case(int(x)):
+        def func(y: int) -> int = y.missing + x  # ERR-IN-FUNC
+        return func(x)
+    case(x) = x
+def is_index(x: Any) -> bool = isinstance(x, int)
+case def by_func[T]:
+    type(x: Callable[[], T], xs: List[T]) -> T
+    type(x: int, xs: Dict[int, T]) -> T
+    case(x, xs if is_index(x)) = xs[x]
+    case(x, _) = x()
+case def earlier_first:
+    type(x: Box) -> int
+    type(x: object) -> object
+    case(Box() as box) = box.val
+    case(x) = x
+case def for_all_err:
+    type(x: int) -> int
+    type(x: str) -> str
+    case(x) = x.missing  # ERR
+'''
+
+# (these need a specific target)
+async_case_def_types_snip = '''
+async case def coro:
+    type(x: int) -> int
+    case(0) = "a"  # ERR
+    case(x):
+        return 1 + await coro(x - 1)
+async case def async_gen:
+    type(x: int) -> AsyncIterator[int]
+    case(0):
+        yield 0
+    case(x):
+        async for y in async_gen(x - 1):
+            yield x + y
+async def use_async() -> None:
+    checked: str = await coro(1)  # ERR
+    async for x in async_gen(3):
+        also_checked: str = x  # ERR
+from typing import AsyncIterator
+'''
+
 # (lines marked "# ERR" should get errors from both type checkers on every target, which they only give if they see
 #  every type alias as one, including those that refer to what's defined after them, to themselves, or to type parameters,
 #  and see starred items in Coconut's tuple and callable types as unpacked TypeVarTuples, which are typing.Unpack below 3.11)
@@ -5280,6 +5584,37 @@ class TestShell(unittest.TestCase):
                         assert not re.search(r"type_alias_test\.py:[0-9]+: error:", output), (target_args, checker_args, output)
             finally:
                 shutil.rmtree(type_alias_dir)
+
+        def test_case_def_type_checks(self):
+            case_def_dir = tempfile.mkdtemp()
+            try:
+                case_def_coco = os.path.join(case_def_dir, "case_def_test.coco")
+                # (type checkers see the cases as match statements from 3.10, and as if statements below it)
+                for target_args in ([], ["--target", "3.5"], ["--target", "3.9", "--no-wrap-types", "--no-tco"], ["--target", "sys"]):
+                    case_def_snip = case_def_types_snip + (async_case_def_types_snip if target_args else "")
+                    with open(case_def_coco, "w") as case_def_file:
+                        case_def_file.write(case_def_snip)
+                    for checker_args in (["--pyright"], ["--mypy", "--cache-dir", os.path.join(case_def_dir, ".mypy_cache"), "--warn-unused-ignores"]):
+                        expected_errors = [
+                            i + 1 for i, line in enumerate(case_def_snip.splitlines())
+                            if "# ERR" in line and (
+                                "--mypy" in checker_args
+                                or not ("# ERR-TYPED-YIELD" in line and not target_args or "# ERR-IN-FUNC" in line and target_args != ["--target", "sys"])
+                            )
+                        ]
+                        stdout, stderr, retcode = call_output(
+                            ["coconut", case_def_coco, "--force", "--no-cache"] + target_args + checker_args,
+                            color=False,
+                        )
+                        output = "".join(stdout + stderr)
+                        # (each error should only be reported once, however many type signatures the case is checked for)
+                        error_lines = sorted(int(ln) for ln in re.findall(r"case_def_test\.coco:([0-9]+): error:", output))
+                        assert error_lines == expected_errors, (target_args, checker_args, error_lines, expected_errors, output)
+                        assert not re.search(r"case_def_test\.py:[0-9]+: error:", output), (target_args, checker_args, output)
+                        # (nothing that only exists in the compiled code should be in what's reported)
+                        assert "_coconut" not in output, (target_args, checker_args, output)
+            finally:
+                shutil.rmtree(case_def_dir)
 
         def test_starred_data_type_checks(self):
             starred_data_dir = tempfile.mkdtemp()
