@@ -179,6 +179,15 @@ union_attr_regexes = (
 )
 union_attr_hint = ' (type checkers see a union as the Union of its variants, so if this is one, access "{attr}" through one of its variants instead)'
 
+# where type checkers suggest writing the type of a tuple in Python's syntax rather than Coconut's, for an annotation that's a tuple
+tuple_type_hints = (
+    # MyPy
+    (re.compile(r"Use\s+Tuple\[\(\)\]\s+instead\s+of\s+\(\)"), "Use (;) instead of ()"),
+    (re.compile(r"Use\s+Tuple\[T1,\s+\.\.\.,\s+Tn\]\s+instead\s+of"), "Use (T1; ...; Tn) instead of"),
+    # Pyright
+    (re.compile(r"Use tuple\[T1, \.\.\., Tn\] to indicate a tuple type"), "Use (T1; ...; Tn) to indicate a tuple type, (;) to indicate the type of an empty tuple,"),
+)
+
 # what MyPy messages end with after the message itself (e.g. "  [arg-type]")
 mypy_error_code_regex = re.compile(r"\s+\[[\w-]+\]\s*$")
 
@@ -401,6 +410,8 @@ def clean_message(message):
     Pyright messages can have more lines that explain the first; a rewritten exhaustiveness check
     replaces them all, since they only explain the internals. Anything that isn't recognized is left as-is."""
     message = add_union_attr_hint(message)
+    for hint_regex, coconut_hint in tuple_type_hints:
+        message = hint_regex.sub(coconut_hint, message)
     if not mentions_internals(message) and "@base" not in message and "match_must_" not in message and "._coconut_op_" not in message:
         return message
 

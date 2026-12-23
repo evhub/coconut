@@ -214,6 +214,7 @@ from coconut.compiler.grammar import (
     make_lambda,
     disallow_yield_and_await,
     get_infix_items,
+    typedef_callable_handle,
     op_funcdef_handle,
     pipe_info,
     implicit_partial_split,
@@ -389,6 +390,9 @@ from coconut.compiler.util import (
     is_atomic_source,
     import_stmt_end,
     TypeSyntaxConverter,
+    tokenize_type,
+    match_type_brackets,
+    type_atom_end,
     AssociativeFlattener,
     get_cache_items_for,
     get_cache_items_reused_from,
@@ -1591,7 +1595,7 @@ class Compiler(Grammar, CompilerSettings):
         cls.bar_expr <<= attach(cls.bar_expr_ref, cls.method("binary_op_handle"), ignore_no_tokens=True, ignore_one_token=True)
         cls.not_test <<= attach(cls.not_test_ref, cls.method("none_coalesce_neighbors_handle"), ignore_no_tokens=True, ignore_one_token=True)
         cls.test_item <<= attach(cls.test_item_ref, cls.method("none_coalesce_neighbors_handle"), ignore_no_tokens=True, ignore_one_token=True)
-        cls.return_typedef <<= attach(cls.return_typedef_ref, cls.method("typedef_handle"))
+        cls.return_typedef <<= attach(cls.return_typedef_ref, cls.method("signature_typedef_handle"))
         cls.power_in_impl_call <<= attach(cls.power, cls.method("power_in_impl_call_check"))
         cls.partial_op_item <<= attach(cls.partial_op_item_tokens, cls.method("partial_op_item_handle"))
 
@@ -1674,14 +1678,14 @@ class Compiler(Grammar, CompilerSettings):
         )
         cls.yield_from <<= attach(cls.yield_from_ref, cls.method("yield_from_handle"))
         cls.yield_from_stmt <<= attach(cls.yield_from_stmt_ref, cls.method("yield_from_handle", is_stmt=True))
-        cls.typedef <<= attach(cls.typedef_ref, cls.method("typedef_handle"))
+        cls.typedef <<= attach(cls.typedef_ref, cls.method("signature_typedef_handle"))
         # handle parsing_context for type annotations (used to avoid lazy import reference resolution in them)
         cls.typedef_test <<= manage(
             cls.typedef_test_ref,
             cls.method("typedef_manage"),
             include_in_packrat_context=True,
         )
-        cls.typedef_default <<= attach(cls.typedef_default_ref, cls.method("typedef_handle"))
+        cls.typedef_default <<= attach(cls.typedef_default_ref, cls.method("signature_typedef_handle"))
         cls.unsafe_typedef_default <<= attach(cls.unsafe_typedef_default_ref, cls.method("unsafe_typedef_handle"))
         cls.typed_assign_stmt <<= attach(cls.typed_assign_stmt_ref, cls.method("typed_assign_stmt_handle"))
         cls.with_stmt <<= attach(cls.with_stmt_ref, cls.method("with_stmt_handle"))
@@ -1696,6 +1700,7 @@ class Compiler(Grammar, CompilerSettings):
             cls.method("decorators_manage"),
             include_in_packrat_context=False,
         )
+        cls.unsafe_typedef_callable <<= attach(cls.unsafe_typedef_callable_ref, cls.method("unsafe_typedef_callable_handle"))
         cls.unsafe_typedef_or_expr <<= attach(cls.unsafe_typedef_or_expr_ref, cls.method("unsafe_typedef_or_expr_handle"))
         cls.testlist_star_expr <<= attach(cls.testlist_star_expr_ref, cls.method("testlist_star_expr_handle"))
         cls.list_expr <<= attach(cls.list_expr_ref, cls.method("list_expr_handle"))
@@ -8116,6 +8121,8 @@ if TYPE_CHECKING:
                     self.check_type_union_call(original, loc, out, trailer, tokens[:i])
                 out += trailer
             elif len(trailer) == 1:
+                if trailer[0].startswith("type:"):
+                    self.check_empty_tuple_types(original, loc, [out])
                 if trailer[0] == "$[]":
                     out = "_coconut_partial(_coconut_iter_getitem, " + out + ")"
                 elif trailer[0] == "$":
@@ -13309,11 +13316,11 @@ def {builder_name}({builder_params}):
             # this yield is fine because we can detect the _coconut.asyncio_From
             return "(yield _coconut.asyncio_From(" + await_expr + "))"
 
-    def unsafe_typedef_handle(self, tokens):
+    def unsafe_typedef_handle(self, original, loc, tokens):
         """Process type annotations without a comma after them."""
         # we add an empty string token to take the place of the comma,
         #  but it should be empty so we don't actually put a comma in
-        return self.typedef_handle(tokens.asList() + [""])
+        return self.signature_typedef_handle(original, loc, tokens.asList() + [""])
 
     def wrap_code_before(self, add_code_before_list):
         """Wrap code to add before by putting it behind a TYPE_CHECKING check."""
@@ -13393,6 +13400,53 @@ def {builder_name}({builder_params}):
         if new_text == text:
             return typedef
         return strwrapper + self.add_ref("str", (new_text, strchar)) + unwrapper
+
+    def check_empty_tuple_types(self, original, loc, typedefs):
+        """Suggest (;) if any of the given compiled types, which are part of one in Coconut's type syntax, is a ()."""
+        if any(not typedef.strip("()") for typedef in typedefs):
+            self.strict_err_or_warn("'()' isn't a type (use '(;)' for the type of an empty tuple)", original, loc, noqa_able=True)
+
+    def in_typed_signature(self, original, loc):
+        """Determine whether the function signature that the annotation at loc is in has an annotation that looks like a type
+        (rather than a value, which an annotation can also be), judging by whether it starts with a name that isn't called."""
+        line_start = original.rfind("\n", 0, loc) + 1
+        line_end = original.find("\n", loc)
+        tokens = tokenize_type(original[line_start:] if line_end == -1 else original[line_start:line_end])
+        matches = match_type_brackets(tokens)
+        # (the parameters are what the annotation is in, or if it's that of what the function returns, what's before the ->)
+        params = [
+            (open_i, close_i) for open_i, close_i in matches.items()
+            if tokens[open_i][1] == "(" and (
+                tokens[open_i][2] < loc - line_start < tokens[close_i][2]
+                or close_i + 1 < len(tokens) and tokens[close_i + 1][2] == loc - line_start
+            )
+        ]
+        if not params:
+            return False
+        open_i, close_i = max(params)
+        if any(tok[1] == "lambda" for tok in tokens[open_i:close_i]):
+            return False
+        starts = []
+        i = open_i + 1
+        while i < close_i:
+            if tokens[i][:2] == ("op", ":") and tokens[i - 1][0] == "name":
+                starts.append(i + 1)
+            i = matches.get(i, i) + 1
+        if tokens[close_i + 1:] and tokens[close_i + 1][1] == "->":
+            starts.append(close_i + 2)
+        for start in starts:
+            end = type_atom_end(tokens, matches, start) if start < len(tokens) and tokens[start][0] == "name" else None
+            if end is not None and not any(tok[1] == "(" for tok in tokens[start:end]):
+                return True
+        return False
+
+    def signature_typedef_handle(self, original, loc, tokens):
+        """Process the type annotations in the signatures of functions."""
+        # (the type comes after the name of a parameter, which can have stars before it)
+        typedef = tokens[0] if len(tokens) == 1 else tokens[2] if tokens[0] in ("*", "**") else tokens[1]
+        if typedef == "()" and self.in_typed_signature(original, loc):
+            self.check_empty_tuple_types(original, loc, [typedef])
+        return self.typedef_handle(tokens)
 
     def typedef_handle(self, tokens):
         """Process Python 3 type annotations."""
@@ -14619,9 +14673,16 @@ __annotations__["{name}"] = {annotation}
                 raise CoconutInternalException("invalid decorator tokens", tok)
         return "".join(defs + decorators)
 
-    def unsafe_typedef_or_expr_handle(self, tokens):
+    def unsafe_typedef_callable_handle(self, original, loc, tokens):
+        """Handle -> in type annotations."""
+        args = [arg for arg_toks in (tokens[1] if len(tokens) == 3 else []) for arg in arg_toks]
+        self.check_empty_tuple_types(original, loc, args + [tokens[-1]])
+        return typedef_callable_handle(loc, tokens)
+
+    def unsafe_typedef_or_expr_handle(self, original, loc, tokens):
         """Handle Type | Type typedefs."""
         internal_assert(len(tokens) >= 2, "invalid union typedef tokens", tokens)
+        self.check_empty_tuple_types(original, loc, tokens)
         if self.target_info >= (3, 10):
             return " | ".join(tokens)
         else:
@@ -15013,6 +15074,9 @@ async with {iter_item} as {temp_var}:
 
     def unsafe_typedef_tuple_handle(self, original, loc, tokens):
         """Handle Tuples in typedefs."""
+        if not tokens:
+            return "_coconut.typing.Tuple[()]"
+        self.check_empty_tuple_types(original, loc, [tok_grp[0] for tok_grp in tokens if tok_grp != "," and len(tok_grp) == 1])
         # starred items, as in (int; *Ts), go in the subscript of the Tuple, which can only have them from 3.11,
         #  so below that, they're Unpacked instead (rather than being unpacked as in a tuple display)
         if self.target_info < (3, 11):

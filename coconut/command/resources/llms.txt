@@ -500,8 +500,8 @@ assert Num(1) + Num(2) == Num(3)
 
 def first(xs: int[]) -> int? = xs[0] if xs else None   # int[] = Sequence[int], int? = Optional[int]
 def apply(f: int -> str, x: int) -> str = f(x)         # int -> str = Callable[[int], str]; also (int, str) -> bool, () -> int, async int -> str
-pair: (int; str) = (1, "a")                            # (int; str) = Tuple[int, str]
-empty_or_none: ()? = ()                                # () = Tuple[()], the type of an empty tuple (but not in tuple[()], where it means no items)
+pair: (int; str) = (1, "a")                            # (int; str) = Tuple[int, str]; also (int;) = Tuple[int]
+empty_or_none: (;)? = ()                               # (;) = Tuple[()], the type of an empty tuple (() is a value, not a type)
 def lens(xs: int$[]) -> int = xs |> map$(.bit_length()) |> sum   # int$[] = Iterable[int]
 num: (+) &: (*) = 1                                    # &: intersects protocols; (+) supports +
 type IntPairs = (int; int)[]                           # aliases need `type` to use Coconut's type syntax; use one wherever a type is

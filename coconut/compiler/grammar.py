@@ -96,7 +96,6 @@ from coconut.constants import (
     reserved_command_symbols,
 )
 from coconut.compiler.util import (
-    EmptyTupleTypes,
     combine,
     has_assignment_expr,
     has_none_aware_temp_var,
@@ -1105,12 +1104,6 @@ def array_literal_handle(loc, tokens):
 
     # build multidimensional array
     return "_coconut_arr_concat_op(" + str(sep_level) + ", " + ", ".join(array_elems) + ")"
-
-
-def typedef_test_handle(tokens):
-    """Process type annotations, in which () is the type of an empty tuple."""
-    typedef, = tokens
-    return EmptyTupleTypes(typedef).convert() if "(" in typedef else typedef
 
 
 def typedef_op_item_handle(loc, tokens):
@@ -2605,12 +2598,12 @@ class Grammar(object):
             | lparen.suppress() + Optional(tokenlist(typedef_callable_arg, comma)) + rparen.suppress()
             | labeled_group(negable_atom_item, "arg")
         ))
-        unsafe_typedef_callable = attach(
+        unsafe_typedef_callable = Forward()
+        unsafe_typedef_callable_ref = (
             Optional(keyword("async"), default="")
             + typedef_callable_params
             + arrow.suppress()
-            + typedef_test,
-            typedef_callable_handle,
+            + typedef_test
         )
 
         unsafe_typedef_trailer = (  # use special type signifier for item_handle
@@ -2623,8 +2616,12 @@ class Grammar(object):
         unsafe_typedef_or_expr_ref = tokenlist(xor_expr, bar, allow_trailing=False, at_least_two=True)
 
         unsafe_typedef_tuple = Forward()
-        # should mimic testlist_star_namedexpr but with require_sep=True
-        unsafe_typedef_tuple_ref = tokenlist(Group(namedexpr_test) | star_expr, fixto(semicolon, ","), suppress=False, require_sep=True)
+        unsafe_typedef_tuple_ref = (
+            # should mimic testlist_star_namedexpr but with require_sep=True
+            tokenlist(Group(namedexpr_test) | star_expr, fixto(semicolon, ","), suppress=False, require_sep=True)
+            # (;) is the type of an empty tuple
+            | semicolon.suppress()
+        )
 
         unsafe_typedef_ellipsis = ellipsis_tokens
 
@@ -2651,7 +2648,7 @@ class Grammar(object):
             unsafe_typedef_test,
             unsafe_lambda_arrow,
         )
-        typedef_test_ref = attach(_typedef_test, typedef_test_handle)
+        typedef_test_ref = _typedef_test
         # (checked first since a lambda arrow is tried wherever a lambda could start and after the parameters of
         #  every lambda without a keyword, which are just names, and is almost never there)
         lambda_arrow <<= FollowedBy(regex_item(r"[=-]>|[\u21d2\u2192]")) + _lambda_arrow

@@ -66,9 +66,9 @@ def maybe_show(x: int) -> Expected[str] = Expected(str(x))
 def is_pos_and_show(x: int) -> (bool; str) = (is_pos(x), show(x))
 def pos_or_none(x: int) -> int? = x if x > 0 else None
 def int_and_str() -> (int; str) = (1, "a")
-type EmptyThunk = () -> ()
-def no_items(x: str) -> () = ()
-def call_with_empty(func: (()) -> int, pairs: List[(str; ())]) -> int | () = func(pairs[0][1]) if pairs else ()
+type EmptyThunk = () -> (;)
+def no_items(x: str) -> (;) = ()
+def call_with_empty(func: ((;)) -> int, pairs: List[(str; (;))]) -> int | (;) = func(pairs[0][1]) if pairs else ()
 def int_gen(n: int) -> Iterator[int]:
     yield from range(n)
 def next_digit(n: int) -> (int; int)? = None if n == 0 else (n % 10, n // 10)
@@ -992,10 +992,10 @@ def union_typing_test() -> bool:
 
 
 def empty_tuple_type_test() -> bool:
-    """() as the type of an empty tuple."""
+    """(;), the type of an empty tuple."""
     thunk: EmptyThunk = () => ()
-    empties: Dict[str, ()] = {"a": thunk()}
-    maybe_empty: ()? = no_items("a")
+    empties: Dict[str, (;)] = {"a": thunk()}
+    maybe_empty: (;)? = no_items("a")
     if TYPE_CHECKING:
         assert_type(thunk(), Tuple[()])
         assert_type(no_items("a"), Tuple[()])

@@ -4255,40 +4255,37 @@ found undefined name 'न\u094dx' (use explicit '\\न\u094dx' syntax to bypass)
     setup(line_numbers=False, target="3.11")
     assert "_coconut.typing.Tuple[int, *Shape]" in parse("def f(x: (int; *Shape)) -> None: pass")
     assert "_coconut.typing.Callable[[int, *Shape], str]" in parse("def f(x: (int, *Shape) -> str) -> None: pass")
-    # () is the type of an empty tuple wherever a type is expected
+    # (;) is the type of an empty tuple
     setup(line_numbers=False, target="3.14")
     for coconut_type, python_type in (
-        ("()", "{unit}"),
-        ("(())", "({unit})"),
-        ("(int; ())", "(_coconut.typing.Tuple[int, {unit}])"),
-        ("(();)", "(_coconut.typing.Tuple[{unit},])"),
-        ("() -> ()", "_coconut.typing.Callable[[], {unit}]"),
-        ("(()) -> int", "_coconut.typing.Callable[[{unit}], int]"),
-        ("((), int) -> str", "_coconut.typing.Callable[[{unit}, int], str]"),
-        ("(() -> ()) -> ()", "_coconut.typing.Callable[[_coconut.typing.Callable[[], {unit}]], {unit}]"),
-        ("async () -> ()", "_coconut.typing.Callable[[], _coconut.typing.Awaitable[{unit}]]"),
-        ("()?", "_coconut.typing.Optional[{unit}]"),
-        ("()[]", "_coconut.typing.Sequence[{unit}]"),
-        ("()$[]", "_coconut.typing.Iterable[{unit}]"),
-        ("() | int", "{unit} | int"),
-        ("dict[str, ()]", "dict[str, {unit}]"),
-        ("tuple[(), ...]", "tuple[{unit}, ...]"),
-        ("Callable[[()], ()]", "Callable[[{unit},], {unit}]"),
-        ("t.Annotated[(), ()]", "t.Annotated[{unit}, ()]"),
-        # (but not where it's all of what's in a subscript, where it means that there's nothing in it, or a value)
+        ("(;)", "{unit}"),
+        ("(int; (;))", "(_coconut.typing.Tuple[int, {unit}])"),
+        ("((;);)", "(_coconut.typing.Tuple[{unit},])"),
+        ("() -> (;)", "_coconut.typing.Callable[[], {unit}]"),
+        ("(;) -> int", "_coconut.typing.Callable[[{unit}], int]"),
+        ("((;)) -> int", "_coconut.typing.Callable[[{unit}], int]"),
+        ("((;), int) -> str", "_coconut.typing.Callable[[{unit}, int], str]"),
+        ("async () -> (;)", "_coconut.typing.Callable[[], _coconut.typing.Awaitable[{unit}]]"),
+        ("(;)?", "_coconut.typing.Optional[{unit}]"),
+        ("(;)[]", "_coconut.typing.Sequence[{unit}]"),
+        ("(;)$[]", "_coconut.typing.Iterable[{unit}]"),
+        ("int | (;)", "int | {unit}"),
+        ("dict[str, (;)]", "dict[str, {unit}]"),
+        # (while () is a value, as it is in Python, wherever it is)
+        ("()", "()"),
         ("tuple[()]", "tuple[()]"),
-        ("tuple[(())]", "tuple[(())]"),
-        ("dict[str, Variadic[()]]", "dict[str, Variadic[()]]"),
+        ("dict[str, ()]", "dict[str, ()]"),
         ("Literal[()]", "Literal[()]"),
         ("Annotated[int, (), f(()), [1, ()]]", "Annotated[int, (), f(()), [1, ()]]"),
         ("tuple[int, *()]", "tuple[int, *()]"),
         ("(int, ())", "(int, ())"),
         ("int if () else str", "int if () else str"),
     ):
-        python_type = python_type.format(unit="_coconut.typing.Tuple[()]")
+        python_type = python_type.format(unit="(_coconut.typing.Tuple[()])")
         assert "x: " + python_type + " = ()" in parse("x: " + coconut_type + " = ()"), coconut_type
         assert "def f(x: " + python_type + "=()) -> " + python_type + ":" in parse("def f(x: " + coconut_type + " = ()) -> " + coconut_type + " = ()"), coconut_type
         assert "type X = " + python_type in parse("type X = " + coconut_type), coconut_type
+    assert_raises(-> parse("x = (;)"), CoconutParseError, err_has="can't go inside parentheses")
     setup(line_numbers=False, target="3.8")
     # union: a base class at runtime, the Union of the variants for type checkers
     union_out = parse("union Opt[T]:\n    data Some(x: T)\n    data Nada()\n", "lenient")
@@ -8174,6 +8171,16 @@ def test_typecheck_messages() -> bool:
             'Argument 1 to "match_must_be_total" has incompatible type\n"int | str"; expected "Never"',
             "not every possible value is handled, but this match must be total (unhandled: int | str)",
         ),
+        # (suggestions of how to write the type of a tuple use Coconut's syntax for it)
+        (
+            "Suggestion: Use Tuple[()] instead of () for an empty tuple, or None for a function without a return value",
+            "Suggestion: Use (;) instead of () for an empty tuple, or None for a function without a return value",
+        ),
+        ("Suggestion: Use Tuple[T1, ..., Tn] instead of (T1, ..., Tn)", "Suggestion: Use (T1; ...; Tn) instead of (T1, ..., Tn)"),
+        (
+            "Tuple expression not allowed in type expression\n  Use tuple[T1, ..., Tn] to indicate a tuple type or T1 | T2 to indicate a union type",
+            "Tuple expression not allowed in type expression\n  Use (T1; ...; Tn) to indicate a tuple type, (;) to indicate the type of an empty tuple, or T1 | T2 to indicate a union type",
+        ),
         # (as are the reports of data patterns that never match)
         (
             'Type "_coconut_NeverMatches[Some[Unknown]]" is not assignable to declared type "matched_fields"\n  "_coconut_NeverMatches[Some[Unknown]]" is not assignable to "tuple[Any, ...]"',
@@ -8262,7 +8269,10 @@ def test_annotation_typing_forms() -> bool:
         ("Callable[[int], Callable[[int], str]]", "int -> int -> str"),
         ("Callable[[Union[int, str]], bool]", "(int | str) -> bool"),
         ("Callable[[Tuple[int, str]], bool]", "(int; str) -> bool"),
-        ("Callable[[()], bool]", "(()) -> bool"),
+        ("Tuple[()]", "(;)"),
+        ("Optional[Tuple[()]]", "(;)?"),
+        ("Tuple[Tuple[()]]", "((;);)"),
+        ("Callable[[Tuple[()]], Tuple[()]]", "(;) -> (;)"),
         ("Optional[Union[int, str]]", "(int | str)?"),
         ("Sequence[Optional[int]]", "int?[]"),
         ('Optional["List[int]"]', '"List[int]"?'),
@@ -8300,11 +8310,10 @@ def test_annotation_typing_forms() -> bool:
     assert multiline_err.suggestion is None
     # but not types that Coconut has no syntax for, ones that aren't typing's, or uses that aren't type annotations
     for good_code in (
-        # (including the empty tuple, since () only means its type where it isn't all of what's in a subscript)
-        "def f(x: Tuple[int, ...]) -> List[Tuple[()]]: pass",
-        "def f(x: Tuple[()]) -> Tuple[()]: pass",
+        "def f(x: Tuple[int, ...]) -> Tuple[(), ...]: pass",
         "def f(x: Union['A', None]) -> Union[int]: pass",
         "def f(x: Callable[[int, ...], int]) -> Callable[[*Ts], int]: pass",
+        "def f(x: Callable[[()], int]): pass",
         "def f(x: Optional) -> Callable: pass",
         "def f(x: tuple[int, str]) -> int | None: pass",
         "x = cast(Optional[int], None)\ny = isinstance(x, Callable) or Sequence[int]",
@@ -8320,6 +8329,43 @@ def test_annotation_typing_forms() -> bool:
     # (where a * import could have come from isn't known, as with undefined names)
     with collect_warnings():
         assert parse_with_state("from typing import *\ndef f(x: Optional[int]) -> None: pass")
+    # a () that's part of a type in Coconut's type syntax, or in a signature with other type annotations, was meant to be a type
+    for bad_code in (
+        "x: ()? = ()",
+        "x: List[()?] = []",
+        "x: ()[] = []",
+        "x: () -> () = cast(Any, 1)",
+        "x: async () -> () = cast(Any, 1)",
+        "x: (()) -> int = cast(Any, 1)",
+        "x: ((), int) -> int = cast(Any, 1)",
+        "x: int | () = 1",
+        "x: (int; ()) = (1, ())",
+        "type X = () | int",
+        "def f(x: str) -> () = ()",
+        "def f(x: ()) -> int = 1",
+        "def f(x, *args: t.Any) -> () = ()",
+        "def f(x, y: () = (), z: List[int] = []) = 1",
+        "def f(\n    x: int,\n    y,\n) -> ():\n    pass",
+        "class A:\n    def f(self, x: int) -> (): pass",
+    ):
+        assert "'()' isn't a type (use '(;)' for the type of an empty tuple) (add '# NOQA' to suppress)" in str(style_err_of(bad_code)), bad_code
+        if "\n    y" not in bad_code:
+            assert parse_with_state(imports + "\n".join(line + "  # NOQA" for line in bad_code.split("\n"))), bad_code
+    # (but it can also be a value, as it is in Python)
+    for good_code in (
+        "x: () = ()",
+        "x: tuple[()] = ()",
+        "x: t.Literal[()] = ()",
+        "x: t.Annotated[int, ()] = 1",
+        "type X = ()",
+        "def f(x) -> () = ()",
+        "def f(x: ()) -> () = ()",
+        "def f(x: 'the x', y: List(), z: 5) -> () = ()",
+        "def f(x={1: List}, y=List[Any:Any], z=(a, b) => a) -> () = ()",
+        "def f(x: List[()], y: t.Literal[()], z: t.Annotated[int, ()]) -> tuple[()] = ()",
+        "f = () -> ()\nx = f() or [()]",
+    ):
+        assert parse_with_state(imports + good_code), good_code
     # (and without --strict, it's fine)
     setup(line_numbers=False)
     assert parse_with_state(imports + "def f(x: Optional[int]) -> Callable[[int], str]: pass")
@@ -8333,6 +8379,7 @@ def test_formatter() -> bool:
         ("x=1+2*3\n", "x = 1 + 2 * 3\n"),
         ("f( a ,b )[ 1 ]\n", "f(a, b)[1]\n"),
         ("def f(a = 1, *, b:int=2) = a\n", "def f(a=1, *, b: int = 2) = a\n"),
+        ("def f(a:( ; ),b:(int ;)) ->(;) = a\n", "def f(a: (;), b: (int;)) -> (;) = a\n"),
         ("y = - x ** 2 + x**-1 + (x+1) ** 2\n", "y = -x**2 + x**-1 + (x + 1) ** 2\n"),
         ("a[1 :2]; b[x+1 :]; c[::2]\n", "a[1:2]; b[x + 1 :]; c[::2]\n"),
         # (pipelines with two or more pipes get each step on its own line)
