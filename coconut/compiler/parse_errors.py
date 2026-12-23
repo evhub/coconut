@@ -1897,6 +1897,34 @@ def stmt_lambda_arg_message(original, endpoint):
     return None
 
 
+# the start of a statement lambda that uses the deprecated '->', up to its arrow
+arrow_stmt_lambda_re = lazy_regex(r"(?<![\w.])def(?:[ \t\x0c]*(\((?:[^()]|\([^()]*\))*\))|[ \t\x0c]+([^\W\d]\w*))?[ \t\x0c]*->", re.U)
+
+
+def lambda_in_arrow_stmt_lambda_message(original, endpoint):
+    """Get (message, loc, suggestion) for parsing stopping in a statement lambda that uses '->' but has a lambda that uses
+    '=>' in it, as in 'def (x) -> map$(y => y + x)', or None."""
+    # (the parser gets past the end of the line if everything on it parses as something else)
+    line_start, _ = line_bounds(original, len(original[:endpoint].rstrip()))
+    for lambda_match in arrow_stmt_lambda_re.finditer(original, line_start):
+        if lambda_match.end() > endpoint:
+            break
+        body = original[lambda_match.end():].split("\n", 1)[0]
+        close_index = closing_bracket(body, 0, len(body))
+        body = strip_comment(body[:close_index])
+        top_level_arrow = re.match(r"(.*?)=>", top_level_text(body))
+        # (what's before a '=>' that isn't in brackets can be a return type, as in 'def (x) -> int => x')
+        if re.search(r"[,;]|\bdef\b", top_level_arrow.group(1), re.U) if top_level_arrow else "=>" in body:
+            params = lambda_match.group(1) or lambda_match.group(2)
+            return (
+                "lambdas inside a statement lambda that uses '->' can't use '=>' (use '=>' for the statement lambda as well, as in"
+                + " 'def " + (" ".join(params.split()) + " " if params else "") + "=> ...')",
+                lambda_match.end() - len("->"),
+                ("->", "=>"),
+            )
+    return None
+
+
 # where a lambda can start
 lambda_start_re = r"(?:(?<![=!<>:])=|[(\[{,]|=>|\|\*{0,2}>|(?<![\w.])(?:return|else))[ \t\x0c]*"
 
@@ -4427,6 +4455,10 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
     ):
         return ("expected '=' or ':' after the return type annotation", len(stripped_before))
 
+    arrow_lambda_message = lambda_in_arrow_stmt_lambda_message(original, endpoint)
+    if arrow_lambda_message is not None:
+        return arrow_lambda_message
+
     # a statement lambda without '=>', as in 'def (x) print(x)', or without '->' before its return type annotation, as
     #  in 'def (x) int => x'
     #  (but not at the start of a statement, where it's an operator function definition, as in 'def (x) <+> (y) = ...')
@@ -4435,8 +4467,8 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
         rest = full_line[lambda_match.end():]
         stripped_rest = rest.lstrip(" \t\x0c")
         if stripped_rest.startswith("->"):
-            type_match = re.match(r"->[ \t]*[^\W\d][\w.]*(?:\[[^\]]*\])?[ \t]*", stripped_rest, re.U)
-            if type_match and not stripped_rest[type_match.end():].startswith("=>") and re.match(r"[^\s=:]", stripped_rest[type_match.end():]):
+            type_match = re.match(r"->[ \t]*[^\W\d][\w.]*(?:\[[^\]]*\])?[ \t]+(?=\w)", stripped_rest, re.U)
+            if type_match:
                 return (
                     "expected '=>' after the statement lambda's return type annotation",
                     line_start + lambda_match.end() + len(rest) - len(stripped_rest) + len(type_match.group(0).rstrip(" \t")),
