@@ -14988,7 +14988,16 @@ class {protocol_var}({tokens}, _coconut.typing.Protocol): pass
         store_var = self.get_temp_var(kind + "_store", loc)
         self.add_hoisted_typevar_defs(
             self.parsing_context["class"][class_ind],
-            store_var + " = _coconut.typing.cast(_coconut.typing.Any, None) if TYPE_CHECKING else [None]\n",
+            # (this isn't an if expression since MyPy would see its type as that of either side of it)
+            handle_indentation(
+                """
+if TYPE_CHECKING:
+    {store_var} = _coconut.typing.cast(_coconut.typing.Any, None)
+else:
+    {store_var} = [None]
+                """,
+                add_newline=True,
+            ).format(store_var=store_var),
             frozenset(),
         )
         self.class_store_vars.add(store_var)

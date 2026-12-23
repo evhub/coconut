@@ -409,6 +409,9 @@ class ListBased(collections.abc.Sequence):
 class HasSome:
     """A class whose instances might not have all of its __match_args__."""
     __match_args__ = ("a", "b", "c")
+    a: int
+    b: int
+    c: int
     def __init__(self, **attrs):
         self.__dict__.update(attrs)
 
@@ -446,7 +449,8 @@ def match_corner_cases_test() -> bool:
     assert {1, 2} matches s{==one, 2, *()} and {1, 2} not matches s{==one, *()}
 
     # dictionary and set patterns with None, True, and False
-    match {None: a, True: b, 0: c} in {None: 1, True: 2, False: 3}:
+    const_keys: dict = {None: 1, True: 2, False: 3}
+    match {None: a, True: b, 0: c} in const_keys:
         assert (a, b, c) == (1, 2, 3)
     else:
         assert False
@@ -500,7 +504,8 @@ def match_order_test() -> bool:
     def add_1(x) = x + 1
     match def after_class(int() and add_1 -> x) = x
     assert after_class(1) == 2
-    assert_raises(-> after_class("a"), MatchError)
+    not_int: Any = "a"
+    assert_raises(-> after_class(not_int), MatchError)
     match def after_or(1 | 2, add_1 -> x, add_1 -> y) = (x, y)
     assert after_or(2, 3, 4) == (4, 5)
     assert_raises(-> after_or(3, "a", "b"), MatchError)
