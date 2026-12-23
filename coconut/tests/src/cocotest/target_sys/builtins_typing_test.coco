@@ -1795,8 +1795,10 @@ def type_expr_typing_test() -> bool:
         get_maybe_int = (x) -> cast(type int?, x)
         assert_type(get_maybe_int(1), type int?)
         def local_type[T](x: T) -> T:
-            class Local(Box[type (Local[]; T)])
-            assert_type(Local(([], x)).item, type (Local[]; T))
+            # (see py314_test for a class whose bases use T, which Pyright only allows on targets where type parameters aren't TypeVars)
+            class Local(Box[type (Local[]; int)])
+            assert_type(Local(([], 1)).item, type (Local[]; int))
+            assert_type(cast(type (T; int), any_value()), type (T; int))
             return x
         class Outer:
             class Inner

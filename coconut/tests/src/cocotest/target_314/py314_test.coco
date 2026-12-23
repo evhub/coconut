@@ -1,3 +1,9 @@
+import typing
+
+class Box[T]:
+    def __init__(self, item: T) -> None:
+        self.item = item
+
 def py314_test() -> bool:
     """Performs Python-3.14-specific tests."""
     # Test basic t-string
@@ -54,5 +60,16 @@ def py314_test() -> bool:
     # the = specifier defaults to repr
     tx = "hi"
     assert t"{tx=}".interpolations[0].conversion == "r"
+
+    # Test type parameters of a function in the bases of a class in it
+    def local_type[T](x: T) -> (T[]; T):
+        class Local(Box[type (Local[]; T)])
+        local = Local(([], x))
+        if TYPE_CHECKING:
+            typing.assert_type(local.item, type (Local[]; T))
+        else:
+            assert Local.__orig_bases__[0].__args__[0].__value__ == typing.Tuple[typing.Sequence[Local], T]
+        return ([], local.item[1])
+    assert local_type(1) == ([], 1)
 
     return True
