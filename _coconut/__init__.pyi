@@ -184,6 +184,8 @@ class union_base:
     """Base class of the base classes of all unions."""
 class union_variant:
     """Base class of all union variants."""
+def union_variant_bases(from_bases: _t.Tuple[_t.Any, ...], *own_bases: _t.Any) -> _t.Tuple[_t.Any, ...]:
+    """Get the base classes other than its union that a class variant with the given base classes has."""
 _T_named = _t.TypeVar("_T_named", bound=_t.Callable[..., _t.Any])
 def class_named(name: str) -> _t.Callable[[_T_named], _T_named]:
     """Decorator that gives a class or function that's defined under an internal name (such as the base class of a union) its name."""
@@ -200,8 +202,9 @@ data_add: _t.Any = ...
 data_mul: _t.Any = ...
 data_rmul: _t.Any = ...
 # (the __contains__, count, and index of data types, which go through their __iter__, and their _make, _replace, __replace__, _asdict, and __repr__,
-#  and the properties of their fields where namedtuple's go through __getitem__ or __len__ (namedtuple_fields_use_overrides,
-#  as below Python 3.8, on PyPy, and on GraalPy), which get their fields without going through their sequence methods)
+#  and the properties of their starred field and, where namedtuple's go through __getitem__ or __len__
+#  (namedtuple_fields_use_overrides, as below Python 3.8, on PyPy, and on GraalPy), of their other fields, which get their
+#  fields without going through their sequence methods)
 data_fields_make: _t.Any = ...
 data_fields_replace: _t.Any = ...
 data_fields_asdict: _t.Any = ...
@@ -209,6 +212,7 @@ data_fields_repr: _t.Any = ...
 data_copy_replace: _t.Any = ...
 namedtuple_fields_use_overrides: bool = ...
 data_field_getters: _t.Any = ...
+data_star_field_getter: _t.Any = ...
 # (this is True at runtime; it's for expressions where MyPy doesn't take not TYPE_CHECKING to be False)
 at_runtime: _t.Literal[False] = ...
 
@@ -218,6 +222,9 @@ at_runtime: _t.Literal[False] = ...
 class UnknownBase:
     """Nothing is one of these, so only a class with a base class that type checkers don't know anything about could be. The
     checks allow those to be left over, since when they're generic, Pyright never sees isinstance as ruling them out."""
+    # (the checks look at the fields of what a data pattern doesn't handle every instance of (see unhandled_data_type), and
+    #  this is all that's left of what could be anything, such as an object, once it's narrowed to that)
+    def __getitem__(self, index: _t.Any) -> _t.Any: ...
 def match_must_be_total(unhandled: UnknownBase) -> None:
     """Rejects anything left unhandled by a match that must be total."""
 _T_leftover = _t.TypeVar("_T_leftover")
@@ -399,8 +406,8 @@ sorted = _builtins.sorted
 str = _builtins.str
 sum = _builtins.sum
 super = _builtins.super
-# (MyPy's --disallow-any-generics, which --strict turns on, sees an alias of tuple as a tuple without type arguments)
-tuple = _builtins.tuple  # type: ignore[type-arg, unused-ignore]
+# (MyPy sees an alias of tuple as a tuple without type arguments, which can't be given any, and which --strict disallows)
+from builtins import tuple as tuple
 zip = _builtins.zip
 vars = _builtins.vars
 repr = _builtins.repr

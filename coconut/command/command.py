@@ -139,16 +139,13 @@ from coconut.project_config import find_project_config_file, load_project_config
 from coconut.typecheck_messages import clean_message, is_internal_note, unused_ignore_comment_regex
 
 # matches the location at the start of a MyPy error line (path.py:line: or path.py:line:col:)
-mypy_location_regex = re.compile(r"^(?P<color>(?:\x1b\[[0-9;]*m)*)(?P<path>[^:\n\x1b]+\.pyi?):(?P<ln>\d+)(?::\d+)?(?P<rest>: .*)$")
+mypy_location_regex = re.compile(r"^(?P<path>[^:\n]+\.pyi?):(?P<ln>\d+)(?::\d+)?(?P<rest>: .*)$")
 
 # matches the compiled location that map_mypy_line puts at the end of a MyPy message
 mypy_compiled_location_regex = re.compile(r" \(compiled: [^\n]*?:\d+\)")
 
 # matches the counts in MyPy's summary line
-mypy_error_count_regex = re.compile(r"^(?P<start>(?:\x1b\[[0-9;]*m)*Found )(?P<errors>\d+) errors? in (?P<files>\d+) files?(?P<rest> \((?:checked (?P<checked>[^)]+)|[^)]*)\).*)$", re.S)
-
-# matches ANSI color codes
-ansii_escape_regex = re.compile(r"\x1b\[[0-9;]*m")
+mypy_error_count_regex = re.compile(r"^Found (?P<errors>\d+) errors? in (?P<files>\d+) files?(?P<rest> \((?:checked (?P<checked>[^)]+)|[^)]*)\).*)$", re.S)
 
 # matches where the message starts in a MyPy error line (after the location and severity)
 mypy_message_start_regex = re.compile(r": (?:error|note|warning):\s+")
@@ -1483,7 +1480,7 @@ class Command(object):
                     shown_msg = mypy_compiled_location_regex.sub("", line)
                     if shown_msg in shown_msgs:
                         logger.log("[MyPy:{std}] (repeated)".format(std="err" if is_err else "out"), line)
-                        if ": error: " in ansii_escape_regex.sub("", line):
+                        if ": error: " in line:
                             num_hidden += 1
                         continue
                     shown_msgs.add(shown_msg)
@@ -1492,7 +1489,7 @@ class Command(object):
                         logger.log("[MyPy:{std}]".format(std="err" if is_err else "out"), line)
                         error_count_match = count_match
                         continue
-                    if location and ": error: " in ansii_escape_regex.sub("", line):
+                    if location and ": error: " in line:
                         paths_with_errs.add(location.group("path"))
                 else:  # interpreter
                     line = "\n".join(self.clean_mypy_message(line.split("\n")))
@@ -1524,8 +1521,7 @@ class Command(object):
                 num_errors = int(error_count_match.group("errors")) - num_hidden
                 num_files = int(error_count_match.group("files")) - len(set(path for path, _, _ in unused_ignore_reports) - paths_with_errs)
                 if num_errors:
-                    logger.printerr("{start}{errors} in {files}{rest}".format(
-                        start=error_count_match.group("start"),
+                    logger.printerr("Found {errors} in {files}{rest}".format(
                         errors="1 error" if num_errors == 1 else str(num_errors) + " errors",
                         files="1 file" if num_files == 1 else str(num_files) + " files",
                         rest=error_count_match.group("rest"),
@@ -1683,15 +1679,15 @@ class Command(object):
         """Get the index of the last line of the message in the lines of a MyPy output line, before any code snippet."""
         # (with --pretty, the message is wrapped, and followed by an indented snippet of the offending code)
         end_of_msg_ind = 0
-        while end_of_msg_ind + 1 < len(msg_lines) and not ansii_escape_regex.sub("", msg_lines[end_of_msg_ind + 1])[:1].isspace():
+        while end_of_msg_ind + 1 < len(msg_lines) and not msg_lines[end_of_msg_ind + 1][:1].isspace():
             end_of_msg_ind += 1
         return end_of_msg_ind
 
     def clean_mypy_message(self, msg_lines):
         """Rewrite the message in the lines of a MyPy output line so that it doesn't refer to Coconut's internals."""
         end_of_msg_ind = self.mypy_message_end(msg_lines)
-        # (unwrapped, since a rewritten message can't keep MyPy's wrapping, or colors)
-        msg = " ".join(ansii_escape_regex.sub("", msg_line).strip() for msg_line in msg_lines[:end_of_msg_ind + 1])
+        # (unwrapped, since a rewritten message can't keep MyPy's wrapping)
+        msg = " ".join(msg_line.strip() for msg_line in msg_lines[:end_of_msg_ind + 1])
         start_match = mypy_message_start_regex.search(msg)
         if not start_match:
             return msg_lines
@@ -1724,8 +1720,7 @@ class Command(object):
         source_path, coconut_ln = self.coconut_location_for(compiled_path, ln - 1, compiled_lines_cache)
         if coconut_ln is None:
             return "\n".join(msg_lines)
-        msg_lines[0] = "{color}{source}:{coconut_ln}{rest}".format(
-            color=match.group("color"),
+        msg_lines[0] = "{source}:{coconut_ln}{rest}".format(
             source=showpath(source_path),
             coconut_ln=coconut_ln,
             rest=match.group("rest"),

@@ -1487,6 +1487,11 @@ def closest_op(run):
     return op, kind
 
 
+# why ':' can't be in custom operators, which are found in the source before it's parsed (e.g. if ':-' could be a custom operator,
+#  'xs[:-1]' wouldn't be a slice anymore in a file that declares it)
+why_no_colon_in_op = ", which always separates what's before and after it, as in 'xs[i:j]'"
+
+
 def unknown_op_message(original, endpoint):
     """If the parser stopped in or right before a run of operator characters that isn't an operator, say so,
     as (message, where the run starts, (run, the operator it's likely a typo of) or None), or return None."""
@@ -1497,6 +1502,11 @@ def unknown_op_message(original, endpoint):
     while run_end < len(original) and original[run_end] in op_chars:
         run_end += 1
     run = original[run_start:run_end]
+    # (a ':' before or after an unknown operator, as in 'if x <+>:', isn't part of it)
+    run_without_colons = run.strip(":")
+    if len(run_without_colons) > 1 and not is_op_sequence(run_without_colons):
+        run_start += run.index(run_without_colons)
+        run = run_without_colons
     # (in an operator function definition, as in 'def (x) +++ (y) = ...', a run is one operator, even if it could be
     #  several, like '+' and unary '+'s)
     in_op_def = re.match(
@@ -1525,6 +1535,8 @@ def unknown_op_message(original, endpoint):
                 return ("expected an expression between '" + run[:i] + "' and '" + run[i:] + "'", run_start + i, None)
     if op is not None:
         return ("unknown operator '" + run + "' (did you mean '" + op + "'?)", run_start, (run, op))
+    if ":" in run:
+        return ("unknown operator '" + run + "' (which can't be a custom operator, as those can't contain ':'" + why_no_colon_in_op + ")", run_start, None)
     return ("unknown operator '" + run + "' (to use it as a custom operator, declare it first with 'operator " + run + "')", run_start, None)
 
 

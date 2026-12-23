@@ -1624,6 +1624,10 @@ an_int: (
     &: (<<)
     &: (>>)
     &: (~)
+    &: (<)
+    &: (<=)
+    &: (>)
+    &: (>=)
 ) = 10
 
 def args_kwargs_func(args: List[Any]=[], kwargs: Dict[Any, Any]={}) -> typing.Literal[True] =

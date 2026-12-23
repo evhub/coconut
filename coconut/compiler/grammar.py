@@ -2573,12 +2573,17 @@ class Grammar(object):
         comparison_ref = tokenlist(expr, op_may_follow + comp_op, suppress=False, allow_trailing=False)
         # x [not] matches <pattern> has the same precedence as x [not] in y, but doesn't chain
         matches_test = Forward()
+        matches_whole_pattern = Forward()
+        matches_whole_pattern_ref = whole_pattern(matches_pattern)
         matches_test_ref = (
             expr
             # (checked first since this is tried after every comparison operand, and the keywords are rarely there)
             + FollowedBy(regex_item(r":|(?:not|matches)\b"))
             + addspace(Optional(keyword("not")) + keyword("matches"))
-            - whole_pattern(matches_pattern)
+            # (where the pattern starts and ends is used to tell what's inside of it; see is_bound_by_matches_pattern_around)
+            - stores_loc_item
+            + matches_whole_pattern
+            + stores_loc_item
         )
         not_test = Forward()
         not_test_ref = ZeroOrMore(keyword("not")) + (matches_test | comparison)
@@ -3428,7 +3433,7 @@ class Grammar(object):
         # (nothing else in the place of the operator function is something that a def can define: neither another
         #  operator function, nor an operator or a name that hasn't been declared as a custom operator)
         undeclared_op = regex_item(
-            r"[^\s\w\\" + "".join(re.escape(sym) for sym in reserved_compiler_symbols + reserved_command_symbols if len(sym) == 1) + r"]+",
+            r"[^\s\w\\" + "".join(re.escape(sym) for sym in reserved_compiler_symbols + reserved_command_symbols if len(sym) == 1 and sym != ":") + r"]+",
         )
         undefinable_op = (
             labeled_group(base_op_item + rparen.suppress(), "operator function")

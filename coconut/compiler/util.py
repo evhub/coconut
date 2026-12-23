@@ -4491,8 +4491,9 @@ def split_def_annotations(def_stmt):
     return [annotation for _, annotation in split_named_def_annotations(def_stmt)]
 
 
-def get_annotation_names(annotation):
-    """Get the names that the given annotation (as Python source) looks up in its scope."""
+def get_annotation_names(annotation, private_attrs=False):
+    """Get the names that the given annotation (as Python source) looks up in its scope, as well as, if private_attrs, the
+    private attributes that it uses, each with a dot before it (as in A.__attr, which gets the name .__attr)."""
     import io
     import keyword
     import tokenize
@@ -4513,14 +4514,19 @@ def get_annotation_names(annotation):
             # (None, True, and False aren't keywords on Python 2)
             and not keyword.iskeyword(tok[1])
             and tok[1] not in ("None", "True", "False")
-            # attributes
-            and not (i > 0 and tokens[i - 1][1] == ".")
             # keyword arguments
             and not (i + 1 < len(tokens) and tokens[i + 1][1] == "=")
-            and tok[1] not in names
         ):
-            names.append(tok[1])
+            is_attr = i > 0 and tokens[i - 1][1] == "."
+            name = "." + tok[1] if is_attr else tok[1]
+            if (not is_attr or private_attrs and is_private_name(tok[1])) and name not in names:
+                names.append(name)
     return names
+
+
+def is_private_name(name):
+    """Whether Python mangles the given name in a class body."""
+    return name.startswith("__") and not name.endswith("__")
 
 
 def add_stmt_to_end_of_block(block, stmt):
@@ -4597,6 +4603,13 @@ def iter_strings(tokens):
         for tok in tokens:
             for string in iter_strings(tok):
                 yield string
+
+
+def inner_text_key(original):
+    """Get a hashable object that tells the given text apart from any other that's in a different place in the same source."""
+    if not isinstance(original, InnerText):
+        return None
+    return (str(original), original.outer_loc, inner_text_key(original.outer_original))
 
 
 def outer_text(original, loc):

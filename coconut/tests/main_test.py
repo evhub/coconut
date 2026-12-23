@@ -1276,6 +1276,22 @@ def left_out_of_any(x, y: Any) -> None:
         case [Left(Leaf(n)), *_] | (Right(n), Nil()):
             pass
 
+# (leaving out fields that have defaults isn't an error, whatever the type of what's matched)
+def left_out_of_object(x: object, y: object | int) -> None:
+    match x:  # PURE
+        case Defaults(5) | Defaults(None, 5) | Expected(5) | Starred(5):
+            pass
+    match y:  # PURE
+        case Expected(1, 2, 3):
+            pass
+        case Defaults(5):
+            pass
+    match y:  # PURE
+        case Node(1):  # NEVER Node
+            pass
+        case Defaults(1, 2, 3):  # NEVER Defaults
+            pass
+
 def left_out_of_destructured(x, y) -> None:
     Left(_) = x
     Node(_) = y  # NEVER Node
@@ -2764,6 +2780,11 @@ def decode[A](tp: TypeForm[A], x: object) -> A = typing.cast(typing.Any, x)
 num: float = decode(Num, 1)
 opt: int? = decode(type int?, 1)
 bad_opt: int = decode(type int?, 1)  # ERR
+dec_pair: (int; str) = decode(type (int; str), (1, "a"))
+bad_dec_pair: (int; int) = decode(type (int; str), (1, "a"))  # ERR
+dec_pairs: (int; (str; ...))[] = decode(type (int; (str; ...))[], [(1, ("a", "b"))])
+bad_dec_pairs: int = decode(type (int; (str; ...))[], [])  # ERR
+dec_empty: (;) = decode(type (;), ())
 def prepend[*Ts](x: (*Ts;)) -> (int; *Ts):
     raise NotImplementedError
 prepended: (int; str; str) = prepend(("a", "b"))
@@ -5097,13 +5118,16 @@ class TestShell(unittest.TestCase):
                 messages_coco = os.path.join(messages_dir, "messages_test.coco")
                 with open(messages_coco, "w") as messages_file:
                     messages_file.write(type_checker_messages_snip)
-                for type_checking_args in (
-                    ["--pyright"],
+                for type_checking_args, env_vars in (
+                    (["--pyright"], {}),
                     # (MyPy's cache can report stale errors for files of the same name in other directories)
-                    ["--mypy", "--cache-dir", os.path.join(messages_dir, ".mypy_cache")],
+                    (["--mypy", "--cache-dir", os.path.join(messages_dir, ".mypy_cache")], {}),
+                    # (which has MyPy use colors even when it isn't running in a terminal)
+                    (["--mypy", "--cache-dir", os.path.join(messages_dir, ".mypy_cache")], {"FORCE_COLOR": "1"}),
                 ):
                     stdout, stderr, retcode = call_output(
                         ["coconut", messages_coco, "--force", "--no-cache", "--target", "sys"] + type_checking_args,
+                        env=dict(os.environ, **env_vars),
                         color=False,
                     )
                     output = "".join(stdout + stderr)
