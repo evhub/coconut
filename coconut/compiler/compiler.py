@@ -389,7 +389,7 @@ from coconut.compiler.util import (
     find_comp_clauses,
     find_first_comp_iterable,
     free_names_in_expr,
-    stored_lambdas,
+    stored_exprs,
     lambdas_in_name_call,
     is_constant_code,
     inert_expr_kind,
@@ -12041,15 +12041,14 @@ raise {raise_from_var}
             if any(kind != "f-string" for _, _, kind in hidden):
                 full_elem = elem
             full_elem = self.show_names_used_in_code_added_before(full_elem, set(comp_target_names(comp)))
-            called_name, found_lambdas = None, stored_lambdas(full_elem)
-            if not found_lambdas:
-                called_name, found_lambdas = lambdas_in_name_call(full_elem)
-            for lambda_code, inner_bound_names in found_lambdas:
-                late_names[called_name] |= (
-                    free_names_in_expr(lambda_code, only_when_called=True)
-                    - inner_bound_names
-                    - set(assignment_expr_target_regex.findall(lambda_code))
-                )
+            for stored_code, inner_bound_names in stored_exprs(full_elem):
+                called_name, found_lambdas = (None, [stored_code]) if is_lambda_expr(stored_code) else lambdas_in_name_call(stored_code)
+                for lambda_code in found_lambdas:
+                    late_names[called_name] |= (
+                        free_names_in_expr(lambda_code, only_when_called=True)
+                        - inner_bound_names
+                        - set(assignment_expr_target_regex.findall(lambda_code))
+                    )
         # (the names in for clauses that aren't bound by them are the ones in targets like the one of 'for xs[i] in ...')
         new_names = self.current_parsing_context("expr_setnames")["new_names"]
         used_names = defaultdict(list)
