@@ -317,6 +317,7 @@ def lazy_annotations_test() -> bool:
     data_T, = getattr(GenericData, "__parameters__")
     assert GenericData.__annotations__ == typing.get_type_hints(GenericData) and GenericData.__annotations__["x"] is data_T, GenericData.__annotations__
     assert getattr(GenericData.__annotations__["y"], "__args__") == (data_T,), GenericData.__annotations__
+    assert list(typing.get_type_hints(GenericData)) == ["x", "y"], typing.get_type_hints(GenericData)
     assert GenericData.get.__annotations__ == {"return": data_T}, GenericData.get.__annotations__
 
     Local, LocalData, LocalVariant = make_data_closures()
@@ -357,7 +358,9 @@ def lazy_annotations_test() -> bool:
     assert typing.get_type_hints(StrAnnotatedData) == typing.get_type_hints(StrAnnotatedTuple) == {"x": Later, "n": int}
     assert typing.get_type_hints(str_annotated_cases) == {"x": Later, "return": Later}
     str_T, = getattr(StrAnnotatedGeneric, "__parameters__")
-    assert typing.get_type_hints(StrAnnotatedGeneric) == {"x": str_T}
+    # (before Python 3.12.4, Python itself can't evaluate a type parameter in a string annotation of a class)
+    if not (3, 12) <= sys.version_info < (3, 12, 4):
+        assert typing.get_type_hints(StrAnnotatedGeneric) == {"x": str_T}
 
     # copying and pickling give normal dicts
     copied = fwd.__annotations__.copy()

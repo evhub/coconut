@@ -10418,6 +10418,10 @@ if not TYPE_CHECKING:
         #  describe the data type (which it can't with a starred field, whose elements are the data type's own)
         # (at runtime, a NamedTuple made with the class syntax still has to be given its data type's name)
         set_name_stmt = "_coconut.class_named(_coconut_py_str(" + repr(name) + "))(" + base_name + ")\n"
+        if self.target_info < (3, 13):
+            # (before Python 3.12.4, typing.get_type_hints can't evaluate type parameters in the string annotations of a class,
+            #  which these are, and the data type has its own for all the fields with types, which are evaluated properly)
+            set_name_stmt += base_name + ".__annotations__ = _coconut.dict.fromkeys(" + base_name + "._fields, _coconut.typing.Any)\n"
         if self.use_mypy_types and self.target_info >= (3, 6) and starred_arg is None:
             # (a NamedTuple made with the class syntax can't have other base classes, so this doesn't get data_ops, which
             #  only helps type checkers other than MyPy anyway)
