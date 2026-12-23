@@ -8634,7 +8634,7 @@ def test_first_match_closes() -> bool:
 
 def test_nested_parses() -> bool:
     """Check that how many parses nested code takes grows with how deeply it's nested, rather than exponentially."""
-    from coconut._pyparsing import ParserElement
+    from coconut.compiler import util
     class CountedStats(list):
         """The packrat cache's (hits, misses), which also counts all the misses, including those from before it was reset."""
         parses = 0
@@ -8650,8 +8650,8 @@ def test_nested_parses() -> bool:
 
     def parses_in(code, valid):
         """Get how many parses it takes to parse code."""
-        old_stats = ParserElement.packrat_cache_stats
-        ParserElement.packrat_cache_stats = stats = CountedStats([0, 0])
+        old_stats = util.ParserElement.packrat_cache_stats
+        util.ParserElement.packrat_cache_stats = stats = CountedStats([0, 0])
         try:
             with collect_warnings():
                 if valid:
@@ -8659,7 +8659,7 @@ def test_nested_parses() -> bool:
                 else:
                     assert_raises(-> parse(code, "block"), CoconutParseError)
         finally:
-            ParserElement.packrat_cache_stats = old_stats
+            util.ParserElement.packrat_cache_stats = old_stats
         assert stats.parses, code
         return stats.parses
 
