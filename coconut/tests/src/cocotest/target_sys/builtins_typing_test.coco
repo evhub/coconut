@@ -169,6 +169,28 @@ class InClass:
 def some_opt(x: int) -> Opt[int] = Som(x)
 def some_res(x: int) -> InClass.Res[int] = InClass.Good(x)
 def unwrap_opt[T](opt: Opt[T]) -> T = opt.unwrap()
+# (Pyright could give types that refer to K and V that it didn't see as the same as the ones here for methods that both take and give
+#  them of a union with a variant that has a field of the union's own type)
+union KeyTree[K, V]:
+    data KeyLeaf()
+    data KeyBranch(left: "KeyTree[K, V]", key: K, value: V)
+    with:
+        def find(self, key: K) -> V? = match self:
+            case KeyLeaf() = None
+            case KeyBranch(left, k, _) if k != key = left.find(key)
+            case KeyBranch(_, _, value) = value
+        def first(self) -> V?:
+            # (which knows the variants' fields, as after the union, so that type checkers narrow what this matches)
+            if self matches KeyBranch(_, _, _):
+                return self.value
+            return None
+        yield def pairs(self) -> (K; V)$[]:
+            match self:
+                case KeyBranch(left, key, value):
+                    yield (key, value)
+                    yield from left.pairs()
+                case KeyLeaf():
+                    pass
 
 class OverrideBase:
     def meth(self) -> int = 1
@@ -1005,10 +1027,18 @@ def union_typing_test() -> bool:
         assert_type(Som("a").unwrap(), str)
         assert_type(unwrap_opt(some_opt(1)), int)
         assert_type(some_res(1).or_raise(), int)
+        def key_tree_types(tree: KeyTree[str, int]) -> None:
+            assert_type(tree.find("a"), Optional[int])
+            assert_type(tree.first(), Optional[int])
+            assert_type(tree.pairs(), Iterable[Tuple[str, int]])
     assert some_opt(1).unwrap() == 1 == some_opt(1).also_unwrap()
     assert some_opt(1).then(x -> Som(str(x))).unwrap() == "1"
     assert unwrap_opt(some_opt(1)) == 1
     assert some_res(1).or_raise() == 1
+    tree: KeyTree[str, int] = KeyBranch(KeyBranch(KeyLeaf(), "a", 1), "b", 2)
+    assert tree.find("a") == 1 and tree.find("c") is None
+    assert tree.first() == 2
+    assert tree.pairs() |> list == [("b", 2), ("a", 1)]
     return True
 
 

@@ -5207,6 +5207,8 @@ match a.b:
         '_coconut_typevar_A_0 = _coconut.typing.TypeVar("_coconut_typevar_A_0", infer_variance=True)\n'
         + '_coconut_typevar_T_0 = _coconut.typing.TypeVar("_coconut_typevar_T_0", infer_variance=True)\n'
         + '_coconut_typevar_T_1 = _coconut.typing.TypeVar("_coconut_typevar_T_1", infer_variance=True)\n'
+        # (which this has Pyright look at before the methods in the with: block)
+        + "if TYPE_CHECKING: _coconut_union_type_C: 'C[_coconut.typing.Any]'\n"
         + "class _coconut_union_C("
     )
     # (but not if their bounds, constraints, or defaults use names that the class body defines, which only it can see)

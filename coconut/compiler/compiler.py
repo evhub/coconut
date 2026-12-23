@@ -9268,6 +9268,16 @@ if not TYPE_CHECKING:
         union_typedef = "_coconut.typing.ClassVar[_coconut.typing.Type[" + name_prefix + base_name + params["any_subscript"] + "]]"
         union_decl = self.union_class_var_decl("__union__", union_typedef, outer is not None)
 
+        # when Pyright gets to a method in the with: block of a generic union before it knows the type of the union, whose variants'
+        #  fields can refer to it, it can go around in a circle through them that leaves it with types that refer to the union's
+        #  type parameters but that it doesn't see as the same as the ones in the method, so we have it look at the union first
+        if params["args"] and shared_stmts and outer is None and not self.use_mypy_types:
+            out += [
+                "if TYPE_CHECKING: ",
+                self.union_class_var_decl("_coconut_union_type_" + name, name_prefix + name + params["any_subscript"], False),
+                endline,
+            ]
+
         # base class (with the with: block)
         #  (which is defined under an internal name (see below), so it has to be given its real name)
         base_name_str = "_coconut_py_str(" + repr(name) + ")"
