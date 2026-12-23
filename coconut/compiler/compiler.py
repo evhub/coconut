@@ -16894,18 +16894,20 @@ else:
         # code that the type itself needs (e.g. for &:) goes before that of the type expression, where type checkers can see it
         needed_code = {}
         typedef_code = self.deferred_code_proc(typedef, put_code_to_add_before_in=needed_code)
-        self.add_code_before_ignore_names[name] = tuple(needed_code)
+        needed_names = self.add_code_before_ignore_names[name] = tuple(needed_code)
         needed_code = "".join(code.rstrip("\n") + "\n" for code in needed_code.values())
 
-        def define_type_expr(enclosing_names=()):
-            """Define the type expression, given the variables of enclosing lambdas and comprehensions that it uses."""
+        def define_type_expr(enclosing_names=(), as_lambda=False):
+            """Define the type expression, given the variables of enclosing lambdas and comprehensions that it uses (or, if
+            as_lambda, such that those can be found, which they can't be in the string that _coconut_type_alias gets)."""
             args = list(enclosing_names)
             subscript = ""
-            # (what's in a lambda or comprehension can't see the names in a class body that it's in)
-            if enclosing_names or self.target_info < (3, 12) and (contexts or scope_kind != "class"):
+            if as_lambda or enclosing_names or self.target_info < (3, 12) and scope_kind != "class":
                 args += type_params
-                code = name + " = " + make_lambda("not TYPE_CHECKING and " + typedef_code, ", ".join(args))
-            # (nor can a function, but _coconut_type_alias and type statements can)
+                # (a function can't see the names in a class body that it's in, so it's given the ones that Coconut put there)
+                params = args + ([needed_name + "=" + needed_name for needed_name in needed_names] if scope_kind == "class" else [])
+                code = name + " = " + make_lambda("not TYPE_CHECKING and " + typedef_code, ", ".join(params))
+            # (_coconut_type_alias and type statements can see the names in a class body)
             else:
                 param_defs = [typevar_info["own_type_param_stars"][type_param] + type_param for type_param in type_params]
                 if self.target_info < (3, 12):
@@ -16942,7 +16944,7 @@ else:
         def close_over_names(enclosing_names):
             """Have the type expression take the names that it uses out of the given ones."""
             # (without the names from any earlier call of this, which would otherwise count as the type expression's own)
-            define_type_expr()
+            define_type_expr(as_lambda=True)
             define_type_expr(self.names_used_in_code_added_before(name, enclosing_names))
 
         define_type_expr()

@@ -9746,6 +9746,13 @@ xs = [_coconut.Annotated['t', _coconut_type_expr_0, t] for t in (int, str)]
     assert warnings_of("x = type Xyzzy?")[0] == ["found undefined name 'Xyzzy' (use explicit '\\Xyzzy' syntax to bypass) (add '# NOQA' to suppress)"]
     setup(line_numbers=False, target="3.12", strict=True)
     assert parse_with_state("from os import sep\nx = type sep")
+    # (this can't be in the main tests, since type checkers don't expect a comprehension to see the class that &: needs)
+    if sys.version_info >= (3, 7):
+        setup(target="sys")
+        class_types_vars: dict = {}
+        exec(parse("class C:\n    both = [(:type (+) &: (-)) for _ in (1,)]\n    both_and_t = [type (t; (+) &: (-)) for t in (int,)]\n", "exec"), class_types_vars)
+        for add_sub in (class_types_vars["C"].both[0].__value__, class_types_vars["C"].both_and_t[0].__value__.__args__[1]):
+            assert [base.__name__ for base in add_sub.__bases__[:2]] == ["_coconut_SupportsAdd", "_coconut_SupportsMinus"], add_sub.__bases__
     # tail calls after a type that's evaluated later aren't turned into a loop, which would change what the type evaluates to
     setup(line_numbers=False, target="3.12")
     for target in ("3.11", "3.12"):

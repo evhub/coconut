@@ -24,7 +24,9 @@ class Outer:
     inner_type: Any = type Inner
     outer_type: Any = type Outer
     class Inner
-    # (while lambdas and comprehensions can't see the names in the class body that they're in)
+    # (type checkers don't expect what's in a lambda or comprehension to see the names in the class body that it's in)
+    lambda_inner_type: Any = (self) -> type Inner  # type: ignore
+    comprehension_inner_types: Any = [type Inner for _ in range(2)]  # type: ignore
     lambda_types: Any = (self, x) -> (type x, type Outer)
     stmt_lambda_types: Any = def (self, x: Any) -> (type x, type Outer.Inner)
     comprehension_types: Any = [(type t, type Outer) for t in (int, str)]
@@ -37,6 +39,7 @@ def scope_test() -> bool:
     assert values_of(Outer().method()) == [Outer.Inner, Outer]
     assert values_of(Outer().lambda_types(int)) == [int, Outer]
     assert values_of(Outer().stmt_lambda_types(int)) == [int, Outer.Inner]
+    assert values_of([Outer().lambda_inner_type()] + Outer.comprehension_inner_types) == [Outer.Inner] * 3
     assert Outer.comprehension_types |> map$(values_of) |> list == [[int, Outer], [str, Outer]]
 
     def local_types(param: Any) -> Any:
@@ -45,6 +48,9 @@ def scope_test() -> bool:
         class HasLocal:
             in_class: Any = type Local
             in_comprehension: Any = [(type t, type param, type Local) for t in (int,)]
+            class Inner
+            inner_in_comprehension: Any = [(type Inner, type Local) for _ in range(1)]  # type: ignore
+        assert values_of(HasLocal.inner_in_comprehension[0]) == [HasLocal.Inner, Local]
         return Local, (type param, local_type, HasLocal.in_class), HasLocal.in_comprehension[0]
     Local, types, comprehension_types = local_types(str)
     assert values_of(types) == [str, Local, Local]
