@@ -3289,6 +3289,26 @@ def defined_before_use(code, name, ignore_uses=False, top_level=0):
     return False
 
 
+# (a name, or a tuple of names, with or without a type)
+assign_target_regex = lazy_regex(
+    r"\(?[ \t]*(\*?[^\W\d]\w*(?:[ \t]*,[ \t]*\*?[^\W\d]\w*)*)[ \t]*,?[ \t]*\)?[ \t]*(?::[^=\n]*)?=(?!=)[ \t]*",
+    re.U,
+)
+
+
+def assigned_names(code):
+    """Get the names that lines of the given compiled code (other than in the functions and classes in it) assign to."""
+    names = set()
+    for line in code.splitlines():
+        line = line.lstrip(openindent + closeindent + " \t")
+        target_match = assign_target_regex.match(line)
+        while target_match is not None:
+            names.update(name.strip(" \t*") for name in target_match.group(1).split(","))
+            line = line[target_match.end():]
+            target_match = assign_target_regex.match(line)
+    return names
+
+
 def join_words(words, conjunction):
     """Join the given words into an English list, as in "a, b, and c" (for "and")."""
     if len(words) <= 2:

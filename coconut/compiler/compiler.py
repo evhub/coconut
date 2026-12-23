@@ -268,6 +268,7 @@ from coconut.compiler.parse_errors import (
 from coconut.compiler.util import (
     lineno,
     defined_before_use,
+    assigned_names,
     isolated_packrat_cache,
     get_pyparsing_cache,
     anchor_col,
@@ -426,6 +427,7 @@ from coconut.compiler.exhaustiveness import (
     narrowable_subject,
     implied_checks,
     handled_checks,
+    adds_to_checks,
     usable_checks,
     implied_cond,
     excluded_cond,
@@ -13492,11 +13494,11 @@ __annotations__["{name}"] = {annotation}
         exclusive; see get_match_narrowing)."""
         return self.mark_lines_with_ln("else:\n" if after_exclusive else "if " + check_var + " is False:\n", lineno(int(tokens[0]), original))
 
-    def put_in_block(self, block, code, header):
+    def put_in_block(self, block, code, header, ln=None):
         """Put the given lines of code at the start of the given block of compiled code (at the start of the indented block
-        after header, if it starts with that)."""
+        after header, if it starts with that), with the given line number or else that of header, if it has one."""
         before, indent, after = block.partition(openindent) if block.startswith(header) else ("", "", block)
-        ln = self.first_ln_in([before])
+        ln = self.first_ln_in([before]) if ln is None else ln
         return before + indent + (code if ln is None else self.mark_lines_with_ln(code, ln)) + after
 
     def is_assert_never_code(self, code):
@@ -13602,16 +13604,10 @@ __annotations__["{name}"] = {annotation}
                     return cases[:-1], last_case, names
         return cases, None, []
 
-    def irrefutable_case_binding(self, original, case, names, match_var, type_checking_setup=None):
+    def irrefutable_case_binding(self, original, case, names, match_var):
         """Get the code that binds the names that an irrefutable final case (from split_irrefutable_case) binds, which gets
-        the case's line number, as the code that checks the pattern of any other case does. If given, type_checking_setup
-        is a line of code that only type checkers see that goes first."""
-        if not names:
-            return ""
-        code = " = ".join(names + [match_var]) + "\n"
-        if type_checking_setup is not None:
-            code = "if TYPE_CHECKING:\n" + openindent + type_checking_setup + "\n" + closeindent + code
-        return self.mark_lines_with_ln(code, lineno(int(case[0]), original))
+        the case's line number, as the code that checks the pattern of any other case does."""
+        return self.mark_lines_with_ln(" = ".join(names + [match_var]) + "\n", lineno(int(case[0]), original)) if names else ""
 
     def match_subject_reset(self, match_var):
         """Get (the name of a copy of match_var that only type checkers see, the line that sets match_var back to it).
@@ -13671,106 +13667,175 @@ __annotations__["{name}"] = {annotation}
             level += ind_change(line)
         return last_level != top_level or self.ends_block_regex.match(last_line) is None
 
-    def get_match_narrowing(self, item, cases, unmatched):
-        """Work out what to tell type checkers about item, the compiled expression that a match statement (or match expression,
-        match ... in statement, or destructuring statement) matches, where they can narrow it, but don't, since the compiled
-        code only checks a copy of it. Returns a MatchNarrowing.
-
-        cases has the (pattern, guard or None, code) of each case, and unmatched is the code that runs if none of them match,
-        where None for either code means that it's just what comes after the statement.
-
-        What a case matched only gets asserted where that makes a difference (since the case or its guard uses it, or since the
-        code after the match only runs after some of the cases, or after some of them assign to it). If the code after the match
-        can run after such a case, then type checkers, which can't tell that check_var is still True there, would think that the
-        later cases could too, with item still narrowed (which for an Any makes it a Circle | Any, which can't be used as an
-        Any), so those have to go in an else instead (see MatchNarrowing.exclusive). item never gets assigned what it was
-        before, since that would keep type checkers from narrowing it in lambdas, and could make it a local variable."""
-        narrowing = MatchNarrowing(len(cases))
+    def narrow_match_item(self, item, cases, unmatched, handled, ends, unmatched_ends):
+        """Get what to tell type checkers about item, the compiled expression that a match matches, for get_match_narrowing:
+        (item, or None if there's nothing to say about it, and then for each case, the condition for it to be something that the
+        case might match, whether anything needs to know that (which has another value at the end for unmatched), and whether
+        the case's guard does, and so should only be shown to type checkers once they do)."""
+        nothing = None, [None] * len(cases), [False] * (len(cases) + 1), [False] * len(cases)
         expr = narrowable_subject(item)
         if expr is None or expr.startswith(reserved_prefix):
-            return narrowing
-        bound_names = set(name for matches, _, _ in cases for name in get_all_match_names(matches))
-        if name_regex.match(expr).group() in bound_names or any(":=" in code for code in iter_strings([case[0] for case in cases])):
-            return narrowing
+            return nothing
+        assign_regex = compile_regex(r"(?<![\w.])" + re.escape(expr) + r"[ \t]*(?:[-+*/%@&|^:]|//|\*\*|<<|>>)?=(?!=)")
+        bound_names = self.names_bound_by_patterns(matches for matches, _, _ in cases)
+        if (
+            name_regex.match(expr).group() in bound_names
+            or any(":=" in code for code in iter_strings([matches for matches, _, _ in cases]))
+            or any(cond and assign_regex.search(cond) for _, cond, _ in cases)
+        ):
+            return nothing
 
         implied = []
-        handled = []
-        for matches, cond, _ in cases:
+        for i, (matches, _, _) in enumerate(cases):
             checks = implied_checks(matches)
             if checks is not None and usable_checks(checks, bound_names) == checks:
                 # (some type checkers don't allow comparing it to a value that it's known not to be, as an earlier case handled it)
-                checks = [check for check in checks if check[0] == "class" or not any(check in earlier_checks for earlier_checks in handled)] or checks
+                checks = [check for check in checks if check[0] == "class" or not any(check in earlier_checks for earlier_checks in handled[:i])] or checks
                 implied.append(implied_cond(expr, checks, self.data_type_names))
             else:
                 implied.append(None)
-            handled.append([] if cond else usable_checks(handled_checks(matches, self.data_type_names, self.data_type_fields), bound_names))
         if not any(implied) and not any(handled):
-            return narrowing
+            return nothing
 
         # (strings are hidden, so any constant indexes are left out)
         expr_regex = compile_regex(r"(?<![\w.])" + re.escape(expr.split("[", 1)[0]) + r"(?!\w)")
 
         def uses_expr(code):
             return bool(code) and any(expr_regex.search(used_code) for used_code, _ in self.code_used_by([code]))
-        bodies = [None if code is None else "".join(code) for _, _, code in cases]
-        unmatched = None if unmatched is None else "".join(unmatched)
-        assign_regex = compile_regex(r"(?<![\w.])" + re.escape(expr) + r"[ \t]*(?:[-+*/%@&|^:]|//|\*\*|<<|>>)?=(?!=)")
-        assigns = any(code is not None and assign_regex.search(code) for code in bodies + [unmatched])
-        ends = [code is not None and not self.may_fall_through(code) for code in bodies]
-        unmatched_ends = unmatched is not None and not self.may_fall_through(unmatched)
+        assigns = any(code is not None and assign_regex.search(code) for code in [code for _, _, code in cases] + [unmatched])
         after_depends = assigns or unmatched_ends or any(ends)
+        guard_uses = [uses_expr(cond) for _, cond, _ in cases]
+        needs = [
+            guard_uses[i] or uses_expr(code) or after_depends and not ends[i]
+            for i, (_, _, code) in enumerate(cases)
+        ] + [after_depends and not unmatched_ends or uses_expr(unmatched)]
+        # (names that a guard assigns can also be used if it's false)
+        hides_guards = [implied[i] is not None and guard_uses[i] and ":=" not in cond for i, (_, cond, _) in enumerate(cases)]
+        return expr, implied, needs, hides_guards
 
-        max_depth = max(max_indentation(self.with_raw_funcdefs(code)) for code in bodies + [unmatched] if code is not None)
+    def names_bound_by_patterns(self, patterns):
+        """Get the names that any of the given patterns might bind."""
+        return set(name for matches in patterns for name in get_all_match_names(matches))
+
+    def get_match_narrowing(self, item, cases, unmatched, match_var=None, default_binds=False, has_check=False):
+        """Work out what to tell type checkers about what a match statement (or match expression, match ... in statement, or
+        destructuring statement) matches where they could tell that from an equivalent Python match: about item, the compiled
+        expression that it matches, which they don't narrow, since the compiled code only checks a copy of it, and about
+        match_var, that copy, if it can have more than one case, since each one after the first sets it back to what it was (see
+        match_subject_reset), which includes whatever the cases before it handle. Returns a MatchNarrowing.
+
+        cases has the (pattern, guard or None, code) of each case, and unmatched is the code that runs if none of them match,
+        where None for either code means that it's just what comes after the statement. default_binds is whether unmatched binds
+        names to match_var, and has_check is whether an exhaustiveness check comes before it.
+
+        What a case matched only gets asserted where that makes a difference (since the case or its guard uses item, or since
+        the code after the match only runs after some of the cases, or after some of them assign to it). If the code after the
+        match can run after such a case, then type checkers, which can't tell that check_var is still True there, would think
+        that the later cases could too, with item still narrowed (which for an Any makes it a Circle | Any, which can't be used
+        as an Any), so those have to go in an else instead (see MatchNarrowing.exclusive). item never gets assigned what it was
+        before, since that would keep type checkers from narrowing it in lambdas, and could make it a local variable.
+
+        They also have to if every way to get to the code after the match assigns the same name, since type checkers would
+        otherwise think that it might not have been assigned."""
+        narrowing = MatchNarrowing(len(cases))
+        cases = [(matches, cond, None if code is None else "".join(code)) for matches, cond, code in cases]
+        unmatched = None if unmatched is None else "".join(unmatched)
+        bound_names = self.names_bound_by_patterns(matches for matches, _, _ in cases)
+        handled = [
+            [] if cond else usable_checks(handled_checks(matches, self.data_type_names, self.data_type_fields), bound_names)
+            for matches, cond, _ in cases
+        ]
+        ends = [code is not None and not self.may_fall_through(code) for _, _, code in cases]
+        unmatched_ends = unmatched is not None and not self.may_fall_through(unmatched)
+        expr, implied, needs, hides_guards = self.narrow_match_item(item, cases, unmatched, handled, ends, unmatched_ends)
+
+        all_code = [code for _, _, code in cases if code is not None] + ([] if unmatched is None else [unmatched])
+        # (which only matters for the cases that don't end what they're in)
+        max_depth = 0 if all(ends) else max(max_indentation(self.with_raw_funcdefs(code)) for code in all_code)
+
+        def depth_after(i, depth):
+            """How deeply nested what comes after the given case is if it goes in an else, given how deeply nested the case is."""
+            return depth + (1 if i == 0 or narrowing.exclusive[i - 1] else 2)
+        all_exclusive = False
+        if match_var is not None and (unmatched is not None or has_check):
+            names_assigned = [assigned_names(code) for code, code_ends in zip(all_code, ends + [unmatched_ends]) if not code_ends]
+            if names_assigned and set.intersection(*names_assigned):
+                depth = 0
+                for i, case_ends in enumerate(ends):
+                    if not case_ends:
+                        depth = depth_after(i, depth)
+                        narrowing.exclusive[i] = True
+                all_exclusive = depth + max_depth <= max_match_nesting
+                if not all_exclusive:
+                    narrowing.exclusive = [False] * len(cases)
+
         depth = 0
-        # what the earlier cases handle, how much of that type checkers have been told, and whether they know what's been handled
-        #  by the time that they get to the next case, which they don't once a case that might have changed item can get there
+        # what the earlier cases handle, how much of that type checkers have been told that item isn't, whether we know that
+        #  item is still what they matched, and whether the code after an earlier case can also get to the next one, as far as
+        #  type checkers know (so that they'd forget what they were only told if the earlier case didn't match)
         excluded = []
         num_told = 0
-        knows_excluded = True
-        for i, ((_, cond, _), code) in enumerate(zip(cases, bodies)):
-            guard_uses = uses_expr(cond)
-            if guard_uses or uses_expr(code) or after_depends and not ends[i]:
-                if knows_excluded:
-                    narrowing.before[i] = excluded_cond(expr, excluded[num_told:]) or None
-                    num_told = len(excluded)
-                if ends[i] or code is None:
-                    can_narrow = True
+        knows_item = expr is not None
+        rejoins = False
+        for i, (matches, _, code) in enumerate(cases + [(None, None, unmatched)]):
+            is_unmatched = i == len(cases)
+            told_before = num_told
+            conds = []
+            if knows_item and needs[i]:
+                conds.append(excluded_cond(expr, excluded[num_told:]))
+                num_told = len(excluded)
+            if default_binds if is_unmatched else get_all_match_names(matches) and adds_to_checks(matches, excluded):
+                conds.append(excluded_cond(match_var, excluded))
+            before = " and ".join(cond for cond in conds if cond) or None
+            if is_unmatched:
+                narrowing.unmatched = before
+                break
+            narrowing.before[i] = before
+
+            can_narrow = needs[i]
+            if needs[i] and not ends[i] and not all_exclusive:
+                new_depth = depth_after(i, depth)
+                narrowing.exclusive[i] = new_depth + max_depth <= max_match_nesting
+                if narrowing.exclusive[i]:
+                    depth = new_depth
                 else:
-                    new_depth = depth + (1 if i == 0 or narrowing.exclusive[i - 1] else 2)
-                    can_narrow = narrowing.exclusive[i] = new_depth + max_depth <= max_match_nesting
-                    if can_narrow:
-                        depth = new_depth
-                    else:
-                        knows_excluded = False
-                if can_narrow:
-                    narrowing.matched[i] = implied[i]
-                    # (names that the guard assigns can also be used if it's false)
-                    narrowing.hides_guards[i] = implied[i] is not None and guard_uses and ":=" not in cond
-            elif not ends[i]:
-                # (the code after this case can also get to the later ones, as far as type checkers know)
-                num_told = 0
+                    can_narrow = knows_item = False
+            if can_narrow:
+                narrowing.matched[i] = implied[i]
+                narrowing.hides_guards[i] = hides_guards[i]
+            # (if either is exclusive, then what comes after this case goes in the same block as it; see match_cases_code)
+            if rejoins and not narrowing.exclusive[i] and not narrowing.exclusive[i - 1]:
+                num_told = told_before
+            else:
+                rejoins = not ends[i] and not narrowing.exclusive[i]
             excluded += [check for check in handled[i] if check not in excluded]
-        if knows_excluded and (after_depends and not unmatched_ends or uses_expr(unmatched)):
-            narrowing.unmatched = excluded_cond(expr, excluded[num_told:]) or None
         return narrowing
 
-    def match_cases_code(self, original, loc, item, match_var, check_var, cases, exhaustiveness_code, default, default_code, needs_orig=False):
-        """Build the code for all the given cases, which match item, with the given exhaustiveness check code after them (and if
-        needs_orig, or there's more than one case, with the copy of match_var from match_subject_reset, which the later cases
-        reset it to), and then default_code, which checks that none of them matched itself (unless they all return), and whose
-        body is default (or None for no default_code)."""
+    def match_cases_code(self, original, loc, item, match_var, check_var, cases, exhaustiveness_code, default, default_code, irrefutable_case=None, bound_names=()):
+        """Build the code for all the given cases, which match item, with the given exhaustiveness check code after them, and
+        then default_code, which checks that none of them matched itself (unless they all return), and whose body is default
+        (or None for no default_code). If default comes from an irrefutable final case, irrefutable_case is that case, and
+        bound_names has the names that default starts by binding to match_var."""
         matchers = [self.match_case_matcher(match_var, check_var, original, case) for case in cases]
-        if needs_orig or len(matchers) > 1:
-            orig_var, reset_match_var = self.match_subject_reset(match_var)
+        orig_var, reset_match_var = self.match_subject_reset(match_var)
+        # (where there's an exhaustiveness check, it resets match_var, and then narrows it to what's left)
+        default_binds = bool(bound_names) and not exhaustiveness_code
+        if exhaustiveness_code or default_binds or len(matchers) > 1:
             matchers[0].type_checking_setup.append(orig_var + " = " + match_var)
-            for matching in matchers[1:]:
-                matching.type_checking_setup.append(reset_match_var)
-        narrowing = self.get_match_narrowing(item, [(case[1], case[2] if len(case) == 4 else None, case[-1]) for case in cases], default)
+        narrowing = self.get_match_narrowing(
+            item,
+            [(case[1], case[2] if len(case) == 4 else None, case[-1]) for case in cases],
+            default,
+            match_var,
+            default_binds,
+            bool(exhaustiveness_code),
+        )
         for i, matching in enumerate(matchers):
             matching.subject_check = narrowing.matched[i]
             matching.hides_guards = narrowing.hides_guards[i]
-            if narrowing.before[i] is not None:
-                matching.type_checking_setup += narrowing_lines(narrowing.before[i])
+            if i > 0:
+                matching.type_checking_setup.append(reset_match_var)
+            matching.type_checking_setup += narrowing_lines(narrowing.before[i])
         prefilters = case_prefilters(matchers, lambda: self.get_temp_var("case_fact"))
         declarations_placeholder = self.type_checking_declarations_placeholder(matchers, check_var)
         match_outs = [matching.out() for matching in matchers]
@@ -13799,13 +13864,23 @@ __annotations__["{name}"] = {annotation}
         ln_marker = self.wrap_loc(original, loc)
         default_header = "if " + check_var + " is False"
         checks_code = exhaustiveness_code
-        if narrowing.unmatched is not None:
-            unmatched_lines = narrowing_lines(narrowing.unmatched)
-            if default_code and not exhaustiveness_code:
-                default_code = self.put_in_block(default_code, type_checking_block(unmatched_lines), default_header)
-            else:
-                # (after the exhaustiveness check, which nothing gets past if there's nothing left)
-                checks_code += "".join(line + ln_marker + "\n" for line in unmatched_lines)
+        unmatched_lines = narrowing_lines(narrowing.unmatched)
+        if default_code and not exhaustiveness_code:
+            if default_binds:
+                # (MyPy gives a name the type of the first thing it's assigned, which it then can't be assigned anything else
+                #  after this match, so any names that no other case binds get assigned match_var before it's narrowed as well)
+                other_names = self.names_bound_by_patterns(case[1] for case in cases)
+                new_names = [name for name in bound_names if name not in other_names] if unmatched_lines else []
+                unmatched_lines.insert(0, " = ".join(new_names + [reset_match_var]))
+            default_code = self.put_in_block(
+                default_code,
+                type_checking_block(unmatched_lines),
+                default_header,
+                lineno(int(irrefutable_case[0]), original) if default_binds else None,
+            )
+        else:
+            # (after the exhaustiveness check, which nothing gets past if there's nothing left)
+            checks_code += "".join(line + ln_marker + "\n" for line in unmatched_lines)
         exclusive = narrowing.exclusive[-1]
         if checks_code:
             out += (
@@ -13866,20 +13941,17 @@ __annotations__["{name}"] = {annotation}
         #  so that case other: assert_never(other) works the same way as case _: assert_never(x))
         exhaustiveness_code, default = self.match_exhaustiveness_check(original, loc, match_var, cases, default)
         if irrefutable_case is not None:
-            _, reset_match_var = self.match_subject_reset(match_var)
             # (the check of whether no earlier case matched gets the case's line number, as it does for any other case)
             default = (
                 self.mark_lines_with_ln(":\n", lineno(int(irrefutable_case[0]), original))
-                # (where there's an exhaustiveness check, it's already reset match_var, and then narrowed it to what's left)
-                + openindent + self.irrefutable_case_binding(original, irrefutable_case, bound_names, match_var, None if exhaustiveness_code else reset_match_var)
-                + default + closeindent
+                + openindent + self.irrefutable_case_binding(original, irrefutable_case, bound_names, match_var) + default + closeindent
             )
         return (
             match_var + " = " + assignable_namedexpr(item) + "\n"
             + self.match_cases_code(
                 original, loc, item, match_var, check_var, cases, exhaustiveness_code,
                 default, "" if default is None else "if " + check_var + " is False" + default,
-                needs_orig=bool(exhaustiveness_code or bound_names),
+                irrefutable_case, bound_names,
             )
         )
 
@@ -13985,9 +14057,7 @@ __annotations__["{name}"] = {annotation}
         if default is not None:
             default_code = set_result_in(default_body, raw_default)
             if irrefutable_case is not None:
-                _, reset_match_var = self.match_subject_reset(match_var)
-                # (where there's an exhaustiveness check, it's already reset match_var, and then narrowed it to what's left)
-                default_code = self.irrefutable_case_binding(original, irrefutable_case, bound_names, match_var, None if exhaustiveness_code else reset_match_var) + default_code
+                default_code = self.irrefutable_case_binding(original, irrefutable_case, bound_names, match_var) + default_code
             default = default_code
             if not returns:
                 default_code = "if " + check_var + " is False:\n" + openindent + default_code + closeindent
@@ -14000,7 +14070,7 @@ __annotations__["{name}"] = {annotation}
             + self.match_cases_code(
                 original, loc, item, match_var, check_var, cases, exhaustiveness_code,
                 default, default_code,
-                needs_orig=bool(exhaustiveness_code or bound_names),
+                irrefutable_case, bound_names,
             )
         )
         if default == "raise":

@@ -620,6 +620,13 @@ def handled_checks(tokens, data_type_names, data_type_fields):
     return [("class", cls_name)]
 
 
+def adds_to_checks(tokens, excluded):
+    """Whether knowing that something can't pass any of the excluded checks says anything about it that type checkers don't
+    already know once the given pattern has checked it, which there's no need to say if it checks what class it is."""
+    implied = implied_checks(tokens)
+    return bool(excluded) and (implied is None or ("not None", None) in implied and any(kind == "class" for kind, _ in excluded))
+
+
 def usable_checks(checks, bound_names):
     """Get the given checks without those that use any of bound_names, which the patterns of the match bind."""
     return [(kind, value) for kind, value in checks if value is None or value.split(".", 1)[0] not in bound_names]

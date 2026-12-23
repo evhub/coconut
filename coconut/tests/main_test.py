@@ -1394,6 +1394,69 @@ def nested(shape: Shape, other: Shape) -> int:
         case Tri(_, _):
             print(shape.b)
     return shape.b if isinstance(shape, Tri) else 0
+
+# names that cases bind to what the cases before them leave
+def captured(shape: Shape | None) -> int:
+    match shape:
+        case None:
+            return 0
+        case Circle(_):
+            return 1
+        case not_square if not isinstance(not_square, Square):
+            return not_square.b
+        case Square(s) as square if s > 1:
+            return square.s
+        case rest:
+            return rest.s if isinstance(rest, Square) else rest.b
+    return 0
+def maybe_num() -> int | str | None = None
+def captured_result(letter: Literal["a", "b"]) -> int:
+    match maybe_num():
+        case None:
+            num = 0
+        case str(s):
+            num = len(s)
+        case other:
+            num = other + 1
+    more = match maybe_num():
+        case str() = 0
+        case None = 1
+        case n = n + 1
+    match letter:
+        case "a" if num:
+            return num
+        case left:
+            known: Literal["a"] = left  # ERR
+    return num + more
+def captured_elems(elems: List[int] | Dict[str, int] | Circle) -> int:
+    match elems:
+        case Circle(_) | dict(_):
+            return 0
+        case [first, *rest]:
+            return first + len(rest)
+        case empty:
+            return empty.count(1)
+# (which don't get a narrower type that they then can't be assigned anything else)
+def captured_again(num: int | None, other: int | None) -> int:
+    match num:
+        case None:
+            return 0
+        case n:
+            print(n + 1)
+    match other:
+        case 1:
+            print("one")
+        case n:
+            print(n is None)
+    n = other
+    match num:
+        case 1:
+            return 1
+        case n if n is None:
+            n = None
+        case n:
+            n = other
+    return n or 0
 """
 
 # (type checkers don't understand what variable annotations compile to without a Python 3 target)
@@ -1933,6 +1996,54 @@ match def make(klass, arg=None) = klass(arg)
 case def describe:
     case(Pair(a, b), key=1) = (a, b, key)
     case(int() as n, *, flag=False) = (n, flag)
+
+# names that every case that doesn't return assigns
+union Opt:
+    data Some(n: int)
+    data Non()
+def get_opt(n: int) -> Opt = Some(n) if n else Non()
+def assign_in_all(opt: Opt, n: int | str | None) -> int:
+    match opt:
+        case Some(n):
+            width = n
+        case Non():
+            width = 0
+    match n:
+        case int():
+            (height, depth) = (1, 1)
+        case str(s):
+            depth = height = len(s)
+        case _:
+            height: int = 0
+            if width:
+                depth = 1
+            else:
+                depth = 2
+    match get_opt(1):
+        case Some(0):
+            raise ValueError()
+        case Some(n):
+            for i in range(n):
+                match get_opt(i):
+                    case Some(m) if m > 1:
+                        area = m
+                    case Some(_):
+                        break
+                    case Non():
+                        area = i
+                print(area)
+            volume = 1
+    else:
+        volume = 0
+    match opt:
+        case Non():
+            return 0
+        case Some(n):
+            mass = n
+    total = match get_opt(1):
+        case Some(n) = n
+        case Non() = 0
+    return width + height + depth + volume + mass + total
 '''
 # (Pyright should see the types that the patterns in pattern-matching functions match, and so what they return)
 pyright_match_funcs_snip = '''

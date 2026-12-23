@@ -217,9 +217,10 @@ def get_all_match_names(match):
 
 
 def narrowing_lines(cond):
-    """Get lines of code that show type checkers that cond is true. The try is for Pyright, which otherwise thinks that any
-    except clause that they're in could run with cond being false, where even an Any would then be narrowed accordingly."""
-    return ["try: assert " + cond, "finally: pass"]
+    """Get lines of code that show type checkers that cond is true (or none if it's None). The try is for Pyright, which
+    otherwise thinks that any except clause that they're in could run with cond being false, where even an Any would then be
+    narrowed accordingly."""
+    return [] if cond is None else ["try: assert " + cond, "finally: pass"]
 
 
 def type_checking_block(lines, kwd="if"):
@@ -3532,7 +3533,7 @@ if {check_var} and not TYPE_CHECKING and ({old_rule_conds}):
         what the guards tell them about the types of things (e.g. that x is an int after 'if isinstance(x, int)'), to go at
         the start of the code that runs when the match succeeds (since, at runtime, those are only checked once, in the code
         that sets check_var, which they can't see through)."""
-        lines = narrowing_lines(self.subject_check) if self.subject_check is not None else []
+        lines = narrowing_lines(self.subject_check)
         if self.guards:
             lines.append("assert " + paren_join(self.guards, "and"))
         return type_checking_block(lines, kwd)
@@ -3556,7 +3557,7 @@ if {check_var} and not TYPE_CHECKING and ({old_rule_conds}):
         out.append(self.out())
         if stmts is not None:
             stmts = "".join(stmts)
-            get_asserts = [self.matched_asserts, partial(type_checking_block, narrowing_lines(unmatched_check) if unmatched_check is not None else [])]
+            get_asserts = [self.matched_asserts, partial(type_checking_block, narrowing_lines(unmatched_check))]
             if invert:
                 get_asserts.reverse()
             stmts_asserts, else_asserts = get_asserts
