@@ -1032,7 +1032,7 @@ class Color(Enum):
 """
 
 imported_exhaustiveness_snip = """
-from typing import Any
+from typing import Any, Iterator
 
 from .defs import Either, Left, Right, Tree, Leaf, Node, Expr, Num, Op, Add, Neg, Hole, Lst, Nil, Cons
 from .defs import Leaf as L, Node as N
@@ -1305,6 +1305,27 @@ def left_out_of_object(x: object, y: object | int) -> None:
 def left_out_of_destructured(x, y) -> None:
     Left(_) = x
     Node(_) = y  # NEVER Node
+
+# (each of these is only reported once, whichever signatures the case is for)
+case def left_out_of_case:
+    type(x: Tree, y: int) -> int
+    type(x: Defaults | object[], y: str) -> str
+    case(Leaf() as leaf, _) = leaf.value  # NEVER Leaf
+    case(Node(_), y) = y  # NEVER Node
+    case(Defaults(5) | Defaults(None, 5), y) = y
+    case(Defaults(1, 2, 3), y) = y  # NEVER Defaults
+    case([Left(_), Node(Leaf(_))], y) = y  # NEVER Node
+    case(Expected(1, 2, 3), y) = y  # NEVER Expected
+    case(_, y) = y
+    case(data Leaf(1, 2), y) = y  # NEVER Leaf
+yield case def left_out_of_params:
+    type(Left: object, *Node: int) -> Iterator[int]
+    case(Left(_)):
+        yield 1
+    case(Leaf, *Node):
+        yield 2
+    case(Leaf(), _):  # NEVER Leaf
+        yield 3
 
 def type_only_complete(t: Tree) -> int:
     match t:
@@ -5151,7 +5172,7 @@ class TestShell(unittest.TestCase):
                         # lines marked "# ERR" should get exhaustiveness errors, lines marked "# PURE" only under --pure, and lines
                         #  marked "# NEVER" errors for data patterns that never match, and nothing should get any other errors,
                         #  such as for returning from every case but not after them
-                        error_lines = set(re.findall(r"(\w+)\.coco:([0-9]+): error: (not every (?:union variant|possible value) is handled|data pattern '\w+\(\.\.\.\)' never matches)?", output))
+                        error_lines = re.findall(r"(\w+)\.coco:([0-9]+): error: (not every (?:union variant|possible value) is handled|data pattern '\w+\(\.\.\.\)' never matches)?", output)
                         expected_errors = set(
                             ("exhaustiveness_test", str(i + 1), "not every " + ("possible value" if "--pure" in extra_args else "union variant") + " is handled")
                             for i, line in enumerate(snip_lines) if "# ERR" in line or "--pure" in extra_args and "# PURE" in line
@@ -5159,7 +5180,10 @@ class TestShell(unittest.TestCase):
                             ("exhaustiveness_test", str(i + 1), "data pattern '" + line.split("# NEVER ")[1] + "(...)' never matches")
                             for i, line in enumerate(snip_lines) if "# NEVER" in line
                         )
-                        assert error_lines == expected_errors, (target, extra_args, type_checking_args[0], error_lines ^ expected_errors, output)
+                        assert set(error_lines) == expected_errors, (target, extra_args, type_checking_args[0], set(error_lines) ^ expected_errors, output)
+                        # (a pattern that never matches is only reported once, however many type signatures a case def has)
+                        never_errors = [error for error in error_lines if error[2].endswith("never matches")]
+                        assert len(never_errors) == len(set(never_errors)), (target, extra_args, type_checking_args[0], sorted(never_errors), output)
                         # the errors say what's unhandled, rather than talking about the checks Coconut generates
                         assert "(unhandled: " in output and "match_must" not in output and "Unhandled" not in output, output
 

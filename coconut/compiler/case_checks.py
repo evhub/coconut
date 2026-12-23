@@ -35,6 +35,9 @@ both), and _coconut.match_must_be_first makes it unreachable for one that comes 
 such as with a function that it calls in its guard, isn't checked, and neither are those after it that could then only be for
 some of the signatures (see SignatureSeparator.get_reach). The same goes for one that finds that out from something in an
 argument (see SignatureSeparator.unsure_conds).
+
+Data patterns that never match get reported in the same way as in a match statement (see Matcher.data_patterns_to_check), once,
+at the start of the body of the first signature.
 """
 
 # -----------------------------------------------------------------------------------------------------------------------
@@ -83,6 +86,9 @@ from coconut.compiler.exhaustiveness import (
 # what the parameters of the type signatures are called while the variables of the cases get renamed
 param_prefix = reserved_prefix + "_param_"
 param_regex = lazy_regex(r"\b" + param_prefix + r"(\w+)", re.U)
+
+# names that the pattern of a case statement uses, rather than binds
+pattern_use_regex = lazy_regex(r"(?<![\w.])[^\W\d]\w*(?=\s*[.(])", re.U)
 
 # getting an item of what a sequence pattern matches
 index_regex = lazy_regex(r"(?<!\))\[-?[0-9]+\]")

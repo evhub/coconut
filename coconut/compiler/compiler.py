@@ -472,6 +472,7 @@ from coconut.compiler.case_checks import (
     checks_other_names,
     own_flow_regex,
     may_check_for_all,
+    pattern_use_regex,
     unpacked_args_regex,
     bind_case_args,
     make_case_code,
@@ -13419,11 +13420,12 @@ if TYPE_CHECKING:
         coconut/compiler/case_checks.py), given the matcher, patterns, and (location, guard, body) of each of its cases,
         the tokens and parameters of each of its type signatures, and the names of its type parameters. Returns
 
-        - (the line, the guard, the body, what SignatureSeparator.get_plain_names gives for it if it could be for more than one
-          signature, otherwise None, and whether it takes any of the calls of more than one of them) for each case, and
+        - (the line, the guard, the body, the matcher's data_patterns_to_check, what SignatureSeparator.get_plain_names gives for
+          it if it could be for more than one signature, otherwise None, and whether it takes any of the calls of more than one
+          of them) for each case, and
         - (the names of its parameters, those of the type parameters that it doesn't use, (the index of each case that it can reach, and that case's own_names,
           names, aliases, and what case_code_blocks gives for it, and the statements that check that it's for the signature, or
-          None if it isn't)) for each type signature (see CaseCode), or None for one that none of the cases can be checked with."""
+          None if it isn't)) for each type signature (see CaseCode), or None for one that nothing can be checked with."""
         sig_codes = []
         sig_types = []
         for (typed_params, _), signature in zip(all_type_toks, signatures):
@@ -13456,6 +13458,7 @@ if TYPE_CHECKING:
         checked_cases = [
             (
                 lineno(case_loc, original), cond, body,
+                tuple(OrderedDict.fromkeys(matchers[i].data_patterns_to_check)),
                 tuple(sorted(plain_names[i])) if plain_names[i] is not None else None,
                 len([case_codes for case_codes in sig_codes if i in case_codes]) > 1,
             )
@@ -13474,7 +13477,9 @@ if TYPE_CHECKING:
                     i, tuple(case_code.own_names), tuple(case_code.names), tuple(case_code.aliases),
                     pre, tuple(headers), before, checks,
                 ))
-            all_sig_checks.append((tuple(param_types), unused_type_params, tuple(clauses)) if any(clause[-1] is not None for clause in clauses) else None)
+            # (the data patterns are only checked with the first one)
+            has_checks = any(clause[-1] is not None for clause in clauses) or j == 0 and any(data_patterns for _, _, _, data_patterns, _, _ in checked_cases)
+            all_sig_checks.append((tuple(param_types), unused_type_params, tuple(clauses)) if has_checks else None)
         return tuple(checked_cases), tuple(all_sig_checks)
 
     case_def_param_regex = lazy_compile_regex(
@@ -13535,7 +13540,7 @@ if TYPE_CHECKING:
         for j, sig_checks in enumerate(all_sig_checks):
             for clause in sig_checks[2] if sig_checks is not None else ():
                 clauses.setdefault(clause[0], []).append((j, clause))
-        if not clauses:
+        if all(sig_checks is None for sig_checks in all_sig_checks):
             return [None] * len(all_sig_checks)
 
         # get the code of the cases, in which what's nested in them only has to be there for type checkers
@@ -13543,7 +13548,7 @@ if TYPE_CHECKING:
         guard_code = {}
         with self.typed_case_defs_only_for("type checkers"):
             for i in clauses:
-                ln, cond, body, plain_names, _ = checked_cases[i]
+                ln, cond, body, _, plain_names, _ = checked_cases[i]
                 case_code[i] = self.process_deferred_code(body).strip("\n") + "\n"
                 guard_code[i] = self.process_deferred_code(self.mark_lines_with_ln("if " + cond + ":", ln) + "\n") if cond is not None else ""
                 # (type checkers can't tell that a check for what's only for another of the signatures can't pass)
@@ -13568,9 +13573,21 @@ if TYPE_CHECKING:
         # all of the cases go in one function, which has the parameters of the signature, so rename what's not theirs
         all_params = set(name for sig_checks in all_sig_checks if sig_checks is not None for name in sig_checks[0])
         pattern_names = dict((i, set(name for _, clause in case_clauses for name in clause[2])) for i, case_clauses in clauses.items())
-        code_names = dict((i, self.get_code_names(guard_code[i] + (case_code[i] or "")) | pattern_names[i]) for i in clauses)
+        # (what the code for the patterns uses, such as their classes, other than what they bind)
+        used_names = dict(
+            (i, set(cls.split(".", 1)[0] for cls, _ in checked_cases[i][3]).union(*[
+                self.get_code_names(code)
+                for _, (_, _, _, _, pre, headers, _, checks) in case_clauses
+                for code in [pre, case_checks_code(checks or (), check_vars[i], type_ignore)] + [
+                    " ".join(pattern_use_regex.findall(header)) if header.startswith("case ") else header
+                    for header in headers
+                ]
+            ])) for i, case_clauses in clauses.items()
+        )
+        code_names = dict((i, self.get_code_names(guard_code[i] + (case_code[i] or "")) | pattern_names[i] | used_names[i]) for i in clauses)
         clause_code = {}
         outer_names = {}
+        bound_names = set(all_sig_checks[0][0]) if all_sig_checks[0] is not None else set()
         first_lines = OrderedDict()
         for i, case_clauses in clauses.items():
             other_names = set(all_params).union(*[names for other_i, names in code_names.items() if other_i != i])
@@ -13588,6 +13605,9 @@ if TYPE_CHECKING:
                 for name in sorted((assigned | pattern_names[i]) & other_names)
                 if name in assigned or name in shared_names
             )
+            bound_names.update(name for name in pattern_names[i] | set(renamer.root.bound) if name not in new_names)
+            # (what the code for the patterns uses is from outside of the case, even if the case gives it another value after that)
+            uses_own_names = bool(used_names[i] & (pattern_names[i] | set(renamer.root.bound)))
             # (what each of the names that are just a parameter for any of the signatures is called in the guard until then)
             guard_names = OrderedDict()
             for _, clause in case_clauses:
@@ -13641,20 +13661,40 @@ if TYPE_CHECKING:
                     before = before if clause_guard else ""
                 else:
                     code_for_clause = after_guard, code
+                if uses_own_names:
+                    pre, headers, before = "", [], ""
+                    clause_guard, code_for_clause = self.mark_lines_with_ln("if " + unknown_cond + ":", checked_cases[i][0]) + "\n", None
                 clause_code[i, j] = pre, headers, before, clause_guard, code_for_clause
+
+        # check whether the data patterns could match anything, which doesn't depend on what gets matched, so it only has to be done
+        #  once, before the cases, which might not be reached (see _coconut_NeverMatches in the stub file)
+        data_checks = "".join(
+            self.mark_lines_with_ln(
+                self.get_temp_var("case_fields") + " = _coconut_match_fields(None, " + cls + ", "
+                + self.wrap_str_of(self.reformat(cls, ignore_errors=True)) + ", " + str(num_pos) + ") "
+                + self.wrap_comment(" type: _coconut_matched_fields") + "\n",
+                ln,
+            )
+            for ln, _, _, data_patterns, _, _ in checked_cases
+            for cls, num_pos in data_patterns
+            if cls.split(".", 1)[0].strip() not in bound_names
+        )
 
         # put together the code for each signature
         def_ln = lineno(loc, original)
         out = []
         for j, sig_checks in enumerate(all_sig_checks):
-            code = ""
-            has_checks = False
+            code = data_checks if j == 0 else ""
+            has_checks = bool(code)
             for clause in sig_checks[2] if sig_checks is not None else ():
                 i = clause[0]
                 ln = checked_cases[i][0]
                 pre, headers, before, guard, code_for_clause = clause_code[i, j]
                 # (a case that uses something with the name of a parameter would get the parameter instead)
-                if outer_names[i] & set(sig_checks[0]):
+                uses_param_names = bool(used_names[i] & set(sig_checks[0]))
+                if uses_param_names:
+                    pre, headers, before = "", [], ""
+                if uses_param_names or outer_names[i] & set(sig_checks[0]):
                     guard, code_for_clause = self.mark_lines_with_ln("if " + unknown_cond + ":", ln) + "\n", None
                 code += self.mark_lines_with_ln(pre, ln)
                 for header in headers:

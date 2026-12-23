@@ -1601,7 +1601,7 @@ class Command(object):
                         shown_msgs.add(msg)
                         compiled_path = diagnostic.get("file", "")
                         if diagnostic.get("severity") in ("error", "warning") and copied_errors.is_copy(
-                            str(diagnostic.get("rule")) + ": " + diagnostic.get("message", ""),
+                            diagnostic.get("message", ""),
                             compiled_path,
                             compiled_lines_cache.get(compiled_path, []),
                             diagnostic.get("range", {}).get("start", {}).get("line", 0),
