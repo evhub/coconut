@@ -2639,6 +2639,10 @@ if not TYPE_CHECKING and {assign_to} is _coconut_sentinel:
             #  starred field's elements, which MyPy rejects indexing past the other fields, and so sees as a tuple of any number
             #  of any of them, which is too imprecise to index, and _coconut_match_fields as returning Any)
             see_fields = known_data and not (self.comp.use_mypy_types and cls_name in self.comp.starred_data_type_names)
+            # (Coconut already warned if the pattern never matches, so with names, even if there aren't any, _coconut_match_fields
+            #  doesn't give type checkers a _coconut_NeverMatches)
+            if known_data and not see_fields and len(match_fields_args) == 4:
+                match_fields_args.append("()")
             fields_expr = ("_coconut_match_data_fields" if see_fields else "_coconut_match_fields") + "(" + ", ".join(match_fields_args) + ")"
             # as in Python, a class pattern for a built-in type like int, or for a subclass of one that doesn't define
             #  __match_args__, matches the whole object to its positional pattern (see _coconut_self_match)
