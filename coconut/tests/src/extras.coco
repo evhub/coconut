@@ -5359,6 +5359,8 @@ class C(_coconut_data_fields_C, _coconut.object):
         obj_data_compiled = parse(shadow + obj_data, "lenient")
         for obj_base in obj_bases:
             assert obj_base in obj_data_compiled, (target, shadow, obj_base, obj_data_compiled)
+        # (including in parentheses)
+        assert parse(shadow + obj_data.replace("Base, object", "(Base), ( (object) )").replace("from object", "from (object)"), "lenient") == obj_data_compiled, (target, shadow)
     setup(line_numbers=False, target="3.8")
     assert "if _coconut.isinstance(_coconut_match_to_0, D):\n    _coconut_match_temp_0 = _coconut_match_data_fields(_coconut_match_to_0, D, 'D', 2, star=True)\n    if _coconut_match_temp_0 is not None:\n        _coconut_match_set_name_a = _coconut_match_temp_0[0]\n        _coconut_match_set_name_b = _coconut_match_temp_0[1]\n        _coconut_match_set_name_c = _coconut_match_temp_0[2:]\n" in parse(starred_match_src, "lenient")
     # functions only get the fields directly from instances of data types that are known to be plain tuples of them

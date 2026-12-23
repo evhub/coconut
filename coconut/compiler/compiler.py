@@ -10442,7 +10442,16 @@ if not TYPE_CHECKING:
     def split_base_classes(self, inherit):
         """Split the code of the base classes that a data type or union is given with from (or None) into a list of them."""
         bases = [base.strip() for base in split_at_top_level(inherit, ",")[0]] if inherit else []
-        return [base for base in bases if base]
+        return [self.unparenthesized_base_class(base) for base in bases if base]
+
+    # a name (which could be dotted) in parentheses
+    parenthesized_name_regex = lazy_compile_regex(r"\(\s*(?:\(\s*)*([^\W\d][\w.]*)\s*(?:\)\s*)*\)", re.U)
+
+    def unparenthesized_base_class(self, base):
+        """Get the code of the given base class without any parentheses around it if it's just a name, so that it's recognized
+        as the same base class as the name without them (such as object, which can't be a base class twice)."""
+        name_match = self.parenthesized_name_regex.match(base)
+        return name_match.group(1) if name_match and name_match.end() == len(base) else base
 
     def add_base_classes(self, own_bases, new_bases, is_generic, needs_object=False):
         """Add new_bases, which Coconut gives a class, after own_bases, the base classes that it's written with, but before any
