@@ -6254,10 +6254,14 @@ class Color(enum.Enum):
         setup(line_numbers=True, target="3.6")
         in_class = parse("class A:\n    match 1:\n        case a:\n            b = a\n\n# end\nc = 2", "block")
         assert "\n        b = a  #4 (line in Coconut source)\n" in in_class, in_class
-        assert re.search(r"\n    if not TYPE_CHECKING: _coconut\.delete_pattern_vars\(_coconut\.locals\(\)\)  #4 [^\n]*\n\s*c = 2  #7 ", in_class), in_class
+        assert re.search(r"\n    if not TYPE_CHECKING: _coconut\.hide_temp_vars\(_coconut\.locals\(\)\)  #4 [^\n]*\n\s*c = 2  #7 ", in_class), in_class
         setup(line_numbers=False, target="3.6")
-        assert "delete_pattern_vars" not in parse("class A:\n    x = 1\n    def f(self, (a, b)) = a\n    y = [a match for (a, _) in ()]", "block")
-        assert "delete_pattern_vars" not in parse("def f(x):\n    match x:\n        case a:\n            return a\nclass A: pass", "block")
+        assert "hide_temp_vars" not in parse("class A:\n    x = 1\n    def f(self, (a, b)) = a\n    y = [a match for (a, _) in ()]", "block")
+        assert "hide_temp_vars" not in parse("def f(x):\n    match x:\n        case a:\n            return a\nclass A: pass", "block")
+        # (other than those for pattern matching, only from Protocols, which can't be classes without any bases)
+        assert "hide_temp_vars" in parse("class A(B):\n    def f(self, g=(def (x) -> x)) = g", "block")
+        assert "hide_temp_vars" not in parse("class A:\n    def f(self, g=(def (x) -> x)) = g", "block")
+        assert "hide_temp_vars" not in parse("class A(B):\n    fs = [def (x) -> x + n for n in range(3)]", "block")
         # the names that a where block in the body of an enum binds aren't members of it either, however they're bound
         setup(line_numbers=False, target="3.6")
         enum_code = parse("""
@@ -6282,6 +6286,38 @@ class Color(enum.Enum):
             exec(compile(enum_code, "<string>", "exec", dont_inherit=True), where_enum_vars)
         got_members = {name: value.value for name, value in where_enum_vars["Color"].__members__.items()}
         assert got_members == {"RED": 1, "GREEN": 2, "BLUE": 3}, got_members
+    if sys.version_info >= (3, 8):
+        # and nothing that Coconut adds to the body of a Protocol is a member of it, but what's only evaluated later can use it
+        protocol_code = """
+from typing import Protocol, runtime_checkable
+@runtime_checkable
+class HasDefaults(Protocol):
+    size: Size = double(1) where:
+        type Size = int
+        one: int = 1
+        def double(n: int) -> int = n * 2
+    type SizeAlias = OtherSize where:
+        type OtherSize = str
+    match def f(self, 0) = 0
+    addpattern def f(self, x, g=(def (x) -> x + 1)) = g(x)
+    def h(self, t=type int) = t
+    get_size = def (self) -> self.size
+class WithDefaults:
+    size = SizeAlias = f = h = get_size = 1
+class InheritsDefaults(HasDefaults): pass
+"""
+        for target in ("3.6", "3.8", "sys"):
+            setup(line_numbers=False, target=target)
+            protocol_vars: dict = {"__name__": "protocol_vars"}
+            exec(compile(parse(protocol_code, "exec"), "<string>", "exec", dont_inherit=True), protocol_vars)
+            HasDefaults = protocol_vars["HasDefaults"]
+            assert isinstance(protocol_vars["WithDefaults"](), HasDefaults), vars(HasDefaults)
+            assert not isinstance(1, HasDefaults)
+            assert [name for name in list(vars(HasDefaults)) if "_coconut_" in name] == [], vars(HasDefaults)
+            assert HasDefaults.__annotations__["size"].__value__ is int
+            assert HasDefaults.SizeAlias.__value__.__value__ is str
+            inherits_defaults = protocol_vars["InheritsDefaults"]()
+            assert (inherits_defaults.get_size(), inherits_defaults.f(1), inherits_defaults.h().__value__) == (2, 2, int)
     # variables of where blocks in class bodies aren't fields
     setup(line_numbers=False, target="3.6")
     assert "\n    __coconut_where_y_0__ = 2  # type: int\n\n    x: 'int' = __coconut_where_y_0__\n" in parse("class A:\n    x: int = y where:\n        y: int = 2", "block")

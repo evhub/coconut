@@ -187,12 +187,14 @@ def py38_test() -> bool:
             (two, *rest) = [2, 1]
             class Inner: pass
     assert [(kind.name, kind.value) for kind in WhereKind] == [("ONE", 1), ("TWO", 2), ("THREE", 3)]
+    @runtime_checkable
     class HasDoubleSize(Protocol):
         size: int = double(one) where:
             one: int = 1
             def double(n: int) -> int = n * 2
     has_double_size: HasDoubleSize = Sized()
     assert has_double_size.size == 5 and HasDoubleSize.size == 2
+    assert has_double_size `isinstance` HasDoubleSize
     assert maybe({"b": 1})?.get(key := "b") == 1 and key == "b"
     def none_aware_gen():
         got = maybe([10])?.__getitem__((yield))

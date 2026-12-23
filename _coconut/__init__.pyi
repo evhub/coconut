@@ -189,8 +189,9 @@ def class_named(name: str) -> _t.Callable[[_T_named], _T_named]:
     """Decorator that gives a class or function that's defined under an internal name (such as the base class of a union) its name."""
 # (the functions of a where block in a class body, which type checkers would otherwise take for methods)
 where_func = staticmethod
-def delete_pattern_vars(namespace: _t.MutableMapping[str, _t.Any]) -> None:
-    """Delete the temporary variables for pattern matching from the given namespace of a class."""
+def hide_temp_vars(namespace: _t.MutableMapping[str, _t.Any]) -> None:
+    """Keep the temporary variables in the given namespace of a class from becoming part of the class."""
+temp_vars_hook: _t.Any = ...
 # (the __hash__ of a union variant that has an __eq__ of its own but gets its __hash__ from the with: block
 #  of its union, which type checkers see as having the type of that __hash__, whatever its return type)
 union_hash: _t.Any = ...

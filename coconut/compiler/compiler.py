@@ -1257,7 +1257,7 @@ class Compiler(Grammar, CompilerSettings):
             if got_name is not None:
                 return got_name
         is_pattern_var = base_name in pattern_temp_var_names
-        # (make_lambda has to be able to tell which functions are those of statement lambdas, and delete_pattern_vars in the
+        # (make_lambda has to be able to tell which functions are those of statement lambdas, and hide_temp_vars in the
         #  header which variables are for pattern matching)
         if self.minify and base_name != "lambda":
             base_name = "m" if is_pattern_var else ""
@@ -6803,9 +6803,10 @@ if TYPE_CHECKING:
     )
     match_set_name_regex = lazy_compile_regex(r"(?<![\w.])" + match_set_name_var + r"_\w+", re.U)
     block_header_regex = lazy_compile_regex(
-        r"\s*(?:(?P<class_body>class)\b|(?:async\s+)?def\s+(?P<function>\w+)|(?P<type_checking>if TYPE_CHECKING:)|global\s+(?P<global_name>\w+))",
+        r"\s*(?:(?P<class_body>class)\b|(?:async\s+)?def\s+(?P<function>\w+)|(?P<type_checking>if TYPE_CHECKING:)|global\s+(?P<global_name>\w+)|del\s+(?P<deleted_name>\w+))",
         re.U,
     )
+    no_bases_regex = lazy_compile_regex(r"\((?:_coconut\.object)?\)\s*:")
     indent_marker_regex = lazy_compile_regex("([" + openindent + closeindent + "])")
 
     def class_temp_vars_proc(self, inputstring, **kwargs):
@@ -6815,15 +6816,16 @@ if TYPE_CHECKING:
         and Protocol would require everything that's checked against the class to have them. So they get dunder names (see
         renumber_temp_vars_proc), which Enum ignores in every version of Python (it doesn't allow setting any others twice or
         deleting them), and the ones for pattern matching are deleted at the end of the body. The rest are left there, since
-        what's evaluated later, like the annotations in the class, can use them. Functions, which Enum doesn't make members
-        of either, and globals keep their names."""
+        what's evaluated later, like the annotations in the class, can use them, but are deleted from the class itself if it's
+        a Protocol (see hide_temp_vars in the header). Functions, which Enum doesn't make members of either, and globals keep
+        their names."""
         if self.outer_ln is not None or not self.temp_var_bases or "class" not in inputstring:
             return inputstring
 
         out = []
         other_names = set()
         # the blocks that the current line is in, from the outside in, as [what kind it is, its header, where it starts in out,
-        #  whether it's the body of a class that sets variables for pattern matching]
+        #  the temporary variables that have to be hidden if it's the body of a class]
         blocks = []
         kind, header = None, ""
         for raw_line in literal_lines(inputstring, True):
@@ -6831,10 +6833,11 @@ if TYPE_CHECKING:
             parts = self.indent_marker_regex.split(raw_line)
             for i, part in enumerate(parts):
                 if part == openindent:
-                    blocks.append([kind, header, len(out), False])
+                    blocks.append([kind, header, len(out), set()])
                 elif part == closeindent and blocks:
-                    _, class_header, start, sets_pattern_vars = blocks.pop()
-                    if sets_pattern_vars:
+                    _, class_header, start, temp_vars = blocks.pop()
+                    # (a class without any bases can't be a Protocol)
+                    if temp_vars & self.pattern_temp_vars or temp_vars and not self.no_bases_regex.search(class_header):
                         if has_code:
                             # (the line number can come after the ends of the blocks that end on the line)
                             out += [marker.group() for marker in self.ln_number_regex.finditer("".join(parts[i:]))] + ["\n"]
@@ -6843,7 +6846,7 @@ if TYPE_CHECKING:
                         out += [
                             self.runtime_class_stmt(
                                 class_header,
-                                "_coconut.delete_pattern_vars(_coconut.locals())",
+                                "_coconut.hide_temp_vars(_coconut.locals())",
                                 self.wrap_line_number(self.last_ln_in(class_code, 1, code_lines_only=True)),
                             ), "\n",
                             self.wrap_line_number(self.last_ln_in(class_code, 1)), "\n",
@@ -6867,17 +6870,24 @@ if TYPE_CHECKING:
                     if class_body is None:
                         pass
                     elif kind in ("function", "global_name"):
-                        other_names.update(reserved_name_parts(header_match.group(kind)))
+                        name_parts = tuple(reserved_name_parts(header_match.group(kind)))
+                        other_names.update(name_parts)
+                        if kind == "function" and not in_type_checking:
+                            class_body[3].update(name for name in name_parts if name in self.temp_var_bases)
+                    elif kind == "deleted_name":
+                        class_body[3].discard(header_match.group(kind))
                     elif reserved_prefix in part:
                         # (these aren't in temp_var_bases, since they're the same for the same name, but aren't in any strings;
                         #  the number is since dunder names can't have a third underscore, which the name could end with)
                         part = self.match_set_name_regex.sub(r"_\g<0>_0__", part)
-                        for found in self.assigned_temp_var_regex.findall(part.lstrip()):
+                        assigned = self.assigned_temp_var_regex.findall(part.lstrip())
+                        for found in reserved_name_regex.findall(part):
                             for name in reserved_name_parts(found):
                                 if name in self.temp_var_bases:
-                                    self.class_temp_vars.add(name)
-                                    if name in self.pattern_temp_vars and not in_type_checking:
-                                        class_body[3] = True
+                                    if found in assigned:
+                                        self.class_temp_vars.add(name)
+                                    if name in self.class_temp_vars and not in_type_checking:
+                                        class_body[3].add(name)
                                     break
                 out.append(part)
 
