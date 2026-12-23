@@ -13850,9 +13850,9 @@ def {func_name}({params}):{type_comment}
 
         The return type says that the item is an instance of some class, with a TypeIs if the pattern matches every instance, which
         also tells type checkers that it isn't one if the test is false."""
-        match_cls = self.get_match_class_or_union(pattern)
+        match_cls = self.get_match_class_or_union(pattern, allow_none=True)
         if match_cls is not None:
-            handled_classes = [value for kind, value in handled_checks(pattern, self.data_type_fields) if kind == "class"]
+            handled_classes = [value for kind, value in handled_checks(pattern, self.data_type_fields) if kind == "class" or value == "None"]
             # (type checkers take an int to be a float or a complex, which it isn't an instance of)
             is_exact = self.union_of_types(handled_classes) == match_cls and not any(cls_name in ("float", "complex") for cls_name in handled_classes)
             return "_coconut." + ("TypeIs" if is_exact else "TypeGuard") + "[" + match_cls + "]", None
@@ -13940,20 +13940,24 @@ def {func_name}({params}):{type_comment}
             params.append("**" + var_name(dubstar_arg, match_to_kwargs_var) + ": " + any_type)
         return ", ".join(params)
 
-    def get_match_class_or_union(self, pattern):
+    def get_match_class_or_union(self, pattern, allow_none=False):
         """Get a type that everything the given pattern matches is an instance of (see get_match_class),
-        including a Union for or patterns of different classes, or None if there isn't one."""
+        including a Union for or patterns of different classes, or None if there isn't one.
+
+        If allow_none, the type can be, or include, None, for a pattern that matches None itself."""
         if "paren" in pattern:
-            return self.get_match_class_or_union(pattern[0])
+            return self.get_match_class_or_union(pattern[0], allow_none)
         if "or" in pattern:
             cls_names = []
             for or_pattern in pattern:
-                cls_name = self.get_match_class_or_union(or_pattern)
+                cls_name = self.get_match_class_or_union(or_pattern, allow_none)
                 if cls_name is None:
                     return None
                 if cls_name not in cls_names:
                     cls_names.append(cls_name)
             return self.union_of_types(cls_names)
+        if allow_none and implied_checks(pattern) == [("is", "None")]:
+            return "None"
         return get_match_class(pattern, self.data_type_fields)
 
     def get_parent_expr_setnames(self):

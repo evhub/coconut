@@ -456,6 +456,15 @@ if TYPE_CHECKING:
             assert_type(num, float)
         if maybe matches 1 | 2:
             assert_type(maybe, int)
+        if maybe matches None:
+            assert_type(maybe, None)
+        else:
+            assert_type(maybe, int)
+    def matches_none(opt: int | str | None) -> None:
+        if opt matches str() | None:
+            assert_type(opt, str?)
+        else:
+            assert_type(opt, int)
 
     # (what's true of an Any or an object that a pattern matched is only known where that says what class it is)
     def match_unknown(anything: Any, obj: object, items: List[int] | int | None) -> None:
