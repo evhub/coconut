@@ -6333,6 +6333,10 @@ class InheritsDefaults(HasDefaults): pass
             assert [name for name in list(vars(HasDefaults)) if "_coconut_" in name] == [], vars(HasDefaults)
             assert HasDefaults.__annotations__["size"].__value__ is int
             assert HasDefaults.SizeAlias.__value__.__value__ is str
+            # (including when Coconut doesn't use any temporary names, but does call locals, which on Python 3.12 can add one)
+            alias_protocol_vars: dict = {"__name__": "alias_protocol_vars"}
+            exec(compile(parse("from typing import Protocol, runtime_checkable\n@runtime_checkable\nclass HasSize(Protocol):\n    type Size = int\n    size: Size\nclass WithSize:\n    size = Size = 1", "exec"), "<string>", "exec", dont_inherit=True), alias_protocol_vars)
+            assert isinstance(alias_protocol_vars["WithSize"](), alias_protocol_vars["HasSize"]), vars(alias_protocol_vars["HasSize"])
             inherits_defaults = protocol_vars["InheritsDefaults"]()
             assert (inherits_defaults.get_size(), inherits_defaults.f(1), inherits_defaults.h().__value__) == (2, 2, int)
     # variables of where blocks in class bodies aren't fields
