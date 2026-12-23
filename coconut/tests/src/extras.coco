@@ -2807,13 +2807,16 @@ line 6''')
         assert str(err) == """found undefined name 'x' (use explicit '\\x' syntax to bypass) (add '# NOQA' to suppress) (remove --strict to downgrade to a warning) (line 2)
   2 + x
       ^~"""
-    # (names with characters in them that \w doesn't match are shown as they were written)
+    # (names with characters in them that \w doesn't match are shown as they were written; Python 2 doesn't allow any names
+    #  that aren't ASCII, which is an error of its own for targets that include it)
+    setup(line_numbers=False, strict=True, target="3")
     assert_raises(-> parse("x = 1\nprint(न\u094dx, 'न\u094d')\n"), CoconutStyleError, err_has="""
 found undefined name 'न\u094dx' (use explicit '\\न\u094dx' syntax to bypass) (add '# NOQA' to suppress) (remove --strict to downgrade to a warning) (line 2)
   print(न\u094dx, 'न\u094d')
         ^~~/
     """.strip())
     assert parse("न\u094d = 1\nf = def (x) => x + न\u094d", "lenient").count("न\u094d") == 2
+    setup(line_numbers=False, strict=True)
     assert_raises(-> parse_with_state(d"""
     x = (
         "1"
