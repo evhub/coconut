@@ -674,6 +674,10 @@ reserved_vars = (
     "\u03bb",  # lambda
 )
 
+# words that can't be what a type expression (type <type>) starts with when they come after type (without a backslash), since
+#  they either can come after any name, as in type is int, or can't be the start of a type at all
+not_after_type_keyword_vars = tuple(kwd for kwd in keyword_vars if kwd != "async") + ("matches", "then", "where", "\u03bb")
+
 # constants from other languages, and the Python constants to use instead
 other_language_constants = {
     "true": "True",

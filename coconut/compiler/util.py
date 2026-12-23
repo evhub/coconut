@@ -123,6 +123,7 @@ from coconut.constants import (
     allow_explicit_keyword_vars,
     keyword_vars,
     const_vars,
+    not_after_type_keyword_vars,
     reserved_prefix,
     incremental_mode_cache_size,
     default_incremental_cache_size,
@@ -2326,6 +2327,41 @@ def disable_inside(item, *elems, **kwargs):
         yield Wrap(elem, manage_elem, include_in_packrat_context=False)
 
 
+class DisableUnbracketedInsideManager(object):
+    """The manager for disable_unbracketed_inside."""
+    __slots__ = ("start_locs",)
+
+    def __init__(self):
+        self.start_locs = []  # where each of the items that parsing is inside of starts
+
+    @contextmanager
+    def manage_item(self, original, loc, wrap):
+        """Manage parsing the item."""
+        self.start_locs.append(loc)
+        try:
+            yield
+        finally:
+            self.start_locs.pop()
+
+    def manage_elem(self, original, loc, wrap):
+        """Manage parsing the elem."""
+        if self.start_locs and is_same_bracket_level(original, self.start_locs[-1], loc):
+            raise ParseException(original, loc, wrap.errmsg, wrap)
+        return noop_context
+
+
+def disable_unbracketed_inside(item, elem):
+    """Prevent elem from matching inside of item, except in any brackets inside of item.
+
+    Returns (item with elem disabled, new version of elem).
+    """
+    manager = DisableUnbracketedInsideManager()
+    return (
+        Wrap(item, manager.manage_item, include_in_packrat_context=True),
+        Wrap(elem, manager.manage_elem, include_in_packrat_context=False),
+    )
+
+
 def disable_outside(item, *elems):
     """Prevent elems from matching outside of item (or outside of all of the items, if item is a tuple).
 
@@ -2410,24 +2446,48 @@ def lazy_compile_regex(regex, options=None):
     return lazy_regex(regex, re.U if options is None else options | re.U)
 
 
-class LastIndentedBlock(Empty):
-    """PyParsing token that matches, without consuming anything, where everything from here up to the end of the
-    indented block that this is in is a single header (which may go over several lines inside of brackets) followed
-    by a single indented block (e.g. where a compound statement is the last statement in the block it's in), and then,
-    optionally, a header that starts with a match of last_clause_regex, if given, followed by a single indented block.
+class ScannedToken(Empty):
+    """Base class for PyParsing tokens whose find_end(instring, loc) method scans the text itself to get (where the token that
+    starts at loc ends, or None if there isn't one there, how far in instring that depended on).
 
-    This scans the text itself, rather than being built out of other parse elements, since those would leave cache
-    entries all the way down the block, and how far the cache's entries reach is how errors tell how far parsing
-    got (see get_highest_parse_loc), which a lookahead that just skips over a block says nothing about."""
-    indent_marker_regex = lazy_regex("[" + openindent + closeindent + "]", re.U)
+    Scanning the text, rather than building the token out of other parse elements, keeps a lookahead from leaving cache
+    entries all the way through what it skips over, since how far the cache's entries reach is how errors tell how far
+    parsing got (see get_highest_parse_loc)."""
 
-    def __init__(self, last_clause_regex=None):
-        super(LastIndentedBlock, self).__init__()
-        self.last_clause_regex = None if last_clause_regex is None else lazy_regex(last_clause_regex, re.U)
-        self.name = "last indented block"
+    def __init__(self, name):
+        super(ScannedToken, self).__init__()
+        self.name = name
         self.errmsg = "Expected " + self.name
         self.mayReturnEmpty = True
         self.mayIndexError = False
+
+    def find_end(self, instring, loc):
+        """Get (where the token that starts at loc ends or None, how far in instring that depended on)."""
+        raise NotImplementedError("find_end not implemented for " + repr(self))
+
+    def parseImpl(self, instring, loc, *args, **kwargs):
+        """Check for the token at loc."""
+        end, furthest_loc = self.find_end(instring, loc)
+        # incremental parsing only reuses results that never looked past where the text changed,
+        #  so it needs to know how far this looked, as the built-in parse elements tell it
+        furthest_locs = getattr(ParserElement, "_furthest_locs", None)
+        if furthest_locs is not None and in_incremental_mode():
+            furthest_locs[instring] = max(furthest_locs[instring], furthest_loc)
+        if end is None:
+            raise ParseException(instring, loc, self.errmsg, self)
+        return end, []
+
+
+class LastIndentedBlock(ScannedToken):
+    """PyParsing token that matches, without consuming anything, where everything from here up to the end of the
+    indented block that this is in is a single header (which may go over several lines inside of brackets) followed
+    by a single indented block (e.g. where a compound statement is the last statement in the block it's in), and then,
+    optionally, a header that starts with a match of last_clause_regex, if given, followed by a single indented block."""
+    indent_marker_regex = lazy_regex("[" + openindent + closeindent + "]", re.U)
+
+    def __init__(self, last_clause_regex=None):
+        super(LastIndentedBlock, self).__init__("last indented block")
+        self.last_clause_regex = None if last_clause_regex is None else lazy_regex(last_clause_regex, re.U)
 
     def find_block_end(self, instring, loc):
         """Get (where a header at loc and the single indented block after it end, or None if that's not what's there, how far in
@@ -2450,24 +2510,71 @@ class LastIndentedBlock(Empty):
         return None, len(instring) - 1
 
     def find_end(self, instring, loc):
-        """Get whether there is such a block starting at loc and how far in instring that depended on."""
+        """Get (loc if there is such a block starting there else None, how far in instring that depended on)."""
         end, furthest_loc = self.find_block_end(instring, loc)
         if end is not None and self.last_clause_regex is not None and self.last_clause_regex.match(instring, end):
             end, furthest_loc = self.find_block_end(instring, end)
         # (the indented block has to be directly followed by the end of the block that the header is in)
-        return end is not None and instring.startswith(closeindent, end), furthest_loc
+        return (loc if end is not None and instring.startswith(closeindent, end) else None), furthest_loc
 
-    def parseImpl(self, instring, loc, *args, **kwargs):
-        """Check for a header followed by a single indented block up to the end of the current block."""
-        found, furthest_loc = self.find_end(instring, loc)
-        # incremental parsing only reuses results that never looked past where the text changed,
-        #  so it needs to know how far this looked, as the built-in parse elements tell it
-        furthest_locs = getattr(ParserElement, "_furthest_locs", None)
-        if furthest_locs is not None and in_incremental_mode():
-            furthest_locs[instring] = max(furthest_locs[instring], furthest_loc)
-        if not found:
-            raise ParseException(instring, loc, self.errmsg, self)
-        return loc, []
+
+class TypeExprKeyword(ScannedToken):
+    """PyParsing token for the type at the start of a type expression (type <type>).
+
+    Since type is an ordinary name, and everything that's valid Python has to keep its meaning, this only matches where what
+    comes after it couldn't come after a name: another name, a string, or an ellipsis, or, in parentheses, which would
+    otherwise be the arguments of a call, an (<item>; <item>) tuple type or anything followed by an arrow or by a ? that nothing
+    None-coalescing can come after. An explicit :type is always the start of one."""
+    explicit_regex = lazy_regex(r":type\b", re.U)
+    # (every custom operator, including those that are words, is in backticks or is a name at this point)
+    start_regex = lazy_regex(
+        r"type\b(?=[ \t\f]*(?:"
+        + r"(?P<paren>\()"
+        + r"|[" + strwrapper + r"\u2026]"
+        + r"|\.\.\."
+        + r"|\\?(?![0-9]|(?:" + "|".join(not_after_type_keyword_vars) + r")\b|async\s+(?:match\s+)?for\b)\w"
+        + r"))",
+        re.U,
+    )
+    # (everything that start_regex could have looked at)
+    lookahead_regex = lazy_regex(r"\w*[ \t\f]*\\?\w*(?:\s+\w*){0,2}", re.U)
+    bracket_regex = lazy_regex(r"[()\[\]{};]|\n|\bdef\b", re.U)
+    after_paren_regex = lazy_regex(r"[ \t\f]*(?:->|\u2192|\?(?![ \t\f]*[.(\[$?]))", re.U)
+
+    def __init__(self):
+        super(TypeExprKeyword, self).__init__("type expression")
+
+    def find_end(self, instring, loc):
+        """Get (where the type keyword at loc ends, or None if it isn't one, how far in instring that depended on)."""
+        explicit_match = self.explicit_regex.match(instring, loc)
+        if explicit_match:
+            return explicit_match.end(), explicit_match.end()
+        match = self.start_regex.match(instring, loc)
+        if match is None:
+            return None, min(self.lookahead_regex.match(instring, loc).end(), len(instring) - 1)
+        elif match.group("paren") is None:
+            return match.end(), match.end()
+        depth = 0
+        has_def = has_semicolon = False
+        for token_match in self.bracket_regex.finditer(instring, match.start("paren")):
+            token = token_match.group()
+            if token in ("(", "[", "{"):
+                depth += 1
+            elif token in (")", "]", "}"):
+                depth -= 1
+                if depth == 0:
+                    after_match = self.after_paren_regex.match(instring, token_match.end())
+                    is_type = has_semicolon or after_match is not None
+                    return (match.end() if is_type else None), (after_match or token_match).end()
+            elif token == "\n":
+                break
+            elif depth == 1:
+                # (a ; after a def is the end of a statement in a statement lambda)
+                if token == ";":
+                    has_semicolon = has_semicolon or not has_def
+                else:
+                    has_def = True
+        return None, len(instring) - 1
 
 
 def regex_item(regex, options=None):

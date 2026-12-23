@@ -1716,6 +1716,13 @@ class Compiler(Grammar, CompilerSettings):
             cls.method("typedef_manage"),
             include_in_packrat_context=True,
         )
+        cls.unsafe_type_expr <<= handle_and_manage(
+            cls.unsafe_type_expr_ref,
+            cls.method("type_expr_handle"),
+            cls.method("typedef_manage"),
+            include_in_packrat_context=True,
+        )
+        cls.type_expr_callable <<= attach(cls.type_expr_callable_ref, cls.method("unsafe_typedef_callable_handle"))
         cls.typedef_default <<= attach(cls.typedef_default_ref, cls.method("signature_typedef_handle"))
         cls.unsafe_typedef_default <<= attach(cls.unsafe_typedef_default_ref, cls.method("unsafe_typedef_handle"))
         cls.typed_assign_stmt <<= attach(cls.typed_assign_stmt_ref, cls.method("typed_assign_stmt_handle"))
@@ -5288,9 +5295,14 @@ else:
 
             # check if there is anything that stores a scope reference, and if so,
             #  disable TRE, since it can't handle that
-            if attempt_tre and stores_scope(self.with_f_str_exprs(base), partial(self.is_known_builtin, name_targets)):
-                tre_stopped_by = ("lambda" if stored_lambda_regex.search(self.with_f_str_exprs(base)) else "generator expression", line_ln)
-                attempt_tre = False
+            if attempt_tre:
+                deferred_type_match = self.deferred_type_regex.match(base)
+                if deferred_type_match:
+                    tre_stopped_by = ("type expression" if deferred_type_match.group("type_expr") else "type statement", line_ln)
+                    attempt_tre = False
+                elif stores_scope(self.with_f_str_exprs(base), partial(self.is_known_builtin, name_targets)):
+                    tre_stopped_by = ("lambda" if stored_lambda_regex.search(self.with_f_str_exprs(base)) else "generator expression", line_ln)
+                    attempt_tre = False
 
             # attempt tco/tre/async universalization
             if disabled_until_level is None:
@@ -16350,6 +16362,7 @@ else:
             typevar_info = self.current_parsing_context("typevars")
             if typevar_info is not None:
                 typevar_info["own_type_params"].append(name)
+                typevar_info["own_type_param_stars"][name] = stars
             return stars + name + (": " + raw_bound if raw_bound is not None else "") + raw_default
 
         # on < 3.12, return a type variable assignment
@@ -16470,13 +16483,29 @@ else:
 
         # otherwise, type checkers see a plain type alias, but at runtime, as on 3.12+, the value is only evaluated when it's accessed
         #  (the header defines TYPE_CHECKING, and pyright only recognizes the bare name, not _coconut.typing.TYPE_CHECKING)
+        return "".join(paramdefs) + handle_indentation(
+            """
+if TYPE_CHECKING:
+    {type_alias_def}
+else:
+    {name} = {type_alias_call}
+            """,
+            add_newline=True,
+        ).format(
+            type_alias_def=type_alias_def,
+            name=name,
+            type_alias_call=self.type_alias_call(name, typedef, self.annotation_scope_kind(), type_params),
+        )
+
+    def type_alias_call(self, name, typedef, scope_kind, type_params=None):
+        """Get the code to make the type alias with the given name for the given (compiled) type at runtime below Python 3.12,
+        where scope_kind is the kind of scope that it's defined in (see annotation_scope_kind)."""
         type_alias_args = [
             repr(name),
             self.wrap_typedef(typedef, for_py_typedef=False, duplicate=True, for_runtime=True),
             "_coconut.globals()",
         ]
         closure_names = get_annotation_names(self.reformat(typedef, ignore_errors=True))
-        scope_kind = self.annotation_scope_kind()
         if scope_kind == "class":
             type_alias_args.append("_coconut.locals()")
             type_alias_args.append(self.closure_dict_str(closure_names) if self.parsing_context["func"] else "None")
@@ -16490,19 +16519,104 @@ else:
             type_alias_args.append(type_params)
         while type_alias_args[-1] == "None":
             type_alias_args.pop()
-        return "".join(paramdefs) + handle_indentation(
-            """
+        return "_coconut_type_alias(" + ", ".join(type_alias_args) + ")"
+
+    def hoisted_scope_kind(self):
+        """Determine whether code added before the statement that what's being parsed is in goes in a "class" body, at "module"
+        level, or in a "function"."""
+        cls_stack = self.parsing_context["class"]
+        # (the bases of a class are parsed in its parsing context, but what's added before it is in the scope around it)
+        if self.in_class_bases():
+            cls_stack = cls_stack[:-1]
+        if cls_stack:
+            return "function" if cls_stack[-1]["in_method"] else "class"
+        return "function" if self.parsing_context["func"] else "module"
+
+    def in_class_bases(self):
+        """Whether what's being parsed is directly in the base classes (or keyword arguments) of a class."""
+        scope = self.current_parsing_context("scope")
+        return scope.get("is_class", False) and scope.get("assigns_to") is not None
+
+    def type_expr_handle(self, original, loc, tokens):
+        """Process type expressions (type <type>).
+
+        Compiles type <type> into
+            _coconut.Annotated["<type>", <type expr>]
+        which type checkers see as <type>, but which, at runtime, is <type expr>, a type alias like the one that a type
+        statement makes, which only evaluates its value when it's accessed. <type expr> is defined before the statement as
+            type <type expr> = <type>
+        or, below Python 3.12, as
+            <type expr> = lambda: TYPE_CHECKING or <type>
+        since MyPy only allows names there in the first argument to cast, with the type hidden from type checkers since they
+        would otherwise check it twice. Any variables that it uses of the lambdas and comprehensions that it's in are passed to
+        the lambda as additional arguments to _coconut.Annotated."""
+        typedef, = tokens
+        disallow_yield_and_await(self.with_f_str_exprs(typedef), loc, "a type expression", "what's in it is only evaluated once it's needed")
+
+        loc_in_context = self.loc_in_context(loc)
+        name = self.get_temp_var("type_expr", loc_in_context)
+        scope_kind = self.hoisted_scope_kind()
+        contexts = self.enclosing_expr_setnames()
+
+        # (the type parameters that the type uses, if it's in the bases of the class that they're for, which are the only part of
+        #  the class's statement where they're defined on 3.12+)
+        type_params = []
+        in_class_bases = self.in_class_bases()
+        if in_class_bases:
+            typevar_info = self.current_parsing_context("typevars")
+            type_names = get_annotation_names(self.reformat(typedef, ignore_errors=True))
+            type_params = [type_param for type_param in typevar_info["own_type_params"] if type_param in type_names]
+
+        # code that the type itself needs (e.g. for &:) goes before that of the type expression, where type checkers can see it
+        _, needed_names, needed_code = self.reformat_without_adding_code_before(typedef, ignore_errors=False)
+        self.add_code_before_ignore_names[name] = needed_names
+        needed_code = "".join(code.rstrip("\n") + "\n" for code in needed_code)
+
+        def define_type_expr(enclosing_names=()):
+            """Define the type expression, given the variables of enclosing lambdas and comprehensions that it uses."""
+            args = list(enclosing_names)
+            subscript = ""
+            # (what's in a lambda or comprehension can't see the names in a class body that it's in)
+            if enclosing_names or self.target_info < (3, 12) and (contexts or scope_kind != "class"):
+                args += type_params
+                code = name + " = " + make_lambda("TYPE_CHECKING or " + typedef, ", ".join(args))
+            # (nor can a function, but type statements and _coconut_type_alias can)
+            elif self.target_info < (3, 12):
+                code = name + " = TYPE_CHECKING or " + self.type_alias_call(name, typedef, scope_kind)
+            else:
+                param_defs = [typevar_info["own_type_param_stars"][type_param] + type_param for type_param in type_params]
+                if param_defs:
+                    # (not as additional arguments, where Pyright doesn't allow a ParamSpec)
+                    subscript = "[" + ", ".join(param_def.replace("**", "") for param_def in param_defs) + "]"
+                code = handle_indentation(
+                    """
 if TYPE_CHECKING:
-    {type_alias_def}
+    {name} = _coconut_sentinel
 else:
-    {name} = _coconut_type_alias({type_alias_args})
-            """,
-            add_newline=True,
-        ).format(
-            type_alias_def=type_alias_def,
-            name=name,
-            type_alias_args=", ".join(type_alias_args),
-        )
+    type {name}{params} = {typedef}
+                    """,
+                ).format(
+                    name=name,
+                    params="[" + ", ".join(param_defs) + "]" if param_defs else "",
+                    typedef=typedef,
+                )
+            ref = name
+            if contexts and scope_kind == "class":
+                # (in_function since MyPy only allows what looks like a type in the first argument to cast, which something from
+                #  _coconut.globals() doesn't)
+                code, ref = self.def_for_class_lambda("type_expr", name, code, loc_in_context, in_function=True, class_ind=-2 if in_class_bases else -1)
+            self.add_code_before[name] = needed_code + code
+            ref = ", ".join([ref + subscript] + args)
+            if ref == name:
+                self.add_code_before_replacements.pop(name, None)
+            else:
+                self.add_code_before_replacements[name] = ref
+
+        define_type_expr()
+        self.when_expr_setnames_known(name, contexts, lambda enclosing_names: define_type_expr(
+            self.names_used_in_code_added_before(name, enclosing_names),
+        ))
+        return "_coconut.Annotated[" + self.wrap_typedef(typedef, for_py_typedef=False, duplicate=True, always_wrap=True) + ", " + name + "]"
 
     def where_item_handle(self, tokens):
         """Manage where items."""
@@ -16654,8 +16768,10 @@ else:
                 "typevar_locs": {},
                 # the names that the bounds, constraints, and defaults of each of new_typevars look up
                 "referenced_names": {},
-                # the names of the scope's own type parameters on 3.12+, where they aren't defined outside of it
+                # the names of the scope's own type parameters on 3.12+, where they aren't defined outside of it, and
+                #  {each one: the stars before it}
                 "own_type_params": [],
+                "own_type_param_stars": {},
             },
         }):
             yield
