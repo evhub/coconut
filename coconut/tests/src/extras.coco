@@ -268,6 +268,7 @@ case def f[T]:
         ('"+"', """'"'"""),
         ("'+'", "\"'\""),
         ("(+)", "'('"),
+        ("<:>", "':', which always separates what's before and after it, as in 'xs[i:j]'"),
     ):
         assert_raises(-> parse("operator " + bad_op), CoconutSyntaxError, err_has="invalid custom operator (cannot contain " + cannot_contain + ")")
     # operator definition syntax for Python operators (#675)
@@ -315,6 +316,7 @@ case def f[T]:
     assert_raises(-> parse("case def (..):\n    case(f, g) = f"), CoconutSyntaxError, err_has="can't define the operator '..'")
     #  (nor can an operator that hasn't been declared, or a name that isn't one)
     assert_raises(-> parse("def (<->)(x, y) = x"), CoconutSyntaxError, err_has="unknown operator '<->' (to define it as a custom operator, declare it first with 'operator <->')")
+    assert_raises(-> parse("def (<:>)(x, y) = x"), CoconutSyntaxError, err_has="unknown operator '<:>' (which can't be a custom operator, as those can't contain ':', which always separates what's before and after it, as in 'xs[i:j]')")
     assert_raises(-> parse("match def (+++)(x, y):\n    return x\noperator +++"), CoconutSyntaxError, err_has="unknown operator '+++'")
     assert_raises(-> parse("def (plus)(x, y) = x"), CoconutSyntaxError, err_has="'plus' isn't an operator, so there is no '(plus)' to define (for a function named 'plus', leave out the parentheses; for a custom operator, declare it first with 'operator plus')")
     #  (and one without its parameters isn't a function definition without its name)
@@ -607,6 +609,8 @@ duplicate data field 'x' (line 1)
         ("x = 1 !== 2", "unknown operator '!==' (did you mean '!='?)"),
         ("x = 1 <+> 2", "unknown operator '<+>' (to use it as a custom operator, declare it first with 'operator <+>')"),
         ("def (x) <+> (y) = x", "unknown operator '<+>' (to use it as a custom operator, declare it first with 'operator <+>')"),
+        ("def (x) <:> (y) = x", "unknown operator '<:>' (which can't be a custom operator, as those can't contain ':', which always separates what's before and after it, as in 'xs[i:j]')"),
+        ("if x <+>: pass", "unknown operator '<+>' (to use it as a custom operator, declare it first with 'operator <+>')"),
         ("def (x) +++ (y) = x", "unknown operator '+++' (to use it as a custom operator, declare it first with 'operator +++')"),
         ("def x +/ y = x", "unknown operator '+/' (to use it as a custom operator, declare it first with 'operator +/')"),
         ("match {\"a\": 1}:\n    case {\"b\": 2, a: x} if x:\n        pass", "a dict pattern's keys can't be plain names like 'a' (use '\"a\"' for the string key, or '==a' for the key that a holds)"),

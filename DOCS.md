@@ -1461,7 +1461,7 @@ Coconut allows you to declare your own custom operators with the syntax
 ```
 operator <op>
 ```
-where `<op>` is whatever sequence of Unicode characters you want to use as a custom operator. The `operator` statement must appear at the top level and only affects code that comes after it.
+where `<op>` is whatever sequence of Unicode characters you want to use as a custom operator (except for a few that can't be in one; see below). The `operator` statement must appear at the top level and only affects code that comes after it.
 
 Once declared, you can use your custom operator anywhere where you would be able to use an [infix function](#infix-functions) as well as refer to the actual operator itself with the same `(<op>)` syntax as in other [operator functions](#operator-functions). Since custom operators work like infix functions, they always have the same precedence as infix functions and are always left-associative. Custom operators can be used as binary, unary, or none-ary operators, and both prefix and postfix notation for unary operators is supported.
 
@@ -1511,7 +1511,7 @@ Since it names the operator rather than whatever function it is defined as, it g
 
 Custom operators will often need to be surrounded by whitespace (or parentheses when used as an operator function) to be parsed correctly.
 
-A custom operator can't contain a bracket, a quote, a backtick, `:`, `,`, `;`, or `#`, and can't start a [code passthrough](#code-passthrough) (with `\\` or `\(`).
+A custom operator can't contain a bracket, a quote, a backtick, `:`, `,`, `;`, or `#`, and can't start a [code passthrough](#code-passthrough) (with `\\` or `\(`). Since custom operators are found before the code that they're in is parsed, these always have to mean what they normally do: if `:-` could be a custom operator, for example, `xs[:-1]` could no longer be a slice.
 
 If a custom operator that is also a valid name is desired, you can use a backslash before the name to get back the name instead using Coconut's [keyword/variable disambiguation syntax](#handling-keywordvariable-name-overlap).
 

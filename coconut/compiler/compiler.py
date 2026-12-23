@@ -255,6 +255,7 @@ from coconut.compiler.parse_errors import (
     top_level_text,
     split_top_level,
     previous_lines,
+    why_no_colon_in_op,
     line_bounds,
     enclosing_header,
     indentation_of,
@@ -4304,7 +4305,7 @@ class Compiler(Grammar, CompilerSettings):
             raise operator_err("invalid custom operator", extra="cannot contain " + ref_repr)
         for sym in reserved_compiler_symbols + reserved_command_symbols:
             if sym in op:
-                raise operator_err("invalid custom operator", extra="cannot contain " + ascii(sym))
+                raise operator_err("invalid custom operator", extra="cannot contain " + ascii(sym) + (why_no_colon_in_op if sym == ":" else ""))
         op_name = custom_op_var
         for c in op:
             op_name += "_U" + hex(ord(c))[2:]
@@ -12467,7 +12468,10 @@ raise {raise_from_var}
         elif "name" in op_group:
             message = "'{op}' isn't an operator, so there is no '({op})' to define (for a function named '{op}', leave out the parentheses; for a custom operator, declare it first with 'operator {op}')"
         elif "undeclared operator" in op_group and not self.existing_operator_regex.match(op):
-            message = "unknown operator '{op}' (to define it as a custom operator, declare it first with 'operator {op}')"
+            if ":" in op:
+                message = "unknown operator '{op}' (which can't be a custom operator, as those can't contain ':'" + why_no_colon_in_op + ")"
+            else:
+                message = "unknown operator '{op}' (to define it as a custom operator, declare it first with 'operator {op}')"
         else:
             message = "can't define the operator '{op}' (a 'def' can only define a custom operator, declared with 'operator <op>', or, directly in a class body, one of the Python operators {python_ops})"
         raise CoconutDeferredSyntaxError(message.format(op=op, python_ops=python_ops), open_loc)
