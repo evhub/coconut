@@ -10315,6 +10315,45 @@ def deep_after[T](xy: ((HasT[T] &: Y) &: X) &: Y): pass
             assert later_vars["both"].__annotations__["xy"].__bases__[:2] == (X, Y), later_target
             for deep_type in (later_vars["deep"].__annotations__["xy"].__value__, later_vars["deep_after"].__annotations__["xy"].__origin__):
                 assert [cls for cls in deep_type.__mro__ if cls in (X, Y, HasT)] == [HasT, Y, X], (later_target, deep_type)
+        # &: sees through type aliases, which classes can't inherit from, but only ones that are sure to be what it uses
+        alias_defs = """
+class X
+class Y
+class Z
+type XY = X &: Y
+type XYZ = XY &: Z
+type AliasOfXY = ((XY))
+type Add = (+)
+type Ints = Seq[List[int]]
+type Inters = Seq[X &: Y]
+type Changed = X
+type Changed = Y
+if X:
+    type Maybe = X
+else:
+    type Maybe = Y
+type Pair[T] = X
+"""
+        for alias_target in ("2", "3.9", "3.13"):
+            setup(line_numbers=False, target=alias_target)
+            for alias_use, alias_bases in (
+                ("def f(a: XY &: Z): pass", "X, Y, Z"),
+                ("def f(a: Z &: XYZ &: Add): pass", "Z, X, Y, _coconut_SupportsAdd"),
+                ("def f(a: XY &: Ints): pass", "X, Y, Seq[List[int]]"),
+                ("def f(a: Inters &: Z): pass", "Inters, Z"),
+                ("def f(a: (AliasOfXY) &: Z): pass", "X, Y, Z"),
+                ("class A:\n    def f(self, a: XY &: Z): pass", "X, Y, Z"),
+                ("def f():\n    def g(a: XY &: Z): pass", "X, Y, Z"),
+                ("def f():\n    class X\n    def g(a: XY &: Z): pass", "XY, Z"),
+                ("def f():\n    class XY\n    def g(a: XY &: Z): pass", "XY, Z"),
+                ("def f(a: Changed &: Z): pass", "Changed, Z"),
+                ("def f(a: Maybe &: Z): pass", "Maybe, Z"),
+                ("def f(a: Pair[int] &: Z): pass", "Pair[int], Z"),
+                ("def f():\n    type Local = X &: Y\n    def g(a: Local &: Z): pass", "Local, Z"),
+                ("def f(a: Later &: Z): pass\ntype Later = X", "Later, Z"),
+            ):
+                alias_out = parse(alias_defs + alias_use, "lenient")
+                assert f"({alias_bases}, _coconut.typing.Protocol): pass" in alias_out.split("Pair", 1)[1], (alias_target, alias_use, alias_out)
         # the classes that &: needs go before the classes that it's in the bodies of, unless they use something defined there
         for in_class_target in ("3", "3.6", "3.7", "sys"):
             setup(line_numbers=False, target=in_class_target)

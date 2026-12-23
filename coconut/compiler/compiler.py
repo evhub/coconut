@@ -1030,6 +1030,8 @@ class Compiler(Grammar, CompilerSettings):
             "matches_vars": set(),
             # ({each name bound in this scope: {where it's bound: the outermost loop there that's in this scope}}; see record_binding)
             "bindings": {},
+            # (what the type aliases defined in this scope are aliases for; see note_protocol_alias)
+            "protocol_aliases": {},
             "parent": parent,
             "callbacks": [],
         }
@@ -17122,12 +17124,59 @@ if False:
     # (what might do something other than get the value of something)
     call_or_assign_regex = lazy_compile_regex(r"[\w)\]]\s*\(|:=")
 
+    # a possibly dotted name, or a subscript of one, in any number of parentheses
+    alias_value_regex = lazy_compile_regex(r"[\s(]*([\w.]+(?:\[(?:[^\[\]]|\[[^\[\]]*\])*\])?)[\s)]*\Z", re.U)
+
+    def note_protocol_alias(self, name, typedef):
+        """Note what the type alias with the given name that's being defined is an alias for, if it's one that get_alias_protocols
+        can see through: without type parameters, at the top level of the file, and for either a protocol or an intersection."""
+        module_scope = self.current_parsing_context("scope")["parent"]
+        if module_scope["parent"] is not None:
+            return
+        name_match = self.alias_value_regex.match(typedef)
+        value = name_match and name_match.group(1)
+        if value in self.protocol_intersections:
+            protocols = self.protocol_intersections[value]["protocols"]
+        elif value and not any(self.add_code_before_names_in(value)):
+            protocols = [value]
+        else:
+            protocols = None
+        module_scope["protocol_aliases"][name] = protocols
+
+    def get_alias_protocols(self, protocol, seen=()):
+        """Get the protocols to use for the given one in an intersection, which are, if it's the name of a type alias, what it's an
+        alias for, since a class, which is what an intersection is, can't inherit from an alias.
+
+        That's only if the names in it are sure to be the same things as where the alias was defined."""
+        scope = self.current_parsing_context("scope")
+        inner_scopes = []
+        while scope["parent"] is not None:
+            inner_scopes.append(scope)
+            scope = scope["parent"]
+        name_match = self.alias_value_regex.match(protocol)
+        name = name_match and name_match.group(1)
+        protocols = scope["protocol_aliases"].get(name)
+        if (
+            protocols is None
+            or name in seen
+            or len(scope["bindings"].get(name, ())) != 1
+            or any(
+                used_name in inner_scope["bindings"]
+                for used_name in [name] + [protocol_name for alias_protocol in protocols for protocol_name in self.word_regex.findall(alias_protocol)]
+                for inner_scope in inner_scopes
+            )
+        ):
+            return [protocol]
+        return [base for alias_protocol in protocols for base in self.get_alias_protocols(alias_protocol, seen + (name,))]
+
     def protocol_intersect_expr_handle(self, original, loc, tokens):
         """Process protocol intersections, which are compiled to a class that goes before the statement that they're in, or
         before the classes that they're in the bodies of (see place_protocols)."""
         if len(tokens) == 1:
             return tokens[0]
         internal_assert(len(tokens) >= 2, "invalid protocol intersection tokens", tokens)
+        # (a class can't inherit from the same thing twice)
+        tokens = list(OrderedDict.fromkeys(base for token in tokens for base in self.get_alias_protocols(token)))
         protocol_var = self.get_temp_var("protocol_intersection", loc)
         needed_code = {}
         # (place_protocols removes the code for what it moves, but this can run again after that)
@@ -17233,6 +17282,8 @@ except _coconut.NameError:
         # (what's in an f-string is where the f-string is)
         outer_original, outer_loc = outer_text(original, loc)
         self.protocol_intersections[protocol_var] = {
+            # (or None if they can't be used anywhere else, where the code that they need might not have been added before)
+            "protocols": tokens if not needed_code and not type_params else None,
             "get_code": get_code,
             "get_defs": get_defs,
             "needed_names": needed_names,
@@ -17781,6 +17832,8 @@ else:
             paramdefs = ()
         else:
             name, paramdefs, typedef = tokens
+        if not paramdefs:
+            self.note_protocol_alias(name, typedef)
         typedef = self.place_protocols(typedef)
 
         # paramdefs are type params on >= 3.12 and type var assignments on < 3.12

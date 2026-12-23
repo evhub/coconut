@@ -1684,6 +1684,8 @@ The recommended way to use Coconut's protocol intersection operator is in combin
 
 As with anything else in a type annotation or `type` statement, the protocols can be defined after it or only be imported for type checkers, in an `if TYPE_CHECKING:` block (in which cases what it evaluates to is a type alias for the intersection rather than the intersection itself), but Pyright will still report using one with `&:` before it's defined as an error.
 
+Though Python doesn't let a class inherit from a type alias, which is what `&:` needs, a name defined in a `type` statement can be used with `&:` too, as in `type HasAdd = (+)` followed by `HasAdd &: X`, but only if the `type` statement is before it, at the top level of the same file, and doesn't have any type parameters.
+
 See Coconut's [enhanced type annotation](#enhanced-type-annotation) for more information on how Coconut handles type annotations more generally.
 
 ##### Example

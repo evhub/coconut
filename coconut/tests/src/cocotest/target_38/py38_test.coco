@@ -28,6 +28,10 @@ class Picture:
     area: float = 1.5
     label: str = "picture"
     held: int = 1
+# (&: also works with type aliases for protocols)
+type HasBoth = HasArea &: HasLabel
+type JustHolds = Holds[int]
+def describe_held(shape: HasBoth &: JustHolds) -> str = f"{shape.label} {shape.area} {shape.held}"
 @runtime_checkable
 class Gallery(Protocol):
     def add(self, shape: HasArea &: HasLabel, *more: HasArea &: HasLabel) -> HasArea &: HasLabel: ...
@@ -84,6 +88,7 @@ def intersections_in_classes_test() -> bool:
         Medium.OIL.describe(1)  # type: ignore[arg-type]
         Framed(1)  # type: ignore[arg-type]
     assert isinstance(gallery, Gallery) and not isinstance(1, Gallery)
+    assert describe_held(Picture()) == "picture 1.5 1"
     assert gallery.add(gallery.best, Picture()) == Picture() and gallery.hold(Picture()) == 1
     assert list(Medium) == [Medium.OIL, Medium.INK] and Medium.INK.describe(Picture()) == "INK picture"
     assert framed == (Picture(), 1) and framed_dict == {"shape": Picture()} and tour.shapes == (exhibit.held,)
