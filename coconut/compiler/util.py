@@ -3308,6 +3308,33 @@ def max_indentation(code):
     return max_level
 
 
+# a definition or assignment of any name at the start of a line of compiled code (see first_def_locs)
+any_def_regex = lazy_regex(
+    r"(?:(?:async|copyclosure|recursive)\s+|(?:matchsig|matchdefaults|matchself|case)\s+\d+" + re.escape(unwrapper) + r")*def\s+(\w+)\s*[\[(]"
+    + r"|(\w+)\s*(?::[^=\n]*)?=(?!=)",
+    re.U,
+)
+
+
+@memoize(64)
+def first_def_locs(code, top_level):
+    """Get where the first line of the given compiled block that defines each name that it defines at its top level starts,
+    by name (see defined_before_use, which asks about a lot of names in the same block)."""
+    def_locs = {}
+    level = 0
+    loc = 0
+    for line in code.splitlines(True):
+        content = line.lstrip(openindent + closeindent + " \t")
+        level += ind_change(line[:len(line) - len(content)])
+        if level == top_level:
+            def_match = any_def_regex.match(content)
+            if def_match:
+                def_locs.setdefault(def_match.group(1) or def_match.group(2), loc)
+        level += ind_change(content)
+        loc += len(line)
+    return def_locs
+
+
 def defined_before_use(code, name, ignore_uses=False, top_level=0):
     """Determine whether the given compiled block defines the given name at its top level
     (with a def or an assignment) before anything in it refers to that name.
@@ -3318,21 +3345,10 @@ def defined_before_use(code, name, ignore_uses=False, top_level=0):
     the definition before it.
     If ignore_uses is passed, any definition at the top level counts, even after a use. top_level is the
     indentation level of the block's top level (1 for the indented body of a class that starts with its colon)."""
-    def_regex = compile_regex(
-        r"(?:(?:async|copyclosure|recursive)\s+|(?:matchsig|matchdefaults|matchself|case)\s+\d+" + re.escape(unwrapper) + r")*def\s+" + re.escape(name) + r"\s*[\[(]"
-        + r"|" + re.escape(name) + r"\s*(?::[^=\n]*)?=(?!=)",
-    )
-    use_regex = compile_regex(r"\b" + re.escape(name) + r"\b")
-    level = 0
-    for line in code.splitlines(True):
-        content = line.lstrip(openindent + closeindent + " \t")
-        level += ind_change(line[:len(line) - len(content)])
-        if level == top_level and def_regex.match(content):
-            return True
-        if not ignore_uses and use_regex.search(content):
-            return False
-        level += ind_change(content)
-    return False
+    first_def_loc = first_def_locs(code, top_level).get(name)
+    if first_def_loc is None:
+        return False
+    return ignore_uses or compile_regex(r"\b" + re.escape(name) + r"\b").search(code[:first_def_loc]) is None
 
 
 # (a name, or a tuple of names, with or without a type)
@@ -3502,16 +3518,21 @@ def split_trailing_comment(inputstr):
         return rest + "\n" + last_line, comment
 
 
+all_indchars = "".join(indchars)
+
+
 def split_leading_indent(inputstr, max_indents=None):
     """Split inputstr into leading indent and main."""
+    if max_indents is None:
+        main = inputstr.lstrip()
+        while main.startswith(indchars):
+            main = main.lstrip(all_indchars).lstrip()
+        return inputstr[:len(inputstr) - len(main)], main
     indents = []
-    while (
-        (max_indents is None or max_indents > 0)
-        and inputstr.startswith(indchars)
-    ) or inputstr.lstrip() != inputstr:
+    while (max_indents > 0 and inputstr.startswith(indchars)) or inputstr.lstrip() != inputstr:
         got_ind, inputstr = inputstr[0], inputstr[1:]
         # max_indents only refers to openindents/closeindents, not all indchars
-        if max_indents is not None and got_ind in (openindent, closeindent):
+        if got_ind in (openindent, closeindent):
             max_indents -= 1
         indents.append(got_ind)
     return "".join(indents), inputstr
@@ -3519,16 +3540,20 @@ def split_leading_indent(inputstr, max_indents=None):
 
 def split_trailing_indent(inputstr, max_indents=None, handle_comments=True):
     """Split inputstr into leading indent and main."""
-    indents_from_end = []
-    while (
-        (max_indents is None or max_indents > 0)
-        and inputstr.endswith(indchars)
-    ) or inputstr.rstrip() != inputstr:
-        inputstr, got_ind = inputstr[:-1], inputstr[-1]
-        # max_indents only refers to openindents/closeindents, not all indchars
-        if max_indents is not None and got_ind in (openindent, closeindent):
-            max_indents -= 1
-        indents_from_end.append(got_ind)
+    if max_indents is None:
+        main = inputstr.rstrip()
+        while main.endswith(indchars):
+            main = main.rstrip(all_indchars).rstrip()
+        indents_from_end = [inputstr[len(main):]]
+        inputstr = main
+    else:
+        indents_from_end = []
+        while (max_indents > 0 and inputstr.endswith(indchars)) or inputstr.rstrip() != inputstr:
+            inputstr, got_ind = inputstr[:-1], inputstr[-1]
+            # max_indents only refers to openindents/closeindents, not all indchars
+            if got_ind in (openindent, closeindent):
+                max_indents -= 1
+            indents_from_end.append(got_ind)
     if handle_comments:
         # move the trailing comment to before the indentation in front of it, and keep doing that
         #  for comments on lines with only indentation before them (since, e.g., each blank line

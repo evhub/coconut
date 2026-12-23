@@ -4331,7 +4331,7 @@ class Compiler(Grammar, CompilerSettings):
 
             # 'operator <op>' on a line of its own
             op = None
-            if not in_import_parens:
+            if not in_import_parens and "operator" in stripped_line:
                 op = self.cached_try_parse("operator_proc", self.operator_stmt, stripped_line)
             #  (whitespace, just the word operator, or a backslash continuation means it's not
             #  an operator declaration (e.g. it's something like "operator = 1" instead)
@@ -4888,7 +4888,7 @@ class Compiler(Grammar, CompilerSettings):
             pass
         else:
             raw_first_line = split_leading_trailing_indent(rem_comment(first_line))[1]
-            if self.cached_match_in("split_docstring", self.just_a_string, raw_first_line, inner=True):
+            if raw_first_line.endswith(unwrapper) and self.cached_match_in("split_docstring", self.just_a_string, raw_first_line, inner=True):
                 return first_line, rest_of_lines
         return None, block
 
@@ -4993,6 +4993,10 @@ else:
 
     def detect_is_gen(self, raw_lines):
         """Determine if the given function code is for a generator."""
+        # (most functions don't have a yield anywhere in them, so find that out at once)
+        if "yield" not in self.with_f_str_exprs("".join(raw_lines)):
+            return False
+
         level = 0  # indentation level
         func_until_level = None  # whether inside of an inner function
 
@@ -5120,9 +5124,9 @@ else:
         def tail_transform(base):
             """Apply TRE or TCO to the given return statement.
             Returns (the transformed statement, or None if neither applies, whether TRE was done)."""
-            # (both only match return statements, so lines without 'return' in them, which most of a function's lines
-            #  are, don't need to be parsed, unless parsing them could change the packrat cache)
-            if "return" not in base and not packrat_cache_in_use():
+            # (both only match returns of calls, so lines without 'return' in them, which most of a function's lines are, and
+            #  lines that don't end with a call don't need to be parsed, unless parsing them could change the packrat cache)
+            if ("return" not in base or not base.rstrip().endswith(")")) and not packrat_cache_in_use():
                 return None, False
             if attempt_tre:
                 tre_base = self.tre_transform(tre_return_grammar, base)
@@ -6062,7 +6066,10 @@ if False:
                 mock_var = self.get_temp_var("mock", loc)
                 always_mock = bool(tre_func_args) and bool(star_arg or kwd_only_args or dubstar_arg)
                 func_store = self.get_temp_var("recursive_func", loc)
-                tre_return_grammar = self.tre_return_grammar(func_name, tre_func_args, func_store, mock_var, always_mock, tre_self_name, tre_rebinds_self)
+                tre_return_grammar = None
+                # (most functions don't return anything with their own name in it, so don't need this, which is slow to make)
+                if is_recursive or any("return" in line and func_name in line for line in raw_lines):
+                    tre_return_grammar = self.tre_return_grammar(func_name, tre_func_args, func_store, mock_var, always_mock, tre_self_name, tre_rebinds_self)
             else:
                 mock_var = func_store = tre_return_grammar = None
 
@@ -18033,26 +18040,23 @@ else:
                 return False
         return False
 
+    # (a function's name, or, as in 'def (<op>)(a, b):', the function of a custom operator, which is a name in the processed code)
+    def_name_pattern = r"(?:[ \t]+([^\W\d]\w*)|[ \t]*\([ \t]*(" + custom_op_var + r"(?:_U[0-9a-f]+)+)[ \t]*\))"
+    plain_def_regex = lazy_compile_regex(r"(?:async[ \t]+)?((?:match[ \t]+)?def" + def_name_pattern + r")[ \t]*[(\[]")
+    prev_def_regex = lazy_compile_regex(
+        r"(?:async[ \t]+)?((?:(?:match|addpattern|copyclosure|recursive)[ \t]+)*)def(?:[ \t]+final)?" + def_name_pattern + r"[ \t]*([(\[].*)",
+    )
+
     def check_redefined_func(self, original, loc, funcdef):
         """Warn on an undecorated function definition that replaces the definition of the same name right before it,
         as in 'def fact(n) = n * fact(n - 1)' after 'def fact(0) = 1'."""
-        # (the name, or, as in 'def (<op>)(a, b):', the function of a custom operator, which is a name in the processed code)
-        def_match = re.match(
-            r"(?:async[ \t]+)?((?:match[ \t]+)?def(?:[ \t]+([^\W\d]\w*)|[ \t]*\([ \t]*(" + custom_op_var + r"(?:_U[0-9a-f]+)+)[ \t]*\)))[ \t]*[(\[]",
-            original[loc:],
-            re.U,
-        )
+        def_match = self.plain_def_regex.match(original, loc)
         if not def_match:
             return
-        name = def_match.group(2)
-        if name is None:
-            name = "(" + def_match.group(3) + ")"
-            name_regex = r"[ \t]*\([ \t]*" + re.escape(def_match.group(3)) + r"[ \t]*\)"
-        else:
-            name_regex = r"[ \t]+" + re.escape(name)
+        name, op_name = def_match.group(2, 3)
         # (not if the def has already been reported for redefining a name that --pure mode or 'final' keeps from being
         #  reassigned)
-        if loc + def_match.start(2 if def_match.group(2) is not None else 3) in self.redefinition_err_locs:
+        if def_match.start(2 if name is not None else 3) in self.redefinition_err_locs:
             return
         line_start = original.rfind("\n", 0, loc) + 1
         line_end = original.find("\n", loc)
@@ -18075,13 +18079,11 @@ else:
             return
         prev_start, prev_line = prev_stmt
         # (including 'def final f', though a def that replaces it is an error, which name_handle reports)
-        prev_match = re.match(
-            r"(?:async[ \t]+)?((?:(?:match|addpattern|copyclosure|recursive)[ \t]+)*)def(?:[ \t]+final)?" + name_regex + r"[ \t]*([(\[].*)",
-            strip_comment(strip_line(prev_line)),
-            re.U,
-        )
-        if not prev_match:
+        prev_match = self.prev_def_regex.match(strip_comment(strip_line(prev_line)))
+        if not prev_match or prev_match.group(2, 3) != (name, op_name):
             return
+        if name is None:
+            name = "(" + op_name + ")"
         # (not if the definition before it is decorated, as with typing.overload)
         before_prev = next(previous_lines(original, prev_start), None)
         if before_prev is not None and indentation_of(before_prev[1]) == indentation and strip_line(before_prev[1]).startswith("@"):
@@ -18089,7 +18091,7 @@ else:
         is_match_func = (
             match_args_paramdef in next(literal_lines(funcdef, True), "")
             or "match" in prev_match.group(1) or "addpattern" in prev_match.group(1)
-            or self.looks_like_pattern_params(prev_match.group(2))
+            or self.looks_like_pattern_params(prev_match.group(4))
         )
         message = "this 'def' replaces the '{name}' defined right before it on line {ln}".format(
             name=name,
@@ -18107,9 +18109,9 @@ else:
         self.strict_err_or_warn(
             message,
             original,
-            loc + def_match.start(1),
+            def_match.start(1),
             noqa_able=True,
-            endpoint=loc + def_match.end(1),
+            endpoint=def_match.end(1),
             suggestion=suggestion,
         )
 
