@@ -231,6 +231,7 @@ from coconut.compiler.grammar import (
     update_section_item,
     update_section_handle,
     split_args_list,
+    join_match_funcdef,
     get_pos_args,
     arg_span_regex,
     has_default,
@@ -429,6 +430,7 @@ from coconut.compiler.scoping import (
     where_target_prefix,
     case_names_start,
     case_names_end,
+    names_always_used,
     names_in_target,
     separate_case_names,
 )
@@ -1676,6 +1678,8 @@ class Compiler(Grammar, CompilerSettings):
         # (greedy, since nothing that goes on from there is a function definition)
         cls.undefinable_op_funcdef <<= attach(cls.undefinable_op_funcdef_ref, cls.method("undefinable_op_funcdef_handle"), greedy=True)
         cls.undefinable_op_case_funcdef <<= attach(cls.undefinable_op_case_funcdef_ref, cls.method("undefinable_op_funcdef_handle"), greedy=True)
+        cls.def_match_funcdef <<= attach(cls.def_match_funcdef_ref, cls.method("join_match_funcdef_handle"))
+        cls.equals_match_funcdef <<= attach(cls.equals_match_funcdef_ref, cls.method("join_match_funcdef_handle"))
         cls.base_case_funcdef <<= attach(cls.base_case_funcdef_ref, cls.method("base_case_funcdef_handle"))
         cls.case_funcdef_case <<= manage(
             attach(cls.case_funcdef_case_ref, cls.method("case_funcdef_case_handle")),
@@ -11708,8 +11712,124 @@ raise {raise_from_var}
         self.check_destructuring_function_name(original, loc)
         return self.full_match_handle(original, loc, [matches, "in", item, None])
 
+    # what can come before a pattern that's in another one, other than a bracket
+    before_inner_match_regex = lazy_compile_regex(r".*(?:->|,|(?<!:):(?!:)|(?<![=<>!])=(?!=))", re.S)
+    or_kwd_regex = lazy_compile_regex(r"\bor\b")
+    # what else can bind the names of a function's variables or look at which of them there are
+    unsure_name_blockers = frozenset(("nonlocal", "locals", "vars", "dir", "globals", "exec", "eval"))
+
+    def fix_or_pattern_as(self, original, loc, as_names):
+        """Get (the start, the end, what to replace it with) for the or pattern after loc that ends by binding the given names with
+        as, which only binds them in its last alternative, such that all of them do, or None if there isn't one, as when there
+        are already parentheses around that alternative."""
+        as_match = re.compile(r"\s+".join(r"\bas\s+\\?" + re.escape(name) for name in as_names) + r"\b", re.U).search(original, loc)
+        if as_match is None:
+            return None
+        # what comes before the as, with dots for any brackets in it, back to the bracket that all of it is in
+        before_as = ""
+        depth = 0
+        start = as_match.start()
+        while start > loc and (depth or original[start - 1] not in "([{"):
+            start -= 1
+            c = original[start]
+            depth += (c in ")]}") - (c in "([{")
+            before_as = ("." if depth or c in "([{" else c) + before_as
+        before_match = self.before_inner_match_regex.match(before_as)
+        if before_match:
+            start += before_match.end()
+            before_as = before_as[before_match.end():]
+        if not self.or_kwd_regex.search(before_as):
+            return None
+        start += len(before_as) - len(before_as.lstrip())
+        return start, as_match.end(), "(" + original[start:as_match.start()].rstrip() + ") " + as_match.group()
+
+    def unsure_name_checks(self, original, loc, matcher):
+        """Get everything that check_unsure_names has to know about the given matcher, which matched the parameters of a
+        pattern-matching function, which come after loc."""
+        as_checks = OrderedDict()
+        other_names = []
+        for name, or_matches in matcher.get_unsure_names().items():
+            last_match = or_matches[0][-1]
+            if "and" in last_match:
+                last_match = last_match[-1]
+            fix = None
+            if (
+                len(or_matches) == 1
+                and "as" in last_match
+                and name in last_match[1:]
+                and not any(name in get_all_match_names(match) for match in or_matches[0][:-1])
+            ):
+                fix = self.fix_or_pattern_as(original, loc, last_match[1:])
+            if fix is None:
+                other_names.append(name)
+            else:
+                as_checks.setdefault(fix, []).append(name)
+        return loc, as_checks, other_names
+
+    def check_unsure_names(self, original, unsure_checks, code, is_expr=False):
+        """Warn about any names that not every alternative of an or pattern of a pattern-matching function binds, going by the given
+        unsure_name_checks, that the given compiled code, which is the function's guard if is_expr or its body otherwise, always
+        uses. Returns an error to return if there is one, otherwise None."""
+        loc, as_checks, other_names = unsure_checks
+        if not as_checks and not other_names:
+            return None
+        # (the names could be bound, or looked at, by something that isn't a normal assignment)
+        if self.get_code_names(code) & self.unsure_name_blockers:
+            return None
+        used_names = names_always_used(self, self.raw_funcdef_prefix_regex.sub("", self.with_raw_funcdefs(code)), is_expr)
+        for (start, end, fixed), names in as_checks.items():
+            unsure_names = [name for name in names if name in used_names]
+            if unsure_names:
+                old, fixed = [self.reformat(text, ignore_errors=True, for_display=True) for text in (original[start:end], fixed)]
+                is_one_line = "\n" not in old
+                if not is_one_line:
+                    old, fixed = " ".join(old.split()), " ".join(fixed.split())
+                err = self.strict_err_or_warn(
+                    "the 'as' in '{old}' only applies to its last alternative, so using {names} is an error when another one matches (use '{fixed}' instead)".format(
+                        old=old,
+                        fixed=fixed,
+                        names=join_words(["'" + name + "'" for name in unsure_names], "and"),
+                    ),
+                    original,
+                    start,
+                    noqa_able=True,
+                    endpoint=end,
+                    suggestion=(old, fixed) if is_one_line else None,
+                    raise_err_func=self.deferred_error,
+                )
+                if err is not None:
+                    return err
+        unsure_names = [name for name in used_names if name in other_names]
+        if not unsure_names:
+            return None
+        name_match = re.compile(r"(?<![\w.])(?<!==)" + re.escape(unsure_names[0]) + r"(?!\w|\s*[(.]|\s*=(?!=))", re.U).search(original, loc)
+        return self.strict_err_or_warn(
+            "{names} {are} only bound by some of the alternatives of an or pattern, so using {them} is an error when another one matches (bind {them} in every alternative)".format(
+                names=join_words(["'" + name + "'" for name in unsure_names], "and"),
+                are="is" if len(unsure_names) == 1 else "are",
+                them="it" if len(unsure_names) == 1 else "them",
+            ),
+            original,
+            loc if name_match is None else name_match.start(),
+            noqa_able=True,
+            endpoint=None if name_match is None else name_match.end(),
+            raise_err_func=self.deferred_error,
+        )
+
+    def join_match_funcdef_handle(self, original, loc, tokens):
+        """Join the pieces of a pattern-matching function together."""
+        # (without the computation graph, an error from name_match_funcdef_handle gets here)
+        if not isinstance(tokens[0], tuple):
+            return tokens[0]
+        before_colon, after_docstring, unsure_checks = tokens[0]
+        body = tokens[-1]
+        err = self.check_unsure_names(original, unsure_checks, body)
+        if err is not None:
+            return err
+        return join_match_funcdef([(before_colon, after_docstring)] + list(tokens[1:]))
+
     def name_match_funcdef_handle(self, original, loc, tokens, mark_ln=True):
-        """Process match defs. Result must be passed to insert_docstring_handle.
+        """Process match defs. Result must be passed to join_match_funcdef_handle.
 
         Unless mark_ln is False (for code whose lines all get the same line number, e.g. statement lambdas), the pattern-matching
         code is marked with the def's line number."""
@@ -11725,8 +11845,14 @@ raise {raise_from_var}
         first_arg = self.match_func_first_arg(original)
         matcher = self.get_matcher(original, loc, check_var)
         matcher.match_function_toks(matches, first_arg=first_arg)
+        unsure_checks = self.unsure_name_checks(original, loc, matcher)
         if cond is not None:
             matcher.add_guard(cond)
+            err = self.check_unsure_names(original, unsure_checks, cond, is_expr=True)
+            if err is not None:
+                return err
+            # (it could be what checks which alternative matched)
+            unsure_checks = loc, {}, []
 
         before_colon = "def " + func + "(" + self.get_match_func_paramdef(first_arg) + ")"
         # (statement lambdas are only called where they're defined, so type checkers don't need a signature for them, and aren't methods)
@@ -11752,10 +11878,10 @@ raise {raise_from_var}
         # (it comes after the docstring if there is one, so it wouldn't otherwise get the def's line number)
         if mark_ln:
             after_docstring = self.mark_lines_with_ln(after_docstring, lineno(loc, original))
-        return before_colon, after_docstring
+        return before_colon, after_docstring, unsure_checks
 
     def op_match_funcdef_handle(self, original, loc, tokens):
-        """Process infix match defs. Result must be passed to insert_docstring_handle."""
+        """Process infix match defs. Result must be passed to join_match_funcdef_handle."""
         if len(tokens) == 3:
             func, args = get_infix_items(tokens)
             cond = None
@@ -12046,8 +12172,14 @@ raise {raise_from_var}
                 # (the later cases match the same arguments)
                 matcher.shares_subject = True
                 matcher.match_function_toks(case_toks[2], include_setup=False)
-                if len(case_toks) == 5:
+                unsure_checks = self.unsure_name_checks(original, int(case_toks[1]), matcher)
+                has_guard = len(case_toks) == 5
+                if has_guard:
                     matcher.add_guard(case_toks[3])
+                # (if there's a guard, it could be what checks which alternative matched)
+                err = self.check_unsure_names(original, unsure_checks, case_toks[3 if has_guard else -1], is_expr=has_guard)
+                if err is not None:
+                    return err
                 matchers[case_ind] = matcher
         prefilters = dict(zip(
             ordered(matchers),
@@ -12744,7 +12876,13 @@ if TYPE_CHECKING:
                 funcdef = "def " + name + params + colon + "\n" + body
             else:
                 match_tokens = [name] + list(params)
-                before_colon, after_docstring = self.name_match_funcdef_handle(original, loc, match_tokens, mark_ln=False)
+                match_funcdef = self.name_match_funcdef_handle(original, loc, match_tokens, mark_ln=False)
+                if not isinstance(match_funcdef, tuple):
+                    return match_funcdef
+                before_colon, after_docstring, unsure_checks = match_funcdef
+                err = self.check_unsure_names(original, unsure_checks, body)
+                if err is not None:
+                    return err
                 funcdef = (
                     before_colon
                     + colon

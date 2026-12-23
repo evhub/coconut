@@ -3367,11 +3367,11 @@ class Grammar(object):
             )
             | attach(simple_stmt, make_suite_handle)
         )
-        def_match_funcdef = attach(
+        def_match_funcdef = Forward()
+        def_match_funcdef_ref = (
             base_match_funcdef
             + end_func_colon
-            - func_suite,
-            join_match_funcdef,
+            - func_suite
         )
         match_def_modifiers = any_len_perm(
             keyword("match").suppress(),
@@ -3540,25 +3540,23 @@ class Grammar(object):
             condense(addspace(keyword("def") + base_funcdef) + end_func_equals) - math_funcdef_suite,
             math_funcdef_handle,
         )
-        math_match_funcdef = addspace(
-            match_def_modifiers
-            + attach(
-                base_match_funcdef
-                + end_func_equals
-                - (
-                    (
-                        newline.suppress()
-                        - indent.suppress()
-                        # (a string that's all there is is what gets returned)
-                        - Optional(docstring + ~dedent)
-                        - attach(math_funcdef_body, make_suite_handle)
-                        - dedent.suppress()
-                    )
-                    | implicit_return_suite
-                ),
-                join_match_funcdef,
+        equals_match_funcdef = Forward()
+        equals_match_funcdef_ref = (
+            base_match_funcdef
+            + end_func_equals
+            - (
+                (
+                    newline.suppress()
+                    - indent.suppress()
+                    # (a string that's all there is is what gets returned)
+                    - Optional(docstring + ~dedent)
+                    - attach(math_funcdef_body, make_suite_handle)
+                    - dedent.suppress()
+                )
+                | implicit_return_suite
             )
         )
+        math_match_funcdef = addspace(match_def_modifiers + equals_match_funcdef)
 
         base_case_funcdef = Forward()
         # (base_case_funcdef_handle gives the code for each case, and the code around them, their line numbers)

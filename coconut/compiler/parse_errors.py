@@ -763,6 +763,33 @@ case_where_message = (
 haskell_where_re = lazy_regex(r"where[ \t]+[^\W\d]\w*(?:(?:[ \t]+[^\W\d]\w*)+|[ \t]*\([^()]*\))?[ \t]*=(?![=>])", re.U)
 
 
+# a 'where:' in brackets (where newlines are form feeds), and the first statement of its block
+bracketed_where_re = lazy_regex(r"[ \t\x0c]*(where)[ \t\x0c]*:(?!=)([^;]*)")
+where_block_stmt_re = lazy_regex(r"(?:[^\x0c]*[^\x0c=!<>:])?=(?!=)|(?:async|class|def|from|import)\b")
+
+
+def bracketed_where_message(original, loc):
+    """Get (message, where it points) if loc is at a 'where:' that's inside brackets, as in 'x = [y where: y = 1]', or None."""
+    where_match = bracketed_where_re.match(original, loc)
+    if not where_match:
+        return None
+    open_index = unclosed_bracket(original, loc)
+    if open_index is None:
+        return None
+    # (what's after it could also be the body of a lambda with a parameter called where, or a value in a dictionary)
+    if re.search(r"(?<![\w.])lambda\b[^:]*\Z", top_level_text(original[open_index + 1:loc]), re.U):
+        return None
+    block_start = where_match.start(2)
+    block_end = closing_bracket(original, block_start, where_match.end())
+    block = top_level_text(original[block_start:where_match.end() if block_end is None else block_end])
+    if not where_block_stmt_re.match(block.lstrip(" \t\x0c")):
+        return None
+    return (
+        "'where:' can't go inside brackets (put it at the end of the whole statement, after the last bracket, as in 'x = [y] where:')",
+        where_match.start(1),
+    )
+
+
 def misplaced_where_message(original, loc):
     """Get (message, where it points) if the line containing loc is a 'where:' on a line of its own that doesn't come right after
     a match expression or doesn't have a block after it, or loc is at a 'where:' after the result of a case of one, or None."""
@@ -3876,10 +3903,11 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
     if message is not None:
         return message
 
-    # a 'where:' on a line of its own that isn't lined up with a match expression, a match expression in another expression, and
-    #  one that's missing its ':'
+    # a 'where:' in brackets or on a line of its own that isn't lined up with a match expression, a match expression in another
+    #  expression, and one that's missing its ':'
     message = (
-        misplaced_where_message(original, endpoint)
+        bracketed_where_message(original, endpoint)
+        or misplaced_where_message(original, endpoint)
         or misplaced_match_expr_message(original, endpoint)
         or match_expr_missing_colon_message(original, endpoint)
     )
