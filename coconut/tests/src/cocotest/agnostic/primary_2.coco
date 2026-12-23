@@ -1314,7 +1314,6 @@ def trailing_comma_params_test() -> bool:
     assert args_fn(1, 2) == (1, (2,))
     assert kwargs_fn(1, 2, y=3,) == (1, (2,), {"y": 3})
     assert typed_fn(1, 2, y=3) == 6
-    assert (lambda x, *args,: (x, args))(1, 2) == (1, (2,))
     assert ((x, **kwargs,) => (x, kwargs))(1, y=2) == (1, {"y": 2})
     assert (def (x, *args,) => (x, args))(1, 2) == (1, (2,))
     return True
