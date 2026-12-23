@@ -3534,11 +3534,11 @@ async yield case def agf:
 yield case def bad_gf:  # ERR
     type(x: int) -> int
     case(x):
-        yield x
+        yield x  # PYRIGHT-ERR
 case yield async def bad_agf:  # ERR
     type(x: int) -> Iterator[int]
     case(x):
-        yield x
+        yield x  # PYRIGHT-ERR
 class C:
     async case def am:
         type(self, x: int) -> int
@@ -5987,6 +5987,8 @@ class TestShell(unittest.TestCase):
                 with open(case_def_keywords_coco, "w") as case_def_keywords_file:
                     case_def_keywords_file.write(case_def_keywords_snip)
                 expected_errors = set(i + 1 for i, line in enumerate(case_def_keywords_snip.splitlines()) if line.endswith("# ERR"))
+                # (Pyright also reports what's yielded where the return type isn't one of a generator)
+                expected_pyright_errors = expected_errors | set(i + 1 for i, line in enumerate(case_def_keywords_snip.splitlines()) if line.endswith("# PYRIGHT-ERR"))
                 # (async comprehensions need 3.6)
                 for target_args in (["--target", "3.6"], ["--target", "3.9"], ["--target", "sys"]):
                     for checker_args in (["--pyright"], ["--mypy", "--cache-dir", os.path.join(case_def_keywords_dir, ".mypy_cache")]):
@@ -5998,7 +6000,8 @@ class TestShell(unittest.TestCase):
                         assert not re.search(r"case_def_keywords_test\.coco:[0-9]+: warning:", output), (target_args, checker_args, output)
                         assert not re.search(r"case_def_keywords_test\.py:[0-9]+: (?:error|warning):", output), (target_args, checker_args, output)
                         error_lines = set(int(ln) for ln in re.findall(r"case_def_keywords_test\.coco:([0-9]+): error:", output))
-                        assert error_lines == expected_errors, (target_args, checker_args, error_lines, expected_errors, output)
+                        expected_error_lines = expected_pyright_errors if "--pyright" in checker_args else expected_errors
+                        assert error_lines == expected_error_lines, (target_args, checker_args, error_lines, expected_error_lines, output)
             finally:
                 shutil.rmtree(case_def_keywords_dir)
 
