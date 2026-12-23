@@ -1621,7 +1621,9 @@ def suite_test_part_4() -> bool:
         assert False
     assert typed_match_count == 3 and not hasattr(sys.modules[shape_area_expr.__module__], "typed_match_extra")
     assert TypedMatchExpr.name == "a!" and TypedMatchExpr(1).val == 1 and TypedMatchExpr("3").val == 1.5
-    assert TypedMatchExpr.__annotations__ == {"kind": str, "name": typing.Optional[str], "val": float}, TypedMatchExpr.__annotations__
+    assert set(TypedMatchExpr.__annotations__) == {"kind", "name", "val"}, TypedMatchExpr.__annotations__
+    if sys.version_info >= (3, 5):  # (typing.Optional doesn't exist at runtime before that)
+        assert TypedMatchExpr.__annotations__ == {"kind": str, "name": typing.Optional[str], "val": float}, TypedMatchExpr.__annotations__
     assert shape_name_block(Circle(1)) == "circle" and shape_name_block(Square(2)) == "square" and shape_name_block(Rect(2, 3)) == "rect"
     assert shape_name_block.__doc__ == "Get the name of a shape."
     assert sign_block(5) == "positive" and sign_block(0) == "zero" and sign_block(-5) == "negative"
