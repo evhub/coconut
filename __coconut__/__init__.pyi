@@ -1926,6 +1926,19 @@ class _coconut_SupportsIterGetitemSlice(_t.Protocol[_Tco]):
     """Anything with an __iter_getitem__ method that takes a slice (whatever it returns is what $[] gives back)."""
     def __iter_getitem__(self, index: slice, /) -> _Tco: ...
 
+# (MyPy checks what's in an iterable, such as the items of a lazy list, again for every overload that it tries, which takes
+#  exponentially longer the more they're nested, so the ones for Coconut's own iterables, which never have an __iter_getitem__
+#  that returns anything else, come first)
+@_t.overload
+def _coconut_iter_getitem(
+    iterable: _coconut_has_iter[_T],
+    index: _SupportsIndex,
+    ) -> _T: ...
+@_t.overload
+def _coconut_iter_getitem(
+    iterable: _coconut_has_iter[_T],
+    index: slice,
+    ) -> _t.Iterable[_T]: ...
 @_t.overload
 def _coconut_iter_getitem(
     iterable: _coconut_SupportsIterGetitemIndex[_T],

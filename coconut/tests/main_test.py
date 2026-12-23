@@ -2514,12 +2514,14 @@ def f(opt: Optional[List[int]]) -> None:
     none_aware = [opt?[0] ?? 1] :: ([opt?[1] ?? 2] :: ([opt?[2] ?? 3] :: ([opt?[3] ?? 4] :: (opt?[4] ?? 5,))))
     nested = [1] :: ([2] :: ([3] :: ([4] :: ([5] :: ([6] :: ([7] :: ([8] :: ([9] :: (10,)))))))))
     lists_nested = (| 1, (| 2, (| 3, (| 4, (| 5, (| 6, (| 7, (| 8, (| 9, (| 10 |) |) |) |) |) |) |) |) |) |)
-    right: List[List[int]] = [list(chain), [x for xs in lists for x in xs], list(items), list(none_aware), list(nested), [len(list(lists_nested))]]
+    indexed = (| (| (| (| (| (| (| 1 |)$[0] |)$[0] |)$[0] |)$[0] |)$[0] |)$[0] |)$[0]
+    right: List[List[int]] = [[indexed], list(chain), [x for xs in lists for x in xs], list(items), list(none_aware), list(nested), [len(list(lists_nested))]]
     chain_wrong: List[str] = list(chain)  # ERR
     lists_wrong: List[str] = [x for xs in lists for x in xs]  # ERR
     items_wrong: List[str] = list(items)  # ERR
     none_aware_wrong: List[str] = list(none_aware)  # ERR
     nested_wrong: List[str] = list(nested)  # ERR
+    indexed_wrong: str = indexed  # ERR
 '''
 
 class_kwargs_snip = '''
