@@ -1510,6 +1510,25 @@ def test_incremental_warnings_after_edit(incremental_compiles, monkeypatch):
     assert all(any("inheriting from object" in message for message, _, _ in diagnostics) for _, diagnostics in results), results
 
 
+def test_incremental_disabled_operators_after_edit(incremental_compiles, monkeypatch):
+    # what fails since :: or a backtick call can't be used directly in a slice or an operator section mustn't be reused after an
+    #  edit that puts the same code inside of brackets, or the other way around, where the slice starts in the same place
+    before = "xs = x = y = [[1, 2], [3]]\nf = pow\n"
+    texts = [before + code + "\n" for code in (
+        "[x[1::2]]",
+        "xs[[1::2]]",
+        "xs[[y::y]:1]",
+        "[x[y::1]]",
+        "xs[(y::y):1]",
+        "((. + (2 `f` 3)))",
+        "(. + ((2 `f` 3)))",
+        "(x `f` .)",
+        "((x `f` 2) + .)",
+    )]
+    results = check_incremental_compiles(monkeypatch, texts + texts[::-1] + texts[::2])
+    assert all(compiled and not any("parsing failed" in message for message, _, _ in diagnostics) for compiled, diagnostics in results), results
+
+
 def test_incremental_inner_parse_warnings(incremental_compiles, monkeypatch):
     # the expressions of an f-string are parsed on their own, and the warnings made while compiling them span what
     #  they're about (as far as parsing it got) both with incremental parsing, whose cache is kept, and without

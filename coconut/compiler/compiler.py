@@ -414,6 +414,8 @@ from coconut.compiler.util import (
     same_incremental_text,
     unique_cache_items,
     dont_reuse_failures_over,
+    outside_disabled_items,
+    BracketRegions,
     remove_failures_not_to_reuse,
     forget_old_incremental_texts,
     clear_packrat_cache,
@@ -1045,6 +1047,8 @@ class Compiler(Grammar, CompilerSettings):
         # the locations of the lines that check_expr_stmt has found that look like they were meant to go on with the ones before them
         self.continued_line_locs = set()
         self.outer_ln = None
+        # (what's known about texts parsed before isn't needed anymore)
+        BracketRegions.by_text.clear()
         # which expression of which f-string is being compiled, if any (since locations in it are relative to its start)
         self.f_str_expr_key = None
         self.err_lines_cache = None
@@ -1247,7 +1251,7 @@ class Compiler(Grammar, CompilerSettings):
             with self.add_to_parsing_context({
                 "scope": inner_scope,
             }):
-                with ComputationNode.using_overrides():
+                with ComputationNode.using_overrides(), outside_disabled_items():
                     yield
         finally:
             self.outer_ln = outer_ln

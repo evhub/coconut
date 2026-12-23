@@ -1297,6 +1297,41 @@ module_default = 7
 data module_data_default(x, module_default=module_default)
 
 
+def bracketed_ops_test() -> bool:
+    """Tests that backtick calls and :: can be used inside of brackets in operator sections, slices, and backticks."""
+    def add(x: int, y: int) -> int = x + y
+    def add_all(*xs: int) -> int = sum(xs)
+    ten = 10
+    # in operator sections
+    assert (. * (1 `add` 2))(5) == 15 == ((1 `add` 2) * .)(5)
+    assert (. * add_all(1 `add` 2, 3))(5) == 30 == (add_all(1 `add` 2, 3) * .)(5)
+    assert (. + [1 `add` 2])([0]) == [0, 3]
+    assert ([1 `add` 2] + .)([0]) == [3, 0]
+    assert (. + list(map(x => x `add` 1, [1, 2])))([0]) == [0, 2, 3]
+    assert (. + (x => x `add` 1)(2))(5) == 8 == (. + (def (x) => x `add` 1)(2))(5)
+    assert (. + f"{1 `add` 2}")("n") == "n3" == (. + (x => f"{x `add` 1}")(2))("n")
+    assert ((. + (1 `add` 2)) ..> (. * (1 `add` 1)))(1) == 8
+    assert [(. + [y `add` 1 for y in range(x)])([x]) for x in range(3)] == [[0], [1, 1], [2, 1, 2]]
+    #  (where the operator can also be a backtick call)
+    assert (1 `add` .)(2) == 3 == (. `add` 2)(1)
+    assert ((1 `add` 2) `add` .)(3) == 6 == (. `add` (1 `add` 2))(3)
+    assert (. `(def (x, y) => (x `add` y) * ten)` 2)(1) == 30
+    # in slices
+    xs = range(ten) |> list
+    assert xs[len([1] :: [2] |> list):4] == [2, 3]
+    assert xs[:len(([1] :: [2]) |> list)] == [0, 1]
+    assert xs[(x => len((x :: [2]) |> list))([1])::4] == [2, 6]
+    assert xs[1::len(([1] :: [2]) |> list)] == [1, 3, 5, 7, 9]
+    assert (count()$[len(([1] :: [2]) |> list)::3])$[:2] |> list == [2, 5]
+    assert xs[xs[1::2][1]::xs[1::2][1]] == [3, 6, 9]
+    # in backticks
+    assert 1 `(x, y) => (x `add` y)` 2 == 3
+    assert 1 `add_all$(1 `add` 2)` 3 == 7
+    assert 1 `[add_all$(2 `add` 3)][0]` 4 `add` 5 == 15
+    assert 1 `add if ten else add_all` 2 `add` 3 == 6
+    return True
+
+
 def primary_test_2() -> bool:
     """Basic no-dependency tests (2/2)."""
     recit: int$[] = ([1,2,3] :: recit) |> map$(.+1)
@@ -4793,5 +4828,6 @@ line""", g=-1 if x) = (a, b, c, d, e, f, g)
     assert nested_match_expr_test()
     assert typed_match_expr_test()
     assert data_base_ops_test()
+    assert bracketed_ops_test()
 
     return True
