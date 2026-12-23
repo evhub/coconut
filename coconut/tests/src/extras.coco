@@ -366,15 +366,15 @@ duplicate data field 'x' (line 1)
     assert_raises(-> parse_with_state(d"""
     def f() =
         assert 1
-        assert 2
+        y = 2345
     """), CoconutParseError, err_has=(
         """
-      assert 2
+      y = 2345
 
   ~~~~~~~~~~~~^
         """.strip(),
         """
-  assert 2
+  y = 2345
          ~^
         """.strip(),
     ))
@@ -437,6 +437,8 @@ duplicate data field 'x' (line 1)
         ("def f(x) = x where:", "expected an indented block after 'where' on line 1"),
         ("def f(x) =", "expected an expression or an indented block after 'def' on line 1"),
         ("def f(x) =\n    y = 1", "the last line of an assignment function ('def f(...) =') must be an expression"),
+        ("def f(x) =\n    y = x\n    assert y", "the last line of an assignment function ('def f(...) =') must be an expression, not an 'assert' (if there's nothing to return, use 'def f(...):') (line 3)"),
+        ("def f(x) =\n    raise x\ny = 1", "the last line of an assignment function ('def f(...) =') must be an expression, not a 'raise' (if there's nothing to return, use 'def f(...):') (line 2)"),
         ("x = 1\n    y = 2", "unexpected indent"),
         ("try:\n    pass\ny = 1", "expected 'except' or 'finally' after the 'try' block on line 1"),
         ("x = 1\nelse:\n    pass", "'else' must come right after"),

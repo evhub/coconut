@@ -5636,6 +5636,16 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
                             return (match_expr_else_message, last[0] + len(last[1]) - len(strip_line(last[1])))
                         # (the parser stops at the line after it, if there is one)
                         is_end = not after.strip(" \t\n\x0c" + indent_chars)
+                        # (a statement that an assignment function that doesn't return anything could be meant to end with)
+                        stmt_match = re.match(r"(?:assert|del|raise)\b", strip_line(last[1]))
+                        def_match = stmt_match and assign_def_header_re.match(strip_comment(strip_line(header_line)))
+                        if def_match:
+                            return (
+                                "the last line of an assignment function ('def f(...) =') must be an expression, not "
+                                + ("an 'assert'" if stmt_match.group(0) == "assert" else "a '" + stmt_match.group(0) + "'")
+                                + " (if there's nothing to return, use 'def " + def_match.group(1) + "(...):')",
+                                last[0] + len(last[1]) - len(strip_line(last[1])),
+                            )
                         return ("the last line of an assignment function ('def f(...) =') must be an expression", False if is_end else last[0] + len(last[1]))
                     break
 
