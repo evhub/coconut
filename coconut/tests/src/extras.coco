@@ -6881,6 +6881,19 @@ def f[T](x):
         "[_coconut.next(_coconut_reiterable(_coconut_lazy_item for _coconut_func in (lambda: (x,), lambda: y, lambda: f(x))"
         + " for _coconut_lazy_item in _coconut_func()) for x in (x,)) for x in xs]"
     )
+    # (None-aware operators' temporary variables can't be assigned in what a comprehension iterates over, and what they're in isn't
+    #  given to something overloaded, like map, since that would take type checkers exponentially long; see test_lazy_list_type_checks
+    #  in main_test.py)
+    setup(line_numbers=False, target="3.8")
+    assert parse("(| f()?.x, *y |)", "lenient") == (
+        "_coconut_reiterable((lambda _coconut_funcs: (_coconut_lazy_item for _coconut_func in _coconut_funcs for _coconut_lazy_item in _coconut_func()))"
+        + "((lambda: ((None if (__coconut_none_coalesce_0__ := f()) is None else __coconut_none_coalesce_0__.x),), lambda: y)))"
+    )
+    assert parse("[1] :: (f()?.x,)", "lenient") == (
+        "_coconut_flatten(_coconut_reiterable((lambda _coconut_funcs: (_coconut_func() for _coconut_func in _coconut_funcs))"
+        + "((lambda: [1,], lambda: ((None if (__coconut_none_coalesce_0__ := f()) is None else __coconut_none_coalesce_0__.x),)))))"
+    )
+    setup(line_numbers=False)
     # (once for all the comprehensions around them)
     assert parse("[[(| x, y, (| x, z |) |) for x in xs] for y in ys]", "lenient") == (
         "[[_coconut.next(_coconut_reiterable(_coconut_func() for _coconut_func in (lambda: x, lambda: y, lambda: _coconut_reiterable("

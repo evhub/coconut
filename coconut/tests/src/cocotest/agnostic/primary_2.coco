@@ -1082,6 +1082,15 @@ def starred_lazy_lists_test() -> bool:
     star_none: list? = None
     assert (| *star_none ?? [1], star_none?[0] ?? 2, *(| x for x in star_none ?? [3] |) |) |> list == [1, 2, 3]
     assert [(| x, *star_none?[x] ?? [x] |) for x in star_xs] |> map$(list) |> list == [[1, 1], [2, 2]]
+    #  (the None-aware operators don't make a lazy list any less lazy)
+    none_log: list = []
+    def none_item(x):
+        none_log.append(x)
+        return x
+    none_lazy = (| star_none?[0] ?? none_item(1), star_none?[0] ?? none_item(2) |) :: (star_none?[0] ?? none_item(3),)
+    assert none_log == []
+    assert none_lazy$[0] == 1 and none_log == [1]
+    assert list(none_lazy) == [1, 2, 3] == list(none_lazy) and none_log == [1, 2, 3]
     (| star_first, *star_rest |) = (| *star_xs, 3 |)
     assert star_first == 1 and star_rest == [2, 3]
     assert (| *star_xs, 3 |) matches (| 1, *_, 3 |) and not ((| *star_xs |) matches (| _, _, _, *_ |))
