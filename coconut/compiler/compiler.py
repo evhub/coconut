@@ -1607,8 +1607,8 @@ class Compiler(Grammar, CompilerSettings):
         cls.and_expr <<= attach(cls.and_expr_ref, cls.method("binary_op_handle"), ignore_no_tokens=True, ignore_one_token=True)
         cls.xor_expr <<= attach(cls.xor_expr_ref, cls.method("binary_op_handle"), ignore_no_tokens=True, ignore_one_token=True)
         cls.bar_expr <<= attach(cls.bar_expr_ref, cls.method("binary_op_handle"), ignore_no_tokens=True, ignore_one_token=True)
-        cls.not_test <<= attach(cls.not_test_ref, cls.method("none_coalesce_neighbors_handle"), ignore_no_tokens=True, ignore_one_token=True)
-        cls.test_item <<= attach(cls.test_item_ref, cls.method("none_coalesce_neighbors_handle"), ignore_no_tokens=True, ignore_one_token=True)
+        cls.not_test <<= attach(cls.not_test_ref, cls.method("not_test_handle"), ignore_no_tokens=True, ignore_one_token=True)
+        cls.test_item <<= attach(cls.test_item_ref, cls.method("test_item_handle"), ignore_no_tokens=True, ignore_one_token=True)
         cls.return_typedef <<= attach(cls.return_typedef_ref, cls.method("signature_typedef_handle"))
         cls.power_in_impl_call <<= attach(cls.power, cls.method("power_in_impl_call_check"))
         cls.partial_op_item <<= attach(cls.partial_op_item_tokens, cls.method("partial_op_item_handle"))
@@ -7307,9 +7307,10 @@ if TYPE_CHECKING:
             suggestion=suggestion,
         )
 
-    def warn_implicit_partial_operand(self, original, loc, partial, op, is_left=True, is_comparison=False, is_unary=False, in_section=False):
+    def warn_implicit_partial_operand(self, original, loc, partial, op, is_left=True, is_comparison=False, is_boolean=False, is_unary=False, in_section=False):
         """Warn that the given attribute access or indexing implicit partial (e.g. .x) is an operand of op, which then gets the
-        function itself, not what it returns: a comparison compares the function, and any other operator raises a TypeError.
+        function itself, not what it returns: a comparison compares the function, a boolean operator (not, and, or or) sees that
+        it's true, and any other operator raises a TypeError.
 
         in_section is for when it's the operand of an operator section, as in (.x + .), which makes a function of the
         other operand, so what's meant takes both what the implicit partial is applied to and the other operand."""
@@ -7318,14 +7319,14 @@ if TYPE_CHECKING:
             fix = "a lambda ('(a, b) => " + ("a" + applied_to + " " + op + " b" if is_left else "a " + op + " b" + applied_to) + "')"
         elif is_unary:
             fix = (
-                "an implicit lambda ('(=> " + op + "_" + applied_to + ")')"
+                "an implicit lambda ('(=> " + op + (" " if is_boolean else "") + "_" + applied_to + ")')"
                 # ((+) isn't unary, so there's no operator function to compose with for unary +)
-                + (" or function composition ('(" + partial + ") ..> (" + op + ")')" if op in ("-", "~") else "")
+                + (" or function composition ('(" + partial + ") ..> (" + op + ")')" if op in ("-", "~", "not") else "")
             )
         else:
             fix = (
                 "an implicit lambda ('(=> " + ("_" + applied_to + " " + op + " ..." if is_left else "... " + op + " _" + applied_to) + ")')"
-                + " or function composition ('(" + partial + ") ..> (" + (". " + op + " ..." if is_left else "... " + op + " .") + ")')"
+                + ("" if is_boolean else " or function composition ('(" + partial + ") ..> (" + (". " + op + " ..." if is_left else "... " + op + " .") + ")')")
             )
         # (pointing at the implicit partial and the operator, if they can be found on the line)
         loc, endpoint = self.find_span(original, loc, (
@@ -7333,14 +7334,15 @@ if TYPE_CHECKING:
             else re.escape(partial) + r"\s*" + re.escape(op)
         ))
         self.strict_err_or_warn(
-            "{what} implicit partial '{partial}' {does} (this will be a syntax error in Coconut v4); to {do} what it returns, use {fix}".format(
+            "{what} implicit partial '{partial}' {does}; to {do} what it returns, use {fix}".format(
                 what="comparison with" if is_comparison else "'" + op + "' with",
                 partial=partial,
                 does=(
-                    "compares the function itself, not what it returns" if is_comparison
-                    else "applies '" + op + "' to the function itself, not what it returns, which raises a TypeError"
+                    "checks the function itself, which is always true, not what it returns" if is_boolean
+                    else "compares the function itself, not what it returns (this will be a syntax error in Coconut v4)" if is_comparison
+                    else "applies '" + op + "' to the function itself, not what it returns, which raises a TypeError (this will be a syntax error in Coconut v4)"
                 ),
-                do="compare" if is_comparison else "apply '" + op + "' to",
+                do="check" if is_boolean else "compare" if is_comparison else "apply '" + op + "' to",
                 fix=fix,
             ),
             original,
@@ -7394,6 +7396,21 @@ if TYPE_CHECKING:
         """Process +, -, <<, >>, &, ^, and | expressions, checking for attribute access and indexing implicit partials."""
         self.check_implicit_partial_operands(original, loc, tokens)
         return " ".join(tokens)
+
+    def not_test_handle(self, original, loc, tokens):
+        """Process not, checking for attribute access and indexing implicit partials, which are functions, so it's always False."""
+        if isinstance(tokens[-1], ImplicitPartialResult) and tokens[-1].display is not None:
+            self.warn_implicit_partial_operand(original, loc, tokens[-1].display, "not", is_unary=True, is_boolean=True)
+        return self.none_coalesce_neighbors_handle(original, loc, tokens)
+
+    def test_item_handle(self, original, loc, tokens):
+        """Process and and or, checking for attribute access and indexing implicit partials on the left of one, as for not (but not
+        for one that's what they can give back, as in 'key or .x')."""
+        for i in range(0, len(tokens) - 1, 2):
+            if isinstance(tokens[i], ImplicitPartialResult) and tokens[i].display is not None:
+                self.warn_implicit_partial_operand(original, loc, tokens[i].display, tokens[i + 1].strip(), is_boolean=True)
+                break
+        return self.none_coalesce_neighbors_handle(original, loc, tokens)
 
     def none_coalesce_neighbors_handle(self, original, loc, tokens):
         """Process comparisons, not, and, and or (which just join their tokens), checking their operands for ?? expressions."""
