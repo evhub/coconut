@@ -9098,7 +9098,9 @@ def test_typecheck_messages() -> bool:
     assert [is_internal_note(unchecked_note, compiled_lines, i) for i in range(3)] == [True, False, False]
     assert not is_internal_note("Incompatible types in assignment", compiled_lines, 0)
     for own_ignore, is_own in (("misc", True), ("override, unused-ignore", True), ("override", False), ("arg-type, misc", False)):
-        assert is_internal_note(f'Error code "arg-type" not covered by "type: ignore[{own_ignore}]" comment', compiled_lines, 1) is is_own
+        ignore_note = f'Error code "arg-type" not covered by "type: ignore[{own_ignore}]" comment'
+        for ignore_line, on_method in (("    def f(self: U) -> int:  #1", True), ("    @overload  #1", True), ("    y = f(1)  #1", False)):
+            assert is_internal_note(ignore_note, [ignore_line], 0) is (is_own and on_method), (own_ignore, ignore_line)
     assert mentions_internals('"_coconut_case_def_exhaustiveness_check_0"') and mentions_internals('Import "__coconut__" could not be resolved')
     assert not mentions_internals('"is_coconut_file" is not defined') and not mentions_internals(clean_message('"_coconut_partial[int]"'))
     assert mentions_internals('"_coconut_op_U3c_U2b_U3e" is not defined') and not mentions_internals(clean_message('"_coconut_op_U3c_U2b_U3e" is not defined'))

@@ -206,6 +206,8 @@ internal_var_regex = re.compile(r"\s*_coconut\w* = ")
 # matches MyPy's note that a type: ignore comment doesn't cover the error on its line, for the comments with error codes that
 #  Coconut puts on the definitions of methods (see Compiler.annotate_union_self and Compiler.ignore_data_op_errs)
 internal_ignore_note_regex = re.compile(r'not\s+covered\s+by\s+"type:\s+ignore\[(?:misc|override,\s+unused-ignore)\]"\s+comment')
+# (which are the only lines that it puts them on, unlike comments in the Coconut code)
+method_def_regex = re.compile(r"\s*(?:@|(?:async\s+)?def\s)")
 
 # -----------------------------------------------------------------------------------------------------------------------
 # UTILITIES:
@@ -238,11 +240,13 @@ def is_internal_note(message, compiled_lines, line_ind):
     """Whether the message, about the given line of compiled code, is MyPy's note that it isn't checking the function that an
     annotation is in (since it doesn't check functions with no annotations), but for one of Coconut's own variables, or its
     note about one of Coconut's own type: ignore comments."""
-    return internal_ignore_note_regex.search(message) is not None or (
-        unchecked_annotation_regex.search(message) is not None
-        and 0 <= line_ind < len(compiled_lines)
-        and internal_var_regex.match(compiled_lines[line_ind]) is not None
-    )
+    if internal_ignore_note_regex.search(message):
+        line_regex = method_def_regex
+    elif unchecked_annotation_regex.search(message):
+        line_regex = internal_var_regex
+    else:
+        return False
+    return 0 <= line_ind < len(compiled_lines) and line_regex.match(compiled_lines[line_ind]) is not None
 
 
 def split_bracketed(text, start):
