@@ -2004,6 +2004,17 @@ case def double_or_len:
         if TYPE_CHECKING:
             assert_type(x, Dict[str, int])
         return len(x)
+case def any_match[T]:
+    # (one argument can only be the second case's, whether it's passed by position or by name)
+    type(pred: T -> bool, xs: T$[]) -> bool
+    type(xs: Any$[]) -> bool
+    case(pred, xs):
+        if TYPE_CHECKING:
+            for x in xs:
+                assert_type(x, T)
+                assert_type(pred(x), bool)
+        return any(map(pred, xs))
+    case(xs) = any(xs)
 class CaseMethods[T]:
     def __init__(self, item: T) -> None:
         self.item = item
@@ -2047,6 +2058,7 @@ def case_def_typing_test() -> bool:
     assert call_all((*args) => sum(args), 1, 2, a=3) == [1, 2, 0, 3]
     assert link_items(links) |> list == [1, 2, 3]
     assert (double_or_len(2), double_or_len([1, 2]), double_or_len({"a": 1})) == (4, [2, 4], 1)
+    assert any_match((.>1), [1, 2]) and not any_match((.>1), xs=[1]) and any_match([0, 1]) and not any_match(xs=[0])
     assert CaseMethods(1).get(None) == 1 == CaseMethods(2).get(1)
     assert [box.item for box in CaseMethods.make("a", 2)] == ["a", "a"]
     assert CaseMethods.flip(False) and not CaseMethods.flip(True)

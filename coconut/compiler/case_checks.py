@@ -196,14 +196,27 @@ def bind_case_args(signature, case_args, unpacked, str_of):
         left.remove(name)
         return param_prefix + name
 
+    # the names and default of each pattern that only gets an argument that's passed by keyword
+    by_keyword = [
+        (get_match_names(match), default)
+        for match, default in [arg if isinstance(arg, tuple) else (arg, None) for arg in pos_args[len(sig_pos_params):]] + list(kwd_only_args)
+    ] if sig_star_param is None else []
+
     for i, arg in enumerate(pos_args):
         match, default = arg if isinstance(arg, tuple) else (arg, None)
         names = [] if i < len(pos_only_args) else get_match_names(match)
         own_name = sig_pos_params[i][0] if i < len(sig_pos_params) else None
-        other_names = [name for name in names if name in kwd_names and name != own_name]
+        other_names = [name for name in names if name in kwd_names and name != own_name and (own_name is not None or name in left)]
         if own_name is not None:
-            item = take_param(own_name)
-            if other_names:
+            # (an argument can only be passed by position or by keyword, so if another pattern gets it when it's passed by
+            #  keyword, then only one of the two patterns can get anything)
+            keyword_defaults = [kwd_default for kwd_names_taken, kwd_default in by_keyword if own_name in kwd_names_taken and own_name in kwd_names]
+            if None in keyword_defaults:
+                if default is None:
+                    return None
+            else:
+                item = take_param(own_name)
+            if other_names or keyword_defaults:
                 # (passing the arguments by keyword gives the patterns something else than passing them by position does)
                 item = None
                 takes_all = False
