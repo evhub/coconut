@@ -534,11 +534,11 @@ compose_op_end_regex = lazy_regex("(?:(?<!\\.)\\.\\.(?:\\??\\*{0,2}>)?|<\\*{0,2}
 compose_op_start_regex = lazy_regex("\\.\\.(?!\\.)|<\\*{0,2}\\??(?:\\.\\.|\u2218)|\u2218")
 
 
-def loop_part(item, manager):
-    """Manage a part of a loop with the given manager (see Compiler.loop_manage) both while it's parsed, for the handlers in
-    it that run then (greedy ones, such as those for the names of classes and of final variables), and whenever it's
-    evaluated, for the rest, without evaluating it as soon as it's parsed, which would run its handlers even when the parse
-    goes unused (as for the target of a for loop that turns out to be a match for loop's pattern)."""
+def manage_throughout(item, manager):
+    """Attach a manager to the given parse item that is entered both while the item is parsed, for the handlers in it that run
+    then (greedy ones, such as those for the names of classes and of final variables), and whenever it's evaluated, for the
+    rest, without evaluating it as soon as it's parsed, which would run its handlers even when the parse goes unused (as for
+    the target of a for loop that turns out to be a match for loop's pattern)."""
     return manage(manage_evaluation(item, manager), manager, include_in_packrat_context=False, greedy=False)
 
 
@@ -1425,15 +1425,15 @@ class Compiler(Grammar, CompilerSettings):
         )
 
         # handle parsing_context for the parts of loops that run on every iteration
-        cls.while_loop_cond <<= loop_part(cls.namedexpr_test, cls.method("loop_manage", kind="while", part="cond"))
-        cls.while_loop_body <<= loop_part(cls.nocolon_suite, cls.method("loop_manage", kind="while", part="body"))
-        cls.for_loop_target <<= loop_part(cls.assignlist, cls.method("loop_manage", kind="for", part="target"))
-        cls.for_loop_match_target <<= loop_part(cls.many_match_before_in, cls.method("loop_manage", kind="for", part="target"))
-        cls.for_loop_body <<= loop_part(cls.nocolon_suite, cls.method("loop_manage", kind="for", part="body"))
+        cls.while_loop_cond <<= manage_throughout(cls.namedexpr_test, cls.method("loop_manage", kind="while", part="cond"))
+        cls.while_loop_body <<= manage_throughout(cls.nocolon_suite, cls.method("loop_manage", kind="while", part="body"))
+        cls.for_loop_target <<= manage_throughout(cls.assignlist, cls.method("loop_manage", kind="for", part="target"))
+        cls.for_loop_match_target <<= manage_throughout(cls.many_match_before_in, cls.method("loop_manage", kind="for", part="target"))
+        cls.for_loop_body <<= manage_throughout(cls.nocolon_suite, cls.method("loop_manage", kind="for", part="body"))
 
         # handle parsing_context for the patterns of matches tests and comprehensions
-        cls.matches_whole_pattern <<= manage_evaluation(cls.matches_whole_pattern_ref, cls.method("inner_pattern_manage", kind="matches"))
-        cls.match_comp_pattern <<= manage_evaluation(cls.many_match_before_in, cls.method("inner_pattern_manage", kind="comprehension"))
+        cls.matches_whole_pattern <<= manage_throughout(cls.matches_whole_pattern_ref, cls.method("inner_pattern_manage", kind="matches"))
+        cls.match_comp_pattern <<= manage_throughout(cls.many_match_before_in, cls.method("inner_pattern_manage", kind="comprehension"))
 
         # handle parsing_context for type aliases
         cls.type_alias_stmt <<= handle_and_manage(

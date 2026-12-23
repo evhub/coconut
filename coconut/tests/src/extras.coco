@@ -1861,8 +1861,17 @@ duplicate data field 'x' (line 1)
         "final w = 1\nprint(w matches [w, _], w)",
         "final w = 1\nprint([w for [w, _] in [[2, 3]]], w)",
         "def f():\n    final w = 1\n    return f'{w matches [w, _]}{w}'",
+        # (which goes for the final names in those patterns too)
+        "def f(x):\n    y = 1 if x matches [final w] else 2\n    w = 3\n    return (y, w)",
+        "def f(x) = (x matches [final w]) or (x matches [_, final w])",
+        "print([1] matches [final w])\nfinal w = 1",
+        "ws = [w for [final w] in [[1]]]\nw = 1",
+        "ws = {w: x for [final w] in [[1]] match for [final x, ==w] in [[1, 2]]}\n(w, x) = (1, 2)",
+        "f = x => x matches [final w]\nw = 1",
+        "print(f'{[1] matches [final w]}')\nw = 1",
     ):
         assert parse(inner_pattern_code, "lenient"), inner_pattern_code
+    assert_raises(-> parse_with_state("print([1, 2] matches [final w, ==w])\nmatch [final w] = [1]\nw = 2"), CoconutSyntaxError, err_has="disallowed reassignment of final variable 'w'")
     assert parse("class final C: pass\nclass \\C: pass", "lenient")
     # a loop binds its variables again on every iteration, as does anything in its body that binds a name in its scope, so binding
     #  a final variable in one gets a warning (an error under --strict), and will be an error in v4
@@ -1891,6 +1900,7 @@ duplicate data field 'x' (line 1)
         "for x in range(3):\n    def g():\n        final y = x\n        return y\n    print(g())",
         "for x in range(3):\n    class C:\n        final y = 1\n    print(C)",
         "for x in range(3):\n    print([y for final y in range(x)])",
+        "for x in range(3):\n    print([x] matches [final y, *_], [y for [final y] in [[x]]])",
         "for x in range(3):\n    pass\nelse:\n    final y = 1",
         "for final i in range(3):  # NOQA\n    print(i)",
     ):
