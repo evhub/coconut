@@ -6258,6 +6258,41 @@ class Color(enum.Enum):
         setup(line_numbers=False, target="3.6")
         assert "delete_pattern_vars" not in parse("class A:\n    x = 1\n    def f(self, (a, b)) = a\n    y = [a match for (a, _) in ()]", "block")
         assert "delete_pattern_vars" not in parse("def f(x):\n    match x:\n        case a:\n            return a\nclass A: pass", "block")
+        # the names that a where block in the body of an enum binds aren't members of it either, however they're bound
+        setup(line_numbers=False, target="3.6")
+        enum_code = parse("""
+import enum
+class Color(enum.Enum):
+    RED = one where:
+        one: int = 1
+        two, (three, *rest) = 2, (3, 4)
+        type Alias = int
+        type GenericAlias[T] = list[T]
+        class Inner: pass
+        data Data(x)
+        for i in range(3): pass
+    GREEN = (def (x) -> x + 1)(1)
+    BLUE = 3 if type int else 4
+""", "exec")
+        where_enum_vars: dict = {}
+        # (Python 3.11 and 3.12 warn about all classes in enums)
+        from warnings import catch_warnings, simplefilter
+        with catch_warnings():
+            simplefilter("ignore")
+            exec(compile(enum_code, "<string>", "exec", dont_inherit=True), where_enum_vars)
+        got_members = {name: value.value for name, value in where_enum_vars["Color"].__members__.items()}
+        assert got_members == {"RED": 1, "GREEN": 2, "BLUE": 3}, got_members
+    # variables of where blocks in class bodies aren't fields
+    setup(line_numbers=False, target="3.6")
+    assert "\n    __coconut_where_y_0__ = 2  # type: int\n\n    x: 'int' = __coconut_where_y_0__\n" in parse("class A:\n    x: int = y where:\n        y: int = 2", "block")
+    setup(line_numbers=False, target="3.6", no_wrap=True)
+    assert "\n    __coconut_where_T_0__ = int  # type: _coconut.typing.TypeAlias\n" in parse("class A:\n    x: int = 1 where:\n        type T = int", "block")
+    # (functions in where blocks in class bodies aren't shown to type checkers as methods unless they take self)
+    setup(line_numbers=False, target="3.8")
+    assert parse("class A:\n    x = f(1) where:\n        async def f(n) = n", "block") |> .count("    @_coconut.where_func\n    async def _coconut_where_f_0(") == 1
+    assert "where_func" not in parse("class A:\n    x = f where:\n        def f(self) = self", "block")
+    assert "where_func" not in parse("class A:\n    def f(self) = g(self) where:\n        def g(x) = x", "block")
+    assert "where_func" not in parse("x = f(1) where:\n    def f(n) = n", "block")
 
     setup(line_numbers=False, target="3.14")
     # annotations are natively lazy on 3.14

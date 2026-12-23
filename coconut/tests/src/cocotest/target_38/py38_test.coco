@@ -155,6 +155,44 @@ def py38_test() -> bool:
             case _ = 2
     data_point: DataPoint = DataPoint(3)
     assert data_point == DataPoint(3, 1)
+    # and neither do the names in where blocks
+    @dataclass
+    class WhereDataPoint:
+        x: int
+        y: int = double(one) + sum(more) where:
+            one: int = 1
+            (two, *rest) = [2, 3]
+            more: list[int] = [two, *rest]
+            def double(n: int) -> int = n * num where:
+                num: int = 2
+        z: Str = zs() where:
+            type Str = str
+            def zs() -> str = "z"
+        def total(self) -> int = self.x + self.y
+        get_total = get where:
+            def get(self) = self.total()
+    where_point: WhereDataPoint = WhereDataPoint(3, z="a")
+    assert where_point == WhereDataPoint(3, 7, "a") and where_point.total() == 10 == where_point.get_total()
+    class WherePoint(NamedTuple):
+        x: int
+        y: int = double(one) where:
+            one: int = 1
+            def double(n: int) -> int = n * 2
+    assert WherePoint(3) == WherePoint(3, 2)
+    class WhereKind(Enum):
+        ONE = one where:
+            one: int = 1
+        TWO = (def (x) -> x + 1)(1)
+        THREE = two + rest[0] where:
+            (two, *rest) = [2, 1]
+            class Inner: pass
+    assert [(kind.name, kind.value) for kind in WhereKind] == [("ONE", 1), ("TWO", 2), ("THREE", 3)]
+    class HasDoubleSize(Protocol):
+        size: int = double(one) where:
+            one: int = 1
+            def double(n: int) -> int = n * 2
+    has_double_size: HasDoubleSize = Sized()
+    assert has_double_size.size == 5 and HasDoubleSize.size == 2
     assert maybe({"b": 1})?.get(key := "b") == 1 and key == "b"
     def none_aware_gen():
         got = maybe([10])?.__getitem__((yield))

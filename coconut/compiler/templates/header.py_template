@@ -228,6 +228,10 @@ class _coconut{object}:{COMMENT.EVERYTHING_HERE_MUST_BE_COPIED_TO_STUB_FILE}
             return cls
         return set_name
     @staticmethod
+    def where_func(func):
+        """Decorator for the functions of a where block in a class body, which type checkers see as staticmethod, since those functions aren't methods."""
+        return func
+    @staticmethod
     def delete_pattern_vars(namespace):
         """Delete the temporary variables that the pattern matching in the body of a class set from the given namespace of the class (see class_temp_vars_proc in Coconut's compiler)."""
         for name in [name for name in namespace if name.startswith(("__coconut_match_", "__coconut_case_match_", "__coconut_case_fact_", "__coconut_m_"))]:

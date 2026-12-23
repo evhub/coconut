@@ -382,6 +382,10 @@ class Renamer(object):
         """Do whatever has to be done about the lazy list that the token of the given CodeWalker at i makes in the given scope,
         after going through it, where uses_start is how many uses of names came before those in it."""
 
+    def add_funcdef(self, walker, i, params_ind, scope):
+        """Do whatever has to be done about the function whose definition in the given scope has its name at i and its parameters
+        at params_ind in the tokens of the given CodeWalker."""
+
 
 class WhereRenamer(Renamer):
     """Renames the variables of a where statement, where names are the names that could be variables of its block (the ones
@@ -393,6 +397,10 @@ class WhereRenamer(Renamer):
         self.root = Scope("root")
         # how many uses came before the where statement's statement assigned to each name that it assigns to
         self.assigned_by_stmt = {}
+        # {the name of each function of a block in a class body: [(what its parameters start with, what its definition does), ...]}
+        self.class_funcs = OrderedDict()
+        # {each name that the block binds: its new name}
+        self.new_names = OrderedDict()
 
     def rename(self, block, value_code, main_stmt, get_new_name):
         """Rename the variables of the given compiled block of a where statement to what get_new_name gives for each of them, in the
@@ -405,8 +413,23 @@ class WhereRenamer(Renamer):
         value_toks = self.go_through(value_code, self.root)
         self.in_main_stmt = True
         main_toks = self.go_through(main_stmt, self.root)
-        self.rename_uses(self.is_block_var, dict([(name, get_new_name(name)) for name in block_vars]))
+        self.new_names.update([(name, get_new_name(name)) for name in block_vars])
+        self.rename_uses(self.is_block_var, self.new_names)
+        # the functions of a block in a class body aren't methods of the class, but type checkers would take them for ones, giving
+        #  errors for their first parameters and for how they're called, unless they're told otherwise (other than those that take
+        #  self, which the class can use as methods, and pattern-matching ones, whose first parameter already takes anything)
+        for funcs in self.class_funcs.values():
+            first_params = [first_param for first_param, _ in funcs]
+            if "self" not in first_params and not all(first_param.startswith(reserved_prefix) for first_param in first_params):
+                for _, def_tok in funcs:
+                    def_tok.text = "@_coconut.where_func\n" + def_tok.text
         return join_toks(block_toks), join_toks(value_toks), join_toks(main_toks)
+
+    def add_funcdef(self, walker, i, params_ind, scope):
+        """Note the functions of a block in a class body."""
+        toks = walker.toks
+        if self.in_class and not self.in_main_stmt and scope is self.root and toks[i].text in self.names:
+            self.class_funcs.setdefault(toks[i].text, []).append((toks[params_ind + 1].text, walker.definition_start(i)))
 
     def is_block_var(self, use):
         """Determine whether the given use of a name that's one of the block's variables refers to that variable."""
@@ -716,8 +739,11 @@ class CodeWalker(object):
         """Go through the name at i, which is that of a function or class in its definition, which is in the given scope."""
         if i < self.type_checking_end:
             return self.bind(i, scope)
-        start = i - 2 if self.toks[i - 2].text == "async" else i - 1
-        return self.bind(i, scope, kind="definition", other_tok=self.toks[start])
+        return self.bind(i, scope, kind="definition", other_tok=self.definition_start(i))
+
+    def definition_start(self, i):
+        """Get the token that the definition (after any decorators) of the function or class whose name is at i starts with."""
+        return self.toks[i - 2 if self.toks[i - 2].text == "async" else i - 1]
 
     def unmark_target(self, tok):
         """If the given token is a name with where_target_prefix, remove that and return True."""
@@ -940,6 +966,7 @@ class CodeWalker(object):
             scope.field_defaults = False
             scope = scope.parent
         i, outer_scope = self.type_params(i + 1, scope)
+        self.renamer.add_funcdef(self, name_ind, i, def_scope)
         inner_scope = Scope("function", outer_scope)
         close = toks[i].close
         if toks[i].text == "(" and close is not None:
@@ -1103,8 +1130,10 @@ class CodeWalker(object):
                 quote = tok.text[-1]
                 self.annotation_str(tok, tok.text, scope, lambda annotation: quote + annotation.replace("\\", r"\\").replace(quote, "\\" + quote) + quote)
             else:
-                # (the name of a class body that a default looks up; see Compiler.make_match_default)
-                if "".join(prev_tok.text for prev_tok in toks[max(0, i - 8):i]) == "_coconut.locals().get(":
+                # (the name of a class body that a default looks up (see Compiler.make_match_default), or the name of a type alias,
+                #  which type checkers want to be that of what it's assigned to (see Compiler.type_alias_stmt_handle))
+                before = "".join(prev_tok.text for prev_tok in toks[max(0, i - 8):i])
+                if before == "_coconut.locals().get(" or before.endswith("=_coconut.TypeAliasType("):
                     self.renamer.add_use(tok, scope, kind="string", name=tok.text[1:-1])
                 # (an entry in what lazy annotations or the code of a copyclosure method look names up in; see closure_dict_str
                 #  and proc_funcdef)
