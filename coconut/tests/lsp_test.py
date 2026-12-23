@@ -1619,7 +1619,21 @@ def test_docs():
         ("D", KIND_STRUCT),
     ]
     assert docs.lookup("union")["url"].endswith("#union")
-    assert docs.search("pattern matching")
+    # (looking up one thing shows everything there is on it, including all of its subsections and examples)
+    thread_map_docs = docs.format_results(docs.search("thread_map"))
+    assert "Coconut will pick a suitable _max\\_workers_" in thread_map_docs and "\n..." not in thread_map_docs, thread_map_docs
+    assert "\nprocess_map(pow$(2), range(100))" in thread_map_docs and "\nthread_map(get_data_for_user" in thread_map_docs, thread_map_docs
+    assert "\n##### Syntax Specification\n" in docs.format_results(docs.search("match"))
+    # (but searching for something shows only the start of each thing that mentions it, starting with what mentions it the most)
+    assert sorted(key for key, _ in docs.search("max_workers")) == ["collectby", "process_map", "starmap"]
+    max_workers_docs = docs.format_results(docs.search("max_workers"))
+    assert '\n\n... (look up "process_map" to see the rest)\n' in max_workers_docs, max_workers_docs
+    assert sorted(key for key, _ in docs.search("tail recursion")[:2]) == ["recursive", "tco"]
+    # (and editors show even less)
+    hover_docs = docs.format_entry(docs.lookup("match"), max_chars=600)
+    assert "\n\n...\n\nExample:\n" in hover_docs and hover_docs.endswith("\n3 |> factorial |> print\n\n...\n```\n\n[Coconut documentation](" + docs.lookup("match")["url"] + ")"), hover_docs
+    long_entry = {"title": "t", "url": "u", "description": "a\n\n##### b\n\n" + "c" * 20}
+    assert docs.format_entry(long_entry, max_chars=20) == "**Coconut: t**\n\na\n\n...\n\n[Coconut documentation](u)"
 
 
 def test_uris():

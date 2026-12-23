@@ -450,7 +450,7 @@ def docs_command(args):
     if args.json:
         print(json.dumps([dict(entry, key=key) for key, entry in results], indent=2))
     elif results:
-        print("\n\n========\n\n".join(docs.format_entry(entry) for key, entry in results[:3]))
+        print(docs.format_results(results))
     else:
         print("no Coconut documentation found for " + repr(args.query), file=sys.stderr)
     return 0 if results else 1

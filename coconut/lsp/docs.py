@@ -38,6 +38,10 @@ UNHOVERABLE = {".", "`", "\\(", "(|", "|)", "?(", "?[", "def =", "if then else"}
 
 OPERATOR_CHARS = set("|<>*?.$:=&-`\\[(")
 
+# how much to show of an entry's description when it's one of several search results, and of its example when it gets cut off
+MAX_RESULT_CHARS = 2500
+MAX_EXAMPLE_LINES = 16
+
 
 def all_docs():
     global _DOCS
@@ -70,11 +74,16 @@ def search(query, limit=10):
             results.append((key, entry))
     if not results:
         words = [w for w in re.split(r"\W+", query_l) if w]
-        for key, entry in docs.items():
-            hay = (key + " " + entry["title"] + " " + entry["description"]).lower()
-            if words and all(w in hay for w in words) and entry["title"] not in seen_titles:
+        found = []
+        for key, entry in sorted(docs.items()):
+            # (without the backslashes in e.g. max\_workers)
+            hay = (key + " " + entry["title"] + " " + entry["description"]).lower().replace("\\", "")
+            # (the more an entry mentions the word that it mentions the least, the more it's about what's being searched for)
+            mentions = min(hay.count(w) for w in words) if words else 0
+            if mentions and entry["title"] not in seen_titles:
                 seen_titles.add(entry["title"])
-                results.append((key, entry))
+                found.append((-mentions, key, entry))
+        results = [(key, entry) for _, key, entry in sorted(found, key=lambda result: result[:2])]
     return results[:limit]
 
 
@@ -88,20 +97,36 @@ def signature(entry):
     return m.group(1) + "(" + args + ")"
 
 
-def format_entry(entry, include_example=True, max_chars=None):
-    """Render a documentation entry as Markdown."""
-    description = entry["description"]
+def format_entry(entry, include_example=True, max_chars=None, cut_note="..."):
+    """Render a documentation entry as Markdown, cutting off long descriptions and examples if max_chars is given."""
+    description, example = entry["description"], entry.get("example")
     if max_chars is not None and len(description) > max_chars:
         cut = description.rfind("\n\n", 0, max_chars)
         description = description[:cut if cut > 0 else max_chars].rstrip()
+        # (don't leave a code block open or end with a heading)
         if description.count("```") % 2:
             description += "\n```"
-        description += "\n\n..."
+        description = re.sub(r"\n+#+ [^\n]*$", "", description) + "\n\n" + cut_note
+    if max_chars is not None and example and example.count("\n") >= MAX_EXAMPLE_LINES:
+        example_lines = example.split("\n")[:MAX_EXAMPLE_LINES]
+        if "" in example_lines:
+            example_lines = example_lines[:len(example_lines) - example_lines[::-1].index("")]
+        example = "\n".join(example_lines + ["..."])
     parts = ["**Coconut: " + entry["title"] + "**", "", description]
-    if include_example and entry.get("example"):
-        parts += ["", "Example:", "```coconut", entry["example"], "```"]
+    if include_example and example:
+        parts += ["", "Example:", "```coconut", example, "```"]
     parts += ["", "[Coconut documentation](" + entry["url"] + ")"]
     return "\n".join(parts)
+
+
+def format_results(results, max_results=3):
+    """Render the results of a search as Markdown, with everything there is to show if there's only one."""
+    if len(results) == 1:
+        return format_entry(results[0][1])
+    return "\n\n========\n\n".join(
+        format_entry(entry, max_chars=MAX_RESULT_CHARS, cut_note='... (look up "' + key + '" to see the rest)')
+        for key, entry in results[:max_results]
+    )
 
 
 def operator_at(line, col):

@@ -342,7 +342,7 @@ class McpServer(object):
         results = docs.search(query)
         if not results:
             raise ToolError("no Coconut documentation found for {q!r}; call coconut_docs with no query to list topics".format(q=query))
-        return "\n\n========\n\n".join(docs.format_entry(entry) for key, entry in results[:3])
+        return docs.format_results(results)
 
     def _analyzer(self, args):
         path, _ = self._source({"path": args.get("path")})
