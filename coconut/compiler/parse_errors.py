@@ -2139,9 +2139,9 @@ def plain_param(param):
 
 def annotated_pattern_param_message(original, endpoint):
     """Get the message (with where it should point and its suggestion) for a type annotation on a parameter of a
-    pattern-matching function, as in 'match def f(x: int) = x', 'def f((a, b), n: int) = a', or 'case(x: int) = x' in
-    a 'case def', or None. Such parameters are patterns, which can't have annotations: a pattern that matches
-    instances of the type checks it instead (and a 'case def' can declare its types with a 'type(...)' line).
+    pattern-matching function, as in 'match def f(x: int) = x', 'def f((a, b), n: int) = a', 'def ((a, b), n: int) => a',
+    or 'case(x: int) = x' in a 'case def', or None. Such parameters are patterns, which can't have annotations: a pattern
+    that matches instances of the type checks it instead (and a 'case def' can declare its types with a 'type(...)' line).
 
     The parser stops at the annotation's ':', or, if every parameter up to there could be a normal function's, as in
     'def f(n: int, (a, b)) = a', at the first parameter that's a pattern."""
@@ -2161,6 +2161,10 @@ def annotated_pattern_param_message(original, endpoint):
         before_params,
         re.U,
     )
+    is_lambda = False
+    if def_match is None:
+        def_match = re.search(r"(?<![\w.])((?:(?:async|match|copyclosure)[ \t]+)*)def[ \t]*(?:\[[^\[\]]*\][ \t]*)?\Z", before_params)
+        is_lambda = def_match is not None
     in_case = def_match is None and re.match(r"case[ \t]*\Z", before_params) is not None and in_case_def(original, endpoint)
     #  (a 'match data', or a 'data' with a pattern as one of its fields)
     data_match = re.match(r"(match[ \t]+)?data[ \t]+[^\W\d]\w*[ \t]*(?:\[[^\[\]]*\][ \t]*)?\Z", before_params, re.U)
@@ -2209,7 +2213,7 @@ def annotated_pattern_param_message(original, endpoint):
     if in_case:
         what = "a 'case def' case's patterns"
     elif def_match:
-        what = "the parameters of a pattern-matching function are patterns, which"
+        what = "the parameters of a pattern-matching " + ("lambda" if is_lambda else "function") + " are patterns, which"
     elif data_match.group(1):
         what = "the fields of a 'match data' are patterns, which"
     else:
@@ -2224,12 +2228,14 @@ def annotated_pattern_param_message(original, endpoint):
         elif data_match:
             #  (without 'match', annotations are fine, but don't check anything)
             advice += "; for annotations that aren't checked at runtime, leave off the 'match'" if all_plain else ""
+        elif is_lambda:
+            advice = "leave them off, or " + advice
         else:
             advice += "; to give the function a type signature, write it as a 'case def' with a 'type(...) -> <type>' line"
     elif in_case:
         advice = "put them in a 'type(...) -> <type>' line in the 'case def'"
-    elif data_match:
-        advice = "a pattern like 'int(n)' or 'Point() as p' matches an instance of a class"
+    elif data_match or is_lambda:
+        advice = ("leave them off; " if is_lambda else "") + "a pattern like 'int(n)' or 'Point() as p' matches an instance of a class"
     else:
         advice = (
             "a pattern like 'int(n)' or 'Point() as p' matches an instance of a class; to give the function a type signature,"
@@ -3114,6 +3120,12 @@ def pattern_text_at(original, endpoint):
 pattern_end_re = lazy_regex(r"(?<![\w.])if\b|(?<![=!<>:])=(?!=)|(?<!:):(?![:=])", re.U)
 # what a pattern with an expression in it has: a view pattern's '->', an infix check's '`', or an '==' or 'is' check
 expression_in_pattern_re = lazy_regex(r"->|`|(?:\A|[(\[{,|:]|(?<![\w.])(?:and|or))[ \t\x0c]*(?:==|is\b)", re.U)
+# an '==' pattern joined with '+', where it comes first (as group 1, with its value as group 2 or 3), as in '==start + rest',
+#  or last (as group 4, with its value as group 5 or 6), as in 'rest + ==end'
+joined_equality_re = lazy_regex(
+    r"(\([ \t]*==[ \t]*([\w.]+)[ \t]*\)|==[ \t]*([\w.]+))[ \t\x0c]*\+(?!=)|\+[ \t\x0c]*(\([ \t]*==[ \t]*([\w.]+)[ \t]*\)|==[ \t]*([\w.]+))",
+    re.U,
+)
 # JavaScript's '...rest' and Rust's '..rest' and '..'
 rest_pattern_re = lazy_regex(r"(?:\A|[(\[,])[ \t\x0c]*(\.\.\.?[ \t]*([^\W\d]\w*)?)[ \t\x0c]*(?=[)\],]|\Z)", re.U)
 # a range, as in '1..5' or Rust's '1..=5'
@@ -3189,6 +3201,16 @@ def foreign_pattern_message(original, endpoint):
         when = when_match.group(1)
         example = "case n if n > 0" + (" = <result>" if in_match_expr(original, endpoint) else ":")
         return ("use 'if' instead of '" + when + "' for a case's guard (as in '" + example + "')", start + when_match.start(1), (when, "if"))
+
+    joined_match = find(joined_equality_re, 0)
+    if joined_match:
+        is_start = joined_match.group(1) is not None
+        value = joined_match.group(2) or joined_match.group(3) if is_start else joined_match.group(5) or joined_match.group(6)
+        return (
+            "a '==' pattern can't be joined to others with '+' (to match a string that " + ("starts" if is_start else "ends") + " with the value of '" + value
+            + "', use a guard, as in '" + (header or "case ") + "s if s." + ("starts" if is_start else "ends") + "with(" + value + ")" + close + "')",
+            start + joined_match.start(1 if is_start else 4),
+        )
 
     # (which can have an expression, comprehension, or guard in it, if this isn't really a case or function)
     if expression_in_pattern_re.search(text) or re.search(r"(?<![\w.])(?:if|for)\b", text):
@@ -3553,6 +3575,8 @@ foreign_matches_re = lazy_regex(
     + r"|[^\n:]*?(?:[)\]}]|(?<![\w.])(?!(?:in|is|and|or|not|if|elif|while)\b)\w+)[ \t]+(match|matches[ \t]+case)[ \t]+(?!(?:in|is|and|or|not|if|else|then|for|matches)\b)[\w\[({])",
     re.U,
 )
+# the end of a line followed by one that goes on with a conditional expression, as in 'if x then y' followed by 'else z'
+else_on_next_line_re = lazy_regex(r"[^\n]*\n(?:[ \t]*\n)*[" + indent_chars + r" \t]*else\b(?![ \t]*:)")
 # 'then' (or, for a loop, 'do') instead of a ':', as in 'if x then' or 'while x do'
 foreign_colon_re = lazy_regex(r"(?:(if|elif|case)\b(?![ \t]*(?:\(|def\b|data\b)).*?[^\w.](then)|(while|for)\b.*?[^\w.](do))(?!\w)[ \t]*(:?)", re.U)
 
@@ -3625,7 +3649,13 @@ def foreign_block_message(original, endpoint):
         and not hard_keyword_at_end_re.search(code)
         and re.search(r"[\w)\]}" + unwrapper + r"]\Z", code, re.U)
     ):
-        return ("expected 'else' after 'if ... then ...' (a conditional expression looks like 'if cond then a else b')", code_start + len(code) - 1)
+        return (
+            "expected 'else' after 'if ... then ...' " + (
+                "(to continue the expression on the next line, put parentheses around the whole expression)" if else_on_next_line_re.match(original, endpoint)
+                else "(a conditional expression looks like 'if cond then a else b')"
+            ),
+            code_start + len(code) - 1,
+        )
 
     # the first lines of blocks
     matches_match = foreign_matches_re.match(code)
@@ -3651,6 +3681,11 @@ def foreign_block_message(original, endpoint):
                 "a case's pattern" if kwd == "case" else "the header of a '" + kwd + "' loop" if word == "do" else "the condition of an '" + kwd + "' statement"
             )
             if kwd == "if" and not colon_match.group(5) and colon_match.end() < len(code):
+                if else_on_next_line_re.match(original, code_start):
+                    return (
+                        message + " (or, for a conditional expression, put parentheses around all of it, since it continues on the next line)",
+                        code_start + word_start,
+                    )
                 message += " (or, for a conditional expression, add an 'else', as in 'if cond then a else b')"
             return (
                 message,
@@ -5655,6 +5690,16 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
                             return (match_expr_else_message, last[0] + len(last[1]) - len(strip_line(last[1])))
                         # (the parser stops at the line after it, if there is one)
                         is_end = not after.strip(" \t\n\x0c" + indent_chars)
+                        # (a statement that an assignment function that doesn't return anything could be meant to end with)
+                        stmt_match = re.match(r"(?:assert|del|raise)\b", strip_line(last[1]))
+                        def_match = stmt_match and assign_def_header_re.match(strip_comment(strip_line(header_line)))
+                        if def_match:
+                            return (
+                                "the last line of an assignment function ('def f(...) =') must be an expression, not "
+                                + ("an 'assert'" if stmt_match.group(0) == "assert" else "a '" + stmt_match.group(0) + "'")
+                                + " (if there's nothing to return, use 'def " + def_match.group(1) + "(...):')",
+                                last[0] + len(last[1]) - len(strip_line(last[1])),
+                            )
                         return ("the last line of an assignment function ('def f(...) =') must be an expression", False if is_end else last[0] + len(last[1]))
                     break
 

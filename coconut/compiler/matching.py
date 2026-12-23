@@ -1869,11 +1869,12 @@ if not TYPE_CHECKING and {assign_to} is _coconut_sentinel:
 
         if rest is not None:
             # (a generator expression has its own variables, and in a class body, it can only use the ones there in its first iterable)
+            #  (and with no keys, it would have a set with nothing in it, which MyPy wants a type annotation for)
             rest_item = (
                 "_coconut.dict((k, v) for items, keys in (("
                 + item + ".items(), _coconut.set(" + tuple_str_of(matched_keys)
                 + ")),) for k, v in items if k not in keys)"
-            )
+            ) if matched_keys else "_coconut.dict(" + item + ".items())"
             with self.down_to(rest_position):
                 self.match_var([rest], rest_item)
 
@@ -3693,7 +3694,11 @@ if not {check_var} and not TYPE_CHECKING and {old_var} is not _coconut_sentinel:
         # handle guards
         guards = paren_join(self.guards, "and")
         if self.hides_guards:
-            guards = "_coconut.bool() if TYPE_CHECKING else " + ("(" + guards + ")" if len(self.guards) == 1 else guards)
+            # (MyPy also checks the side of a conditional expression that TYPE_CHECKING rules out, but not that of an and)
+            guards = (
+                "TYPE_CHECKING and _coconut.bool() or not TYPE_CHECKING and " if self.comp.use_mypy_types
+                else "_coconut.bool() if TYPE_CHECKING else "
+            ) + ("(" + guards + ")" if len(self.guards) == 1 else guards)
         if self.guards and body is not None:
             out.append("if " + guards + ":\n" + openindent)
         elif self.guards:

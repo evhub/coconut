@@ -366,15 +366,15 @@ duplicate data field 'x' (line 1)
     assert_raises(-> parse_with_state(d"""
     def f() =
         assert 1
-        assert 2
+        y = 2345
     """), CoconutParseError, err_has=(
         """
-      assert 2
+      y = 2345
 
   ~~~~~~~~~~~~^
         """.strip(),
         """
-  assert 2
+  y = 2345
          ~^
         """.strip(),
     ))
@@ -437,6 +437,8 @@ duplicate data field 'x' (line 1)
         ("def f(x) = x where:", "expected an indented block after 'where' on line 1"),
         ("def f(x) =", "expected an expression or an indented block after 'def' on line 1"),
         ("def f(x) =\n    y = 1", "the last line of an assignment function ('def f(...) =') must be an expression"),
+        ("def f(x) =\n    y = x\n    assert y", "the last line of an assignment function ('def f(...) =') must be an expression, not an 'assert' (if there's nothing to return, use 'def f(...):') (line 3)"),
+        ("def f(x) =\n    raise x\ny = 1", "the last line of an assignment function ('def f(...) =') must be an expression, not a 'raise' (if there's nothing to return, use 'def f(...):') (line 2)"),
         ("x = 1\n    y = 2", "unexpected indent"),
         ("try:\n    pass\ny = 1", "expected 'except' or 'finally' after the 'try' block on line 1"),
         ("x = 1\nelse:\n    pass", "'else' must come right after"),
@@ -881,6 +883,7 @@ duplicate data field 'x' (line 1)
         ("def f(n):\n    if n:\n        return 1\n    else\n        return 2", "expected ':' (line 4)"),
         ("xs = [1]\nmatch [x] xs:\n    print(x)", "can only contain 'case' blocks; to match one pattern, put 'in' between the pattern and the value, as in 'match [x] in xs:') (line 3)"),
         ("x = if y else 2", "expected 'then' and a value after the condition (a conditional expression looks like 'if cond then a else b' or 'a if cond else b')"),
+        ("x = if y then 1\n    else 2", "expected 'else' after 'if ... then ...' (to continue the expression on the next line, put parentheses around the whole expression) (line 1)"),
         ("digits = unfold$(n => if n == 0 else (n % 10, n // 10))", "expected 'then' and a value after the condition (a conditional expression looks like 'if cond then a else b' or 'a if cond else b')"),
         ("sign = x => if x > 0: 1 else: -1", "a conditional expression uses 'then' rather than ':' (as in 'if cond then a else b', or 'a if cond else b')"),
         ('greeting d"""\n    hello\n    """', "strings can't be arguments in implicit function application (use 'greeting(...)' instead)"),
@@ -901,6 +904,8 @@ duplicate data field 'x' (line 1)
         ("_ + [a b] = [0, 1, 2, 3]", "expected ',' between patterns"),
         ("match xs:\n    case x :: rest:\n        pass", "the patterns on both sides of '::' are names, but one of them has to be a sequence pattern in brackets (to match the first item, use '[x] :: rest') (line 2)"),
         ("def f(h + t) = h", "the patterns on both sides of '+' are names, but one of them has to be a sequence pattern in brackets (to match the first item, use '[h] + t')"),
+        ("match x:\n    case ==start + rest:\n        pass", "a '==' pattern can't be joined to others with '+' (to match a string that starts with the value of 'start', use a guard, as in 'case s if s.startswith(start)') (line 2)"),
+        ("def f(rest + (==end)) = rest", "a '==' pattern can't be joined to others with '+' (to match a string that ends with the value of 'end', use a guard, as in 'def f(s if s.endswith(end))')"),
         ("match x :: rest in xs:\n    print(x)", "use '[x] :: rest') (line 1)"),
         ("x :: rest = xs", "use '[x] :: rest')"),
         ("x = [a] + rest = xs", "only names, attributes, indexes, and tuples or lists of them can be chained in an assignment (to bind a name and destructure with a pattern at once, use an 'and' pattern, as in 'x and [a] + rest = ...') (line 1)"),
@@ -955,6 +960,8 @@ duplicate data field 'x' (line 1)
         ("def f((a, b), p: Point = None) = a", "the parameters of a pattern-matching function are patterns, which can't have type annotations (use 'Point() as p' to match an instance of 'Point' and call it 'p';"),
         ("def f(n: int, [a, b]) = a", "the parameters of a pattern-matching function are patterns, which can't have type annotations (use 'int(n)' to match an instance of 'int' and call it 'n';"),
         ("class A:\n    addpattern def f(self, xs: list[int]) = xs", "the parameters of a pattern-matching function are patterns, which can't have type annotations (a pattern like 'int(n)' or 'Point() as p' matches an instance of a class; to give the function a type signature, write it as a 'case def' with a 'type(...) -> <type>' line) (line 2)"),
+        ("total = reduce$(def (n: int, (k, v)) => n + v, ?, 0)", "the parameters of a pattern-matching lambda are patterns, which can't have type annotations (leave them off, or use 'int(n)' to match an instance of 'int' and call it 'n')"),
+        ("f = def ((k, v), xs: list[int]) => xs", "the parameters of a pattern-matching lambda are patterns, which can't have type annotations (leave them off; a pattern like 'int(n)' or 'Point() as p' matches an instance of a class)"),
         ("case def f:\n    case(x: int) = x", "a 'case def' case's patterns can't have type annotations (put them in a 'type(...) -> <type>' line in the 'case def', or use 'int(x)' to match an instance of 'int' and call it 'x') (line 2)"),
         ("case def f:\n    case(0, xs: list[int]) = xs", "a 'case def' case's patterns can't have type annotations (put them in a 'type(...) -> <type>' line in the 'case def')"),
         ("match x:\n    case [a, b] when a > 0:\n        pass", "use 'if' instead of 'when' for a case's guard (as in 'case n if n > 0:')"),
@@ -1963,6 +1970,7 @@ def test_other_language_errors() -> bool:
         ("if x: pass\nelse y: pass", "an 'else' can't have a condition (use 'elif <cond>:' instead) (line 2)", ("else", "elif")),
         ("if x > 0 then:\n    print(x)", "use ':' instead of 'then' after the condition of an 'if' statement (line 1)", (" then:", ":")),
         ("if x > 0 then print(x)", "use ':' instead of 'then' after the condition of an 'if' statement (or, for a conditional expression, add an 'else', as in 'if cond then a else b') (line 1)", (" then", ":")),
+        ("def f(x) =\n    if x > 0 then 1\n    else if x < 0 then 2\n    else 3", "use ':' instead of 'then' after the condition of an 'if' statement (or, for a conditional expression, put parentheses around all of it, since it continues on the next line) (line 2)", None),
         ("while x > 0 do\n    x -= 1", "use ':' instead of 'do' after the header of a 'while' loop (line 1)", (" do", ":")),
         ("for x in xs do print(x)", "use ':' instead of 'do' after the header of a 'for' loop (line 1)", (" do", ":")),
         ("static def f(x) = x", "'static' can't go before 'def' (line 1)", ("static def", "def")),
@@ -2471,6 +2479,19 @@ line 6''')
     variant_total = "        @functools.cached_property\n        def total(self) = 1\n"
     assert_raises(-> parse_with_state("import functools\nunion U:\n    data R(xs):\n    " + cached_total.replace("\n    ", "\n        ") + "    data S()"), CoconutStyleError, err_has="cached_property doesn't work on union variant 'R', since data types have no __dict__")
     assert_raises(-> parse_with_state("import functools\nunion U:\n    data R(xs)\n    data S()\n    with:\n" + variant_total), CoconutStyleError, err_has=["cached_property doesn't work on union 'U', since its variants have no __dict__", "(as in 'union U from Base'", "(line 6)"])
+    # fields in the body of a data type, as in a dataclass
+    assert_raises(-> parse_with_state("data P:\n    x: int  # comment\n    y: list[str]"), CoconutStyleError, err_has="data type 'P' has no fields, since they go in parentheses after its name (as in 'data P(x: int, ...)'), rather than in its body")
+    assert_raises(-> parse_with_state("union U:\n    data A(x)\n    data B():\n        y: str"), CoconutStyleError, err_has="(as in 'data B(y: str)')")
+    for annotated_data_body in (
+        "data P(x):\n    y: int",
+        "data P from Base:\n    y: int",
+        "data P:\n    y: int = 1",
+        "data P:\n    y: ClassVar[int]",
+        "data P:\n    y: int  # NOQA",
+        "data P:\n    def f(self) =\n        y: int\n        1",
+        "class P:\n    y: int",
+    ):
+        assert parse_with_state("from typing import ClassVar  # NOQA\nclass Base\n" + annotated_data_body), annotated_data_body
     assert_raises(-> parse_with_state("import functools\nunion U:\n    class R:\n        x = 1\n    data S()\n    with:\n" + variant_total), CoconutStyleError, err_has="cached_property doesn't work on union 'U', since its variant 'S' has no __dict__")
     assert parse_with_state("import functools\nclass A\nunion U from A:\n    data R(xs):\n" + variant_total + "    data S()\n    with:\n" + variant_total)
     assert parse_with_state("import functools\nunion U:\n    class R:\n" + variant_total + "    data S()")
@@ -2519,6 +2540,10 @@ line 6''')
     assert_raises(-> parse_with_state("f = (2 * .[0])"), CoconutStyleError, err_has="use an implicit lambda ('(=> ... * _[...])')")
     assert_raises(-> parse_with_state("f = (.x | 1)"), CoconutStyleError, err_has="'|' with implicit partial '.x'")
     assert_raises(-> parse_with_state("f = (.x + .)"), CoconutStyleError, err_has="use a lambda ('(a, b) => a.x + b')")
+    assert_raises(-> parse_with_state("f = filter$(not .x('a'))"), CoconutStyleError, err_has="'not' with implicit partial '.x(...)' checks the function itself, which is always true, not what it returns; to check what it returns, use an implicit lambda ('(=> not _.x(...))') or function composition ('(.x(...)) ..> (not)')")
+    assert_raises(-> parse_with_state("f = filter$(.x and .y or .z)"), CoconutStyleError, err_has="'and' with implicit partial '.x' checks the function itself, which is always true, not what it returns; to check what it returns, use an implicit lambda ('(=> _.x and ...)') (add")
+    assert_raises(-> parse_with_state("f = filter$((.y) and .[0] or .z)"), CoconutStyleError, err_has="'or' with implicit partial '.[...]'")
+    assert parse_with_state("def f(key) = key or .x") and parse_with_state("f = (.x) and (.y)")
     assert parse_with_state("f = (.x) ..> (. + 1)") and parse_with_state("f = (.+1) ..> (.x)")
     assert_raises(-> parse_with_state("f = map(-.x, [])"), CoconutStyleError, err_has="'-' with implicit partial '.x' applies '-' to the function itself, not what it returns, which raises a TypeError (this will be a syntax error in Coconut v4); to apply '-' to what it returns, use an implicit lambda ('(=> -_.x)') or function composition ('(.x) ..> (-)')")
     assert_raises(-> parse_with_state("f = map(.x ** 2, [])"), CoconutStyleError, err_has="use an implicit lambda ('(=> _.x ** ...)') or function composition ('(.x) ..> (. ** ...)')")
@@ -4686,7 +4711,7 @@ found undefined name 'न\u094dx' (use explicit '\\न\u094dx' syntax to bypass)
     case_def_method = "union E:\n    data A(x)\n    data B(x)\n    with:\n        case def f:\n            type(self, n: int) -> int\n            case(A(x), n) = n\n            case(B(x), n) = n\n        def g(self: E) = 1\n"
     case_def_method_out = parse(case_def_method, "lenient")
     assert "    if TYPE_CHECKING:\n        def f(self: E, n: int) -> int:  # pyright: ignore[reportGeneralTypeIssues]\n" in case_def_method_out, case_def_method_out
-    assert "        def _coconut_case_def_exhaustiveness_check_0_0(self: E, n: int) -> None:  # pyright: ignore[reportGeneralTypeIssues]\n            if _coconut.isinstance(self, _coconut.unhandled_data_type(A, 1)[0] or A) or _coconut.isinstance(self, _coconut.unhandled_data_type(B, 1)[0] or B):\n" in case_def_method_out, case_def_method_out
+    assert "        def _coconut_case_def_exhaustiveness_check_0_0(self: E, n: int) -> None:  # pyright: ignore[reportGeneralTypeIssues]\n            if _coconut.isinstance(self, A) or _coconut.isinstance(self, B):\n" in case_def_method_out, case_def_method_out
     assert "    def g(self: E):  # pyright: ignore[reportGeneralTypeIssues]\n        return 1\n" in case_def_method_out, case_def_method_out
     assert parse(case_def_method.replace("type(self,", "type(self: E,"), "lenient") == case_def_method_out.replace('{"n": ', '{"self": \'E\', "n": ')
     setup(line_numbers=False, target="3.5")
@@ -5222,6 +5247,8 @@ match a.b:
         '_coconut_typevar_A_0 = _coconut.typing.TypeVar("_coconut_typevar_A_0", infer_variance=True)\n'
         + '_coconut_typevar_T_0 = _coconut.typing.TypeVar("_coconut_typevar_T_0", infer_variance=True)\n'
         + '_coconut_typevar_T_1 = _coconut.typing.TypeVar("_coconut_typevar_T_1", infer_variance=True)\n'
+        # (which this has Pyright look at before the methods in the with: block)
+        + "if TYPE_CHECKING: _coconut_union_type_C: 'C[_coconut.typing.Any]'\n"
         + "class _coconut_union_C("
     )
     # (but not if their bounds, constraints, or defaults use names that the class body defines, which only it can see)
@@ -5419,6 +5446,9 @@ class C(_coconut_data_fields_C, _coconut.object):
         assert "_coconut_match_data_fields(_coconut_match_temp_0, " + fields_cls + ", 'D', " in fields_out, fields_src
         assert ("def _coconut_match_outer_0():\n    return D\n" in fields_out) is (fields_cls != "D"), fields_src
         assert ("_coconut_match_temp_0 if _coconut_type(_coconut_match_temp_0) is D and _coconut.len(_coconut_match_temp_0) == 2 else " in fields_out) is reads_directly, fields_src
+    # (once, however many functions it's in)
+    nested_fields_out = parse("data D(x, y)\ndef f() =\n    def g() =\n        def h(d) =\n            D(x, _) = d\n            x\n        h\n    g\n", "lenient")
+    assert nested_fields_out.count(" is D and _coconut.len(") == 1, nested_fields_out
     # (and nothing else makes a function to get what a name is outside of the function)
     assert "_coconut_match_outer" not in parse("match def f(n, ==n, D(x, y) as d, ns.v, (g -> z) | z, *D2) = [a match for (a, ==a, ==b) in x]", "lenient")
     # patterns in comprehensions are only matched by functions made in the comprehensions if they use variables of theirs
@@ -7946,7 +7976,7 @@ def doctest_failing_example() -> None:
 
 def test_doctest() -> bool:
     import doctest
-    from coconut.doctest import DocTestFinder, with_coconut_globals
+    from coconut.doctest import DocTestFinder, DocTestParser, with_coconut_globals
     for func, failures, tries in [
         (doctest_example, 0, 7),
         (doctest_failing_example, 2, 2),
@@ -7956,6 +7986,16 @@ def test_doctest() -> bool:
         for test in DocTestFinder().find(func, func.__name__, globs=globs):
             runner.run(test, out=(_ => None))
         assert (runner.failures, runner.tries) == (failures, tries), (func, runner.failures, runner.tries)
+    # the examples can use the module's custom operators
+    op_globs = with_coconut_globals({})
+    exec(parse("operator <&>\noperator then_add\ndef a <&> b = (a, b)\ndef a then_add b = a + b", "exec"), op_globs)
+    op_runner = doctest.DocTestRunner(verbose=False)
+    for op_test in (
+        DocTestParser().get_doctest(">>> 1 <&> 2\n(1, 2)\n>>> reduce((then_add), [1, 2])\n3\n", op_globs, "ops", None, 0),
+        DocTestParser().get_doctest(">>> 1 <&> 2\n", {}, "no_ops", None, 0),
+    ):
+        op_runner.run(op_test, out=(_ => None))
+    assert (op_runner.failures, op_runner.tries) == (1, 3), (op_runner.failures, op_runner.tries)
     return True
 
 

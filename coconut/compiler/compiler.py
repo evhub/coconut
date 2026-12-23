@@ -1354,8 +1354,9 @@ class Compiler(Grammar, CompilerSettings):
             cls.method("union_variant_manage"),
             include_in_packrat_context=False,
         )
-        cls.union_data_variant <<= manage(
+        cls.union_data_variant <<= handle_and_manage(
             cls.union_data_variant_ref,
+            cls.method("union_data_variant_handle"),
             cls.method("union_variant_manage"),
             include_in_packrat_context=False,
         )
@@ -1621,8 +1622,8 @@ class Compiler(Grammar, CompilerSettings):
         cls.and_expr <<= attach(cls.and_expr_ref, cls.method("binary_op_handle"), ignore_no_tokens=True, ignore_one_token=True)
         cls.xor_expr <<= attach(cls.xor_expr_ref, cls.method("binary_op_handle"), ignore_no_tokens=True, ignore_one_token=True)
         cls.bar_expr <<= attach(cls.bar_expr_ref, cls.method("binary_op_handle"), ignore_no_tokens=True, ignore_one_token=True)
-        cls.not_test <<= attach(cls.not_test_ref, cls.method("none_coalesce_neighbors_handle"), ignore_no_tokens=True, ignore_one_token=True)
-        cls.test_item <<= attach(cls.test_item_ref, cls.method("none_coalesce_neighbors_handle"), ignore_no_tokens=True, ignore_one_token=True)
+        cls.not_test <<= attach(cls.not_test_ref, cls.method("not_test_handle"), ignore_no_tokens=True, ignore_one_token=True)
+        cls.test_item <<= attach(cls.test_item_ref, cls.method("test_item_handle"), ignore_no_tokens=True, ignore_one_token=True)
         cls.return_typedef <<= attach(cls.return_typedef_ref, cls.method("signature_typedef_handle"))
         cls.power_in_impl_call <<= attach(cls.power, cls.method("power_in_impl_call_check"))
         cls.partial_op_item <<= attach(cls.partial_op_item_tokens, cls.method("partial_op_item_handle"))
@@ -7413,9 +7414,10 @@ if TYPE_CHECKING:
             suggestion=suggestion,
         )
 
-    def warn_implicit_partial_operand(self, original, loc, partial, op, is_left=True, is_comparison=False, is_unary=False, in_section=False):
+    def warn_implicit_partial_operand(self, original, loc, partial, op, is_left=True, is_comparison=False, is_boolean=False, is_unary=False, in_section=False):
         """Warn that the given attribute access or indexing implicit partial (e.g. .x) is an operand of op, which then gets the
-        function itself, not what it returns: a comparison compares the function, and any other operator raises a TypeError.
+        function itself, not what it returns: a comparison compares the function, a boolean operator (not, and, or or) sees that
+        it's true, and any other operator raises a TypeError.
 
         in_section is for when it's the operand of an operator section, as in (.x + .), which makes a function of the
         other operand, so what's meant takes both what the implicit partial is applied to and the other operand."""
@@ -7424,14 +7426,14 @@ if TYPE_CHECKING:
             fix = "a lambda ('(a, b) => " + ("a" + applied_to + " " + op + " b" if is_left else "a " + op + " b" + applied_to) + "')"
         elif is_unary:
             fix = (
-                "an implicit lambda ('(=> " + op + "_" + applied_to + ")')"
+                "an implicit lambda ('(=> " + op + (" " if is_boolean else "") + "_" + applied_to + ")')"
                 # ((+) isn't unary, so there's no operator function to compose with for unary +)
-                + (" or function composition ('(" + partial + ") ..> (" + op + ")')" if op in ("-", "~") else "")
+                + (" or function composition ('(" + partial + ") ..> (" + op + ")')" if op in ("-", "~", "not") else "")
             )
         else:
             fix = (
                 "an implicit lambda ('(=> " + ("_" + applied_to + " " + op + " ..." if is_left else "... " + op + " _" + applied_to) + ")')"
-                + " or function composition ('(" + partial + ") ..> (" + (". " + op + " ..." if is_left else "... " + op + " .") + ")')"
+                + ("" if is_boolean else " or function composition ('(" + partial + ") ..> (" + (". " + op + " ..." if is_left else "... " + op + " .") + ")')")
             )
         # (pointing at the implicit partial and the operator, if they can be found on the line)
         loc, endpoint = self.find_span(original, loc, (
@@ -7439,14 +7441,15 @@ if TYPE_CHECKING:
             else re.escape(partial) + r"\s*" + re.escape(op)
         ))
         self.strict_err_or_warn(
-            "{what} implicit partial '{partial}' {does} (this will be a syntax error in Coconut v4); to {do} what it returns, use {fix}".format(
+            "{what} implicit partial '{partial}' {does}; to {do} what it returns, use {fix}".format(
                 what="comparison with" if is_comparison else "'" + op + "' with",
                 partial=partial,
                 does=(
-                    "compares the function itself, not what it returns" if is_comparison
-                    else "applies '" + op + "' to the function itself, not what it returns, which raises a TypeError"
+                    "checks the function itself, which is always true, not what it returns" if is_boolean
+                    else "compares the function itself, not what it returns (this will be a syntax error in Coconut v4)" if is_comparison
+                    else "applies '" + op + "' to the function itself, not what it returns, which raises a TypeError (this will be a syntax error in Coconut v4)"
                 ),
-                do="compare" if is_comparison else "apply '" + op + "' to",
+                do="check" if is_boolean else "compare" if is_comparison else "apply '" + op + "' to",
                 fix=fix,
             ),
             original,
@@ -7500,6 +7503,21 @@ if TYPE_CHECKING:
         """Process +, -, <<, >>, &, ^, and | expressions, checking for attribute access and indexing implicit partials."""
         self.check_implicit_partial_operands(original, loc, tokens)
         return " ".join(tokens)
+
+    def not_test_handle(self, original, loc, tokens):
+        """Process not, checking for attribute access and indexing implicit partials, which are functions, so it's always False."""
+        if isinstance(tokens[-1], ImplicitPartialResult) and tokens[-1].display is not None:
+            self.warn_implicit_partial_operand(original, loc, tokens[-1].display, "not", is_unary=True, is_boolean=True)
+        return self.none_coalesce_neighbors_handle(original, loc, tokens)
+
+    def test_item_handle(self, original, loc, tokens):
+        """Process and and or, checking for attribute access and indexing implicit partials on the left of one, as for not (but not
+        for one that's what they can give back, as in 'key or .x')."""
+        for i in range(0, len(tokens) - 1, 2):
+            if isinstance(tokens[i], ImplicitPartialResult) and tokens[i].display is not None:
+                self.warn_implicit_partial_operand(original, loc, tokens[i].display, tokens[i + 1].strip(), is_boolean=True)
+                break
+        return self.none_coalesce_neighbors_handle(original, loc, tokens)
 
     def none_coalesce_neighbors_handle(self, original, loc, tokens):
         """Process comparisons, not, and, and or (which just join their tokens), checking their operands for ?? expressions."""
@@ -9094,6 +9112,24 @@ if not TYPE_CHECKING:
             "kind": "case data",
         }, loc=loc)
 
+    def union_data_variant_handle(self, original, loc, tokens):
+        """Process the data variants of unions, for the handler of their union to make (see union_stmt_handle and datadef_handle),
+        once what comes after them, such as the union's with: block, has been compiled, which already needs their fields."""
+        decorators, name, paramdefs, args, inherit, stmts = tokens
+        self.note_data_fields(name, args)
+        return (decorators, name, paramdefs, args, inherit, stmts)
+
+    def note_data_fields(self, name, args):
+        """Keep track of the names of the fields of the data type with the given name and arguments (see datadef_handle)."""
+        fields = tuple(("*" if "star" in arg or "type star" in arg else "") + arg[0] for arg in args)
+        self.data_type_fields[name] = fields
+        self.data_type_required_fields[name] = tuple(
+            field for field, arg in zip(fields, args)
+            if "default" not in arg and "type default" not in arg and not field.startswith("*")
+        )
+        if any(field.startswith("*") for field in fields):
+            self.starred_data_type_names.add(name)
+
     def union_class_variant_handle(self, original, loc, tokens):
         """Process the class variants of unions, in their own parsing context, for the handler
         of their union to make (see union_stmt_handle and make_classdef)."""
@@ -9139,7 +9175,7 @@ if not TYPE_CHECKING:
                     r"\w+|\S",
                 )
             if "data" in item:
-                _, variant_decorators, variant_name, variant_paramdefs, variant_args, variant_inherit, variant_stmts = item
+                _, (variant_decorators, variant_name, variant_paramdefs, variant_args, variant_inherit, variant_stmts) = item
                 self.check_union_variant_paramdefs(original, item_loc, variant_decorators, variant_paramdefs, "data")
                 self.check_union_attrs_not_defined(original, item_loc, self.data_body_code(variant_stmts), "the body of one of its variants")
                 variants.append(("data", item_loc, [variant_decorators, variant_name, (), variant_args, variant_inherit, variant_stmts]))
@@ -9359,6 +9395,16 @@ if not TYPE_CHECKING:
         #  which a union in a union narrows in the same way)
         union_typedef = "_coconut.typing.ClassVar[_coconut.typing.Type[" + name_prefix + base_name + params["any_subscript"] + "]]"
         union_decl = self.union_class_var_decl("__union__", union_typedef, outer is not None)
+
+        # when Pyright gets to a method in the with: block of a generic union before it knows the type of the union, whose variants'
+        #  fields can refer to it, it can go around in a circle through them that leaves it with types that refer to the union's
+        #  type parameters but that it doesn't see as the same as the ones in the method, so we have it look at the union first
+        if params["args"] and shared_stmts and outer is None and not self.use_mypy_types:
+            out += [
+                "if TYPE_CHECKING: ",
+                self.union_class_var_decl("_coconut_union_type_" + name, name_prefix + name + params["any_subscript"], False),
+                endline,
+            ]
 
         # base class (with the with: block)
         #  (which is defined under an internal name (see below), so it has to be given its real name)
@@ -9822,8 +9868,7 @@ if not TYPE_CHECKING:
                 types[i] = "_coconut.typing.Tuple[" + typedef + ", ...]" if star else typedef
             all_args.append((("*" if star else "") + argname, typedef))
 
-        self.data_type_required_fields[name] = tuple(base_args[:req_args])
-        self.data_type_fields[name] = tuple(base_args + ([] if starred_arg is None else ["*" + starred_arg]))
+        self.note_data_fields(name, original_args)
 
         # (a field named cls would conflict with the usual name for __new__'s first argument)
         new_cls = "_coconut_cls" if "cls" in base_args or starred_arg == "cls" else "cls"
@@ -10651,7 +10696,8 @@ if not TYPE_CHECKING:
         ):
             self.plain_data_types[name] = num_fields
 
-    match_data_fields_regex = lazy_compile_regex(r"_coconut_match_data_fields\((\w+), (\w+), [^,()]+, ([0-9]+)\)")
+    # (not one that read_known_data_fields has already gotten to, in the code of a function in the one that it's in)
+    match_data_fields_regex = lazy_compile_regex(r"(?<! else )_coconut_match_data_fields\((\w+), (\w+), [^,()]+, ([0-9]+)\)")
 
     def read_known_data_fields(self, name_targets, func_code):
         """Make the code of a function, where name_targets is known_import_targets for it, get the fields of the plain data
@@ -10690,6 +10736,31 @@ if not TYPE_CHECKING:
                     noqa_able=True,
                     endpoint=line_loc + decorator_match.end(),
                 )
+
+    # a type annotation without a value (or a ClassVar, which isn't meant to be a field), and any comment after it
+    bare_annotation_regex = lazy_compile_regex(r"([^\W\d]\w*[ \t]*:(?![:=])(?![^#]*\bClassVar\b)[^=#]*[^=#\s])[ \t]*(?:#.*)?\Z", re.U)
+
+    def warn_fields_in_data_body(self, original, body_loc, name):
+        """Warn about type annotations without values in the body of the data type with the given name, which has no fields and no
+        base classes, where the first statement of its body is at body_loc, since they're likely meant to be its fields."""
+        annotations = []
+        for line_loc, line in self.block_lines(original, body_loc):
+            annotation_match = self.bare_annotation_regex.match(line)
+            if annotation_match:
+                annotations.append((line_loc, annotation_match.group(1)))
+        if annotations:
+            line_loc, annotation = annotations[0]
+            self.strict_err_or_warn(
+                "data type '{name}' has no fields, since they go in parentheses after its name (as in 'data {name}({field}{rest})'), rather than in its body".format(
+                    name=name,
+                    field=self.reformat(annotation, ignore_errors=True),
+                    rest=", ..." if len(annotations) > 1 else "",
+                ),
+                original,
+                line_loc,
+                noqa_able=True,
+                endpoint=line_loc + len(annotation),
+            )
 
     # (the decorators end with the markers for their line numbers, rather than with a newline)
     derive_data_methods_decorator_regex = lazy_compile_regex(r"^[ \t]*@[ \t]*derive_data_methods(?![\w.(\[ \t])", re.MULTILINE)
@@ -10873,6 +10944,8 @@ if not TYPE_CHECKING:
                 "data types have",
                 "data " + data_name + "(...) from Base",
             )
+        if not field_names and body_loc is not None and all(base == "_coconut.union_variant" for base in own_bases):
+            self.warn_fields_in_data_body(original, body_loc, data_name)
         # (the class that a data type gets its fields from has their types too, but only the class that a type annotation is in has
         #  it in its __annotations__, which is where other libraries look for it)
         own_methods = self.data_field_annotations(field_names, field_types)
@@ -16088,7 +16161,7 @@ else:
                 bound_op_suggestion = (bound_op, styled_bound_op)
             if bound_op == "<=":
                 self.strict_err_or_warn(
-                    "use of " + repr(bound_op) + " as a type parameter " + bound_op_type + " declaration operator is deprecated (Coconut style is to use '<:' for bounds and ':' for constaints)",
+                    "use of " + repr(bound_op) + " as a type parameter " + bound_op_type + " declaration operator is deprecated (Coconut style is to use '<:' for bounds and ':' for constraints)",
                     original,
                     loc,
                     suggestion=bound_op_suggestion,
@@ -16097,7 +16170,7 @@ else:
                 self.internal_assert(bound_op in (":", "<:"), original, loc, "invalid type_param bound_op", bound_op)
                 if bound_op_type == "bound" and bound_op != "<:" or bound_op_type == "constraint" and bound_op != ":":
                     self.strict_err(
-                        "found use of " + repr(bound_op) + " as a type parameter " + bound_op_type + " declaration operator (Coconut style is to use '<:' for bounds and ':' for constaints)",
+                        "found use of " + repr(bound_op) + " as a type parameter " + bound_op_type + " declaration operator (Coconut style is to use '<:' for bounds and ':' for constraints)",
                         original,
                         loc,
                         suggestion=bound_op_suggestion,
