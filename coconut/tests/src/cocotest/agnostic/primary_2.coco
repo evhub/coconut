@@ -574,7 +574,7 @@ def copied_attrs_test() -> bool:
         optimized: Any = getattr(tail_call, "_coconut_tco_func")
         assert optimized is not tail_call
         for name in functools.WRAPPER_ASSIGNMENTS:
-            assert getattr(tail_call, name) is getattr(optimized, name), name
+            assert getattr(tail_call, name) == getattr(optimized, name), name  # (empty tuples aren't always the same object on GraalPy)
         assert tail_call.__name__ == "tail_call" and tail_call.__doc__ == "Is tail call optimized."
     if sys.version_info >= (3, 5):
         for func in (plain, documented, tail_call):
