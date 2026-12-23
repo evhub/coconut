@@ -65,10 +65,13 @@ tuple_leftover_template = "_coconut.tuple_leftover({expr}, {expr} if not _coconu
 #  of its fields), or an Any, for anything else that a pattern can use as a class, since getting its fields could be an error
 fields_func = "_coconut.fields_of"
 
-# gives None, unless the class is a data type that has more or fewer fields than the given number of positional patterns, which
-#  a data pattern with only those doesn't match every instance of (since the fields that it leaves out have to have their
-#  defaults), in which case it gives something to use in place of the class that nothing is an instance of
+# gives a tuple of the class, or None, unless the class is a data type that has more or fewer fields than the given number of
+#  positional patterns, which a data pattern with only those doesn't match every instance of (since the fields that it leaves out
+#  have to have their defaults), in which case what's in the tuple is what to use in place of the class that nothing is an instance of
 unhandled_class_func = "_coconut.unhandled_data_type"
+
+# gives 0, unless what it's given is an Any, in which case it gives an Any
+known_index_func = "_coconut.index_if_known"
 
 # union mode: only union variants left over are an error
 union_check_func = "_coconut.match_must_handle_union"
@@ -112,7 +115,7 @@ def handled_class(cls_name, num_pos):
     """The code for the class that a pattern with class_coverage(cls_name, num_pos) handles the instances of."""
     if num_pos is None:
         return cls_name
-    return unhandled_class_func + "(" + cls_name + ", " + str(num_pos) + ") or " + cls_name
+    return unhandled_class_func + "(" + cls_name + ", " + str(num_pos) + ")[0] or " + cls_name
 
 
 def split_class_args(matches):
@@ -666,9 +669,9 @@ def class_cond(expr, checks):
 
 def implied_cond(expr, checks, data_type_fields):
     """Get the condition for expr to pass any of the given checks, or, if some of them are for literals (or are for something
-    that type checkers can't see), just the condition for it to not be None, if passing them implies that, since type checkers
-    think that an Any that's equal to a literal can't be anything else (unlike one that a literal pattern matched).
-    Returns None if there's nothing to say."""
+    that type checkers can't see), just the condition for it to not be None, if passing them implies that. Type checkers think
+    that an Any that's equal to a literal or an enum member can't be anything else (unlike one that a value pattern matched),
+    so if expr is an Any, what it's compared to is also an Any. Returns None if there's nothing to say."""
     if any(kind == "not None" or kind == "==" and is_literal(value) for kind, value in checks):
         for kind, value in checks:
             # (what isn't a literal could be None, and some classes, such as object, have None as an instance)
@@ -679,7 +682,10 @@ def implied_cond(expr, checks, data_type_fields):
                 return None
         return expr + " is not None"
     cls_cond = class_cond(expr, checks)
-    return " or ".join(([] if cls_cond is None else [cls_cond]) + [expr + " " + kind + " " + value for kind, value in checks if kind != "class"])
+    return " or ".join(([] if cls_cond is None else [cls_cond]) + [
+        expr + " == (" + value + ",)[" + known_index_func + "(" + expr + ")]" if kind == "==" else expr + " " + kind + " " + value
+        for kind, value in checks if kind != "class"
+    ])
 
 
 def excluded_cond(expr, checks):

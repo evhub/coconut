@@ -4310,7 +4310,7 @@ found undefined name 'न\u094dx' (use explicit '\\न\u094dx' syntax to bypass)
     case_def_method = "union E:\n    data A(x)\n    data B(x)\n    with:\n        case def f:\n            type(self, n: int) -> int\n            case(A(x), n) = n\n            case(B(x), n) = n\n        def g(self: E) = 1\n"
     case_def_method_out = parse(case_def_method, "lenient")
     assert "    if TYPE_CHECKING:\n        def f(self: E, n: int) -> int:  # pyright: ignore[reportGeneralTypeIssues]\n" in case_def_method_out, case_def_method_out
-    assert "        def _coconut_case_def_exhaustiveness_check_0_0(self: E, n: int) -> None:  # pyright: ignore[reportGeneralTypeIssues]\n            if _coconut.isinstance(self, _coconut.unhandled_data_type(A, 1) or A) or _coconut.isinstance(self, _coconut.unhandled_data_type(B, 1) or B):\n" in case_def_method_out, case_def_method_out
+    assert "        def _coconut_case_def_exhaustiveness_check_0_0(self: E, n: int) -> None:  # pyright: ignore[reportGeneralTypeIssues]\n            if _coconut.isinstance(self, _coconut.unhandled_data_type(A, 1)[0] or A) or _coconut.isinstance(self, _coconut.unhandled_data_type(B, 1)[0] or B):\n" in case_def_method_out, case_def_method_out
     assert "    def g(self: E):  # pyright: ignore[reportGeneralTypeIssues]\n        return 1\n" in case_def_method_out, case_def_method_out
     assert parse(case_def_method.replace("type(self,", "type(self: E,"), "lenient") == case_def_method_out.replace('{"n": ', '{"self": \'E\', "n": ')
     setup(line_numbers=False, target="3.5")
@@ -4671,7 +4671,7 @@ class Pair(_coconut_data_fields_Pair[_coconut_typevar_A_0, _coconut_typevar_B_0]
     partial_cases = "def f(x):\n    match x:\n        case Circle(0):\n            pass\n        case Square(_):\n            pass\n        case Rect(_, w=0):\n            pass\n"
     imported_partial_cases = parse(partial_cases, "lenient")
     # (where a data pattern doesn't handle a data type with a different number of fields, which only type checkers can tell)
-    handled = "_coconut.unhandled_data_type({0}, {1}) or {0}".format
+    handled = "_coconut.unhandled_data_type({0}, {1})[0] or {0}".format
     is_imported = cls -> f"_coconut.isinstance(_coconut_case_match_to_0, {handled(cls, 1)})"
     assert f"\n            if {is_imported('Square')} or {is_imported('Circle')} and _coconut.isinstance(_coconut_case_match_to_0, Rect):\n                _coconut.match_already_handled()\n            elif {is_imported('Circle')}:\n                _coconut.match_unhandled(_coconut_case_match_to_0)\n                _coconut_exhaustiveness_field_0 = _coconut.fields_of(Circle)(_coconut_case_match_to_0)[0]\n" in imported_partial_cases, imported_partial_cases
     assert " = _coconut.fields_of(Rect)(_coconut_case_match_to_0).w\n" in imported_partial_cases, imported_partial_cases
@@ -4768,7 +4768,7 @@ class Pair(_coconut_data_fields_Pair[_coconut_typevar_A_0, _coconut_typevar_B_0]
     #  type if it doesn't leave out any fields, since those then have to have their defaults)
     assert narrowing("match x:\n    case 1 | 'a': x\n    case B.C: x\n    case None: x\n    case _: x\n")[:1] == ["x is not None"]
     assert narrowing("match x:\n    case None: x\n    case True: x\n    case B.C: x\n    case _: x\n") == [
-        "x is None", "x is not None", "x is True", "x is not True", "x == B.C", "x not in (B.C,)",
+        "x is None", "x is not None", "x is True", "x is not True", "x == (B.C,)[_coconut.index_if_known(x)]", "x not in (B.C,)",
     ]
     data_cases = "data A(b, c=1)\nmatch x:\n    case {}: x\n    case _: x\n".format
     assert narrowing(data_cases("A(b)")) == [x_is("A")]
@@ -4809,7 +4809,7 @@ match a.b:
     # (the last statement of the last case is still a tail call, and every line gets the line number of what it's from)
     setup(line_numbers=True, target="3.8")
     else_lines = parse("def f(x):\n    match x:\n        case A():\n            x.b\n        case B():\n            return g(\n                x)\n\n        case _:\n            return g(x)\n", "lenient")
-    assert re.search(r"\n    else:  #5 .*\n        if TYPE_CHECKING:  #5 .*\n(?:            .*  #5 .*\n)*            try: assert not _coconut.isinstance\(x, _coconut.unhandled_data_type\(A, 0\) or A\)  #5 ", else_lines), else_lines
+    assert re.search(r"\n    else:  #5 .*\n        if TYPE_CHECKING:  #5 .*\n(?:            .*  #5 .*\n)*            try: assert not _coconut.isinstance\(x, _coconut.unhandled_data_type\(A, 0\)\[0\] or A\)  #5 ", else_lines), else_lines
     assert re.search(r"\n        if _coconut_case_match_check_0 is False:  #9 .*\n(?:            .*  #9 .*\n)*            return _coconut_tail_call_of\(g\)\(x\)  #10 ", else_lines), else_lines
     setup(line_numbers=False, target="3.8")
     # (case def only has to handle everything its signatures accept under --pure)

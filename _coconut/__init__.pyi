@@ -264,28 +264,45 @@ class _DataTypeWithFields(_t.Protocol[_Tco_fields]):
     _coconut_is_data: bool
     @property
     def __match_args__(self) -> _Tco_fields: ...
-# unhandled_data_type(cls, num_pos) is None if a pattern for cls with just that many positional patterns, which match anything,
-#  matches every instance of cls, as far as we can tell, and otherwise a tuple of a class that nothing is an instance of, so that
-#  isinstance(x, unhandled_data_type(cls, num_pos) or cls) is only true for what such a pattern handles (type checkers only
-#  know what class cls is in the second one if it's a union, which is why this doesn't just return cls)
+# isinstance(x, unhandled_data_type(cls, num_pos)[0] or cls) is only true for what a pattern for cls with just that many positional
+#  patterns, which match anything, handles, as far as we can tell: what's in the tuple is a class that nothing is an instance of
+#  if that isn't every instance of cls, and otherwise cls or None, so that type checkers don't think that one side of the or is
+#  never used (type checkers only know what class cls is after the or if it's a union, and it's in a tuple so that they don't
+#  infer what the type variable is from what isinstance takes)
+_T_data_0 = _t.TypeVar("_T_data_0", bound=_t.Type[_DataTypeWithFields[_t.Tuple[()]]])
+_T_data_1 = _t.TypeVar("_T_data_1", bound=_t.Type[_DataTypeWithFields[_t.Tuple[object]]])
+_T_data_2 = _t.TypeVar("_T_data_2", bound=_t.Type[_DataTypeWithFields[_t.Tuple[object, object]]])
+_T_data_3 = _t.TypeVar("_T_data_3", bound=_t.Type[_DataTypeWithFields[_t.Tuple[object, object, object]]])
+_T_data_4 = _t.TypeVar("_T_data_4", bound=_t.Type[_DataTypeWithFields[_t.Tuple[object, object, object, object]]])
+_T_data_5 = _t.TypeVar("_T_data_5", bound=_t.Type[_DataTypeWithFields[_t.Tuple[object, object, object, object, object]]])
+_T_handled = _t.TypeVar("_T_handled")
+if sys.version_info >= (3, 10):
+    @_t.overload
+    def unhandled_data_type(cls: _types.UnionType, num_pos: int) -> _t.Tuple[None]: ...
 @_t.overload
-def unhandled_data_type(cls: _t.Type[_StarredDataType], num_pos: int) -> _t.Tuple[_t.Type[UnknownBase]]: ...  # type: ignore[overload-overlap]
+def unhandled_data_type(cls: _t.Type[_StarredDataType], num_pos: int) -> _t.Tuple[_t.Tuple[_t.Type[UnknownBase]]]: ...
 @_t.overload
-def unhandled_data_type(cls: _t.Type[_DataTypeWithFields[_t.Tuple[()]]], num_pos: _t.Literal[0]) -> None: ...  # type: ignore[overload-overlap]
+def unhandled_data_type(cls: _T_data_0, num_pos: _t.Literal[0]) -> _t.Tuple[_t.Optional[_T_data_0]]: ...  # type: ignore[overload-overlap]
 @_t.overload
-def unhandled_data_type(cls: _t.Type[_DataTypeWithFields[_t.Tuple[object]]], num_pos: _t.Literal[1]) -> None: ...  # type: ignore[overload-overlap]
+def unhandled_data_type(cls: _T_data_1, num_pos: _t.Literal[1]) -> _t.Tuple[_t.Optional[_T_data_1]]: ...  # type: ignore[overload-overlap]
 @_t.overload
-def unhandled_data_type(cls: _t.Type[_DataTypeWithFields[_t.Tuple[object, object]]], num_pos: _t.Literal[2]) -> None: ...  # type: ignore[overload-overlap]
+def unhandled_data_type(cls: _T_data_2, num_pos: _t.Literal[2]) -> _t.Tuple[_t.Optional[_T_data_2]]: ...  # type: ignore[overload-overlap]
 @_t.overload
-def unhandled_data_type(cls: _t.Type[_DataTypeWithFields[_t.Tuple[object, object, object]]], num_pos: _t.Literal[3]) -> None: ...  # type: ignore[overload-overlap]
+def unhandled_data_type(cls: _T_data_3, num_pos: _t.Literal[3]) -> _t.Tuple[_t.Optional[_T_data_3]]: ...  # type: ignore[overload-overlap]
 @_t.overload
-def unhandled_data_type(cls: _t.Type[_DataTypeWithFields[_t.Tuple[object, object, object, object]]], num_pos: _t.Literal[4]) -> None: ...  # type: ignore[overload-overlap]
+def unhandled_data_type(cls: _T_data_4, num_pos: _t.Literal[4]) -> _t.Tuple[_t.Optional[_T_data_4]]: ...  # type: ignore[overload-overlap]
 @_t.overload
-def unhandled_data_type(cls: _t.Type[_DataTypeWithFields[_t.Tuple[object, object, object, object, object]]], num_pos: _t.Literal[5]) -> None: ...  # type: ignore[overload-overlap]
+def unhandled_data_type(cls: _T_data_5, num_pos: _t.Literal[5]) -> _t.Tuple[_t.Optional[_T_data_5]]: ...  # type: ignore[overload-overlap]
 @_t.overload
-def unhandled_data_type(cls: _t.Type[_DataTypeWithFields[_t.Tuple[object, ...]]], num_pos: _t.Literal[0, 1, 2, 3, 4, 5]) -> _t.Tuple[_t.Type[UnknownBase]]: ...  # type: ignore[overload-overlap]
+def unhandled_data_type(cls: _t.Type[_DataTypeWithFields[_t.Tuple[object, ...]]], num_pos: _t.Literal[0, 1, 2, 3, 4, 5]) -> _t.Tuple[_t.Tuple[_t.Type[UnknownBase]]]: ...
 @_t.overload
-def unhandled_data_type(cls: object, num_pos: int) -> None: ...
+def unhandled_data_type(cls: _T_handled, num_pos: int) -> _t.Tuple[_t.Optional[_T_handled]]: ...
+# (value,)[index_if_known(x)] is value, or if x is an Any, an Any, since type checkers think that an Any that's equal to some
+#  values, such as enum members, can't be anything else
+@_t.overload
+def index_if_known(x: UnknownBase) -> _t.Any: ...
+@_t.overload
+def index_if_known(x: object) -> _t.Literal[0]: ...
 # (what the code that type checkers see assigns the result of _coconut_match_fields to)
 matched_fields = _t.Tuple[_t.Any, ...]
 _T_instance = _t.TypeVar("_T_instance")

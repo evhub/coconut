@@ -1327,6 +1327,7 @@ def make_plain(x: object) -> Plain = Plain()
 """
 
 match_narrowing_snip = """
+import enum  # NOQA
 from typing import Any, Callable, Dict, Iterator, List, Mapping, Sequence, TypeVar
 from typing_extensions import Final, Literal, Protocol, TypedDict  # NOQA
 
@@ -1618,6 +1619,35 @@ def captured_again(num: int | None, other: int | None) -> int:
         case n:
             n = other
     return n or 0
+# (match expressions inside of other ones, whose cases know what the ones that they're in rule out)
+def nested_matches(shape: Shape, other: Shape | None) -> int = match shape:
+    case Circle(_) = match other:
+        case None = shape.r
+        case Tri(_, _) = shape.r + other.h
+        case Square(_) = shape.r + other.s
+        case _ = shape.r + other.r
+    case Square(_) if shape.s > 1 = shape.s
+    case rest = match rest:
+        case Square(_) = rest.s + shape.b  # ERR
+        case left = left.h
+# (the names that a where: binds aren't the ones that are matched, unless what's matched is one of them)
+def match_where(num: int | None, shape: Shape) -> int = match shape:
+    case Circle(_) = match num:
+        case str() = shape.r + len(num)
+        case left = shape.r + left
+    where:
+        num: str | int = str(shape.r) if shape.r else 2
+    case Square(_) if num is None = shape.s
+    case _ if num is not None = num + shape.s  # ERR
+    case shape = left
+where:
+    left = 1
+def where_matched(num: int) -> int = match shape:
+    case Circle(_) = shape.r
+    case Square(num) = shape.s + num
+    case _ = shape.h + num
+where:
+    shape: Shape = Circle(num) if num else Tri(1, 2)
 """
 
 # (type checkers don't understand what variable annotations compile to without a Python 3 target)
@@ -1644,6 +1674,38 @@ def of_typed_dict(keyed: Keyed | int) -> int:
         case _:
             return keyed["key"]
     return 0
+# (an Any that's equal to something can still be anything, but something that isn't an Any can be only what it's equal to)
+class Color(enum.Enum):
+    RED = 1
+    BLUE = 2
+def of_any_color(color: Any, maybe_color: Color | None) -> int:
+    match color:
+        case Color.RED:
+            return color["key"] + color.key
+        case _:
+            print(color.key)
+    match maybe_color:
+        case Color.RED | None:
+            return 0
+        case _:
+            pass
+    blue: Literal[Color.BLUE] = maybe_color
+    red: Literal[Color.RED] = maybe_color  # ERR
+    return blue.value + red.value
+"""
+
+match_narrowing_redundancy_snip = """
+from .defs import Shape, Circle, Square, Plain, Other
+def imported_classes(shape: Shape | Plain | Other) -> int:
+    match shape:
+        case Circle(_):
+            return shape.r
+        case Square(s) | Plain(v=s):
+            return s
+        case Other():
+            return len(shape.w)
+        case _:
+            return shape.h
 """
 
 case_def_exhaustiveness_snip = """
@@ -4484,12 +4546,13 @@ class TestShell(unittest.TestCase):
                 os.mkdir(src_dir)
                 # lines marked "# ERR" should get an error, and nothing else should get any, including for returning from every
                 #  case but not after them, or for any code that type checkers have been told can't be reached
-                expected_errors = set(("narrowing_test", str(i + 1)) for i, line in enumerate(match_narrowing_snip.splitlines()) if "# ERR" in line)
                 for args in (["--target", "sys"], ["--target", "3.8"], [], ["--target", "sys", "--no-tco"]):
+                    full_snip = match_narrowing_snip + (match_narrowing_py3_snip if args else "")
+                    expected_errors = set(("narrowing_test", str(i + 1)) for i, line in enumerate(full_snip.splitlines()) if "# ERR" in line)
                     for name, snip in (
                         ("__init__", ""),
                         ("defs", match_narrowing_defs_snip),
-                        ("narrowing_test", match_narrowing_snip + (match_narrowing_py3_snip if args else "")),
+                        ("narrowing_test", full_snip),
                     ):
                         with open(os.path.join(src_dir, name + ".coco"), "w") as snip_file:
                             snip_file.write(snip)
@@ -4505,6 +4568,13 @@ class TestShell(unittest.TestCase):
                         output = "".join(stdout + stderr)
                         error_lines = set(re.findall(r"(\w+)\.coco:([0-9]+): error:", output))
                         assert error_lines == expected_errors, (args, type_checking_args[0], error_lines ^ expected_errors, output)
+                # telling type checkers which classes have been ruled out isn't something that MyPy's optional checks should report
+                with open(os.path.join(src_dir, "narrowing_test.coco"), "w") as snip_file:
+                    snip_file.write(match_narrowing_redundancy_snip)
+                call([
+                    "coconut", src_dir, os.path.join(narrowing_dir, "dest"), "--force", "--no-cache", "--target", "sys",
+                    "--mypy", "--cache-dir", os.path.join(narrowing_dir, ".mypy_cache"), "--enable-error-code", "redundant-expr",
+                ])
             finally:
                 shutil.rmtree(narrowing_dir)
 
