@@ -837,6 +837,7 @@ def suite_test_part_3() -> bool:
     assert tre_piper().pipe(20000) == 20000 == tre_piper().infix(20000)
     assert tre_gen_exprs(3) |> map$(list) |> list == [[3], [2], [1]]
     assert tre_list_comps(20000)[:2] == ([20000], [19999])
+    assert [func() for func in tre_pattern_funcs(3, [])] == [3, 3, 3, 2, 2, 2, 1, 1, 1]
     assert where_tre(20000) == 20000
     assert [func() for func in where_tre_funcs(3)] == [3, 2, 1] == [func() for func in where_tre_lambdas(3)]
     assert where_tco_funcs(3)() == 1
@@ -853,7 +854,7 @@ def suite_test_part_3() -> bool:
     assert f_str_returned(1) == "1" and str_returned(1) == "str"
     assert only_doc(1) is None and only_doc.__doc__ == "doc"
     assert_raises(-> only_doc(cast(typing.Any, "1")), MatchError)
-    assert rec_sum_to(20000) == 200010000 == rec_case(20000) == rec_where(20000) == rec_where_case(20000)
+    assert rec_sum_to(20000) == 200010000 == rec_matches(20000) == rec_case(20000) == rec_where(20000) == rec_where_case(20000)
     assert rec_sum_to.__name__ == "rec_sum_to" and rec_sum_to.__doc__ == "Add up the numbers up to n." == rec_case.__doc__
     assert pickle_round_trip(rec_sum_to) is rec_sum_to
     assert rec_count_down(20000) == "done"

@@ -720,6 +720,14 @@ def tre_list_comps(num, lists=()):
         return lists
     nums = [num * mult for mult, _ in [(1, None)]]
     return tre_list_comps(num - 1, lists + (nums,))
+# nor can ones after something in a pattern that goes on using them, even though the pattern itself is matched right away
+def tre_pattern_funcs(num, funcs):
+    if num == 0:
+        return funcs
+    assert funcs matches (.append(-> num)) -> None
+    assert funcs matches (.append(def () -> num)) -> None
+    funcs.append(def () -> [num] matches [==num] and num)
+    return tre_pattern_funcs(num - 1, funcs)
 
 # tail calls in where statements
 def where_tre(n, acc=0) = acc if n <= 0 else where_tre(m, acc + step) where:
@@ -801,6 +809,11 @@ recursive case def rec_where_case:
     case(0, acc=0) = acc
     case(n, acc=0) = rec_where_case(m, acc + n) where:
         m = n - 1
+recursive def rec_matches(n, acc=0):
+    if (n, acc) matches (0, _):
+        return acc
+    assert [(n, acc)] matches [(==n, ==acc)]
+    return rec_matches(n - 1, acc + sum([y match for (y, ==n) in [(n, n)]]))
 recursive def rec_swap(a, b, n) = (a, b) if n <= 0 else rec_swap(b=a, a=b, n=n - 1)
 recursive def rec_pipe(n, acc=0) = acc if n <= 0 else (n - 1, acc + 1) |*> rec_pipe
 recursive def n `rec_infix` acc = acc if n <= 0 else (n - 1) `rec_infix` (acc + 1)

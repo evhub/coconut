@@ -1078,6 +1078,8 @@ class Compiler(Grammar, CompilerSettings):
         self.protocol_intersections = {}
         # {the name of each function that match_func_definer is for: its definition, without that of any function that builds it}
         self.match_func_code = {}
+        # the names of those functions, and of the functions that build them
+        self.match_func_names = set()
         # {the name of each builder made by handle_expr_scope_closure: the name of the function that it builds}
         self.lambda_builder_names = {}
         # the names of the variables made by class_store
@@ -5152,6 +5154,7 @@ else:
         disabled_until_level = None  # whether inside of a disabled block
         disabled_by = None  # the keyword of that block
         func_until_level = None  # whether inside of an inner function
+        in_match_func = False  # whether that function only matches a pattern in an expression (see match_func_definer)
         tre_stopped_by = None  # (what stopped TRE from being attempted from then on, its line number if known)
         self_refs = []  # see above
         last_ln = None  # the last line number seen
@@ -5294,17 +5297,24 @@ else:
             if func_until_level is not None and level <= func_until_level:
                 func_until_level = None
 
+            # (the definition of a statement lambda, type expression, or pattern in an expression has no line number, and comes
+            #  right before the line it's in)
+            shown_ln = next_lns[line_ind] if line_ln is None and next_lns else line_ln
+
             # detect inner functions
-            if func_until_level is None and self.def_regex.match(base):
-                func_until_level = level
-                is_inner_def_line = True
-                if disabled_until_level is None:
-                    disabled_until_level = level
-                # functions store scope so no TRE anywhere
-                if attempt_tre:
-                    # (a statement lambda's definition has no line number, and comes right before the line it's in)
-                    tre_stopped_by = ("function", next_lns[line_ind] if line_ln is None and next_lns else line_ln)
-                attempt_tre = False
+            if self.def_regex.match(base):
+                if func_until_level is None:
+                    func_until_level = level
+                    is_inner_def_line = True
+                    if disabled_until_level is None:
+                        disabled_until_level = level
+                # functions store scope so no TRE anywhere, other than ones for matching a pattern in an expression, which are
+                #  only used right there, so they only do if what's in them does
+                name_match = self.def_name_regex.match(base)
+                in_match_func = name_match is not None and name_match.group(1) in self.match_func_names
+                if attempt_tre and not in_match_func:
+                    tre_stopped_by = ("function", shown_ln)
+                    attempt_tre = False
 
             # tco and tre shouldn't touch scopes that depend on actual return statements
             #  or scopes where we can't insert a continue
@@ -5319,14 +5329,10 @@ else:
             if attempt_tre:
                 deferred_type_match = self.deferred_type_regex.match(base)
                 if deferred_type_match:
-                    # (the definition of a type expression has no line number either)
-                    tre_stopped_by = (
-                        "type expression" if deferred_type_match.group("type_expr") else "type statement",
-                        next_lns[line_ind] if line_ln is None and next_lns else line_ln,
-                    )
+                    tre_stopped_by = ("type expression" if deferred_type_match.group("type_expr") else "type statement", shown_ln)
                     attempt_tre = False
                 elif stores_scope(self.with_f_str_exprs(base), partial(self.is_known_builtin, name_targets)):
-                    tre_stopped_by = ("lambda" if stored_lambda_regex.search(self.with_f_str_exprs(base)) else "generator expression", line_ln)
+                    tre_stopped_by = ("lambda" if stored_lambda_regex.search(self.with_f_str_exprs(base)) else "generator expression", shown_ln)
                     attempt_tre = False
 
             # attempt tco/tre/async universalization
@@ -5416,7 +5422,7 @@ else:
                 num_in_base = 0
                 for ref_ind, (ref_match, hidden_kind) in enumerate(zip(ref_matches, hidden_kinds)):
                     if func_until_level is not None and not is_inner_def_line:
-                        why_not = ("in", "function", None)
+                        why_not = ("not tail", None, None) if in_match_func else ("in", "function", None)
                     elif hidden_kind is not None:
                         why_not = ("not tail", None, None) if hidden_kind == "f-string" else ("in", hidden_kind, None)
                     elif num_in_base in tre_ref_inds:
@@ -14164,6 +14170,7 @@ def {builder_name}({params}):{type_comment}
                 )
             if in_class_body:
                 code, ref = self.def_for_class_lambda(kind, ref, code, loc_in_context, in_function)
+            self.match_func_names.update((func_name, ref))
             if params:
                 ref += "(" + ", ".join(args) + ")"
             self.add_code_before[func_name] = code
