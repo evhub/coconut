@@ -1552,7 +1552,7 @@ def test_incremental_reuse_after_parse_error(incremental_compiles, monkeypatch):
         return ParserElement.packrat_cache_stats[1] - misses
 
     compile_coconut(code)
-    errors = error_diagnostics(code + "assert f0(1) = 2\n")
+    errors = error_diagnostics(code + "x = 1 = 2\n")
     assert errors and errors[0][0].startswith("parsing failed (possible cause"), errors
     parses_reusing = parses_in(code + "y = 1\n")
     use_incremental_parsing(False)  # (which empties the cache)

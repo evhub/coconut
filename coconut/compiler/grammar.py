@@ -148,6 +148,8 @@ from coconut.compiler.util import (
 from coconut.compiler.parse_errors import (
     misplaced_match_expr_else,
     match_expr_else_message,
+    match_expr_stmt_message,
+    assign_def_return_message,
     case_block_missing_def,
     strip_line,
     line_bounds,
@@ -1124,6 +1126,12 @@ def typedef_op_item_handle(loc, tokens):
 
 
 case_def_case_regex = lazy_regex(r"case[ \t]*\(")
+
+
+def match_expr_stmt_handle(original, loc, tokens):
+    """Raise the error for a statement where the result of a match expression's case has to be an expression."""
+    msg, stmt_loc, suggestion = match_expr_stmt_message(original, loc)
+    raise CoconutDeferredSyntaxError(msg, stmt_loc, suggestion=suggestion)
 
 
 def match_stmt_equals_case_handle(original, loc, tokens):
@@ -3428,14 +3436,14 @@ class Grammar(object):
                 - (
                     FollowedBy(final_match_expr_shape) + nested_match_expr
                     | match_expr_result
-                    | invalid_syntax(stmt, "match expression case expected expression as last statement")
+                    | attach(stmt, match_expr_stmt_handle, ignore_arguments=True)
                 )
                 - dedent.suppress(),
                 "block",
             )
             | labeled_group(nested_match_expr, "expr")
             | labeled_group(match_expr_result, "expr")
-            | invalid_syntax(simple_stmt, "match expression case expected expression but got statement instead")
+            | attach(simple_stmt, match_expr_stmt_handle, ignore_arguments=True)
         )
         match_expr_case = Group(
             keyword("case").suppress()
@@ -3477,8 +3485,7 @@ class Grammar(object):
         implicit_return = (
             invalid_syntax(
                 return_stmt,
-                "an assignment function returns its last expression without 'return' (leave off the 'return', or, to"
-                + " use 'return', define the function with 'def f(...):' instead)",
+                assign_def_return_message,
                 # (fixed by leaving off the 'return')
                 suggestion=("return ", ""),
             )

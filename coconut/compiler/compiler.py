@@ -7357,9 +7357,12 @@ if TYPE_CHECKING:
         with too few arguments."""
         if len(tokens) == 2 and all(re.match(r"\d[\d_]*\Z", func) for func in tokens):
             start, stop = tokens
+            if re.search(r"[\w)\]]\[\s*\Z", original[:loc], re.U):
+                instead = "for a slice, use ':', as in 'xs[" + start + ":" + stop + "]'"
+            else:
+                instead = "for the numbers from " + start + " to " + stop + ", use 'range(" + start + ", " + str(int(stop.replace("_", "")) + 1) + ")'"
             raise CoconutDeferredSyntaxError(
-                "'..' composes functions, so '" + start + ".." + stop + "' isn't a range (for the numbers from " + start + " to " + stop
-                + ", use 'range(" + start + ", " + str(int(stop.replace("_", "")) + 1) + ")')",
+                "'..' composes functions, so '" + start + ".." + stop + "' isn't a range (" + instead + ")",
                 loc,
                 re.escape(start) + r"[ \t]*\.\.[ \t]*" + re.escape(stop) + r"(?![\w.])",
             )

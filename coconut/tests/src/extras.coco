@@ -1540,10 +1540,10 @@ duplicate data field 'x' (line 1)
     assert_raises(-> parse_with_state("x = match y\n    case 1 = 2"), CoconutParseError, err_has="expected ':' (line 1)")
     assert_raises(-> parse_with_state("x = match y: case 1 = 2"), CoconutParseError)
     # match expression cases must end in an expression
-    assert_raises(-> parse_with_state("x = match y:\n    case 1 =\n        z = 2"), CoconutSyntaxError, err_has="match expression case expected expression as last statement")
-    assert_raises(-> parse_with_state("x = match y:\n    case 1 =\n        return 2"), CoconutSyntaxError, err_has="match expression case expected expression as last statement")
-    assert_raises(-> parse_with_state("def f(y) = match y:\n    case 1 = return 2"), CoconutSyntaxError, err_has="match expression case expected expression")
-    assert_raises(-> parse_with_state("def f(y) = match y:\n    case 1: return 2"), CoconutSyntaxError, err_has="match expression case expected expression")
+    assert_raises(-> parse_with_state("x = match y:\n    case 1 =\n        z = 2"), CoconutSyntaxError, err_has="the last line of a match expression's case has to be an expression, not an assignment (line 3)")
+    assert_raises(-> parse_with_state("x = match y:\n    case 1 =\n        return 2"), CoconutSyntaxError, err_has="the last line of a match expression's case doesn't need a 'return' (leave it off) (line 3)")
+    assert_raises(-> parse_with_state("def f(y) = match y:\n    case 1 = return 2"), CoconutSyntaxError, err_has="the result of a match expression's case doesn't need a 'return' (leave it off) (line 2)")
+    assert_raises(-> parse_with_state("def f(y) = match y:\n    case 1: return 2"), CoconutSyntaxError, err_has="the result of a match expression's case doesn't need a 'return' (leave it off) (line 2)")
     assert_raises(-> parse_with_state("x = match y:\n    else: 3"), CoconutParseError)
     assert_raises(-> parse_with_state("x = match y:\n    case 1 = 2\n    else: 3\n    case 2 = 4"), CoconutParseError)
     # a match statement's cases can't be written like a match expression's
@@ -1597,9 +1597,15 @@ duplicate data field 'x' (line 1)
         ("def f(x) = match x:\n    case 0 = y\n    where:\n        y = 1", 3),
         ("class A:\n    def f(self, x) = match x:\n        case 0 = y\n        where:  # comment\n            y = 1\n    z = 1", 4),
         ("def f(x) =\n    z = x\n    match z:\n        case 0 = y\nwhere:\n    y = 1", 5),
-        ("x = match z:\n    case 0 = y where:\n        y = 1", 2),
     ):
         assert_raises(-> parse_with_state(where_code), CoconutParseError, err_has=f"{match_where_err} (line {where_ln})")
+    # (and a case can't have its own)
+    case_where_err = (
+        "a match expression's case can't have a 'where:' of its own (put its statements before the result, in an indented block after the case's '=',"
+        + " or use a 'where:' for the whole match expression, which goes after its 'match' block, at the same indentation as the line with its 'match')"
+    )
+    assert_raises(-> parse_with_state("x = match z:\n    case 0 = y where:\n        y = 1"), CoconutParseError, err_has=case_where_err + " (line 2)")
+    assert_raises(-> parse_with_state("x = match z:\n    case 0 =\n        y where:\n            y = 1"), CoconutSyntaxError, err_has=case_where_err + " (line 3)")
     for where_code, where_ln in (
         ("match x:\n    case 0:\n        y\nwhere:\n    y = 1", 4),
         ("def f(x) =\n    if x:\n        y = 1\n    y\nwhere:\n    y = 1", 5),
@@ -1635,9 +1641,9 @@ duplicate data field 'x' (line 1)
     assert "return y" in parse_with_state("def f(y) =\n    match def g(z):\n        return z\n    y")
     assert "return a" in parse_with_state("def f(y) =\n    match [a, b] in y:\n        pass\n    a")
     for final_block_code, final_block_msg in (
-        ("def f(y) =\n    match y:\n        case 1 =\n            z = 2", "match expression case expected expression as last statement"),
-        ("def f(y) =\n    match y:\n        case 1 = return 2", "match expression case expected expression"),
-        ("def f(y) = match y:\n    case 1 = match y:\n        case 2 = z = 1", "match expression case expected expression but got statement instead (line 3)"),
+        ("def f(y) =\n    match y:\n        case 1 =\n            z = 2", "the last line of a match expression's case has to be an expression, not an assignment (line 4)"),
+        ("def f(y) =\n    match y:\n        case 1 = return 2", "the result of a match expression's case doesn't need a 'return' (leave it off) (line 3)"),
+        ("def f(y) = match y:\n    case 1 = match y:\n        case 2 = z = 1", "the result of a match expression's case has to be an expression, not an assignment (line 3)"),
         ("def f(y) = match y:\n    case 1 =\n        match y:\n            case 2 = 3\n        5", "'case <pattern> = <result>' is only for match expressions"),
         ("def f(y) =\n    match [a, b] in y:\n        a + b", "not a destructuring 'match <pattern> in <value>:' block (use 'def f(...):' with 'return')"),
         ("def f(y) =\n    match def g(z):\n        return z", "not a 'def' block (to return g, end with 'g' on a line of its own)"),
@@ -1862,6 +1868,295 @@ duplicate data field 'x' (line 1)
     assert "Unpack" not in parse_with_state("def f(*args: int): pass", "block")
     assert_raises(-> parse_with_state("def f(x: *Ts): pass", "block"), CoconutParseError)
 
+    return True
+
+
+def test_other_language_errors() -> bool:
+    """Test that errors for what other languages do differently say what to write instead."""
+    setup(line_numbers=False, target="3.8")
+    parse_block = parse_with_state$(?, "block")
+    for bad_code, expected_msg, suggestion in (
+        ("match x:\n    case (x: int, y): pass", "patterns can't have type annotations (use 'int(x)' to match an instance of 'int' and call it 'x') (line 2)", ("x: int", "int(x)")),
+        ("match x:\n    case Circle(r: float): pass", "patterns can't have type annotations (use 'float(r)' to match an instance of 'float' and call it 'r') (line 2)", ("r: float", "float(r)")),
+        ("y = match x:\n    case n: int = 1", "patterns can't have type annotations (use 'int(n)' to match an instance of 'int' and call it 'n') (line 2)", ("n: int", "int(n)")),
+        ("match x:\n    case x > 5: pass", "a pattern can't have a comparison in it (use a guard, as in 'case x if x > 5') (line 2)", None),
+        ("match x:\n    case > 5: pass", "a pattern can't have a comparison in it (use a guard, as in 'case n if n > 5') (line 2)", None),
+        ("match x:\n    case n == 0: pass", "a pattern can't have a comparison in it (use a guard, as in 'case n if n == 0') (line 2)", None),
+        ("match x:\n    case [n > 5, m]: pass", "a pattern can't have a comparison in it (use a guard, as in 'case <pattern> if n > ...') (line 2)", None),
+        ("match x:\n    case not None: pass", "a pattern can't have a 'not' in it (use a guard, as in 'case x if x is not None') (line 2)", None),
+        ("match x:\n    case x in [1, 2]: pass", "a pattern can't have a comparison in it (use a guard, as in 'case x if x in ...') (line 2)", None),
+        ("match x:\n    case Some(x) and x > 1: pass", "a pattern can't have a comparison in it (use a guard, as in 'case <pattern> if x > 1') (line 2)", None),
+        ("def f(x > 1) = x", "a pattern can't have a comparison in it (use a guard, as in 'def f(x if x > 1)') (line 1)", None),
+        ("case def f:\n    case(x > 1) = x", "a pattern can't have a comparison in it (use a guard, as in 'case(x if x > 1)') (line 2)", None),
+        ("match x:\n    case 1..5: pass", "a pattern can't be a range (use a guard, as in 'case n if 1 <= n <= 5') (line 2)", None),
+        ("match x:\n    case [x] ++ xs: pass", "use '+' instead of '++' in a pattern (as in '[first] + rest') (line 2)", ("++", "+")),
+        ("match x:\n    case (x:xs): pass", "use '[x] + xs' (or '[x] :: xs', for any iterable) instead of 'x:xs' to match the first item and the rest (line 2)", None),
+        ("y = match x:\n    case x:xs = x", "use '[x] + xs' (or '[x] :: xs', for any iterable) instead of 'x:xs' to match the first item and the rest (line 2)", None),
+        ("match x:\n    case [x, ...rest]: pass", "use '*rest' instead of '...rest' to match any number of items (line 2)", ("...rest", "*rest")),
+        ("match x:\n    case [x, ..]: pass", "use '*_' instead of '..' to match any number of items (line 2)", ("..", "*_")),
+        ("[x, ...rest] = xs", "use '*rest' instead of '...rest' to match any number of items (line 1)", ("...rest", "*rest")),
+        ("match x:\n    case Point { x, y }: pass", "a class pattern's arguments go in parentheses (as in 'Point(x, y)', or 'Point(x=1)' to match a field by name) (line 2)", None),
+        ("match x:\n    case { x, y }: pass", "a set pattern can only have constants in it (to match a dict, use '{\"x\": x, \"y\": y}') (line 2)", None),
+        ("match x:\n    case Point{x: a, y: b}: pass", "a class pattern's arguments go in parentheses (as in 'Point(x, y)', or 'Point(x=1)' to match a field by name) (line 2)", None),
+        ("match x:\n    case: pass", "expected a pattern after 'case' (use 'case _' to match anything) (line 2)", None),
+        ("match x:\n    case 1 { print(1) }", "blocks start with ':' and are indented, rather than being in '{...}' (line 2)", None),
+        ("match x:\n    case 1 then print(1)", "use ':' instead of 'then' after a case's pattern (line 2)", (" then", ":")),
+        ("y = match x:\n    case n = 1 if n > 0", "expected 'else' in conditional expression ('a if cond else b'), or, for a guard, put the 'if' before the '=' (as in 'case n if n > 0 = ...') (line 2)", None),
+        ("case def f:\n    case(x) = 1 if x > 0", "expected 'else' in conditional expression ('a if cond else b'), or, for a guard, put the 'if' before the '=' (as in 'case(n if n > 0) = ...') (line 2)", None),
+        ("def f(x) = 1 if x > 0", "expected 'else' in conditional expression ('a if cond else b'), or, for a guard, put the 'if' before the '=' (as in 'def f(n if n > 0) = ...') (line 1)", None),
+        ("match data D(x, y: str)", "the fields of a 'match data' are patterns, which can't have type annotations (use 'str(y)' to match an instance of 'str' and call it 'y'; for annotations that aren't checked at runtime, leave off the 'match') (line 1)", ("y: str", "str(y)")),
+        ("data D(int(x), y: str)", "a data type's fields are all patterns if one of them is, and patterns can't have type annotations (use 'str(y)' to match an instance of 'str' and call it 'y') (line 1)", ("y: str", "str(y)")),
+        ("data D([x], y: str)", "a data type's fields are all patterns if one of them is, and patterns can't have type annotations (use 'str(y)' to match an instance of 'str' and call it 'y') (line 1)", ("y: str", "str(y)")),
+        ("f = def (x): x + 1", "use '=>' instead of ':' after a statement lambda's parameters (as in 'def (x) => x + 1') (line 1)", ("def (x):", "def (x) =>")),
+        ("xs |> map$(def (x) = x + 1)", "use '=>' instead of '=' after a statement lambda's parameters (as in 'def (x) => x + 1') (line 1)", ("def (x) =", "def (x) =>")),
+        ("f = def g(x) = x", "a function in an expression can't have a name (use a statement lambda, as in 'def (x) => x + 1') (line 1)", None),
+        ("f(match (x, y) => x)", "a pattern-matching lambda is written with 'match def' (as in 'match def (x, y) => ...') (line 1)", ("match (x, y)", "match def (x, y)")),
+        ("f = match x => x", "a pattern-matching lambda is written with 'match def' (as in 'match def (x) => ...') (line 1)", ("match x", "match def (x)")),
+        ("f([x, y] => x)", "a lambda that pattern-matches its arguments has to be a statement lambda ('def ([x, y]) => ...') (line 1)", None),
+        ("f(fn (x) => x)", "use '(x) => ...' instead of 'fn (x) => ...' (line 1)", ("fn (x) =>", "(x) =>")),
+        ("f = fun (x, y) -> x + y", "use '(x, y) => ...' instead of 'fun (x, y) -> ...' (line 1)", ("fun (x, y) ->", "(x, y) =>")),
+        ("f = function(x) { return x }", "use '(x) => ...' instead of 'function (x) { ...' (or, for more than one statement, 'def (x) => ...; ...') (line 1)", None),
+        ("f = (x) => { return x }", "a lambda's body can't be a block in '{...}' (for a body with statements, use 'def (x) => ...; ...') (line 1)", None),
+        ("def f(x) = { return x }", "a function's body can't be in '{...}' (use 'def f(...):' with an indented block after it) (line 1)", None),
+        ("xs |> map$(x => x.y = 1)", "only statement lambdas can have statements like 'x.y = ...' in their body (as in 'def (x) => x.y = ...; ...', with a ';' after each statement but the last) (line 1)", ("x =>", "def (x) =>")),
+        ("xs |> map$(x => x[0] = 1)", "only statement lambdas can have statements like 'x[0] = ...' in their body (as in 'def (x) => x[0] = ...; ...', with a ';' after each statement but the last) (line 1)", ("x =>", "def (x) =>")),
+        ("def f(x) = y = x", "an assignment function's body has to be an expression, not an assignment (for statements, use 'def f(...):' instead) (line 1)", None),
+        ("def set(self, x) = self.x = x", "an assignment function's body has to be an expression, not an assignment (for statements, use 'def f(...):' instead) (line 1)", None),
+        ("case def f:\n    case(x) = a; b", "the body of a case with an '=' can only be one expression when it's on the same line (for several statements, put them in an indented block after the '=') (line 2)", None),
+        ("y = match x:\n    case 1 = a; b", "the result of a match expression's case has to be an expression, not several statements separated by ';' (put the others before it, in an indented block after the '=') (line 2)", None),
+        ('y = match x with\n    case 1 = "a"', "use 'match x:' with indented 'case <pattern> = <result>' lines instead of 'match ... with' (line 1)", ("match x with", "match x:")),
+        ('y = case x of\n    case 1 = "a"', "use 'match x:' with indented 'case <pattern> = <result>' lines instead of 'case ... of' (line 1)", ("case x of", "match x:")),
+        ('y = match x {\n    1 => "a",\n}', "use 'match x:' with indented 'case <pattern> = <result>' lines instead of 'match ... {' (line 1)", None),
+        ('y = x match {\n    case 1 => "a"\n}', "use 'match x:' with indented 'case <pattern> = <result>' lines instead of '... match {' (line 1)", None),
+        ("x match:\n    case 1: pass", "use 'match x:' with indented 'case <pattern>:' blocks instead of '... match:' (line 1)", ("x match:", "match x:")),
+        ("y = x match:\n    case 1 = 2", "use 'match x:' with indented 'case <pattern> = <result>' lines instead of '... match:' (line 1)", ("x match:", "match x:")),
+        ("y = switch x:\n    case 1 = 2", "use 'match x:' with indented 'case <pattern> = <result>' lines instead of 'switch ... :' (line 1)", ("switch x:", "match x:")),
+        ('y = case x:\n    case 1 = "a"', "use 'match x:' with indented 'case <pattern> = <result>' lines instead of 'case ... :' (line 1)", ("case x:", "match x:")),
+        ('y = match x: case 1 = "a"', "each 'case' of a 'match' goes on its own line, in the indented block after 'match ...:' (line 1)", None),
+        ("match x: case 1: pass", "each 'case' of a 'match' goes on its own line, in the indented block after 'match ...:' (line 1)", None),
+        ("y = if x { 1 } else { 2 }", "a conditional expression looks like 'if cond then a else b' or 'a if cond else b', without any '{...}' (line 1)", None),
+        ("y = if a {\n    1\n} else {\n    2\n}", "a conditional expression looks like 'if cond then a else b' or 'a if cond else b', without any '{...}' (line 1)", None),
+        ("x = if a then b elif c then d else e", "use 'else if' instead of 'elif' in a conditional expression (line 1)", ("elif", "else if")),
+        ("if x: return 1 else return 2", "'else' has to start a new line, at the same indentation as the block it continues, and have a ':' after it (line 1)", None),
+        ("if x: pass\nelse y: pass", "an 'else' can't have a condition (use 'elif <cond>:' instead) (line 2)", ("else", "elif")),
+        ("if x > 0 then:\n    print(x)", "use ':' instead of 'then' after the condition of an 'if' statement (line 1)", (" then:", ":")),
+        ("if x > 0 then print(x)", "use ':' instead of 'then' after the condition of an 'if' statement (or, for a conditional expression, add an 'else', as in 'if cond then a else b') (line 1)", (" then", ":")),
+        ("while x > 0 do\n    x -= 1", "use ':' instead of 'do' after the header of a 'while' loop (line 1)", (" do", ":")),
+        ("for x in xs do print(x)", "use ':' instead of 'do' after the header of a 'for' loop (line 1)", (" do", ":")),
+        ("static def f(x) = x", "'static' can't go before 'def' (line 1)", ("static def", "def")),
+        ("public class A:\n    pass", "'public' can't go before 'class' (line 1)", ("public class", "class")),
+        ("@property def x(self) = 1", "a decorator goes on its own line, before the line with the 'def' (line 1)", None),
+        ("def f x y = x + y", "a function's parameters go in parentheses after its name (as in 'def f(x, y)') (line 1)", ("def f x y", "def f(x, y)")),
+        ("def f x = x", "a function's parameters go in parentheses after its name (as in 'def f(x)') (line 1)", ("def f x", "def f(x)")),
+        ("def f<T>(x: T) -> T = x", "type parameters go in '[...]' rather than '<...>' (as in 'f[T]') (line 1)", ("f<T>", "f[T]")),
+        ("class Foo<T>:\n    pass", "type parameters go in '[...]' rather than '<...>' (as in 'Foo[T]') (line 1)", ("Foo<T>", "Foo[T]")),
+        ("data Tree<T>(value: T)", "type parameters go in '[...]' rather than '<...>' (as in 'Tree[T]') (line 1)", ("Tree<T>", "Tree[T]")),
+        ("x: List<int> = [1]", "the arguments of a type go in '[...]' rather than '<...>' (as in 'List[int]') (line 1)", ("List<int>", "List[int]")),
+        ("def f(x: List<List<int>>) = x", "the arguments of a type go in '[...]' rather than '<...>' (as in 'List[List[int]]') (line 1)", ("List<List<int>>", "List[List[int]]")),
+        ("def f(int x) = x", "a parameter's type goes after its name (as in 'x: int') (line 1)", ("int x", "x: int")),
+        ("def f(int x, y) = x", "a parameter's type goes after its name (as in 'x: int') (line 1)", ("int x", "x: int")),
+        ("case def f:\n    case(int x) = x", "use 'int(x)' to match an instance of 'int' and call it 'x' (line 2)", ("int x", "int(x)")),
+        ("match def f(int x) = x", "use 'int(x)' to match an instance of 'int' and call it 'x' (line 1)", ("int x", "int(x)")),
+        ("data Point(int x, y)", "a field's type goes after its name (as in 'x: int') (line 1)", ("int x", "x: int")),
+        ("def f(...args) = args", "use '*args' instead of '...args' for any number of arguments (line 1)", ("...args", "*args")),
+        ("def f(...) = 1", "use '*args' instead of '...' for any number of arguments (line 1)", ("...", "*args")),
+        ("def f(g: int => int) = g", "the type of a function uses '->' rather than '=>' (as in 'int -> str') (line 1)", ("=>", "->")),
+        ("x: int => int = f", "the type of a function uses '->' rather than '=>' (as in 'int -> str') (line 1)", ("=>", "->")),
+        ("type F = (int) => int", "the type of a function uses '->' rather than '=>' (as in 'int -> str') (line 1)", ("=>", "->")),
+        ("def f(x) => int:\n    return x", "use '->' instead of '=>' before a function's return type (as in 'def f(...) -> int:') (line 1)", None),
+        ("def f(x: int): int:\n    return x", "use '->' instead of ':' before a function's return type (as in 'def f(...) -> int:') (line 1)", None),
+        ("case def f:\n    type(int) => int\n    case(0) = 1", "use '->' instead of '=>' before the return type of a type signature (as in 'type(...) -> <type>') (line 2)", ("=>", "->")),
+        ("case def f:\n    type int -> int\n    case(0) = 1", "a type signature in a 'case def' is written as 'type(...) -> <type>', with its parameters in parentheses (line 2)", None),
+        ("let f x = x + 1", "functions are defined with 'def' (as in 'def f(x) = ...') (line 1)", ("let f x", "def f(x)")),
+        ("let f x y = x + y", "functions are defined with 'def' (as in 'def f(x, y) = ...') (line 1)", ("let f x y", "def f(x, y)")),
+        ("let f(x) =\n    x + 1", "functions are defined with 'def' (as in 'def f(x) = ...') (line 1)", ("let f(x)", "def f(x)")),
+        ("let Some(x) = y", "variables don't need declaring, so, to match a pattern, leave off the 'let' (to define a function, use 'def' instead) (line 1)", None),
+        ("x = let y = 1 in y", "use 'where:' instead of 'let ... in ...' (as in 'x = y + 1 where:', followed by an indented block with 'y = 1') (line 1)", None),
+        ("data Point(x, y)(Base)", "a data type's base classes go after 'from' (as in 'data Point(...) from Base') (line 1)", None),
+        ("data Point(x, y) < Base", "a data type's base classes go after 'from' (as in 'data Point(...) from Base') (line 1)", ("<", "from")),
+        ("class A extends B:\n    pass", "a class's base classes go in parentheses after its name (as in 'class A(B)') (line 1)", None),
+        ("class A implements B, C:\n    pass", "a class's base classes go in parentheses after its name (as in 'class A(B)') (line 1)", None),
+        ("data class Point(x, y)", "use 'data' instead of 'data class' (as in 'data Point(x, y)') (line 1)", ("data class", "data")),
+        ("case class Point(x, y)", "use 'data' instead of 'case class' (as in 'data Point(x, y)') (line 1)", ("case class", "data")),
+        ("struct Point(x, y)", "use 'data' instead of 'struct' (as in 'data Point(x, y)') (line 1)", ("struct", "data")),
+        ("struct Point:\n    x: int", "use 'data' instead of 'struct' (as in 'data Point(x, y)') (line 1)", None),
+        ("enum Shape:\n    Circle(r)", "use 'union' instead of 'enum' (as in 'union Shape:' with a 'data Variant(fields)' line for each variant; for an enumeration of constants, use a class that inherits from 'enum.Enum') (line 1)", None),
+        ("trait Shape:\n    pass", "use 'class' instead of 'trait' (as in 'class Shape:') (line 1)", ("trait", "class")),
+        ("data Point { x: int, y: int }", "a data type's fields go in parentheses after its name, as in 'data Point(x, y)' (line 1)", None),
+        ("type Shape = Circle(r: float) | Square(s: float)", "for a data type with several variants, use 'union Shape:' with a 'data Variant(fields)' line for each one, instead of 'type Shape = ... | ...' (line 1)", None),
+        ("type Shape =\n    | Circle(r: float)\n    | Square(s: float)", "for a data type with several variants, use 'union Shape:' with a 'data Variant(fields)' line for each one, instead of 'type Shape = ... | ...' (line 1)", None),
+        ("union Shape = Circle(r) | Square(s)", "for a data type with several variants, use 'union Shape:' with a 'data Variant(fields)' line for each one, instead of 'union Shape = ... | ...' (line 1)", None),
+        ("union Shape(Circle, Square)", "a union's variants go in an indented block after 'union Shape:' (as 'data Variant(fields)' lines); for a type with only one variant, use 'data Shape(...)' instead (line 1)", None),
+        ("union Shape { data Circle(r) }", "a union's variants go in an indented block after 'union Shape:' (as 'data Variant(fields)' lines) (line 1)", None),
+        ("data Maybe a = Just a | Nothing", "for a data type with several variants, use 'union Maybe:' with a 'data Variant(fields)' line for each one, instead of 'data Maybe = ... | ...' (line 1)", None),
+        ("union Shape extends Base:\n    data Circle(r)", "a union's base classes go after 'from' (as in 'union Shape from Base') (line 1)", ("extends", "from")),
+        ("union Shape:\n    | Circle(r)\n    | Square(s)", "each of a union's variants goes on its own line, as 'data Variant(fields)', without any '|' (line 2)", None),
+        ("union Shape:\n    data Circle(r),\n    data Square(s)", "each of a union's variants goes on its own line, as 'data Variant(fields)', without any ',' (line 2)", None),
+        ("union Shape:\n    data Circle(r)\nwith:\n    def area(self) = 1", "the 'with:' of a union goes in its block, at the same indentation as its variants (line 3)", None),
+        ("union Shape:\n    data Circle(r)\n    with\n        def area(self) = 1", "expected ':' after 'with' (line 3)", ("with", "with:")),
+        ("union Shape:\n    Circle(r: float)", "expected 'data' before 'Circle' to define a variant of the union (line 2)", ("Circle(", "data Circle(")),
+        ("def match f(x) = x", "'match' goes before 'def' (as in 'match def f(...)') (line 1)", ("def match", "match def")),
+        ("def addpattern f(0) = 1", "'addpattern' goes before 'def' (as in 'addpattern def f(...)') (line 1)", ("def addpattern", "addpattern def")),
+        ("def case f:\n    case(0) = 1", "'case' goes before 'def' (as in 'case def f:') (line 1)", ("def case", "case def")),
+        ("def match f([x] + xs):\n    return x", "'match' goes before 'def' (as in 'match def f(...)') (line 1)", ("def match", "match def")),
+        ("f(a: 1)", "keyword arguments use '=' rather than ':' (as in 'f(a=1)') (line 1)", ("a:", "a=")),
+        ("f$(a: 1)", "keyword arguments use '=' rather than ':' (as in 'f$(a=1)') (line 1)", ("a:", "a=")),
+        ("Point(x: 1, y=2)", "keyword arguments use '=' rather than ':' (as in 'Point(x=1)') (line 1)", ("x:", "x=")),
+        ("xs |> map$(x: x + 1)", "expected '=>' rather than ':' after a lambda's parameters (as in 'x => x + 1') (line 1)", None),
+        ("xs |> map$(x y => x + y)", "a lambda with more than one parameter needs parentheses and commas (as in '(x, y) => ...'), and a lambda that's an argument has to be in parentheses (as in 'x(y => ...)') (line 1)", None),
+        ("xs |> map x => x", "a lambda that's an argument has to be in parentheses (as in 'map$(x => ...)') (line 1)", None),
+        ("f = f x => x", "a lambda with more than one parameter needs parentheses and commas (as in '(f, x) => ...'), and a lambda that's an argument has to be in parentheses (as in 'f(x => ...)') (line 1)", None),
+        ("x in not y", "use 'not in' instead of 'in not' (line 1)", ("in not", "not in")),
+        ("if x is not in y: pass", "use 'not in' instead of 'is not in' (line 1)", ("is not in", "not in")),
+        ("x = [k, v for k, v in xs]", "a comprehension can only have one thing before its 'for' (to make tuples, use parentheses, as in '(k, v) for ...') (line 1)", ("k, v", "(k, v)")),
+        ("x = [x * 2 for x <- xs]", "use 'in' instead of '<-' after 'for' (as in 'for x in xs') (line 1)", ("<-", "in")),
+        ("for x <- xs: print(x)", "use 'in' instead of '<-' after 'for' (as in 'for x in xs') (line 1)", ("<-", "in")),
+        ("for x in xs if x > 0: pass", "a 'for' loop can't have an 'if' in its header (put an 'if' statement in the loop, or loop over a comprehension, as in 'for x in [x for x in xs if x > 0]:') (line 1)", None),
+        ("unless x: pass", "use 'if not ...:' instead of 'unless ...:' (line 1)", ("unless x", "if not x")),
+        ("until x: pass", "use 'while not ...:' instead of 'until ...:' (line 1)", ("until x", "while not x")),
+        ("if x: pass\nelseif y: pass", "use 'elif' instead of 'elseif' (line 2)", ("elseif", "elif")),
+        ("if let Some(x) = y: pass", "to check whether a value matches a pattern, use '<value> matches <pattern>' (or, to also use the names in the pattern, 'match <pattern> in <value>:') (line 1)", None),
+        ("if y match Some(x): pass", "to check whether a value matches a pattern, use '<value> matches <pattern>' (or, to also use the names in the pattern, 'match <pattern> in <value>:') (line 1)", None),
+        ("x = (|1, 2, 3)", "expected '|)' to end the lazy list that starts with '(|' (line 1)", (")", "|)")),
+        ("def f(x) =\n    return match x:\n        case 1 = 2", "an assignment function returns its last expression without 'return' (leave off the 'return', or, to use 'return', define the function with 'def f(...):' instead) (line 2)", ("return", "")),
+        ("def f(x) =\n    y = match x:\n        case 1 = 2", "an assignment function has to end with an expression for it to return, not an assignment (to return y, end with 'y' on a line of its own) (line 2)", None),
+        ("def f(x) =\n    y = a where:\n        a = 1", "an assignment function has to end with an expression for it to return, not an assignment (to return y, end with 'y' on a line of its own) (line 2)", None),
+        ("def f(x) =\n    union A:\n        data B()", "an assignment function has to end with an expression for it to return, not a 'union' block (to return A, end with 'A' on a line of its own) (line 2)", None),
+        ("def f(x) =\n    async with y:\n        pass", "an assignment function has to end with an expression for it to return, not a 'with' block (use 'def f(...):' with 'return') (line 2)", None),
+        ("def f(x) = match x:\n    case 1 = return a", "the result of a match expression's case doesn't need a 'return' (leave it off) (line 2)", ("return ", "")),
+        ("def f(x) = match x:\n    case 1 =\n        return a", "the last line of a match expression's case doesn't need a 'return' (leave it off) (line 3)", ("return ", "")),
+        ("def f(x) = match x:\n    case 1 =\n        y = a", "the last line of a match expression's case has to be an expression, not an assignment (line 3)", None),
+        ("def f(x):\n    return match x:\n        case 1 = raise ValueError()", "the result of a match expression's case has to be an expression, not a 'raise' statement (use '(raise)(...)', which raises its argument, instead) (line 3)", None),
+        ("def f(x) = match x:\n    case 1 =\n        if x: 1\n        else: 2", "the last line of a match expression's case has to be an expression, not an 'if' statement (use a conditional expression, as in 'if cond then a else b') (line 3)", None),
+        ("y = match x:\n    case 1 =\n        a; b", "the last line of a match expression's case has to be an expression, not several statements separated by ';' (line 3)", None),
+        ("def f(x) = yield x", "a 'yield' has to be in parentheses here (as in '(yield x)') (line 1)", None),
+        ("final def f(x) = x", "'final' goes after 'def' (as in 'def final f(...)') (line 1)", ("final def", "def final")),
+        ("assert x = 1", "use '==' to check for equality in an 'assert' (line 1)", ("=", "==")),
+        ('assert f(x) = 1, "msg"', "use '==' to check for equality in an 'assert' (line 1)", ("=", "==")),
+        ("p2 = { ...p, x: 1 }", "use '**' instead of '...' to include the items of another dict (as in '**p') (line 1)", None),
+        ("p2 = p with x=1", "to get a copy of something with a field changed, use an update section (as in 'p |> (.x = 1)') (line 1)", None),
+        ("p2 = { p with x = 1 }", "to get a copy of something with a field changed, use an update section (as in 'p |> (.x = 1)') (line 1)", None),
+        ("data P(x, y)\np = P { x, y }", "the arguments of a call go in parentheses rather than '{...}' (as in 'P(...)') (line 2)", None),
+        ("{ x, y } = p", "a set pattern can only have constants in it (to match a dict, use '{\"x\": x, \"y\": y}') (line 1)", None),
+        ("xs |> map { x => x }", "the arguments of a call go in parentheses rather than '{...}' (as in 'map$(...)') (line 1)", None),
+        ("p = Point{x: 1}", "the arguments of a call go in parentheses rather than '{...}' (as in 'Point(...)') (line 1)", None),
+        ("match x:\n    case n when n > 0: pass", "use 'if' instead of 'when' for a case's guard (as in 'case n if n > 0:') (line 2)", ("when", "if")),
+        ("match x:\n    case Point(x, y) when x > y: pass", "use 'if' instead of 'when' for a case's guard (as in 'case n if n > 0:') (line 2)", ("when", "if")),
+        ("y = match x:\n    case n where n > 0 = 1", "use 'if' instead of 'where' for a case's guard (as in 'case n if n > 0 = <result>') (line 2)", ("where", "if")),
+        ("match x:\n    case Some x: pass", "use 'Some() as x' to match an instance of 'Some' and call it 'x' (or 'Some(x)' to match its first field) (line 2)", ("Some x", "Some() as x")),
+        ("match x:\n    case int n: pass", "use 'int(n)' to match an instance of 'int' and call it 'n' (line 2)", ("int n", "int(n)")),
+        ("y = match x:\n    case Cons x xs = x", "a class pattern's arguments go in parentheses (as in 'Cons(x, xs)') (line 2)", ("Cons x xs", "Cons(x, xs)")),
+        ("match x:\n    case 1 && y: pass", "use 'and' instead of '&&' (line 2)", ("&&", "and")),
+        ("f = \\x y -> x + y", "a lambda with more than one parameter needs parentheses and commas (as in '(x, y) => ...') (line 1)", None),
+        ("f = def x, y => x + y", "a statement lambda with more than one parameter needs parentheses around them (as in 'def (x, y) => ...') (line 1)", ("def x, y", "def (x, y)")),
+        ("f = async (x) => await x", "an async lambda is written with 'async def' (as in 'async def (x) => ...') (line 1)", ("async (x)", "async def (x)")),
+        ("f = (x: int): int => x", "a lambda with type annotations has to be a statement lambda ('def (x: int) => ...') (line 1)", None),
+        ("def add(x)(y) = x + y", "a function can only have one set of parameters (to call it with only some of them, use partial application, as in 'add$(1)') (line 1)", None),
+        ("def f(x) = if x > 0 then 1", "expected 'else' after 'if ... then ...' (a conditional expression looks like 'if cond then a else b') (line 1)", None),
+        ("def f(x) = y + x\n    where y = 1", "'where' goes at the end of the line with the statement it's for, with a ':' and an indented block after it (as in 'x = y + 1 where:' followed by 'y = 1') (line 2)", None),
+        ("data Point(x, y) {\n    def f(self) = 1\n}", "blocks start with ':' and are indented, rather than being in '{...}' (line 1)", None),
+        ("data Tree:\n    | Leaf\n    | Node(l, r)", "for a data type with several variants, use 'union Tree:' with a 'data Variant(fields)' line for each one, instead of 'data Tree:' with '| ...' lines (line 1)", None),
+        ("for (x in xs) { print(x) }", "remove the parentheses around the 'for' loop's header ('for x in xs:') (line 1)", None),
+        ("match def f:\n    case(0) = 1", "expected 'case' rather than 'match' before 'def' (a function made of 'case(...) = ...' lines looks like 'case def f:') (line 1)", ("match def", "case def")),
+        ("def match final f(x) = x", "'match' goes before 'def' (as in 'match def final f(...)') (line 1)", ("def match", "match def")),
+        ("x = 1\nprint f(x)", "expected '(' after 'print'", None),
+        ("match x:\n    case Point(x, y==2): pass", "use '=' instead of '==' to match a field by name (as in 'Point(y=1)') (line 2)", ("==", "=")),
+        ("def f(x, y==1) = x", "use '=' instead of '==' for a parameter's default value (or, to check a parameter, use a guard, as in 'def f(n if n == 0)') (line 1)", ("==", "=")),
+        ("case def f:\n    case(x) == x", "use '=' instead of '==' after a 'case def' case's patterns ('case(<patterns>) = <result>') (line 2)", ("==", "=")),
+        ("xs.map { x => x + 1 }", "the arguments of a call go in parentheses rather than '{...}' (as in 'xs.map(...)') (line 1)", None),
+    ):
+        try:
+            parse_block(bad_code)
+        except CoconutSyntaxError as err:
+            assert expected_msg in str(err), (bad_code, str(err))
+            assert err.suggestion == suggestion, (bad_code, err.suggestion)
+        else:
+            assert False, bad_code
+        # (and what's suggested compiles)
+        if suggestion is not None:
+            assert suggestion[0] in bad_code, (bad_code, suggestion)
+            assert parse_block(bad_code.replace(suggestion[0], suggestion[1], 1)), bad_code
+    # (pointing at what's wrong)
+    for bad_code, bad_line, bad_col in (
+        ("match x:\n    case Some(x) and x > 1: pass", 2, 23),
+        ("match x:\n    case [y, ...rest]: pass", 2, 13),
+        ("xs |> map$(def (x) = x + 1)", 1, 19),
+        ("def f(g: int => int) = g", 1, 13),
+        ("def match f(x) = x", 1, 4),
+        ("x: List<int> = [1]", 1, 7),
+        ("data Point(x, y) < Base", 1, 17),
+        ("z = x + f(a: 1)", 1, 11),
+        ("z = [x * 2 for x <- xs]", 1, 17),
+        ("if x > 0 then:\n    print(x)", 1, 9),
+        ("y = x match:\n    case 1 = 2", 1, 4),
+        ("def f(x) = 1 if x > 0", 1, 13),
+        ("def f(x) = match x:\n    case 1 =\n        y = a", 3, 8),
+        ("def f(x) = match x:\n    case 1 = a where:\n        a = 1", 2, 15),
+        ("def f(x) =\n    y = 1\n\n\nz = 2", 2, 9),
+        ("match x:\n    case n when n > 0: pass", 2, 11),
+    ):
+        try:
+            parse_block(bad_code)
+        except CoconutSyntaxError as err:
+            assert err.location is not None and err.location[:2] == (bad_line - 1, bad_col), (bad_code, err, err.location)
+        else:
+            assert False, bad_code
+    # (but not where something else is wrong)
+    for bad_code, expected_msg in (
+        ("match x:\n    case [x for x in y]: pass", "a comprehension can't be used as a pattern"),
+        ("match x:\n    case {x: 1}: pass", "a dict pattern's keys can't be plain names like 'x'"),
+        ("data Shape:\n    case Circle(r: float)", "expected 'union' rather than 'data' to define a type whose variants are in its block"),
+        ("assert x and {A, B} === 2", "use '==' (or 'is') instead of '==='"),
+        ("assert reduce((..), fs) === 4", "use '==' (or 'is') instead of '==='"),
+        ("def f(x) =\n    with y:\n        assert x <\n    1", "expected an expression after '<' (line 3)"),
+        ("def f(x):\n    assert x <\n", "expected an expression after '<' (line 2)"),
+        ("xs |> filter$(> 5)", "for an operator section, use '(. > ...)'"),
+        ("x = [..f]", "expected an expression before '..'"),
+        ("func[T](x: T) -> T:\n    pass", "expected 'def' before 'func'"),
+        ("if x: pass\nelse if y: pass", "use 'elif' instead of 'else if'"),
+        ("def f(x, y z) = x", "expected ',' between parameters"),
+        ("def f(Q(n), *[*_; ==n]) = n", "parsing failed"),
+        ("x:: Tuple[int, ...] = y", "parsing failed"),
+        ("y = x == False{: 1}", "parsing failed"),
+        ("match data P(int)( as x)", "parsing failed"),
+        ("def f(int)( as x) = x", "parsing failed"),
+        ("match def f(n ==n) = n", "parsing failed"),
+        ("x = f(1) if y = 2 else 3", "possible cause: misplaced assignment"),
+        ("x = f$(n None => n)", "parsing failed"),
+        ("y = match x:\n    case _ tag = 1", "expected ',' between patterns"),
+        ("union A:\n    data B()\n    with:\n        x = 1\nwith:\n    pass", "expected an expression after 'with'"),
+        ("x = f(if a then b)", "expected 'else' after 'if ... then ...'"),
+        ("x = if a then b +", "expected an expression after '+'"),
+        ("x = {a: 1, b}", "a '{...}' literal can't mix 'key: value' items and plain items"),
+    ):
+        assert_raises(-> parse_block(bad_code), CoconutParseError, err_has=expected_msg)
+    # (or where nothing is)
+    for good_code in (
+        "struct(x)",
+        "record = enum = trait = 1",
+        "let = 1; let(x); let.x = 1",
+        "match x:\n    case class Point(x, y):\n        pass",
+        "match x:\n    case {1, 2}: pass",
+        "match x:\n    case ==y or None: pass",
+        "match x:\n    case (. > 5) -> True: pass",
+        "match x:\n    case x if x in (1, 2): pass",
+        "match x:\n    case when: pass",
+        "match x:\n    case Point(x, y) as when: pass",
+        "x = y where:\n    y = 1",
+        "case(x)",
+        "match(x)",
+        "def let(x, final) = x",
+        "x = if a then b else if c then d else e",
+        "x = f if y else z",
+        "[x, *rest] = xs",
+        "x: int -> int = f",
+        "data D(x: int -> int, *xs)",
+        "xs[f..g]",
+        "xs[...]",
+        "f(...xs)",
+        "with f as g: pass",
+    ):
+        assert parse_block(good_code), good_code
     return True
 
 
@@ -8515,6 +8810,7 @@ def test_extras() -> bool:
     print(".")  # ditto
     if not SKIP_API_TESTS:
         assert test_api() is True  # ....
+        assert test_other_language_errors() is True
         assert test_annotation_typing_forms() is True
     assert test_doctest() is True
     assert test_interpreter_input() is True
