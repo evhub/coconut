@@ -1310,6 +1310,7 @@ class Expected(_t.Tuple[_t.Optional[_Tco], _t.Optional[BaseException]], _t.Gener
 _coconut_Expected = Expected
 
 
+@_t.overload
 def safe_call(_func: _t.Callable[_P, _T], /, *args: _P.args, **kwargs: _P.kwargs) -> Expected[_T]:
     """safe_call is a version of call that catches any Exceptions and
     returns an Expected containing either the result or the error.
@@ -1322,6 +1323,26 @@ def safe_call(_func: _t.Callable[_P, _T], /, *args: _P.args, **kwargs: _P.kwargs
                 return Expected(error=err)
     """
     ...
+# (as for call above; MyPy can also only partially apply safe_call to a function with these)
+# (their ... goes on its own line since jedi before 0.18, which the language server uses below Python 3.9, reads a one-line
+#  def f(x, /) -> Name[T]: ... as the annotated assignment Name[T]: ..., which breaks its completions)
+@_t.overload
+def safe_call(_func: _t.Callable[[_T1], _T], _x: _T1, /) -> Expected[_T]:
+    ...
+@_t.overload
+def safe_call(_func: _t.Callable[[_T1, _T2], _T], _x: _T1, _y: _T2, /) -> Expected[_T]:
+    ...
+@_t.overload
+def safe_call(_func: _t.Callable[[_T1, _T2, _T3], _T], _x: _T1, _y: _T2, _z: _T3, /) -> Expected[_T]:
+    ...
+@_t.overload
+def safe_call(_func: _t.Callable[[], _T], /) -> Expected[_T]:
+    ...
+# (and Pyright can't use any of those when _func is an operator section, which is overloaded)
+if not MYPY:
+    @_t.overload
+    def safe_call(_func: _coconut_section, _x: _t.Any, /) -> Expected[_t.Any]:
+        ...
 
 
 # based on call above, but only supports positional arguments (and allows coefficients)
@@ -1902,7 +1923,7 @@ class _coconut_scan_partial(_coconut_partial_of_func[_Tco]):
 
 # (the _coconut_ prefix on these parameters keeps user code from passing them by keyword, rather than /, since jedi before
 #  0.18, which the language server uses below Python 3.9, parses stubs as Python 3.7, without /, so it reads a one-line
-#  module-level def f(x, /) -> Name[T]: ... as the annotated assignment Name[T]: ..., which breaks its completions)
+#  def f(x, /) -> Name[T]: ... as the annotated assignment Name[T]: ..., which breaks its completions)
 @_t.overload
 def _coconut_builtin_partial(_coconut_func: _t.Type[map[_t.Any]], _coconut_function: _T) -> _coconut_map_partial[_T]: ...  # type: ignore[overload-overlap]
 @_t.overload

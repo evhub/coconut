@@ -1121,6 +1121,14 @@ def expected_typing_test() -> bool:
         assert_type(good.result_or("s"), Union[int, str])
         assert_type(safe_call(safe_div, 1, 0), Expected[float])
         assert_type(safe_call(int, "11", base=2), Expected[int])
+        # (a partial application of safe_call is a function of however many arguments, for and_then or map)
+        shown_exp: Expected[str] = good.and_then(safe_call$(show))
+        inc_exp: Expected[int] = good.and_then(safe_call$(.+1))
+        div_exp: Expected[float] = good.and_then(safe_call$(safe_div, 1))
+        parsed_exp: Expected[int] = Expected("1").and_then(safe_call$(int))
+        parsed_exps: List[Expected[int]] = ["1", "a"] |> map$(safe_call$(int)) |> list
+        safe_call_func2: (int -> int, int) -> Expected[int] = safe_call
+        safe_call_func1: (() -> int) -> Expected[int] = safe_call
         # Expected is covariant, and Expected(error=...) works as any Expected
         float_exp: Expected[float] = good
         int_exp: Expected[int] = bad
@@ -1133,7 +1141,7 @@ def expected_typing_test() -> bool:
         good.expect_error(ValueError())  # type: ignore[arg-type]
         good.handle(ValueError, to_upper)  # type: ignore[arg-type]
         str_exp: Expected[str] = good  # type: ignore[assignment]
-        safe_call(safe_div, 1)  # type: ignore[call-arg]
+        safe_call(safe_div, 1)  # type: ignore[arg-type]
         safe_call(safe_div, 1, "0")  # type: ignore[arg-type]
         def unwrap_err() -> None:
             assert_type(bad.unwrap(), NoReturn)
@@ -1153,6 +1161,8 @@ def expected_typing_test() -> bool:
     assert bad.result_or("default") == "default"
     assert safe_call(safe_div, 1, 0).error `isinstance` ZeroDivisionError
     assert safe_call(int, "11", base=2) == Expected(3)
+    assert good.and_then(safe_call$(show)) == Expected("1")
+    assert Expected("a").and_then(safe_call$(int)).error `isinstance` ValueError
     return True
 
 
