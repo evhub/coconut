@@ -9926,6 +9926,49 @@ xs = [_coconut.Annotated['t', _coconut_type_expr_0, t] for t in (int, str)]
         exec(parse("class C:\n    both = [(:type (+) &: (-)) for _ in (1,)]\n    both_and_t = [type (t; (+) &: (-)) for t in (int,)]\n", "exec"), class_types_vars)
         for add_sub in (class_types_vars["C"].both[0].__value__, class_types_vars["C"].both_and_t[0].__value__.__args__[1]):
             assert [base.__name__ for base in add_sub.__bases__[:2]] == ["_coconut_SupportsAdd", "_coconut_SupportsMinus"], add_sub.__bases__
+        # annotations that use &: can be evaluated when compiled for older Pythons too, where they're in strings (or, for the
+        #  universal target, in type comments, which only leaves those of variables and fields)
+        for intersect_target in (None, "3", "3.6", "sys"):
+            setup(line_numbers=False, target=intersect_target)
+            intersect_vars: dict = {"__name__": "intersect_mod"}
+            # (without dont_inherit, this code's own "from __future__ import annotations" would apply to it too)
+            exec(compile(parse("""
+from typing import Protocol
+class X(Protocol):
+    x: int
+class Y(Protocol):
+    y: int
+def f(xy: X &: Y, *args: X &: Y) -> X &: Y = xy
+class A:
+    xy: X &: Y
+    def g(self, xy: X &: Y): pass
+data D(xy: X &: Y)
+def make():
+    def f(xy: X &: Y): pass
+    class A:
+        xy: X &: Y
+        def g(self, xy: X &: Y): pass
+    data D(xy: X &: Y)
+    return f, A, A.g, D
+annotated = (f, A, A.g, D) + make()
+            """, "exec"), "<intersect>", "exec", dont_inherit=True), intersect_vars)
+            for obj in intersect_vars["annotated"]:
+                annotations = dict(obj.__annotations__)
+                if intersect_target is not None or isinstance(obj, type):
+                    assert annotations, (intersect_target, obj)
+                for annotation in annotations.values():
+                    assert annotation.__bases__[:2] == (intersect_vars["X"], intersect_vars["Y"]), (intersect_target, obj, annotations)
+        #  (but only if what they use is defined, which isn't necessary for what's in a string)
+        for later_target in (None, "3", "3.6"):
+            setup(line_numbers=False, target=later_target)
+            later_code = parse("def f(xy: A &: B) = xy\nclass C:\n    xy: A &: B\nclass A\nclass B\n", "exec")
+            later_vars: dict = {}
+            exec(later_code, later_vars)
+            assert later_vars["f"](1) == 1
+            #  (and type checkers only see one definition of the class that &: needs)
+            later_seen = re.sub(r"if not TYPE_CHECKING:\n\s*try:\n\s*class ", "", later_code)
+            for i in range(2):
+                assert later_seen.count(f"class _coconut_protocol_intersection_{i}(") == 1, later_code
     # tail calls after a type that's evaluated later aren't turned into a loop, which would change what the type evaluates to
     setup(line_numbers=False, target="3.12")
     for target in ("3.11", "3.12"):

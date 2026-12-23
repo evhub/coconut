@@ -8887,9 +8887,18 @@ if TYPE_CHECKING:
             return None
         all_closure_names = list(cls_context.get("lazy_annotation_closure_names", ()))
         all_closure_names += [name for name in closure_names if name not in all_closure_names]
+        closure_arg = ""
+        if all_closure_names:
+            # (the code that the annotations need, e.g. for &:, already goes before each of them)
+            closure_arg = ", " + self.add_code_before_marker_with_replacement(
+                self.closure_dict_str(all_closure_names),
+                "",
+                add_spaces=False,
+                ignore_names=tuple(all_closure_names),
+            )
         return (
             "_coconut_lazy_annotate_namespace(_coconut.locals(), _coconut.globals()"
-            + (", " + self.closure_dict_str(all_closure_names) if all_closure_names else "")
+            + closure_arg
             # (below 3.7, we wrap variable annotations in strings ourselves; see typed_assign_stmt_handle)
             + (", string_annotations=True" if cls_context.get("lazy_string_annotations") or always and data_fields and self.target_info < (3, 7) else "")
             + (", data_fields=" + tuple_str_of(data_fields, add_quotes=True) if data_fields else "")
@@ -10350,7 +10359,7 @@ if not TYPE_CHECKING:
             return []
         annotations = [
             # (the necessary add_code_before will already have been done for the class that the fields come from)
-            (name, self.wrap_typedef(typedef or "_coconut.typing.Any", for_py_typedef=self.target_info >= (3, 6), duplicate=True, for_runtime=True))
+            (name, self.wrap_typedef(typedef or "_coconut.typing.Any", for_py_typedef=self.target_info >= (3, 6), duplicate=True, for_runtime=True, evaluated=True))
             for name, typedef in zip(field_names, field_types)
         ]
         if self.target_info >= (3, 6):
@@ -10546,7 +10555,7 @@ if not TYPE_CHECKING:
         if use_annotations:
             new_args = ", ".join(argname + ": " + always_wrap(arg_type) for argname, arg_type in zip(new_arg_names, new_arg_types))
         else:
-            new_args = self.join_data_new_args(list(zip(new_arg_names, new_arg_types)), data_ln)
+            new_args = self.join_data_new_args(list(zip(new_arg_names, new_arg_types)), data_ln, duplicate=True)
         out = [
             "class ", class_name, "(", ("_coconut.data_ops, " if data_ops else ""), "_coconut.typing.Tuple[", ", ".join(tuple_types), "], _coconut.data_fields", (", " + generic if generic else ""), "):\n",
             openindent,
@@ -10570,7 +10579,7 @@ if not TYPE_CHECKING:
             elif self.use_mypy_types:
                 # (MyPy only applies an ignore comment on a function's first line, whether ours or
                 #  one from the data line, to the function's type comment if that's on the next line)
-                property_def += ":" + type_ignore + "\n" + self.wrap_type_comment(field_type, is_return=True)
+                property_def += ":" + type_ignore + "\n" + self.wrap_type_comment(field_type, is_return=True, duplicate=True)
             elif type_ignore:
                 # (other type checkers report what's wrong with a type comment on the comment's line, which only has a line
                 #  number if it's the function's first line, which then has no room for the ignore comment, so the type is
@@ -10578,7 +10587,7 @@ if not TYPE_CHECKING:
                 property_def += ":" + type_ignore
                 property_body = "return self[" + str(i) + (":" if i >= num_base_args else "") + "]"
             else:
-                property_def += ":" + self.wrap_type_comment(field_type, is_return=True)
+                property_def += ":" + self.wrap_type_comment(field_type, is_return=True, duplicate=True)
             out += [
                 "@_coconut.property\n",
                 property_def, "\n",
@@ -10636,15 +10645,16 @@ if not TYPE_CHECKING:
         else:
             return ":" + self.wrap_type_comment(return_type, is_return=True)
 
-    def join_data_new_args(self, all_args, data_ln):
+    def join_data_new_args(self, all_args, data_ln, duplicate=False):
         """Join the (arg definition, typedef or None) pairs for a data type's __new__ into a typed argument list,
-        where data_ln is the line number that the data type's generated code goes with."""
+        where data_ln is the line number that the data type's generated code goes with (duplicate is the same as for
+        wrap_typedef)."""
         if self.target.startswith("3"):
             out = []
             for arg_str, typedef in all_args:
                 if typedef is not None:
                     argname, eq, default = arg_str.partition("=")
-                    arg_str = argname + ": " + self.wrap_typedef(typedef, for_py_typedef=True) + eq + default
+                    arg_str = argname + ": " + self.wrap_typedef(typedef, for_py_typedef=True, duplicate=duplicate) + eq + default
                 out.append(arg_str)
             return ", ".join(out)
         else:
@@ -10662,7 +10672,7 @@ if not TYPE_CHECKING:
                 if i < len(all_args) - 1:
                     out += ","
                 if typedef is not None:
-                    out += self.wrap_type_comment(typedef) + line_end
+                    out += self.wrap_type_comment(typedef, duplicate=duplicate) + line_end
                 elif i < len(all_args) - 1:
                     out += " "
             return out
@@ -14423,18 +14433,29 @@ def {func_name}({params}):{type_comment}
         #  but it should be empty so we don't actually put a comma in
         return self.signature_typedef_handle(original, loc, tokens.asList() + [""])
 
-    def wrap_code_before(self, add_code_before_list):
-        """Wrap code to add before by putting it behind a TYPE_CHECKING check."""
-        if not add_code_before_list:
-            return ""
-        return "if TYPE_CHECKING:\n" + openindent + "\n".join(add_code_before_list) + closeindent
+    def wrap_code_before(self, add_code_before_list, evaluated=False, duplicate=False):
+        """Wrap the code that a type that's in a string or a comment needs, e.g. for &:, to add before it.
 
-    def wrap_typedef(self, typedef, for_py_typedef, duplicate=False, always_wrap=False, for_runtime=False):
+        Only type checkers see that code, unless the type is evaluated at runtime (if evaluated; see wrap_typedef), in which case
+        an error in it is ignored, since what a type in a string uses doesn't have to be defined yet. If duplicate, type checkers
+        already see it somewhere else."""
+        if not add_code_before_list or duplicate and not evaluated:
+            return ""
+        code = "\n".join(add_code_before_list)
+        if not evaluated:
+            return "if TYPE_CHECKING:\n" + openindent + code + closeindent
+        code = "try:\n" + openindent + code + closeindent + "\nexcept _coconut.Exception:\n" + openindent + "pass" + closeindent
+        return "if not TYPE_CHECKING:\n" + openindent + code + closeindent if duplicate else code
+
+    def wrap_typedef(self, typedef, for_py_typedef, duplicate=False, always_wrap=False, for_runtime=False, evaluated=False):
         """Wrap a type definition in a string to defer it unless --no-wrap or __future__.annotations
         (always_wrap wraps it regardless, for code that only type checkers see, and for_runtime is for code that they don't).
 
         One that's just a string, which type checkers don't allow in another string, is left as it is, unless for_runtime,
-        since Coconut's lazy annotations evaluate what's in the string."""
+        since Coconut's lazy annotations evaluate what's in the string.
+
+        evaluated is whether it's an annotation that's stored at runtime, where Coconut's lazy annotations evaluate it, even if
+        it's in a string, which needs the code that goes before it (e.g. for &:) to run too."""
         typedef = self.rename_typevars_in_str_typedef(typedef)
         if not always_wrap and (self.no_wrap or for_py_typedef and self.target_info >= (3, 7)):
             if strwrapper in typedef:
@@ -14450,12 +14471,9 @@ def {func_name}({params}):{type_comment}
         else:
             reformatted_typedef, ignore_names, add_code_before_list = self.reformat_without_adding_code_before(typedef, ignore_errors=False)
             wrapped = self.wrap_annotation_str(reformatted_typedef)
-            if duplicate:
-                # duplicate means that the necessary add_code_before will already have been done
-                add_code_before = ""
-            else:
-                # since we're wrapping the typedef, also wrap the code to add before
-                add_code_before = self.wrap_code_before(add_code_before_list)
+            # since we're wrapping the typedef, also wrap the code to add before (duplicate means that the necessary
+            #  add_code_before will already have been done)
+            add_code_before = self.wrap_code_before(add_code_before_list, evaluated=evaluated, duplicate=duplicate)
             return self.add_code_before_marker_with_replacement(wrapped, add_code_before, ignore_names=ignore_names)
 
     def wrap_type_comment(self, typedef, is_return=False, add_newline=False, duplicate=False):
@@ -14555,7 +14573,7 @@ def {func_name}({params}):{type_comment}
         if len(tokens) == 1:  # return typedef
             typedef, = tokens
             if self.target.startswith("3"):
-                return " -> " + self.wrap_typedef(typedef, for_py_typedef=True) + ":"
+                return " -> " + self.wrap_typedef(typedef, for_py_typedef=True, evaluated=True) + ":"
             else:
                 # (any code that the type needs, e.g. for &:, has to go before the line of the def, rather than that of the comment)
                 _, needed_names, needed_code = self.reformat_without_adding_code_before(typedef, ignore_errors=False)
@@ -14576,7 +14594,7 @@ def {func_name}({params}):{type_comment}
             else:
                 raise CoconutInternalException("invalid type annotation tokens", tokens)
             if self.target.startswith("3"):
-                return stars + varname + ": " + self.wrap_typedef(typedef, for_py_typedef=True) + default + comma
+                return stars + varname + ": " + self.wrap_typedef(typedef, for_py_typedef=True, evaluated=True) + default + comma
             else:
                 # (each typed argument goes on its own line, since some versions of MyPy apply
                 #  an argument's type comment to the first argument on its line, and the stars of *args and **kwargs
@@ -14611,9 +14629,11 @@ if TYPE_CHECKING:
         # (the variables of a where block in a class body aren't part of the class, so their annotations mustn't be stored, since
         #  they'd e.g. become fields of a dataclass, and go in type comments, which don't make fields for type checkers either)
         is_where_var = stores_annotation and self.in_class_where_block()
+        # (functions don't evaluate or store the annotations of their variables)
+        evaluated = stores_annotation and not is_where_var and self.annotation_scope_kind() != "function"
 
         if self.target_info >= (3, 6) and not is_where_var:
-            out = name + ": " + self.wrap_typedef(typedef, for_py_typedef=True) + ("" if value is None else " = " + value)
+            out = name + ": " + self.wrap_typedef(typedef, for_py_typedef=True, evaluated=evaluated) + ("" if value is None else " = " + value)
         else:
             if name.startswith("(") and name.endswith(")"):
                 name = name[1:-1]
@@ -14624,8 +14644,7 @@ if TYPE_CHECKING:
                 #  annotated that way has no default, and self.x: int doesn't set self.x), so only type checkers
                 #  see the assignment that the type comment needs
                 out = self.type_checking_declaration(name, typedef)
-            # (functions don't evaluate or store the annotations of their variables)
-            if stores_annotation and not is_where_var and self.annotation_scope_kind() != "function":
+            if evaluated:
                 out += "\n" + handle_indentation(
                     '''
 if "__annotations__" not in _coconut.locals():
@@ -14634,7 +14653,7 @@ __annotations__["{name}"] = {annotation}
                     ''',
                 ).format(
                     name=name,
-                    annotation=self.wrap_typedef(typedef, for_py_typedef=False, duplicate=True, for_runtime=True),
+                    annotation=self.wrap_typedef(typedef, for_py_typedef=False, duplicate=True, for_runtime=True, evaluated=True),
                 )
 
         # backport Python 3.14's lazy annotations for classes and modules
