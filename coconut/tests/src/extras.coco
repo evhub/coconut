@@ -7044,6 +7044,69 @@ def f[T](x):
         assert await_infix_warnings("async def g(a, b, f) = await a `f` b\nasync def h(a, b, f) =\n    print(a)\n    await a `f` b\n") == []
     setup(line_numbers=False, target="sys")
 
+    # cases of a case def that none of the calls that its type signatures allow passes the right arguments to
+    def case_args_warnings(types, case_args) =
+        with collect_warnings() as collected:
+            parse("case def f:\n" + "".join("    type(" + type_args + ") -> int\n" for type_args in types) + "    case(" + case_args + ") = 1\n    case(*_, **_) = 2\n", "exec")
+        [warn.bare_message for warn in collected if "this case" in warn.bare_message]
+    assert case_args_warnings(["x: int, y: int"], "0") == ["this case takes 1 argument, but the type(...) signature takes 2 (add '# NOQA' to suppress)"]
+    setup(line_numbers=False, target="sys", strict=True)
+    bad_case_def = "case def f:\n    type(x: int, y: int) -> int\n    case(x, y) = x + y\n    case(0) = 1{}\n"
+    assert_raises(-> parse(bad_case_def.format("")), CoconutStyleError, err_has="this case takes 1 argument, but the type(...) signature takes 2")
+    assert parse(bad_case_def.format("  # NOQA"))
+    for case_args_target in ("2.7", "3.8", "sys"):
+        setup(line_numbers=False, target=case_args_target)
+        for sig_args, case_args, case_args_message in (
+            (["x: int, y: int"], "", "this case takes no arguments, but the type(...) signature takes 2"),
+            (["x: int"], "_, _", "this case takes 2 arguments, but the type(...) signature takes 1"),
+            ([""], "x", "this case takes 1 argument, but the type(...) signature takes none"),
+            (["x: int, y: int = ..."], "x, y, z", "this case takes 3 arguments, but the type(...) signature takes 1 or 2"),
+            (["x: int", "x: int, y: int, z: int"], "x, y", "this case takes 2 arguments, but the type(...) signatures take 1 or 3"),
+            (["x: int", "x: int, y: int, *z: int"], "", "this case takes no arguments, but the type(...) signatures take 1 or at least 2"),
+            (["x: int"], "x, y, *_", "this case takes at least 2 arguments, but the type(...) signature takes 1"),
+            (["self, x: int"], "0", "this case takes 1 argument, but the type(...) signature takes 2"),
+            # (including a case with a guard, and whatever its patterns match)
+            (["x: int, y: int"], "x if x > 0", "this case takes 1 argument, but the type(...) signature takes 2"),
+            (["x: int, y: int"], "[x, y]", "this case takes 1 argument, but the type(...) signature takes 2"),
+            (["x: int, y: int"], '")", {"a": (1, _)}, int() | str()', "this case takes 3 arguments, but the type(...) signature takes 2"),
+            (["x: int"], '"a"', None),
+            (["x: int"], "int(x) if x > 0", None),
+            # (with defaults, *args, and **kwargs on either side)
+            (["x: int, y: int = ..."], "x", None),
+            (["x: int, y: int = ..."], "x, y", None),
+            (["x: int"], "x, y=1", None),
+            (["x: int"], "x, y=1, *_", None),
+            (["*xs: int"], "", None),
+            (["*xs: int"], "x, y", None),
+            (["x: int, *xs: int"], "", "this case takes no arguments, but the type(...) signature takes at least 1"),
+            (["x: int, y: int"], "*_", None),
+            (["x: int, y: int"], "x, *(y, z)", None),
+            (["x: int", "x: int, y: int"], "x, y", None),
+            (["x: int, *, key: int"], "**kwargs", None),
+            # (with arguments that are passed by keyword)
+            (["x: int, *, key: int"], "x", "this case doesn't take the keyword argument 'key', which the type(...) signature requires"),
+            (["x: int, *, key: int, other: int"], "x, *_", "this case doesn't take the keyword arguments 'key' and 'other', which the type(...) signature requires"),
+            (["x: int"], "x, *, key", "this case requires the keyword argument 'key', which the type(...) signature doesn't take"),
+            (["x: int", "x: str"], "x, *, key", "this case requires the keyword argument 'key', which the type(...) signatures don't take"),
+            (["x: int, *, key: int"], "x, _", "this case takes 2 positional arguments, but the type(...) signature takes 1"),
+            (["x: int, *, key: int"], "x, key", None),
+            (["x: int, *, key: int"], "x, *, key", None),
+            (["x: int, *, key: int"], "x, *, int() as key and key2", None),
+            (["x: int, *, key: int"], "x, *, key, other=1", None),
+            (["x: int, *, key: int = ..."], "x", None),
+            (["x: int, *, key: int"], "x, **_", None),
+            (["x: int, **kwargs: int"], "x, *, key", None),
+            (["x: int, **kwargs: int"], "x, y", None),
+            (["x: int, y: int"], "y, *, x", None),
+            (["x: int, y: int"], "a, *, x", "this case takes 1 positional argument, but the type(...) signature takes 2"),
+            # (and with conflicts that differ between signatures)
+            (["x: int, *, key: int", "x: int, y: int"], "x", "this case can't match any call that the type(...) signatures allow, since one requires the keyword argument 'key', which this case doesn't take; another takes 2 positional arguments (this case takes 1)"),
+            ([], "x, y, z", None),
+        ):
+            if case_args_target != "2.7" or "*, " not in "".join(sig_args):
+                assert case_args_warnings(sig_args, case_args) == ([] if case_args_message is None else [case_args_message + " (add '# NOQA' to suppress)"]), (case_args_target, sig_args, case_args)
+    setup(line_numbers=False, target="sys")
+
     # lambdas stored by a comprehension that use the variables that it binds, which have all changed once they're called
     def stored_lambda_warnings(code) =
         with collect_warnings() as collected:

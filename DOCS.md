@@ -570,6 +570,7 @@ The style issues which will cause `--strict` to throw an error are:
 - calls of built-in exception classes after `except`, as in `except OSError(errno=2):`, which [can't catch anything](#except-statements) (use a [guard](#except-guards) instead)
 - a [`data`](#data) type with no fields and no base classes that has type annotations without values in its body, as in `data Point:` followed by `x: int`, since a `data` type's fields go in parentheses after its name (as in `data Point(x: int)`)
 - `case`s that can never match because an earlier unguarded `case` has an irrefutable pattern such as `_` or a bare variable (Python makes these a syntax error in its `match` statement)
+- `case`s of a [`case def`](#case-functions) that take a different number of arguments (or different keyword arguments) than any call that its `type(...)` signatures allow, as in `case(0)` under `type(x: int, y: int) -> int`
 - unparenthesized [`??`](#none-coalescing) expressions next to an operator that binds less tightly than `??` does now but more tightly than it will in Coconut v4 (comparisons, pipes, `not`, `and`, and `or`; see [PEP 824](https://peps.python.org/pep-0824/))
 - [`case data`](#case-data-deprecated), which will be removed in Coconut v4 (use [`union`](#union) instead, which `coconut --format` rewrites it to)
 - a `:` after a case's pattern in a [`match` expression](#match-expressions) (`case <pattern>: <result>`) and an `else` inside one, [which will be removed in Coconut v4](#old-match-expression-syntax-deprecated) (use `case <pattern> = <result>` and a final `case _ = <result>` instead, which `coconut --format` rewrites them to)
@@ -4054,6 +4055,8 @@ case def greet:
     case(name, greeting="Hello") = f"{greeting}, {name}!"
 ```
 (Coconut shows a warning, or an error with [`--strict`](#strict-mode), for any other default in a `type(...)` signature.)
+
+Coconut also shows a warning (or an error with [`--strict`](#strict-mode)) for a case that no call that the `type(...)` signatures allow could match because of how many arguments it takes, or which ones by keyword, as in `case(0)` (or `case(_)` for `case(_, _)`) in a `case def` whose only signature is `type(x: int, y: int) -> int`.
 
 A `type(...)` signature means what the same annotations would on the `def` that the `case def` is, so for an `async case def`, the return type is what awaiting the coroutine that it returns gives, and for a generator (a `yield case def`, or any `case def` with `yield` in its cases), the return type is the type of the generator itself, as in
 ```coconut

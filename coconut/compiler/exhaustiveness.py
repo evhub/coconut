@@ -779,6 +779,92 @@ def bind_case_def_case(case, num_args, kwd_args, extras, num_pos_subjects, sig_k
     return arg_patterns
 
 
+def params_after(params, num_args):
+    """Get what a call that passes num_args positional arguments to something with the given parameters (see
+    case_def_arg_conflict) leaves to be passed by keyword, as (the parameters that are left, the names of those that aren't), or
+    None if there can't be such a call."""
+    pos_params, takes_args, kwd_params, _ = params
+    left = pos_params[num_args:] + kwd_params
+    if num_args > len(pos_params) and not takes_args or any(not names and not optional for names, optional in left):
+        return None
+    return left, [name for names, _ in pos_params[:num_args] for name in names]
+
+
+def missing_kwds(needed_by, params_left, passed_names, takes_kwargs):
+    """Get the names of the parameters that have to be passed out of needed_by, which are left to be passed by keyword, but
+    can't be when it's params_left that are left of something else, passed_names that aren't, and it has a **kwargs parameter
+    if takes_kwargs."""
+    missing = []
+    for names, optional in needed_by:
+        if not optional and not any(
+            name in left_names for name in names for left_names, _ in params_left
+        ) and not (takes_kwargs and any(name not in passed_names for name in names)):
+            missing.append(names[0])
+    # (a pattern with several names can only be passed by one of them)
+    for left_names, _ in params_left:
+        missing += [names[0] for names, optional in needed_by if not optional and names[0] in left_names][1:]
+    return missing
+
+
+def case_def_arg_conflict(signature, case):
+    """Find out why no call that the given type signature of a case def allows passes its arguments in a way that the given case
+    takes, going only by how many there are and how they're passed (rather than by types and patterns), where signature and case
+    are what case_def_exhaustiveness_tree takes. Returns None if there is such a call, and otherwise
+
+    - ("count", the numbers of positional arguments that signature takes, those that case takes), each as (lowest, highest or
+      None), if there's no number of them that both take,
+    - ("untaken", names) if case doesn't take keyword-only arguments that signature requires, or
+    - ("required", names) if case requires keyword-only arguments that signature doesn't take."""
+    sig_pos_params, sig_star_param, sig_kwd_params, sig_dubstar_param = signature
+    case_pos_params, case_star_match, case_kwd_params, case_dubstar_match = case
+    # (only the first pattern with a name, starting with the keyword-only ones, can be passed by it, as in
+    #  Matcher.match_in_args_kwargs)
+    seen_names = set()
+
+    def new_names(names):
+        """Get those of the given names that haven't been seen yet."""
+        names = [name for name in names if name not in seen_names]
+        seen_names.update(names)
+        return names
+    case_kwds = [(new_names(names), has_default) for _, has_default, names in case_kwd_params]
+    # each a tuple of (positional parameters, whether there's a *args, keyword-only parameters, whether there's a **kwargs),
+    #  where the parameters are (the names that it can be passed by, whether it's optional)
+    sig_params = (
+        [([] if pos_only else [name], optional) for name, optional, pos_only in sig_pos_params],
+        sig_star_param is not None,
+        [([name], optional) for name, optional in sig_kwd_params],
+        sig_dubstar_param is not None,
+    )
+    case_params = (
+        [(new_names(names), has_default) for _, has_default, names in case_pos_params],
+        case_star_match is not None,
+        case_kwds,
+        case_dubstar_match is not None,
+    )
+
+    sig_counts, case_counts = (
+        (len([names for names, optional in params[0] if not optional]), None if params[1] else len(params[0]))
+        for params in (sig_params, case_params)
+    )
+    conflicts = []
+    for num_args in range(max(len(sig_pos_params), len(case_pos_params)) + 1):
+        sig_after, case_after = params_after(sig_params, num_args), params_after(case_params, num_args)
+        if sig_after is None or case_after is None:
+            continue
+        (sig_left, sig_passed), (case_left, case_passed) = sig_after, case_after
+        untaken = missing_kwds(sig_left, case_left, case_passed, case_params[3])
+        required = missing_kwds(case_left, sig_left, sig_passed, sig_params[3])
+        if not untaken and not required:
+            return None
+        # (when all that have to be passed positionally in both are, only keyword-only ones are left to be in the way)
+        if num_args >= max(sig_counts[0], case_counts[0]):
+            conflicts.append((len(untaken) + len(required), num_args, untaken, required))
+    if not conflicts:
+        return "count", sig_counts, case_counts
+    _, _, untaken, required = min(conflicts)
+    return ("untaken", untaken) if untaken else ("required", required)
+
+
 def case_def_exhaustiveness_tree(signature, cases, total, data_type_fields, get_temp_var, ln_marker=""):
     """Get the code checking that the cases of a case def handle every call that the given type signature of it allows
     (just the union variants in them, unless total), or None if no check is needed or none can be done.

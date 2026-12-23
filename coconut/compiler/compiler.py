@@ -443,6 +443,7 @@ from coconut.compiler.expression_lines import (
 from coconut.compiler.exhaustiveness import (
     exhaustiveness_tree,
     case_def_exhaustiveness_tree,
+    case_def_arg_conflict,
     pattern_coverage,
     is_any,
     Unanalyzable,
@@ -12519,7 +12520,7 @@ raise {raise_from_var}
         all_type_defs = []
         all_typed_params = []
         all_type_sigs = []
-        # the parameters of each case (None for cases that handle nothing), for the exhaustiveness checks
+        # (the location, parameters, and guard of each case)
         case_params = []
         args_len_used = False
         all_matches = [case_toks[2] for case_toks in cases if "match" in case_toks]
@@ -12565,7 +12566,7 @@ raise {raise_from_var}
                     cond = None
                 else:
                     _, case_loc, matches, cond, body = case_toks
-                case_params.append(self.get_case_def_params(matches, cond, loc))
+                case_params.append((int(case_loc), self.get_case_def_params(matches, loc), cond))
                 matcher = matchers[case_ind]
                 args_len_used = args_len_used or matcher.args_len_used
                 case_code = "if not " + check_var + ":\n" + openindent + self.prefiltered_match_code(
@@ -12607,6 +12608,11 @@ def {name}{typed_params}{typed_ret}
                 ))
             else:
                 raise CoconutInternalException("invalid case_funcdef case_toks", case_toks)
+
+        signatures = [self.get_case_def_signature(typed_params, loc) for typed_params in all_typed_params]
+        err = self.check_case_def_args(original, signatures, [(case_loc, params) for case_loc, params, _ in case_params])
+        if err is not None:
+            return err
 
         # (pointing at the 'def <name>' of the header, rather than the whole block)
         header_span_regex = r"def[ \t\f]+\w+"
@@ -12727,8 +12733,10 @@ if TYPE_CHECKING:
         check_defs = []
         # type: ignore on the case def line ignores the type errors there, including exhaustiveness errors
         if not self.has_type_ignore_comment(original, loc):
+            # (cases with a guard handle nothing)
+            unguarded_params = [params if cond is None else None for _, params, cond in case_params]
             for i, typed_params in enumerate(all_typed_params):
-                check_def = self.case_def_exhaustiveness_check(original, loc, i, type_params, typed_params, case_params)
+                check_def = self.case_def_exhaustiveness_check(original, loc, i, type_params, typed_params, signatures[i], unguarded_params)
                 if check_def is not None:
                     check_defs.append(check_def)
 
@@ -13036,11 +13044,8 @@ if TYPE_CHECKING:
             type_def = "async " + type_def
         return type_def
 
-    def get_case_def_params(self, matches, cond, loc):
-        """Get the parameters of a case def case for exhaustiveness checking (see case_def_exhaustiveness_tree),
-        or None for a case that handles nothing (one with a guard)."""
-        if cond is not None:
-            return None
+    def get_case_def_params(self, matches, loc):
+        """Get the parameters of a case def case (see case_def_exhaustiveness_tree)."""
         pos_only_args, req_args, default_args, star_arg, kwd_only_args, dubstar_arg = split_args_list(matches, loc)
         pos_params = []
         for i, arg in enumerate(pos_only_args + req_args + default_args):
@@ -13052,15 +13057,14 @@ if TYPE_CHECKING:
         kwd_params = [(match, default is not None, get_match_names(match)) for match, default in kwd_only_args]
         return pos_params, star_arg, kwd_params, dubstar_arg
 
-    def case_def_exhaustiveness_check(self, original, loc, sig_index, type_params, typed_params, case_params):
-        """Get a type-checker-only function checking that the cases of a case def handle
-        every call that the given type signature allows (just the union variants in
-        those calls, unless in --pure mode)."""
+    def get_case_def_signature(self, typed_params, loc):
+        """Get the parameters of a type signature of a case def (see case_def_exhaustiveness_tree), or None if they can't be
+        split."""
         func_arg_tokens = self.split_params(typed_params)
         if func_arg_tokens is None:
             return None
         pos_only_args, req_args, default_args, star_arg, kwd_only_args, dubstar_arg = split_args_list(func_arg_tokens, loc)
-        signature = (
+        return (
             [(arg[0], True, True) if has_default(arg) else (arg, False, True) for arg in pos_only_args]
             + [(name, False, False) for name in req_args]
             + [(name, True, False) for name, _ in default_args],
@@ -13068,6 +13072,84 @@ if TYPE_CHECKING:
             [(name, default is not None) for name, default in kwd_only_args],
             dubstar_arg,
         )
+
+    def check_case_def_args(self, original, signatures, case_params):
+        """Warn about any cases of a case def that no call that its type signatures allow passes the right arguments to, given
+        the parameters of each signature and (the location, the parameters) of each case.
+        Returns an error to return if there is one, otherwise None."""
+        if not signatures or None in signatures:
+            return None
+        for loc, params in case_params:
+            conflicts = []
+            for signature in signatures:
+                conflict = case_def_arg_conflict(signature, params)
+                if conflict is None:
+                    break
+                elif conflict not in conflicts:
+                    conflicts.append(conflict)
+            else:  # no break
+                only_positional = all(not kwd_params and dubstar_param is None for _, _, kwd_params, dubstar_param in signatures + [params])
+                case_start = original.rindex("case", 0, loc)
+                case_end = split_at_top_level(original, "", start=original.index("(", loc) + 1, stop_at=close_chars)[1] + 1
+                err = self.strict_err_or_warn(
+                    self.case_def_args_message(conflicts, len(signatures), "argument" if only_positional else "positional argument"),
+                    original,
+                    case_start,
+                    noqa_able=True,
+                    endpoint=case_end,
+                    raise_err_func=self.deferred_error,
+                )
+                if err is not None:
+                    return err
+        return None
+
+    def case_def_args_message(self, conflicts, num_signatures, noun):
+        """Get the message for a case of a case def with the given conflicts (see case_def_arg_conflict) with its num_signatures
+        type signatures, where noun is what to call an argument that's passed positionally."""
+        def describe_counts(all_counts, noun=""):
+            """Describe the given numbers of positional arguments (see case_def_arg_conflict)."""
+            at_least = min([low for low, high in all_counts if high is None] or [None])
+            counts = set(count for low, high in all_counts if high is not None for count in range(low, high + 1) if at_least is None or count < at_least)
+            described = [str(count) for count in sorted(counts)] + (["at least " + str(at_least)] if at_least is not None else [])
+            if described[0] == "0":
+                described[0] = "no" if noun else "none"
+            return join_words(described, "or") + (" " + noun + ("" if described == ["1"] else "s") if noun else "")
+
+        def describe_names(names):
+            """Describe the keyword arguments with the given names."""
+            return "the keyword argument" + ("" if len(names) == 1 else "s") + " " + join_words(["'" + name + "'" for name in names], "and")
+
+        if all(conflict[0] == "count" for conflict in conflicts):
+            _, _, case_counts = conflicts[0]
+            return "this case takes {case_counts}, but the type(...) {takes} {sig_counts}".format(
+                case_counts=describe_counts([case_counts], noun),
+                takes="signature takes" if num_signatures == 1 else "signatures take",
+                sig_counts=describe_counts([sig_counts for _, sig_counts, _ in conflicts]),
+            )
+        elif len(conflicts) == 1:
+            (kind, names), = conflicts
+            if kind == "untaken":
+                message = "this case doesn't take {names}, which the type(...) " + ("signature requires" if num_signatures == 1 else "signatures require")
+            else:
+                message = "this case requires {names}, which the type(...) " + ("signature doesn't take" if num_signatures == 1 else "signatures don't take")
+            return message.format(names=describe_names(names))
+        reasons = []
+        for conflict in conflicts:
+            if conflict[0] == "count":
+                _, sig_counts, case_counts = conflict
+                reasons.append("takes " + describe_counts([sig_counts], noun) + " (this case takes " + describe_counts([case_counts]) + ")")
+            elif conflict[0] == "untaken":
+                reasons.append("requires " + describe_names(conflict[1]) + ", which this case doesn't take")
+            else:
+                reasons.append("doesn't take " + describe_names(conflict[1]) + ", which this case requires")
+        return "this case can't match any call that the type(...) signatures allow, since one " + "; another ".join(reasons)
+
+    def case_def_exhaustiveness_check(self, original, loc, sig_index, type_params, typed_params, signature, case_params):
+        """Get a type-checker-only function checking that the cases of a case def handle
+        every call that the given type signature allows (just the union variants in
+        those calls, unless in --pure mode)."""
+        if signature is None:
+            return None
         tree = case_def_exhaustiveness_tree(
             signature,
             case_params,
