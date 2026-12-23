@@ -16591,6 +16591,9 @@ if False:
                 funcdef = kwd + " " + funcdef
         return funcdef
 
+    # (what might do something other than get the value of something)
+    call_or_assign_regex = lazy_compile_regex(r"[\w)\]]\s*\(|:=")
+
     def protocol_intersect_expr_handle(self, original, loc, tokens):
         """Process protocol intersections, which are compiled to a class that goes before the statement that they're in, or
         before the classes that they're in the bodies of (see place_protocols)."""
@@ -16693,9 +16696,14 @@ except _coconut.NameError:
             "used_names": used_names,
             "ln": lineno(outer_loc, outer_original),
             "in_class_block": self.in_class_block(outer_original, outer_loc),
-            # whether the code can go somewhere other than right before the statement
+            # whether the code can go somewhere other than right before the statement, and whether that's also fine if it's
+            #  evaluated right away
             "can_hoist": None not in needed_infos,
+            "is_simple": self.call_or_assign_regex.search(bases) is None,
         }
+        # (types are placed once we know what they're the types of)
+        if self.current_parsing_context("typedef") is None:
+            return self.place_protocols(protocol_var, is_type=False)
         return protocol_var
 
     protocol_intersect_expr_handle.ignore_one_token = True
@@ -16736,27 +16744,28 @@ except _coconut.NameError:
             scope = scope["parent"]
         return True
 
-    def place_protocols(self, typedef, part=None, evaluated=True):
-        """Decide where the code for the classes that any &: in the given compiled type needs goes, which is by default right
+    def place_protocols(self, typedef, is_type=True, part=None, evaluated=True):
+        """Decide where the code for the classes that any &: in the given compiled code needs goes, which is by default right
         before the statement that it's in.
 
         In the body of a class, though, that would make it part of the class (e.g. a member of a Protocol, which everything
-        checked against the Protocol would then need), so it goes before the class, and before any class that the class is
-        directly in the body of, unless it uses something that the body of the class defines.
+        checked against the Protocol would then need), and lambdas and comprehensions there couldn't see it, so it goes
+        before the class, and before any class that the class is directly in the body of, unless it uses something that the
+        body of the class defines.
 
-        Also, a type is only evaluated once it's needed, so if evaluated (rather than only seen by type checkers), it can use
-        something that's only defined after it.
+        Also, a type (which is what this is given if is_type) is only evaluated once it's needed, so if evaluated (rather than
+        only seen by type checkers), it can use something that's only defined after it, as can what's in a lambda.
 
-        part is what the type is part of if that isn't the body of what's being parsed: the "signature" of the function or the
+        part is what the code is part of if that isn't the body of what's being parsed: the "signature" of the function or the
         "header" of the class that is, or the "fields" of the data type that is, which are in its header, but whose types are
         also put in its body.
 
-        Returns the type to use instead of the given one."""
+        Returns the code to use instead of the given code."""
         names = [name for name in OrderedDict.fromkeys(self.word_regex.findall(typedef)) if name in self.protocol_intersections] if self.protocol_intersections else ()
         if not names:
             return typedef
 
-        # find the class that the type is in the body of, if any, the scope that it's in, and what's around all the classes
+        # find the class that the code is in the body of, if any, the scope that it's in, and what's around all the classes
         scope = self.current_parsing_context("scope")
         cls_stack = self.parsing_context["class"]
         funcs = self.parsing_context["func"]
@@ -16773,21 +16782,26 @@ except _coconut.NameError:
             scope = scope["parent"]
         outer_scope_kind = "function" if funcs else "module"
 
-        # (with --no-wrap-types, types are evaluated right away)
-        is_lazy = evaluated and not self.no_wrap
+        expr_scopes = [] if is_type else self.inner_expr_scopes()
+        # (what's in a comprehension is evaluated right away, unless it's in a lambda)
+        is_lazy = "lambda" in expr_scopes or is_type and evaluated and not self.no_wrap
+        # (lambdas and comprehensions in the body of a class can't see what it defines)
+        if expr_scopes:
+            while scope is not None and scope.get("is_class", False):
+                scope = scope["parent"]
 
         for name in names:
             info = self.protocol_intersections[name]
             later_names = sorted(used_name for used_name in info["used_names"] if self.might_be_defined_later(used_name, scope))
             if not in_class or not info["can_hoist"]:
                 hoist = False
-            elif part == "fields":
+            elif expr_scopes or part == "fields":
                 hoist = True
             elif any(is_private_name(used_name) or self.is_bound_in_class(used_name, scope) for used_name in info["used_names"]):
                 hoist = False
             # (what's evaluated right away can only be evaluated earlier if that can't make a difference)
             else:
-                hoist = is_lazy or not evaluated or not info["in_class_block"] and not later_names
+                hoist = is_lazy or is_type and not evaluated or info["is_simple"] and not info["in_class_block"] and not later_names
             allow_later = is_lazy and bool(later_names or hoist and info["in_class_block"])
 
             # (this can run more than once for the same code, but not always with the same result, and a class's code has that of
@@ -16809,15 +16823,30 @@ except _coconut.NameError:
 
             def get_hoisted_code(qualified_names=(), info=info, allow_later=allow_later):
                 """Get the code to put before the class."""
-                code = self.wrap_code_before([info["get_code"](outer_scope_kind if allow_later else None, qualified_names)], evaluated=evaluated)
+                code = info["get_code"](outer_scope_kind if allow_later else None, qualified_names)
+                if is_type:
+                    code = self.wrap_code_before([code], evaluated=evaluated)
                 return self.mark_lines_with_ln(code, info["ln"]) + "\n"
 
             cls_stack[-1].setdefault("hoisted_field_protocols" if part == "fields" else "hoisted_protocols", OrderedDict())[name] = {
                 "get_code": get_hoisted_code,
                 "used_names": info["used_names"],
-                "later_names": later_names,
+                # (a type can see what the body of the class only defines after it)
+                "later_names": later_names if is_type else [],
             }
         return typedef
+
+    def inner_expr_scopes(self):
+        """Get which of "lambda" and "comprehension" everything is that what's being parsed is evaluated in the scope of inside of
+        the innermost function or class body that it's in."""
+        kinds = []
+        setnames_contexts = self.parsing_context["expr_setnames"][:]
+        for kind in reversed(self.parsing_context["expr_scope"]):
+            if kind in ("class", "function"):
+                break
+            if kind in ("lambda", "comprehension") and not setnames_contexts.pop()["outside"]:
+                kinds.append(kind)
+        return kinds
 
 # end: HANDLERS
 # -----------------------------------------------------------------------------------------------------------------------

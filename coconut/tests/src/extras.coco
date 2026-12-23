@@ -10196,7 +10196,7 @@ def both(xy: X &: Y): pass
             in_class_vars: dict = {"__name__": "in_class_mod"}
             exec(compile(parse("""
 from enum import Enum
-from typing import Protocol, runtime_checkable
+from typing import Protocol, runtime_checkable, cast
 class X(Protocol):
     x: int
 class Y(Protocol):
@@ -10208,13 +10208,16 @@ class HasXY(Protocol):
     xy: X &: Y
     def f(self, later: Later &: Y, nested: HasT[X &: Later] &: Y) -> X &: Y: ...
 class A:
-    xy: X &: Y = 1
+    xy: X &: Y = cast(X &: Y, 1)
+    # (lambdas and comprehensions can't see what the body of the class defines either)
+    get_types = staticmethod(-> ([X &: Y for _ in (1,)], X &: Later))
+    types_of = [(X &: Y, HasT[X &: Y] &: Y) for _ in (1, 2)]
     def f(self, later: Later &: Y, nested: HasT[X &: Later] &: Y) -> X &: Y: pass
     if True:
         def g(self, xy: X &: Y): pass
     class E(Enum):
         ONE = 1
-        TWO = 2
+        TWO = cast(X &: Y, 2)
         def f(self, xy: X &: Y): pass
     class Z(Protocol):
         z: int
@@ -10243,6 +10246,10 @@ class HasPrivate(Protocol):
             X, Y, A, V = in_class_vars["X"], in_class_vars["Y"], in_class_vars["A"], in_class_vars["V"]
             in_class_a = A()
             assert isinstance(in_class_a, in_class_vars["HasXY"]), in_class_target
+            ([in_lambda_type], in_lambda_later) = A.get_types()
+            assert in_lambda_type.__bases__[:2] == A.types_of[0][0].__bases__[:2] == (X, Y), in_class_target
+            assert in_lambda_later.__value__.__bases__[:2] == (X, in_class_vars["Later"]), in_class_target
+            assert A.types_of[1][1].__bases__[:2] == (in_class_vars["HasT"], Y), in_class_target
             assert [(member.name, member.value) for member in A.E] == [("ONE", 1), ("TWO", 2)], in_class_target
             for cls in (in_class_vars["HasXY"], A.E, A.Z, A.D, A.InnerLater, in_class_a.make(), V, in_class_vars["HasPrivate"]):
                 assert not [name for name in vars(cls) if "protocol_intersection" in name], (in_class_target, cls, vars(cls))

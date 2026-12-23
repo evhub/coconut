@@ -1,6 +1,6 @@
 from dataclasses import dataclass
 from enum import Enum
-from typing import NamedTuple, Protocol, TypedDict, get_type_hints, runtime_checkable
+from typing import NamedTuple, Protocol, TypedDict, cast, get_type_hints, runtime_checkable
 if TYPE_CHECKING:
     from typing_extensions import assert_type
 
@@ -39,6 +39,9 @@ class PictureGallery:
     def hold[T](self, held: Holds[T] &: HasLabel) -> T = held.held
     @property
     def best(self) -> HasArea &: HasLabel = Picture()
+    # (which, in the body of a class, lambdas and comprehensions couldn't see)
+    labels_of = staticmethod((shapes) -> [cast(HasArea &: HasLabel, shape).label for shape in shapes])
+    best_labels = [cast(HasArea &: HasLabel, shape).label for shape in [Picture()]]
 class Medium(Enum):
     OIL = 1
     INK = 2
@@ -82,6 +85,7 @@ def intersections_in_classes_test() -> bool:
     assert framed == (Picture(), 1) and framed_dict == {"shape": Picture()} and tour.shapes == (exhibit.held,)
     for cls in (Gallery, PictureGallery, Medium, Framed, FramedDict, Exhibit.Tour):
         assert not [name for name in vars(cls) if "protocol_intersection" in name], (cls, vars(cls))
+    assert PictureGallery.labels_of([Picture()]) == PictureGallery.best_labels == ["picture"]
     # (including for classes in functions)
     @runtime_checkable
     class Shop(Protocol):
