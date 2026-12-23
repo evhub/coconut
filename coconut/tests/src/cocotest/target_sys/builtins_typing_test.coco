@@ -348,6 +348,25 @@ def is_wide(fig: Fig) -> bool = match fig:
     case Rect(_, _) if fig.w > fig.h = True
     case _ = False
 
+# (including with matches, which also rules out whatever its pattern matches all of where it's false)
+def matched_sizes(fig: Fig, sizes: Dict[str, int]?, nums: List[int] | int | None, holder: FigHolder, boxed: Box[int] | int) -> List[int]:
+    if nums not matches [_, *_] | int():
+        return []
+    if fig matches Circ(1):
+        fig_r = fig.r
+    else:
+        if TYPE_CHECKING:
+            assert_type(fig, Circ | Rect | Dot)
+        fig_r = 0
+    return [
+        fig_r,
+        fig.r if fig matches Circ(_) else fig.w if fig matches Rect(_, _) else 0,
+        len(sizes) if sizes matches {"a": _, **_} else 0,
+        nums if nums matches int() else len(nums),
+        holder.fig.w if holder.fig matches Rect(_, _) else 1,
+        boxed.item if boxed matches Box() else 2,
+    ] + [ks[0] for ks in [None, [4], None] if ks matches [_]]
+
 # a pattern that takes everything in a dictionary gives its type
 def copy_dict(obj: Dict[str, int]) -> Dict[str, int]:
     match {**rest} in obj:
@@ -412,6 +431,14 @@ if TYPE_CHECKING:
                 pass
             case _:
                 assert_type(flag, Literal[False])
+
+    def matches_consts(color: Color?, num: float, maybe: int?) -> None:
+        if color matches ==Color.RED:
+            assert_type(color, Literal[Color.RED])
+        if num not matches float():
+            assert_type(num, float)
+        if maybe matches 1 | 2:
+            assert_type(maybe, int)
 
     # (what's true of an Any or an object that a pattern matched is only known where that says what class it is)
     def match_unknown(anything: Any, obj: object, items: List[int] | int | None) -> None:
@@ -1118,6 +1145,8 @@ def match_narrowing_test() -> bool:
         assert False
     assert total_width([Circ(2), None, Rect(3, 1), Dot()]) == 108
     assert [is_wide(fig) for fig in (Rect(2, 1), Rect(1, 2), Circ(1))] == [True, False, False]
+    assert matched_sizes(Circ(1), {"a": 1}, [2, 3], FigHolder(Rect(5, 6)), Box(7)) == [1, 1, 1, 2, 5, 7, 4]
+    assert matched_sizes(Rect(8, 9), {"b": 1}, 2, FigHolder(None), 7) == [0, 8, 0, 2, 1, 2, 4] and matched_sizes(Dot(), None, None, FigHolder(None), 7) == []
     assert copy_dict({"a": 1}) == {"a": 1}
     assert first_width((Circ(2), 0)) == 2 == first_width((Rect(2, 3), 0)) == first_width((Dot(), 2))
     return True

@@ -2331,7 +2331,7 @@ Since a bare name in a pattern matches anything (and assigns to it), Coconut war
 
 `matches` compiles to a call to a function, defined right before the statement, that does the match. That means the pattern is only evaluated when the test is, that it can't use `yield` or `await`, and that the test can be used anywhere an expression can. Note that, like lambdas and comprehensions, a `matches` pattern in a class body can't see variables defined in the class body.
 
-Type checkers can narrow the type of the value with `matches` (via [`TypeGuard`](https://docs.python.org/3/library/typing.html#typing.TypeGuard)) when every value the pattern matches is an instance of the same class, or of one of the classes in an `|` pattern, such as built-in types and [`data`](#data) types defined in the same file. For example, if `shape: Shape` in the example below, then `shape.w` type checks in `shape.w if shape matches Rect(_, _) else 0`, and for `x: int | str`, `x` is an `int` inside of `if x matches int():`.
+Type checkers can narrow the type of the value with `matches`, except directly in a class body, just as they can with [`match`](#match). For example, if `shape: Shape` in the example below, then `shape.w` type checks in `shape.w if shape matches Rect(_, _) else 0`, and if `ports: dict[str, int]?`, then `ports` is known not to be `None` inside of `if ports matches {"http": _}:`. If the test is false, what the pattern always matches is only ruled out if it's all instances of built-in types and [`data`](#data) types defined in the same file. Thus, for `x: int | str`, `x` is an `int` inside of `if x matches int():` and a `str` inside of its `else:`.
 
 ##### Example
 

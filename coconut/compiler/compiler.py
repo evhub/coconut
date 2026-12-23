@@ -13642,14 +13642,10 @@ def {builder_name}({params}):{type_comment}
 
         in_class_body = self.in_class_expr()
 
-        # if everything the pattern matches is an instance of some class, tell type checkers
-        #  that the value is one if the test is True (in a type comment, so it's never evaluated)
-        #  (but not in class bodies, where type checkers see the function as a method)
-        match_cls = None if in_class_body else self.get_match_class_or_union(pattern)
-        if match_cls is None:
-            return_type = "_coconut.bool"
-        else:
-            return_type = "_coconut.TypeGuard[" + match_cls + "]"
+        # tell type checkers what we know about the value from the result of the test, if there's anything, in a type comment, which
+        #  is never evaluated, or if that can't say it, with a condition that only they see (but not in class bodies, where type
+        #  checkers see the function as a method, and names can mean something else than in the function)
+        return_type, implied = ("_coconut.bool", None) if in_class_body else self.get_matches_narrowing(item, pattern)
         # (names that the pattern both uses for what they were before the match and binds)
         early_names = matcher.names_used_before_bound()
         type_comment = self.wrap_comment(" type: (" + ", ".join(["_coconut.typing.Any"] * (1 + len(early_names))) + ") -> " + return_type)
@@ -13681,7 +13677,29 @@ def {func_name}({params}):{type_comment}
 
         self.when_expr_setnames_known(func_name, self.expr_setnames_contexts_out_to(None), close_over_names)
 
-        return ("not " if negate else "") + func_name + "(" + ", ".join([item] + early_names) + ")"
+        test = func_name + "(" + ", ".join([item] + early_names) + ")"
+        if implied is not None:
+            # (MyPy doesn't take not TYPE_CHECKING to be false here, and Pyright doesn't take _coconut.at_runtime to be)
+            test = "(" + test + " and (" + ("_coconut.at_runtime" if self.use_mypy_types else "not TYPE_CHECKING") + " or " + implied + "))"
+        return ("not " if negate else "") + test
+
+    def get_matches_narrowing(self, item, pattern):
+        """Get what to tell type checkers about the given compiled item if a matches test of the given pattern is true: (the return
+        type of the test's function, a condition that's then also true, or None if the return type says it all).
+
+        The return type says that the item is an instance of some class, with a TypeIs if the pattern matches every instance, which
+        also tells type checkers that it isn't one if the test is false."""
+        match_cls = self.get_match_class_or_union(pattern)
+        if match_cls is not None:
+            handled_classes = [value for kind, value in handled_checks(pattern, self.data_type_fields) if kind == "class"]
+            # (type checkers take an int to be a float or a complex, which it isn't an instance of)
+            is_exact = self.union_of_types(handled_classes) == match_cls and not any(cls_name in ("float", "complex") for cls_name in handled_classes)
+            return "_coconut." + ("TypeIs" if is_exact else "TypeGuard") + "[" + match_cls + "]", None
+        expr = narrowable_subject(item)
+        checks = implied_checks(pattern)
+        if expr is None or expr.startswith(reserved_prefix) or checks is None or usable_checks(checks, self.names_bound_by_patterns([pattern])) != checks:
+            return "_coconut.bool", None
+        return "_coconut.bool", implied_cond(expr, checks, self.data_type_fields)
 
     def match_func_signature(self, loc, matches):
         """Get the parameters of a function with the signature that a pattern-matching function's patterns give it, for
@@ -13774,7 +13792,7 @@ def {func_name}({params}):{type_comment}
                     return None
                 if cls_name not in cls_names:
                     cls_names.append(cls_name)
-            return cls_names[0] if len(cls_names) == 1 else "_coconut.typing.Union[" + ", ".join(cls_names) + "]"
+            return self.union_of_types(cls_names)
         return get_match_class(pattern, self.data_type_fields)
 
     def get_parent_expr_setnames(self):

@@ -136,6 +136,7 @@ npt = _npt  # Fake, like typing
 
 # only used in type comments in compiled code (which are never evaluated), so these don't exist at runtime
 from typing_extensions import TypeGuard as TypeGuard
+from typing_extensions import TypeIs as TypeIs
 from typing_extensions import Self as _Self
 # (likewise only used in code that only type checkers see, namely the type aliases that type statements define
 #  where they can't be annotated with TypeAlias; typeshed only has typing.TypeAliasType on Python 3.12+)
@@ -201,6 +202,8 @@ data_fields_repr: _t.Any = ...
 data_copy_replace: _t.Any = ...
 namedtuple_fields_use_overrides: bool = ...
 data_field_getters: _t.Any = ...
+# (this is True at runtime; it's for expressions where MyPy doesn't take not TYPE_CHECKING to be False)
+at_runtime: _t.Literal[False] = ...
 
 # type-checker-only exhaustiveness checking (see coconut/compiler/exhaustiveness.py);
 #  these are only ever called behind TYPE_CHECKING, so at runtime they're just no-ops
