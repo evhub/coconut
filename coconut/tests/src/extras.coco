@@ -1513,11 +1513,31 @@ duplicate data field 'x' (line 1)
 
     assert_raises(-> parse_with_state("out = where:\n    x = 1\n    y = x"), CoconutSyntaxError, err_has="expected expression as last statement")
     # match expressions can't go inside larger expressions
-    assert_raises(-> parse_with_state("x = 1 + match y:\n    case 1 = 2"), CoconutParseError)
-    assert_raises(-> parse_with_state("f(match y:\n    case 1 = 2\n)"), CoconutParseError)
-    assert_raises(-> parse_with_state("x = (match y:\n    case 1 = 2\n)"), CoconutParseError)
-    assert_raises(-> parse_with_state("def f(y) = 1 + match y:\n    case 1 = 2"), CoconutParseError)
-    assert_raises(-> parse_with_state("x += match y:\n    case 1 = 2"), CoconutParseError)
+    for larger_code, larger_ln in (
+        ("x = 1 + match y:\n    case 1 = 2", 1),
+        ("x = 1\nf(match y:\n    case 1 = 2\n)", 2),
+        ("x = (match y:\n    case 1 = 2\n)", 1),
+        ("x = [z, match y:  # comment\n\n    case 1 = 2]", 1),
+        ("def f(y) = 1 + match y:\n    case 1 = 2", 1),
+        ("f = y => match y:\n    case 1 = 2", 1),
+        ("x = f(a={1: 2}, b=match y:\n    case 1 = 2\n)", 1),
+        ("x += match y:\n    case 1 = 2", 1),
+        ("x: int = match y:\n    case 1 = 2", 1),
+        ("x = z = match y:\n    case 1 = 2", 1),
+        ("def f(y):\n    if y:\n        yield match y:\n            case 1 = 2", 3),
+        ("x = match y:\n    case 1 = 2 * match y:\n        case 1 = 2", 2),
+    ):
+        try:
+            parse_with_state(larger_code)
+        except CoconutParseError as larger_err:
+            assert f"a match expression has to be the whole value of an assignment (as in 'x = match ...:'), 'return', assignment function, or match expression case, so to use its value here, assign it to a variable first (line {larger_ln})" in str(larger_err), larger_err
+            # (pointing at the match)
+            assert larger_err.args[1][larger_err.args[2]:].startswith("match y:"), larger_err.args
+        else:
+            assert False, larger_code
+    for pattern_code in ('{"a": x} = match y:\n    case 1 = 2', "[x] + xs = match y:\n    case 1 = 2", "Point(x, z) = match y:\n    case 1 = 2"):
+        assert_raises(-> parse_with_state(pattern_code), CoconutParseError, err_has="a match expression can't be assigned to a pattern, so assign it to a variable first (line 1)")
+    assert_raises(-> parse_with_state("x = match y\n    case 1 = 2"), CoconutParseError, err_has="expected ':' (line 1)")
     assert_raises(-> parse_with_state("x = match y: case 1 = 2"), CoconutParseError)
     # match expression cases must end in an expression
     assert_raises(-> parse_with_state("x = match y:\n    case 1 =\n        z = 2"), CoconutSyntaxError, err_has="match expression case expected expression as last statement")
@@ -1561,41 +1581,41 @@ duplicate data field 'x' (line 1)
         "def f(y) =\n    match y:\n        case 1:\n            2\n        else:\n            3\n    y",
     ):
         assert_raises(-> parse_with_state(else_code), CoconutParseError, err_has="the 'else' of a 'match' statement goes after its 'match' block, at the same indentation as its 'match'")
-    # a where block can't come after a match expression (or its cases)
-    where_err = "a 'where' block can't follow a match expression (define its names before the match instead)"
-    where_def_err = "a 'where' block can't follow a match expression (define its names before the match instead: 'def f(...) =', then the assignments, then the match as the last statement in its body)"
-    for where_code, where_ln, where_msg in (
-        ("def f(x) = match x:\n    case 0 = y\nwhere:\n    y = 1", 3, where_def_err),
-        ("def f(x) = match x:\n    case 0 = y\n    where:\n        y = 1", 3, where_def_err),
-        ("class A:\n    match def f(self, x) = match x:\n        case 0:\n            y\n    where:  # comment\n        y = 1\n    z = 1", 5, where_def_err),
-        ("def f(x) =\n    z = x\n    match z:\n        case 0 = y\nwhere:\n    y = 1", 5, where_err),
-        ("def f(x) =\n    match x:\n        case 0: y\n    where:\n        y = 1", 4, where_err),
-        ("def f(x):\n    return match x:\n        case 0 = y\n    where:\n        y = 1", 4, where_err),
-        ("z = match x:\n    case 0 = y\n\nwhere:\n    y = 1", 4, where_err),
+    # the where block of a match expression goes right after it, at the same indentation as its statement (or its case)
+    for where_code in (
+        "def f(x) = match x:\n    case 0 = y\nwhere:\n    y = 1",
+        "def f(x) =\n    match x:\n        case 0: y  # NOQA\n    where:\n        y = 1",
+        "class A:\n    match def f(self, x) = match x:\n        case 0 =\n            y\n    # comment\n    where :  # comment\n\n        y = 1\n    z = 1",
+        "def f(x):\n    return match x:\n        case 0 = y\n    where:\n        y = 1",
+        "case def f:\n    case(x) =\n        match x:\n            case 0 = y\n        where:\n            y = 1",
+        "def f(x) = match x:\n    case 0 = match x:\n        case 0 = y\n    where:\n        y = 1",
     ):
-        assert_raises(-> parse_with_state(where_code), CoconutParseError, err_has=f"{where_msg} (line {where_ln})")
-    # (including when it makes the match a match statement, whose cases are then written like a match expression's)
+        assert re.search(r"return _coconut_where_y_\d+\b", parse_with_state(where_code)), where_code
+    assert re.search(r"^ *z = _coconut_where_y_\d+\b", parse_with_state("z = match 0:\n    case 0 = y\n\nwhere:\n    y = 1"), re.M)
+    match_where_err = "the 'where:' of a match expression goes after its 'match' block, at the same indentation as the line with its 'match'"
     for where_code, where_ln in (
-        ("def f(x) =\n    match x:\n        case 0 = y\n    where:\n        y = 1", 4),
-        ("case def f:\n    case(x) =\n        match x:\n            case 0 =\n                y\n        where:\n            y = 1\nz = 1", 6),
+        ("def f(x) = match x:\n    case 0 = y\n    where:\n        y = 1", 3),
+        ("class A:\n    def f(self, x) = match x:\n        case 0 = y\n        where:  # comment\n            y = 1\n    z = 1", 4),
+        ("def f(x) =\n    z = x\n    match z:\n        case 0 = y\nwhere:\n    y = 1", 5),
+        ("x = match z:\n    case 0 = y where:\n        y = 1", 2),
     ):
-        assert_raises(-> parse_with_state(where_code), CoconutSyntaxError, err_has=f"{where_err} (line {where_ln})")
-    # (but not where it isn't what's wrong, or doesn't come after a match expression)
-    for not_where_code in (
-        "def f(x) =\n    match x:\n        case 0 = y\n    where:\n        y = 1\n    y",
-        "match x:\n    case 0 = y\nwhere:\n    y = 1",
-        "def f(x) =\n    if x:\n        y = 1\n    y\nwhere:\n    y = 1",
-        "case def f:\n    case(0) = y\nwhere:\n    y = 1",
-        "z = match x:\n    case 0 = y +\nwhere:\n    y = 1",
-        "z = match x:\n    case 0 = y\ny = 1\nwhere:\n    y = 1",
+        assert_raises(-> parse_with_state(where_code), CoconutParseError, err_has=f"{match_where_err} (line {where_ln})")
+    for where_code, where_ln in (
+        ("match x:\n    case 0:\n        y\nwhere:\n    y = 1", 4),
+        ("def f(x) =\n    if x:\n        y = 1\n    y\nwhere:\n    y = 1", 5),
+        ("case def f:\n    case(0) = y\nwhere:\n    y = 1", 3),
+        ("z = match x:\n    case 0 = y\ny = 1\nwhere:\n    y = 1", 4),
+        ("z = match x:\n    case 0 = y\nwhere:\n    y = 1\nwhere:\n    y = 2", 5),
+        ("z = y\nwhere:\n    y = 1", 2),
     ):
-        try:
-            parse_with_state(not_where_code)
-        except CoconutSyntaxError as not_where_err:
-            assert "'where' block" not in str(not_where_err), not_where_err
-        else:
-            assert False, not_where_code
+        assert_raises(-> parse_with_state(where_code), CoconutParseError, err_has=f"'where:' goes at the end of the line with the statement it's for, as in 'x = y where:' (only that of a match expression goes on a line of its own, right after its 'match' block) (line {where_ln})")
+    assert_raises(-> parse_with_state("def f(x) =\n    match x:\n        case 0 = y\n    where:\n        y = 1\n    y"), CoconutSyntaxError, err_has="'case <pattern> = <result>' is only for match expressions")
+    assert_raises(-> parse_with_state("z = match x:\n    case 0 = y\nwhere:\ny = 1"), CoconutParseError, err_has="expected an indented block after 'where:' (line 3)")
+    assert_raises(-> parse_with_state("z = match x:\n    case 0 = y +\nwhere:\n    y = 1"), CoconutParseError, err_has="expected an expression after '+' (line 2)")
+    assert_raises(-> parse_with_state("z = match x:\n    case 0 = y\nwhere:\n    y = 1 +"), CoconutParseError, err_has="expected an expression after '+' (line 4)")
+    # (where a where that isn't followed by a block is just a variable)
     assert "return 1" in parse_with_state("def f(x) = match x:\n    case _ = 1\nwhere = 2")
+    assert "where" in parse_with_state("z = match 1:\n    case _ = 1\nwhere: int = 2").split("z = 1")[-1]
     # the block of an assignment function can end with a match expression (that anything else in it, like a docstring, comes before)
     for match_block_code in (
         "def f(y) =\n    match y:\n        case 1 = 2\n        case _ = 3",
@@ -1603,6 +1623,9 @@ duplicate data field 'x' (line 1)
         "match def f(y) =\n    z = y\n    match z:\n        case 1 = 2\n        case _ = 3",
         "class A:\n    def f(self, y) =\n        match y:\n            case 1 = 2\n            case _ = 3\n    x = 1",
         "case def f:\n    case(y) =\n        match y:\n            case 1 = 2\n            case _ = 3",
+        # (as can that of a case of one)
+        "def f(y) = match y:\n    case 0 =\n        z = y\n        match z:\n            case 1 = 2\n    case _ = 3",
+        "case def f:\n    case(y) = match y:\n        case 0 =\n            match y:\n                case 1 = 2\n        case _ = match y:\n            case _ = 3",
     ):
         match_block_compiled = parse_with_state(match_block_code)
         assert "return 2" in match_block_compiled and "return 3" in match_block_compiled, match_block_compiled
@@ -1614,6 +1637,8 @@ duplicate data field 'x' (line 1)
     for final_block_code, final_block_msg in (
         ("def f(y) =\n    match y:\n        case 1 =\n            z = 2", "match expression case expected expression as last statement"),
         ("def f(y) =\n    match y:\n        case 1 = return 2", "match expression case expected expression"),
+        ("def f(y) = match y:\n    case 1 = match y:\n        case 2 = z = 1", "match expression case expected expression but got statement instead (line 3)"),
+        ("def f(y) = match y:\n    case 1 =\n        match y:\n            case 2 = 3\n        5", "'case <pattern> = <result>' is only for match expressions"),
         ("def f(y) =\n    match [a, b] in y:\n        a + b", "not a destructuring 'match <pattern> in <value>:' block (use 'def f(...):' with 'return')"),
         ("def f(y) =\n    match def g(z):\n        return z", "not a 'def' block (to return g, end with 'g' on a line of its own)"),
         ("def f(y) =\n    x = 1\n    def g(z):\n        return z\nx = 2", "not a 'def' block (to return g, end with 'g' on a line of its own)"),
@@ -2109,6 +2134,8 @@ line 6''')
     assert parse_with_state("def f():\n    return 1\n    yield\n")
     assert parse_with_state("def f():\n    return\n    yield None  # makes f a generator\n")
     assert_raises(-> parse_with_state("def f():\n    return 1\n    yield\n    x = 2\n"), CoconutStyleError, err_has="unreachable")
+    assert parse_with_state("def f(x):\n    return match x:\n        case 1 = y\n    where:  # comment\n        y = 2\n")
+    assert_raises(-> parse_with_state("def f(x):\n    return match x:\n        case 1 = y\n    where:\n        y = 2\n    z = 3\n"), CoconutStyleError, err_has="unreachable")
     assert_raises(-> parse_with_state("def f():\n    return 1\n    yield 2\n"), CoconutStyleError, err_has="unreachable")
     assert parse_with_state("def f(x):\n    if x:\n        return 1\n    else:\n        raise ValueError()\n    return_value = 2\n")
     assert parse_with_state("def f():\n    return x where:\n        x = 1\ndef g():\n    return 2\n")
@@ -5124,6 +5151,15 @@ def f(v):
     where_line_numbers_out = parse("z = a where:\n    a = 1\nw = [\n    1]\n", "lenient")
     assert "z = _coconut_where_a_0  #1 (line in Coconut source)" in where_line_numbers_out, where_line_numbers_out
     assert "w = [  #3 (line in Coconut source)\n    1,]  #4 (line in Coconut source)" in where_line_numbers_out, where_line_numbers_out
+    # and each part of a match expression with others in its cases and a where block
+    match_expr_line_numbers_out = parse("w = 1\n\\y[a] = match b:\n    case 0 = match a:\n        case 1 =\n            c = 2\n            c\n    # comment\n    where:\n        a = 1\n    case _ = 3\nwhere:\n    b = 0\nz = 1\n", "lenient")
+    match_expr_line_numbers = re.findall(r"^ *(w|_coconut_where_[ab]_0|_coconut_case_match_to_[01]|c|_coconut_match_result_0|y\[a\]|z) = .*  #(\d+) \(line in Coconut source\)$", match_expr_line_numbers_out, re.M)
+    assert match_expr_line_numbers == [
+        ("w", "1"), ("_coconut_where_b_0", "12"), ("_coconut_case_match_to_0", "2"), ("_coconut_where_a_0", "9"), ("_coconut_case_match_to_1", "3"), ("c", "5"), ("_coconut_match_result_0", "6"),
+        # (from the exhaustiveness check)
+        ("_coconut_case_match_to_1", "3"),
+        ("_coconut_match_result_0", "10"), ("y[a]", "2"), ("z", "13"),
+    ], match_expr_line_numbers
     # and each case of a case def, as well as the code around them
     case_def_line_numbers_out = parse("case def g:\n    case(0) = 1\n\n    case(_) = 2\nw = [\n    1]\n", "lenient")
     assert "if not _coconut_match_check_0:  #4 (line in Coconut source)" in case_def_line_numbers_out, case_def_line_numbers_out
@@ -8213,6 +8249,9 @@ def test_formatter() -> bool:
         ("def f(x):\n    return match x:\n        case 1: 2\n        case _ = 3\n", "def f(x):\n    return match x:\n        case 1 = 2\n        case _ = 3\n"),
         ("case def f:\n    case(x) = match x:\n        case 1: 2\n        case _: 3\n", "case def f:\n    case(x) = match x:\n        case 1 = 2\n        case _ = 3\n"),
         ("match def f(x) = match x:\n    case 1: 2\n    case _: 3\n", "match def f(x) = match x:\n    case 1 = 2\n    case _ = 3\n"),
+        #  (including when it's in a case of another one, and when it has a where block)
+        ("x = match y:\n  case 1 = match z:\n    case 2: 3\n    else: 4\n  case 2 =\n    a = 1\n    match z:\n      case 1: a+b\n    where :\n      b=1\nwhere:\n  z=1\n", "x = match y:\n    case 1 = match z:\n        case 2 = 3\n        case _ = 4\n    case 2 =\n        a = 1\n        match z:\n            case 1 = a + b\n        where:\n            b = 1\nwhere:\n    z = 1\n"),
+        ("def f(x) =\n    match x:\n        case 1: match y:\n            case 2: z\n    # comment\n    where:\n        y = z = 1\n", "def f(x) =\n    match x:\n        case 1 = match y:\n            case 2 = z\n    # comment\n    where:\n        y = z = 1\n"),
         #  (but not in a match statement, where 'case <pattern>: <expr>' is valid Python, even at the end of an assignment
         #  function's block, if it isn't the last thing in it)
         ("match x:\n    case 1: print(1)\n    case _: pass\nelse:\n    pass\n", "match x:\n    case 1: print(1)\n    case _: pass\nelse:\n    pass\n"),

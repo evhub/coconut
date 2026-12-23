@@ -204,6 +204,8 @@ final_definition_re = lazy_regex(r"(?:(?:async|match|addpattern|copyclosure|recu
 # the first line of a match expression (the processed '<lhs> = match <value>:', 'return match <value>:',
 #  or 'def f(...) = match <value>:'), and where what it gives when no other case matches goes
 match_expr_header_re = lazy_regex(r"(?:[^=!<>:]=|(?<![\w.])return)[ \t]*match\b.*:\Z", re.U)
+# (the ':' of one, up to the first of its cases)
+match_expr_cases_re = lazy_regex(r":(?:\s|#\d+" + unwrapper + "|" + openindent + r")*case\b", re.U)
 match_expr_else_message = (
     "what a match expression gives when no other case matches goes inside its 'match' block, as a final"
     + " 'case _ = <result>' at the same indentation as its other 'case's"
@@ -636,7 +638,7 @@ def is_match_header(line):
 
 def in_assign_def_block(original, header):
     """Whether header, the (start index, line) of a processed line, is in the block of an assignment function (or of a
-    'case def' case with an '=')."""
+    'case def' case with an '=' or a case of a match expression), whose last statement can be a match expression."""
     outer_header = enclosing_header(original, header[0])
     if outer_header is None:
         return False
@@ -644,6 +646,7 @@ def in_assign_def_block(original, header):
     return bool(
         assign_def_header_re.match(outer_code)
         or re.match(r"case[ \t]*\((?:[^()]|\([^()]*\))*\)[ \t]*=\Z", outer_code) and in_case_def(original, outer_header[0])
+        or re.match(r"case\b.*[=:]\Z", outer_code) and in_match_expr(original, outer_header[0])
     )
 
 
@@ -664,21 +667,32 @@ def lines_after_block(original, header):
         start = end + 1
 
 
+# a 'where:' on a line of its own (rather than after the statement whose names its block defines)
+where_line_re = lazy_regex(r"where[ \t]*:\Z")
+
+
+def is_last_in_block(original, header):
+    """Whether the block of header, the (start index, line) of a processed line, is the last thing in the block that header is
+    in, other than a 'where:' for it."""
+    header_indent = indentation_of(header[1])
+    for i, (_, line) in enumerate(lines_after_block(original, header)):
+        if indentation_of(line) < header_indent:
+            return True
+        if i == 0 and not where_line_re.match(strip_comment(strip_line(line))) or i > 0 and indentation_of(line) == header_indent:
+            return False
+    return True
+
+
 def in_match_expr(original, loc):
     """Whether the line containing loc is in the block of a match expression: a 'match <value>:' block whose value is
-    assigned or returned (as in '<lhs> = match <value>:'), or one that's the last thing in the block of an assignment
-    function (or of a 'case def' case with an '=')."""
+    assigned or returned (as in '<lhs> = match <value>:') or is the result of a case of another match expression, or one
+    that's the last thing in the block of an assignment function (or of a case with an '=')."""
     header = enclosing_header(original, loc)
     if header is None:
         return False
     if match_expr_header_re.search(strip_comment(strip_line(header[1]))):
         return True
-    if not is_match_header(header[1]) or not in_assign_def_block(original, header):
-        return False
-    # (only the last thing in the block, so not if there's anything after the 'match' block at its indentation)
-    for _, line in lines_after_block(original, header):
-        return indentation_of(line) < indentation_of(header[1])
-    return True
+    return is_match_header(header[1]) and in_assign_def_block(original, header) and is_last_in_block(original, header)
 
 
 def misplaced_match_expr_else(original, loc):
@@ -700,63 +714,91 @@ def misplaced_match_expr_else(original, loc):
     return else_loc
 
 
-# a 'where:' on a line of its own (rather than after the statement whose names its block defines)
-where_line_re = lazy_regex(r"where[ \t]*:\Z")
-
-
-def where_after_match_expr(original, loc):
-    """Get (message, where it points) if the line containing loc is a 'where:' that comes after a match expression (or its
-    cases), whose value is assigned or returned or which ends an assignment function, as in
-        def f(x) = match x:
-            case 0 = y
-        where:
-            y = 1
-    or None."""
+def misplaced_where_message(original, loc):
+    """Get (message, where it points) if the line containing loc is a 'where:' on a line of its own that doesn't come right after
+    a match expression or doesn't have a block after it, or loc is at a 'where:' after the result of a case of one, or None."""
     line_start, line_end = line_bounds(original, loc)
     line = original[line_start:line_end]
+    match_expr_msg = "the 'where:' of a match expression goes after its 'match' block, at the same indentation as the line with its 'match'"
     if not where_line_re.match(strip_comment(strip_line(line))):
+        where_match = re.compile(r"[ \t]*(where)[ \t]*:").match(original, loc)
+        if where_match and block_keyword_of(line) == "case" and in_match_expr(original, loc):
+            return (match_expr_msg, where_match.start(1))
         return None
-    indent = indentation_of(line)
-    # the statement before it, and the last one in that statement's block, if any
-    prev = last_in_prev = None
-    for prev in previous_lines(original, loc):
-        prev_indent = indentation_of(prev[1])
-        if prev_indent <= indent:
-            break
-        if last_in_prev is None or prev_indent < indentation_of(last_in_prev[1]):
-            last_in_prev = prev
-    if prev is None or indentation_of(prev[1]) > indent:
-        return None
-    prev_code = strip_comment(strip_line(prev[1]))
-    if in_match_expr(original, loc):
-        header = enclosing_header(original, loc)
-        prev_code = strip_comment(strip_line(header[1]))
-    elif indentation_of(prev[1]) < indent:
-        return None
-    elif is_match_header(prev[1]):
-        # (only the last thing in the block of an assignment function is a match expression)
-        after_where = next(lines_after_block(original, (line_start, line)), None)
-        if not in_assign_def_block(original, prev) or after_where is not None and indentation_of(after_where[1]) == indent:
-            return None
-    elif not match_expr_header_re.search(prev_code) and not (
-        assign_def_header_re.match(prev_code) and last_in_prev is not None and is_match_header(last_in_prev[1])
-    ):
-        return None
-    example = ""
-    if match_expr_header_re.search(prev_code) and re.match(r"(?:(?:async|match|addpattern|copyclosure|recursive|yield)[ \t]+)*def\b", prev_code):
-        example = ": 'def f(...) =', then the assignments, then the match as the last statement in its body"
+    where_start = line_start + len(line) - len(strip_line(line))
+    if not continued_on_next_line_re.match(original[line_start + len(strip_comment(line)):]):
+        return ("expected an indented block after 'where:'", where_start)
+    # one that's lined up with the cases of a match expression, or with an assignment function whose block ends with one
+    for_match = in_match_expr(original, loc)
+    if not for_match:
+        indent = indentation_of(line)
+        # the statement before it, and the last one in that statement's block, if any
+        prev = last_in_prev = None
+        for prev in previous_lines(original, loc):
+            prev_indent = indentation_of(prev[1])
+            if prev_indent <= indent:
+                break
+            if last_in_prev is None or prev_indent < indentation_of(last_in_prev[1]):
+                last_in_prev = prev
+        for_match = (
+            last_in_prev is not None and is_match_header(last_in_prev[1])
+            and indentation_of(prev[1]) == indent and assign_def_header_re.match(strip_comment(strip_line(prev[1])))
+        )
     return (
-        "a 'where' block can't follow a match expression (define its names before the match instead" + example + ")",
-        line_start + len(line) - len(strip_line(line)),
+        match_expr_msg
+        if for_match else
+        "'where:' goes at the end of the line with the statement it's for, as in 'x = y where:' (only that of a match expression"
+        + " goes on a line of its own, right after its 'match' block)",
+        where_start,
     )
 
 
-def misplaced_match_expr_where(original, loc):
-    """For the line containing loc in the block of a 'match <value>:' block, get what where_after_match_expr gives for the
-    line after that block."""
-    header = enclosing_header(original, loc)
-    after_match = None if header is None else next(lines_after_block(original, header), None)
-    return None if after_match is None else where_after_match_expr(original, after_match[0])
+def match_expr_missing_colon_message(original, loc):
+    """Get what missing_end_colon_message gives if the line containing loc is the first line of a match expression but for the
+    ':' at its end, as in 'x = match y' followed by its cases, or None."""
+    line_start, line_end = line_bounds(original, loc)
+    code = strip_comment(original[line_start:line_end])
+    if code.endswith(":") or not match_expr_header_re.search(top_level_text(code) + ":") or not match_expr_cases_re.match(":" + original[line_start + len(code):]):
+        return None
+    return missing_end_colon_message(code, line_start + len(code))
+
+
+# what a pattern can have at its top level (see top_level_text) but the left-hand side of an ordinary assignment can't
+only_in_pattern_re = lazy_regex(r"match\b|.*(?:[^\w\s.,*()\[\]]|(?<![\w.])(?:\d|(?:and|or|as|is|in)\b)|\w[ \t]*\([^()]*\)[ \t]*(?:,|\Z))", re.U)
+
+
+def misplaced_match_expr_message(original, loc):
+    """Get (message, where it points) if loc is in the 'match <value>:' of a match expression that's somewhere that one can't go,
+    such as in another expression, as in 'f(match x:' or 'y = 1 + match x:' followed by its cases, or None."""
+    line_start = line_bounds(original, loc)[0]
+    for match_match in re.finditer(r"(?<![\w.])match\b", original[line_start:loc], re.U):
+        match_start = line_start + match_match.start()
+        colon_index = line_start + match_match.end()
+        depth = 0
+        while colon_index < len(original) and (depth or original[colon_index] not in ":)]}\n"):
+            depth += (original[colon_index] in "([{") - (original[colon_index] in ")]}")
+            colon_index += 1
+        if colon_index + 1 < loc or not match_expr_cases_re.match(original[colon_index:]):
+            continue
+        before = strip_line(original[line_start:match_start]).rstrip(" \t\x0c")
+        if unclosed_bracket(original, match_start) is None:
+            # (a match statement, or the whole value of a return, of an assignment, or of an assignment function or a case)
+            before = before[top_level_text(before).rfind(";") + 1:].lstrip(" \t\x0c")
+            targets = top_level_text(before[:-1])
+            if (
+                before in ("", "return")
+                or ":" in targets and block_keyword_of(before) is not None
+                or plain_assign_eq_re.search(before + " ", len(before) - 1) and not plain_assign_eq_re.search(targets) and ":" not in targets
+            ):
+                if before.endswith("=") and block_keyword_of(before) is None and only_in_pattern_re.match(targets):
+                    return ("a match expression can't be assigned to a pattern, so assign it to a variable first", match_start)
+                continue
+        return (
+            "a match expression has to be the whole value of an assignment (as in 'x = match ...:'), 'return', assignment"
+            + " function, or match expression case, so to use its value here, assign it to a variable first",
+            match_start,
+        )
+    return None
 
 
 def case_equals_index(code):
@@ -805,7 +847,7 @@ def bare_split_message(text, start, end, loc):
 
 
 # the '=' of an assignment (not '==', '!=', '<=', '>=', ':=', '=>', or an augmented assignment like '+=' or '|>=')
-assign_eq_re = lazy_regex(r"(?<![=!<>:+\-*/%@&|^~.?])=(?![=>])")
+plain_assign_eq_re = lazy_regex(r"(?<![=!<>:+\-*/%@&|^~.?])=(?![=>])")
 
 # the start of a statement that a chained assignment can't be (a pattern can start with 'match')
 non_assign_stmt_re = lazy_regex(
@@ -832,7 +874,7 @@ def chained_pattern_assignment_message(original, line_text_start, endpoint):
     comment_loc = top_level_text(line_text).find("#")
     if comment_loc != -1:
         line_text = line_text[:comment_loc]
-    eq_locs = [eq_match.start() for eq_match in assign_eq_re.finditer(top_level_text(line_text))]
+    eq_locs = [eq_match.start() for eq_match in plain_assign_eq_re.finditer(top_level_text(line_text))]
     if len(eq_locs) < 2 or not line_text[eq_locs[-1] + 1:].strip():
         return None
     text = line_text[:eq_locs[-1]].rstrip(" \t\x0c")
@@ -2817,8 +2859,13 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
     if message is not None:
         return message
 
-    # a 'where:' after a match expression, as in 'x = match y:' followed by its cases and then 'where:'
-    message = where_after_match_expr(original, endpoint)
+    # a 'where:' on a line of its own that isn't lined up with a match expression, a match expression in another expression, and
+    #  one that's missing its ':'
+    message = (
+        misplaced_where_message(original, endpoint)
+        or misplaced_match_expr_message(original, endpoint)
+        or match_expr_missing_colon_message(original, endpoint)
+    )
     if message is not None:
         return message
 

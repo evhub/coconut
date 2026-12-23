@@ -2413,22 +2413,25 @@ def lazy_compile_regex(regex, options=None):
 class LastIndentedBlock(Empty):
     """PyParsing token that matches, without consuming anything, where everything from here up to the end of the
     indented block that this is in is a single header (which may go over several lines inside of brackets) followed
-    by a single indented block (e.g. where a compound statement is the last statement in the block it's in).
+    by a single indented block (e.g. where a compound statement is the last statement in the block it's in), and then,
+    optionally, a header that starts with a match of last_clause_regex, if given, followed by a single indented block.
 
     This scans the text itself, rather than being built out of other parse elements, since those would leave cache
     entries all the way down the block, and how far the cache's entries reach is how errors tell how far parsing
     got (see get_highest_parse_loc), which a lookahead that just skips over a block says nothing about."""
     indent_marker_regex = lazy_regex("[" + openindent + closeindent + "]", re.U)
 
-    def __init__(self):
+    def __init__(self, last_clause_regex=None):
         super(LastIndentedBlock, self).__init__()
+        self.last_clause_regex = None if last_clause_regex is None else lazy_regex(last_clause_regex, re.U)
         self.name = "last indented block"
         self.errmsg = "Expected " + self.name
         self.mayReturnEmpty = True
         self.mayIndexError = False
 
-    def find_end(self, instring, loc):
-        """Get whether there is such a block starting at loc and how far in instring that depended on."""
+    def find_block_end(self, instring, loc):
+        """Get (where a header at loc and the single indented block after it end, or None if that's not what's there, how far in
+        instring that depended on)."""
         level = 0
         for marker in self.indent_marker_regex.finditer(instring, loc):
             if marker.group() == openindent:
@@ -2437,15 +2440,22 @@ class LastIndentedBlock(Empty):
                 if level == 0:
                     for line in instring[loc:marker.start()].split("\n")[1:]:
                         if line.strip() and not line.lstrip().startswith("#"):
-                            return False, marker.end()
+                            return None, marker.end()
                 level += 1
             else:
                 level -= 1
-                # (the header can't be the end of the block that it's in, and the indented block
-                #  has to be directly followed by the end of the block that the header is in)
+                # (the header can't be the end of the block that it's in)
                 if level <= 0:
-                    return level == 0 and instring.startswith(closeindent, marker.end()), marker.end()
-        return False, len(instring) - 1
+                    return (marker.end() if level == 0 else None), marker.end()
+        return None, len(instring) - 1
+
+    def find_end(self, instring, loc):
+        """Get whether there is such a block starting at loc and how far in instring that depended on."""
+        end, furthest_loc = self.find_block_end(instring, loc)
+        if end is not None and self.last_clause_regex is not None and self.last_clause_regex.match(instring, end):
+            end, furthest_loc = self.find_block_end(instring, end)
+        # (the indented block has to be directly followed by the end of the block that the header is in)
+        return end is not None and instring.startswith(closeindent, end), furthest_loc
 
     def parseImpl(self, instring, loc, *args, **kwargs):
         """Check for a header followed by a single indented block up to the end of the current block."""

@@ -2142,14 +2142,16 @@ match <value>:
         <stmts>
         <expr>
     ...
+[where:
+    <body>]
 ```
-where `<pattern>` is any [`match` pattern](#match), `<value>` is the item to match against, `<cond>` is an optional additional check, and `<expr>` is the result of the `match` expression if that case is the first to match. As with [assignment functions](#assignment-functions), a case's result comes after an `=`, and each case can also have a block body that executes `<stmts>` and then ends in its result `<expr>`. A final `case _ = <expr>` gives the result when no other case matches, and a final case that just binds a name, such as `case other = <expr>`, does the same after binding that name to `<value>`. If there's no such case and no case matches, a [`MatchError`](#matcherror) is raised.
+where `<pattern>` is any [`match` pattern](#match), `<value>` is the item to match against, `<cond>` is an optional additional check, `<expr>` is the result of the `match` expression if that case is the first to match, and `<body>` defines variables for the `match` expression to use. As with [assignment functions](#assignment-functions), a case's result comes after an `=`, and each case can also have a block body that executes `<stmts>` and then ends in its result `<expr>`. A final `case _ = <expr>` gives the result when no other case matches, and a final case that just binds a name, such as `case other = <expr>`, does the same after binding that name to `<value>`. If there's no such case and no case matches, a [`MatchError`](#matcherror) is raised.
 
 Since its cases give values rather than run statements, only a `match` expression's cases are written with `=`: the cases of a [`match` statement](#case), whose value isn't used, are still written `case <pattern>:` followed by statements (and `case <pattern> = <expr>` in one is a syntax error).
 
 `match` expressions can only be used as an entire value, specifically:
 - as the right-hand side of an assignment (`<var> = match <value>:`, where `<var>` can be any assignment target, such as `a, b` or `obj.attr`),
-- after `return` (`return match <value>:`), or
+- after `return` (`return match <value>:`),
 - as the body of an [assignment function](#assignment-functions) (`def <name>(<args>) = match <value>:`, including [pattern-matching](#pattern-matching-functions) and [`case`](#case-functions) functions), or as the last thing in the block of one, in place of its final `<expr>`, which lets a docstring or other statements come first:
   ```coconut
   def <name>(<args>) =
@@ -2159,11 +2161,14 @@ Since its cases give values rather than run statements, only a `match` expressio
           case <pattern> = <expr>
           ...
   ```
-  (only a `match <value>:` block that is the last thing in the block is a `match` expression; anywhere else in the block, it is a `match` statement as usual).
+  (only a `match <value>:` block that is the last thing in the block is a `match` expression; anywhere else in the block, it is a `match` statement as usual), or
+- as the result of a case of another `match` expression (`case <pattern> = match <value>:`), or, as in an assignment function, as the last thing in the block of one, in place of its final `<expr>`. Then, if none of the inner `match` expression's cases match, a `MatchError` is raised, rather than the outer one going on to its next case.
 
-Thus, a `match` expression can't be used inside of a larger expression (e.g. `1 + match x:` is a syntax error); assign its result to a variable first instead.
+Thus, a `match` expression can't be used inside of a larger expression, in the arguments of a function call, or in a lambda (e.g. `1 + match x:` is a syntax error); assign its result to a variable first instead.
 
-A `match` expression compiles to a normal `case` block that assigns (or returns) the result in each case, so it has no runtime overhead and type checkers infer its type from the types of the results of its cases. It also gets the same [exhaustiveness checking](#exhaustiveness-checking) as any other `case` block: a `match` expression on a [`union`](#union) that doesn't handle every variant is a type error, and in [`--pure`](#pure-mode) mode, every `match` expression must be total. A final unguarded catch-all case such as `case _ = <expr>` always makes a `match` expression total.
+A `where:` on a line of its own right after a `match` expression, at the same indentation as the line that its `match` is on (which, for the result of a case, is the line of that case), means the same as [`where`](#where) after any other statement: `<body>` is executed first, before `<value>` is evaluated, and any new variables defined in it are available _only_ in the `match` expression, including in its patterns, guards, and results. If a case's pattern binds the same name as `<body>` does, the name refers to what the pattern bound in that case, and to the variable from `<body>` in the others.
+
+A `match` expression compiles to a normal `case` block that assigns (or returns) the result in each case, so it has no runtime overhead and type checkers infer its type from the types of the results of its cases, however deeply `match` expressions are nested. It also gets the same [exhaustiveness checking](#exhaustiveness-checking) as any other `case` block: a `match` expression on a [`union`](#union) that doesn't handle every variant is a type error, and in [`--pure`](#pure-mode) mode, every `match` expression must be total. A final unguarded catch-all case such as `case _ = <expr>` always makes a `match` expression total.
 
 ##### Example
 
@@ -2196,9 +2201,20 @@ def describe(x):
             f"a positive number with {digits} digits"
         case _ = "something else"
 
+def shipping(weight, dest) = match dest:
+    case "US" = weight * rate
+    case ("EU", country) = match country:
+        case "France" | "Germany" = weight * rate + near
+        case _ = weight * rate + far
+where:
+    rate = 2
+    near, far = 5, 10
+
 assert area(Rect(2, 3)) == 6
 assert respond("say hello world") == "hello world"
 assert describe(123) == "a positive number with 3 digits"
+assert shipping(1, "US") == 2
+assert shipping(1, ("EU", "France")) == 7
 ```
 
 **Python:**
@@ -2236,6 +2252,20 @@ def describe(x):
             return f"a positive number with {digits} digits"
         case _:
             return "something else"
+
+def shipping(weight, dest):
+    rate = 2
+    near, far = 5, 10
+    match dest:
+        case "US":
+            return weight * rate
+        case ("EU", country):
+            match country:
+                case "France" | "Germany":
+                    return weight * rate + near
+                case _:
+                    return weight * rate + far
+    raise MatchError(dest)
 ```
 
 #### Old `match` expression syntax (deprecated)
@@ -2724,7 +2754,14 @@ such that the last statement in the block must be an expression, which is assign
 
 The variables defined in `<body>` are the ones that its own statements assign to, import, or define, other than any that it declares `global` or `nonlocal`. As usual in Python, the parameters and local variables of functions defined in `<body>` are separate variables, even if they have the same names. Since the variables of `<body>` are new variables, they never change ones with the same names outside of the `where` statement. If `<stmt>` is an assignment to such a name, it assigns to the variable outside, though it uses the one from `<body>` everywhere else, so `x = x + 1 where:` with `x = 2` as its `<body>` sets `x` to `3`.
 
-A `where` block can't follow a [match expression](#match-expressions). Define its variables before the match expression instead.
+The `where:` for a [`match` expression](#match-expressions) goes on a line of its own after the `match` block instead, at the same indentation as the statement:
+```coconut
+<var> = match <value>:
+    case <pattern> = <expr>
+    ...
+where:
+    <body>
+```
 
 ##### Example
 

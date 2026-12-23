@@ -409,6 +409,10 @@ from coconut.compiler.scoping import (
     LazyListCapturer,
     type_comment_regex,
     where_target_prefix,
+    case_names_start,
+    case_names_end,
+    names_in_target,
+    separate_case_names,
 )
 from coconut.compiler.expression_lines import (
     SourceStatement,
@@ -1382,6 +1386,12 @@ class Compiler(Grammar, CompilerSettings):
             cls.block_where_stmt_ref,
             cls.method("block_where_stmt_handle"),
             cls.method("where_stmt_manage"),
+            include_in_packrat_context=False,
+        )
+        cls.match_expr_where <<= handle_and_manage(
+            cls.match_expr_where_ref,
+            cls.method("match_expr_where_handle"),
+            cls.method("match_expr_where_manage"),
             include_in_packrat_context=False,
         )
 
@@ -4394,8 +4404,8 @@ class Compiler(Grammar, CompilerSettings):
         # blocks deeper than this line have ended (and so have any blocks that this line starts a new one of)
         terminal_indents = set(ind for ind in terminal_indents if len(ind) <= len(indent))
         if indent in terminal_indents:
-            # return x followed by a bare yield is the standard way to make a function a generator
-            if self.generator_idiom_regex.match(line, len(indent)):
+            # return x followed by a bare yield is the standard way to make a function a generator, and a where: is part of the return
+            if self.generator_idiom_regex.match(line, len(indent)) or self.match_expr_where_regex.match(line, len(indent)):
                 return terminal_indents
             terminal_indents.discard(indent)
             comment = self.reformat(" ".join(self.comment_marker_regex.findall(line)), ignore_errors=True)
@@ -13721,9 +13731,10 @@ __annotations__["{name}"] = {annotation}
         code = exhaustiveness_check([match_var], case_patterns, total, self.data_type_names, self.get_temp_var, self.wrap_loc(original, loc), unmatched_check_var=check_var, setup=setup)
         return code or "", default
 
-    def match_cases_code(self, original, loc, match_var, check_var, cases, exhaustiveness_code, needs_orig=False):
+    def match_cases_code(self, original, loc, match_var, check_var, cases, exhaustiveness_code, needs_orig=False, where_names=()):
         """Build the code for all the given cases, with the given exhaustiveness check code after them (and if needs_orig, or
-        there's more than one case, with the copy of match_var from match_subject_reset, which the later cases reset it to)."""
+        there's more than one case, with the copy of match_var from match_subject_reset, which the later cases reset it to).
+        See with_case_names for where_names."""
         matchers = [self.match_case_matcher(match_var, check_var, original, case) for case in cases]
         if needs_orig or len(matchers) > 1:
             orig_var, reset_match_var = self.match_subject_reset(match_var)
@@ -13735,13 +13746,15 @@ __annotations__["{name}"] = {annotation}
         match_outs = [matching.out() for matching in matchers]
         out = ""
         for i, (case, matching, prefilter, match_out) in enumerate(zip(cases, matchers, prefilters, match_outs)):
+            case_code = self.with_case_names(
+                self.match_case_tokens(match_var, check_var, original, case, i == 0, matching, prefilter, match_out),
+                matching.all_names() if where_names else (),
+                where_names,
+            )
             if i == 0:
-                out += self.match_case_tokens(match_var, check_var, original, case, True, matching, prefilter, match_out)
+                out += case_code
             else:
-                out += (
-                    self.match_case_else_line(check_var, original, case) + openindent
-                    + self.match_case_tokens(match_var, check_var, original, case, False, matching, prefilter, match_out) + closeindent
-                )
+                out += self.match_case_else_line(check_var, original, case) + openindent + case_code + closeindent
         out = self.fill_type_checking_declarations(
             out,
             declarations_placeholder,
@@ -13752,6 +13765,14 @@ __annotations__["{name}"] = {annotation}
         if exhaustiveness_code:
             out = self.back_to_last_line_number(out + exhaustiveness_code, original, loc)
         return out
+
+    def with_case_names(self, case_code, bound_names, where_names):
+        """Mark the code of a case of a match expression with those of the names its pattern binds that are also in where_names,
+        the names that the where blocks for it and for the match expressions that it's in bind (for separate_case_names)."""
+        names = [name for name in bound_names if name in where_names]
+        if not names:
+            return case_code
+        return case_names_start + " " + " ".join(names) + "\n" + case_code + case_names_end + "\n"
 
     def cases_stmt_handle(self, original, loc, tokens):
         """Process case blocks."""
@@ -13812,16 +13833,22 @@ __annotations__["{name}"] = {annotation}
             out += "if " + check_var + " is False" + default
         return out
 
-    def split_match_expr_body(self, body):
-        """Split the body of a match expression case into (stmts, result expr, newline)."""
+    def split_match_expr_body(self, original, body, set_result, where_names):
+        """Split the body of a match expression case into (stmts, result expr, newline), or, if its result is another match
+        expression, (stmts and all the code for that, None, None). See match_expr_handle for set_result and where_names."""
         if "block" in body:
-            stmts, result, end = body
-            return "".join(stmts), result, end
+            stmts = "".join(body[0])
+            result_toks = body[1:]
         elif "expr" in body:
-            result, end = body
-            return "", result, end
+            stmts = ""
+            result_toks = body
         else:
             raise CoconutInternalException("invalid match expression body tokens", body)
+        if len(result_toks) == 1:
+            nested_loc, nested_toks = result_toks[0][0], result_toks[0][1:]
+            return stmts + self.match_expr_handle(original, int(nested_loc), set_result, nested_toks, where_names), None, None
+        result, end = result_toks
+        return stmts, result, end
 
     # (the ':' of a deprecated 'else:' in a match expression, after the 'else')
     match_expr_else_colon_regex = lazy_compile_regex(r"else[ \t]*:")
@@ -13869,15 +13896,35 @@ __annotations__["{name}"] = {annotation}
             )
         return new_cases, sep_locs, default
 
-    def match_expr_handle(self, original, loc, set_result, tokens):
-        """Compile a match expression into a case block that does set_result (an assignment or a return) on the result of whichever case matches."""
-        if len(tokens) == 2:
-            item, cases = tokens
-            default = None
-        elif len(tokens) == 3:
-            item, cases, default = tokens
-        else:
-            raise CoconutInternalException("invalid match expression tokens", tokens)
+    def split_match_expr_tokens(self, tokens):
+        """Split the tokens of a match expression into (item, cases, else or None, where or None)."""
+        item, cases = tokens[:2]
+        default = where = None
+        for toks in tokens[2:]:
+            if "where" in toks:
+                where = toks
+            else:
+                default = toks
+        return item, cases, default, where
+
+    def nested_match_exprs(self, tokens):
+        """Get the tokens of all the match expressions that are the results of cases in the match expression with the given tokens."""
+        _, cases, default, _ = self.split_match_expr_tokens(tokens)
+        nested = []
+        for _, body in [case[-1] for case in cases] + ([] if default is None else [default]):
+            # (see split_match_expr_body)
+            if len(body) == ("block" in body) + 1:
+                nested.append(body[-1][1:])
+                nested += self.nested_match_exprs(nested[-1])
+        return nested
+
+    def match_expr_handle(self, original, loc, set_result, tokens, outer_where_names=None, final_stmt=""):
+        """Compile a match expression into a case block that does set_result (an assignment or a return) on the result of whichever
+        case matches, followed by final_stmt. If it's the result of a case of another match expression, outer_where_names are the
+        names that the where blocks of the match expressions that it's in bind."""
+        item, cases, default, where = self.split_match_expr_tokens(tokens)
+        nested = outer_where_names is not None
+        where_names = (outer_where_names or ()) + (() if where is None else tuple(where[0].split()))
         returns = set_result == "return "
         cases, sep_locs, default = self.match_expr_case_bodies(original, cases, default)
         self.check_unreachable_cases(original, cases, default, pattern_endpoints=sep_locs)
@@ -13885,10 +13932,10 @@ __annotations__["{name}"] = {annotation}
         if irrefutable_case is not None:
             default = irrefutable_case[-1]
 
-        bodies = [self.split_match_expr_body(case[-1]) for case in cases]
+        bodies = [self.split_match_expr_body(original, case[-1], set_result, where_names) for case in cases]
         # the exhaustiveness check gets the default without set_result, so that it can recognize a bare assert_never
-        default_body = None if default is None else self.split_match_expr_body(default)
-        raw_default = None if default is None else default_body[0] + default_body[1]
+        default_body = None if default is None else self.split_match_expr_body(original, default, set_result, where_names)
+        raw_default = None if default is None else default_body[0] + (default_body[1] or "")
 
         check_var = self.get_temp_var("case_match_check", loc)
         match_var = self.get_temp_var("case_match_to", loc)
@@ -13898,6 +13945,9 @@ __annotations__["{name}"] = {annotation}
         def set_result_in(body, raw_body=None):
             """Add set_result to the given body, where raw_body is the body as possibly changed by the exhaustiveness check."""
             stmts, result, end = body
+            # the code for another match expression already does set_result
+            if result is None:
+                return stmts
             # the exhaustiveness check only ever changes a bare assert_never result (by adding a type: ignore comment)
             new_result = result if raw_body is None else raw_body[len(stmts):]
             # handle return *a, b the same way normal returns do (except around a type: ignore comment)
@@ -13910,9 +13960,17 @@ __annotations__["{name}"] = {annotation}
             list(case[:-1]) + [set_result_in(body)]
             for case, body in zip(cases, bodies)
         ]
+        first_line = match_var + " = " + assignable_namedexpr(item) + "\n"
+        # (if there's code before this that isn't on the lines before it)
+        if nested or where is not None:
+            first_line = self.mark_lines_with_ln(first_line, lineno(loc, original))
         out = (
-            match_var + " = " + assignable_namedexpr(item) + "\n"
-            + self.match_cases_code(original, loc, match_var, check_var, cases, exhaustiveness_code, needs_orig=bool(exhaustiveness_code or bound_names))
+            first_line
+            + self.match_cases_code(
+                original, loc, match_var, check_var, cases, exhaustiveness_code,
+                needs_orig=bool(exhaustiveness_code or bound_names),
+                where_names=where_names,
+            )
         )
 
         # every case that matches either returns or assigns, so if we
@@ -13922,6 +13980,7 @@ __annotations__["{name}"] = {annotation}
             if irrefutable_case is not None:
                 # (where there's an exhaustiveness check, it's already reset match_var, and then narrowed it to what's left)
                 default_code = self.irrefutable_case_binding(original, irrefutable_case, bound_names, match_var, None if exhaustiveness_code else reset_match_var) + default_code
+                default_code = self.with_case_names(default_code, bound_names, where_names)
             if returns:
                 out += default_code
             else:
@@ -13930,7 +13989,14 @@ __annotations__["{name}"] = {annotation}
             # (the error comes after the match expression, but should point to its first line)
             out += self.pattern_error(original, loc, match_var, None if returns else check_var, ln_marker=self.wrap_loc(original, loc))
             out = self.back_to_last_line_number(out, original, loc)
-        return out
+
+        if final_stmt:
+            final_stmt = self.back_to_last_line_number(self.mark_lines_with_ln(final_stmt, lineno(loc, original)), original, loc, code_before=out)
+        if where is not None:
+            where_init = "".join(where[1:])
+            out = self.back_to_last_line_number(out, original, loc, code_before=where_init)
+            return self.add_where_block(original, loc, where[0].split(), where_init, final_stmt, value_code=out)
+        return out + final_stmt
 
     def back_to_last_line_number(self, code, original, loc, code_before=""):
         """Add a line after the given code that goes back to its last line number (including that of code_before, which comes before it).
@@ -13944,7 +14010,16 @@ __annotations__["{name}"] = {annotation}
     def assign_match_expr_stmt_handle(self, original, loc, tokens):
         """Process <lhs> = match <value>: ... match expressions."""
         lhs_tokens, match_tokens = tokens[0], tokens[1:]
-        return self.match_expr_handle(original, loc, "".join(lhs_tokens) + " = ", match_tokens)
+        lhs = "".join(lhs_tokens)
+        final_stmt = ""
+        # the left-hand side can assign to a name that a where block also binds (but that only the match expression uses that one
+        #  of), so if it uses any of those, it has to come after the match expression
+        all_match_tokens = [match_tokens] + self.nested_match_exprs(match_tokens)
+        where_blocks = [self.split_match_expr_tokens(toks)[-1] for toks in all_match_tokens]
+        if any(where is not None and not names_in_target(self, lhs).isdisjoint(where[0].split()) for where in where_blocks):
+            result_var = self.get_temp_var("match_result", loc)
+            lhs, final_stmt = result_var, lhs + " = " + result_var + "\n"
+        return self.match_expr_handle(original, loc, lhs + " = ", match_tokens, final_stmt=final_stmt)
 
     def return_match_expr_handle(self, original, loc, tokens):
         """Process return match <value>: ... match expressions (also used for def f(...) = match <value>: ...)."""
@@ -15209,19 +15284,27 @@ else:
         where_context["assigns"] = set()
         return tokens
 
+    def match_expr_where_handle(self, tokens):
+        """Process the where block of a match expression, which comes after what uses its names."""
+        return [" ".join(sorted(self.current_parsing_context("where")["assigns"]))] + list(tokens)
+
     @contextmanager
-    def where_stmt_manage(self, original, loc, item):
+    def where_stmt_manage(self, original, loc, item, assigns=None):
         """Manage where statements."""
         with self.add_to_parsing_context({
             "where": {
                 # what the block assigns to (or None while handling the statement)
-                "assigns": None,
+                "assigns": assigns,
                 "scope": self.current_parsing_context("scope"),
                 # {the location of each import in the block: the submodules it imports} (see renamed_submodules_code)
                 "submodules": {},
             },
         }):
             yield
+
+    def match_expr_where_manage(self, original, loc, item):
+        """Manage the where block of a match expression (only the block itself is in the context)."""
+        return self.where_stmt_manage(original, loc, item, assigns=set())
 
     @contextmanager
     def stmt_warnings_manage(self, original, loc, tokens):
@@ -15295,15 +15378,24 @@ else:
                 loc,
                 code_before=where_init,
             )
-        out = where_init + where_final
+        return self.add_where_block(original, loc, where_assigns, where_init, where_final)
+
+    def add_where_block(self, original, loc, where_assigns, where_init, main_stmt, value_code=""):
+        """Put where_init, the code of a where block that binds the names in where_assigns, before the code of the statement
+        it's for, with its variables renamed in both. value_code is any code that gets the value for main_stmt, everything in
+        which uses the block's variables, even if it assigns to them too (as an assignment expression in main_stmt does)."""
+        out = where_init + value_code + main_stmt
         if not where_assigns:
             return out.replace(where_target_prefix, "")
 
-        parts = [self.process_deferred_code(part) for part in (where_init, where_final)]
+        parts = [self.process_deferred_code(part) for part in (where_init, value_code, main_stmt)]
 
         # (where_assigns also has the names that anything inside of the block binds in a scope of its own)
         scope = self.current_parsing_context("scope")
-        renamer = WhereRenamer(self, where_assigns, in_module=scope["parent"] is None, in_class=scope.get("is_class", False))
+        scope_kwargs = {"in_module": scope["parent"] is None, "in_class": scope.get("is_class", False)}
+        # (all the code in value_code can be seen now, so this is where the marks for the names of cases in it are handled)
+        parts[1] = separate_case_names(self, parts[1], **scope_kwargs)
+        renamer = WhereRenamer(self, where_assigns, **scope_kwargs)
         out = "".join(renamer.rename(*parts, get_new_name=lambda name: self.get_temp_var(("where", name), loc)))
 
         # keep the final newline outside of the passthrough so that the next statement
