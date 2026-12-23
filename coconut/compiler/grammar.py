@@ -1837,14 +1837,17 @@ class Grammar(object):
             )
         )
         parameters = condense(lparen + args_list + rparen)
+        kwd_only_setarg = Forward()
+        kwd_only_setarg_ref = condense(expr_setname + Optional(lambda_param_default) + setarg_comma)
         set_args_list = (
             ~just_op
             + addspace(
                 ZeroOrMore(
-                    condense(
-                        # everything here must end with setarg_comma
+                    # everything here must end with setarg_comma
+                    condense(star + expr_setname + setarg_comma) + Optional(kwd_only_setarg)
+                    | condense(
                         expr_setname + Optional(lambda_param_default) + setarg_comma
-                        | (star | dubstar) + expr_setname + setarg_comma
+                        | dubstar + expr_setname + setarg_comma
                         | star_sep_setarg
                         | slash_sep_setarg
                     )

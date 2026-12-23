@@ -1773,6 +1773,7 @@ class Compiler(Grammar, CompilerSettings):
         cls.keyword_lambdef <<= attach(cls.keyword_lambdef_ref, cls.method("lambdef_check"))
         cls.star_sep_arg <<= attach(cls.star_sep_arg_ref, cls.method("star_sep_check"))
         cls.star_sep_setarg <<= attach(cls.star_sep_setarg_ref, cls.method("star_sep_check"))
+        cls.kwd_only_setarg <<= attach(cls.kwd_only_setarg_ref, cls.method("kwd_only_setarg_check"))
         cls.slash_sep_arg <<= attach(cls.slash_sep_arg_ref, cls.method("slash_sep_check"))
         cls.slash_sep_setarg <<= attach(cls.slash_sep_setarg_ref, cls.method("slash_sep_check"))
         cls.endline_semicolon <<= attach(cls.endline_semicolon_ref, cls.method("endline_semicolon_check"))
@@ -18864,6 +18865,10 @@ else:
     def star_sep_check(self, original, loc, tokens):
         """Check for Python 3 keyword-only argument separator."""
         return self.check_py("3", "keyword-only argument separator (use a pattern-matching function, 'match def', for universal code)", original, loc, tokens, syntax_regex=compile_regex(r"\*"))
+
+    def kwd_only_setarg_check(self, original, loc, tokens):
+        """Check for Python 3 keyword-only arguments after the *args of a lambda (proc_funcdef checks those of other functions)."""
+        return self.check_py("3", "keyword-only argument (use a pattern-matching function, 'match def', for universal code)", original, loc, tokens, syntax_regex=compile_regex(r"\w+", re.U))
 
     def slash_sep_check(self, original, loc, tokens):
         """Check for Python 3.8 positional-only arguments."""

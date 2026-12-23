@@ -2960,8 +2960,10 @@ found undefined name 'न\u094dx' (use explicit '\\न\u094dx' syntax to bypass)
     """), CoconutStyleError, err_has="undefined name 'xs'")
     # (the starred parameters of a lambda aren't uses of their names, though they start like '(*x for x in xs)' does)
     for params in ("*args", "*args, **kwargs", "*args, y=1"):
+        setup(line_numbers=False, strict=True, target="3" if "y=1" in params else "")
         for body in ("10", "args", "[x for x in args]", "(x for x in [1])"):
             assert parse(f"f = ({params}) => {body}\nprint(f)\n")
+    setup(line_numbers=False, strict=True)
     assert_raises(-> parse("xs = [1]\nprint((*x for y in xs))\n"), CoconutStyleError, err_has="undefined name 'x'")
     assert_raises(-> parse("xs = [1]\nprint({**x for y in xs})\n"), CoconutStyleError, err_has="undefined name 'x'")
     # (the defaults of a statement lambda's parameters can use the variables of the comprehension or lambda that it's in)
@@ -3920,6 +3922,11 @@ found undefined name 'न\u094dx' (use explicit '\\न\u094dx' syntax to bypass)
     assert "a[_coconut.tuple(_coconut.itertools.chain((x,), y))]" in parse("a[x, *y]")
     assert parse("from io import BytesIO", mode="lenient") == "from io import BytesIO"
     assert_raises(-> parse("def f(*, x=None) = x"), CoconutTargetError, err_has="\n        ^")
+    # (nor can lambdas have keyword-only parameters on a Python 2 target, unless they're pattern-matching ones)
+    for kwd_only_lambda in ("(*args, y=1) => 10", "(x, *args, y) => 10", "lambda *args, y=1: 10", "(*, y) => 10"):
+        assert_raises(-> parse("f = " + kwd_only_lambda), CoconutTargetError, err_has="found Python 3 keyword-only argument")
+    assert "lambda *args, **kwargs: args" in parse("f = (*args, **kwargs) => args")
+    assert parse("f = match def (*args, y=1) => y")
     # (the name of a custom operator's function is the same plain string literal on every target)
     assert '__all__ = ["plus", "_coconut_op_U3c_U2b_U3e"]' in parse('operator <+>\n__all__ = ["plus", (<+>).__name__]\n', "block")
 
