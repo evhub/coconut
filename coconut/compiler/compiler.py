@@ -16747,9 +16747,10 @@ else:
         #  them in, and couldn't include the ones of a class or function that it's in), and since Pyright doesn't take what can't
         #  be annotated as a type alias if its value is a string (as it has to be to refer to what's defined later)
         if not self.no_wrap:
+            _, needed_names, needed_code = self.reformat_without_adding_code_before(typedef, ignore_errors=False)
             type_alias_def = (
                 name + ' = _coconut.TypeAliasType("' + name + '", '
-                + self.wrap_typedef(typedef, for_py_typedef=False)
+                + self.wrap_typedef(typedef, for_py_typedef=False, duplicate=True)
                 + ("" if type_params is None else ", type_params=" + type_params)
                 + ")"
             )
@@ -16770,19 +16771,27 @@ else:
             return "".join(paramdefs) + type_alias_def
 
         # otherwise, type checkers see a plain type alias, but at runtime, as on 3.12+, the value is only evaluated when it's accessed
-        #  (the header defines TYPE_CHECKING, and pyright only recognizes the bare name, not _coconut.typing.TYPE_CHECKING)
+        #  (the header defines TYPE_CHECKING, and pyright only recognizes the bare name, not _coconut.typing.TYPE_CHECKING),
+        #  though, also as on 3.12+, any code that the type needs (e.g. for &:) goes before that, since both of them use it
+        type_checking = "TYPE_CHECKING"
+        type_alias_call = self.type_alias_call(name, typedef, self.annotation_scope_kind(), type_params)
+        if needed_code:
+            needed_code = "".join(code.rstrip("\n") + "\n" for code in needed_code)
+            type_checking = self.add_code_before_marker_with_replacement(type_checking, needed_code, add_spaces=False, ignore_names=needed_names)
+            type_alias_call = self.add_code_before_marker_with_replacement(type_alias_call, "", add_spaces=False, ignore_names=needed_names)
         return "".join(paramdefs) + handle_indentation(
             """
-if TYPE_CHECKING:
+if {type_checking}:
     {type_alias_def}
 else:
     {name} = {type_alias_call}
             """,
             add_newline=True,
         ).format(
+            type_checking=type_checking,
             type_alias_def=type_alias_def,
             name=name,
-            type_alias_call=self.type_alias_call(name, typedef, self.annotation_scope_kind(), type_params),
+            type_alias_call=type_alias_call,
         )
 
     def type_alias_call(self, name, typedef, scope_kind, type_params=None):

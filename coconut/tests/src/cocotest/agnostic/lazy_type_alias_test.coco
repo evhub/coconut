@@ -21,13 +21,20 @@ type Bounded[T <: int] = typing.List[T]
 # (a starred item in a tuple type is an unpacked TypeVarTuple, which is typing.Unpack below 3.11)
 type IntsTuple[*Ts] = (int; *Ts)
 
+type AddSub = (+) &: (-)
+
+type AddSubOr[T] = ((+) &: (-)) | T
+
 class DefinedLater:
     type Inner = int
     # (class-level type aliases can use the class's names)
     type InnerList = typing.List[Inner]
+    type AddSubMul = (+) &: (-) &: (*)
 
 
 def any_of(x: typing.Any) -> typing.Any = x
+
+def op_protocols_in(cls: typing.Any) -> str[] = [base.__name__ for base in cls.__mro__ if "_Supports" in base.__name__]
 
 
 def lazy_type_alias_test() -> bool:
@@ -56,14 +63,21 @@ def lazy_type_alias_test() -> bool:
     def apply_int[*Ts](func: (int, *Ts) -> str, *args: *Ts) -> str = func(1, *args)
     assert apply_int(repeat, "a") == "a"
 
+    # the class that &: needs is there by the time the value is evaluated
+    assert op_protocols_in(any_of(AddSub).__value__) == ["_coconut_SupportsAdd", "_coconut_SupportsMinus"]
+    assert op_protocols_in(any_of(AddSubOr).__value__.__args__[0]) == ["_coconut_SupportsAdd", "_coconut_SupportsMinus"]
+    assert op_protocols_in(any_of(DefinedLater.AddSubMul).__value__) == ["_coconut_SupportsAdd", "_coconut_SupportsMinus", "_coconut_SupportsMul"]
+
     assert typing.Optional[RecList] == typing.Union[RecList, None] == rec_list | None
     assert pickle.loads(pickle.dumps(RecList)) is RecList
 
     def local_alias():
         local_type = bytes
         type LocalAlias = (local_type; LocalAlias)  # pyright: ignore
-        return LocalAlias
-    local = any_of(local_alias())
+        type LocalAddSub = (+) &: (-)  # pyright: ignore
+        return LocalAlias, LocalAddSub
+    local, local_add_sub = any_of(local_alias())
     assert local.__value__ == typing.Tuple[bytes, local]
+    assert op_protocols_in(local_add_sub.__value__) == ["_coconut_SupportsAdd", "_coconut_SupportsMinus"]
 
     return True
