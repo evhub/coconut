@@ -9515,7 +9515,7 @@ class A(
     1)  #2
 def f(  #4
     x=g(2), *,  #5
-    y=g(3),):  #7
+    y=g(3)):  #7
     return x  #8
 
 class A(  #9
