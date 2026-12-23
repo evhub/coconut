@@ -3686,7 +3686,11 @@ if not {check_var} and not TYPE_CHECKING and {old_var} is not _coconut_sentinel:
         # handle guards
         guards = paren_join(self.guards, "and")
         if self.hides_guards:
-            guards = "_coconut.bool() if TYPE_CHECKING else " + ("(" + guards + ")" if len(self.guards) == 1 else guards)
+            # (MyPy also checks the side of a conditional expression that TYPE_CHECKING rules out, but not that of an and)
+            guards = (
+                "TYPE_CHECKING and _coconut.bool() or not TYPE_CHECKING and " if self.comp.use_mypy_types
+                else "_coconut.bool() if TYPE_CHECKING else "
+            ) + ("(" + guards + ")" if len(self.guards) == 1 else guards)
         if self.guards and body is not None:
             out.append("if " + guards + ":\n" + openindent)
         elif self.guards:

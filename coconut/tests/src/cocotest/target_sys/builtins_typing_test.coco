@@ -323,6 +323,11 @@ def fig_width(fig: Fig, other: Fig?) -> int:
     Circ(_) = other
     return width + fig.h + other.r
 
+# (including in a guard, which only runs once the pattern has matched)
+def is_wide(fig: Fig) -> bool = match fig:
+    case Rect(_, _) if fig.w > fig.h = True
+    case _ = False
+
 def total_width(figs: List[Fig?]) -> int:
     """What the cases that leave the match early match is excluded after it, and what the others assign is included."""
     total = 0
@@ -1074,6 +1079,7 @@ def match_narrowing_test() -> bool:
     else:
         assert False
     assert total_width([Circ(2), None, Rect(3, 1), Dot()]) == 108
+    assert [is_wide(fig) for fig in (Rect(2, 1), Rect(1, 2), Circ(1))] == [True, False, False]
     assert first_width((Circ(2), 0)) == 2 == first_width((Rect(2, 3), 0)) == first_width((Dot(), 2))
     return True
 
