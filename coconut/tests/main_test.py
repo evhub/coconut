@@ -4030,7 +4030,8 @@ def run_external_tests(path, **kwargs):
     """Runs the pytest tests of another project, showing where they are and failing if they take over 20 minutes (since they'd
     otherwise only stop when CI does, hours later, if they got stuck).
 
-    Whether they pass is up to pytest's exit code, not to what they print, since they can print errors on purpose.
+    Whether they pass is up to pytest's exit code, not to what they print, since they can print errors on purpose. What pytest
+    prints only has to show that some of them ran, whether or not others were skipped (as ones that need a newer Python are).
 
     xonsh's pytest plugin is only installed for our own tests, and it changes how all signals are handled, which other projects
     don't expect (coconut-prelude can only tell that threads are deadlocked if nothing handles signals)."""
@@ -4043,7 +4044,7 @@ def run_external_tests(path, **kwargs):
         "-p",
         "no:xonsh",
         path,
-    ], assert_output=" passed in ", assert_output_only_at_end=False, check_errors=False, **kwargs)
+    ], assert_output=(" passed in ", " passed, "), assert_output_only_at_end=False, check_errors=False, **kwargs)
 
 
 def comp_pyprover(args=[], **kwargs):
