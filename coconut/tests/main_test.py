@@ -2652,6 +2652,62 @@ z = Sub().nope  # ERR
 w: str = Gen[int]().get(1)  # ERR
 '''
 
+# (what Coconut generates in the body of a class isn't a member of it for type checkers, so a class implements a Protocol
+#  whenever it has what the Protocol's source says that it does)
+protocol_members_snip = '''
+from typing import List, Protocol
+one: int = 1
+things: List[object] = [1]
+class HasAll(Protocol):
+    is_int: bool = things[0] matches int(_)
+    ints: List[int] = [x for int(x) in things]
+    total: int = [1, 2] |> map$(def (x: int) => x + one) |> sum
+    fallback: int = match things[0]:
+        case int(x) = x
+        case _ = 2
+    called: int = (def (x) => y = x; y + one)(2)
+    pair_called: int = (def ((x, y)) => z = x; z + y)((1, 2))
+    copyclosure def plus_one(self, x: int) -> int = x + one
+    def countdown(self, n: int) -> int = self.countdown(n - 1) if n else 0
+    def call(self, func: int -> int = (def (x) => x), flag: bool = one matches 1 | 2) -> int = func(1)
+    case def show:
+        type(self, x: int) -> str
+        type(self, x: str) -> str
+        case(self, int(x)) = str(x)
+        case(self, str(x)) = x
+class ImplementsAll:
+    is_int: bool
+    ints: List[int]
+    total: int
+    fallback: int
+    called: int
+    pair_called: int
+    def __init__(self):
+        self.is_int = True
+        self.ints = []
+        self.total = self.fallback = self.called = self.pair_called = 1
+    def plus_one(self, x: int) -> int = x + 1
+    def countdown(self, n: int) -> int = 0
+    def call(self, func: int -> int = x => x, flag: bool = True) -> int = 1
+    case def show:
+        type(self, x: int) -> str
+        type(self, x: str) -> str
+        case(self, x) = str(x)
+class NoTotal(ImplementsAll):
+    total: str  # type: ignore
+has_all: HasAll = ImplementsAll()
+no_total: HasAll = NoTotal()  # ERR
+# (statement lambdas in the body of a class aren't methods, so their first parameters aren't self, except to those named so)
+class HasLambdas:
+    n: int = 1
+    add: int -> int = def (x) => y = x; y + one
+    typed = def (x: int) -> int => y = x; y + one
+    adders: List[int -> int] = [def (x) => y = x + n; y for n in range(2)]
+    get_n = def (self) => n = self.n; n + 1
+    wrong: int -> int = def (x: int) -> int => y = x; y.nope  # ERR
+assert ImplementsAll().total == 1 == HasLambdas().get_n() - 1
+'''
+
 # (lines marked "# ERR" should get errors from both type checkers on every target, and lines marked "# MYPY" only
 #  from MyPy, which doesn't infer the variance of a data type's type parameters, and so treats them all as invariant)
 unpacking_comprehensions_snip = """
@@ -5895,6 +5951,28 @@ class TestShell(unittest.TestCase):
                         assert not re.search(r"class_kwargs_test\.py:[0-9]+: error:", output), (target_args, checker_args, output)
             finally:
                 shutil.rmtree(class_kwargs_dir)
+
+        def test_protocol_members_type_checks(self):
+            protocols_dir = tempfile.mkdtemp()
+            try:
+                protocols_coco = os.path.join(protocols_dir, "protocol_members_test.coco")
+                with open(protocols_coco, "w") as protocols_file:
+                    protocols_file.write(protocol_members_snip)
+                expected_errors = set(i + 1 for i, line in enumerate(protocol_members_snip.splitlines()) if "# ERR" in line)
+                for target_args in ([], ["--target", "sys"]):
+                    for checker_args in (["--pyright"], ["--mypy", "--cache-dir", os.path.join(protocols_dir, ".mypy_cache")]):
+                        # (MyPy doesn't accept a type comment as the type of what the body of a Protocol assigns)
+                        if "--mypy" in checker_args and not target_args:
+                            continue
+                        stdout, stderr, retcode = call_output(
+                            ["coconut", protocols_coco, "--force", "--no-cache"] + target_args + checker_args,
+                            color=False,
+                        )
+                        output = "".join(stdout + stderr)
+                        error_lines = set(int(ln) for ln in re.findall(r"protocol_members_test\.coco:([0-9]+): error:", output))
+                        assert error_lines == expected_errors, (target_args, checker_args, error_lines, expected_errors, output)
+            finally:
+                shutil.rmtree(protocols_dir)
 
         def test_generic_data_type_checks(self):
             generic_data_dir = tempfile.mkdtemp()

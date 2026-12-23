@@ -3915,9 +3915,12 @@ found undefined name 'न\u094dx' (use explicit '\\न\u094dx' syntax to bypass)
     any_default = "_coconut.typing.cast(_coconut.typing.Any, ...)"
     assert f"    def g(n: int, typ: type={any_default}, f: object={any_default}) -> object:\n\n        return typ(n)\n" in ellipsis_default_compiled, ellipsis_default_compiled
     #  (they don't check cases that could be telling the signatures apart in a way that they can't follow)
-    unchecked_compiled = parse("def is_for(n) = True\ncase def g:\n    type(n: int, typ: type = ...) -> object\n    type(n: str, typ: type = ...) -> object\n    case(n if is_for(n)) = n\n", "lenient")
-    for sig_type in ("int", "str"):
-        assert f"    def g(n: {sig_type}, typ: type=...) -> object:\n\n        ...\n" in unchecked_compiled, unchecked_compiled
+    unchecked_code = "def is_for(n) = True\ncase def g:\n    type(n: int, typ: type = ...) -> object\n    type(n: str, typ: type = ...) -> object\n    case(n if is_for(n)) = n\n"
+    unchecked_compiled = parse(unchecked_code, "lenient")
+    for i, sig_type in enumerate(("int", "str")):
+        assert f"    def g(n: {sig_type}, typ: type={any_default}) -> object:\n\n        def _coconut_case_def_exhaustiveness_check_{i}_0() -> None:\n" in unchecked_compiled, unchecked_compiled
+        assert f"    def g(n: {sig_type}, typ: type=...) -> object:" in parse(unchecked_code.replace("def g:", "def g:  # type: ignore"), "lenient")
+    assert unchecked_compiled.count(f"        return {any_default}\n") == 3, unchecked_compiled
     #  (but the defaults of a lambda in a signature aren't the signature's)
     assert_raises(-> parse(ellipsis_default_code), CoconutStyleError, err_has="as in 'case(..., f=((x=1) => x))'")
     #  (and signatures without such a default have the same code without it)
@@ -4952,14 +4955,15 @@ found undefined name 'न\u094dx' (use explicit '\\न\u094dx' syntax to bypass)
     case_def_method = "union E:\n    data A(x)\n    data B(x)\n    with:\n        case def f:\n            type(self, n: int) -> int\n            case(A(x), n) = n\n            case(B(x), n) = n\n        def g(self: E) = 1\n"
     case_def_method_out = parse(case_def_method, "lenient")
     assert "    if TYPE_CHECKING:\n        def f(self: E, n: int) -> int:  # pyright: ignore[reportGeneralTypeIssues]\n" in case_def_method_out, case_def_method_out
-    assert "        def _coconut_case_def_exhaustiveness_check_0_0(self: E, n: int) -> None:  # pyright: ignore[reportGeneralTypeIssues]\n            if _coconut.isinstance(self, A) or _coconut.isinstance(self, B):\n" in case_def_method_out, case_def_method_out
+    #  (which are in the function for each signature, so that they aren't members of the class)
+    assert "\n            def _coconut_case_def_exhaustiveness_check_0_0() -> None:\n                if _coconut.isinstance(self, A) or _coconut.isinstance(self, B):\n" in case_def_method_out, case_def_method_out
     assert "    def g(self: E):  # pyright: ignore[reportGeneralTypeIssues]\n        return 1\n" in case_def_method_out, case_def_method_out
     assert parse(case_def_method.replace("type(self,", "type(self: E,"), "lenient") == case_def_method_out.replace('{"n": ', '{"self": \'E\', "n": ')
     setup(line_numbers=False, target="3.5")
     assert "    def g(self: 'E'):  # pyright: ignore[reportGeneralTypeIssues]\n" in parse(case_def_method, "lenient")
     setup(line_numbers=False)
     universal_case_def_method_out = parse(case_def_method, "lenient")
-    assert "        def _coconut_case_def_exhaustiveness_check_0_0(\n            self,  # type: E  # pyright: ignore[reportGeneralTypeIssues]\n\n            n  # type: int\n" in universal_case_def_method_out, universal_case_def_method_out
+    assert "        def f(\n            self,  # type: E  # pyright: ignore[reportGeneralTypeIssues]\n\n            n  # type: int\n" in universal_case_def_method_out, universal_case_def_method_out
     assert "    def g(\n        self  # type: E  # pyright: ignore[reportGeneralTypeIssues]\n        ):\n" in universal_case_def_method_out, universal_case_def_method_out
     setup(line_numbers=False, target="3.12")
     # (and in a generic union, as the Union of its variants, including those of the unions in it, since going through the
@@ -6109,8 +6113,8 @@ def f(v):
         """class B(_coconut.typing.NamedTuple("B", [("x", 'int')])):  #4 (line in Coconut source)""",
         "class C():  #6 (line in Coconut source)",
         "        pass  #8 (line in Coconut source)",
-        """        _coconut_func_vars_0 = {"inner": inner}  #12 (line in Coconut source)""",
-        """    inner = _coconut_func_vars_0["inner"]  #12 (line in Coconut source)""",
+        """        _coconut_func_vars_0.update(_coconut.locals())  #12 (line in Coconut source)""",
+        """        inner = _coconut_func_vars_0["inner"]  #12 (line in Coconut source)""",
         "    return inner  #13 (line in Coconut source)",
         "z = 1  #15 (line in Coconut source)",
     ):
@@ -6397,6 +6401,47 @@ class Color(enum.Enum):
         assert "hide_temp_vars" in parse("class A(B):\n    def f(self, g=(def (x) -> x)) = g", "block")
         assert "hide_temp_vars" not in parse("class A:\n    def f(self, g=(def (x) -> x)) = g", "block")
         assert "hide_temp_vars" not in parse("class A(B):\n    fs = [def (x) -> x + n for n in range(3)]", "block")
+        # type checkers see the statement lambdas in the body of a class outside of it, since they aren't its methods, unless
+        #  what they evaluate when they're defined depends on the class, while at runtime, they're where they were
+        #  (and those that were only in an attempt at parsing a comprehension as a list aren't anywhere)
+        setup(line_numbers=False, target="3.13")
+        for lambda_code, is_outside in (
+            ("def (x) => y = x; y + n", True),
+            ("def (x: int, *, z=[]) -> int => y = x; y + n", True),
+            ("def (x: B) => y = x; y + n", False),
+            ("def (x, z=B) => y = x; y + n", False),
+            ("def (x: T) => y = x; y + n", False),
+            ("def (x) => y = T; y + n", False),
+            ("def (x, z=(x matches 1 for x in ())) => y = x; y + n", False),
+            ("def (x) => y = super(); x + n", False),
+            ("def (self) => y = self; y + n", False),
+        ):
+            lambda_out = parse(f"class A[T]:\n    class B: pass\n    f = {lambda_code}\n", "lenient")
+            assert lambda_out.startswith("if TYPE_CHECKING:\n    def _coconut_lambda_0(") == is_outside, (lambda_code, lambda_out)
+            assert ("\n    if not TYPE_CHECKING:\n        def _coconut_lambda_0(" in lambda_out) == is_outside, (lambda_code, lambda_out)
+        lambda_comp_out = parse("class A(B):\n    fs = [def (x) => y = x; y + n for n in range(3)]", "lenient")
+        assert lambda_comp_out.startswith("class A(B):\n") and lambda_comp_out.count("return y") == 1, lambda_comp_out
+        setup(line_numbers=True, target="3.13")
+        in_nested_class = parse("class A:\n    class B:\n        x = 1\n        f = def (x) => y = x; y\n    b = 1\nc = 2", "lenient")
+        for lambda_line in (
+            "\n    def _coconut_lambda_0(x):  #4 ",
+            "\nclass A():  #1 ",
+            "\n    class B():  #2 ",
+            "\n            def _coconut_lambda_0(x):  #4 ",
+            "\n    b = 1  #5 ",
+            "\nc = 2  #6 ",
+        ):
+            assert "\n" + lambda_line.lstrip("\n") in "\n" + in_nested_class, (lambda_line, in_nested_class)
+        # (nor are the other names that are only for how something in the body of a class gets compiled)
+        setup(line_numbers=False, target="3.13")
+        for in_class_code, for_type_checkers in (
+            ("x = y matches [_]", "class A(P):\n    if not TYPE_CHECKING:\n        def _coconut_matches_0("),
+            ("copyclosure def f(x) = x", "\n    else:\n        __coconut_func_vars_0__ = _coconut.globals().copy()\n"),
+            ("def f(self, n) = self.f(n - 1) if n else 0", "    if not TYPE_CHECKING:\n        global _coconut_recursive_func_0\n        _coconut_recursive_func_0 = f\n"),
+        ):
+            in_class_out = parse(f"class A(P):\n    {in_class_code}\n", "lenient")
+            assert for_type_checkers in in_class_out, in_class_out
+        assert parse("class A(P):\n    copyclosure def f(x) = x\n", "lenient").count("func_vars") == 4
         # the names that a where block in the body of an enum binds aren't members of it either, however they're bound
         setup(line_numbers=False, target="3.6")
         enum_code = parse("""
