@@ -146,6 +146,20 @@ class LeakedNameFinder(ast.NodeVisitor):
     visit_For = visit_While = visit_loop
 
 
+def shown_to_type_checkers(statements):
+    """Get which of the given statements type checkers check, since they take TYPE_CHECKING to be True."""
+    for statement in statements:
+        test = statement.test if isinstance(statement, ast.If) else None
+        if isinstance(test, ast.Name) and test.id == "TYPE_CHECKING":
+            shown = shown_to_type_checkers(statement.body)
+        elif isinstance(test, ast.UnaryOp) and isinstance(test.op, ast.Not) and isinstance(test.operand, ast.Name) and test.operand.id == "TYPE_CHECKING":
+            shown = shown_to_type_checkers(statement.orelse)
+        else:
+            shown = [statement]
+        for shown_statement in shown:
+            yield shown_statement
+
+
 def read_stub(*path):
     """Read the stub file at the given path under Coconut's base stub directory."""
     with open(os.path.join(base_stub_dir, *path)) as stub_file:
@@ -330,6 +344,26 @@ class TestHeader(unittest.TestCase):
                 assert not not_declared, (
                     "the 'sys' header for target {target!r} (no_tco={no_tco}) imports these names that __coconut__/__init__.pyi doesn't declare: {names}"
                 ).format(target=target, no_tco=no_tco, names=not_declared)
+
+    def test_type_checkers_only_see_imports(self):
+        """Check that type checkers don't have to check anything but imports in the headers of compiled files, which they'd do
+        again for every file (__coconut__.py, which has a type: ignore for the whole file, is only checked once if at all)."""
+        for which in ("package:0", "package:1", "sys", "file"):
+            for target in ("",) + specific_targets:
+                header = getheader(which, use_hash=None, target=target, no_tco=False, strict=False, no_wrap=False)
+                try:
+                    statements = ast.parse(header).body
+                except SyntaxError:
+                    # headers for newer targets than the running Python can't be parsed
+                    continue
+                shown = list(shown_to_type_checkers(statements))
+                assert any(isinstance(statement, ast.ImportFrom) and statement.module.endswith("__coconut__") for statement in shown), (which, target)
+                others = [
+                    ast.dump(statement) for statement in shown
+                    if not isinstance(statement, (ast.Import, ast.ImportFrom))
+                    and not (isinstance(statement, ast.Assign) and [getattr(name, "id", None) for name in statement.targets] == ["TYPE_CHECKING"])
+                ]
+                assert not others, (which, target, others)
 
     def test_old_tail_calls(self):
         namespace = {py_str("__name__"): py_str("old_tail_calls")}

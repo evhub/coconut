@@ -1643,10 +1643,18 @@ else:
     header += get_future_imports(target, no_wrap)
 
     header += '''import sys as _coconut_sys
-import os as _coconut_os
 '''
 
-    if which.startswith("package") or which == "__coconut__":
+    # type checkers check everything they can see again for every file, so they're only shown the header's imports (and since
+    #  Pyright still infers types in code that it knows never runs, importing os there keeps it from knowing what's in os,
+    #  whose overloaded functions would otherwise take most of the time that the rest of the header does)
+    import_os = "import os as _coconut_os\n"
+    if which in ("__coconut__", "code"):
+        header += import_os
+    elif which != "sys":
+        header += "TYPE_CHECKING = False\n"
+
+    if which == "__coconut__":
         header += "_coconut_header_info = " + header_info + "\n"
 
     levels_up = None
@@ -1659,53 +1667,59 @@ import os as _coconut_os
             coconut_file_dir = "_coconut_os.path.dirname(" + coconut_file_dir + ")"
         header += prepare(
             '''
-_coconut_cached__coconut__ = _coconut_sys.modules.get({__coconut__})
-_coconut_file_dir = {coconut_file_dir}
-_coconut_pop_path = False
-_coconut_other_header = None
-if _coconut_cached__coconut__ is None or getattr(_coconut_cached__coconut__, "_coconut_header_info", None) != _coconut_header_info and _coconut_os.path.dirname(_coconut_cached__coconut__.__file__ or "") != _coconut_file_dir:
-    # (when the header in sys.modules is another package's, compiled by another version of Coconut or with other options,
-    #  use the header that was already loaded for this package if there is one, since running it again would give
-    #  this module different built-ins than the rest of its package, and put the other package's header back afterwards)
-    _coconut_other_header = _coconut_cached__coconut__
-    if _coconut_other_header is not None:
-        _coconut_sys.modules[{_coconut_cached__coconut__}] = _coconut_other_header
-    _coconut_headers = _coconut_sys.__dict__.setdefault("_coconut_headers", {{}})
-    _coconut_loaded_header = _coconut_headers.get(_coconut_header_info, _coconut_headers.get(_coconut_file_dir))
-    if _coconut_loaded_header is not None:
-        _coconut_sys.modules[{__coconut__}] = _coconut_loaded_header
-    else:
-        _coconut_sys.modules.pop({__coconut__}, None)
-        _coconut_sys.path.insert(0, _coconut_file_dir)
-        _coconut_pop_path = True
-        _coconut_module_name = _coconut_os.path.splitext(_coconut_os.path.basename(_coconut_file_dir))[0]
-        if _coconut_module_name and _coconut_module_name[0].isalpha() and all(c.isalpha() or c.isdigit() for c in _coconut_module_name) and _coconut_os.path.exists(_coconut_os.path.join(_coconut_file_dir, "__init__.py")):
-            _coconut_full_module_name = str(_coconut_module_name + ".__coconut__")
-            import __coconut__ as _coconut__coconut__
-            _coconut__coconut__.__name__ = _coconut_full_module_name
-            for _coconut_v in vars(_coconut__coconut__).values():
-                if getattr(_coconut_v, "__module__", None) == {__coconut__}:
-                    try:
-                        _coconut_v.__module__ = _coconut_full_module_name
-                    except AttributeError:
-                        _coconut_v_type = type(_coconut_v)
-                        if getattr(_coconut_v_type, "__module__", None) == {__coconut__}:
-                            _coconut_v_type.__module__ = _coconut_full_module_name
-            _coconut_sys.modules[_coconut_full_module_name] = _coconut__coconut__
+if not TYPE_CHECKING:
+    {import_os}
+    _coconut_header_info = {header_info}
+    _coconut_cached__coconut__ = _coconut_sys.modules.get({__coconut__})
+    _coconut_file_dir = {coconut_file_dir}
+    _coconut_pop_path = False
+    _coconut_other_header = None
+    if _coconut_cached__coconut__ is None or getattr(_coconut_cached__coconut__, "_coconut_header_info", None) != _coconut_header_info and _coconut_os.path.dirname(_coconut_cached__coconut__.__file__ or "") != _coconut_file_dir:
+        # (when the header in sys.modules is another package's, compiled by another version of Coconut or with other options,
+        #  use the header that was already loaded for this package if there is one, since running it again would give
+        #  this module different built-ins than the rest of its package, and put the other package's header back afterwards)
+        _coconut_other_header = _coconut_cached__coconut__
+        if _coconut_other_header is not None:
+            _coconut_sys.modules[{_coconut_cached__coconut__}] = _coconut_other_header
+        _coconut_headers = _coconut_sys.__dict__.setdefault("_coconut_headers", {{}})
+        _coconut_loaded_header = _coconut_headers.get(_coconut_header_info, _coconut_headers.get(_coconut_file_dir))
+        if _coconut_loaded_header is not None:
+            _coconut_sys.modules[{__coconut__}] = _coconut_loaded_header
+        else:
+            _coconut_sys.modules.pop({__coconut__}, None)
+            _coconut_sys.path.insert(0, _coconut_file_dir)
+            _coconut_pop_path = True
+            _coconut_module_name = _coconut_os.path.splitext(_coconut_os.path.basename(_coconut_file_dir))[0]
+            if _coconut_module_name and _coconut_module_name[0].isalpha() and all(c.isalpha() or c.isdigit() for c in _coconut_module_name) and _coconut_os.path.exists(_coconut_os.path.join(_coconut_file_dir, "__init__.py")):
+                _coconut_full_module_name = str(_coconut_module_name + ".__coconut__")
+                import __coconut__ as _coconut__coconut__
+                _coconut__coconut__.__name__ = _coconut_full_module_name
+                for _coconut_v in vars(_coconut__coconut__).values():
+                    if getattr(_coconut_v, "__module__", None) == {__coconut__}:
+                        try:
+                            _coconut_v.__module__ = _coconut_full_module_name
+                        except AttributeError:
+                            _coconut_v_type = type(_coconut_v)
+                            if getattr(_coconut_v_type, "__module__", None) == {__coconut__}:
+                                _coconut_v_type.__module__ = _coconut_full_module_name
+                _coconut_sys.modules[_coconut_full_module_name] = _coconut__coconut__
 from __coconut__ import *  # pyright: ignore[reportAssignmentType]
 from __coconut__ import {underscore_imports}
-{import_handle_cls_kwargs_from_coconut}if _coconut_pop_path:
-    _coconut_sys.path.pop(0)
-    _coconut_loaded_header = _coconut_sys.modules.get({__coconut__})
-    if _coconut_loaded_header is not None:
-        _coconut_headers = _coconut_sys.__dict__.setdefault("_coconut_headers", {{}})
-        _coconut_headers.setdefault(getattr(_coconut_loaded_header, "_coconut_header_info", None), _coconut_loaded_header)
-        _coconut_headers.setdefault(_coconut_os.path.dirname(getattr(_coconut_loaded_header, "__file__", None) or ""), _coconut_loaded_header)
-if _coconut_other_header is not None:
-    _coconut_sys.modules[{__coconut__}] = _coconut_other_header
+{import_handle_cls_kwargs_from_coconut}if not TYPE_CHECKING:
+    if _coconut_pop_path:
+        _coconut_sys.path.pop(0)
+        _coconut_loaded_header = _coconut_sys.modules.get({__coconut__})
+        if _coconut_loaded_header is not None:
+            _coconut_headers = _coconut_sys.__dict__.setdefault("_coconut_headers", {{}})
+            _coconut_headers.setdefault(getattr(_coconut_loaded_header, "_coconut_header_info", None), _coconut_loaded_header)
+            _coconut_headers.setdefault(_coconut_os.path.dirname(getattr(_coconut_loaded_header, "__file__", None) or ""), _coconut_loaded_header)
+    if _coconut_other_header is not None:
+        _coconut_sys.modules[{__coconut__}] = _coconut_other_header
             ''',
             newline=True,
         ).format(
+            import_os=import_os.rstrip(),
+            header_info=header_info,
             coconut_file_dir=coconut_file_dir,
             import_handle_cls_kwargs_from_coconut=import_handle_cls_kwargs_from("__coconut__"),
             **format_dict
@@ -1717,7 +1731,7 @@ from coconut.__coconut__ import {underscore_imports}
 '''.format(**format_dict) + import_handle_cls_kwargs_from("coconut.__coconut__")
 
     # remove coconut_cache_dir from __file__ if it was put there by auto compilation
-    header += prepare(
+    fix_file_code = prepare(
         '''
 try:
     __file__ = _coconut_os.path.abspath(__file__) if __file__ else __file__
@@ -1737,6 +1751,11 @@ else:
         ''',
         newline=True,
     ).format(**format_dict)
+    # (in __coconut__ and code headers, TYPE_CHECKING isn't defined yet)
+    if which in ("__coconut__", "code"):
+        header += fix_file_code
+    else:
+        header += "if not TYPE_CHECKING:\n" + _indent((import_os if not which.startswith("package") else "") + fix_file_code)
 
     if which == "sys" or which.startswith("package"):
         return header + section("Compiled Coconut")
@@ -1744,14 +1763,12 @@ else:
     # __coconut__, code, file
     internal_assert(which in ("__coconut__", "code", "file"), "wrong header type", which)
 
-    header += prepare(
+    builtins_header = prepare(
         '''
 _coconut_cached__coconut__ = _coconut_sys.modules.get({_coconut_cached__coconut__}, _coconut_sys.modules.get({__coconut__}))
         ''',
         newline=True,
-    ).format(**format_dict)
-
-    builtins_header = get_builtins_header(target, format_dict)
+    ).format(**format_dict) + get_builtins_header(target, format_dict)
 
     if which != "file":
         return header + builtins_header
@@ -1759,7 +1776,6 @@ _coconut_cached__coconut__ = _coconut_sys.modules.get({_coconut_cached__coconut_
     # type checkers can't understand most of what defines the built-ins, so they see a standalone file as importing them,
     #  as a file with a package header does, which gets them from the type stubs
     return header + '''
-TYPE_CHECKING = False
 if TYPE_CHECKING:
     from __coconut__ import *  # pyright: ignore[reportAssignmentType]
     from __coconut__ import {underscore_imports}
