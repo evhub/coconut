@@ -16893,10 +16893,14 @@ else:
             else:
                 self.add_code_before_replacements[name] = ref
 
+        def close_over_names(enclosing_names):
+            """Have the type expression take the names that it uses out of the given ones."""
+            # (without the names from any earlier call of this, which would otherwise count as the type expression's own)
+            define_type_expr()
+            define_type_expr(self.names_used_in_code_added_before(name, enclosing_names))
+
         define_type_expr()
-        self.when_expr_setnames_known(name, contexts, lambda enclosing_names: define_type_expr(
-            self.names_used_in_code_added_before(name, enclosing_names),
-        ))
+        self.when_expr_setnames_known(name, contexts, close_over_names)
         return "_coconut.Annotated[" + self.wrap_typedef(typedef, for_py_typedef=False, duplicate=True, always_wrap=True) + ", " + name + "]"
 
     def where_item_handle(self, tokens):

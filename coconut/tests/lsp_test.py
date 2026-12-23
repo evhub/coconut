@@ -1540,6 +1540,8 @@ def test_incremental_skipped_failures(incremental_compiles, monkeypatch):
         + "        return count_down(n - 1)\n\n"
         + "def firsts() = [(def -> fst)() for TestPair(fst, snd) in test_pairs]\n\n"
         + "nested = list((def => (def => x)())() for x in range(2))\n"
+        # (a type expression in a lambda, which is parsed more than once, takes the lambda's variables that it uses as arguments)
+        + "type_of = (self, typ) => (type typ, [type (typ, str) -> int for _ in range(2)])\n"
     )
     edited = code.replace("\nclass Counter:\n", "\nedited = True\n\nclass Counter:\n")
     results = check_incremental_compiles(monkeypatch, [code, code, edited, code])
