@@ -904,12 +904,19 @@ def function_builtins_typing_test() -> bool:
         assert_type(call(int, "11", base=2), int)
         assert_type(ident("a"), str)
         assert_type(ident(1, side_effect=side_effects.append), int)
-        call(add, 1)  # type: ignore[call-arg]
+        call(add, 1)  # type: ignore[arg-type]
         call(add, 1, "2")  # type: ignore[arg-type]
         call(three, 1, "a", d=1.0)  # type: ignore[call-arg]
+        # (call can also be passed as a function of however many arguments)
+        call_func2: (int -> int, int) -> int = call
+        call_func1: (() -> int) -> int = call
+        assert_type(map(call, [inc, inc], [1, 2]) |> list, List[int])
+        assert_type(map(call, [add], [1], [2]) |> list, List[int])
+        assert_type(map(call, [int_and_str]) |> list, List[Tuple[int, str]])
         # (side_effect isn't checked against the argument's type, so that partials like ident$(side_effect=print) stay generic)
     assert call(add, 1, 2) == 3
     assert call(int, "11", base=2) == 3
+    assert map(call, [inc, inc], [1, 2]) |> list == [2, 3]
     assert ident(1, side_effect=side_effects.append) == 1 and side_effects == [1]
 
     # const
