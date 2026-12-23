@@ -209,6 +209,12 @@ union GenericBothUnion[T]:
     data BothVariant(xy: HasX[T] &: HasY[T])
     data OtherVariant(z: T)
 
+# (where all of the variants have to get the same class)
+union GenericFromBoth[T] from HasX[T] &: HasY[T]:
+    data FromBoth(x: T, y: T)
+    union GenericFromBothInner from typing.Sized:
+        data InnerFromBoth(x: T, y: T)
+
 case def generic_both_cases[T]:
     type(xy: HasX[T] &: HasY[T]) -> T
     type(xy: HasX[T] &: HasY[int], z: T) -> T
@@ -379,6 +385,10 @@ def lazy_annotations_test() -> bool:
     int_xy = XY(1, 2)
     assert generic_both(int_xy) == (1, 2) == GenericBoth(int_xy).first(int_xy)
     assert GenericBothData(int_xy, 3).get() is int_xy is BothVariant(int_xy).xy
+    assert (FromBoth(1, 2).x, InnerFromBoth(1, 2).y) == (1, 2)
+    from_both_bases = [[base for base in variant.__mro__ if HasX in base.__bases__] for variant in (FromBoth, InnerFromBoth)]
+    assert from_both_bases[0] == from_both_bases[1]
+    assert len(from_both_bases[0]) == 1
     assert generic_both_cases(int_xy) == 1 == generic_both_cases(int_xy, 1)
     assert both_cases(int_xy) == 3
     for both_annotations in (

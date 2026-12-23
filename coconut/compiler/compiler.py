@@ -6588,6 +6588,15 @@ if TYPE_CHECKING:
 
         return " " + temp_marker + " " if add_spaces else temp_marker
 
+    def without_code_before(self, code):
+        """Get the given code such that any code that has to be added before it (e.g. for &:) isn't, for code that's repeated after
+        somewhere that adds it."""
+        needed_code = {}
+        replaced_code = self.deferred_code_proc(code, put_code_to_add_before_in=needed_code)
+        if not needed_code:
+            return code
+        return self.add_code_before_marker_with_replacement(replaced_code, "", add_spaces=False, ignore_names=tuple(needed_code))
+
     def get_add_code_before_regex(self, name):
         """Get the regex to use to find the given add_code_before name."""
         if name not in self.add_code_before_regexes:
@@ -9560,7 +9569,7 @@ if not TYPE_CHECKING:
         base_bases = [first_base] + self.add_base_classes(own_from_bases, last_bases, is_generic=bool(params["paramdefs"]))
         # (the base classes that the variants list again, including those of the unions that this union is in; object, which
         #  every class ends with anyway, would be a duplicate base below 3)
-        from_bases = [base for base in own_from_bases if base != "object"]
+        from_bases = [self.without_code_before(base) for base in own_from_bases if base != "object"]
 
         def add_from_bases(own_bases, variant_loc, variant_decorators, variant_name):
             """Get (the base classes of a variant at variant_loc that own_bases, which it's given, are the last of, those that
