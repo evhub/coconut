@@ -2749,6 +2749,21 @@ bad_ints: Ints[str] = (1, 2)  # ERR
 type IntsTuple[*Ts] = (int; *Ts)
 ints_tuple: IntsTuple[str, str] = (1, "a", "b")
 bad_ints_tuple: IntsTuple[str] = (1, 2)  # ERR
+def use_later(v: Later, t: LaterTree[int, str]) -> Later = v
+type Env = dict[str, Later]
+type Eval[A] = dict[Env, A]
+type Later = int | list[Later] | (Later -> Eval[Later])
+type LaterTree[A, B] = B | A | list[LaterTree[B, A]]
+use_later([1, [2]], [1, ["a"]])
+use_later([1, ["a"]], 1)  # ERR
+use_later(1, [1, [2.5]])  # ERR
+env: Env = {"a": 1, "b": [1]}
+bad_env: Env = {"a": ["b"]}  # ERR
+from typing_extensions import TypeForm
+def decode[A](tp: TypeForm[A], x: object) -> A = typing.cast(typing.Any, x)
+num: float = decode(Num, 1)
+opt: int? = decode(type int?, 1)
+bad_opt: int = decode(type int?, 1)  # ERR
 def prepend[*Ts](x: (*Ts;)) -> (int; *Ts):
     raise NotImplementedError
 prepended: (int; str; str) = prepend(("a", "b"))

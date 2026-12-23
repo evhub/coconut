@@ -528,6 +528,8 @@ port = cast(type int?, {"port": 80}.get("port"))       # `type` before a type is
                                                        #  defined later, even the class it's in: class Node(Box[type Node?])
                                                        #  (type (x) and type [x] are still Python's, so use :type (A)[] for types like that; and in
                                                        #  isinstance, A | B needs Python 3.10+: below that, use isinstance(x, (A, B)))
+                                                       # to write a function that takes any type like that, use typing_extensions.TypeForm (3.9+):
+                                                       #  def decode[A](tp: TypeForm[A], x: object) -> A (type[A] only accepts classes)
 type Mapper[T, U] = (T -> U, T$[]) -> U$[]             # rather than Callable[[Callable[[T], U], Iterable[T]], Iterable[U]]
 to_strs: Mapper[int, str] = (f, xs) => map(f, xs)
 assert to_strs(str, [1, 2]) |> list == ["1", "2"]

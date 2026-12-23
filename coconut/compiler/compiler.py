@@ -16726,6 +16726,9 @@ else:
             and not self.in_class_where_block(self.current_parsing_context("scope")["parent"])
             and not re.search(r"\b(?:global|nonlocal)\b[^\n]*\b" + re.escape(name) + r"\b", original)
         ):
+                # (without this, Pyright sometimes takes an alias that refers to itself, directly or not, as an ordinary variable,
+                #  which can't be used as a type, depending on what uses the alias first)
+                + self.wrap_type_comment("_coconut.typing.TypeAlias")
             type_alias_def = name + ": _coconut.typing.TypeAlias = " + self.wrap_typedef(typedef, for_py_typedef=False)
         else:
             type_alias_def = name + " = " + self.wrap_typedef(typedef, for_py_typedef=False) + self.wrap_type_comment("_coconut.typing.TypeAlias")
