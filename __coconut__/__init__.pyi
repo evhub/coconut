@@ -1925,6 +1925,30 @@ class _coconut_scan_partial(_coconut_partial_of_func[_Tco]):
     @_t.overload
     def __call__(self: _coconut_scan_partial[_t.Callable[[_T, _S], _T]], iterable: _t.Iterable[_S], initial: _T, /) -> scan[_T]: ...
 
+# the types of partials of zip given one to three iterables (e.g. zip$(xs)), which hold the types of those iterables, and which
+#  Pyright checks a lot faster than its own support for functools.partial (it does get the same types from that)
+class _coconut_zip_partial(_coconut_partial_of_func[_Tco]):
+    @_t.overload
+    def __call__(self: _coconut_zip_partial[_t.Tuple[_t.Iterable[_T1]]], iter2: _t.Iterable[_T2], /, *, strict: bool = False) -> zip[_t.Tuple[_T1, _T2]]: ...
+    @_t.overload
+    def __call__(self: _coconut_zip_partial[_t.Tuple[_t.Iterable[_T1], _t.Iterable[_T2]]], iter3: _t.Iterable[_T3], /, *, strict: bool = False) -> zip[_t.Tuple[_T1, _T2, _T3]]: ...
+    @_t.overload
+    def __call__(self: _coconut_zip_partial[_t.Tuple[_t.Iterable[_T1], _t.Iterable[_T2], _t.Iterable[_T3]]], iter4: _t.Iterable[_T4], /, *, strict: bool = False) -> zip[_t.Tuple[_T1, _T2, _T3, _T4]]: ...
+    @_t.overload
+    def __call__(self: _coconut_zip_partial[_t.Tuple[_t.Iterable[_T1]]], iter2: _t.Iterable[_T2], iter3: _t.Iterable[_T3], /, *, strict: bool = False) -> zip[_t.Tuple[_T1, _T2, _T3]]: ...
+    @_t.overload
+    def __call__(self: _coconut_zip_partial[_t.Tuple[_t.Iterable[_T1], _t.Iterable[_T2]]], iter3: _t.Iterable[_T3], iter4: _t.Iterable[_T4], /, *, strict: bool = False) -> zip[_t.Tuple[_T1, _T2, _T3, _T4]]: ...
+    @_t.overload
+    def __call__(self: _coconut_zip_partial[_t.Tuple[_t.Iterable[_T1]]], iter2: _t.Iterable[_T2], iter3: _t.Iterable[_T3], iter4: _t.Iterable[_T4], /, *, strict: bool = False) -> zip[_t.Tuple[_T1, _T2, _T3, _T4]]: ...
+    @_t.overload
+    def __call__(self: _coconut_zip_partial[_t.Tuple[_t.Iterable[_T1]]], /, *, strict: bool = False) -> zip[_t.Tuple[_T1]]: ...
+    @_t.overload
+    def __call__(self: _coconut_zip_partial[_t.Tuple[_t.Iterable[_T1], _t.Iterable[_T2]]], /, *, strict: bool = False) -> zip[_t.Tuple[_T1, _T2]]: ...
+    @_t.overload
+    def __call__(self: _coconut_zip_partial[_t.Tuple[_t.Iterable[_T1], _t.Iterable[_T2], _t.Iterable[_T3]]], /, *, strict: bool = False) -> zip[_t.Tuple[_T1, _T2, _T3]]: ...
+    @_t.overload
+    def __call__(self: _coconut_zip_partial[_t.Tuple[_t.Iterable[_t.Any], ...]], iter1: _t.Iterable[_t.Any], iter2: _t.Iterable[_t.Any], /, *iterables: _t.Iterable[_t.Any], strict: bool = False) -> zip[_t.Tuple[_t.Any, ...]]: ...
+
 # (the _coconut_ prefix on these parameters keeps user code from passing them by keyword, rather than /, since jedi before
 #  0.18, which the language server uses below Python 3.9, parses stubs as Python 3.7, without /, so it reads a one-line
 #  def f(x, /) -> Name[T]: ... as the annotated assignment Name[T]: ..., which breaks its completions)
@@ -1937,10 +1961,16 @@ def _coconut_builtin_partial(_coconut_func: _t.Type[starmap[_t.Any]], _coconut_f
 @_t.overload
 def _coconut_builtin_partial(_coconut_func: _t.Type[scan[_t.Any]], _coconut_function: _T) -> _coconut_scan_partial[_T]: ...  # type: ignore[overload-overlap]
 @_t.overload
+def _coconut_builtin_partial(_coconut_func: _t.Type[zip[_t.Any]], _coconut_iter1: _T1, *, strict: bool = False) -> _coconut_zip_partial[_t.Tuple[_T1]]: ...  # type: ignore[overload-overlap]
+@_t.overload
+def _coconut_builtin_partial(_coconut_func: _t.Type[zip[_t.Any]], _coconut_iter1: _T1, _coconut_iter2: _T2, *, strict: bool = False) -> _coconut_zip_partial[_t.Tuple[_T1, _T2]]: ...  # type: ignore[overload-overlap]
+@_t.overload
+def _coconut_builtin_partial(_coconut_func: _t.Type[zip[_t.Any]], _coconut_iter1: _T1, _coconut_iter2: _T2, _coconut_iter3: _T3, *, strict: bool = False) -> _coconut_zip_partial[_t.Tuple[_T1, _T2, _T3]]: ...  # type: ignore[overload-overlap]
+@_t.overload
 def _coconut_builtin_partial(_coconut_func: _t.Callable[..., _T], *args: _t.Any, **kwargs: _t.Any) -> _coconut.functools.partial[_T]:
-    """The functools.partial used for a partial of map, filter, starmap, or scan (e.g. map$(.+1)), whose type is one of the
-    _coconut_*_partial types above when it's given just its function (and is otherwise a functools.partial whose
-    arguments type checkers don't check against func's parameters)."""
+    """The functools.partial used for a partial of map, filter, starmap, scan, or zip (e.g. map$(.+1)), whose type is one of
+    the _coconut_*_partial types above when it's given just its function, or one to three iterables for zip (and is
+    otherwise a functools.partial whose arguments type checkers don't check against func's parameters)."""
     ...
 
 

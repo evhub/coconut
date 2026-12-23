@@ -507,12 +507,14 @@ lambda_keyword_regex = lazy_regex(r"\blambda\b")
 # the built-ins whose partials (e.g. map$(.+1)) compile to _coconut_builtin_partial, which is _coconut_partial at
 #  runtime but which type checkers give types that check the function against the iterables each call gives (where
 #  their own support for functools.partial doesn't work for overloaded functions like map given overloaded or generic
-#  functions like str or (.+1), with which pyright made e.g. map$(.+1)([1]) an error)
+#  functions like str or (.+1), with which pyright made e.g. map$(.+1)([1]) an error), or, for zip, just to make
+#  pyright faster
 builtin_partial_funcs = (
     "map",
     "filter",
     "starmap",
     "scan",
+    "zip",
 )
 
 

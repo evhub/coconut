@@ -2414,7 +2414,7 @@ c: int = add$(?, 1)
 '''
 
 pyright_sections_snip = '''
-from typing import List, NamedTuple
+from typing import Dict, List, NamedTuple, Tuple
 class P(NamedTuple):
     x: int
     name: str
@@ -2487,6 +2487,13 @@ bb: List[int] = starmap$((+))([(1, 2)]) |> list
 bc: List[int] = scan$((+))([1, 2]) |> list
 bd: int = (range ..> filter$((.%2) ..> (.==0)) ..> sum)(0, 5)
 be: List[str] = (filter$(len) ..> list)(["a"])
+bf: List[Dict[str, int]] = [[1]] |> fmap$(zip$(["a"]) ..> dict)
+bg: List[Dict[int, str]] = [[1]] |> fmap$(zip$(["a"]) ..> dict)  # ERR
+bh: List[Tuple[str, float, int]] = zip$(["a"], [2.5], strict=True)([1]) |> list
+bi: List[Tuple[str, int, float]] = zip$(["a"])([1], [2.5]) |> list
+bj: List[Tuple[str, int]] = zip$(["a"], [2.5])([1]) |> list  # ERR
+bk = zip$(["a"])(1)  # ERR
+bl = zip$(1)(["a"])  # ERR
 '''
 
 pyright_dict_literals_snip = '''
