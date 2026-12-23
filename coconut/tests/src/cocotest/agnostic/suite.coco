@@ -1277,7 +1277,7 @@ def suite_test_part_4() -> bool:
     assert wrong_get_set_glob(10) == 0
     assert get_glob() == 0
     assert wrong_get_set_glob(20) == 10
-    assert take_xy(xy("a", "b")) == ("a", "b")
+    assert take_xy(xy("a", "b")) == ("a", "b") == split_xy("a=b") and split_xy("a") == ("a", "")
     assert InitAndIter(range(3)) |> fmap$((.+1), fallback_to_init=True) == InitAndIter(range(1, 4))
     assert_raises(-> InitAndIter(range(3)) |> fmap$(.+1), TypeError)
     really_long_var = 10
@@ -1619,6 +1619,9 @@ def suite_test_part_4() -> bool:
         assert err.pattern == "def shape_area_expr(shape: Shape) -> float = match shape:"
     else:
         assert False
+    assert typed_match_count == 3 and not hasattr(sys.modules[shape_area_expr.__module__], "typed_match_extra")
+    assert TypedMatchExpr.name == "a!" and TypedMatchExpr(1).val == 1 and TypedMatchExpr("3").val == 1.5
+    assert TypedMatchExpr.__annotations__ == {"kind": str, "name": typing.Optional[str], "val": float}, TypedMatchExpr.__annotations__
     assert shape_name_block(Circle(1)) == "circle" and shape_name_block(Square(2)) == "square" and shape_name_block(Rect(2, 3)) == "rect"
     assert shape_name_block.__doc__ == "Get the name of a shape."
     assert sign_block(5) == "positive" and sign_block(0) == "zero" and sign_block(-5) == "negative"

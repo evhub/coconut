@@ -555,6 +555,69 @@ def match_comp_names_test() -> bool:
     return True
 
 
+def typed_match_expr_test() -> bool:
+    """Test match expressions that are assigned to something with a type annotation."""
+    import typing
+    def add(x, y=1) = x + y
+    def typed(x) =
+        doubled: int -> int = match x:
+            case 0 = y => y * 2
+            case int(n) if n > 5 = match n % 2:
+                case 0 = (.* 2)
+                case _ =
+                    three: int = match n:
+                        case 7 = 3
+                        case _ = -3
+                    y => y * three
+            case _ = add$(y=k)
+        where:
+            k = 10
+        doubled(5)
+    assert [typed(0), typed(6), typed(7), typed(9), typed(None)] == [10, 10, 15, -15, 15]
+    # nothing is assigned if no case matches
+    class OnlyMatchesInt:
+        def set_val(self, x) -> int:
+            self.val: int = match x:
+                case int(n) = n + 1
+            return self.val
+    only_int = OnlyMatchesInt()
+    assert only_int.set_val(1) == 2
+    try:
+        only_int.set_val("a")
+        assert False
+    except MatchError as err:
+        assert err.value == "a"
+        assert err.pattern == "self.val: int = match x:"
+    assert only_int.val == 2
+    # assigning to a name that the where block has too assigns to the one outside
+    k: (int; int) = match [1, 2]:
+        case [a, b] = (a + k, b)
+        case _ = (0, 0)
+    where:
+        k = 10
+    assert k == (11, 2)
+    # final and Final both keep it from being reassigned
+    final kw_const: int = match k:
+        case (a, _) = a
+    assert kw_const == 11
+    typing_const: typing.Final[int] = match k:
+        case (_, b) = b
+    assert typing_const == 2
+    if k: one_line: typing.List[int] = match k:
+        case _ = []
+    assert one_line == []
+    def gen(x: int):
+        got: int = match (yield x):
+            case None = (yield x + 1)
+            case int(n) = n * 2
+        yield got
+    it = gen(1)
+    assert next(it) == 1 and it.send(5) == 10
+    it = gen(1)
+    assert next(it) == 1 and next(it) == 2 and it.send(7) == 7
+    return True
+
+
 def nested_match_expr_test() -> bool:
     """Test match expressions in the cases of others and the where blocks of match expressions."""
     # as the results of cases, including at the end of a case's block, at any depth
@@ -4382,6 +4445,7 @@ line""", g=-1 if x) = (a, b, c, d, e, f, g)
     assert match_order_test()
     assert match_comp_names_test()
     assert nested_match_expr_test()
+    assert typed_match_expr_test()
     assert data_base_ops_test()
 
     return True

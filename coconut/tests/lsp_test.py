@@ -1552,7 +1552,7 @@ def test_incremental_reuse_after_parse_error(incremental_compiles, monkeypatch):
         return ParserElement.packrat_cache_stats[1] - misses
 
     compile_coconut(code)
-    errors = error_diagnostics(code + "assert f0(1) = 2\n")
+    errors = error_diagnostics(code + "x = 1 = 2\n")
     assert errors and errors[0][0].startswith("parsing failed (possible cause"), errors
     parses_reusing = parses_in(code + "y = 1\n")
     use_incremental_parsing(False)  # (which empties the cache)
@@ -1580,6 +1580,7 @@ def test_docs():
     assert docs.operator_at("f$(x)", 1)[0] == "$"
     assert docs.keyword_entry("match def f(x) = x", 0, 5) == "match def"
     assert docs.keyword_entry("y = match x:", 4, 9) == "match expression"
+    assert docs.keyword_entry("y: List[int] = match x:", 15, 20) == "match expression"
     assert docs.keyword_entry("    return match x:", 11, 16) == "match expression"
     assert docs.keyword_entry("def f(x) = match x:", 11, 16) == "match expression"
     assert docs.keyword_entry("match x:", 0, 5) == "match"

@@ -2035,6 +2035,18 @@ case def missing_submodule:
         return xml.missing_submodule
     case(_) = xml.dom.Node
 print(missing_submodule(1))
+y: int = match x:
+    case 1 = 2
+    case n = n + 1
+class C:
+    z: list[int] = match y:
+        case 1 = []
+        case n = [n]
+    def __init__(self) -> None:
+        self.x: str? = match C.z:
+            case [n, *_] = str(n)
+            case _ = None
+print(C().x, y)
 '''.lstrip()
 
 generated_code_snip = '''
@@ -2177,6 +2189,42 @@ wrong_op_variants: typing.Tuple[typing.Type[Add], ...] = Neg.__union__.__union_v
 wrong_field: str = MPoint(1, 2).x  # ERR
 wrong_div: int = (/)(1, 2)  # ERR
 wrong: str = Point(1, 2).x  # ERR
+# (every case of a match expression that's assigned to something with a type annotation has to give that type)
+def typed_matches(x: int | str, y: bool) -> typing.List[int]:
+    name: str = match x:
+        case int() = 1  # ERR
+        case str(s) =
+            up = s.upper()
+            up
+    sizes: typing.List[int] = match x:
+        case int() = match y:
+            case True = []
+            case _ = [extra]  # ERR
+        case str(s) =
+            size = len(s + name)
+            [size]
+    where:
+        extra = "1"
+    size_type: typing.Final = match x:
+        case 1 = 1
+        case _ = 2
+    wrong_size: str = size_type  # ERR
+    return sizes
+class TypedMatches:
+    limit: typing.ClassVar[int] = match len("a"):
+        case 1 = "one"  # ERR
+        case n = n
+    fin: typing.Final[typing.List[int]] = match len("a"):
+        case 1 = []
+        case n = [str(n)]  # ERR
+    def __init__(self, x: int | str) -> None:
+        self.fin = []  # ERR
+        self.size: int = match x:
+            case int(n) = n
+            case _ = x  # ERR
+shape_name: str = match type(Circle(1.0)).__name__:
+    case "Circle" = 1  # ERR
+    case other = other
 unused: int = 1  # type: ignore  # ERR
 '''
 # (none of the names that compiled pattern-matching code defines for itself should ever be possibly unbound, which Pyright
