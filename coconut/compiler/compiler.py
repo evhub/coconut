@@ -6626,9 +6626,11 @@ if TYPE_CHECKING:
 
         out = []
         # the depth of the current line, and, for each depth, where the last statement at that depth starts in raw_lines and
-        #  out (for adding code before an 'elif' or 'except' clause, which has to go before the whole statement it's in)
+        #  out (for adding code before an 'elif' or 'except' clause, or a class or function that has decorators, which has to go
+        #  before the whole statement it's in)
         depth = 0
         stmt_starts = {}
+        is_decorated = False
         # how many pieces of code have been added at the start (if add_code_at_start), in order, since later ones can use earlier ones
         num_at_start = 0
         raw_lines = tuple(literal_lines(inputstring, True))
@@ -6637,7 +6639,7 @@ if TYPE_CHECKING:
             depth += ind_change(bef_ind)
             # (what a line ends with can have a line number after it)
             end_depth = depth + ind_change(line) + ind_change(aft_ind)
-            is_clause = self.continuing_clause_regex.match(line) is not None
+            continues_stmt = is_decorated or self.continuing_clause_regex.match(line) is not None
 
             # look for deferred errors
             while errwrapper in raw_line and unwrapper in raw_line.split(errwrapper, 1)[1]:
@@ -6721,7 +6723,7 @@ if TYPE_CHECKING:
                             out.insert(num_at_start, code_to_add + "\n")
                             num_at_start += 1
                             stmt_starts = {stmt_depth: (stmt_i, stmt_start + 1) for stmt_depth, (stmt_i, stmt_start) in stmt_starts.items()}
-                        elif is_clause and depth in stmt_starts:
+                        elif continues_stmt and depth in stmt_starts:
                             stmt_i, stmt_start = stmt_starts[depth]
                             clause_ln = self.first_ln_in(raw_lines[i:])
                             if clause_ln is not None:
@@ -6738,8 +6740,10 @@ if TYPE_CHECKING:
                 out += [bef_ind, line, aft_ind]
 
             # (blank lines, which can still have line numbers, and comments don't start a new statement)
-            if not is_clause and line and not line.isspace() and not line.startswith(("#", lnwrapper)):
-                stmt_starts[depth] = (i, len(out) - 2)
+            if line and not line.isspace() and not line.startswith(("#", lnwrapper)):
+                if not continues_stmt:
+                    stmt_starts[depth] = (i, len(out) - 2)
+                is_decorated = line.startswith("@")
             depth = end_depth
 
         return "".join(out)
@@ -10482,11 +10486,21 @@ if not TYPE_CHECKING:
 
     def make_namedtuple_class(self, class_name, generic, namedtuple_args, field_types):
         """Define a NamedTuple with the given fields using the class syntax (which is the only way to define a generic one)."""
-        out = ["class ", class_name, "(_coconut.typing.NamedTuple", (", " + generic if generic else ""), "):\n", openindent]
+        fields = []
+        # (MyPy doesn't allow any code that a field's type needs, e.g. for &:, in the body of a NamedTuple, so that goes before the
+        #  NamedTuple, only for type checkers, and the type goes in a string, which is fine since only they look at it)
+        all_needed_names = ()
+        all_needed_code = []
         for argname, field_type in zip(namedtuple_args, field_types):
-            out += [argname, ": ", self.wrap_typedef(field_type, for_py_typedef=True), self.data_field_type_ignore(argname), "\n"]
-        out.append(closeindent)
-        return "".join(out)
+            _, needed_names, needed_code = self.reformat_without_adding_code_before(field_type, ignore_errors=False)
+            all_needed_names += needed_names
+            all_needed_code += needed_code
+            typedef = self.wrap_typedef(field_type, for_py_typedef=not needed_code, duplicate=bool(needed_code), always_wrap=bool(needed_code))
+            fields += [argname, ": ", typedef, self.data_field_type_ignore(argname), "\n"]
+        base = "_coconut.typing.NamedTuple"
+        if all_needed_code:
+            base = self.add_code_before_marker_with_replacement(base, self.wrap_code_before(all_needed_code), add_spaces=False, ignore_names=all_needed_names)
+        return "".join(["class ", class_name, "(", base, (", " + generic if generic else ""), "):\n", openindent] + fields + [closeindent])
 
     def data_field_type_ignore(self, argname):
         """Get the comment, if any, to put on the line that declares the given field of a generic data type for type checkers,
@@ -14393,7 +14407,8 @@ def {func_name}({params}):{type_comment}
                 add_code_before = self.wrap_code_before(add_code_before_list)
             return self.add_code_before_marker_with_replacement(wrapped, add_code_before, ignore_names=ignore_names)
 
-    def wrap_type_comment(self, typedef, is_return=False, add_newline=False):
+    def wrap_type_comment(self, typedef, is_return=False, add_newline=False, duplicate=False):
+        """Put a type definition in a type comment (duplicate is the same as for wrap_typedef)."""
         typedef = self.rename_typevars_in_str_typedef(typedef)
         reformatted_typedef, ignore_names, add_code_before_list = self.reformat_without_adding_code_before(typedef, ignore_errors=False)
         if is_return:
@@ -14404,7 +14419,7 @@ def {func_name}({params}):{type_comment}
         if add_newline:
             wrapped += non_syntactic_newline
         # since we're wrapping the typedef, also wrap the code to add before
-        add_code_before = self.wrap_code_before(add_code_before_list)
+        add_code_before = "" if duplicate else self.wrap_code_before(add_code_before_list)
         return self.add_code_before_marker_with_replacement(wrapped, add_code_before, ignore_names=ignore_names)
 
     def is_str_typedef(self, typedef):
@@ -14491,7 +14506,12 @@ def {func_name}({params}):{type_comment}
             if self.target.startswith("3"):
                 return " -> " + self.wrap_typedef(typedef, for_py_typedef=True) + ":"
             else:
-                return ":\n" + self.wrap_type_comment(typedef, is_return=True)
+                # (any code that the type needs, e.g. for &:, has to go before the line of the def, rather than that of the comment)
+                _, needed_names, needed_code = self.reformat_without_adding_code_before(typedef, ignore_errors=False)
+                colon = ":"
+                if needed_code:
+                    colon = self.add_code_before_marker_with_replacement(colon, self.wrap_code_before(needed_code), add_spaces=False, ignore_names=needed_names)
+                return colon + "\n" + self.wrap_type_comment(typedef, is_return=True, duplicate=bool(needed_code))
         else:  # argument typedef
             # (*args and **kwargs come with their stars)
             stars = ""

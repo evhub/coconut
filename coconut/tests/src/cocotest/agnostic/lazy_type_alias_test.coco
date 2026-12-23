@@ -33,6 +33,16 @@ class HasY[T](typing.Protocol):
 type HasXY[T] = HasX[T] &: HasY[T]
 type HasXYOr[T <: int, U] = (HasX[T] &: HasY[typing.List[U]]) | U
 
+# (and has to go before any decorators)
+def same[T](x: T) -> T = x
+@same
+class XYOne(HasX[int] &: HasY[int]):
+    x = 1
+    y = 1
+    @staticmethod
+    @same
+    def get() -> HasX[int] &: HasY[int] = XYOne()
+
 class DefinedLater:
     type Inner = int
     # (class-level type aliases can use the class's names)
@@ -94,6 +104,9 @@ def lazy_type_alias_test() -> bool:
     for has_xy in (any_of(HasXY).__value__, any_of(HasXYOr).__value__.__args__[0]):
         has_x, has_y = bases_of(has_xy)[:2]
         assert has_x.__origin__ is HasX and has_y.__origin__ is HasY, bases_of(has_xy)
+
+    assert bases_of(XYOne.__bases__[0])[:2] == [HasX[int], HasY[int]]
+    assert XYOne.get().x == 1 == XYOne.get().y
 
     assert typing.Optional[RecList] == typing.Union[RecList, None] == rec_list | None
     assert pickle.loads(pickle.dumps(RecList)) is RecList
