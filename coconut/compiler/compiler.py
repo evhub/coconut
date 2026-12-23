@@ -9976,7 +9976,7 @@ if not TYPE_CHECKING:
         if self.target.startswith("3"):
             # (with --no-wrap-types, the annotation still can't be evaluated eagerly, since self_type isn't defined until after
             #  the methods are, and unlike the annotations in the code being compiled, nobody asked for this one)
-            self_typedef = self.wrap_typedef(self_type, for_py_typedef=True, always_wrap=self.no_wrap and self.target_info < (3, 14))
+            self_typedef = self.wrap_typedef(self_type, for_py_typedef=True, always_wrap=self.no_wrap)
             funcdef = funcdef[:param_start] + param_match.group(2) + ": " + self_typedef + funcdef[param_end:]
             return self.add_comment_to_first_line(
                 funcdef,
@@ -10388,7 +10388,7 @@ if not TYPE_CHECKING:
             return name_prefix + name
 
         body_typedef = self.type_name_regex.sub(in_data_body, typedef)
-        if body_typedef != typedef and self.no_wrap and self.target_info < (3, 14):
+        if body_typedef != typedef and self.no_wrap:
             # (any code that it needs goes before the header)
             reformatted_typedef, _, _ = self.reformat_without_adding_code_before(body_typedef, ignore_errors=False)
             body_typedef = self.wrap_annotation_str(reformatted_typedef)

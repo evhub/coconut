@@ -4998,6 +4998,14 @@ found undefined name 'न\u094dx' (use explicit '\\न\u094dx' syntax to bypass)
         setup(line_numbers=False, target=no_wrap_target, no_wrap=True)
         for no_wrap_params in ("(self, x: int)", "(self: E, x: int)"):
             assert "    def f(self: " + no_wrap_self + ", x: int):  # pyright: ignore[reportGeneralTypeIssues]\n" in parse("union E:\n    data A()\n    with:\n        def f" + no_wrap_params + " = x\n", "lenient"), (no_wrap_target, no_wrap_params)
+    #  (which --no-wrap-types never changes, including for the fields of data types, which Python would evaluate right away)
+    no_wrap_code = "from typing import List\ndata Node(num: int, nexts: List[Node])\nunion E:\n    data A(x: E)\n    data B(*xs: E)\n    with:\n        def f(self, e: E) -> E = e\ndef g(x: E) -> Later = x\nclass Later\n"
+    for no_wrap_target, no_wrap_is_same in (("3.8", False), ("3.13", False), ("3.14", True), ("3.15", True)):
+        no_wrap_outs = []
+        for no_wrap in (False, True):
+            setup(line_numbers=False, target=no_wrap_target, no_wrap=no_wrap)
+            no_wrap_outs.append(parse(no_wrap_code, "lenient"))
+        assert (no_wrap_outs[0] == no_wrap_outs[1]) is no_wrap_is_same, no_wrap_target
     setup(line_numbers=False, target="3.8")
     assert 'namedtuple("A", ()), _coconut.union_variant):' in parse("union E from object:\n    data A()\n", "lenient")
     shared_new_out = parse("union E:\n    data A(x=1)\n    data B(*xs)\n    with:\n        def __new__(cls, *args) = makedata(cls, *args)\n        def __repr__(self) = 'E'\n        def _replace(self, **kwds) = self\n", "lenient")
