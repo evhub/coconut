@@ -1357,8 +1357,9 @@ class Grammar(object):
         matrix_at = at
 
         test = Forward()
-        test_no_chain, dubcolon = disable_inside(test, unsafe_dubcolon)
-        test_no_infix, backtick = disable_inside(test, unsafe_backtick)
+        # (these can still be used in any brackets inside of the test)
+        test_no_chain, dubcolon = disable_unbracketed_inside(test, unsafe_dubcolon, "::")
+        test_no_infix, backtick = disable_unbracketed_inside(test, unsafe_backtick, "`")
 
         base_name_regex = r""
         for no_kwd in keyword_vars + const_vars:

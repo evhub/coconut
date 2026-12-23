@@ -210,10 +210,9 @@ dest                destination directory for compiled files (defaults to
 --use-mypy-types, --usemypytypes
                       compile types in a form that MyPy can check (implied by --mypy): type
                       parameters compile to TypeVars without infer_variance=True on targets below
-                      3.12, partials of built-ins like map$(f) get simpler types, classes with
-                      keyword arguments get base classes that MyPy can check on Python 2 targets,
-                      and MyPy is shown the types of the names that patterns capture on targets 3.10
-                      and up
+                      3.12, classes with keyword arguments get base classes that MyPy can check on
+                      Python 2 targets, and MyPy is shown the types of the names that patterns
+                      capture on targets 3.10 and up
 -c, --code code       run Coconut passed in as a string (can also be piped into stdin)
 -j, --jobs processes  number of additional processes to use (defaults to 'sys') (0 is no additional
                       processes; 'sys' uses machine default)
@@ -741,7 +740,7 @@ and puts `[0, 1, 1, 2, 3, 5, 8, 13, 21, 34]` after the code in the rendered docu
 
 #### Type Checking
 
-Coconut supports static type checking, including precise types for all of Coconut's built-ins, with either [Pyright](https://github.com/microsoft/pyright) (the recommended type checker, and the one Coconut itself is tested against first) or [MyPy](http://mypy-lang.org/). To use them, install `coconut[pyright]` or `coconut[mypy]` (or both), then pass `--pyright` or `--mypy`.
+Coconut supports static type checking, including precise types for all of Coconut's built-ins, with either [Pyright](https://github.com/microsoft/pyright) (the recommended type checker, and the one Coconut itself is tested against first) or [MyPy](http://mypy-lang.org/). To use them, install `coconut[pyright]` or `coconut[mypy]` (or both), then pass `--pyright` or `--mypy`. You can also pass both at once, as in `--pyright --mypy` (in that order, since `--mypy` passes everything after it to MyPy). Your code then only gets compiled once, for MyPy (see [`--use-mypy-types`](#mypy-integration)), which Pyright checks just as well, except that it sees type parameters as invariant on targets below 3.12 and doesn't check calls to [pattern-matching functions](#pattern-matching-functions) against their patterns.
 
 With either, Coconut also rewrites the type checker's errors to talk about your Coconut code rather than the code it compiles to: for example, the type of `(.+1)` is shown as `(. + int)`, that of `(a=1, b="x")` as `(a: int, b: str)`, and that of `add$(?, 1)` as `partial[int]`, rather than as the internal classes they compile to, and a match that doesn't handle every variant of a [`union`](#union) gets an error saying which variants it doesn't handle (see [exhaustiveness checking](#exhaustiveness-checking)). The same goes for the type-checking diagnostics from [Coconut's language server](#language-server).
 
@@ -768,7 +767,7 @@ To distribute your code with checkable type annotations, you'll need to include 
 
 Coconut also has built-in MyPy support. Simply pass `--mypy` to `coconut` to enable MyPy integration, though be careful to pass it only as the last argument, since all arguments after `--mypy` are passed to `mypy`, not Coconut. When compiling files, MyPy errors are reported with the file name and line number of the original Coconut source, followed by the location in the compiled Python in parentheses (and, with MyPy's `--pretty`, which Coconut passes by default, the offending line of Coconut code).
 
-If you run MyPy on compiled code yourself, compile with `--use-mypy-types` (which `--mypy` implies, and which was called `--no-infer-variance` before), since MyPy doesn't support the `TypeVar(..., infer_variance=True)` that [type parameters](#type-parameter-syntax) compile to on targets below 3.12, or the conditional base classes that classes with keyword arguments (e.g. `class A(B, metaclass=M)`) compile to on Python 2 targets (including the default universal target), and can't solve the precise types that partials of built-ins like `map$(f)` get otherwise when they're composed (as in `filter$(. > 0) ..> list`). On targets 3.10 and up, it also shows MyPy the types of the names that [patterns capture](#exhaustiveness-checking), which MyPy otherwise sees as `Any` wherever more than one assignment could have bound them.
+If you run MyPy on compiled code yourself, compile with `--use-mypy-types` (which `--mypy` implies, and which was called `--no-infer-variance` before), since MyPy doesn't support the `TypeVar(..., infer_variance=True)` that [type parameters](#type-parameter-syntax) compile to on targets below 3.12, or the conditional base classes that classes with keyword arguments (e.g. `class A(B, metaclass=M)`) compile to on Python 2 targets (including the default universal target). On targets 3.10 and up, it also shows MyPy the types of the names that [patterns capture](#exhaustiveness-checking), which MyPy otherwise sees as `Any` wherever more than one assignment could have bound them.
 
 ##### Syntax
 
@@ -1686,7 +1685,11 @@ Coconut uses the `&:` operator to indicate protocol intersection. That is, for t
 
 The recommended way to use Coconut's protocol intersection operator is in combination with Coconut's [operator `Protocol`s](#supported-protocols). Note, however, that while `&:` will work anywhere, operator `Protocol`s will only work inside type annotations and [`type` statements](#enhanced-type-annotation) (which means, for example, you'll need to do `type HasAdd = (+)` instead of just `HasAdd = (+)`).
 
-As with anything else in a type annotation or `type` statement, the protocols can be defined after it (in which case what it evaluates to is a type alias for the intersection rather than the intersection itself), but Pyright will still report using one with `&:` before it's defined as an error.
+As with anything else in a type annotation or `type` statement, the protocols can be defined after it or only be imported for type checkers, in an `if TYPE_CHECKING:` block (in which cases what it evaluates to is a type alias for the intersection rather than the intersection itself), but Pyright will still report using one with `&:` before it's defined as an error.
+
+Though Python doesn't let a class inherit from a type alias, which is what `&:` needs, a name defined in a `type` statement can be used with `&:` too, as in `type HasAdd = (+)` followed by `HasAdd &: X`, but only if the `type` statement is before it, at the top level of the same file, and doesn't have any type parameters.
+
+Each `&:` makes a `Protocol` of its own, which usually makes no difference, since type checkers compare protocols by what's in them. Pyright does need the types of mutable attributes to be exactly the same, however, so for an attribute of a `Protocol` and of a class that implements it, define the type once in a `type` statement (e.g. `type CanAddAndSub = (+) &: (-)`) and use that for both.
 
 See Coconut's [enhanced type annotation](#enhanced-type-annotation) for more information on how Coconut handles type annotations more generally.
 

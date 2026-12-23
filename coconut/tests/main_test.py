@@ -1700,6 +1700,50 @@ def where_matched(num: int) -> int = match shape:
     case _ = shape.h + num
 where:
     shape: Shape = Circle(num) if num else Tri(1, 2)
+# (something without a type that a pattern doesn't match isn't any more likely to be None, or any one thing, than it was)
+class Attrs:
+    def __init__(self, v, num_vs: int = 1) -> None:
+        self.v = v
+        self.vs = [v] * num_vs
+    def minus_1(self):
+        if self.v matches 0 or self.vs[0] matches (1, _):
+            return self.v
+        return self.v - self.vs[0]
+some_attrs = Attrs(1)
+def untyped(num, nums, default=1, maybe=None):
+    if num matches 0 or default matches 0 or maybe matches 0:
+        return num + default
+    if num not matches (_, _):
+        print(num - 1)
+    if some_attrs.v matches {"a": _}:
+        return some_attrs.v["a"]
+    if maybe matches [_, *_]:
+        return maybe[0] + num[0]
+    while num matches "a" | "b":
+        num = num.upper()
+    return num - 1 - some_attrs.v if num matches 1 else num - some_attrs.v - [n - 1 for n in nums if n not matches 2][0]
+def untyped_match(num):
+    match num:
+        case 0:
+            print(num + 1)
+        case (_, _):
+            return num[0]
+        case "a":
+            print(num.upper())
+    match {"a": _} in num:
+        print(num["a"])
+    return num - 1
+case def untyped_guards:
+    case(num if num matches 0) = num + 1
+    case(num if num not matches 1) = num - 1
+    case(num) = untyped_guards(num - 1)
+print(untyped(5, [1]), untyped((1, 2), [], 0), untyped("a", [1]), untyped_match(5), untyped_guards(5))
+def optional(num: int | None, nums: List[int | None]) -> int:
+    if num not matches 0:
+        return 0 if num is None else num
+    if nums[0] matches 1:
+        return nums[0] + num
+    return nums[0]  # ERR
 """
 
 # (type checkers don't understand what variable annotations compile to without a Python 3 target)
@@ -2607,6 +2651,90 @@ nb: NoBases = NoBases()
 y: str = Sub().m()  # ERR
 z = Sub().nope  # ERR
 w: str = Gen[int]().get(1)  # ERR
+'''
+
+imported_bases_defs_snip = """
+from typing import NamedTuple, TypedDict
+class HasX(TypedDict):
+    x: int
+class Point(NamedTuple):
+    x: int
+class Plain:
+    x: int = 1
+"""
+
+# (type checkers only allow annotations in the bodies of classes that inherit from a TypedDict, wherever that's from)
+imported_bases_snip = """
+from imported_bases_defs import HasX, Point, Plain
+class HasY(HasX):
+    y: int
+class HasZ[T](HasY, total=False):
+    z: T
+class SubPoint(Point):
+    y: int = 2
+class SubPlain(Plain):
+    y: int = 2
+xy: HasX = HasY(x=1, y=2)
+xyz: HasZ[str] = HasZ(x=1, y=2, z="a")
+no_y = HasY(x=1)  # ERR
+wrong_x = HasY(x="a", y=2)  # ERR
+total: int = xyz["x"] + SubPoint(1).y + SubPlain().x
+"""
+
+# (what Coconut generates in the body of a class isn't a member of it for type checkers, so a class implements a Protocol
+#  whenever it has what the Protocol's source says that it does)
+protocol_members_snip = '''
+from typing import List, Protocol
+one: int = 1
+things: List[object] = [1]
+class HasAll(Protocol):
+    is_int: bool = things[0] matches int(_)
+    ints: List[int] = [x for int(x) in things]
+    total: int = [1, 2] |> map$(def (x: int) => x + one) |> sum
+    fallback: int = match things[0]:
+        case int(x) = x
+        case _ = 2
+    called: int = (def (x) => y = x; y + one)(2)
+    pair_called: int = (def ((x, y)) => z = x; z + y)((1, 2))
+    copyclosure def plus_one(self, x: int) -> int = x + one
+    def countdown(self, n: int) -> int = self.countdown(n - 1) if n else 0
+    def call(self, func: int -> int = (def (x) => x), flag: bool = one matches 1 | 2) -> int = func(1)
+    case def show:
+        type(self, x: int) -> str
+        type(self, x: str) -> str
+        case(self, int(x)) = str(x)
+        case(self, str(x)) = x
+class ImplementsAll:
+    is_int: bool
+    ints: List[int]
+    total: int
+    fallback: int
+    called: int
+    pair_called: int
+    def __init__(self):
+        self.is_int = True
+        self.ints = []
+        self.total = self.fallback = self.called = self.pair_called = 1
+    def plus_one(self, x: int) -> int = x + 1
+    def countdown(self, n: int) -> int = 0
+    def call(self, func: int -> int = x => x, flag: bool = True) -> int = 1
+    case def show:
+        type(self, x: int) -> str
+        type(self, x: str) -> str
+        case(self, x) = str(x)
+class NoTotal(ImplementsAll):
+    total: str  # type: ignore
+has_all: HasAll = ImplementsAll()
+no_total: HasAll = NoTotal()  # ERR
+# (statement lambdas in the body of a class aren't methods, so their first parameters aren't self, except to those named so)
+class HasLambdas:
+    n: int = 1
+    add: int -> int = def (x) => y = x; y + one
+    typed = def (x: int) -> int => y = x; y + one
+    adders: List[int -> int] = [def (x) => y = x + n; y for n in range(2)]
+    get_n = def (self) => n = self.n; n + 1
+    wrong: int -> int = def (x: int) -> int => y = x; y.nope  # ERR
+assert ImplementsAll().total == 1 == HasLambdas().get_n() - 1
 '''
 
 # (lines marked "# ERR" should get errors from both type checkers on every target, and lines marked "# MYPY" only
@@ -4532,6 +4660,13 @@ def run(
                         run_extras(convert_to_import=convert_to_import)  # **kwargs are for comp, not run
 
 
+def both_checkers_args(target_args):
+    """Get the arguments to also test that Pyright gets the types of code that's compiled for MyPy right, as with --pyright and
+    --mypy together, in a list to add to the arguments to test for each of the two, if target_args is one to do that for."""
+    # (type parameters are invariant when compiling for MyPy below 3.12)
+    return [["--use-mypy-types", "--pyright"]] if target_args == ["--target", "sys"] and sys.version_info >= (3, 12) else []
+
+
 def comp_all(args=[], agnostic_target=None, **kwargs):
     """Compile Coconut tests."""
     if agnostic_target is None:
@@ -5245,17 +5380,17 @@ class TestShell(unittest.TestCase):
                 def check_errors(target, *extra_args, **kwargs):
                     standalone_defs = kwargs.pop("standalone_defs", False)
                     assert not kwargs, kwargs
-                    for i, type_checking_args in enumerate((
+                    for i, type_checking_args in enumerate([
                         # (MyPy's cache can report stale errors for files of the same name in other directories)
                         ["--mypy", "--cache-dir", os.path.join(exhaustiveness_dir, ".mypy_cache")],
                         ["--pyright"],
-                    )):
+                    ] + both_checkers_args(["--target", target])):
                         source, dest = src_dir, os.path.join(exhaustiveness_dir, "dest_" + str(i))
                         if standalone_defs:
                             # (compiled without type checking them, which would compile them in package mode)
                             stdout, stderr, retcode = call_output(
                                 ["coconut", os.path.join(src_dir, "defs.coco"), dest, "--standalone", "--force", "--no-cache", "--target", target]
-                                + (["--use-mypy-types"] if "--mypy" in type_checking_args else []),
+                                + (["--use-mypy-types"] if type_checking_args != ["--pyright"] else []),
                             )
                             assert retcode == 0, stdout + stderr
                             source = os.path.join(src_dir, "exhaustiveness_test.coco")
@@ -5314,11 +5449,11 @@ class TestShell(unittest.TestCase):
                     ):
                         with open(os.path.join(src_dir, name + ".coco"), "w") as snip_file:
                             snip_file.write(snip)
-                    for type_checking_args in (
+                    for type_checking_args in [
                         # (MyPy's cache can report stale errors for files of the same name in other directories)
                         ["--mypy", "--cache-dir", os.path.join(narrowing_dir, ".mypy_cache")],
                         ["--pyright"],
-                    ):
+                    ] + both_checkers_args(args):
                         stdout, stderr, retcode = call_output(
                             ["coconut", src_dir, os.path.join(narrowing_dir, "dest"), "--force", "--no-cache"] + args + type_checking_args,
                             color=False,
@@ -5916,6 +6051,51 @@ class TestShell(unittest.TestCase):
             finally:
                 shutil.rmtree(class_kwargs_dir)
 
+        def test_protocol_members_type_checks(self):
+            protocols_dir = tempfile.mkdtemp()
+            try:
+                protocols_coco = os.path.join(protocols_dir, "protocol_members_test.coco")
+                with open(protocols_coco, "w") as protocols_file:
+                    protocols_file.write(protocol_members_snip)
+                expected_errors = set(i + 1 for i, line in enumerate(protocol_members_snip.splitlines()) if "# ERR" in line)
+                for target_args in ([], ["--target", "sys"]):
+                    for checker_args in (["--pyright"], ["--mypy", "--cache-dir", os.path.join(protocols_dir, ".mypy_cache")]):
+                        # (MyPy doesn't accept a type comment as the type of what the body of a Protocol assigns)
+                        if "--mypy" in checker_args and not target_args:
+                            continue
+                        stdout, stderr, retcode = call_output(
+                            ["coconut", protocols_coco, "--force", "--no-cache"] + target_args + checker_args,
+                            color=False,
+                        )
+                        output = "".join(stdout + stderr)
+                        error_lines = set(int(ln) for ln in re.findall(r"protocol_members_test\.coco:([0-9]+): error:", output))
+                        assert error_lines == expected_errors, (target_args, checker_args, error_lines, expected_errors, output)
+            finally:
+                shutil.rmtree(protocols_dir)
+
+        def test_imported_bases_type_check(self):
+            imported_bases_dir = tempfile.mkdtemp()
+            try:
+                with open(os.path.join(imported_bases_dir, "imported_bases_defs.py"), "w") as defs_file:
+                    defs_file.write(imported_bases_defs_snip)
+                imported_bases_coco = os.path.join(imported_bases_dir, "imported_bases_test.coco")
+                with open(imported_bases_coco, "w") as imported_bases_file:
+                    imported_bases_file.write(imported_bases_snip)
+                expected_errors = set(i + 1 for i, line in enumerate(imported_bases_snip.splitlines()) if "# ERR" in line)
+                for target in ("3.8", "sys"):
+                    # (MyPy's --strict says when a type: ignore is unused)
+                    for checker_args in (["--pyright"], ["--mypy", "--strict", "--cache-dir", os.path.join(imported_bases_dir, ".mypy_cache")]):
+                        stdout, stderr, retcode = call_output(
+                            ["coconut", imported_bases_coco, "--force", "--no-cache", "--target", target] + checker_args,
+                            color=False,
+                        )
+                        output = "".join(stdout + stderr)
+                        error_lines = set(int(ln) for ln in re.findall(r"imported_bases_test\.coco:([0-9]+): error:", output))
+                        assert error_lines == expected_errors, (target, checker_args, error_lines, expected_errors, output)
+                        assert "unused-ignore" not in output, (target, checker_args, output)
+            finally:
+                shutil.rmtree(imported_bases_dir)
+
         def test_generic_data_type_checks(self):
             generic_data_dir = tempfile.mkdtemp()
             try:
@@ -5928,7 +6108,7 @@ class TestShell(unittest.TestCase):
                 #  type parameters are native from 3.12, and for MyPy, there are no variable annotations to write a generic
                 #  NamedTuple with below 3.6, and below 3, no annotations at all, so type comments are used instead)
                 for target_args in ([], ["--target", "3.5"], ["--target", "3.8"], ["--target", "sys"]):
-                    for checker_args in (["--pyright"], ["--mypy", "--cache-dir", os.path.join(generic_data_dir, ".mypy_cache")]):
+                    for checker_args in [["--pyright"], ["--mypy", "--cache-dir", os.path.join(generic_data_dir, ".mypy_cache")]] + both_checkers_args(target_args):
                         stdout, stderr, retcode = call_output(
                             ["coconut", generic_data_coco, "--force", "--no-cache"] + target_args + checker_args,
                             color=False,
@@ -5972,7 +6152,7 @@ class TestShell(unittest.TestCase):
                     case_def_snip = case_def_types_snip + (py35_case_def_types_snip if target_args else "")
                     with open(case_def_coco, "w") as case_def_file:
                         case_def_file.write(case_def_snip)
-                    for checker_args in (["--pyright"], ["--mypy", "--cache-dir", os.path.join(case_def_dir, ".mypy_cache"), "--warn-unused-ignores"]):
+                    for checker_args in [["--pyright"], ["--mypy", "--cache-dir", os.path.join(case_def_dir, ".mypy_cache"), "--warn-unused-ignores"]] + both_checkers_args(target_args):
                         expected_errors = [
                             i + 1 for i, line in enumerate(case_def_snip.splitlines())
                             if "# ERR" in line and (
@@ -6005,7 +6185,7 @@ class TestShell(unittest.TestCase):
                 # (a data type with a starred field is the tuple of its other fields followed by the starred field's elements,
                 #  and has to be that for type checkers too, e.g. for len, indexing, iteration, and passing it as a tuple)
                 for target_args in ([], ["--target", "3.5"], ["--target", "3.9"], ["--target", "sys"]):
-                    for checker_args in (["--pyright"], ["--mypy", "--cache-dir", os.path.join(starred_data_dir, ".mypy_cache")]):
+                    for checker_args in [["--pyright"], ["--mypy", "--cache-dir", os.path.join(starred_data_dir, ".mypy_cache")]] + both_checkers_args(target_args):
                         stdout, stderr, retcode = call_output(
                             ["coconut", starred_data_coco, "--force", "--no-cache"] + target_args + checker_args,
                             color=False,

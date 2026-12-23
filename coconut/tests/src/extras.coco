@@ -1452,6 +1452,21 @@ duplicate data field 'x' (line 1)
                 assert lambda_suggestion is None, (bad_code, lambda_suggestion)
         else:
             assert False, bad_code
+    # (and a backtick call or custom operator in one's operand says that it needs its own parentheses, which make it work)
+    for bad_code, good_code in (
+        ("g = (. + x `f` 1)", "g = (. + (x `f` 1))"),
+        ("g = (x `f` 1 + .)", "g = ((x `f` 1) + .)"),
+        ("g = xs |> map$(. + x `f` 1)", "g = xs |> map$(. + (x `f` 1))"),
+        ("g = (. `f` x `f` y)", "g = (. `f` (x `f` y))"),
+        ("g = (x `f` y `f` .)", "g = ((x `f` y) `f` .)"),
+        ("operator <>\ng = (. + x <> 1)", "operator <>\ng = (. + (x <> 1))"),
+    ):
+        assert_raises(
+            -> parse_with_state(bad_code),
+            CoconutParseError,
+            err_has="a backtick call or custom operator in the operand of an operator section needs its own parentheses (as in '(. + (x `f` y))')",
+        )
+        assert parse_with_state(good_code), good_code
     assert_raises(
         -> parse_with_state("f = (. + 1 + .)"),
         CoconutParseError,
@@ -2433,7 +2448,7 @@ line 6''')
     assert "(x) and y" in parse_with_state("x matches f -> 1 and y")
     assert "(x()) or y" in parse_with_state("x() matches 1 | 2 or y")
     # (type checkers get told what a true test says about x without it being checked again at runtime)
-    assert "(x) and (not TYPE_CHECKING or _coconut.isinstance(x, A))) and y" in parse_with_state("x matches A() and y")
+    assert "(x) and (not TYPE_CHECKING or _coconut.isinstance(x, A) or _coconut.match_already_handled())) and y" in parse_with_state("x matches A() and y")
     assert parse_with_state("x matches (A() and B()) and x matches (1 or 2) and x matches (A() as y)")
     assert_raises(-> parse_with_state("x matches A() as y"), CoconutParseError)
     assert_raises(-> parse_with_state("x matches"), CoconutParseError)
@@ -3915,9 +3930,12 @@ found undefined name 'न\u094dx' (use explicit '\\न\u094dx' syntax to bypass)
     any_default = "_coconut.typing.cast(_coconut.typing.Any, ...)"
     assert f"    def g(n: int, typ: type={any_default}, f: object={any_default}) -> object:\n\n        return typ(n)\n" in ellipsis_default_compiled, ellipsis_default_compiled
     #  (they don't check cases that could be telling the signatures apart in a way that they can't follow)
-    unchecked_compiled = parse("def is_for(n) = True\ncase def g:\n    type(n: int, typ: type = ...) -> object\n    type(n: str, typ: type = ...) -> object\n    case(n if is_for(n)) = n\n", "lenient")
-    for sig_type in ("int", "str"):
-        assert f"    def g(n: {sig_type}, typ: type=...) -> object:\n\n        ...\n" in unchecked_compiled, unchecked_compiled
+    unchecked_code = "def is_for(n) = True\ncase def g:\n    type(n: int, typ: type = ...) -> object\n    type(n: str, typ: type = ...) -> object\n    case(n if is_for(n)) = n\n"
+    unchecked_compiled = parse(unchecked_code, "lenient")
+    for i, sig_type in enumerate(("int", "str")):
+        assert f"    def g(n: {sig_type}, typ: type={any_default}) -> object:\n\n        def _coconut_case_def_exhaustiveness_check_{i}_0() -> None:\n" in unchecked_compiled, unchecked_compiled
+        assert f"    def g(n: {sig_type}, typ: type=...) -> object:" in parse(unchecked_code.replace("def g:", "def g:  # type: ignore"), "lenient")
+    assert unchecked_compiled.count(f"        return {any_default}\n") == 3, unchecked_compiled
     #  (but the defaults of a lambda in a signature aren't the signature's)
     assert_raises(-> parse(ellipsis_default_code), CoconutStyleError, err_has="as in 'case(..., f=((x=1) => x))'")
     #  (and signatures without such a default have the same code without it)
@@ -4692,18 +4710,20 @@ found undefined name 'न\u094dx' (use explicit '\\न\u094dx' syntax to bypass)
     assert "_coconut_lazy_annotate_namespace(_coconut.locals(), _coconut.globals())" not in parse("class C:\n    def m(self) = 1", "block")
     # (a statement lambda in the bases of a class without a body)
     assert "_coconut_lazy_annotate_namespace" not in parse("class C(metaclass=(def (0) => 1))", "block")
-    # (TypedDict and NamedTuple bodies can only have annotations as far as type checkers are concerned, and some
-    #  versions of MyPy only respect a type: ignore on the first line of a multi-line if, not on a one-line one)
-    assert "    if not TYPE_CHECKING:  # type: ignore\n        _coconut_lazy_annotate_namespace(" in parse("import typing\nclass T(typing.TypedDict):\n    x: int", "block")
-    # (and so can those of classes that inherit from a TypedDict, but not ones that only use it or that inherit from a NamedTuple)
-    for (typed_dict_def, typed_dict_ignores) in (
-        ("class T(TypedDict):\n    x: int\nclass U(T, total=False):\n    y: int\nclass V(U):\n    z: int\n", 3),
-        ("class T[A](TypedDict):\n    x: A\nclass U(T[int]):\n    y: int\n", 2),
-        ("class T(TypedDict):\n    x: int\nclass U(list[T], key=T):\n    y: int\nclass T:\n    z: int\nclass V(T):\n    z: int\n", 1),
-        ("class T(NamedTuple):\n    x: int\nclass U(T):\n    y: int\n", 1),
+    # (TypedDict and NamedTuple bodies can only have annotations as far as type checkers are concerned, and any base class
+    #  could be a TypedDict, while MyPy only respects a type: ignore on the first line of a multi-line if, not on a one-line one)
+    for class_header, needs_ignore in (
+        ("T(typing.TypedDict)", True),
+        ("T(typing.NamedTuple)", True),
+        ("T(U, total=False)", True),
+        ("T[A](U[A])", True),
+        ("T", False),
+        ("T[A]", False),
+        ("T(object)", False),
     ):
-        typed_dict_out = parse("from typing import *\n" + typed_dict_def, "block")
-        assert typed_dict_out.count("if not TYPE_CHECKING:  # type: ignore\n") == typed_dict_ignores, typed_dict_out
+        maybe_typed_dict_out = parse(f"import typing\nclass {class_header}:\n    x: int", "block")
+        lazy_annotate_start = "    if not TYPE_CHECKING:" + ("  # type: ignore[misc, unused-ignore]\n        " if needs_ignore else " ") + "_coconut_lazy_annotate_namespace("
+        assert lazy_annotate_start in maybe_typed_dict_out, (class_header, maybe_typed_dict_out)
     class_in_func_lazy = parse("def f(T):\n    class C:\n        x: T\n    return C", "block")
     assert '_coconut_lazy_annotate_namespace(_coconut.locals(), _coconut.globals(), {"T": lambda: T})' in class_in_func_lazy
     assert "x: int = 1\n_coconut_lazy_annotate_namespace(_coconut.globals(), _coconut.globals())" in parse("x: int = 1", "block")
@@ -4952,14 +4972,15 @@ found undefined name 'न\u094dx' (use explicit '\\न\u094dx' syntax to bypass)
     case_def_method = "union E:\n    data A(x)\n    data B(x)\n    with:\n        case def f:\n            type(self, n: int) -> int\n            case(A(x), n) = n\n            case(B(x), n) = n\n        def g(self: E) = 1\n"
     case_def_method_out = parse(case_def_method, "lenient")
     assert "    if TYPE_CHECKING:\n        def f(self: E, n: int) -> int:  # pyright: ignore[reportGeneralTypeIssues]\n" in case_def_method_out, case_def_method_out
-    assert "        def _coconut_case_def_exhaustiveness_check_0_0(self: E, n: int) -> None:  # pyright: ignore[reportGeneralTypeIssues]\n            if _coconut.isinstance(self, A) or _coconut.isinstance(self, B):\n" in case_def_method_out, case_def_method_out
+    #  (which are in the function for each signature, so that they aren't members of the class)
+    assert "\n            def _coconut_case_def_exhaustiveness_check_0_0() -> None:\n                if _coconut.isinstance(self, A) or _coconut.isinstance(self, B):\n" in case_def_method_out, case_def_method_out
     assert "    def g(self: E):  # pyright: ignore[reportGeneralTypeIssues]\n        return 1\n" in case_def_method_out, case_def_method_out
     assert parse(case_def_method.replace("type(self,", "type(self: E,"), "lenient") == case_def_method_out.replace('{"n": ', '{"self": \'E\', "n": ')
     setup(line_numbers=False, target="3.5")
     assert "    def g(self: 'E'):  # pyright: ignore[reportGeneralTypeIssues]\n" in parse(case_def_method, "lenient")
     setup(line_numbers=False)
     universal_case_def_method_out = parse(case_def_method, "lenient")
-    assert "        def _coconut_case_def_exhaustiveness_check_0_0(\n            self,  # type: E  # pyright: ignore[reportGeneralTypeIssues]\n\n            n  # type: int\n" in universal_case_def_method_out, universal_case_def_method_out
+    assert "        def f(\n            self,  # type: E  # pyright: ignore[reportGeneralTypeIssues]\n\n            n  # type: int\n" in universal_case_def_method_out, universal_case_def_method_out
     assert "    def g(\n        self  # type: E  # pyright: ignore[reportGeneralTypeIssues]\n        ):\n" in universal_case_def_method_out, universal_case_def_method_out
     setup(line_numbers=False, target="3.12")
     # (and in a generic union, as the Union of its variants, including those of the unions in it, since going through the
@@ -5205,14 +5226,14 @@ class Some(_coconut_union_Opt[_coconut_typevar_T_0], _coconut_data_fields_Some[_
     # MyPy only applies an ignore comment on a function's first line to its type comment if that comes on the next line
     setup(line_numbers=False, target="", use_mypy_types=True)
     mypy_univ_odd_data = parse(odd_data_src, "lenient")
-    assert """        @_coconut.property
-        def cls(self):
+    assert """            @_coconut.property
+            def cls(self):
 # type: (...) -> _coconut_typevar_T_0
-            raise _coconut.NotImplementedError()
-        @_coconut.property
-        def count(self):  # type: ignore
+                raise _coconut.NotImplementedError()
+            @_coconut.property
+            def count(self):  # type: ignore
 # type: (...) -> int
-            raise _coconut.NotImplementedError()
+                raise _coconut.NotImplementedError()
 """ in mypy_univ_odd_data, mypy_univ_odd_data
     assert "_coconut.typing.Tuple['_coconut_typevar_T_0', 'int', '_coconut.typing.Any'], _coconut.data_fields, _coconut.typing.Generic[_coconut_typevar_T_0]):" in mypy_univ_odd_data
     # targets that are always Python 3 have annotations to use rather than type comments
@@ -5286,25 +5307,27 @@ class Pair[A, B](_coconut_data_fields_Pair[A, B]):
 """ in py312_generic_data, py312_generic_data
     assert "\n        def count(self) -> 'int':  # type: ignore\n" in parse(odd_data_src, "lenient")
     # except when compiling for MyPy, which treats the type parameters of data types as invariant either way,
-    #  and so sees a NamedTuple class wherever one can be written (i.e. from 3.6)
-    setup(line_numbers=False, target="3.8", use_mypy_types=True)
-    mypy_py38_generic_data = parse(generic_data_src, "lenient")
-    assert """if TYPE_CHECKING:
-    class _coconut_data_fields_Pair(_coconut.typing.NamedTuple, _coconut.typing.Generic[_coconut_typevar_A_0, _coconut_typevar_B_0]):
-        x: _coconut_typevar_A_0
-        y: _coconut_typevar_B_0
-else:
-    class _coconut_data_fields_Pair(_coconut.typing.NamedTuple("Pair", [("x", '_coconut_typevar_A_0'), ("y", '_coconut_typevar_B_0')]), _coconut.typing.Generic[_coconut_typevar_A_0, _coconut_typevar_B_0]):
-        __slots__ = ()
-class Pair(_coconut_data_fields_Pair[_coconut_typevar_A_0, _coconut_typevar_B_0], _coconut.typing.Generic[_coconut_typevar_A_0, _coconut_typevar_B_0]):
-""" in mypy_py38_generic_data, mypy_py38_generic_data
-    assert not re.search(r"_coconut\.data_fields\b", mypy_py38_generic_data), mypy_py38_generic_data
-    # (where a field that replaces one of tuple's methods is no more an error either)
-    assert "        cls: _coconut_typevar_T_0\n        count: int  # type: ignore\n        index: _coconut.typing.Any  # type: ignore\n" in parse(odd_data_src, "lenient")
-    setup(line_numbers=False, target="3.12", use_mypy_types=True)
-    mypy_py312_generic_data = parse(generic_data_src, "lenient")
-    assert "class _coconut_data_fields_Pair[A, B](_coconut.typing.NamedTuple):\n    x: A\n    y: B\nif not TYPE_CHECKING:\n    _coconut.class_named(_coconut_py_str('Pair'))(_coconut_data_fields_Pair)\n    _coconut_data_fields_Pair.__annotations__ = _coconut.dict.fromkeys(_coconut_data_fields_Pair._fields, _coconut.typing.Any)\nclass Pair[A, B](_coconut_data_fields_Pair[A, B]):\n" in mypy_py312_generic_data, mypy_py312_generic_data
-    assert not re.search(r"_coconut\.data_fields\b", mypy_py312_generic_data) and "TYPE_CHECKING:\n    class" not in mypy_py312_generic_data
+    #  and so sees a NamedTuple class wherever one can be written (i.e. from 3.6), while other type checkers, which take
+    #  _coconut.only_for_mypy() to never return, still see the same class as above
+    for target_, plain_data_src in ("3.8", py38_generic_data), ("3.12", py312_generic_data):
+        setup(line_numbers=False, target=target_, use_mypy_types=True)
+        mypy_generic_data = parse(generic_data_src, "lenient")
+        type_params, generic_base = ("[A, B]", "") if target_ == "3.12" else ("", ", _coconut.typing.Generic[_coconut_typevar_A_0, _coconut_typevar_B_0]")
+        field_types = ("A", "B") if target_ == "3.12" else ("_coconut_typevar_A_0", "_coconut_typevar_B_0")
+        plain_fields = plain_data_src.split("if TYPE_CHECKING:\n")[1].split("\nelse:\n")[0]
+        assert f"""if TYPE_CHECKING:
+    if _coconut.MYPY:
+        class _coconut_data_fields_Pair{type_params}(_coconut.typing.NamedTuple{generic_base}):  # pyright: ignore[reportRedeclaration]
+            x: {field_types[0]}
+            y: {field_types[1]}
+        _coconut.only_for_mypy()
+    else:
+    """ + plain_fields.replace("\n", "\n    ") + "\nelse:\n" + plain_data_src.split("\nelse:\n")[1].split("\nclass Pair")[0] + "\nclass Pair" in mypy_generic_data, mypy_generic_data
+        # (where a field that replaces one of tuple's methods is no more an error either)
+        count_type = f"            cls: {'T' if target_ == '3.12' else '_coconut_typevar_T_0'}\n            count: int  # type: ignore\n            index: _coconut.typing.Any  # type: ignore\n"
+        assert count_type in parse(odd_data_src, "lenient")
+        # (and MyPy only finds a type: ignore that comes before any other comment)
+        assert "):  # type: ignore[misc]  # pyright: ignore[reportRedeclaration]\n" in parse(generic_data_src.rstrip() + "  # type: ignore[misc]", "lenient")
     setup(line_numbers=False, target="3.8")
     # type-checker-only exhaustiveness checks (see test_exhaustiveness in main_test.py for the type checking itself)
     two_cases = "def f(x):\n    match x:\n        case Circle(r):\n            pass\n        case Square(s):\n            pass\n"
@@ -5650,9 +5673,20 @@ class U(_coconut_data_fields_U, _coconut.typing.Generic[_coconut_typevar_A_0]):
     assert "_coconut_data_fields_" not in parse("match data M(int(x), *rest)", "lenient")
     # MyPy sees such a class too, even where it sees other generic data types as NamedTuples, but it rejects indexing a
     #  tuple of the other fields followed by the elements past the other fields (as in D(1, "a", "b")[2]), so it sees a
-    #  tuple of any number of any of them instead
+    #  tuple of any number of any of them instead (while other type checkers still see the same class as above)
     setup(line_numbers=False, target="3.8", use_mypy_types=True)
-    assert "class _coconut_data_fields_G(_coconut.typing.Tuple[_coconut.typing.Union['int', '_coconut_typevar_A_0'], ...], _coconut.data_fields, _coconut.typing.Generic[_coconut_typevar_A_0]):\n        __match_args__ = ('a',)\n        def __new__(cls, a: 'int', *rest: '_coconut_typevar_A_0'):" in parse("data G[A](a: int, *rest: A)", "lenient")
+    mypy_starred_data = parse("data G[A](a: int, *rest: A)", "lenient")
+    assert """if TYPE_CHECKING:
+    if _coconut.MYPY:
+        class _coconut_data_fields_G(_coconut.typing.Tuple[_coconut.typing.Union['int', '_coconut_typevar_A_0'], ...], _coconut.data_fields, _coconut.typing.Generic[_coconut_typevar_A_0]):  # pyright: ignore[reportRedeclaration]
+            __match_args__ = ('a',)
+            def __new__(cls, a: 'int', *rest: '_coconut_typevar_A_0'):
+""" in mypy_starred_data, mypy_starred_data
+    setup(line_numbers=False, target="3.8")
+    plain_starred_data = parse("data G[A](a: int, *rest: A)", "lenient")
+    plain_starred_fields = plain_starred_data.split("if TYPE_CHECKING:\n")[1].split("\nelse:\n")[0]
+    assert "        _coconut.only_for_mypy()\n    else:\n    " + plain_starred_fields.replace("\n", "\n    ") + "\nelse:\n" in mypy_starred_data, mypy_starred_data
+    setup(line_numbers=False, target="3.8", use_mypy_types=True)
     assert "class _coconut_data_fields_S(_coconut.typing.Tuple['_coconut.typing.Any', ...], _coconut.data_fields):" in parse("data S(*xs)", "lenient")
     # (which is too imprecise to index, so for MyPy, patterns index the data types with starred fields that they know of as Any,
     #  through the tuple of their fields, which type checkers otherwise see as the data type itself (see __coconut__.pyi); they
@@ -6096,8 +6130,8 @@ def f(v):
         """class B(_coconut.typing.NamedTuple("B", [("x", 'int')])):  #4 (line in Coconut source)""",
         "class C():  #6 (line in Coconut source)",
         "        pass  #8 (line in Coconut source)",
-        """        _coconut_func_vars_0 = {"inner": inner}  #12 (line in Coconut source)""",
-        """    inner = _coconut_func_vars_0["inner"]  #12 (line in Coconut source)""",
+        """        _coconut_func_vars_0.update(_coconut.locals())  #12 (line in Coconut source)""",
+        """        inner = _coconut_func_vars_0["inner"]  #12 (line in Coconut source)""",
         "    return inner  #13 (line in Coconut source)",
         "z = 1  #15 (line in Coconut source)",
     ):
@@ -6384,6 +6418,47 @@ class Color(enum.Enum):
         assert "hide_temp_vars" in parse("class A(B):\n    def f(self, g=(def (x) -> x)) = g", "block")
         assert "hide_temp_vars" not in parse("class A:\n    def f(self, g=(def (x) -> x)) = g", "block")
         assert "hide_temp_vars" not in parse("class A(B):\n    fs = [def (x) -> x + n for n in range(3)]", "block")
+        # type checkers see the statement lambdas in the body of a class outside of it, since they aren't its methods, unless
+        #  what they evaluate when they're defined depends on the class, while at runtime, they're where they were
+        #  (and those that were only in an attempt at parsing a comprehension as a list aren't anywhere)
+        setup(line_numbers=False, target="3.13")
+        for lambda_code, is_outside in (
+            ("def (x) => y = x; y + n", True),
+            ("def (x: int, *, z=[]) -> int => y = x; y + n", True),
+            ("def (x: B) => y = x; y + n", False),
+            ("def (x, z=B) => y = x; y + n", False),
+            ("def (x: T) => y = x; y + n", False),
+            ("def (x) => y = T; y + n", False),
+            ("def (x, z=(x matches 1 for x in ())) => y = x; y + n", False),
+            ("def (x) => y = super(); x + n", False),
+            ("def (self) => y = self; y + n", False),
+        ):
+            lambda_out = parse(f"class A[T]:\n    class B: pass\n    f = {lambda_code}\n", "lenient")
+            assert lambda_out.startswith("if TYPE_CHECKING:\n    def _coconut_lambda_0(") == is_outside, (lambda_code, lambda_out)
+            assert ("\n    if not TYPE_CHECKING:\n        def _coconut_lambda_0(" in lambda_out) == is_outside, (lambda_code, lambda_out)
+        lambda_comp_out = parse("class A(B):\n    fs = [def (x) => y = x; y + n for n in range(3)]", "lenient")
+        assert lambda_comp_out.startswith("class A(B):\n") and lambda_comp_out.count("return y") == 1, lambda_comp_out
+        setup(line_numbers=True, target="3.13")
+        in_nested_class = parse("class A:\n    class B:\n        x = 1\n        f = def (x) => y = x; y\n    b = 1\nc = 2", "lenient")
+        for lambda_line in (
+            "\n    def _coconut_lambda_0(x):  #4 ",
+            "\nclass A():  #1 ",
+            "\n    class B():  #2 ",
+            "\n            def _coconut_lambda_0(x):  #4 ",
+            "\n    b = 1  #5 ",
+            "\nc = 2  #6 ",
+        ):
+            assert "\n" + lambda_line.lstrip("\n") in "\n" + in_nested_class, (lambda_line, in_nested_class)
+        # (nor are the other names that are only for how something in the body of a class gets compiled)
+        setup(line_numbers=False, target="3.13")
+        for in_class_code, for_type_checkers in (
+            ("x = y matches [_]", "class A(P):\n    if not TYPE_CHECKING:\n        def _coconut_matches_0("),
+            ("copyclosure def f(x) = x", "\n    else:\n        __coconut_func_vars_0__ = _coconut.globals().copy()\n"),
+            ("def f(self, n) = self.f(n - 1) if n else 0", "    if not TYPE_CHECKING:\n        global _coconut_recursive_func_0\n        _coconut_recursive_func_0 = f\n"),
+        ):
+            in_class_out = parse(f"class A(P):\n    {in_class_code}\n", "lenient")
+            assert for_type_checkers in in_class_out, in_class_out
+        assert parse("class A(P):\n    copyclosure def f(x) = x\n", "lenient").count("func_vars") == 4
         # the names that a where block in the body of an enum binds aren't members of it either, however they're bound
         setup(line_numbers=False, target="3.6")
         enum_code = parse("""
@@ -9029,6 +9104,34 @@ x = [  #2
     setup(line_numbers=False)
     assert_raises(-> parse("x = (\n    1,\n    f'{(def (a) -> await a)(1)}',\n)\n"), CoconutTargetError, err_has=["await requires a specific target", "(line 3)"])
 
+    # the expressions in f-strings can use everything that they can anywhere else, wherever the f-string is and whatever has been
+    #  parsed before it (which changes what gets tried first)
+    for f_str_source in (
+        "x = (. + (y => f'{y `f` 1}{y <> 1}'))",
+        "x = ((def (y) => f'{y `f` 1}{y <> 1}') + .)",
+        "x = (. + [f'{y `f` 1}{y <> 1}' for y in xs])",
+        "x = 1 `((y, z) => f'{y `f` z}{y <> z}')` 2",
+        "x = xs[(def (y) => f'{(y :: xs) |> list}')(1):]",
+        "x = [.; (y => f'{y `f` 1}')]",
+        "x: g(f'{(y) => 1}{y => 1}{(+)}') = 1",
+    ):
+        with collect_warnings():
+            assert parse("from ops import operator <>\nf = g = xs = 1\n" + f_str_source + "\n", "block"), f_str_source
+    any_order_source = """
+from ops import (
+    operator <>,
+)
+def act_test() -> None:
+    assert act([1], Regular([2])) == Regular([1, 2])
+SEMIS = [tag([1, 2], Endo(map$((.*2)) ..> list)), inject([5]), embed(Endo(map$((.+1)) ..> list))]
+def coproduct_test() -> None:
+    folded = foldDUAL(
+        ((d, x) => f"{x}:{d <> ''}"),
+    )
+    """
+    with collect_warnings():
+        assert "(_coconut_op_U3c_U3e)(d, " in parse(any_order_source, "block")
+
     # this has to do the same with different expressions in f-strings for each @@ as with str(...) of the same ones
     source_parts = r"""
 def deco(value) = func => value
@@ -10176,6 +10279,34 @@ annotated = top_level + make()
             later_seen = re.sub(r"if not TYPE_CHECKING:\n(\s*try:\n)+\s*class ", "", later_code)
             for i in range(2):
                 assert len(re.findall(r"class _+coconut_protocol_intersection_" + str(i) + r"(?:__)?\(", later_seen)) == 1, later_code
+        #  (nor for what's only defined for type checkers, which might never be)
+        for later_target in (None, "3.7", "sys"):
+            setup(line_numbers=False, target=later_target)
+            for type_checking_block in (
+                "if TYPE_CHECKING:\n    from a import X",
+                "if TYPE_CHECKING: from a import X",
+                "if typing.TYPE_CHECKING and 1:\n    class X(typing.Protocol):\n        x: int",
+                "if 0:\n    pass\nelif (TYPE_CHECKING):\n    if 1:\n        from a import X",
+            ):
+                type_checking_code = parse("import typing\n" + type_checking_block + """
+class Y(typing.Protocol)
+def f(xy: X &: Y) = xy
+class C:
+    xy: X &: Y
+    def g(self, xy: X &: Y) = xy
+data D(xy: X &: Y)
+def make():
+    def f(xy: X &: Y) = xy
+    return f
+""", "exec")
+                type_checking_vars: dict = {}
+                exec(compile(type_checking_code, "<type_checking>", "exec", dont_inherit=True), type_checking_vars)
+                assert type_checking_vars["f"](1) == type_checking_vars["C"]().g(1) == type_checking_vars["D"](1).xy == type_checking_vars["make"]()(1) == 1
+                exec("class X(typing.Protocol): pass", type_checking_vars)
+                if later_target is not None:
+                    for type_checking_type in (type_checking_vars["f"].__annotations__["xy"], type_checking_vars["C"].g.__annotations__["xy"]):
+                        assert type_checking_type.__value__.__bases__[:2] == (type_checking_vars["X"], type_checking_vars["Y"]), (later_target, type_checking_block)
+            assert "except _coconut.NameError" not in parse("if TYPE_CHECKING:\n    from a import X\nelse:\n    X = 1\nY = 1\ndef f(xy: X &: Y) = xy", "block")
         #  (when they're type aliases, as in type statements and expressions, which only need what they use once they're evaluated)
         for later_target in ("3.7", "sys"):
             setup(line_numbers=False, target=later_target)
@@ -10210,6 +10341,8 @@ class HasT[T](Protocol):
 def both(xy: X &: Y): pass
 def deep_after[T](xy: ((HasT[T] &: Y) &: X) &: Y): pass
             """, "exec")
+            # (below Python 3.9, a type alias with type arguments doesn't have the __value__ of the alias that it's of, so none can use that)
+            assert "].__value__" not in later_code, later_code
             later_vars = {"__name__": "later_mod"}
             exec(compile(later_code, "<later>", "exec", dont_inherit=True), later_vars)
             X, Y, HasT = later_vars["X"], later_vars["Y"], later_vars["HasT"]
@@ -10219,14 +10352,55 @@ def deep_after[T](xy: ((HasT[T] &: Y) &: X) &: Y): pass
                 assert hints["xy"].__value__.__bases__[:2] == (X, Y), (later_target, obj, hints)
                 assert hints["xy"].__value__ is hints["xy"].__value__, (later_target, obj, hints)
             assert later_vars["A"].zy.__annotations__["zy"].__value__.__bases__[:2] == (later_vars["A"].Z, Y), later_target
-            assert later_vars["G"].__annotations__["xy"].__value__.__bases__[:2] == (HasT, Y), later_target
+            # (below Python 3.9, a type alias with type arguments doesn't have the __value__ of the alias that it's of)
+            assert later_vars["G"].__annotations__["xy"].__origin__.__value__.__bases__[:2] == (HasT, Y), later_target
             for alias in (later_vars["XY"], later_vars["XY_expr"], later_vars["HasTY"]):
-                assert alias.__value__.__value__.__bases__[:2] == (HasT if alias is later_vars["HasTY"] else X, Y), (later_target, alias)
+                later_alias = getattr(alias.__value__, "__origin__", alias.__value__)
+                assert later_alias.__value__.__bases__[:2] == (HasT if alias is later_vars["HasTY"] else X, Y), (later_target, alias)
             local_f, local_X = later_vars["make"]()
             assert local_f.__annotations__["xy"].__value__.__bases__[:2] == (local_X, Y), later_target
             assert later_vars["both"].__annotations__["xy"].__bases__[:2] == (X, Y), later_target
-            for deep_type in (later_vars["deep"].__annotations__["xy"].__value__, later_vars["deep_after"].__annotations__["xy"].__origin__):
+            for deep_type in (later_vars["deep"].__annotations__["xy"].__origin__.__value__, later_vars["deep_after"].__annotations__["xy"].__origin__):
                 assert [cls for cls in deep_type.__mro__ if cls in (X, Y, HasT)] == [HasT, Y, X], (later_target, deep_type)
+        # &: sees through type aliases, which classes can't inherit from, but only ones that are sure to be what it uses
+        alias_defs = """
+class X
+class Y
+class Z
+type XY = X &: Y
+type XYZ = XY &: Z
+type AliasOfXY = ((XY))
+type Add = (+)
+type Ints = Seq[List[int]]
+type Inters = Seq[X &: Y]
+type Changed = X
+type Changed = Y
+if X:
+    type Maybe = X
+else:
+    type Maybe = Y
+type Pair[T] = X
+"""
+        for alias_target in ("2", "3.9", "3.13"):
+            setup(line_numbers=False, target=alias_target)
+            for alias_use, alias_bases in (
+                ("def f(a: XY &: Z): pass", "X, Y, Z"),
+                ("def f(a: Z &: XYZ &: Add): pass", "Z, X, Y, _coconut_SupportsAdd"),
+                ("def f(a: XY &: Ints): pass", "X, Y, Seq[List[int]]"),
+                ("def f(a: Inters &: Z): pass", "Inters, Z"),
+                ("def f(a: (AliasOfXY) &: Z): pass", "X, Y, Z"),
+                ("class A:\n    def f(self, a: XY &: Z): pass", "X, Y, Z"),
+                ("def f():\n    def g(a: XY &: Z): pass", "X, Y, Z"),
+                ("def f():\n    class X\n    def g(a: XY &: Z): pass", "XY, Z"),
+                ("def f():\n    class XY\n    def g(a: XY &: Z): pass", "XY, Z"),
+                ("def f(a: Changed &: Z): pass", "Changed, Z"),
+                ("def f(a: Maybe &: Z): pass", "Maybe, Z"),
+                ("def f(a: Pair[int] &: Z): pass", "Pair[int], Z"),
+                ("def f():\n    type Local = X &: Y\n    def g(a: Local &: Z): pass", "Local, Z"),
+                ("def f(a: Later &: Z): pass\ntype Later = X", "Later, Z"),
+            ):
+                alias_out = parse(alias_defs + alias_use, "lenient")
+                assert f"({alias_bases}, _coconut.typing.Protocol): pass" in alias_out.split("Pair", 1)[1], (alias_target, alias_use, alias_out)
         # the classes that &: needs go before the classes that it's in the bodies of, unless they use something defined there
         for in_class_target in ("3", "3.6", "3.7", "sys"):
             setup(line_numbers=False, target=in_class_target)
@@ -10322,6 +10496,47 @@ class A:
 """, "block")
         for i, line_num in ((0, 5), (1, 7)):
             assert f"class _coconut_protocol_intersection_{i}(X, Y, _coconut.typing.Protocol): pass  #{line_num} (line" in in_class_code.split("class A")[0], in_class_code
+        # what a class body defines can be used by the fields of the data types in it, including once they're in the bodies of the
+        #  classes for those, which can't see it
+        for in_body_target, in_body_no_wrap in ((None, False), (None, True), ("3.7", False), ("3.7", True), ("sys", False), ("sys", True)):
+            setup(line_numbers=False, target=in_body_target, no_wrap=in_body_no_wrap)
+            in_body_vars: dict = {"__name__": "in_body_mod"}
+            exec(compile(parse("""
+from typing import Protocol
+class Y(Protocol):
+    y: int
+class A:
+    class Inner:
+        class Z(Protocol):
+            z: int
+        data D(z: Z, n: int = 0)
+        data S(z: Z, *zs: Z)
+        data G[T](z: Z, t: T)
+        data ZY(zy: Z &: Y, *zys: Z &: Y)
+        if True:
+            union U:
+                data V(z: Z)
+def make():
+    class A:
+        class Z
+        data D(z: Z)
+        data S(z: Z, *zs: Z)
+    return A
+            """, "exec"), "<in_body>", "exec", dont_inherit=True), in_body_vars)
+            Inner, LocalA = in_body_vars["A"].Inner, in_body_vars["make"]()
+            Z = Inner.Z
+            def in_body_type(cls, name) =
+                """Get the type of the given field, evaluating it if --no-wrap has left it as a string."""
+                (typing.get_type_hints(cls, in_body_vars) if in_body_no_wrap else cls.__annotations__)[name]
+            for cls in (Inner.D, Inner.S, Inner.G, Inner.V):
+                assert in_body_type(cls, "z") is Z, (in_body_target, in_body_no_wrap, cls)
+                assert typing.get_type_hints(cls, in_body_vars)["z"] is Z, (in_body_target, in_body_no_wrap, cls)
+            assert in_body_type(Inner.S, "zs") == typing.Tuple[Z, ...], (in_body_target, in_body_no_wrap)
+            for zy_type in (in_body_type(Inner.ZY, "zy"), in_body_type(Inner.ZY, "zys").__args__[0]):
+                assert zy_type.__bases__[:2] == (Z, in_body_vars["Y"]), (in_body_target, in_body_no_wrap)
+            if not in_body_no_wrap:
+                assert LocalA.D.__annotations__["z"] is LocalA.Z, in_body_target
+                assert LocalA.S.__annotations__ == {"z": LocalA.Z, "zs": typing.Tuple[LocalA.Z, ...]}, in_body_target
     # tail calls after a type that's evaluated later aren't turned into a loop, which would change what the type evaluates to
     setup(line_numbers=False, target="3.12")
     for target in ("3.11", "3.12"):

@@ -889,7 +889,7 @@ def make_case_code(matcher, bound_args, takes_all, guard, body, param_types, ear
             if translator.compares and comp.use_mypy_types and not code.conds_comment:
                 # (with --strict-equality, MyPy reports comparing something to what its type says that it can't be)
                 code.conds_comment = "  " + comp.wrap_comment(" type: ignore[comparison-overlap, unused-ignore]")
-            elif translator.indexes and not comp.use_mypy_types and not code.index_comment:
+            if translator.indexes and not code.index_comment:
                 # (Pyright doesn't narrow data types on how many fields they have, so it reports the ones that don't have enough)
                 code.index_comment = "  " + comp.wrap_comment(" pyright: ignore[reportGeneralTypeIssues]")
             code.pre += translator.pre
@@ -1427,8 +1427,7 @@ def type_value(type_code):
 def instance_value(comp, cls_name):
     """Get code for an instance of the given name of a class, or of any of several classes, in a pattern."""
     value = type_value(cls_name)
-    # (MyPy sees what isn't a type as an Any)
-    if could_be_union(comp, cls_name) and not comp.use_mypy_types:
+    if could_be_union(comp, cls_name):
         value = "_coconut.instance_of(" + cls_name + ", " + value + ")"
     return value
 

@@ -505,6 +505,10 @@ def type_checking_declarations(matchers, mark_case=None, unavailable=(), same_su
 
     What the shadow of a single matcher matches that's in unavailable (that its checks assign, and that type checkers
     can't see assigned before them) is replaced by _coconut_sentinel."""
+    # (a call rather than _coconut_sentinel itself, since Pyright, which also sees these when compiling for both, would think
+    #  that it's something that the patterns could match after that, and so that everything that's set to it is too)
+    unknown_subject = "_coconut_sentinel()"
+
     if mark_case is None:
         def mark_case(code, i):
             return code
@@ -584,7 +588,7 @@ def type_checking_declarations(matchers, mark_case=None, unavailable=(), same_su
         for item, subject, class_var_defs, cases in all_parts[0]:
             code += "".join(class_var_defs)
             if item.split("[", 1)[0] in unavailable:
-                subject = "_coconut_sentinel"
+                subject = unknown_subject
             elif subject != item:
                 code += subject + " = " + item + "\n"
             code += declaration_match(subject, [cases])
@@ -632,7 +636,7 @@ def type_checking_declarations(matchers, mark_case=None, unavailable=(), same_su
                 cases_by_matcher[i].append(("[" + ", ".join(pattern for pattern, _ in combination) + "]", False))
     while not cases_by_matcher[-1]:
         cases_by_matcher.pop()
-    return mark_case(prelude, 0) + declaration_match("_coconut_sentinel", cases_by_matcher)
+    return mark_case(prelude, 0) + declaration_match(unknown_subject, cases_by_matcher)
 
 
 class BoundNames(object):

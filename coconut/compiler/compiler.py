@@ -414,6 +414,8 @@ from coconut.compiler.util import (
     same_incremental_text,
     unique_cache_items,
     dont_reuse_failures_over,
+    outside_disabled_items,
+    BracketRegions,
     remove_failures_not_to_reuse,
     forget_old_incremental_texts,
     clear_packrat_cache,
@@ -462,6 +464,7 @@ from coconut.compiler.exhaustiveness import (
     implied_cond,
     excluded_cond,
     MatchNarrowing,
+    handled_func,
 )
 from coconut.compiler.case_checks import (
     param_prefix,
@@ -1029,6 +1032,8 @@ class Compiler(Grammar, CompilerSettings):
             "matches_vars": set(),
             # ({each name bound in this scope: {where it's bound: the outermost loop there that's in this scope}}; see record_binding)
             "bindings": {},
+            # (what the type aliases defined in this scope are aliases for; see note_protocol_alias)
+            "protocol_aliases": {},
             "parent": parent,
             "callbacks": [],
         }
@@ -1045,6 +1050,8 @@ class Compiler(Grammar, CompilerSettings):
         # the locations of the lines that check_expr_stmt has found that look like they were meant to go on with the ones before them
         self.continued_line_locs = set()
         self.outer_ln = None
+        # (what's known about texts parsed before isn't needed anymore)
+        BracketRegions.by_text.clear()
         # which expression of which f-string is being compiled, if any (since locations in it are relative to its start)
         self.f_str_expr_key = None
         self.err_lines_cache = None
@@ -1142,8 +1149,6 @@ class Compiler(Grammar, CompilerSettings):
         # names of the classes defined so far (including data types and the base classes of unions) whose instances are known
         #  not to have a __dict__, to warn about data types that use functools.cached_property, which needs one
         self.no_dict_class_names = {"object", "_coconut.union_base", "_coconut.union_variant", "_coconut.typing.Generic"}
-        # names of the classes defined so far that inherit from TypedDict, which type checkers limit the bodies of
-        self.typed_dict_names = set()
         # numbers of fields of the data types defined so far that are plain tuples of them (or None for the base classes that
         #  they can have), for read_known_data_fields
         self.plain_data_types = dict.fromkeys(("object", "_coconut.union_base", "_coconut.union_variant", "_coconut.typing.Generic"))
@@ -1247,7 +1252,7 @@ class Compiler(Grammar, CompilerSettings):
             with self.add_to_parsing_context({
                 "scope": inner_scope,
             }):
-                with ComputationNode.using_overrides():
+                with ComputationNode.using_overrides(), outside_disabled_items():
                     yield
         finally:
             self.outer_ln = outer_ln
@@ -2461,11 +2466,15 @@ class Compiler(Grammar, CompilerSettings):
 
     def add_comments_to(self, line, comments):
         """Add the given comments to the end of the given line, except that a type: ignore comment gets merged into the one before
-        it if there is one (since type checkers don't allow multiple type: ignore comments on the same line)."""
+        it if there is one (since type checkers don't allow multiple type: ignore comments on the same line), or else goes before
+        a pyright: ignore comment there (since MyPy only looks for one at the start of a line's comments)."""
         ignore_marker, ignore_codes = None, None
+        pyright_marker = None
         if comments:
             for index in comment_marker_regex.findall(line):
                 ignore_marker = "#" + index + unwrapper
+                if pyright_marker is None and self.get_ref("comment", index).lstrip().startswith("pyright:"):
+                    pyright_marker = ignore_marker
                 ignore_codes = self.type_ignore_codes(ignore_marker)
                 if ignore_codes is not None:
                     break
@@ -2483,6 +2492,9 @@ class Compiler(Grammar, CompilerSettings):
                         ignore_marker = merged
                     continue
                 ignore_marker, ignore_codes = comment, codes
+                if pyright_marker is not None:
+                    line = line.replace(pyright_marker, comment + " " + pyright_marker)
+                    continue
             added += (" " if added else "") + comment
         return line + added
 
@@ -5865,7 +5877,7 @@ else:
             elif def_stmt.startswith("case "):
                 def_stmt = assert_remove_prefix(def_stmt, "case ")
                 case_def_ref, def_stmt = def_stmt.split(unwrapper, 1)
-                type_param_code, all_type_defs, check_defs, case_checks = self.get_ref("case_def", case_def_ref)
+                type_param_code, all_type_defs, case_checks = self.get_ref("case_def", case_def_ref)
                 typed_case_def = True
             elif def_stmt.startswith("def"):
                 done = True
@@ -5974,18 +5986,12 @@ else:
             #  even though it still works out the type of the combined function)
             # (and MyPy doesn't count a star import as defining a name, so where the name might come from one, it reports
             #  that the base function is "used before definition", since the function definition after it defines it)
-            # (when compiling for MyPy, Pyright's ignore comment is left out, since a 'type: ignore' in the comment on the
-            #  source line, which goes after it, wouldn't count for MyPy if it weren't at the start of the comment, and
-            #  MyPy's own is left out when there is one there, since only one 'type: ignore' can go on the line)
             if self.def_of_name_before(original, loc, func_name):
                 type_checking_ignore = ""
-            elif self.use_mypy_types:
-                if self.might_be_star_imported_before(original, loc, func_name) and not self.has_type_ignore_comment(original, loc):
-                    type_checking_ignore = self.wrap_comment(" type: ignore[used-before-def]")
-                else:
-                    type_checking_ignore = ""
             else:
                 type_checking_ignore = self.wrap_comment(" pyright: ignore[reportGeneralTypeIssues]")
+                if self.use_mypy_types and self.might_be_star_imported_before(original, loc, func_name):
+                    type_checking_ignore = self.wrap_comment(" type: ignore[used-before-def]") + " " + type_checking_ignore
             out.append(
                 handle_indentation(
                     """
@@ -6323,9 +6329,14 @@ def {mock_var}({mock_paramdef}):{return_type_comment}
                 if "\n" not in dedent:
                     func_code_out.append("\n")
                 func_code_out += [closeindent, dedent]
+                store_code = [func_store, " = ", def_name, def_ln_marker, "\n"]
                 if tre_self_name is not None:
-                    func_code_out += ["global ", func_store, def_ln_marker, "\n"]
-                func_code_out += [func_store, " = ", def_name, def_ln_marker, "\n"]
+                    # (which MyPy would see as a member of the class; see method_tre_stores_code for what declares it instead)
+                    store_code = (
+                        ["if not TYPE_CHECKING:", def_ln_marker, "\n", openindent, "global ", func_store, def_ln_marker, "\n"]
+                        + store_code + [closeindent]
+                    )
+                func_code_out += store_code
                 # (so that the lines after the function go back to the right line numbers)
                 func_code_out += [trailing_lns, self.wrap_line_number(func_last_ln), "\n"]
                 func_code = "".join(func_code_out)
@@ -6409,17 +6420,9 @@ def {mock_var}({mock_paramdef}):{return_type_comment}
                     func_name=func_name,
                     def_name=def_name,
                 ))
-            check_defs = [self.deferred_code_proc(check_def, ignore_names=tuple(type_needed_code)) for check_def in check_defs]
-            if check_defs and in_method and undotted_name is None:
-                # the exhaustiveness checks need to bind their arguments the same way the function does
-                method_kind_decorators = "".join("@" + kind + "\n" for kind in self.method_kind_decorator_regex.findall(decorators))
-                # (the methods that take their class first without being declared class methods, like __new__, bind it as class methods do)
-                if not method_kind_decorators and func_name in implicit_cls_methods:
-                    method_kind_decorators = "@classmethod\n"
-                check_defs = [method_kind_decorators + check_def for check_def in check_defs]
             if ignore_override:
                 type_def_lines[0] = self.ignore_override_err(type_def_lines[0])
-            type_code = self.deferred_code_proc(type_param_code) + "\n".join(type_def_lines + check_defs)
+            type_code = self.deferred_code_proc(type_param_code) + "\n".join(type_def_lines)
 
         # add attribute to mark pattern-matching functions
         #  (after the typed case def's signatures get the other decorators, since type checkers see what it returns as taking anything,
@@ -6525,7 +6528,16 @@ if True:
             #  function getting the next line's number, after which the next line gets its own number again)
             def_ln = lineno(loc, original)
             before_code, after_code = handle_indentation(
+                # (type checkers only see the variables if they need them, since MyPy would see them as a member of a class)
                 '''
+if TYPE_CHECKING:
+    {type_code}
+else:
+    {vars_var} = _coconut.globals().copy()
+    {outer_vars_code}{vars_var}.update(_coconut.locals())
+    _coconut_exec({code_str}, {vars_var})
+    {func_name} = {func_from_vars}
+                ''' if undotted_name is None else '''
 if TYPE_CHECKING:
     {type_code}
     {vars_var} = {{"{def_name}": {def_name}}}
@@ -6894,7 +6906,7 @@ if TYPE_CHECKING:
                         class_code = class_header + "\n" + "".join(out[start:])
                         out += [
                             self.runtime_class_stmt(
-                                class_header,
+                                class_header.partition("(")[2],
                                 "_coconut.hide_temp_vars(_coconut.locals())",
                                 self.wrap_line_number(self.last_ln_in(class_code, 1, code_lines_only=True)),
                             ), "\n",
@@ -7295,16 +7307,6 @@ if TYPE_CHECKING:
     def methodcaller_call_args_handle(self, original, loc, tokens):
         """Process the arguments of a method call implicit partial like .method(args)."""
         return join_args(*self.split_function_call(original, loc, tokens, keep_order=True))
-
-    def get_partial_func(self, args, func):
-        """Get the name of the partial function for partially applying the given compiled function to the given
-        compiled arguments (see partial_func_for).
-
-        Partials of built-ins like map (e.g. map$(.+1)) only get the types that check their function against the
-        iterables each call gives when not compiling for MyPy (--use-mypy-types, which --mypy implies), since MyPy
-        can't solve those types when they're composed (e.g.
-        making filter$(. > 0) ..> list take an Iterable[Never])."""
-        return partial_func_for(args, None if self.use_mypy_types else func)
 
     def pipe_item_split(self, original, loc, tokens):
         """Process a pipe item, which could be a partial, an attribute access, a method call, or an expression.
@@ -7842,7 +7844,7 @@ if TYPE_CHECKING:
                 # (a left operator section, e.g. (1+.), since other partials' functions are never bare operator functions)
                 if not kwd_args and func in left_section_ops:
                     return left_section_func_for(func, pos_args) + "(" + join_args(split_item) + ")"
-                return self.get_partial_func(join_args(split_item[1:]), func) + "(" + join_args(split_item) + ")"
+                return partial_func_for(join_args(split_item[1:]), func) + "(" + join_args(split_item) + ")"
             elif name in ("implicit partial", "paren implicit partial"):
                 return self.implicit_partial_handle(item)
             elif name == "right op partial":
@@ -8183,8 +8185,9 @@ if TYPE_CHECKING:
     inert_expr_start_regex = lazy_compile_regex(r"[\[{(+~.\d-]|[^\W\d]\w*(?:[ \t]*(?:,|#|;|\n)|\Z)", re.U)
     inert_lambda_regex = lazy_compile_regex(r"\(*(?:lambda\b|_coconut_implicit_lambda\(|_coconut_lambda_\d+\)*\Z)")
     # the headers of blocks in which evaluating something could be all that's wanted (to see if it raises an error, or so
-    #  that type checkers see it), and of those that start a new scope
+    #  that type checkers see it), of those that never run, and of those that start a new scope
     tried_block_regex = lazy_compile_regex(r"(?:async\s+)?(?:try|with)\b|(?:if|elif)\b.*\bTYPE_CHECKING\b")
+    type_checking_block_regex = lazy_compile_regex(r"(?:if|elif)\b[\s(]*(?:\w+\.)*TYPE_CHECKING[\s)]*(?::|and\b)")
     def_block_regex = lazy_compile_regex(r"(?:\w+\s+)*def\b")
     class_block_regex = lazy_compile_regex(r"(?:(?:case|match)\s+)?(?:class|data|union)\s+[^\W\d]", re.U)
 
@@ -8589,7 +8592,7 @@ if TYPE_CHECKING:
                     args = trailer[1][1:-1]
                     if not args:
                         raise CoconutDeferredSyntaxError("a partial application argument is required", loc)
-                    out = self.get_partial_func(args, out) + "(" + out + ", " + args + ")"
+                    out = partial_func_for(args, out) + "(" + out + ", " + args + ")"
                 elif trailer[0] == "$[":
                     out = "_coconut_iter_getitem(" + out + ", " + trailer[1] + ")"
                 elif trailer[0] == "$(?":
@@ -8650,7 +8653,7 @@ if TYPE_CHECKING:
                             raise CoconutDeferredSyntaxError("a non-? partial application argument is required", loc)
                     else:
                         args = join_args([arg for arg in pos_args if arg != "?"], star_args, kwd_args, dubstar_args)
-                        partial_code = self.get_partial_func(args, func) + "(" + func + ", " + args + ")"
+                        partial_code = partial_func_for(args, func) + "(" + func + ", " + args + ")"
 
                     # (so that piping into it can be compiled to a call; anything after it in the item makes this a plain str)
                     if pos_args.count("?") == 1 and not pos_kwargs:
@@ -8937,7 +8940,7 @@ if TYPE_CHECKING:
         """Process class definitions."""
         decorators, name, paramdefs, classlist_toks, body = tokens
         # (type params on >= 3.12 and type var assignments on < 3.12)
-        typevar_defs = self.class_typevar_defs("" if self.target_info >= (3, 12) else "".join(paramdefs))
+        typevar_defs = self.class_typevar_defs(lineno(loc, original), "" if self.target_info >= (3, 12) else "".join(paramdefs), body)
         body = self.lazy_annotate_class_body(original, loc, classlist_toks, body)
         return typevar_defs + self.make_classdef(original, loc, decorators, name, paramdefs, classlist_toks, body)
 
@@ -8986,23 +8989,19 @@ if TYPE_CHECKING:
         lazy_annotate_stmt = self.runtime_class_stmt(classlist_code, lazy_annotate_call, last_ln_marker)
         return add_stmt_to_end_of_block(body, lazy_annotate_stmt + "\n" + back_to_last_ln)
 
-    # (without a base class's subscript, and not for a keyword argument)
-    base_class_name_regex = lazy_compile_regex(r"(?:^|[(,])\s*([\w.]+)\s*(?=[\[,)]|$)")
+    # a name in what a class inherits from that isn't one of Coconut's
+    base_class_name_regex = lazy_compile_regex(r"(?<![\w.])(?!_coconut|object\b)[^\W\d]")
 
     def runtime_class_stmt(self, classlist_code, stmt, ln_marker):
         """Get the code to run the given simple statement in the body of a class with the given bases without type checkers
         seeing it."""
-        # type checkers don't need to see this, but they don't allow any statements other than
-        #  annotations in TypedDict and NamedTuple class bodies, or in those of classes that inherit from a TypedDict (while
-        #  ones that inherit from a NamedTuple class are ordinary classes), so those need a type: ignore too
-        #  (which some versions of MyPy only respect on the first line of a multi-line if)
-        if (
-            "TypedDict" in classlist_code
-            or "NamedTuple" in classlist_code
-            or self.typed_dict_names and not self.typed_dict_names.isdisjoint(self.base_class_name_regex.findall(classlist_code))
-        ):
+        # type checkers don't allow any statements other than annotations in the bodies of classes that inherit from a TypedDict
+        #  or directly from NamedTuple, even ones that they don't otherwise look at, and since any base class that comes from
+        #  somewhere else could be a TypedDict, all classes that have base classes need a type: ignore, which other ones than
+        #  those don't use (it's on the first line of a multi-line if since MyPy doesn't respect it on a one-line one)
+        if self.base_class_name_regex.search(classlist_code):
             return (
-                "if not TYPE_CHECKING: " + self.type_ignore_comment() + ln_marker + "\n"
+                "if not TYPE_CHECKING:" + self.wrap_comment(" type: ignore[misc, unused-ignore]") + ln_marker + "\n"
                 + openindent + stmt + ln_marker + closeindent
             )
         return "if not TYPE_CHECKING: " + stmt + ln_marker
@@ -9125,10 +9124,6 @@ if TYPE_CHECKING:
         )
         self.note_if_no_dict(class_name, known_bases, self.with_raw_funcdefs(body) if has_slots else "", has_slots)
         self.note_if_class(class_name, known_bases, decorators)
-        if any("TypedDict" in base or base.split("[")[0].strip() in self.typed_dict_names for base in pos_args):
-            self.typed_dict_names.add(class_name)
-        else:
-            self.typed_dict_names.discard(class_name)
 
         joined_bases = ", ".join(base_classes)
         if lazy_get_func + "(" in joined_bases:
@@ -9678,7 +9673,7 @@ if not TYPE_CHECKING:
         # when Pyright gets to a method in the with: block of a generic union before it knows the type of the union, whose variants'
         #  fields can refer to it, it can go around in a circle through them that leaves it with types that refer to the union's
         #  type parameters but that it doesn't see as the same as the ones in the method, so we have it look at the union first
-        if params["args"] and shared_stmts and outer is None and not self.use_mypy_types:
+        if params["args"] and shared_stmts and outer is None:
             out += [
                 "if TYPE_CHECKING: ",
                 self.union_class_var_decl("_coconut_union_type_" + name, name_prefix + name + params["any_subscript"], False),
@@ -9808,7 +9803,8 @@ if not TYPE_CHECKING:
             # (with decorators, every line before the variant's body already has its line number)
             out.append(variant_def if variant_decorators else with_ln(variant_def, variant_loc))
         if outer is None:
-            out[typevar_defs_ind] = self.class_typevar_defs(self.mark_lines_with_ln(own_typevar_defs, lineno(data_loc, original)))
+            data_ln = lineno(data_loc, original)
+            out[typevar_defs_ind] = self.class_typevar_defs(data_ln, self.mark_lines_with_ln(own_typevar_defs, data_ln), "".join(out))
         # (each variant warns about its own methods, while the methods that the with: block defines are warned about here, once)
         no_dict_variants = [variant_name for variant_name in variant_names if variant_name in self.no_dict_class_names]
         if no_dict_variants:
@@ -9937,9 +9933,8 @@ if not TYPE_CHECKING:
                     case_def_match = self.case_def_prefix_regex.match(funcdef)
                     if case_def_match:
                         # the definition of a typed case def takes anything, and type checkers see its self parameter
-                        #  only in its type signatures and in the checks that its cases handle what those say they do
-                        #  (see base_case_funcdef_handle), which only type checkers see, so those get the annotation
-                        type_param_code, all_type_defs, check_defs, case_checks = self.get_ref("case_def", case_def_match.group(2))
+                        #  only in its type signatures (see base_case_funcdef_handle), so those get the annotation
+                        type_param_code, all_type_defs, case_checks = self.get_ref("case_def", case_def_match.group(2))
                         name_match = self.def_name_regex.match(all_type_defs[0]) if all_type_defs else None
                         # (which are implicitly static or class methods)
                         if name_match and name_match.group(1) not in implicit_cls_methods:
@@ -9948,7 +9943,6 @@ if not TYPE_CHECKING:
                                 + self.add_ref("case_def", (
                                     type_param_code,
                                     [self.annotate_union_self_param(type_def, union_type, self_type) for type_def in all_type_defs],
-                                    [self.annotate_union_self_param(check_def, union_type, self_type) for check_def in check_defs],
                                     case_checks,
                                 ))
                                 + funcdef[case_def_match.end(2):]
@@ -10093,8 +10087,11 @@ if not TYPE_CHECKING:
         base_args = []  # names of all the non-starred args
         req_args = 0  # number of required arguments
         starred_arg = None  # starred arg if there is one else None
-        starred_typedef = None  # typedef for the starred arg if there is one else None
+        starred_typedef = None  # typedef for the starred arg in the bodies of our classes if there is one else None
         types = {}  # arg position to typedef for arg
+        body_types = {}  # arg position to typedef for arg in the bodies of our classes (see type_in_data_body)
+        # what's before the names of the class body that the data type is directly in, if any
+        name_prefix = (self.current_parsing_context("class") if variant_of is None else variant_of[3])["name_prefix"]
         arg_defaults = {}  # arg position to default for arg
         default_exprs = {}  # arg position to code of default for arg
         for i, arg in enumerate(original_args):
@@ -10132,7 +10129,6 @@ if not TYPE_CHECKING:
                 if i != len(original_args) - 1:
                     raise CoconutDeferredSyntaxError("starred data field must come last", loc, arg_span_regex(r"\*", argname))
                 starred_arg = argname
-                starred_typedef = typedef
             else:
                 if default is not None:
                     arg_defaults[i] = "__new__.__defaults__[{i}]".format(i=len(arg_defaults))
@@ -10149,6 +10145,15 @@ if not TYPE_CHECKING:
             if typedef:
                 typedef = self.place_protocols(typedef, part="fields")
                 types[i] = "_coconut.typing.Tuple[" + typedef + ", ...]" if star else typedef
+                is_recursive = name in self.type_name_regex.findall(typedef)
+                typedef = self.type_in_data_body(typedef, name_prefix)
+                body_types[i] = self.type_in_data_body(types[i], name_prefix)
+                # (in the header, types are in strings, which typing.get_type_hints also looks up the names in later on, but
+                #  Pyright rejects a data type whose header refers to it as anything other than its name)
+                if not self.no_wrap and not is_recursive:
+                    types[i] = body_types[i]
+                if star:
+                    starred_typedef = typedef
             all_args.append((("*" if star else "") + argname, typedef))
 
         self.note_data_fields(name, original_args)
@@ -10332,7 +10337,7 @@ if not TYPE_CHECKING:
             #  type parameters, since a functional NamedTuple can't be generic (the type parameters have no meaning in
             #  its field types), such that e.g. Box[int]().x is an int, and when there's a starred field, since the data
             #  type is then the tuple of its other fields followed by the starred field's elements, which no NamedTuple is
-            fields_def, namedtuple_call = self.make_data_fields_base(name, namedtuple_args, types, paramdefs, generic_args, data_ln, starred_arg, starred_typedef, new_return_type, data_ops)
+            fields_def, namedtuple_call = self.make_data_fields_base(name, namedtuple_args, types, body_types, paramdefs, generic_args, data_ln, starred_arg, starred_typedef, new_return_type, data_ops)
         else:
             namedtuple_call = self.make_namedtuple_call(name, namedtuple_args, types)
             if data_ops:
@@ -10353,8 +10358,41 @@ if not TYPE_CHECKING:
             fields_def=defaults_def + fields_def,
             variant_of=variant_of,
             field_names=namedtuple_args,
-            field_types=tuple(types.get(i) for i in range(len(namedtuple_args))),
+            field_types=tuple(body_types.get(i) for i in range(len(namedtuple_args))),
         )
+
+    # the names in a type, other than those of attributes and keyword arguments
+    type_name_regex = lazy_compile_regex(r"(?<![\w.])[^\W\d]\w*\b(?!\s*=(?!=))", re.U)
+
+    def type_in_data_body(self, typedef, name_prefix):
+        """Get what the given type of a field of the data type that's being defined is in the bodies of the classes that we make
+        for it, rather than in its header.
+
+        In the body of another class, whose name and those of any classes that it's in are in name_prefix, the header can use
+        the names that the body has defined, but no body of a class in that body can, so they're looked up in that class
+        instead, which has to be in a string wherever the type is evaluated right away, when that class doesn't exist yet."""
+        if not name_prefix or is_private_name(name_prefix.split(".", 1)[0]):
+            return typedef
+        class_scope = self.current_parsing_context("scope")["parent"]
+        type_params = self.current_parsing_context("typevars")["own_type_params"]
+
+        def in_data_body(match):
+            """Get what the matched name is in the body of a class."""
+            name = match.group(0)
+            if is_private_name(name) or name in type_params or not (
+                name in class_scope["bindings"]
+                # (see class_typevar_defs for where the classes that &: needs go)
+                or name in self.protocol_intersections and not self.can_hoist_typevar_defs_out_of(class_scope, self.protocol_intersections[name]["used_names"])
+            ):
+                return name
+            return name_prefix + name
+
+        body_typedef = self.type_name_regex.sub(in_data_body, typedef)
+        if body_typedef != typedef and self.no_wrap and self.target_info < (3, 14):
+            # (any code that it needs goes before the header)
+            reformatted_typedef, _, _ = self.reformat_without_adding_code_before(body_typedef, ignore_errors=False)
+            body_typedef = self.wrap_annotation_str(reformatted_typedef)
+        return body_typedef
 
     def data_in_class_body(self):
         """Determine whether the data type that's being defined is directly in the body of another class."""
@@ -10491,15 +10529,18 @@ if not TYPE_CHECKING:
             param_args.append(param_name.lstrip("*") if param_name.startswith("**") else param_name)
         return param_args
 
-    def make_data_fields_base(self, name, namedtuple_args, types, paramdefs, generic_args, data_ln, starred_arg=None, starred_typedef=None, new_return_type=None, data_ops=False):
+    def make_data_fields_base(self, name, namedtuple_args, types, body_types, paramdefs, generic_args, data_ln, starred_arg=None, starred_typedef=None, new_return_type=None, data_ops=False):
         """Define a class with the given fields for a data type that is generic or has a starred field to inherit from,
-        where data_ln is the line number that the data type's generated code goes with, new_return_type is
-        what type checkers should see the data type's constructor return (see data_new_return_type), and data_ops
-        is whether type checkers should see it get its operators from _coconut.data_ops first (see make_datadef).
+        where body_types are their types in the body of a class (see type_in_data_body), data_ln is the line number
+        that the data type's generated code goes with, new_return_type is what type checkers should see the data
+        type's constructor return (see data_new_return_type), and data_ops is whether type checkers should see it
+        get its operators from _coconut.data_ops first (see make_datadef).
 
         Returns (definition, base class)."""
         base_name = data_fields_prefix + name
-        field_types = [types.get(i, "_coconut.typing.Any") for i in range(len(namedtuple_args))]
+        field_types = [body_types.get(i, "_coconut.typing.Any") for i in range(len(namedtuple_args))]
+        if starred_arg is not None and len(field_types) - 1 not in body_types:
+            field_types[-1] = "_coconut.typing.Tuple[_coconut.typing.Any, ...]"
         # (type parameters that no field's type can refer to are left to the data type itself)
         is_generic = bool(types and generic_args)
         if not is_generic:
@@ -10529,40 +10570,57 @@ if not TYPE_CHECKING:
             # (before Python 3.12.4, typing.get_type_hints can't evaluate type parameters in the string annotations of a class,
             #  which these are, and the data type has its own for all the fields with types, which are evaluated properly)
             set_name_stmt += base_name + ".__annotations__ = _coconut.dict.fromkeys(" + base_name + "._fields, _coconut.typing.Any)\n"
-        if self.use_mypy_types and self.target_info >= (3, 6) and starred_arg is None:
-            # (a NamedTuple made with the class syntax can't have other base classes, so this doesn't get data_ops, which
-            #  only helps type checkers other than MyPy anyway)
-            type_checking_def = self.make_namedtuple_class(class_name, generic, namedtuple_args, field_types)
-            runtime_is_type_checking_def = self.target_info >= (3, 12)
-        else:
-            type_checking_def = self.make_data_fields_class(class_name, generic, namedtuple_args, field_types, data_ln, starred_arg, starred_typedef, new_return_type, data_ops)
-            runtime_is_type_checking_def = False
 
-        if runtime_is_type_checking_def:
-            fields_def = type_checking_def + "if not TYPE_CHECKING:\n" + openindent + set_name_stmt + closeindent
-        else:
-            if not is_generic:
-                # (without type parameters, what the data type inherits from at runtime doesn't need a class of its own)
-                runtime_def = base_name + " = " + self.make_namedtuple_call(name, namedtuple_args, types, duplicate=True) + "\n"
-            elif self.target_info >= (3, 12):
-                runtime_def = self.make_namedtuple_class(class_name, generic, namedtuple_args, field_types) + set_name_stmt
+        def get_type_checking_def(for_mypy=False):
+            return self.make_data_fields_class(class_name, generic, namedtuple_args, field_types, data_ln, starred_arg, starred_typedef, new_return_type, data_ops, for_mypy)
+        type_checking_def = get_type_checking_def()
+        if self.use_mypy_types:
+            if starred_arg is None and self.target_info >= (3, 6):
+                # (a NamedTuple made with the class syntax can't have other base classes, so this doesn't get data_ops, which
+                #  only helps type checkers other than MyPy anyway)
+                mypy_def = self.make_namedtuple_class(class_name, generic, namedtuple_args, field_types)
             else:
-                # the class syntax only supports generic NamedTuples at runtime on 3.11+, so at runtime
-                #  a generic subclass of a functional NamedTuple stands in for it
-                runtime_def = "".join([
-                    "class ", base_name, "(", self.make_namedtuple_call(name, namedtuple_args, types, duplicate=True), ", ", generic, "):\n",
-                    openindent, "__slots__ = ()\n", closeindent,
-                ])
-            if starred_arg is not None:
-                # (not in the data type itself, whose body doesn't define it, so annotations in it shouldn't find it)
-                runtime_def += base_name + "." + starred_arg + " = _coconut.data_star_field_getter(" + str(len(namedtuple_args) - 1) + ', "' + starred_arg + '")\n'
-            fields_def = "".join([
-                "if TYPE_CHECKING:\n",
-                openindent, type_checking_def, closeindent,
-                "else:\n",
-                openindent, runtime_def, closeindent,
+                mypy_def = get_type_checking_def(for_mypy=True)
+            type_checking_def = self.show_only_mypy(mypy_def, type_checking_def)
+
+        if not is_generic:
+            # (without type parameters, what the data type inherits from at runtime doesn't need a class of its own)
+            runtime_def = base_name + " = " + self.make_namedtuple_call(name, namedtuple_args, types, duplicate=True) + "\n"
+        elif self.target_info >= (3, 12):
+            runtime_def = self.make_namedtuple_class(class_name, generic, namedtuple_args, field_types) + set_name_stmt
+        else:
+            # the class syntax only supports generic NamedTuples at runtime on 3.11+, so at runtime
+            #  a generic subclass of a functional NamedTuple stands in for it
+            runtime_def = "".join([
+                "class ", base_name, "(", self.make_namedtuple_call(name, namedtuple_args, types, duplicate=True), ", ", generic, "):\n",
+                openindent, "__slots__ = ()\n", closeindent,
             ])
+        if starred_arg is not None:
+            # (not in the data type itself, whose body doesn't define it, so annotations in it shouldn't find it)
+            runtime_def += base_name + "." + starred_arg + " = _coconut.data_star_field_getter(" + str(len(namedtuple_args) - 1) + ', "' + starred_arg + '")\n'
+        fields_def = "".join([
+            "if TYPE_CHECKING:\n",
+            openindent, type_checking_def, closeindent,
+            "else:\n",
+            openindent, runtime_def, closeindent,
+        ])
         return fields_def, base
+
+    def show_only_mypy(self, mypy_def, other_def):
+        """Get the code, for inside of an if TYPE_CHECKING block, that shows MyPy the first of the given definitions of a class,
+        and other type checkers the second.
+
+        MyPy takes anything named MYPY to always be true, and other type checkers see _coconut.only_for_mypy as never
+        returning, so to them, only the second definition ever gets to the code after this."""
+        return "".join([
+            "if _coconut.MYPY:\n",
+            openindent,
+            self.add_comment_to_first_line(mypy_def, " pyright: ignore[reportRedeclaration]"),
+            "_coconut.only_for_mypy()\n",
+            closeindent,
+            "else:\n",
+            openindent, other_def, closeindent,
+        ])
 
     def make_data_ops_base(self, name, namedtuple_args, types, namedtuple_call):
         """Define the base class of a data type whose fields can be a NamedTuple (made by the given call) that type checkers see
@@ -10604,11 +10662,11 @@ if not TYPE_CHECKING:
         which, as for a NamedTuple made by calling it, shouldn't see a field that replaces one of tuple's methods as an error."""
         return " " + self.type_ignore_comment() if argname in ("count", "index") else ""
 
-    def make_data_fields_class(self, class_name, generic, namedtuple_args, field_types, data_ln, starred_arg=None, starred_typedef=None, new_return_type=None, data_ops=False):
-        """Define the class that type checkers see the fields of a data type as coming from where they can't be shown
-        a NamedTuple: a tuple of the fields' types whose constructor and attributes are the fields (everything else
-        that a NamedTuple has comes from _coconut.data_fields, which only exists for type checkers), which gets its
-        operators from _coconut.data_ops first if data_ops (see make_datadef).
+    def make_data_fields_class(self, class_name, generic, namedtuple_args, field_types, data_ln, starred_arg=None, starred_typedef=None, new_return_type=None, data_ops=False, for_mypy=False):
+        """Define the class that type checkers (or just MyPy, if for_mypy) see the fields of a data type as coming from where
+        they can't be shown a NamedTuple: a tuple of the fields' types whose constructor and attributes are the fields
+        (everything else that a NamedTuple has comes from _coconut.data_fields, which only exists for type checkers), which
+        gets its operators from _coconut.data_ops first if data_ops (see make_datadef).
 
         A starred field, which is always the last one, is the tuple of all the elements after the other fields.
 
@@ -10627,12 +10685,11 @@ if not TYPE_CHECKING:
         else:
             num_base_args = len(namedtuple_args) - 1
             starred_typedef = starred_typedef or "_coconut.typing.Any"
-            field_types = field_types[:-1] + ["_coconut.typing.Tuple[" + starred_typedef + ", ...]"]
             tuple_types = [always_wrap(field_type, duplicate=False) for field_type in field_types[:-1]]
             starred_type = always_wrap(starred_typedef, duplicate=False)
             if not tuple_types:
                 tuple_types = [starred_type, "..."]
-            elif self.use_mypy_types:
+            elif for_mypy:
                 # (MyPy rejects indexing a tuple of the other fields followed by the elements past the other fields,
                 #  so it sees a tuple of any number of any of them instead)
                 tuple_types = ["_coconut.typing.Union[" + ", ".join(tuple_types + [starred_type]) + "]", "..."]
@@ -10664,7 +10721,7 @@ if not TYPE_CHECKING:
             type_ignore = self.data_field_type_ignore(argname)
             if use_annotations:
                 property_def += " -> " + always_wrap(field_type) + ":" + type_ignore
-            elif self.use_mypy_types:
+            elif for_mypy:
                 # (MyPy only applies an ignore comment on a function's first line, whether ours or
                 #  one from the data line, to the function's type comment if that's on the next line)
                 property_def += ":" + type_ignore + "\n" + self.wrap_type_comment(field_type, is_return=True, duplicate=True)
@@ -11353,9 +11410,9 @@ if not TYPE_CHECKING:
                 name += "[" + ", ".join(paramdefs) + "]"
         else:
             own_typevar_defs = "".join(paramdefs)
-        if variant_of is None:
-            out += [self.class_typevar_defs(self.mark_lines_with_ln(own_typevar_defs, data_ln))]
-        else:
+        # (which are added below, once the code for the data type has been made)
+        out.append("")
+        if variant_of is not None:
             internal_assert(not own_typevar_defs, "union variant with its own type parameters", paramdefs)
         fields_def_ind = len(out)
         out += [
@@ -11514,6 +11571,8 @@ __slots__ = ()
                 self.wrap_line_number(last_ln), "\n",
             ]
 
+        if variant_of is None:
+            out[0] = self.class_typevar_defs(data_ln, self.mark_lines_with_ln(own_typevar_defs, data_ln), "".join(out))
         return "".join(out)
 
     def anon_namedtuple_handle(self, original, loc, tokens):
@@ -12993,9 +13052,14 @@ raise {raise_from_var}
             signatures,
             type_param_names,
         )
-        for (typed_params, typed_ret), sig_checks in zip(all_type_toks, case_checks[1]):
+        # (cases with a guard handle nothing)
+        unguarded_params = [params if cond is None else None for _, params, cond in case_params]
+        # type: ignore on the case def line ignores the type errors there, including exhaustiveness errors
+        check_exhaustiveness = not self.has_type_ignore_comment(original, loc)
+        for i, ((typed_params, typed_ret), sig_checks) in enumerate(zip(all_type_toks, case_checks[1])):
             body = "return " + self.any_type_ellipsis()
-            if sig_checks is not None:
+            exhaustiveness_check = self.case_def_exhaustiveness_check(original, loc, i, signatures[i], unguarded_params) if check_exhaustiveness else ""
+            if sig_checks is not None or exhaustiveness_check:
                 typed_params = self.case_def_check_params(typed_params)
             # (type checkers only accept a '...' default for a parameter of any type in a function that does nothing
             #  else; see case_def_type_default)
@@ -13006,12 +13070,13 @@ raise {raise_from_var}
             all_type_defs.append(handle_indentation("""
 def {name}{typed_params}{typed_ret}
     {docstring}
-    {body}
+    {exhaustiveness_check}{body}
             """).format(
                 name=name,
                 typed_params=typed_params,
                 typed_ret=typed_ret,
                 docstring=docstring if docstring is not None else "",
+                exhaustiveness_check=exhaustiveness_check,
                 body=body,
             ))
 
@@ -13131,17 +13196,7 @@ if TYPE_CHECKING:
         if not (type_param_code or all_type_defs):
             return func_code
 
-        check_defs = []
-        # type: ignore on the case def line ignores the type errors there, including exhaustiveness errors
-        if not self.has_type_ignore_comment(original, loc):
-            # (cases with a guard handle nothing)
-            unguarded_params = [params if cond is None else None for _, params, cond in case_params]
-            for i, (typed_params, _) in enumerate(all_type_toks):
-                check_def = self.case_def_exhaustiveness_check(original, loc, i, type_params, typed_params, signatures[i], unguarded_params)
-                if check_def is not None:
-                    check_defs.append(check_def)
-
-        return "case " + self.add_ref("case_def", (type_param_code, all_type_defs, check_defs, case_checks)) + unwrapper + func_code
+        return "case " + self.add_ref("case_def", (type_param_code, all_type_defs, case_checks)) + unwrapper + func_code
 
     def make_match_default(self, original, loc, default_expr, names, in_data, in_pattern=False):
         """Make the function that evaluates the given default of an argument of the current pattern-matching function (or
@@ -13708,7 +13763,8 @@ if TYPE_CHECKING:
         unsure_guards = set()
         for i in clauses:
             check_vars[i] = None
-            if checked_cases[i][-1] and not self.use_mypy_types:
+            # (only Pyright needs this, but MyPy understands it too, other than having to skip a case below 3.10)
+            if checked_cases[i][-1] and (not self.use_mypy_types or self.target_info >= (3, 10)):
                 if self.target_info >= (3, 10):
                     if own_flow_regex.search(guard_code[i] + (case_code[i] or "")):
                         check_vars[i] = self.get_temp_var("case_misfit")
@@ -13783,12 +13839,14 @@ if TYPE_CHECKING:
                     new_names.get(name, name) for name in pattern_names[i]
                     if name in new_names or any(name not in clause[1] for _, clause in case_clauses)
                 ]
-                code += self.mark_lines_with_ln(
-                    "return" if is_gen
-                    else "return None" if self.use_mypy_types or not may_check_for_all(code, undeclared_names)
-                    else unchecked_body,
-                    checked_cases[i][0],
-                ) + "\n"
+                fall_through_code = "return" if is_gen else "return None"
+                if not is_gen and may_check_for_all(code, undeclared_names):
+                    # (which MyPy does know, so it's still shown the return; see show_only_mypy)
+                    fall_through_code = (
+                        "if _coconut.MYPY:\n" + openindent + "_coconut.only_for_mypy()\n" + fall_through_code + "\n" + closeindent
+                        if self.use_mypy_types else ""
+                    ) + unchecked_body
+                code += self.mark_lines_with_ln(fall_through_code, checked_cases[i][0]) + "\n"
             # (type parameters that a signature doesn't use don't mean anything in the function for it)
             unused_type_params = set(name for j, _ in case_clauses for name in all_sig_checks[j][1])
             if unused_type_params:
@@ -13881,12 +13939,13 @@ if TYPE_CHECKING:
         finally:
             self.typed_case_def_reader = old_reader
 
-    def case_def_exhaustiveness_check(self, original, loc, sig_index, type_params, typed_params, signature, case_params):
-        """Get a type-checker-only function checking that the cases of a case def handle
-        every call that the given type signature allows (just the union variants in
-        those calls, unless in --pure mode)."""
+    def case_def_exhaustiveness_check(self, original, loc, sig_index, signature, case_params):
+        """Get the definition of a function checking that the cases of a case def handle every call that the given type
+        signature allows (just the union variants in those calls, unless in --pure mode), or an empty string if there's nothing
+        to check. It goes in the function that type checkers see for that signature, whose parameters it uses, where narrowing
+        them doesn't affect the code of the cases, and where it isn't a member of the class that a method is in."""
         if signature is None:
-            return None
+            return ""
         tree = case_def_exhaustiveness_tree(
             signature,
             case_params,
@@ -13896,9 +13955,9 @@ if TYPE_CHECKING:
             self.wrap_loc(original, loc),
         )
         if tree is None:
-            return None
+            return ""
         return (
-            "def " + self.get_temp_var(("case_def_exhaustiveness_check", str(sig_index)), loc) + type_params + self.case_def_check_params(typed_params)
+            "def " + self.get_temp_var(("case_def_exhaustiveness_check", str(sig_index)), loc) + "()"
             # (works for targets with and without annotations)
             + self.typedef_handle(["None"]) + "\n"
             + openindent + tree + closeindent
@@ -14001,12 +14060,12 @@ if TYPE_CHECKING:
         #  body, they see the equivalent lambda instead, if there is one (not when it's assigned elsewhere, since pyright
         #  infers what calling an unannotated def returns from the arguments of each call, but not for an assigned lambda)
         type_checking_lambda = None
-        is_call_arg = False
+        # (statement lambdas are parsed in their own function parsing context; see func_manage)
+        in_class_body = self.current_parsing_context("func", {}).get("in_class_body", False)
+        # (otherwise, it's defined in a function of its own; see handle_expr_scope_closure)
+        defined_in_class = in_class_body and not self.enclosing_expr_setnames()
         if typedef is None and "async" not in got_kwds and len(stmts_toks) == 2 and "tests" in stmts_toks and not stmts_toks[0]:
-            # (statement lambdas are parsed in their own function parsing context; see func_manage)
-            in_class_body = self.current_parsing_context("func", {}).get("in_class_body", False)
-            is_call_arg = self.is_call_arg_position(original, loc)
-            if is_call_arg or in_class_body:
+            if in_class_body or self.is_call_arg_position(original, loc):
                 type_checking_lambda = self.stmt_lambdef_type_checking_lambda(params, stmts_toks[1])
 
         # avoid regenerating the code if we already built it on a previous call
@@ -14069,22 +14128,70 @@ if TYPE_CHECKING:
             funcdef = " ".join(add_kwds + [funcdef])
 
             funcdef_code = self.decoratable_funcdef_stmt_handle(original, loc, [decorators, funcdef], is_async, is_stmt_lambda=True)
-            if type_checking_lambda is not None:
-                # (type checkers never see the def, so they don't check its body twice or as a method's)
-                funcdef_code = (
-                    "if TYPE_CHECKING:\n"
-                    + openindent + name + " = " + type_checking_lambda + "\n" + closeindent
-                    + "else:\n"
-                    + openindent + funcdef_code + closeindent
+            if defined_in_class and type_checking_lambda is None and self.can_define_lambda_outside_class(original, funcdef, params, typedef):
+                outside_def = "if TYPE_CHECKING:" + self.wrap_line_number(lineno(loc, original) - 1) + "\n" + openindent + funcdef_code + closeindent
+                self.parsing_context["class"][-1].setdefault("outside_lambdas", OrderedDict())[name] = (
+                    # (as code to add before, so that the function's name in it doesn't add the code for the function again)
+                    self.add_code_before_marker_with_replacement("", outside_def, add_spaces=False, ignore_names=(name,))
+                    + self.wrap_line_number(lineno(loc, original)) + "\n",
+                    frozenset(self.get_code_names(funcdef, own_scope_only=True)),
                 )
+                funcdef_code = "if not TYPE_CHECKING:\n" + openindent + funcdef_code + closeindent
+            elif type_checking_lambda is not None:
+                # (type checkers never see the def, so they don't check its body twice or as a method's)
+                if_type_checking = "if TYPE_CHECKING:\n" + openindent + name + " = {}\n" + closeindent
+                if defined_in_class:
+                    # (anything defined for them in the body of a class would be a member of the class, e.g. one that everything
+                    #  checked against a Protocol would then need, but MyPy looks up the names in what never runs too)
+                    self.parsing_context["class"][-1].setdefault("outside_lambdas", OrderedDict())[name] = (
+                        self.add_code_before_marker_with_replacement(
+                            "",
+                            if_type_checking.format("_coconut.typing.cast(_coconut.typing.Any, None)").rstrip("\n"),
+                            add_spaces=False,
+                            ignore_names=(name,),
+                        ) + "\n",
+                        frozenset(),
+                    )
+                    funcdef_code = "if not TYPE_CHECKING:\n" + openindent + funcdef_code + closeindent
+                else:
+                    funcdef_code = if_type_checking.format(type_checking_lambda) + "else:\n" + openindent + funcdef_code + closeindent
             self.add_code_before[name] = funcdef_code
 
-        runtime = self.handle_expr_scope_closure(name, loc)
-        # (in a call, the lambda has to be right there for type checkers to give its parameters types from the call)
-        if type_checking_lambda is not None and is_call_arg:
+        runtime = self.handle_expr_scope_closure(name, loc, hide_from_type_checkers=type_checking_lambda is not None)
+        # (the lambda has to be right there for type checkers to give its parameters types, e.g. from the call that it's in)
+        if type_checking_lambda is not None:
             return "(" + type_checking_lambda + " if TYPE_CHECKING else " + runtime + ")"
         return runtime
 
+    def can_define_lambda_outside_class(self, original, funcdef, params, typedef):
+        """Whether type checkers can be shown the given definition of a statement lambda that is directly in a class body before
+        the class instead, where they don't see it as a method, or as a member that everything checked against a Protocol needs."""
+        # (the ones that match patterns take anything as self, so they only matter in a Protocol, as do those meant to be methods,
+        #  which type checkers only know the type of self for in the class; the line numbers of what's in an f-string aren't
+        #  those of the file)
+        if (
+            isinstance(original, InnerText)
+            or not (isinstance(params, str) and not self.self_param_regex.match(params)) and "Protocol" not in self.current_class_header(original)
+            or self.super_or_class_cell_regex.search(self.with_f_str_exprs(funcdef))
+            or self.match_defaults_regex.search(funcdef)
+        ):
+            return False
+        evaluated_code = typedef or ""
+        if isinstance(params, str):
+            # (just the parameters' defaults and annotations, not their names)
+            evaluated_code += "".join(self.lambda_param_name_regex.sub(" ", param) for param in split_at_top_level(params[1:-1], ",")[0])
+        type_params = [name for typevar_info in self.parsing_context["typevars"] for name in typevar_info["type_param_info"]]
+        class_names = self.current_parsing_context("scope")["parent"]["bindings"]
+        return (
+            # (what an annotation compiles to can have such a name without there being any code for it)
+            not any(self.add_code_before[name] for name in self.add_code_before_names_in(evaluated_code))
+            and not any(is_private_name(name) or name in class_names for name in self.get_code_names(evaluated_code))
+            and not any(name in type_params for name in self.get_code_names(funcdef))
+        )
+
+    lambda_param_name_regex = lazy_compile_regex(r"\A[\s*]*\w+")
+    # the first parameter of a lambda that's meant to be a method
+    self_param_regex = lazy_compile_regex(r"\(\s*(?:self|cls)\b")
     # a name before an = that could make what comes after it a keyword argument
     kwarg_before_regex = lazy_compile_regex(r"(?:^|[^\w.])([^\W\d]\w*)[ \t\x0c]*=\Z")
     # the end of what a call's ( could come right after
@@ -14561,13 +14668,9 @@ def {func_name}({params}):
             code, ref = func_code, func_name
             if params:
                 ref = self.get_temp_var(kind + "_builder", loc_in_context)
-                # (type checkers would see its first parameter as self in a class body)
-                type_comment = "" if not in_class_body else self.wrap_comment(
-                    " type: (" + ", ".join(["_coconut.typing.Any"] * len(params)) + ") -> _coconut.typing.Any  # pyright: ignore[reportSelfClsParameterName]",
-                )
                 code = handle_indentation(
                     """
-def {builder_name}({params}):{type_comment}
+def {builder_name}({params}):
     {func_code}
     return {func_name}
                     """,
@@ -14575,12 +14678,14 @@ def {builder_name}({params}):{type_comment}
                 ).format(
                     builder_name=ref,
                     params=", ".join(params),
-                    type_comment=type_comment,
                     func_code=func_code.rstrip("\n"),
                     func_name=func_name,
                 )
             if in_class_body:
                 code, ref = self.def_for_class_lambda(kind, ref, code, loc_in_context, in_function)
+                # (type checkers would see the function as one of the class's methods, and so as a member of a Protocol, which
+                #  everything checked against the Protocol would then need)
+                code = "if not TYPE_CHECKING:\n" + openindent + code + closeindent
             self.match_func_names.update((func_name, ref))
             if params:
                 ref += "(" + ", ".join(args) + ")"
@@ -14681,8 +14786,10 @@ def {func_name}({params}):{type_comment}
 
         test = func_name + "(" + ", ".join([item] + early_names) + ")"
         if implied is not None:
-            # (MyPy doesn't take not TYPE_CHECKING to be false here, and Pyright doesn't take _coconut.at_runtime to be)
-            test = "(" + test + " and (" + ("_coconut.at_runtime" if self.use_mypy_types else "not TYPE_CHECKING") + " or " + implied + "))"
+            # (if the implied condition is false, then so was the test, rather than, e.g., an Any being None; MyPy doesn't take not
+            #  TYPE_CHECKING to be false here, and Pyright doesn't take _coconut.at_runtime to be)
+            at_runtime = ("_coconut.at_runtime and " if self.use_mypy_types else "") + "not TYPE_CHECKING"
+            test = "(" + test + " and (" + at_runtime + " or " + implied + " or " + handled_func + "()))"
         return ("not " if negate else "") + test
 
     def get_matches_narrowing(self, item, pattern):
@@ -14860,9 +14967,12 @@ def {func_name}({params}):{type_comment}
 
         contexts[-1]["callbacks"].append(setnames_callback)
 
-    def handle_expr_scope_closure(self, name, loc):
+    def handle_expr_scope_closure(self, name, loc, hide_from_type_checkers=False):
         """Extracts the definition of a name to a separate function that closes on the values that
-        all the variables of the enclosing lambdas and comprehensions have where it's defined."""
+        all the variables of the enclosing lambdas and comprehensions have where it's defined.
+
+        If hide_from_type_checkers, type checkers don't need to see it (which they don't in a class body, where it would be
+        one of the class's methods)."""
         contexts = self.enclosing_expr_setnames()
         if not contexts:
             return name
@@ -14901,6 +15011,8 @@ def {func_name}({params}):{type_comment}
             )
             if func_context.get("in_class_body", False):
                 builder_code, builder_ref = self.def_for_class_lambda("lambda", builder_name, builder_code, loc_in_context, in_function=func_context["in_function"])
+                if hide_from_type_checkers:
+                    builder_code = "if not TYPE_CHECKING:\n" + openindent + builder_code + closeindent
             self.add_code_before[builder_name] = builder_code
             # locals() only has the variables of the enclosing lambdas and comprehensions that the code where
             #  it's called refers to, so we refer to all of them in the lambda used to look up non-local names
@@ -16054,8 +16166,10 @@ __annotations__["{name}"] = {annotation}
     def enclosing_class_header(self, original):
         """Get the header, as written, of the class that the statement here is directly in the body of, or "" if it isn't in one.
         Since the names in it could be anything, it's only for deciding what type checkers should see."""
-        if not self.in_class_expr():
-            return ""
+        return self.current_class_header(original) if self.in_class_expr() else ""
+
+    def current_class_header(self, original):
+        """Get the header, as written, of the class that's being parsed; see enclosing_class_header."""
         class_match = self.class_kwd_regex.search(original, self.current_parsing_context("class")["loc"])
         return "" if class_match is None else original[class_match.start():].split("\n", 1)[0]
 
@@ -16107,12 +16221,15 @@ __annotations__["{name}"] = {annotation}
 
         where = self.split_match_expr_tokens(tokens[2:])[-1]
         put_in = self.put_in_for_class_body(original, typedef, () if where is None else where[0].split())
-        final_comment = "" if put_in is None else self.type_ignore_comment()
+        # (the assignment itself is on the first line, before what stores its annotation on targets below 3.6)
+        assign_line, newline, after_assign = self.typed_assign_stmt_handle([name, typedef, result_var]).partition("\n")
+        if put_in is not None:
+            assign_line += self.type_ignore_comment()
 
         return self.match_expr_handle(
             original, loc, result_var + " = ", tokens[2:],
             first_stmt=declaration,
-            final_stmt=self.typed_assign_stmt_handle([name, typedef, result_var]) + final_comment + "\n",
+            final_stmt=assign_line + newline + after_assign + "\n",
             put_in=put_in,
         )
 
@@ -17012,12 +17129,59 @@ if False:
     # (what might do something other than get the value of something)
     call_or_assign_regex = lazy_compile_regex(r"[\w)\]]\s*\(|:=")
 
+    # a possibly dotted name, or a subscript of one, in any number of parentheses
+    alias_value_regex = lazy_compile_regex(r"[\s(]*([\w.]+(?:\[(?:[^\[\]]|\[[^\[\]]*\])*\])?)[\s)]*\Z", re.U)
+
+    def note_protocol_alias(self, name, typedef):
+        """Note what the type alias with the given name that's being defined is an alias for, if it's one that get_alias_protocols
+        can see through: without type parameters, at the top level of the file, and for either a protocol or an intersection."""
+        module_scope = self.current_parsing_context("scope")["parent"]
+        if module_scope["parent"] is not None:
+            return
+        name_match = self.alias_value_regex.match(typedef)
+        value = name_match and name_match.group(1)
+        if value in self.protocol_intersections:
+            protocols = self.protocol_intersections[value]["protocols"]
+        elif value and not any(self.add_code_before_names_in(value)):
+            protocols = [value]
+        else:
+            protocols = None
+        module_scope["protocol_aliases"][name] = protocols
+
+    def get_alias_protocols(self, protocol, seen=()):
+        """Get the protocols to use for the given one in an intersection, which are, if it's the name of a type alias, what it's an
+        alias for, since a class, which is what an intersection is, can't inherit from an alias.
+
+        That's only if the names in it are sure to be the same things as where the alias was defined."""
+        scope = self.current_parsing_context("scope")
+        inner_scopes = []
+        while scope["parent"] is not None:
+            inner_scopes.append(scope)
+            scope = scope["parent"]
+        name_match = self.alias_value_regex.match(protocol)
+        name = name_match and name_match.group(1)
+        protocols = scope["protocol_aliases"].get(name)
+        if (
+            protocols is None
+            or name in seen
+            or len(scope["bindings"].get(name, ())) != 1
+            or any(
+                used_name in inner_scope["bindings"]
+                for used_name in [name] + [protocol_name for alias_protocol in protocols for protocol_name in self.word_regex.findall(alias_protocol)]
+                for inner_scope in inner_scopes
+            )
+        ):
+            return [protocol]
+        return [base for alias_protocol in protocols for base in self.get_alias_protocols(alias_protocol, seen + (name,))]
+
     def protocol_intersect_expr_handle(self, original, loc, tokens):
         """Process protocol intersections, which are compiled to a class that goes before the statement that they're in, or
         before the classes that they're in the bodies of (see place_protocols)."""
         if len(tokens) == 1:
             return tokens[0]
         internal_assert(len(tokens) >= 2, "invalid protocol intersection tokens", tokens)
+        # (a class can't inherit from the same thing twice)
+        tokens = list(OrderedDict.fromkeys(base for token in tokens for base in self.get_alias_protocols(token)))
         protocol_var = self.get_temp_var("protocol_intersection", loc)
         needed_code = {}
         # (place_protocols removes the code for what it moves, but this can run again after that)
@@ -17080,12 +17244,21 @@ if False:
                 if self.target_info >= (3, 12):
                     later_def = "type " + protocol_var + type_param_defs + " = " + protocol_call
                 else:
-                    later_def = protocol_var + " = " + self.type_alias_call(
-                        protocol_var,
-                        protocol_call,
-                        later_scope_kind,
-                        "(" + ", ".join(protocol_params) + ",)" if protocol_params else None,
+                    # (the names of the intersections in it either already have their type arguments or shouldn't have any)
+                    replacements = dict(
+                        (name, self.add_code_before_replacements.pop(name))
+                        for name in [protocol_var] + list(needed_code)
+                        if name in self.add_code_before_replacements
                     )
+                    try:
+                        later_def = protocol_var + " = " + self.type_alias_call(
+                            protocol_var,
+                            protocol_call,
+                            later_scope_kind,
+                            "(" + ", ".join(protocol_params) + ",)" if protocol_params else None,
+                        )
+                    finally:
+                        self.add_code_before_replacements.update(replacements)
             defs.append((code_before + param_code, protocol_def, later_def))
             return defs
 
@@ -17123,11 +17296,14 @@ except _coconut.NameError:
         # (what's in an f-string is where the f-string is)
         outer_original, outer_loc = outer_text(original, loc)
         self.protocol_intersections[protocol_var] = {
+            # (or None if they can't be used anywhere else, where the code that they need might not have been added before)
+            "protocols": tokens if not needed_code and not type_params else None,
             "get_code": get_code,
             "get_defs": get_defs,
             "needed_names": needed_names,
             "subscript": "[" + ", ".join(param_args) + "]" if param_args else "",
             "used_names": used_names,
+            "source": outer_original,
             "ln": lineno(outer_loc, outer_original),
             "in_class_block": self.in_class_block(outer_original, outer_loc),
             # whether the code can go somewhere other than right before the statement, and whether that's also fine if it's
@@ -17155,20 +17331,33 @@ except _coconut.NameError:
             body_depth += 2 if "variant_classes" in cls_context else 1
         return class_loc is not None and ind_change(original[class_loc:loc]) > body_depth
 
-    def might_be_defined_later(self, name, scope):
-        """Determine whether the given name, which a type in the given scope uses, might only be defined after it, which is when
-        nothing so far in the scopes that it can see has bound it or it's a class that it's in."""
+    def might_be_defined_later(self, name, scope, original):
+        """Determine whether the given name, which a type in the given scope uses, might only be defined after it or not at all, which
+        is when nothing so far in the scopes that it can see has bound it, other than in an 'if TYPE_CHECKING:' block, or it's a
+        class that it's in. original is the source that all of that is in, outside of any strings."""
         if name in all_builtins or name in const_vars:
             return False
         if any(name == cls_context["name"] for cls_context in self.parsing_context["class"]):
             return True
         in_scope = True
         while scope is not None:
-            if name in scope["bindings"] and (in_scope or not scope.get("is_class", False)):
+            if (in_scope or not scope.get("is_class", False)) and not all(
+                self.in_type_checking_block(original, bind_loc) for bind_loc in scope["bindings"].get(name, ())
+            ):
                 return False
             in_scope = False
             scope = scope["parent"]
         return True
+
+    def in_type_checking_block(self, original, loc):
+        """Determine whether what's at loc is in an 'if TYPE_CHECKING:' block, so that it doesn't run."""
+        header_start = line_bounds(original, loc)[0]
+        header = (header_start, original[header_start:loc])
+        while header is not None:
+            if self.type_checking_block_regex.match(strip_line(header[1])):
+                return True
+            header = enclosing_header(original, header[0])
+        return False
 
     def is_bound_in_class(self, name, scope):
         """Determine whether the given name has been bound so far by the body of the class that the given scope is in."""
@@ -17226,7 +17415,7 @@ except _coconut.NameError:
 
         for name in names:
             info = self.protocol_intersections[name]
-            later_names = sorted(used_name for used_name in info["used_names"] if self.might_be_defined_later(used_name, scope))
+            later_names = sorted(used_name for used_name in info["used_names"] if self.might_be_defined_later(used_name, scope, info["source"]))
             if not in_class or not info["can_hoist"]:
                 hoist = False
             elif expr_scopes or part == "fields":
@@ -17388,10 +17577,11 @@ else:
             store = "_coconut.globals()[" + repr(self.get_temp_var(kind + "_store", loc)) + "]"
         return code.rstrip("\n") + "\n" + store + " = " + name + "\ndel " + name + "\n", store
 
-    def class_typevar_defs(self, own_typevar_defs=""):
-        """Get the definitions of the type variables that go before the current class on targets below 3.12: those for its
-        own type parameters (own_typevar_defs), followed by those for the type parameters of its methods and of the classes
-        in its body, as well as (on any target) those of the variables for class_store.
+    def class_typevar_defs(self, class_ln, own_typevar_defs, class_code):
+        """Get the definitions of the type variables that go before the current class (which starts on line class_ln) on targets
+        below 3.12: those for its own type parameters (own_typevar_defs), followed by those for the type parameters of its
+        methods and of the classes in its body, as well as (on any target) those of the variables for class_store and what type
+        checkers see for the statement lambdas that class_code uses (see stmt_lambdef_handle).
 
         A type variable defined in a class body wouldn't be visible in the bodies of the methods of that class (where
         type parameters are on 3.12+), so the type variables of a class that is directly in the body of another class
@@ -17410,14 +17600,24 @@ else:
         if own_typevar_defs:
             all_defs.append((own_typevar_defs, self.new_typevar_referenced_names()))
         all_defs += cls_stack[-1].get("hoisted_typevar_defs", [])
-        if not in_outer_class:
-            return "".join(typevar_defs for typevar_defs, _ in all_defs)
         staying_defs = []
         for typevar_defs, referenced_names in all_defs:
-            if self.can_hoist_typevar_defs_out_of(outer_class_scope, referenced_names):
+            if in_outer_class and self.can_hoist_typevar_defs_out_of(outer_class_scope, referenced_names):
                 self.add_hoisted_typevar_defs(cls_stack[-2], typevar_defs, referenced_names)
             else:
                 staying_defs.append(typevar_defs)
+        outside_lambdas = cls_stack[-1].get("outside_lambdas")
+        if outside_lambdas:
+            class_code_names = self.get_code_names(class_code)
+            for name, (lambda_def, referenced_names) in outside_lambdas.items():
+                # (any that aren't in the code were only in a failed attempt at parsing it)
+                if name not in class_code_names:
+                    continue
+                elif in_outer_class and self.can_hoist_typevar_defs_out_of(outer_class_scope, referenced_names):
+                    cls_stack[-2].setdefault("outside_lambdas", OrderedDict())[name] = (lambda_def, referenced_names)
+                else:
+                    # (it has the line numbers of where it is in the class body)
+                    staying_defs += [lambda_def, self.wrap_line_number(class_ln - 1), "\n"]
         return "".join(staying_defs)
 
     def hoisted_protocol_defs(self):
@@ -17646,6 +17846,8 @@ else:
             paramdefs = ()
         else:
             name, paramdefs, typedef = tokens
+        if not paramdefs:
+            self.note_protocol_alias(name, typedef)
         typedef = self.place_protocols(typedef)
 
         # paramdefs are type params on >= 3.12 and type var assignments on < 3.12
@@ -18261,6 +18463,7 @@ else:
                 if outer_class is not None:
                     for typevar_defs, referenced_names in self.hoisted_protocol_defs() + self.current_parsing_context("class").get("hoisted_typevar_defs", []):
                         self.add_hoisted_typevar_defs(outer_class, typevar_defs, referenced_names)
+                    outer_class.setdefault("outside_lambdas", OrderedDict()).update(self.current_parsing_context("class").get("outside_lambdas", ()))
         finally:
             if outer_scope is not None:
                 scope_stack.append(outer_scope)
