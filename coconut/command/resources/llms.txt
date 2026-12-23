@@ -46,6 +46,7 @@ def total_lengths(words) = words |> map$(len) |> filter$(.>2) |> sum
 
 Write code that reads at a glance:
 - **Expressions, not steps.** Most functions should be a single `def f(...) = expr`. Name intermediate values in a `where:` block or a short block body rather than reassigning a variable step by step.
+- **Always put parentheses around an expression that spans several lines.** An expression ends at the end of its line unless it's inside brackets, and that includes the body of a `def f(...) =` function. So to break a line before `|>`, a backtick call, or any other operator, put parentheses around the whole expression, starting before its first line.
 - **One stage per line.** Put a pipeline with more than about three stages in parentheses, one `|>` stage per line, so it reads top to bottom.
 - **Avoid mutation.** Build new values with comprehensions, pipelines, `fmap`, `reduce`/`scan`, and update sections (`obj |> (.pos.x += 1)` instead of `obj.pos.x += 1`), replace a loop that repeatedly updates some state with `iterate` (or `unfold`) over a function from one state to the next, and keep mutable state at a program's edges (I/O, caches). (Under `--pure`, mark any such mutation with `# NOQA` and a comment saying why.)
 - **Data first.** Model the domain with `data` types, and with `union` sum types when a value is one of several alternatives, and write functions on them with pattern matching (`case def` or `match`) instead of `isinstance` chains, tag strings, or flag attributes. Give each branch its own case, with a block body when it needs statements, rather than a case that just calls a helper function holding the real logic. Prefer `case def` to `addpattern def`, which redefines the function and so isn't pure; save `addpattern def` for adding a case to a function defined somewhere else.
@@ -594,7 +595,17 @@ assert asyncio.run(main()) == ([0, 2, 4], 9, "stored 8")
 - Keep each operator partial to one operator and a simple operand, like `(.%2)` or `(.==0)`: for a test like `x % 2 == 0`, compose them (`(.%2) ..> (.==0)`) or use a lambda (`x => x % 2 == 0`).
 - `.attr`, `.method()`, and `.[i]` implicit partials are functions, so an operator applied to one applies to the function itself, not to what it returns: to compare or transform what it returns, compose (`filter((.x) ..> (. == 1), xs)`) or use an implicit lambda (`filter((=> _.x == 1), xs)`).
 - As in Python, a lambda looks up the variables that it uses when it's called, so all the lambdas in `[(=> x) for x in xs]` return the last `x` (Coconut warns; an error under `--strict`). Use something that captures the current `x`: a statement lambda (`[(def () => x) for x in xs]`), partial application (`[f$(x) for x in xs]`), or an operator partial (`[(.+x) for x in xs]`). Lazy lists and `::` chains in a comprehension also keep the current `x`, as in `[(| x, x * 10 |) for x in xs]`.
-- As in Python, an expression ends at the end of its line unless it's in brackets: with `y = x` and then `+ f(x)` on the line below it, the `f(x)` is thrown away, so put parentheses around the whole expression (Coconut warns about this, and about any other statement that's just an expression that does nothing; an error under `--strict`). A line can't start with `|>` or another operator outside of parentheses either.
+- As in Python, an expression ends at the end of its line unless it's in brackets, so an expression that spans several lines always needs parentheses around all of it, even as the body of a `=` function:
+
+```coconut
+def larger(xs, ys) = (
+    sum(xs)
+    `max` sum(ys)
+)
+assert larger([1, 2], [4]) == 4
+```
+
+  Without them, each line is a statement of its own. Only some of these mistakes get reported: a line can't start with `|>`, and with `y = x` and then `+ f(x)` on the line below it, Coconut warns that the second line does nothing (an error under `--strict`), as it does about any other statement that's just an expression that does nothing. But `` `f` x `` is valid code that means `f(x)` (as is `<op> x` for a custom operator), so without the parentheses above, `larger` would throw away `sum(xs)` and call `max(sum(ys))`, with no warning.
 - `await` binds more tightly than backtick calls and custom operators: ``await a `f` b`` is ``(await a) `f` b``, so to await what `f` returns, write ``await (a `f` b)`` (Coconut warns about the former on a line of its own; an error under `--strict`).
 - Coconut's `map`/`filter`/`zip` are lazy (like Python 3), so convert with `|> list` or `|> tuple` when you need a concrete sequence.
 - Pipe into partials, not calls: `xs |> map(f)` calls what `map(f)` returns (a `TypeError`), so write `xs |> map$(f)`, and `xs |> list`, not `xs |> list()`. Likewise compose partials: `map$(f) ..> list`, not `map(f) ..> list`. Coconut warns about such pipes into and compositions of built-ins (an error under `--strict`).
