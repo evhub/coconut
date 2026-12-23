@@ -10131,17 +10131,65 @@ annotated = top_level + make()
             #  (including by typing.get_type_hints, which for a data type, also evaluates those of the class that has its fields)
             for obj in intersect_vars["top_level"] + (intersect_vars["Starred"], intersect_vars["Generic"]):
                 assert typing.get_type_hints(obj, intersect_vars) == dict(obj.__annotations__), (intersect_target, obj)
-        #  (but only if what they use is defined, which isn't necessary for what's in a string)
+        #  (but only once what they use is defined, which isn't necessary for what's in a string)
         for later_target in (None, "3", "3.6"):
             setup(line_numbers=False, target=later_target)
-            later_code = parse("def f(xy: A &: B) = xy\nclass C:\n    xy: A &: B\nclass A\nclass B\n", "exec")
+            later_code = parse("from typing import Protocol\ndef f(xy: A &: B) = xy\nclass C:\n    xy: A &: B\nclass A(Protocol)\nclass B(Protocol)\n", "exec")
             later_vars: dict = {}
-            exec(later_code, later_vars)
+            exec(compile(later_code, "<later>", "exec", dont_inherit=True), later_vars)
             assert later_vars["f"](1) == 1
+            for later_annotation in list(later_vars["f"].__annotations__.values()) + [later_vars["C"].__annotations__["xy"]]:
+                assert later_annotation.__value__.__bases__[:2] == (later_vars["A"], later_vars["B"]), later_code
             #  (and type checkers only see one definition of the class that &: needs)
-            later_seen = re.sub(r"if not TYPE_CHECKING:\n\s*try:\n\s*class ", "", later_code)
+            later_seen = re.sub(r"if not TYPE_CHECKING:\n(\s*try:\n)+\s*class ", "", later_code)
             for i in range(2):
-                assert later_seen.count(f"class _coconut_protocol_intersection_{i}(") == 1, later_code
+                assert len(re.findall(r"class _+coconut_protocol_intersection_" + str(i) + r"(?:__)?\(", later_seen)) == 1, later_code
+        #  (when they're type aliases, as in type statements and expressions, which only need what they use once they're evaluated)
+        for later_target in ("3.7", "sys"):
+            setup(line_numbers=False, target=later_target)
+            later_code = parse("""
+from typing import Protocol, List
+def f(xy: X &: Y, *args: List[X &: Y]) -> X &: Y = xy
+class A:
+    xy: X &: Y
+    def g(self, xy: X &: Y): pass
+    class Z(Protocol):
+        z: int
+    def zy(self, zy: Z &: Y): pass
+data D(xy: X &: Y)
+data G[T](xy: HasT[T] &: Y, t: T)
+type XY = X &: Y
+type HasTY[T] = HasT[T] &: Y
+XY_expr = :type X &: Y
+def make():
+    def f(xy: X &: Y): pass
+    class X(Protocol):
+        x: int
+    return f, X
+class X(Protocol):
+    x: int
+    def with_y(self, xy: X &: Y): pass
+class Y(Protocol):
+    y: int
+class HasT[T](Protocol):
+    t: T
+def both(xy: X &: Y): pass
+            """, "exec")
+            later_vars = {"__name__": "later_mod"}
+            exec(compile(later_code, "<later>", "exec", dont_inherit=True), later_vars)
+            X, Y, HasT = later_vars["X"], later_vars["Y"], later_vars["HasT"]
+            for obj in (later_vars["f"], later_vars["A"], later_vars["A"].g, later_vars["D"], X.with_y):
+                hints = typing.get_type_hints(obj, later_vars)
+                assert hints == dict(obj.__annotations__), (later_target, obj)
+                assert hints["xy"].__value__.__bases__[:2] == (X, Y), (later_target, obj, hints)
+                assert hints["xy"].__value__ is hints["xy"].__value__, (later_target, obj, hints)
+            assert later_vars["A"].zy.__annotations__["zy"].__value__.__bases__[:2] == (later_vars["A"].Z, Y), later_target
+            assert later_vars["G"].__annotations__["xy"].__value__.__bases__[:2] == (HasT, Y), later_target
+            for alias in (later_vars["XY"], later_vars["XY_expr"], later_vars["HasTY"]):
+                assert alias.__value__.__value__.__bases__[:2] == (HasT if alias is later_vars["HasTY"] else X, Y), (later_target, alias)
+            local_f, local_X = later_vars["make"]()
+            assert local_f.__annotations__["xy"].__value__.__bases__[:2] == (local_X, Y), later_target
+            assert later_vars["both"].__annotations__["xy"].__bases__[:2] == (X, Y), later_target
     # tail calls after a type that's evaluated later aren't turned into a loop, which would change what the type evaluates to
     setup(line_numbers=False, target="3.12")
     for target in ("3.11", "3.12"):

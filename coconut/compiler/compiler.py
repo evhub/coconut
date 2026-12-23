@@ -1074,6 +1074,9 @@ class Compiler(Grammar, CompilerSettings):
         #  given code, the function from match_func_definer for it, the names that it returns, the ones that might not be bound,
         #  the unsure_name_checks for those, what the for clause that gets the items it matches starts with)}
         self.match_comp_funcs = {}
+        # {the name of each class made by protocol_intersect_expr_handle that uses something that might not be defined yet: the
+        #  function that allow_later_protocols gets the code for it from}
+        self.later_protocols = {}
         # {the name of each function that match_func_definer is for: its definition, without that of any function that builds it}
         self.match_func_code = {}
         # {the name of each builder made by handle_expr_scope_closure: the name of the function that it builds}
@@ -10062,6 +10065,7 @@ if not TYPE_CHECKING:
                     req_args += 1
                 base_args.append(argname)
             if typedef:
+                self.allow_later_protocols(typedef)
                 types[i] = "_coconut.typing.Tuple[" + typedef + ", ...]" if star else typedef
             all_args.append((("*" if star else "") + argname, typedef))
 
@@ -14700,6 +14704,7 @@ def {func_name}({params}):{type_comment}
         if len(tokens) == 1:  # return typedef
             typedef, = tokens
             if self.target.startswith("3"):
+                self.allow_later_protocols(typedef, in_signature=True)
                 return " -> " + self.wrap_typedef(typedef, for_py_typedef=True, evaluated=True) + ":"
             else:
                 # (any code that the type needs, e.g. for &:, has to go before the line of the def, rather than that of the comment)
@@ -14721,6 +14726,7 @@ def {func_name}({params}):{type_comment}
             else:
                 raise CoconutInternalException("invalid type annotation tokens", tokens)
             if self.target.startswith("3"):
+                self.allow_later_protocols(typedef, in_signature=True)
                 return stars + varname + ": " + self.wrap_typedef(typedef, for_py_typedef=True, evaluated=True) + default + comma
             else:
                 # (each typed argument goes on its own line, since some versions of MyPy apply
@@ -14758,6 +14764,8 @@ if TYPE_CHECKING:
         is_where_var = stores_annotation and self.in_class_where_block()
         # (functions don't evaluate or store the annotations of their variables)
         evaluated = stores_annotation and not is_where_var and self.annotation_scope_kind() != "function"
+        if evaluated:
+            self.allow_later_protocols(typedef)
 
         if self.target_info >= (3, 6) and not is_where_var:
             out = name + ": " + self.wrap_typedef(typedef, for_py_typedef=True, evaluated=evaluated) + ("" if value is None else " = " + value)
@@ -16617,11 +16625,77 @@ if False:
                 code += "".join(param_defs)
                 protocol_subscript = "[" + ", ".join(protocol_params) + "]"
             self.add_code_before_replacements[protocol_var] = protocol_var + "[" + ", ".join(param_args) + "]"
-        self.add_code_before[protocol_var] = code + "class " + protocol_var + type_param_defs + "(" + bases + ", _coconut.typing.Protocol" + protocol_subscript + "): pass"
+        protocol_def = "class " + protocol_var + type_param_defs + "(" + bases + ", _coconut.typing.Protocol" + protocol_subscript + "): pass"
+        self.add_code_before[protocol_var] = code + protocol_def
         self.add_code_before_ignore_names[protocol_var] = tuple(needed_code)
+
+        def get_later_code(scope_kind):
+            """Get the code that allow_later_protocols uses, which goes in the given kind of scope (see hoisted_scope_kind)."""
+            protocol_call = "_coconut.types.new_class({name!r}, ({bases}, _coconut.typing.Protocol{params}))".format(
+                name=protocol_var,
+                bases=bases,
+                params="[" + ", ".join(protocol_params) + "]" if protocol_params else "",
+            )
+            if self.target_info >= (3, 12):
+                later_def = "type " + protocol_var + type_param_defs + " = " + protocol_call
+            else:
+                later_def = protocol_var + " = " + self.type_alias_call(
+                    protocol_var,
+                    protocol_call,
+                    scope_kind,
+                    "(" + ", ".join(protocol_params) + ",)" if protocol_params else None,
+                )
+            return code + handle_indentation(
+                """
+try:
+    {protocol_def}
+except _coconut.NameError:
+    if not TYPE_CHECKING: {later_def}
+                """,
+            ).format(
+                protocol_def=protocol_def,
+                later_def=later_def,
+            )
+
+        if any(name not in type_params and self.might_be_defined_later(name) for name in used_names):
+            self.later_protocols[protocol_var] = get_later_code
         return protocol_var
 
     protocol_intersect_expr_handle.ignore_one_token = True
+
+    def might_be_defined_later(self, name):
+        """Determine whether the given name, which a type uses, might only be defined after it, which is when nothing so far in the
+        scopes around it has bound it or it's a class that it's in."""
+        if name in all_builtins or name.startswith(reserved_prefix) or name in const_vars:
+            return False
+        if any(name == cls_context.get("name") for cls_context in self.parsing_context["class"]):
+            return True
+        scope = self.current_parsing_context("scope")
+        while scope is not None:
+            if name in scope["bindings"]:
+                return False
+            scope = scope["parent"]
+        return True
+
+    def allow_later_protocols(self, typedef, in_signature=False):
+        """Have the classes that any &: in the given compiled type needs, which go before the statement that it's in, not raise an
+        error if they use something that's only defined after that, for types that are only evaluated once they're needed. A class
+        that would is a type alias for one that's made once the alias is evaluated instead.
+
+        in_signature is whether the type is in the signature of the function that's being parsed, rather than in its body."""
+        # (with --no-wrap-types, types are evaluated right away)
+        names = [name for name in self.add_code_before_names_in(typedef) if name in self.later_protocols] if not self.no_wrap else []
+        if not names:
+            return
+        if in_signature:
+            with self.outside_func_manage():
+                scope_kind = self.hoisted_scope_kind()
+        else:
+            scope_kind = self.hoisted_scope_kind()
+        for name in names:
+            # (without the name's own code, which would otherwise count as something that this needs)
+            self.add_code_before.pop(name)
+            self.add_code_before[name] = self.later_protocols[name](scope_kind)
 
 # end: HANDLERS
 # -----------------------------------------------------------------------------------------------------------------------
@@ -16957,6 +17031,7 @@ else:
             paramdefs = ()
         else:
             name, paramdefs, typedef = tokens
+        self.allow_later_protocols(typedef)
 
         # paramdefs are type params on >= 3.12 and type var assignments on < 3.12
         if self.target_info >= (3, 12):
@@ -17114,6 +17189,7 @@ else:
             type_params = [type_param for type_param in typevar_info["own_type_params"] if type_param in type_names]
 
         # code that the type itself needs (e.g. for &:) goes before that of the type expression, where type checkers can see it
+        self.allow_later_protocols(typedef)
         needed_code = {}
         typedef_code = self.deferred_code_proc(typedef, put_code_to_add_before_in=needed_code)
         needed_names = self.add_code_before_ignore_names[name] = tuple(needed_code)
