@@ -426,15 +426,37 @@ class ImportGraph(object):
             self.resolved[imported] = self.resolve_all(self.roots + self.third_party_stubs.get(package, []), imported)
         return self.resolved[imported]
 
+    def get_merged_folders(self, folder):
+        """Get (the given folder and all of the folders that Pyright could merge it with, what else that depends on). Pyright acts
+        like what's in a partial stub package is also in every folder in the roots with the name of the package it's for."""
+        folders = [folder]
+        facts = set()
+        for root in self.roots:
+            if folder.startswith(os.path.join(root, "")):
+                parts = os.path.relpath(folder, root).split(os.sep)
+                package = parts[0]
+                if package.endswith(stub_package_suffix):
+                    package = package[:-len(stub_package_suffix)]
+                if package.lower() in self.stub_packages:
+                    for other_root in self.roots:
+                        for path, is_folder in self.get_listing(other_root).get(package.lower(), ()):
+                            if is_folder:
+                                facts.add(self.get_folder_facts(path))
+                                folders.append(os.path.join(path, *parts[1:]))
+        return folders, facts
+
     def get_parents(self, folder):
-        """Get (the given folder and the folders that it's in, other than the roots, the names of the modules that could be in them)."""
+        """Get (the given folder and the folders that it's in, other than the roots, along with everything that they could be merged
+        with, the names of the modules that could be in them, what else that depends on)."""
         if folder not in self.parents:
             parent = os.path.dirname(folder)
-            parents, names = ([], set()) if parent == folder else self.get_parents(parent)
+            parents, names, facts = ([], set(), set()) if parent == folder else self.get_parents(parent)
             if folder not in self.roots:
-                parents = [folder] + parents
-                names = names | set(self.get_listing(folder))
-            self.parents[folder] = parents, names
+                folders, new_facts = self.get_merged_folders(folder)
+                parents = folders + parents
+                names = names.union(*[self.get_listing(merged) for merged in folders])
+                facts = facts | new_facts
+            self.parents[folder] = parents, names, facts
         return self.parents[folder]
 
     def resolve_relative(self, folder, imported):
@@ -446,17 +468,13 @@ class ImportGraph(object):
             for _ in range(len(module) - len(parts) - 1):
                 folder = os.path.dirname(folder)
             parts = parts.split(".") if parts else []
-            deps, facts = self.resolve(folder, parts, names.split(","))
-            # (Pyright can merge a package with its stub package, wherever that is)
-            for root in self.roots:
-                if folder.startswith(os.path.join(root, "")):
-                    package_parts = os.path.relpath(folder, root).split(os.sep)
-                    if package_parts[0].endswith(stub_package_suffix):
-                        package_parts[0] = package_parts[0][:-len(stub_package_suffix)]
-                    if package_parts[0].lower() in self.stub_packages:
-                        new_deps, new_facts = self.resolve_in_roots(".".join(package_parts + parts) + ":" + names)
-                        deps |= new_deps
-                        facts |= new_facts
+            folders, merged_facts = self.get_merged_folders(folder)
+            deps = set()
+            facts = set(merged_facts)
+            for merged in folders:
+                new_deps, new_facts = self.resolve(merged, parts, names.split(","))
+                deps |= new_deps
+                facts |= new_facts
             self.resolved[key] = deps, facts
         return self.resolved[key]
 
@@ -503,7 +521,7 @@ class ImportGraph(object):
         if node is None:
             _, _, dep_hash, imports = self.get_file_info(path)
             folder = os.path.dirname(path)
-            parents, parent_names = self.get_parents(folder)
+            parents, parent_names, parent_facts = self.get_parents(folder)
             resolved = []
             for imported in imports + list(implicit_imports):
                 if imported.startswith("."):
@@ -513,6 +531,7 @@ class ImportGraph(object):
                     # (Pyright tries the folders that the file is in when it can't find an import in the roots)
                     if imported.partition(":")[0].split(".")[0].lower() in parent_names:
                         resolved.append(self.resolve_all(parents, imported))
+                        resolved.append((set(), parent_facts))
             deps = set().union(*[new_deps for new_deps, _ in resolved])
             facts = set().union(*[new_facts for _, new_facts in resolved])
             # (whether the file is in a py.typed package)
