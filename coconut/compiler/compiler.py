@@ -17084,12 +17084,21 @@ if False:
                 if self.target_info >= (3, 12):
                     later_def = "type " + protocol_var + type_param_defs + " = " + protocol_call
                 else:
-                    later_def = protocol_var + " = " + self.type_alias_call(
-                        protocol_var,
-                        protocol_call,
-                        later_scope_kind,
-                        "(" + ", ".join(protocol_params) + ",)" if protocol_params else None,
+                    # (the names of the intersections in it either already have their type arguments or shouldn't have any)
+                    replacements = dict(
+                        (name, self.add_code_before_replacements.pop(name))
+                        for name in [protocol_var] + list(needed_code)
+                        if name in self.add_code_before_replacements
                     )
+                    try:
+                        later_def = protocol_var + " = " + self.type_alias_call(
+                            protocol_var,
+                            protocol_call,
+                            later_scope_kind,
+                            "(" + ", ".join(protocol_params) + ",)" if protocol_params else None,
+                        )
+                    finally:
+                        self.add_code_before_replacements.update(replacements)
             defs.append((code_before + param_code, protocol_def, later_def))
             return defs
 

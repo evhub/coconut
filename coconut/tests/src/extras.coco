@@ -10253,6 +10253,8 @@ class HasT[T](Protocol):
 def both(xy: X &: Y): pass
 def deep_after[T](xy: ((HasT[T] &: Y) &: X) &: Y): pass
             """, "exec")
+            # (below Python 3.9, a type alias with type arguments doesn't have the __value__ of the alias that it's of, so none can use that)
+            assert "].__value__" not in later_code, later_code
             later_vars = {"__name__": "later_mod"}
             exec(compile(later_code, "<later>", "exec", dont_inherit=True), later_vars)
             X, Y, HasT = later_vars["X"], later_vars["Y"], later_vars["HasT"]
