@@ -1866,11 +1866,14 @@ class Grammar(object):
         )))
 
         call_item = (
-            unsafe_name + default
-            | star + test
-            | dubstar + test
-            | refname + equals  # new long name ellision syntax
-            | ellipsis_tokens + equals.suppress() + refname  # old long name ellision syntax
+            # (what these all start with is checked first, since most arguments aren't any of them)
+            FollowedBy(regex_item(r"[*.\u2026]|\\?\w+[ \t\f]*=")) + (
+                unsafe_name + default
+                | star + test
+                | dubstar + test
+                | refname + equals  # new long name ellision syntax
+                | ellipsis_tokens + equals.suppress() + refname  # old long name ellision syntax
+            )
             # must come at end
             | namedexpr_test
         )
@@ -2081,10 +2084,10 @@ class Grammar(object):
             #  as inside the combine of each kind), where no string or brace is
             | regex_item(literal_prefix_regex) + NoMatch().leaveWhitespace()
         )
+        # known_atom must come before name to properly parse string prefixes
+        non_paren_atom = known_atom | refname
         atom = (
-            # known_atom must come before name to properly parse string prefixes
-            known_atom
-            | refname
+            non_paren_atom
             | paren_atom
             | passthrough_atom
         )
@@ -2100,9 +2103,10 @@ class Grammar(object):
             + regex_item(r"__name__\b").suppress()
         )
         expr_atom = (
-            # (checked first since this is tried at every operand)
-            FollowedBy(regex_item(r"\(")) + custom_op_name_str
-            | atom
+            non_paren_atom
+            | custom_op_name_str
+            | paren_atom
+            | passthrough_atom
         )
 
         typedef_trailer = Forward()
@@ -2268,7 +2272,8 @@ class Grammar(object):
             | (condense(lparen + unsafe_simple_assign + rparen) | unsafe_simple_assign) + colon.suppress() + typedef_test
         )
         basic_stmt = Forward()
-        basic_stmt_ref = addspace(ZeroOrMore(assignlist + equals) + test_expr)
+        # (most statements don't assign anything, so check whether there's an = in the line before trying to parse a target)
+        basic_stmt_ref = addspace(ZeroOrMore(FollowedBy(regex_item(r"[^\n]*=")) + assignlist + equals) + test_expr)
 
         type_param = Forward()
         type_param_bound_op = lt_colon | colon | le
@@ -2503,7 +2508,15 @@ class Grammar(object):
             | normal_pipe_expr
         )
 
-        expr <<= pipe_expr
+        # what always ends an expr: a delimiter, a comparison, or a keyword
+        expr_end = FollowedBy(regex_item(r"[,)\]};\n#]|:(?![:=\w])|[=!<>]=|=(?!>)|(?:and|or|not|in|is|if|else|for|as)\b"))
+        # fast path for the very common case of a single atom, which would otherwise have to go through every level of
+        #  the expression grammar, all of which just pass it through unchanged (if anything comes after the atom, it
+        #  doesn't get parsed again, since the slow path tries it at the same place)
+        expr <<= (
+            trailer_atom + expr_end
+            | pipe_expr
+        )
 
         # though 3.9 allows tests in the grammar here, they still raise a SyntaxError later
         star_expr <<= Group(star + expr)
@@ -2695,12 +2708,13 @@ class Grammar(object):
         lambda_arrow <<= FollowedBy(regex_item(r"[=-]>|[\u21d2\u2192]")) + _lambda_arrow
 
         alt_ternary_expr = attach(keyword("if").suppress() + test_item + keyword("then").suppress() + test_item + keyword("else").suppress() + test, alt_ternary_handle)
-        # fast path for the very common case of a bare name followed by a delimiter,
-        #  which would otherwise have to go through every level of the expression grammar
-        #  (all of which just pass a single name through unchanged)
-        fast_name_test = refname + FollowedBy(regex_item(r"[,)\]}\n]"))
+        # fast path for the very common case of a test that's just a name or an atom (see expr)
+        #  (what's after a colon also gets tried, as it does when looking for a 'matches' there (see base_keyword), since what
+        #  a parse error says depends on how far parsing got)
+        test_end = FollowedBy(regex_item(r"[,)\]};\n#]|=(?![=>])") | regex_item(r":(?![:=\w])") + always_match)
+        fast_test = refname + test_end | trailer_atom + test_end
         test <<= (
-            fast_name_test
+            fast_test
             | typedef_callable
             | lambdef
             # must come near end since it includes plain test_item
@@ -2717,14 +2731,16 @@ class Grammar(object):
             )
         )
         namedexpr_test <<= (
-            test + ~colon_eq
+            fast_test
+            | test + ~colon_eq
             | namedexpr
         )
 
         new_namedexpr = Forward()
         new_namedexpr_ref = namedexpr_ref
         new_namedexpr_test <<= (
-            test + ~colon_eq
+            fast_test
+            | test + ~colon_eq
             | new_namedexpr
         )
 
@@ -2779,7 +2795,9 @@ class Grammar(object):
         # PEP 798 iterable unpacking in comprehensions
         unpack_comp_expr = Forward()
         unpack_comp_expr_ref = star.suppress() + unpack_comp_item + (comp_for | match_comp_for)
-        comprehension_expr <<= (
+        # (what's in brackets is always tried as a comprehension, so check whether there's a for (or what can come before it)
+        #  in the line first)
+        comprehension_expr <<= FollowedBy(regex_item(r"[^\n]*\b(?:for|async|match)\b")) + (
             normal_comp_expr
             | match_comp_expr
             | unpack_comp_expr
@@ -2857,11 +2875,15 @@ class Grammar(object):
             + refname
             + Literal("`=")
         )
-        augassign_rhs = op_may_follow + (
-            # pipe_augassign must come first
-            labeled_group(pipe_augassign + pipe_augassign_item, "pipe")
-            | labeled_group(augassign + test_expr, "simple")
-            | labeled_group(custom_op_augassign + test_expr, "simple")
+        augassign_rhs = (
+            labeled_group(custom_op_augassign + test_expr, "simple")
+            # (every other augmented assignment operator starts with a symbol, other than some that end what's before it, which is
+            #  checked first, since most statements aren't augmented assignments)
+            | FollowedBy(regex_item(r"[^\w\s)\]},;#=(\[{]")) + (
+                # pipe_augassign must come first
+                labeled_group(pipe_augassign + pipe_augassign_item, "pipe")
+                | labeled_group(augassign + test_expr, "simple")
+            )
         )
         augassign_stmt_ref = simple_assign + augassign_rhs
 
@@ -3056,7 +3078,13 @@ class Grammar(object):
             | and_match
         )
 
-        match <<= kwd_or_match
+        # fast paths for the very common cases of a name and of any other pattern that isn't part of a larger one (see expr)
+        match_end = FollowedBy(regex_item(r"[,)\]}]"))
+        match <<= (
+            Group((keyword(wildcard) | setname)("var")) + match_end
+            | base_match + match_end
+            | kwd_or_match
+        )
         # (a pattern that isn't part of another pattern, which is matched as one whole pattern)
         many_match <<= whole_pattern(
             labeled_group(matchlist_star, "star")
