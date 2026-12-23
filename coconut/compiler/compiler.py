@@ -329,7 +329,6 @@ from coconut.compiler.util import (
     cached_parse,
     cached_try_parse,
     cached_does_parse,
-    cached_parse_where,
     cached_match_in,
     match_in,
     get_target_info_smart,
@@ -2880,7 +2879,7 @@ class Compiler(Grammar, CompilerSettings):
             uses_code_before = self.uses_code_added_before(parsed)
             if not uses_code_before:
                 py_expr = self.post(parsed, header="none", initial="none", final_endline=False)
-                if not self.cached_does_parse("f_string_handle", self.no_unquoted_newlines, py_expr):
+                if "\n" in self.python_quoted_string_regex.sub("", py_expr):
                     raise CoconutDeferredSyntaxError("illegal complex expression in format string: " + co_expr, loc)
         # (see stmt_warnings_manage)
         if dont_reuse_failures_over.count != dont_reuse_count:
@@ -3627,10 +3626,6 @@ class Compiler(Grammar, CompilerSettings):
         """Call cached_does_parse using self.computation_graph_caches."""
         return cached_does_parse(self.computation_graph_caches[(call_site_name, parser)], parser, text, **kwargs)
 
-    def cached_parse_where(self, call_site_name, parser, text, **kwargs):
-        """Call cached_parse_where using self.computation_graph_caches."""
-        return cached_parse_where(self.computation_graph_caches[(call_site_name, parser)], parser, text, **kwargs)
-
     def cached_match_in(self, call_site_name, parser, text, **kwargs):
         """Call cached_match_in using self.computation_graph_caches."""
         return cached_match_in(self.computation_graph_caches[(call_site_name, parser)], parser, text, **kwargs)
@@ -3984,8 +3979,7 @@ class Compiler(Grammar, CompilerSettings):
                     # if we're inside an f string expr
                     if hold.get("in_expr", False):
                         internal_assert(is_f, "in_expr should only be for f string holds, not", hold)
-                        # (only getting the rest of the text, which takes a long time in a long file, if it might be parsed)
-                        remaining_text = inputstring[i:] if c in str_chars or c in "}:!" or c.isspace() else None
+                        str_match = self.spaces_then_string_regex.match(inputstring, i)
                         if c == "#":
                             # comments are allowed in f string exprs (PEP 701), and quotes in them don't start strings
                             comment_end = inputstring.find("\n", i)
@@ -3993,26 +3987,19 @@ class Compiler(Grammar, CompilerSettings):
                                 comment_end = len(inputstring)
                             hold["exprs"][-1] += inputstring[i:comment_end]
                             i = comment_end - 1
-                            str_start = None
-                        elif remaining_text is None:
-                            str_start = None
-                        else:
-                            str_start, str_stop = self.cached_parse_where("str_proc", self.string_start, remaining_text, cache_prefixes=True)
-                        if c == "#":
-                            pass
-                        elif str_start is not None:  # str_start >= 0; if > 0 means there is whitespace before the string
-                            hold["exprs"][-1] += remaining_text[:str_stop]
+                        elif str_match is not None:
+                            hold["exprs"][-1] += str_match.group()
                             # add any skips from where we're fast-forwarding (except don't include c since we handle that below)
-                            for j in range(1, str_stop):
-                                if inputstring[i + j] == "\n":
-                                    skips = addskip(skips, self.adjust(lineno(i + j, inputstring)))
-                            i += str_stop - 1
+                            for j in range(i + 1, str_match.end()):
+                                if inputstring[j] == "\n":
+                                    skips = addskip(skips, self.adjust(lineno(j, inputstring)))
+                            i = str_match.end() - 1
                         elif hold["paren_level"] < 0:
                             hold["paren_level"] += paren_change(c)
                             hold["exprs"][-1] += c
                         elif hold["paren_level"] > 0:
                             raise self.make_err(CoconutSyntaxError, "imbalanced parentheses in format string expression", inputstring, i, reformat=False)
-                        elif remaining_text is not None and self.cached_does_parse("str_proc", self.end_f_str_expr, remaining_text, cache_prefixes=True):
+                        elif self.end_f_str_expr_regex.match(inputstring, i):
                             hold["in_expr"] = False
                             hold["str_parts"].append(c)
                         else:
@@ -4852,60 +4839,44 @@ class Compiler(Grammar, CompilerSettings):
         return "".join(out)
 
     comment_marker_regex = lazy_compile_regex(r"#[0-9]+" + unwrapper)
+    # (a '#' that doesn't start a comment marker is a literal '#' (e.g. in a string in a passthrough, as with f"{'#' + x}" on
+    #  targets below 3.12), but anything other than a string marker after a strwrapper is an error)
+    str_or_comment_marker_regex = lazy_compile_regex(r"#([0-9]+)" + unwrapper + "|" + strwrapper + r"([0-9]*)(" + unwrapper + ")?")
 
     def str_repl(self, inputstring, reformatting=False, ignore_errors=False, **kwargs):
         """Add back strings and comments."""
         out = []
-        comment = None
-        string = None
-
-        for i, c in enumerate(append_it(inputstring, None)):
+        loc = 0
+        while True:
+            marker = self.str_or_comment_marker_regex.search(inputstring, loc)
+            code = inputstring[loc:] if marker is None else inputstring[loc:marker.start()]
+            if code:
+                out.append(code)
+            if marker is None:
+                break
+            loc = marker.end()
+            comment, string, end = marker.groups()
             try:
 
                 if comment is not None:
-                    if c is not None and c in nums:
-                        comment += c
-                    elif c == unwrapper and comment:
-                        ref = self.get_ref("comment", comment)
-                        if out and not out[-1].endswith("\n"):
-                            out[-1] = out[-1].rstrip(" ")
-                            if not self.minify:
-                                out[-1] += "  "  # put two spaces before comment
-                        out += ["#", ref]
-                        comment = None
-                    else:
-                        raise CoconutInternalException("invalid comment marker in", getline(i, inputstring))
-                elif string is not None:
-                    if c is not None and c in nums:
-                        string += c
-                    elif c == unwrapper and string:
-                        text, strchar = self.get_str_ref(string)
-                        out += [strchar, text, strchar]
-                        string = None
-                    else:
-                        raise CoconutInternalException("invalid string marker in", getline(i, inputstring))
-                elif c is not None:
-                    # a '#' that doesn't start a comment marker is a literal '#' (e.g. in a
-                    #  string in a passthrough, as with f"{'#' + x}" on targets below 3.12)
-                    if c == "#" and self.comment_marker_regex.match(inputstring, i):
-                        comment = ""
-                    elif c == strwrapper:
-                        string = ""
-                    else:
-                        out.append(c)
+                    ref = self.get_ref("comment", comment)
+                    if out and not out[-1].endswith("\n"):
+                        # (all the spaces at the end of a comment before this one, but at most one at the end of code)
+                        out[-1] = out[-1][:-1] if code.endswith(" ") else out[-1].rstrip(" ")
+                        if not self.minify:
+                            out[-1] += "  "  # put two spaces before comment
+                    out += ["#", ref]
+                elif string and end:
+                    text, strchar = self.get_str_ref(string)
+                    out += [strchar, text, strchar]
+                else:
+                    loc = marker.end(2)
+                    raise CoconutInternalException("invalid string marker in", getline(loc, inputstring))
 
             except CoconutInternalException as err:
                 if not ignore_errors:
                     complain(err)
-                if comment is not None:
-                    internal_assert(string is None, "invalid detection of string and comment markers in", inputstring)
-                    out += ["#", comment]
-                    comment = None
-                if string is not None:
-                    out += [strwrapper, string]
-                    string = None
-                if c is not None:
-                    out.append(c)
+                out.append(inputstring[marker.start():loc])
 
         return "".join(out)
 

@@ -4491,22 +4491,18 @@ class Grammar(object):
         # (as in Python, a colon followed by an equals sign starts a format spec, e.g. f"{x:=10}" pads x to 10 characters;
         #  assignment expressions have to be parenthesized, and so does Coconut's iterator chain operator, since f"{x::>10}" pads
         #  x with colons)
-        end_f_str_expr = StartOfStrGrammar(combine(rbrace | Literal(":") | bang).leaveWhitespace())
+        end_f_str_expr_regex = lazy_compile_regex(r"[}:]|!(?!=)")
 
-        python_quoted_string = regex_item(
+        python_quoted_string_pattern = (
             # multiline strings must come first
             r'"""(?:[^"\\]|\n|""(?!")|"(?!"")|\\.)*"""'
             r"|'''(?:[^'\\]|\n|''(?!')|'(?!'')|\\.)*'''"
             r'|"(?:[^"\n\r\\]|(?:\\")|(?:\\(?:[^x]|x[0-9a-fA-F]+)))*"'
             r"|'(?:[^'\n\r\\]|(?:\\')|(?:\\(?:[^x]|x[0-9a-fA-F]+)))*'"
         )
-
-        string_start = StartOfStrGrammar(python_quoted_string)
-
-        no_unquoted_newlines = StartOfStrGrammar(
-            ZeroOrMore(python_quoted_string | ~Literal("\n") + any_char)
-            + end_marker
-        )
+        python_quoted_string_regex = lazy_compile_regex(python_quoted_string_pattern)
+        # (for finding the strings in the expression of an f-string)
+        spaces_then_string_regex = lazy_compile_regex(r"[ \t\f]*(?:" + python_quoted_string_pattern + ")")
 
         operator_stmt = StartOfStrGrammar(
             keyword("operator").suppress()
