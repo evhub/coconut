@@ -3525,6 +3525,8 @@ foreign_matches_re = lazy_regex(
     + r"|[^\n:]*?(?:[)\]}]|(?<![\w.])(?!(?:in|is|and|or|not|if|elif|while)\b)\w+)[ \t]+(match|matches[ \t]+case)[ \t]+(?!(?:in|is|and|or|not|if|else|then|for|matches)\b)[\w\[({])",
     re.U,
 )
+# the end of a line followed by one that goes on with a conditional expression, as in 'if x then y' followed by 'else z'
+else_on_next_line_re = lazy_regex(r"[^\n]*\n(?:[ \t]*\n)*[" + indent_chars + r" \t]*else\b(?![ \t]*:)")
 # 'then' (or, for a loop, 'do') instead of a ':', as in 'if x then' or 'while x do'
 foreign_colon_re = lazy_regex(r"(?:(if|elif|case)\b(?![ \t]*(?:\(|def\b|data\b)).*?[^\w.](then)|(while|for)\b.*?[^\w.](do))(?!\w)[ \t]*(:?)", re.U)
 
@@ -3597,7 +3599,13 @@ def foreign_block_message(original, endpoint):
         and not hard_keyword_at_end_re.search(code)
         and re.search(r"[\w)\]}" + unwrapper + r"]\Z", code, re.U)
     ):
-        return ("expected 'else' after 'if ... then ...' (a conditional expression looks like 'if cond then a else b')", code_start + len(code) - 1)
+        return (
+            "expected 'else' after 'if ... then ...' " + (
+                "(to continue the expression on the next line, put parentheses around the whole expression)" if else_on_next_line_re.match(original, endpoint)
+                else "(a conditional expression looks like 'if cond then a else b')"
+            ),
+            code_start + len(code) - 1,
+        )
 
     # the first lines of blocks
     matches_match = foreign_matches_re.match(code)
@@ -3623,6 +3631,11 @@ def foreign_block_message(original, endpoint):
                 "a case's pattern" if kwd == "case" else "the header of a '" + kwd + "' loop" if word == "do" else "the condition of an '" + kwd + "' statement"
             )
             if kwd == "if" and not colon_match.group(5) and colon_match.end() < len(code):
+                if else_on_next_line_re.match(original, code_start):
+                    return (
+                        message + " (or, for a conditional expression, put parentheses around all of it, since it continues on the next line)",
+                        code_start + word_start,
+                    )
                 message += " (or, for a conditional expression, add an 'else', as in 'if cond then a else b')"
             return (
                 message,
