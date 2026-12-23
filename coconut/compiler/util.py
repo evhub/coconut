@@ -2639,6 +2639,42 @@ class CompAhead(ScannedToken):
         return None, len(instring) - 1
 
 
+class InStatementAhead(ScannedToken):
+    """PyParsing token that matches, without consuming anything, where there's an = in the statement that starts here (or, if
+    char is ";", a semicolon after it) that isn't in any brackets in it.
+
+    The statement can be in brackets itself, as in a statement lambda. With only_in_brackets, this also matches if it isn't.
+
+    What a statement starts with could be the start of many kinds of statements, so, without finding out first which ones it can
+    be, statement lambdas in statement lambdas would take exponentially long to parse (see Wrap.parse_wrapped)."""
+    token_regex = lazy_regex(r"[()\[\]{};\n]|(?<![=!<>:])=(?![=>])", re.U)
+
+    def __init__(self, char, only_in_brackets=False):
+        super(InStatementAhead, self).__init__("'" + char + "'")
+        self.char = char
+        self.only_in_brackets = only_in_brackets
+
+    def find_end(self, instring, loc):
+        """Get (loc if there is such a char there else None, how far in instring that depended on)."""
+        depth = 0
+        ended = False
+        for match in self.token_regex.finditer(instring, loc):
+            token = match.group()
+            if token in open_chars:
+                depth += 1
+            elif token in close_chars:
+                depth -= 1
+                if depth < 0:
+                    return None, match.end()
+            elif token == "\n":
+                return (loc if self.only_in_brackets else None), match.end()
+            elif depth == 0 and not ended:
+                if token == self.char:
+                    return loc, match.end()
+                ended = token == ";"
+        return (loc if self.only_in_brackets else None), len(instring) - 1
+
+
 class NamedTupleAhead(ScannedToken):
     """PyParsing token that matches, without consuming anything, at a parenthesis where a lambda's parameters could start but
     don't: where what comes after its closing parenthesis can't be a lambda arrow, and everything in it is <name>=<value>, so

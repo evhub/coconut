@@ -128,6 +128,7 @@ from coconut.compiler.util import (
     FirstOnLine,
     TypeExprKeyword,
     CompAhead,
+    InStatementAhead,
     NamedTupleAhead,
     stores_loc_item,
     invalid_syntax,
@@ -2616,7 +2617,12 @@ class Grammar(object):
         )
 
         match_guard = Optional(keyword("if").suppress() + namedexpr_test)
-        closing_stmt = longest(new_testlist_star_expr("tests"), unsafe_simple_stmt_item)
+        closing_stmt = (
+            # (nothing longer can match if what comes next is a closing bracket or the end of the line, so don't parse it all
+            #  again as a statement)
+            new_testlist_star_expr("tests") + FollowedBy(regex_item(r"[)\]}\n]"))
+            | longest(new_testlist_star_expr("tests"), unsafe_simple_stmt_item)
+        )
         stmt_lambdef_match_params = Group(lparen.suppress() + match_args_list + match_guard + rparen.suppress())
         stmt_lambdef_params = Optional(
             attach(setname, add_parens_handle)
@@ -2624,9 +2630,10 @@ class Grammar(object):
             | stmt_lambdef_match_params,
             default="(_=None)",
         )
+        lambdef_stmt_item = InStatementAhead(";") + simple_stmt_item + semicolon.suppress()
         stmt_lambdef_body = Group(
-            Group(OneOrMore(simple_stmt_item + semicolon.suppress())) + Optional(closing_stmt)
-            | Group(ZeroOrMore(simple_stmt_item + semicolon.suppress())) + closing_stmt,
+            Group(OneOrMore(lambdef_stmt_item)) + Optional(closing_stmt)
+            | Group(ZeroOrMore(lambdef_stmt_item)) + closing_stmt,
         )
 
         no_fat_arrow_stmt_lambdef_body, _fat_arrow = disable_inside(stmt_lambdef_body, unsafe_fat_arrow)
@@ -4107,12 +4114,15 @@ class Grammar(object):
             typed_assign_stmt,
             type_alias_stmt,
         )
-        unsafe_simple_stmt_item <<= special_stmt | longest(basic_stmt, destructuring_stmt)
+        # (what's in the body of a statement lambda would otherwise all be parsed again as a pattern)
+        #  (unless it starts with match, after which nothing but a pattern can get anywhere)
+        assign_ahead = FollowedBy(keyword("match")) | InStatementAhead("=", only_in_brackets=True)
+        unsafe_simple_stmt_item <<= special_stmt | longest(basic_stmt, assign_ahead + destructuring_stmt)
         simple_stmt_item <<= (
             # destructuring stmt must come after basic
             special_stmt
             | basic_stmt + end_simple_stmt_item
-            | destructuring_stmt + end_simple_stmt_item
+            | assign_ahead + destructuring_stmt + end_simple_stmt_item
         )
         endline_semicolon = Forward()
         endline_semicolon_ref = semicolon.suppress() + newline
