@@ -2633,7 +2633,8 @@ class Grammar(object):
         )
         typedef_callable_params = Optional(Group(
             labeled_group(maybeparens(lparen, ellipsis_tokens, rparen), "ellipsis")
-            | lparen.suppress() + Optional(tokenlist(typedef_callable_arg, comma)) + rparen.suppress()
+            # (in types like ()? and (int)[], the parentheses are only the start of the one parameter's type)
+            | lparen.suppress() + Optional(tokenlist(typedef_callable_arg, comma)) + rparen.suppress() + FollowedBy(arrow)
             | labeled_group(negable_atom_item, "arg")
         ))
         unsafe_typedef_callable = Forward()

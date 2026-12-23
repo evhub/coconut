@@ -4617,6 +4617,11 @@ found undefined name 'न\u094dx' (use explicit '\\न\u094dx' syntax to bypass)
         ("(;)$[]", "_coconut.typing.Iterable[{unit}]"),
         ("int | (;)", "int | {unit}"),
         ("dict[str, (;)]", "dict[str, {unit}]"),
+        # (parentheses before a -> that are only the start of a type)
+        ("(int)? -> str", "_coconut.typing.Callable[[_coconut.typing.Optional[(int)]], str]"),
+        ("(int)[] -> str", "_coconut.typing.Callable[[_coconut.typing.Sequence[(int)]], str]"),
+        ("async (int -> str)? -> int", "_coconut.typing.Callable[[_coconut.typing.Optional[(_coconut.typing.Callable[[int], str])]], _coconut.typing.Awaitable[int]]"),
+        ("(;)? -> (int)? -> str", "_coconut.typing.Callable[[_coconut.typing.Optional[{unit}]], _coconut.typing.Callable[[_coconut.typing.Optional[(int)]], str]]"),
         # (while () is a value, as it is in Python, wherever it is)
         ("()", "()"),
         ("tuple[()]", "tuple[()]"),
@@ -8898,6 +8903,7 @@ def test_annotation_typing_forms() -> bool:
         "x: List[()?] = []",
         "x: ()[] = []",
         "x: () -> () = cast(Any, 1)",
+        "x: ()? -> int = cast(Any, 1)",
         "x: async () -> () = cast(Any, 1)",
         "x: (()) -> int = cast(Any, 1)",
         "x: ((), int) -> int = cast(Any, 1)",

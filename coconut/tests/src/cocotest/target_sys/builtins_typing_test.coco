@@ -69,6 +69,7 @@ def int_and_str() -> (int; str) = (1, "a")
 type EmptyThunk = () -> (;)
 def no_items(x: str) -> (;) = ()
 def call_with_empty(func: ((;)) -> int, pairs: List[(str; (;))]) -> int | (;) = func(pairs[0][1]) if pairs else ()
+def call_with_none(func: (int)? -> str, other_func: (int -> str)? -> int) -> (str; int) = (func(None), other_func(None))
 def int_gen(n: int) -> Iterator[int]:
     yield from range(n)
 def next_digit(n: int) -> (int; int)? = None if n == 0 else (n % 10, n // 10)
@@ -1023,6 +1024,7 @@ def empty_tuple_type_test() -> bool:
         assert_type(empties["a"], Tuple[()])
         assert_type(call_with_empty(len, []), int | Tuple[()])
         no_items("a")[0]  # type: ignore[misc]
+    assert call_with_none(str, func => 0 if func is None else len(func(1))) == ("None", 0)
     assert empties == {"a": ()} and maybe_empty == ()
     assert call_with_empty(len, [("a", ())]) == 0
     assert call_with_empty(len, []) == ()
