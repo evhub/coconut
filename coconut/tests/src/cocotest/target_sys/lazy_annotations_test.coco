@@ -165,6 +165,41 @@ class GenericClass[T]:
 data GenericData[T](x: T, y: typing.List[T] = []):
     def get(self) -> T = self.x
 
+# (including with &:, which needs a class that can use them)
+class HasX[T](typing.Protocol):
+    x: T
+class HasY[T](typing.Protocol):
+    y: T
+class XY:
+    def __init__(self, x: int, y: int):
+        self.x = x
+        self.y = y
+
+def generic_both[T](xy: HasX[T] &: HasY[T]) -> (T; T) = (xy.x, xy.y)
+
+class GenericBoth[T]:
+    xy: HasX[T] &: HasY[T]
+    def __init__(self, xy: HasX[T] &: HasY[T]):
+        self.xy = xy
+    def first[U](self, xy: HasX[U] &: HasY[T]) -> (U; T) = (xy.x, self.xy.y)
+
+data GenericBothData[T](xy: HasX[T] &: HasY[T], z: T):
+    def get(self) -> HasX[T] &: HasY[T] = self.xy
+
+union GenericBothUnion[T]:
+    data BothVariant(xy: HasX[T] &: HasY[T])
+    data OtherVariant(z: T)
+
+case def generic_both_cases[T]:
+    type(xy: HasX[T] &: HasY[T]) -> T
+    type(xy: HasX[T] &: HasY[int], z: T) -> T
+    case(xy) = xy.x
+    case(xy, z) = z
+
+case def both_cases:
+    type(xy: HasX[int] &: HasY[int]) -> int
+    case(xy) = xy.x + xy.y
+
 def make_data_closures() -> typing.Any:
     class Local:
         pass
@@ -314,6 +349,22 @@ def lazy_annotations_test() -> bool:
     method_annotations = GenericClass.m.__annotations__
     assert method_annotations["x"] is class_T and type(method_annotations["y"]).__name__ == "TypeVar", method_annotations
     assert method_annotations["return"] == typing.Tuple[class_T, method_annotations["y"]], method_annotations
+    int_xy = XY(1, 2)
+    assert generic_both(int_xy) == (1, 2) == GenericBoth(int_xy).first(int_xy)
+    assert GenericBothData(int_xy, 3).get() is int_xy is BothVariant(int_xy).xy
+    assert generic_both_cases(int_xy) == 1 == generic_both_cases(int_xy, 1)
+    assert both_cases(int_xy) == 3
+    for both_annotations in (
+        generic_both.__annotations__,
+        GenericBoth.__annotations__,
+        GenericBoth.__init__.__annotations__,
+        GenericBoth.first.__annotations__,
+        both_cases.__annotations__,
+    ):
+        both_type: typing.Any = getattr(both_annotations["xy"], "__origin__", both_annotations["xy"])
+        has_x, has_y = both_type.__orig_bases__[:2]
+        assert has_x.__origin__ is HasX and has_y.__origin__ is HasY, both_annotations
+
     data_T, = getattr(GenericData, "__parameters__")
     assert GenericData.__annotations__ == typing.get_type_hints(GenericData) and GenericData.__annotations__["x"] is data_T, GenericData.__annotations__
     assert getattr(GenericData.__annotations__["y"], "__args__") == (data_T,), GenericData.__annotations__

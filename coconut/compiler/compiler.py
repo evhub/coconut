@@ -5443,7 +5443,9 @@ else:
 
     def compiled_annotation_source(self, annotation):
         """Get the Python source of the given compiled annotation (which might have been wrapped in a string)."""
-        source = self.reformat(annotation.strip(), ignore_errors=True).strip()
+        # (without any code that has to go before it, e.g. for &:)
+        source, _, _ = self.reformat_without_adding_code_before(annotation.strip(), ignore_errors=True)
+        source = source.strip()
         # below 3.7 (where there's no from __future__ import annotations) we wrap all function annotations in strings
         if self.target_info < (3, 7) and not self.no_wrap:
             try:
@@ -6310,6 +6312,7 @@ def {mock_var}({mock_paramdef}):{return_type_comment}
 
         # handle typed case def functions (must happen before decorators are cleared out)
         type_code = None
+        type_needed_code = {}
         if typed_case_def:
             internal_assert(len(all_type_defs) not in (0, 2), "invalid typed case def all_type_defs", all_type_defs)
             if undotted_name is not None:
@@ -6334,7 +6337,8 @@ def {mock_var}({mock_paramdef}):{return_type_comment}
                 is_overload = i < len(all_type_defs) - 1
                 is_impl = len(all_type_defs) > 1 and not is_overload
                 type_def = self.case_def_type_def_kind(type_def, is_impl, decl_async, decl_gen)
-                type_def = self.deferred_code_proc(type_def)
+                # (what the types need, e.g. for &:, goes before the whole case def, since its annotations use it at runtime too)
+                type_def = self.deferred_code_proc(type_def, put_code_to_add_before_in=type_needed_code)
                 # (pyright doesn't report redefining overloads)
                 if redefined_by_addpattern and not is_overload:
                     type_def = self.add_comment_to_first_line(type_def, " pyright: ignore[reportRedeclaration]")
@@ -6348,7 +6352,7 @@ def {mock_var}({mock_paramdef}):{return_type_comment}
                     func_name=func_name,
                     def_name=def_name,
                 ))
-            check_defs = [self.deferred_code_proc(check_def) for check_def in check_defs]
+            check_defs = [self.deferred_code_proc(check_def, ignore_names=tuple(type_needed_code)) for check_def in check_defs]
             if check_defs and in_method and undotted_name is None:
                 # the exhaustiveness checks need to bind their arguments the same way the function does
                 method_kind_decorators = "".join("@" + kind + "\n" for kind in self.method_kind_decorator_regex.findall(decorators))
@@ -6539,6 +6543,9 @@ if TYPE_CHECKING:
             if not out[-1].endswith("\n"):
                 out.append("\n")
             out.append(lazy_annotate_stmt)
+        if type_needed_code:
+            needed_code = "".join(code.rstrip("\n") + "\n" for code in type_needed_code.values())
+            match_defaults_code = self.mark_lines_with_ln(needed_code, lineno(loc, original)) + match_defaults_code
         return match_defaults_code + "".join(out)
 
     def modify_add_code_before(self, add_code_before_names, code_modifier):
@@ -16354,14 +16361,39 @@ if False:
             return tokens[0]
         internal_assert(len(tokens) >= 2, "invalid protocol intersection tokens", tokens)
         protocol_var = self.get_temp_var("protocol_intersection", loc)
-        self.add_code_before[protocol_var] = handle_indentation(
-            '''
-class {protocol_var}({tokens}, _coconut.typing.Protocol): pass
-            ''',
-        ).format(
-            protocol_var=protocol_var,
-            tokens=", ".join(tokens),
-        )
+        needed_code = {}
+        bases = self.deferred_code_proc(", ".join(tokens), put_code_to_add_before_in=needed_code)
+
+        # the protocol goes before the statement that it's used in, where that statement's own type parameters aren't defined on
+        #  3.12+, so it takes any type parameters that it uses as its own (under other names, since type checkers don't allow
+        #  using a class's own type parameters for another class in its body)
+        used_names = get_annotation_names(self.reformat(bases, ignore_errors=True))
+        type_params = OrderedDict()
+        for typevar_info in self.parsing_context["typevars"]:
+            type_params.update((name, info) for name, info in typevar_info["type_param_info"].items() if name in used_names)
+        param_defs = []
+        param_args = []
+        protocol_params = []
+        for name, (source_name, TypeVarFunc, param_def) in type_params.items():
+            new_name = self.get_temp_var(("typevar", source_name), (loc, "protocol"))
+            # (other than as an attribute or, on 3.12+, where we don't rename type parameters, the name of a keyword argument)
+            name_regex = compile_regex(r"(?<![\w.])" + re.escape(name) + (r"(?!\w|\s*=(?!=))" if self.target_info >= (3, 12) else r"(?!\w)"))
+            bases = name_regex.sub(new_name, bases)
+            param_defs.append(name_regex.sub(new_name, param_def))
+            param_args.append(self.get_typevar_arg(TypeVarFunc, name))
+            protocol_params.append(self.get_typevar_arg(TypeVarFunc, new_name))
+
+        code = "".join(needed.rstrip("\n") + "\n" for needed in needed_code.values())
+        type_param_defs = protocol_subscript = ""
+        if type_params:
+            if self.target_info >= (3, 12):
+                type_param_defs = "[" + ", ".join(param_defs) + "]"
+            else:
+                code += "".join(param_defs)
+                protocol_subscript = "[" + ", ".join(protocol_params) + "]"
+            self.add_code_before_replacements[protocol_var] = protocol_var + "[" + ", ".join(param_args) + "]"
+        self.add_code_before[protocol_var] = code + "class " + protocol_var + type_param_defs + "(" + bases + ", _coconut.typing.Protocol" + protocol_subscript + "): pass"
+        self.add_code_before_ignore_names[protocol_var] = tuple(needed_code)
         return protocol_var
 
     protocol_intersect_expr_handle.ignore_one_token = True
@@ -16609,21 +16641,22 @@ else:
             if typevar_info is not None:
                 typevar_info["own_type_params"].append(name)
                 typevar_info["own_type_param_stars"][name] = stars
+                typevar_info["type_param_info"][name] = (name, TypeVarFunc, stars + name + (": " + raw_bound if raw_bound is not None else ""))
             return stars + name + (": " + raw_bound if raw_bound is not None else "") + raw_default
 
         # on < 3.12, return a type variable assignment
 
-        kwargs = ""
+        default_arg = ""
         if default is not None:
             default_type = self.wrap_typedef(default, for_py_typedef=False)
             if TypeVarFunc == "TypeVarTuple" and starred_default:
                 default_type = "_coconut.typing.Unpack[" + default_type + "]"
-            kwargs += ", default=" + default_type
+            default_arg = ", default=" + default_type
         # type parameters infer their variance (PEP 695), but MyPy doesn't support infer_variance
         #  (https://github.com/python/mypy/issues/17811), so it's left out when compiling for MyPy
-        if TypeVarFunc == "TypeVar" and not self.use_mypy_types:
-            kwargs += ", infer_variance=True"
+        variance_arg = ", infer_variance=True" if TypeVarFunc == "TypeVar" and not self.use_mypy_types else ""
 
+        source_name = name
         name_loc = int(name_loc)
         internal_assert(name_loc == loc if TypeVarFunc == "TypeVar" else name_loc >= loc, "invalid name location for " + TypeVarFunc, (name_loc, loc, tokens))
 
@@ -16654,15 +16687,21 @@ else:
             set_single_constraint = 'if not TYPE_CHECKING: {name}.__constraints__ = _coconut.typing.TypeVar("{name}"{constraint_args}{constraint_args}).__constraints__[:1]\n'
             args = ""
 
-        return ('{name} = _coconut.typing.{TypeVarFunc}("{name}"{args}{kwargs}){type_ignore}\n' + set_single_constraint).format(
-            name=name,
-            TypeVarFunc=TypeVarFunc,
-            args=args,
-            constraint_args=constraint_args,
-            kwargs=kwargs,
-            # typeshed only allows default= on 3.13+ (it's supported at runtime by typing_extensions)
-            type_ignore=self.type_ignore_comment() if default is not None else "",
-        )
+        def make_typevar_def(kwargs, type_ignore=""):
+            """Get the code to define the type variable with the given additional arguments."""
+            return ('{name} = _coconut.typing.{TypeVarFunc}("{name}"{args}{kwargs}){type_ignore}\n' + set_single_constraint).format(
+                name=name,
+                TypeVarFunc=TypeVarFunc,
+                args=args,
+                constraint_args=constraint_args,
+                kwargs=kwargs,
+                type_ignore=type_ignore,
+            )
+
+        if typevar_info is not None:
+            typevar_info["type_param_info"][name] = (source_name, TypeVarFunc, make_typevar_def(variance_arg))
+        # typeshed only allows default= on 3.13+ (it's supported at runtime by typing_extensions)
+        return make_typevar_def(default_arg + variance_arg, self.type_ignore_comment() if default is not None else "")
 
     def get_generic_for_typevars(self):
         """Get the Generic instances for the current typevars."""
@@ -16673,18 +16712,19 @@ else:
         internal_assert(self.target_info < (3, 12), "get_typevar_args should only be used on targets < 3.12")
         typevar_info = self.current_parsing_context("typevars")
         internal_assert(typevar_info is not None, "get_typevar_args called with no typevars")
-        generics = []
-        for TypeVarFunc, name in typevar_info["new_typevars"]:
-            if TypeVarFunc in ("TypeVar", "ParamSpec"):
-                generics.append(name)
-            elif TypeVarFunc == "TypeVarTuple":
-                if self.target_info >= (3, 11):
-                    generics.append("*" + name)
-                else:
-                    generics.append("_coconut.typing.Unpack[" + name + "]")
+        return [self.get_typevar_arg(TypeVarFunc, name) for TypeVarFunc, name in typevar_info["new_typevars"]]
+
+    def get_typevar_arg(self, TypeVarFunc, name):
+        """Get the argument to subscript a generic class with for the given type variable of the given kind."""
+        if TypeVarFunc in ("TypeVar", "ParamSpec"):
+            return name
+        elif TypeVarFunc == "TypeVarTuple":
+            if self.target_info >= (3, 11):
+                return "*" + name
             else:
-                raise CoconutInternalException("invalid TypeVarFunc", TypeVarFunc, "(", name, ")")
-        return generics
+                return "_coconut.typing.Unpack[" + name + "]"
+        else:
+            raise CoconutInternalException("invalid TypeVarFunc", TypeVarFunc, "(", name, ")")
 
     def type_alias_stmt_handle(self, original, loc, tokens):
         """Handle type alias statements."""
@@ -16847,9 +16887,10 @@ else:
             type_params = [type_param for type_param in typevar_info["own_type_params"] if type_param in type_names]
 
         # code that the type itself needs (e.g. for &:) goes before that of the type expression, where type checkers can see it
-        _, needed_names, needed_code = self.reformat_without_adding_code_before(typedef, ignore_errors=False)
-        self.add_code_before_ignore_names[name] = needed_names
-        needed_code = "".join(code.rstrip("\n") + "\n" for code in needed_code)
+        needed_code = {}
+        typedef_code = self.deferred_code_proc(typedef, put_code_to_add_before_in=needed_code)
+        self.add_code_before_ignore_names[name] = tuple(needed_code)
+        needed_code = "".join(code.rstrip("\n") + "\n" for code in needed_code.values())
 
         def define_type_expr(enclosing_names=()):
             """Define the type expression, given the variables of enclosing lambdas and comprehensions that it uses."""
@@ -16858,16 +16899,16 @@ else:
             # (what's in a lambda or comprehension can't see the names in a class body that it's in)
             if enclosing_names or self.target_info < (3, 12) and (contexts or scope_kind != "class"):
                 args += type_params
-                code = name + " = " + make_lambda("not TYPE_CHECKING and " + typedef, ", ".join(args))
+                code = name + " = " + make_lambda("not TYPE_CHECKING and " + typedef_code, ", ".join(args))
             # (nor can a function, but _coconut_type_alias and type statements can)
             else:
                 param_defs = [typevar_info["own_type_param_stars"][type_param] + type_param for type_param in type_params]
                 if self.target_info < (3, 12):
                     type_expr_def = name + " = " + self.type_alias_call(name, typedef, scope_kind)
                 elif not param_defs:
-                    type_expr_def = "type " + name + " = " + typedef
+                    type_expr_def = "type " + name + " = " + typedef_code
                 else:
-                    type_expr_def = "type " + name + "[" + ", ".join(param_defs) + "] = " + typedef
+                    type_expr_def = "type " + name + "[" + ", ".join(param_defs) + "] = " + typedef_code
                     # (not as additional arguments, where Pyright doesn't allow a ParamSpec)
                     subscript = "[" + ", ".join(param_def.replace("**", "") for param_def in param_defs) + "]"
                 code = handle_indentation(
@@ -17074,6 +17115,9 @@ else:
                 #  {each one: the stars before it}
                 "own_type_params": [],
                 "own_type_param_stars": {},
+                # (on any target) {the compiled name of each of the scope's own type parameters: (its name in the source, which
+                #  kind of type variable it is, the code that defines it, without its default)}
+                "type_param_info": OrderedDict(),
             },
         }):
             yield
