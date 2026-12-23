@@ -109,7 +109,7 @@ match def early_or((early, 0) or (_, ==early), early2, Box(==early) or ==early) 
 
 match def early_default(early2=early, early=early) = (early2, early)
 
-match def early_infix(_ `(>)` early, [*_, ==early, *_] or {==early: _} or s{==early}, early if early > 2) = early
+match def early_infix(_ `(>)` early, {==early: _} or s{==early} or [*_, ==early, *_], early if early > 2) = early
 
 match def early_recursion(==early, early) = early_recursion(1, early - 1) if early else "done"
 
