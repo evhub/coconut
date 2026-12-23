@@ -92,8 +92,6 @@ def format_error(err_value, err_type=None, err_trace=None):
     """Properly formats the specified error."""
     if err_type is None:
         err_type = err_value.__class__
-    # (the traceback module shows an error's notes itself on Python 3.11+)
-    notes = "" if sys.version_info >= (3, 11) else "".join("\n" + note for note in getattr(err_value, "__notes__", ()))
     if err_trace is None:
         err_parts = "".join(traceback.format_exception_only(err_type, err_value)).strip().split(": ", 1)
         if len(err_parts) == 1:
@@ -101,9 +99,16 @@ def format_error(err_value, err_type=None, err_trace=None):
         else:
             err_name, err_msg = err_parts
         err_name = err_name.split(".")[-1]
-        return err_name + ": " + err_msg + notes
+        formatted = err_name + ": " + err_msg
     else:
-        return "".join(traceback.format_exception(err_type, err_value, err_trace)).strip() + notes
+        formatted = "".join(traceback.format_exception(err_type, err_value, err_trace)).strip()
+    # (the traceback module shows an error's notes itself on Python 3.11+, as well as below that once exceptiongroup, which
+    #  backports that, has been imported)
+    if sys.version_info < (3, 11):
+        notes = "".join("\n" + note for note in getattr(err_value, "__notes__", ())).rstrip()
+        if not formatted.endswith(notes):
+            formatted += notes
+    return formatted
 
 
 def complain(error_or_msg, *args, **kwargs):
