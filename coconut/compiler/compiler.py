@@ -10626,6 +10626,31 @@ if not TYPE_CHECKING:
                     endpoint=line_loc + decorator_match.end(),
                 )
 
+    # a type annotation without a value (or a ClassVar, which isn't meant to be a field), and any comment after it
+    bare_annotation_regex = lazy_compile_regex(r"([^\W\d]\w*[ \t]*:(?![:=])(?![^#]*\bClassVar\b)[^=#]*[^=#\s])[ \t]*(?:#.*)?\Z", re.U)
+
+    def warn_fields_in_data_body(self, original, body_loc, name):
+        """Warn about type annotations without values in the body of the data type with the given name, which has no fields and no
+        base classes, where the first statement of its body is at body_loc, since they're likely meant to be its fields."""
+        annotations = []
+        for line_loc, line in self.block_lines(original, body_loc):
+            annotation_match = self.bare_annotation_regex.match(line)
+            if annotation_match:
+                annotations.append((line_loc, annotation_match.group(1)))
+        if annotations:
+            line_loc, annotation = annotations[0]
+            self.strict_err_or_warn(
+                "data type '{name}' has no fields, since they go in parentheses after its name (as in 'data {name}({field}{rest})'), rather than in its body".format(
+                    name=name,
+                    field=self.reformat(annotation, ignore_errors=True),
+                    rest=", ..." if len(annotations) > 1 else "",
+                ),
+                original,
+                line_loc,
+                noqa_able=True,
+                endpoint=line_loc + len(annotation),
+            )
+
     # (the decorators end with the markers for their line numbers, rather than with a newline)
     derive_data_methods_decorator_regex = lazy_compile_regex(r"^[ \t]*@[ \t]*derive_data_methods(?![\w.(\[ \t])", re.MULTILINE)
 
@@ -10808,6 +10833,8 @@ if not TYPE_CHECKING:
                 "data types have",
                 "data " + data_name + "(...) from Base",
             )
+        if not field_names and body_loc is not None and all(base == "_coconut.union_variant" for base in own_bases):
+            self.warn_fields_in_data_body(original, body_loc, data_name)
         # (the class that a data type gets its fields from has their types too, but only the class that a type annotation is in has
         #  it in its __annotations__, which is where other libraries look for it)
         own_methods = self.data_field_annotations(field_names, field_types)
