@@ -3429,10 +3429,10 @@ def _coconut_annotate_match(func, annotations, closure, classdict):
             if format == annotationlib.Format.VALUE_WITH_FAKE_GLOBALS:
                 raise _coconut.NotImplementedError
             new_annotations = get_annotations({empty_dict} if annotate is None else annotationlib.call_annotate_function(annotate, format, owner=func))
-            return new_annotations if format == annotationlib.Format.STRING else _coconut_lazy_annotations(new_annotations, globals, classdict, closure, type_params)
+            return new_annotations if format == annotationlib.Format.STRING else _coconut_make_lazy_annotations(new_annotations, globals, classdict, closure, type_params)
         func.__annotate__ = __annotate__
     else:
-        func.__annotations__ = _coconut_lazy_annotations(get_annotations(func.__annotations__), globals, classdict, closure, type_params)
+        func.__annotations__ = _coconut_make_lazy_annotations(get_annotations(func.__annotations__), globals, classdict, closure, type_params)
 def _coconut_type_params_dict(type_params):
     """Get a dictionary of the given __type_params__, which only code compiled for Python 3.12+ has, by name."""
     return _coconut.dict((type_param.__name__, type_param) for type_param in type_params or ())
@@ -3470,21 +3470,23 @@ class _coconut_lazy_annotations(_coconut_py_dict):
 
     Each annotation starts out as its source string (as with from __future__ import annotations) and is evaluated,
     in the scope it was defined in, when the annotations are first accessed; any annotation that can't be evaluated yet
-    (e.g. because it refers to a name that hasn't been defined yet) stays a string until they're accessed again."""
-    __slots__ = ("_coconut_pending", "_coconut_globals", "_coconut_classdict", "_coconut_closure", "_coconut_type_params", "_coconut_data_fields", "_coconut_are_field_types", "_coconut_lock", "_coconut_evaluating")
-    def __init__(self, annotations, globals, classdict=None, closure=None, type_params=None, data_fields=(), are_field_types=False):
-        _coconut_py_dict.__init__(self, annotations)
-        self._coconut_pending = _coconut.set(annotations){COMMENT.evaluating_ignores_any_that_arent_strings}
-        self._coconut_lock = _coconut.threading.RLock()
-        self._coconut_evaluating = False
-        self._coconut_globals = globals
-        self._coconut_classdict = classdict
-        self._coconut_closure = {{}} if closure is None else _coconut.dict(closure)
-        self._coconut_type_params = _coconut_type_params_dict(type_params) if type_params else {empty_dict}
-        self._coconut_data_fields = data_fields
-        self._coconut_are_field_types = are_field_types
+    (e.g. because it refers to a name that hasn't been defined yet) stays a string until they're accessed again.
+
+    These get made for every function with annotations every time its def runs, so this has no __init__ (see
+    _coconut_make_lazy_annotations), and _coconut_get_pending sets up what's only needed to evaluate the annotations."""
+    __slots__ = ("_coconut_scope", "_coconut_pending", "_coconut_lock", "_coconut_evaluating")
+    def _coconut_get_pending(self):
+        """Get the set of the names of the annotations that still have to be evaluated."""
+        if self._coconut_pending is None:
+            with _coconut_lazy_annotations_lock:
+                if self._coconut_pending is None:
+                    self._coconut_evaluating = False
+                    self._coconut_lock = _coconut.threading.RLock()
+                    self._coconut_pending = _coconut.set(_coconut_py_dict.keys(self)){COMMENT.evaluating_ignores_any_that_arent_strings}
+        return self._coconut_pending
     def _coconut_evaluate(self):
-        if not self._coconut_pending:
+        pending = self._coconut_pending
+        if not pending and (pending is not None or not self._coconut_get_pending()):
             return
         # (the lock makes other threads wait until the annotations are evaluated)
         with self._coconut_lock:
@@ -3493,6 +3495,8 @@ class _coconut_lazy_annotations(_coconut_py_dict):
                 return
             self._coconut_evaluating = True
             try:
+                globals, classdict, closure, type_params, data_fields, are_field_types = self._coconut_scope
+                closure = closure() if _coconut.callable(closure) else closure or {empty_dict}
                 for name in _coconut.tuple(self._coconut_pending):
                     source = _coconut_py_dict.get(self, name)
                     if not _coconut.isinstance(source, (_coconut.str, _coconut_py_str)):
@@ -3502,10 +3506,9 @@ class _coconut_lazy_annotations(_coconut_py_dict):
                         _coconut_py_dict.__setitem__(self, name, source[:-1])
                         self._coconut_pending.discard(name)
                         continue
-                    is_field_type = self._coconut_are_field_types or name in self._coconut_data_fields
-                    scope = _coconut_annotation_scope(self._coconut_classdict, self._coconut_closure, self._coconut_type_params, self._coconut_data_fields, is_field_type)
+                    scope = _coconut_annotation_scope(classdict, closure, type_params, data_fields, are_field_types or name in data_fields)
                     try:
-                        value = _coconut.eval(source, self._coconut_globals, scope)
+                        value = _coconut.eval(source, globals, scope)
                     except _coconut.Exception:
                         pass
                     else:
@@ -3514,14 +3517,20 @@ class _coconut_lazy_annotations(_coconut_py_dict):
             finally:
                 self._coconut_evaluating = False
     def __setitem__(self, name, value):
+        pending = self._coconut_get_pending()
         _coconut_py_dict.__setitem__(self, name, value)
         if _coconut.isinstance(value, (_coconut.str, _coconut_py_str)):
-            self._coconut_pending.add(name)
+            pending.add(name)
         else:
-            self._coconut_pending.discard(name)
+            pending.discard(name)
     def __delitem__(self, name):
+        pending = self._coconut_get_pending()
         _coconut_py_dict.__delitem__(self, name)
-        self._coconut_pending.discard(name)
+        pending.discard(name)
+    if _coconut.hasattr(_coconut_py_dict, "__ior__"):
+        def __ior__(self, other):
+            self._coconut_get_pending(){COMMENT.so_that_strings_added_this_way_arent_evaluated}
+            return _coconut_py_dict.__ior__(self, other)
     def __getitem__(self, name):
         self._coconut_evaluate()
         return _coconut_py_dict.__getitem__(self, name)
@@ -3573,19 +3582,27 @@ class _coconut_lazy_annotations(_coconut_py_dict):
         self._coconut_pending.discard(name)
         return name, value
     def clear(self):
+        pending = self._coconut_get_pending()
         _coconut_py_dict.clear(self)
-        self._coconut_pending.clear()
+        pending.clear()
+_coconut_lazy_annotations_lock = _coconut.threading.RLock()
+def _coconut_make_lazy_annotations(annotations, globals, classdict=None, closure=None, type_params=(), data_fields=(), are_field_types=False):
+    """Make a _coconut_lazy_annotations of the given annotations, to be evaluated in the given scope (see _coconut_annotation_scope),
+    where closure can also be a function that returns it, so that it only gets made if the annotations are accessed."""
+    lazy_annotations = _coconut_lazy_annotations(annotations)
+    lazy_annotations._coconut_scope = (globals, classdict, closure, _coconut_type_params_dict(type_params) if type_params else (), data_fields, are_field_types)
+    lazy_annotations._coconut_pending = None
+    return lazy_annotations
 def _coconut_lazy_annotate_def(obj, classdict=None, closure=None, data_fields=(), are_field_types=False):
     """Make the annotations of the function that obj was defined as (which may have been decorated) lazy (see _coconut_lazy_annotations)."""
     # (this should never break code that worked when annotations were strings, whatever obj is)
     try:
-        # find the original function, keeping track of everything in between, which may share its annotations
+        # find the original function, keeping track of everything around it, which may share its annotations
         #  (including wrappers that are functions themselves, like _coconut_tco, whose globals aren't the original function's)
-        chain = []
-        func = obj
-        while _coconut.len(chain) < 64:
-            chain.append(func)
-            if _coconut.isinstance(func, _coconut.property):
+        func, wrappers = obj, []
+        while True:
+            is_plain_func = _coconut_type(func) is _coconut_FunctionType
+            if not is_plain_func and _coconut.isinstance(func, _coconut.property):
                 for accessor in (func.fget, func.fset, func.fdel):
                     if accessor is not None:
                         _coconut_lazy_annotate_def(accessor, classdict, closure, data_fields, are_field_types)
@@ -3594,20 +3611,25 @@ def _coconut_lazy_annotate_def(obj, classdict=None, closure=None, data_fields=()
             inner_func = _coconut.getattr(func, "__func__", None) or _coconut.getattr(func, "__wrapped__", None)
             if inner_func is None:
                 break
+            wrappers.append(func)
             func = inner_func
-        if not _coconut.hasattr(func, "__code__"):
+            if _coconut.len(wrappers) >= 64:
+                break
+        if not is_plain_func and not _coconut.hasattr(func, "__code__"):
             return
         annotations = _coconut.getattr(func, "__annotations__", None)
         if not annotations or _coconut.isinstance(annotations, _coconut_lazy_annotations):
             return
-        lazy_annotations = _coconut_lazy_annotations(annotations, func.__globals__, classdict, closure, _coconut.getattr(func, "__type_params__", None), data_fields, are_field_types)
-        for item in chain:
+        lazy_annotations = _coconut_make_lazy_annotations(annotations, func.__globals__, classdict, closure, _coconut.getattr(func, "__type_params__", None), data_fields, are_field_types)
+        for wrapper in wrappers:
             # (functools.wraps copies __annotate__ rather than __annotations__ on Python 3.14+, which makes an equal dictionary)
-            if _coconut.getattr(item, "__annotations__", None) == annotations:
+            wrapper_annotations = _coconut.getattr(wrapper, "__annotations__", None)
+            if wrapper_annotations is annotations or wrapper_annotations == annotations:
                 try:
-                    item.__annotations__ = lazy_annotations
+                    wrapper.__annotations__ = lazy_annotations
                 except _coconut.Exception:
                     pass
+        func.__annotations__ = lazy_annotations
     except _coconut.Exception:
         pass
 class _coconut_lazy_annotations_hook{object}:
@@ -3627,13 +3649,13 @@ class _coconut_lazy_annotations_hook{object}:
         except _coconut.Exception:
             return
         if annotations and not _coconut.isinstance(annotations, _coconut_lazy_annotations):
-            owner.__annotations__ = _coconut_lazy_annotations(annotations, self.globals, owner.__dict__, self.closure, data_fields=self.data_fields)
+            owner.__annotations__ = _coconut_make_lazy_annotations(annotations, self.globals, owner.__dict__, self.closure, data_fields=self.data_fields)
 def _coconut_lazy_annotate_func(annotate, globals):
     """Make the annotations returned by the given module __annotate__ function lazy (see _coconut_lazy_annotate_namespace)."""
     def __annotate__(format):
         annotations = annotate(format)
         if format == 1 and annotations and not _coconut.isinstance(annotations, _coconut_lazy_annotations):
-            annotations = _coconut_lazy_annotations(annotations, globals)
+            annotations = _coconut_make_lazy_annotations(annotations, globals)
         return annotations
     __annotate__._coconut_is_lazy = True
     return __annotate__
@@ -3647,9 +3669,10 @@ def _coconut_lazy_annotate_namespace(namespace, globals, closure=None, string_an
     annotations = namespace.get("__annotations__")
     if _coconut.isinstance(annotations, _coconut_lazy_annotations):
         if closure:
-            annotations._coconut_closure.update(closure)
+            scope = annotations._coconut_scope
+            annotations._coconut_scope = scope[:2] + (_coconut.dict(_coconut.itertools.chain((scope[2] or {empty_dict}).items(), closure.items())),) + scope[3:]
     elif annotations is not None:
-        namespace["__annotations__"] = _coconut_lazy_annotations(annotations, globals, classdict, closure, data_fields=data_fields)
+        namespace["__annotations__"] = _coconut_make_lazy_annotations(annotations, globals, classdict, closure, data_fields=data_fields)
     # on Python 3.14+, code compiled for targets below 3.7 has string-wrapped annotations that use __annotate__
     elif _coconut_sys.version_info >= (3, 14):
         if classdict is not None:

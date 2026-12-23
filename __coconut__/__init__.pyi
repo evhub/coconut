@@ -1534,19 +1534,12 @@ def _coconut_match_signature(func: _t.Callable[..., _T], /) -> _t.Callable[[_t.C
 
 class _coconut_lazy_annotations(_t.Dict[_t.Text, _t.Any]):
     """The __annotations__ of a function, class, or module, which (as in Python 3.14) are only evaluated when they're accessed."""
-    def __init__(
-        self,
-        annotations: _t.Mapping[_t.Text, _t.Any],
-        globals: _t.Dict[_t.Text, _t.Any],
-        classdict: _t.Optional[_t.Mapping[_t.Text, _t.Any]] = None,
-        closure: _t.Optional[_t.Mapping[_t.Text, _t.Callable[[], _t.Any]]] = None,
-    ) -> None: ...
 
 
 def _coconut_lazy_annotate_def(
     obj: _t.Any,
     classdict: _t.Optional[_t.Mapping[_t.Text, _t.Any]] = None,
-    closure: _t.Optional[_t.Mapping[_t.Text, _t.Callable[[], _t.Any]]] = None,
+    closure: _t.Union[None, _t.Mapping[_t.Text, _t.Callable[[], _t.Any]], _t.Callable[[], _t.Mapping[_t.Text, _t.Callable[[], _t.Any]]]] = None,
 ) -> None: ...
 
 

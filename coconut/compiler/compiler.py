@@ -6120,12 +6120,14 @@ def {mock_var}({mock_paramdef}):{return_type_comment}
         lazy_annotations = None if is_match_func or in_class_body or func_name is None else self.def_lazy_annotations(def_stmt)
         if lazy_annotations is not None:
             closure_names = self.annotation_closure_names(lazy_annotations) if in_function else []
+            # (the closure dictionary is only made if the annotations are accessed, since this runs for every function that a
+            #  call of the function that it's in makes)
             # (this goes with the first line of the function, since it runs when the function is defined, followed by
             #  a line that goes back to the function's last line number, so the lines after it keep the right line numbers)
             lazy_annotate_stmt = self.mark_lines_with_ln(
                 "if not TYPE_CHECKING: _coconut_lazy_annotate_def("
                 + func_name
-                + (", None, " + self.closure_dict_str(closure_names) if closure_names else "")
+                + (", None, lambda: " + self.closure_dict_str(closure_names) if closure_names else "")
                 + ")\n",
                 lineno(loc, original),
             ) + self.wrap_line_number(
