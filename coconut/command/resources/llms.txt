@@ -444,7 +444,7 @@ Also built in: `TYPE_CHECKING` (`False` at runtime, so imports only needed for t
 ## Other features
 
 ```coconut
-result = a + b where:                        # where: local definitions after the expression
+result = a + b where:                        # where: local definitions after the whole statement (never inside brackets)
     a = 1
     b = 2
 

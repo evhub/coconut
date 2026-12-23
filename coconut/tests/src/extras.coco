@@ -1886,6 +1886,7 @@ def test_other_language_errors() -> bool:
     """Test that errors for what other languages do differently say what to write instead."""
     setup(line_numbers=False, target="3.8")
     parse_block = parse_with_state$(?, "block")
+    bracketed_where_msg = "'where:' can't go inside brackets (put it at the end of the whole statement, after the last bracket, as in 'x = [y] where:')"
     for bad_code, expected_msg, suggestion in (
         ("match x:\n    case (x: int, y): pass", "patterns can't have type annotations (use 'int(x)' to match an instance of 'int' and call it 'x') (line 2)", ("x: int", "int(x)")),
         ("match x:\n    case Circle(r: float): pass", "patterns can't have type annotations (use 'float(r)' to match an instance of 'float' and call it 'r') (line 2)", ("r: float", "float(r)")),
@@ -2075,6 +2076,11 @@ def test_other_language_errors() -> bool:
         ("def f(x, y==1) = x", "use '=' instead of '==' for a parameter's default value (or, to check a parameter, use a guard, as in 'def f(n if n == 0)') (line 1)", ("==", "=")),
         ("case def f:\n    case(x) == x", "use '=' instead of '==' after a 'case def' case's patterns ('case(<patterns>) = <result>') (line 2)", ("==", "=")),
         ("xs.map { x => x + 1 }", "the arguments of a call go in parentheses rather than '{...}' (as in 'xs.map(...)') (line 1)", None),
+        ("def g(field: str, x: int) -> dict = (\n    dict({k: x}) where:\n        k = field\n)", f"{bracketed_where_msg} (line 2)", None),
+        ("x = [y + 1 where:\n    y = 2\n]", f"{bracketed_where_msg} (line 1)", None),
+        ("x = list(a) + (y where: y = 2)", f"{bracketed_where_msg} (line 1)", None),
+        ("x = {'a': y where:  # comment\n    def y() = 2\n}", f"{bracketed_where_msg} (line 1)", None),
+        ("f(\n    y  # where\n    where:\n        # comment\n        a, b = 1, 2\n        y = a + b\n)", f"{bracketed_where_msg} (line 3)", None),
     ):
         try:
             parse_block(bad_code)
@@ -2103,6 +2109,7 @@ def test_other_language_errors() -> bool:
         ("def f(x) = 1 if x > 0", 1, 13),
         ("def f(x) = match x:\n    case 1 =\n        y = a", 3, 8),
         ("def f(x) = match x:\n    case 1 = a where:\n        a = 1", 2, 15),
+        ("x = list(a) + (y where: y = 2)", 1, 17),
         ("def f(x) =\n    y = 1\n\n\nz = 2", 2, 9),
         ("match x:\n    case n when n > 0: pass", 2, 11),
     ):
@@ -2139,6 +2146,12 @@ def test_other_language_errors() -> bool:
         ("x = f(if a then b)", "expected 'else' after 'if ... then ...'"),
         ("x = if a then b +", "expected an expression after '+'"),
         ("x = {a: 1, b}", "a '{...}' literal can't mix 'key: value' items and plain items"),
+        ("x = {'a': 1\n     where: 2}", "expected ',' between the items of a dict"),
+        ("x = {'a': 1 where: f(b=2)}", "expected ',' between the items of a dict"),
+        ("x = f(lambda y where: y, z=1)", "parsing failed"),
+        ("x = xs[y where: z == 1]", "parsing failed"),
+        ("x = (y  # where: y = 1\n     where z)", "parsing failed"),
+        ("x = [y for y in z where y > 1]", "use 'if' instead of 'where' to filter a comprehension"),
     ):
         assert_raises(-> parse_block(bad_code), CoconutParseError, err_has=expected_msg)
     # (or where nothing is)
@@ -2154,6 +2167,8 @@ def test_other_language_errors() -> bool:
         "match x:\n    case when: pass",
         "match x:\n    case Point(x, y) as when: pass",
         "x = y where:\n    y = 1",
+        "x = (\n    y\n) where:\n    y = 1",
+        "x = {where: 1}[where:], f(lambda where: where), 'where: y = 1'  # where: y = 1",
         "case(x)",
         "match(x)",
         "def let(x, final) = x",

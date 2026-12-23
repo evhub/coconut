@@ -2762,7 +2762,7 @@ Coconut's `where` statement is fairly straightforward. The syntax for a `where` 
 <stmt> where:
     <body>
 ```
-which executes `<body>` followed by `<stmt>`, with the exception that any new variables defined in `<body>` are available _only_ in `<stmt>` (though they are only mangled, not deleted, such that e.g. lambdas can still capture them).
+which executes `<body>` followed by `<stmt>`, with the exception that any new variables defined in `<body>` are available _only_ in `<stmt>` (though they are only mangled, not deleted, such that e.g. lambdas can still capture them). Since it's for the whole statement, `where:` always goes at the end of it, never inside brackets.
 
 Coconut also supports an alternative block form of `where` for assignments, which puts the result at the end:
 ```
