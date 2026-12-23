@@ -129,6 +129,16 @@ def repeated_name_match(value, pattern_name):
     return "no"
 match def repeated_name_func(RepFoo(a), a) = a
 
+# (see the data types with object as a base class in primary_test_2)
+class DataBase:
+    def base_method(self) = "base"
+class DataMixin:
+    def mixin_method(self) = "mixin"
+union ObjGenericUnion[T] from DataBase, object:
+    data ObjGenericVariant(n: T) from DataMixin, object
+    union ObjInnerUnion from object:
+        data ObjInnerVariant(n: T)
+
 # type checkers should be able to narrow the fields of nested data patterns and what case guards check
 class NarrowExpr
 data NarrowEq(a: int, b: int) from NarrowExpr
@@ -1033,6 +1043,49 @@ def lazy_parts_test() -> bool:
     assert nested_copy$[:2] |> list == [1, -1] and evaluated == [(1,), (-1,)]
     assert list(nested) == [1, -1, 2, -2] == list(nested_copy) == list(copy(nested))
     assert evaluated == [(1,), (-1,), (2,), (-2,)]
+    return True
+
+def starred_lazy_lists_test() -> bool:
+    """Test lazy lists with starred items."""
+    star_log: list = []
+    def star_gen(*items):
+        star_log.append("start")
+        for item in items:
+            star_log.append(item)
+            yield item
+    star_lazy = (| 0, *star_gen(1, 2), *star_gen(3), 4 |)
+    assert star_log == []
+    assert star_lazy$[0] == 0 and star_log == []
+    assert star_lazy$[1] == 1 and star_log == ["start", 1]
+    assert list(star_lazy) == [0, 1, 2, 3, 4] == list(star_lazy)
+    assert star_log == ["start", 1, 2, "start", 3]
+    assert star_lazy `isinstance` reiterable
+    star_xs = [1, 2]
+    assert [(|*star_xs|), (|*star_xs, 3|), (| *star_xs, |), (| *star_xs + star_xs, *(), *(| 5, *star_xs |) |)] |> map$(list) |> list == [
+        [1, 2], [1, 2, 3], [1, 2], [1, 2, 1, 2, 5, 1, 2],
+    ]
+    assert (| *star_xs |) :: (| 3 |) |> list == [1, 2, 3]
+    assert (| *(| 3 |) :: star_xs |) |> list == [3, 1, 2]
+    assert (| 0, *count(), 1/0 |)$[:4] |> list == [0, 0, 1, 2]
+    star_fibs: int$[] = (| 1, 1, *map((+), star_fibs, star_fibs$[1:]) |)
+    assert star_fibs$[:8] |> list == [1, 1, 2, 3, 5, 8, 13, 21]
+    #  (names are looked up once they're needed, but the variables of a comprehension are the ones that the list was made with)
+    star_later_xs = [0]
+    star_later = (| *star_later_xs, 3 |)
+    star_later_xs = [1]
+    assert list(star_later) == [1, 3]
+    assert [(| x, *[x * 10], *(| x |), *(def () -> [x])() |) for x in star_xs] |> map$(list) |> list == [[1, 10, 1, 1], [2, 20, 2, 2]]
+    class LazyStarInClass:
+        star_xs = [3]
+        items = (| *star_xs, 0 |)
+    assert list(LazyStarInClass.items) == [1, 2, 0]
+    star_none: list? = None
+    assert (| *star_none ?? [1], star_none?[0] ?? 2, *(| x for x in star_none ?? [3] |) |) |> list == [1, 2, 3]
+    assert [(| x, *star_none?[x] ?? [x] |) for x in star_xs] |> map$(list) |> list == [[1, 1], [2, 2]]
+    (| star_first, *star_rest |) = (| *star_xs, 3 |)
+    assert star_first == 1 and star_rest == [2, 3]
+    assert (| *star_xs, 3 |) matches (| 1, *_, 3 |) and not ((| *star_xs |) matches (| _, _, _, *_ |))
+    assert (|*>)((1, 2), (+)) == 3 == (|**>)(dict(x=3), def (x) -> x)
     return True
 
 def search_split_test() -> bool:
@@ -1967,6 +2020,27 @@ def primary_test_2_part_2() -> bool:
         for obj in [*case_funcs, *case_classes]:
             assert obj.__qualname__.endswith("case_defs.<locals>." + obj.__name__), obj.__qualname__
         assert case_classes[0].method.__qualname__.endswith(".Class.method") and case_classes[0].static.__qualname__.endswith(".Class.static")
+    # data types can have object as an explicit base class, on its own or after others
+    data ObjData(n) from object:
+        def get(self) = self.n
+    data ObjTyped(n: int, *rest: int) from object
+    data ObjGeneric[T](n: T) from object
+    match data ObjMatch(int(n)) from object
+    union ObjUnion from object:
+        data ObjVariant(n) from object
+        match data ObjMatchVariant(int(n)) from object
+        class ObjClassVariant(DataMixin, object)
+    data ObjLast(n) from DataBase, object
+    data ObjGenericLast[T](n: T) from DataBase, DataMixin, object
+    match data ObjMatchLast(int(n)) from DataBase, DataMixin, object
+    assert ObjData(1).get() == 1 and ObjClassVariant().mixin_method() == "mixin"
+    assert ObjTyped(1, 2, 3).rest == (2, 3)
+    assert ObjLast(1).base_method() == ObjGenericLast(1).base_method() == ObjMatchLast(1).base_method() == "base"
+    assert ObjGenericLast(1).mixin_method() == ObjMatchLast(1).mixin_method() == ObjGenericVariant(1).mixin_method() == "mixin"
+    assert ObjGenericVariant(1).base_method() == ObjInnerVariant(1).base_method() == "base"
+    for obj_data in (ObjData, ObjTyped, ObjGeneric, ObjMatch, ObjVariant, ObjMatchVariant, ObjGenericVariant, ObjInnerVariant, ObjLast, ObjGenericLast, ObjMatchLast):
+        assert obj_data(1) == obj_data(1) and obj_data(1) != obj_data(2)
+        assert obj_data(1).n == 1 and isinstance(obj_data(1), object)
     # the defaults of the fields of a data type are run where it's defined, even when they use the names of its fields or of
     #  what's in its body
     def data_defaults(x, y, fields=[1, 2]):
@@ -2796,8 +2870,16 @@ def primary_test_2_part_4() -> bool:
     # f-string = specifier defaults to repr only without a conversion or format spec
     fs_s = "hi"
     fs_x = 3.14159
-    assert f"{fs_s=}" == "fs_s=" + py_repr("hi")  # (the builtin repr, so on Python 2 that's u'hi')
+    assert f"{fs_s=}" == "fs_s='hi'"
     assert f"{fs_s=!s}" == "fs_s=hi"
+    # (conversions use Coconut's repr and ascii, including on Python 2)
+    fs_width = 6
+    assert f"{fs_s!r}{fs_s!a}{fs_s!s}{fs_s = !a}" == "'hi''hi'hifs_s = 'hi'"
+    assert f"{fs_s!r:>5}|{fs_s!a:<{fs_width}}|{fs_s=!r:^{fs_width}}|" == " 'hi'|'hi'  |fs_s= 'hi' |"
+    assert f"{b'hi'!r} {b'hi'!a} {'\u2022'!a} {fs_s, 1!r}" == "b'hi' b'hi' '\\u2022' " + repr((fs_s, 1))
+    assert f"{(def (a) -> a)(fs_s)!r}{1:{'>'!s}{len(f"{fs_s!r}")!r}}" == "'hi'   1"
+    def fs_with_shadowed_repr(\repr, \ascii) = f"{fs_s!r}{fs_s!a}{fs_s=}"
+    assert fs_with_shadowed_repr(1, 2) == "'hi''hi'fs_s='hi'"
     assert f"{fs_x=:.2f}" == "fs_x=3.14"
     assert f"{1+1=}" == "1+1=2"
     # (line continuations after the = are part of what it shows)
@@ -4084,7 +4166,7 @@ cd' == b"abcd"
     assert cycle([])$[:3] |> list == []
     # (built-ins that don't know their length say so like len() does)
     for no_len_obj in (map(abs, iter([1])), zip(iter([1])), zip_longest(iter([1])), enumerate(iter([1])), scan((+), iter([1])), cycle([1])):
-        assert_raises(-> len(no_len_obj), TypeError, err_has=f"object of type {type(no_len_obj).__name__!r} has no len()")
+        assert_raises(-> len(no_len_obj), TypeError, err_has=f"object of type '{type(no_len_obj).__name__}' has no len()")
     assert map(abs, iter([-1, -2])) |> list == [1, 2]
 
     # the MatchErrors that addpattern functions' patterns raise skip MatchError.__init__ but still work like MatchErrors
@@ -4603,6 +4685,7 @@ line""", g=-1 if x) = (a, b, c, d, e, f, g)
     assert data_named_like_builtins_test()
     assert search_split_test()
     assert lazy_parts_test()
+    assert starred_lazy_lists_test()
     assert colliding_names_test()
     assert match_default_names_test()
     assert match_corner_cases_test()

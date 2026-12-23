@@ -477,7 +477,7 @@ To make Coconut built-ins universal across Python versions, Coconut makes availa
 - `py_min`
 - `py_max`
 
-_Note: Coconut's `repr` can be somewhat tricky, as it will attempt to remove the `u` before reprs of unicode strings on Python 2, but will not always be able to do so if the unicode string is nested._
+_Note: Coconut's `repr` can be somewhat tricky, as it will attempt to remove the `u` before reprs of unicode strings on Python 2, but will not always be able to do so if the unicode string is nested. `!r`, `!a`, and `=` in f-strings use Coconut's `repr` on Python 2 as well._
 
 _Note: on Python 2, Coconut's `object` is a subclass of Python 2's `object` that gives classes inheriting from it Python 3's `__ne__` and `__bool__`. Thus, on Python 2, `isinstance(x, object)` (and the class pattern `object()`) is only true for instances of classes that inherit from Coconut's `object`, not for built-in values like `5` or `"abc"`. To check for any object on every Python version, use `py_object` instead._
 
@@ -3535,6 +3535,8 @@ Coconut supports the creation of lazy lists, where the contents in the list will
 
 Lazy lists use [reiterable](#reiterable) under the hood to enable them to be iterated over multiple times. Lazy lists will even continue to be reiterable when combined with [lazy chaining](#iterator-chaining).
 
+Like normal lists, lazy lists can have starred items, as in `(| 0, *xs, 3 |)`. `xs` isn't evaluated until its first item is needed, and is only iterated over as far as needed, as with [`::`](#iterator-chaining), so it can be infinite or refer to the lazy list itself. Unlike with `::`, that's also the case if it's just a variable name, so `xs = (| 0, *xs |)` refers to itself rather than to the previous value of `xs`.
+
 Lazy lists can also be created with comprehensions, as in `(| f(x) for x in xs |)`, which can use everything that other comprehensions can, including several `for` and `if` clauses, [pattern-matching `for` clauses](#match-comprehensions), and [unpacking](https://peps.python.org/pep-0798/) (`(| *xs for xs in xss |)`). `(| f(x) for x in xs |)` is similar to `reiterable(f(x) for x in xs)`, except that nothing in a lazy list comprehension is evaluated until its first item is needed, including `xs`, which a generator expression would evaluate immediately. Since they're only evaluated once they're needed, lazy lists (and [lazy chains](#iterator-chaining)) can't use `await`, `async for`, or `yield`.
 
 As with lambdas, the expressions in a lazy list look up the names in them when they're evaluated, rather than when the lazy list is created, and, in a class body, can't see variables defined in the class body.
@@ -3554,6 +3556,9 @@ Lazy lists, where sequences are only evaluated when their contents are requested
 squares = (| x**2 for x in count() |)
 squares$[:4] |> list |> print
 squares$[:4] |> list |> print  # the same squares, which are only computed once
+
+fibs = (| 0, 1, *map((+), fibs, fibs$[1:]) |)
+fibs$[:10] |> list |> print
 ```
 
 **Python:**

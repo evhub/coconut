@@ -684,7 +684,7 @@ def primary_test_1_part_2() -> bool:
     x = 1
     y = "2"
     assert f"{x} == {y}" == "1 == 2"
-    assert f"{x!r} == {y!r}" == "1 == " + py_repr("2")
+    assert f"{x!r} == {y!r}" == "1 == '2'"
     assert f"{({})}" == "{}" == f"{({})!r}"
     assert f"{1, 2}" == "(1, 2)"
     assert f"{[] |> len}" == "0"
@@ -737,7 +737,7 @@ def primary_test_1_part_2() -> bool:
     assert f"xx{a=}yy" == "xxa=1yy"
     def f(x) = x + 1  # type: ignore
     assert f"{1 |> f=}" == "1 |> f=2"
-    assert f"{'abc'=}" in ("'abc'='abc'", "'abc'=u'abc'")  # (repr adds a u on Python 2)
+    assert f"{'abc'=}" == "'abc'='abc'"
     assert f"{a  # PEP 701 comment
     }" == "1"
     assert f"{

@@ -374,7 +374,8 @@ assert (before, after) == ([1, 0, 2], 3)
 ```coconut
 nums = (| 1, 2, 3 |)                                  # lazy list: items are computed when needed, but only once
 evens = (| 2 * n for n in count() |)                  # lazy list comprehension (count() isn't even called until needed)
-assert evens$[:3] |> list == evens$[:3] |> list == [0, 2, 4]
+fibs = (| 0, 1, *map((+), fibs, fibs$[1:]) |)         # starred items are lazy too, so they can be infinite or self-referential
+assert evens$[:3] |> list == evens$[:3] |> list == [0, 2, 4] and fibs$[:7] |> list == [0, 1, 1, 2, 3, 5, 8]
 def naturals(n=0) = (n,) :: naturals(n + 1)           # :: lazily chains iterators (infinite is fine)
 assert naturals()$[:5] |> list == [0, 1, 2, 3, 4]     # $[...] slices any iterator lazily
 assert count() |> map$(.**2) |> takewhile$(.<20) |> list == [0, 1, 4, 9, 16]   # count() is infinite

@@ -81,6 +81,7 @@ from coconut.constants import (
     const_vars,
     reserved_vars,
     func_var,
+    lazy_item_var,
     untcoable_funcs,
     untcoable_header_funcs,
     tco_unneeded_funcs,
@@ -636,8 +637,10 @@ def make_lambda(body, params=""):
     return "lambda" + (" " + params if params else "") + ": " + body
 
 
-def make_lazy_list(loc, tokens, show_code, eager_names=False):
+def make_lazy_list(loc, tokens, show_code, eager_names=False, unpack=False):
     """Make a lazy list, where show_code (Compiler.with_f_str_exprs) gets the code to check for what can't be in one.
+
+    If unpack, tokens are iterables of the lazy list's items, rather than the items themselves.
 
     If eager_names, operands that are just names are looked up immediately if they're
     defined (there's no benefit to delaying the lookup, and doing so would make e.g.
@@ -660,18 +663,23 @@ def make_lazy_list(loc, tokens, show_code, eager_names=False):
         #  user expressions in lambdas
         if has_assignment_expr(shown_exprs):
             raise CoconutDeferredSyntaxError("illegal assignment expression in lazy list or chain expression", loc)
+        funcs = "(" + lambda_exprs + ("," if len(tokens) == 1 else "") + ")"
         # the None-aware operators' temporary variables are fine inside the lambdas, but not in a comprehension's iterable
-        if has_none_aware_temp_var(shown_exprs):
-            return "_coconut_reiterable(_coconut.map(lambda {func_var}: {func_var}(), ({lambdas}{tuple_comma})))".format(
+        has_temp_var = has_none_aware_temp_var(shown_exprs)
+        if unpack:
+            items = "{item_var} for {func_var} in {funcs} for {item_var} in {func_var}()".format(
+                item_var=lazy_item_var,
                 func_var=func_var,
-                lambdas=lambda_exprs,
-                tuple_comma="," if len(tokens) == 1 else "",
+                funcs=func_var + "s" if has_temp_var else funcs,
             )
-        return "_coconut_reiterable({func_var}() for {func_var} in ({lambdas}{tuple_comma}))".format(
-            func_var=func_var,
-            lambdas=lambda_exprs,
-            tuple_comma="," if len(tokens) == 1 else "",
-        )
+            # (rather than with itertools.chain.from_iterable(map(...)), which Pyright takes exponentially long to check)
+            if has_temp_var:
+                items = "(lambda " + func_var + "s: (" + items + "))(" + funcs + ")"
+        elif has_temp_var:
+            items = "_coconut.map(lambda " + func_var + ": " + func_var + "(), " + funcs + ")"
+        else:
+            items = func_var + "() for " + func_var + " in " + funcs
+        return "_coconut_reiterable(" + items + ")"
 
 
 def make_lazy_comp(loc, comp, show_code):
@@ -1993,7 +2001,7 @@ class Grammar(object):
         # (the letter has to come right before the {, since otherwise it's implicit function application)
         dict_letter_literal_ref = combine(dict_letter + FollowedBy(lbrace)) + (dict_literal | dict_comp)
 
-        lazy_items = Optional(tokenlist(test, comma))
+        lazy_items = Optional(tokenlist(Group(test) | star_expr, comma))
         lazy_list = Forward()
         lazy_list_ref = lbanana.suppress() + lazy_items + rbanana.suppress()
         lazy_comp = Forward()

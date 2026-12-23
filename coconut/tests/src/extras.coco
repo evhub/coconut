@@ -4498,6 +4498,7 @@ found undefined name 'न\u094dx' (use explicit '\\न\u094dx' syntax to bypass)
         for outer_kwd_code, outer_kwd_where in (
             ("(| ({kwd} x), 2 |)", "a lazy list or '::' chain"),
             ("(| 1, [2, f(({kwd} x))] |)", "a lazy list or '::' chain"),
+            ("(| 1, *f(({kwd} x)) |)", "a lazy list or '::' chain"),
             ("({kwd} x) :: [1]", "a lazy list or '::' chain"),
             ("[1] :: ({kwd} x)", "a lazy list or '::' chain"),
             ("(| (a => a), ({kwd} x) |)", "a lazy list or '::' chain"),
@@ -4528,7 +4529,7 @@ found undefined name 'न\u094dx' (use explicit '\\न\u094dx' syntax to bypass)
     assert parse("async def f(x):\n    return (| (y async for y in x), ((await y) for y in x) |)", "block")
     assert_raises(-> parse("ys = (| x for x in (y := xs) |)"), CoconutSyntaxError, err_has="PEP 572 disallows assignment expressions in comprehension iterable expressions")
     # (and an assignment expression in a lazy list would assign to a variable of the lambda that it's in)
-    for walrus_code in ("(| (y := x) |)", "(| 1, f'{(y := x)}' |)", "x :: f'{(y := x)}'", "x :: f'{1:{(y := x)}}'"):
+    for walrus_code in ("(| (y := x) |)", "(| *(y := x), 1 |)", "(| 1, f'{(y := x)}' |)", "x :: f'{(y := x)}'", "x :: f'{1:{(y := x)}}'"):
         assert_raises(-> parse("def f(x):\n    return " + walrus_code, "block"), CoconutSyntaxError, err_has="illegal assignment expression in lazy list or chain expression")
     # (what f-strings have in them counts the same everywhere else too, including when they compile to a call of .format)
     for f_str_target, f_str_start in (("3.8", "f'"), ("3.8", r"f'{'\n'}"), ("3.12", "f'")):
@@ -5331,6 +5332,22 @@ else:
     _coconut_data_fields_C = _coconut.typing.NamedTuple("C", [("cls", 'int'), ("count", '_coconut.typing.Tuple[str, ...]')])
 class C(_coconut_data_fields_C, _coconut.object):
 """ in parse("data C(cls: int, *count: str)", "lenient")
+    # an object base class at the end of those that a data type is given goes after everything that Coconut adds, and is left out
+    #  where it can't (on 3.12+, Python adds Generic after all the base classes itself), unless it's the name of something else
+    obj_data = "data A(n) from Base, object\ndata B[T](n: T) from Base, object\nunion U[T] from object:\n    data C(x: T)"
+    for target, shadow, obj_bases in (
+        ("universal", "", ("Base, object):", "Base, _coconut.typing.Generic[_coconut_typevar_T_0], object):", "(_coconut.union_base, _coconut.typing.Generic[_coconut_typevar_T_1], object):")),
+        ("universal", "\\object = Base\n", ("Base, object, _coconut.object):", "Base, _coconut.typing.Generic[_coconut_typevar_T_0], object, _coconut.object):", "(_coconut.union_base, _coconut.typing.Generic[_coconut_typevar_T_1], object):")),
+        ("universal", "def f(\\object) = 1\n", ("Base, object):",)),
+        ("3.8", "", ("Base, object):", "Base, _coconut.typing.Generic[_coconut_typevar_T_0], object):", "(_coconut.union_base, _coconut.typing.Generic[_coconut_typevar_T_1], object):")),
+        ("3.12", "", ("Base, object):", "[T], Base):", "[T](_coconut.union_base):")),
+        ("3.12", "\\object = Base\n", ("Base, object):", "[T], Base, object):", "[T](_coconut.union_base, object):")),
+        ("3.12", "class D:\n    \\object = Base\n", ("Base, object):", "[T], Base):", "[T](_coconut.union_base):")),
+    ):
+        setup(line_numbers=False, target=target)
+        obj_data_compiled = parse(shadow + obj_data, "lenient")
+        for obj_base in obj_bases:
+            assert obj_base in obj_data_compiled, (target, shadow, obj_base, obj_data_compiled)
     setup(line_numbers=False, target="3.8")
     assert "if _coconut.isinstance(_coconut_match_to_0, D):\n    _coconut_match_temp_0 = _coconut_match_data_fields(_coconut_match_to_0, D, 'D', 2, star=True)\n    if _coconut_match_temp_0 is not None:\n        _coconut_match_set_name_a = _coconut_match_temp_0[0]\n        _coconut_match_set_name_b = _coconut_match_temp_0[1]\n        _coconut_match_set_name_c = _coconut_match_temp_0[2:]\n" in parse(starred_match_src, "lenient")
     # functions only get the fields directly from instances of data types that are known to be plain tuples of them
@@ -6820,6 +6837,7 @@ def f[T](x):
             ("[(1, (. + x), .index(x), .[x]) for x in xs]", []),
             # (when they're in a lazy list that does)
             ("[(| => x |) for x in xs]", []),
+            ("[(| *[=> x], 1 |) for x in xs]", []),
             ("[[=> x] :: [x] for x in xs]", []),
             ("[(| => x for y in xs |) for x in xs]", []),
             ("(| (| => x |) for x in xs |)", []),
@@ -6846,6 +6864,7 @@ def f[T](x):
         "(| (x, y) for x in ys |)",
         "(| (x => x)(y), y.x, f(x=y) |)",
         "(| [x for x in y] |)",
+        "(| *y, y, *f(y) |)",
     ):
         for comp_format in ("[{} for x in xs]", "({} for (x, z) in xs if x)", "(| {} for x in xs |)", "[*{} for x in xs]", "{{x: {} for x in xs}}"):
             lazy_list_marker = "_lazy_list_"
@@ -6857,6 +6876,10 @@ def f[T](x):
         assert "_coconut.next(" not in parse(lazy_code, "block"), lazy_code
     assert parse("[(| x, y |) for x in xs]", "lenient") == (
         "[_coconut.next(_coconut_reiterable(_coconut_func() for _coconut_func in (lambda: x, lambda: y)) for x in (x,)) for x in xs]"
+    )
+    assert parse("[(| x, *y, *f(x) |) for x in xs]", "lenient") == (
+        "[_coconut.next(_coconut_reiterable(_coconut_lazy_item for _coconut_func in (lambda: (x,), lambda: y, lambda: f(x))"
+        + " for _coconut_lazy_item in _coconut_func()) for x in (x,)) for x in xs]"
     )
     # (once for all the comprehensions around them)
     assert parse("[[(| x, y, (| x, z |) |) for x in xs] for y in ys]", "lenient") == (
@@ -7848,6 +7871,24 @@ def test_f_strings() -> bool:
             setup(line_numbers=False, target=f_str_target)
             out = parse(source, "eval")
             assert out == (source if compiled is None else compiled), (f_str_target, source, out)
+    # (where Python 2 might run it, conversions use Coconut's repr and ascii, since its str.format doesn't have !a, and its !r
+    #  shows strings as u'...')
+    for source, py2_compiled, py35_compiled in (
+        (
+            "f'{x!r}{y!s}{z=}{x !a:>{y!r}}'",
+            "'{_coconut_format_0}{_coconut_format_1!s}z={_coconut_format_2}{_coconut_format_3:>{_coconut_format_4}}'.format(_coconut_format_0=_coconut.repr((x)), _coconut_format_1=(y), _coconut_format_2=_coconut.repr((z)), _coconut_format_3=_coconut.ascii((x)), _coconut_format_4=_coconut.repr((y)))",
+            "'{_coconut_format_0!r}{_coconut_format_1!s}z={_coconut_format_2!r}{_coconut_format_3!a:>{_coconut_format_4!r}}'.format(_coconut_format_0=(x), _coconut_format_1=(y), _coconut_format_2=(z), _coconut_format_3=(x), _coconut_format_4=(y))",
+        ),
+        (
+            "f'{x:{y:>{z!a}}}{{!r}}'",
+            "'{_coconut_format_0:{_coconut_format_1}}{{!r}}'.format(_coconut_format_0=(x), _coconut_format_1=('{_coconut_format_0:>{_coconut_format_1}}'.format(_coconut_format_0=(y), _coconut_format_1=_coconut.ascii((z)))))",
+            "'{_coconut_format_0:{_coconut_format_1}}{{!r}}'.format(_coconut_format_0=(x), _coconut_format_1=('{_coconut_format_0:>{_coconut_format_1!a}}'.format(_coconut_format_0=(y), _coconut_format_1=(z))))",
+        ),
+    ):
+        for f_str_target, compiled in ((None, py2_compiled), ("2", py2_compiled), ("2.7", py2_compiled), ("3", py35_compiled), ("3.5", py35_compiled)):
+            setup(line_numbers=False, target=f_str_target)
+            out = parse(source, "eval")
+            assert out == compiled, (f_str_target, source, out)
     # (await is only a keyword inside of f-strings on 3.7+)
     for f_str_target, compiled in (("3.6", "'{_coconut_format_0}'.format(_coconut_format_0=(await x))"), ("3.7", "f'{await x}'")):
         setup(line_numbers=False, target=f_str_target)
@@ -7891,7 +7932,7 @@ def outer(x, y, d, log, fmt):
         f"\N{BULLET}{x:\x3e{y}}\x41", f"{'#'}{"{}"}{'}'}{":!r"}", f"%s{x}" % 1, f"{x}".join("ab"), f"{x:{fmt}}",
         Body.b, kind(3), kind(4), kind(5), in_where, *ys,
         f"{f"{x}" if x == 3 else f"{y}"}{[f"{i}{"\t"}" for i in range(2)][1]}",
-        f"{x:{y:{fmt}}}|{Num(x):{Num(y)!s:.{x}}{{y: [x]}[y]!r:{fmt[0]}{y}}b{x:0{x}}c}{y}", rf"{Num(x):\{Num(y):\{x}\}\}\{y}",
+        f"{x:{y:{fmt}}}|{Num(x):{Num(y)!s:.{x}}{{y: "a"}[y]!r:{fmt[0]}{y}}b{x:0{x}}c}{y}", rf"{Num(x):\{Num(y):\{x}\}\}\{y}",
         f"{note(8):{note(9)!s:.{note(10)}}}{note(11):{note(12)}}", f"{Num(x):\N{BULLET}{Num(y):\N{BULLET}{x}}\N{BULLET}}\N{BULLET}",
         f"{(def (a) -> a)(Num(x)):{x matches int()!s:{(def () -> y)()}}{y=:{x}}}",
     ]
@@ -7905,7 +7946,7 @@ def outer(x, y, d, log, fmt):
         "\u2022   3A", "#{}}:!r", "13", "a3b", " 3",
         "7 7 \\7", "3!", "4!", "5?", "44\\\n", "03\n", "13\n",
         "31\t",
-        "   3|<3:Num [3]b003c>4", "<3:\\<4:\\3\\>\\>\\4",
+        "   3|<3:Num 'a'b003c>4", "<3:\\<4:\\3\\>\\>\\4",
         "        8          11", "<3:\u2022<4:\u20223>\u2022>\u2022",
         "<3:Truey=  4>",
     ]
@@ -7933,7 +7974,10 @@ def test_f_string_exprs() -> bool:
 def _coconut_lambda_0(a):
     return a
 
-'{_coconut_format_0!r:>5}'.format(_coconut_format_0=((_coconut_lambda_0)(x))) + """ + ("f'{x}'" if f_str_target else "'{_coconut_format_0}'.format(_coconut_format_0=(x))") + "\n", f_str_target
+""" + (
+            "'{_coconut_format_0!r:>5}'.format(_coconut_format_0=((_coconut_lambda_0)(x))) + f'{x}'\n" if f_str_target
+            else "'{_coconut_format_0:>5}'.format(_coconut_format_0=_coconut.repr(((_coconut_lambda_0)(x)))) + '{_coconut_format_0}'.format(_coconut_format_0=(x))\n"
+        ), f_str_target
 
     # (each on the line that the f-string is on)
     setup(line_numbers=True, target="3.8")
