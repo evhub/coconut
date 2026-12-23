@@ -950,7 +950,11 @@ def fmap_typing_test() -> bool:
         assert_type(fmap(inc, Vec2(1, 2)), Vec2)
         assert_type(fmap(show, Expected(1)), Expected[str])
         assert_type(fmap(x -> x + 1, Expected(1)), Expected[int])
+        expected_objects: Expected[List[object]] = fmap(x -> [x], Expected(1))
+        expected_wrong: Expected[int] = fmap(x -> str(x), Expected(1))  # type: ignore[assignment]
         assert_type(fmap(show, m{1}), multiset[str])
+        multiset_objects: multiset[Tuple[object, ...]] = fmap(x -> (x,), m{1})
+        map_objects: map[List[object]] = fmap(x -> [1], cycle([1]))
         assert_type(fmap(show, Box(1)), Box[str])
         assert_type(fmap(x -> str(x), Box(1)), Box[str])
         # (classes with overloaded constructors, like str, where the result has to be of a given type)
@@ -983,6 +987,8 @@ def fmap_typing_test() -> bool:
         assert_type(box_to_list(Box(1)), Box[List[int]])
         assert_type(box_to_pair(Box(1), "a", show), Box[Tuple[str, str]])
         assert_type(BoxMapper(Box(1)).to(show), Box[str])
+        def union_fmap(obj: Expected[int] | Box[int]) -> None:
+            assert_type(fmap(show, obj), Union[Expected[str], Box[str]])
         def generic_fmaps[T](func: T -> int, box: Box[T], bools: Box[bool]) -> None:
             assert_type(fmap(func, box), Box[int])
             assert_type(fmap(x -> str(x), box), Box[str])
