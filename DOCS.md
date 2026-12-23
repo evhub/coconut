@@ -1682,7 +1682,7 @@ Coconut uses the `&:` operator to indicate protocol intersection. That is, for t
 
 The recommended way to use Coconut's protocol intersection operator is in combination with Coconut's [operator `Protocol`s](#supported-protocols). Note, however, that while `&:` will work anywhere, operator `Protocol`s will only work inside type annotations and [`type` statements](#enhanced-type-annotation) (which means, for example, you'll need to do `type HasAdd = (+)` instead of just `HasAdd = (+)`).
 
-As with anything else in a type annotation or `type` statement, the protocols can be defined after it (in which case what it evaluates to is a type alias for the intersection rather than the intersection itself), but Pyright will still report using one with `&:` before it's defined as an error.
+As with anything else in a type annotation or `type` statement, the protocols can be defined after it or only be imported for type checkers, in an `if TYPE_CHECKING:` block (in which cases what it evaluates to is a type alias for the intersection rather than the intersection itself), but Pyright will still report using one with `&:` before it's defined as an error.
 
 See Coconut's [enhanced type annotation](#enhanced-type-annotation) for more information on how Coconut handles type annotations more generally.
 

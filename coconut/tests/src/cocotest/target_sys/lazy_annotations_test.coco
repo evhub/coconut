@@ -215,6 +215,16 @@ union GenericFromBoth[T] from HasX[T] &: HasY[T]:
     union GenericFromBothInner from typing.Sized:
         data InnerFromBoth(x: T, y: T)
 
+# (and which can also be of what's only imported for type checkers)
+if TYPE_CHECKING:
+    from typing import Sized as CheckedSized, Hashable as CheckedHashable
+def checked_len(x: CheckedSized &: CheckedHashable) -> int = len(x)
+class CheckedLen:
+    x: CheckedSized &: CheckedHashable
+    def __init__(self, x: CheckedSized &: CheckedHashable):
+        self.x = x
+    def get(self) -> int = len(self.x)
+
 case def generic_both_cases[T]:
     type(xy: HasX[T] &: HasY[T]) -> T
     type(xy: HasX[T] &: HasY[int], z: T) -> T
@@ -390,6 +400,7 @@ def lazy_annotations_test() -> bool:
     assert from_both_bases[0] == from_both_bases[1]
     assert len(from_both_bases[0]) == 1
     assert generic_both_cases(int_xy) == 1 == generic_both_cases(int_xy, 1)
+    assert checked_len("ab") == 2 == CheckedLen((1, 2)).get()
     assert both_cases(int_xy) == 3
     for both_annotations in (
         generic_both.__annotations__,

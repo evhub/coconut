@@ -8175,8 +8175,9 @@ if TYPE_CHECKING:
     inert_expr_start_regex = lazy_compile_regex(r"[\[{(+~.\d-]|[^\W\d]\w*(?:[ \t]*(?:,|#|;|\n)|\Z)", re.U)
     inert_lambda_regex = lazy_compile_regex(r"\(*(?:lambda\b|_coconut_implicit_lambda\(|_coconut_lambda_\d+\)*\Z)")
     # the headers of blocks in which evaluating something could be all that's wanted (to see if it raises an error, or so
-    #  that type checkers see it), and of those that start a new scope
+    #  that type checkers see it), of those that never run, and of those that start a new scope
     tried_block_regex = lazy_compile_regex(r"(?:async\s+)?(?:try|with)\b|(?:if|elif)\b.*\bTYPE_CHECKING\b")
+    type_checking_block_regex = lazy_compile_regex(r"(?:if|elif)\b[\s(]*(?:\w+\.)*TYPE_CHECKING[\s)]*(?::|and\b)")
     def_block_regex = lazy_compile_regex(r"(?:\w+\s+)*def\b")
     class_block_regex = lazy_compile_regex(r"(?:(?:case|match)\s+)?(?:class|data|union)\s+[^\W\d]", re.U)
 
@@ -17141,6 +17142,7 @@ except _coconut.NameError:
             "needed_names": needed_names,
             "subscript": "[" + ", ".join(param_args) + "]" if param_args else "",
             "used_names": used_names,
+            "source": outer_original,
             "ln": lineno(outer_loc, outer_original),
             "in_class_block": self.in_class_block(outer_original, outer_loc),
             # whether the code can go somewhere other than right before the statement, and whether that's also fine if it's
@@ -17168,20 +17170,33 @@ except _coconut.NameError:
             body_depth += 2 if "variant_classes" in cls_context else 1
         return class_loc is not None and ind_change(original[class_loc:loc]) > body_depth
 
-    def might_be_defined_later(self, name, scope):
-        """Determine whether the given name, which a type in the given scope uses, might only be defined after it, which is when
-        nothing so far in the scopes that it can see has bound it or it's a class that it's in."""
+    def might_be_defined_later(self, name, scope, original):
+        """Determine whether the given name, which a type in the given scope uses, might only be defined after it or not at all, which
+        is when nothing so far in the scopes that it can see has bound it, other than in an 'if TYPE_CHECKING:' block, or it's a
+        class that it's in. original is the source that all of that is in, outside of any strings."""
         if name in all_builtins or name in const_vars:
             return False
         if any(name == cls_context["name"] for cls_context in self.parsing_context["class"]):
             return True
         in_scope = True
         while scope is not None:
-            if name in scope["bindings"] and (in_scope or not scope.get("is_class", False)):
+            if (in_scope or not scope.get("is_class", False)) and not all(
+                self.in_type_checking_block(original, bind_loc) for bind_loc in scope["bindings"].get(name, ())
+            ):
                 return False
             in_scope = False
             scope = scope["parent"]
         return True
+
+    def in_type_checking_block(self, original, loc):
+        """Determine whether what's at loc is in an 'if TYPE_CHECKING:' block, so that it doesn't run."""
+        header_start = line_bounds(original, loc)[0]
+        header = (header_start, original[header_start:loc])
+        while header is not None:
+            if self.type_checking_block_regex.match(strip_line(header[1])):
+                return True
+            header = enclosing_header(original, header[0])
+        return False
 
     def is_bound_in_class(self, name, scope):
         """Determine whether the given name has been bound so far by the body of the class that the given scope is in."""
@@ -17239,7 +17254,7 @@ except _coconut.NameError:
 
         for name in names:
             info = self.protocol_intersections[name]
-            later_names = sorted(used_name for used_name in info["used_names"] if self.might_be_defined_later(used_name, scope))
+            later_names = sorted(used_name for used_name in info["used_names"] if self.might_be_defined_later(used_name, scope, info["source"]))
             if not in_class or not info["can_hoist"]:
                 hoist = False
             elif expr_scopes or part == "fields":

@@ -10189,6 +10189,34 @@ annotated = top_level + make()
             later_seen = re.sub(r"if not TYPE_CHECKING:\n(\s*try:\n)+\s*class ", "", later_code)
             for i in range(2):
                 assert len(re.findall(r"class _+coconut_protocol_intersection_" + str(i) + r"(?:__)?\(", later_seen)) == 1, later_code
+        #  (nor for what's only defined for type checkers, which might never be)
+        for later_target in (None, "3.7", "sys"):
+            setup(line_numbers=False, target=later_target)
+            for type_checking_block in (
+                "if TYPE_CHECKING:\n    from a import X",
+                "if TYPE_CHECKING: from a import X",
+                "if typing.TYPE_CHECKING and 1:\n    class X(typing.Protocol):\n        x: int",
+                "if 0:\n    pass\nelif (TYPE_CHECKING):\n    if 1:\n        from a import X",
+            ):
+                type_checking_code = parse("import typing\n" + type_checking_block + """
+class Y(typing.Protocol)
+def f(xy: X &: Y) = xy
+class C:
+    xy: X &: Y
+    def g(self, xy: X &: Y) = xy
+data D(xy: X &: Y)
+def make():
+    def f(xy: X &: Y) = xy
+    return f
+""", "exec")
+                type_checking_vars: dict = {}
+                exec(compile(type_checking_code, "<type_checking>", "exec", dont_inherit=True), type_checking_vars)
+                assert type_checking_vars["f"](1) == type_checking_vars["C"]().g(1) == type_checking_vars["D"](1).xy == type_checking_vars["make"]()(1) == 1
+                exec("class X(typing.Protocol): pass", type_checking_vars)
+                if later_target is not None:
+                    for type_checking_type in (type_checking_vars["f"].__annotations__["xy"], type_checking_vars["C"].g.__annotations__["xy"]):
+                        assert type_checking_type.__value__.__bases__[:2] == (type_checking_vars["X"], type_checking_vars["Y"]), (later_target, type_checking_block)
+            assert "except _coconut.NameError" not in parse("if TYPE_CHECKING:\n    from a import X\nelse:\n    X = 1\nY = 1\ndef f(xy: X &: Y) = xy", "block")
         #  (when they're type aliases, as in type statements and expressions, which only need what they use once they're evaluated)
         for later_target in ("3.7", "sys"):
             setup(line_numbers=False, target=later_target)
