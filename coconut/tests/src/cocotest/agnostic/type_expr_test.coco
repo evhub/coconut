@@ -56,11 +56,12 @@ def scope_test() -> bool:
             in_comprehension: Any = [(type t, type param, type Local) for t in (int,)]
             class Inner
             inner_in_comprehension: Any = [(type Inner, type Local) for _ in range(1)]  # type: ignore
-            # (even if there's a comprehension before it that has a variable of the same name)
+        # (even if there's a comprehension before it that has a variable of the same name)
+        class AfterComprehension:
             params: Any = [param for param in (1, 2)]
             after_comprehension: Any = type param
         if sys.version_info >= (3,):  # (Python 2 doesn't give list comprehensions their own scope)
-            assert value_of(HasLocal.after_comprehension) is param
+            assert value_of(AfterComprehension.after_comprehension) is param
         assert values_of(HasLocal.inner_in_comprehension[0]) == [HasLocal.Inner, Local]
         return Local, (type param, local_type, HasLocal.in_class), HasLocal.in_comprehension[0]
     Local, types, comprehension_types = local_types(str)
