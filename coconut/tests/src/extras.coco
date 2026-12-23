@@ -4177,6 +4177,7 @@ found undefined name 'न\u094dx' (use explicit '\\न\u094dx' syntax to bypass)
         for outer_kwd_code, outer_kwd_where in (
             ("(| ({kwd} x), 2 |)", "a lazy list or '::' chain"),
             ("(| 1, [2, f(({kwd} x))] |)", "a lazy list or '::' chain"),
+            ("(| 1, *f(({kwd} x)) |)", "a lazy list or '::' chain"),
             ("({kwd} x) :: [1]", "a lazy list or '::' chain"),
             ("[1] :: ({kwd} x)", "a lazy list or '::' chain"),
             ("(| (a => a), ({kwd} x) |)", "a lazy list or '::' chain"),
@@ -4205,7 +4206,7 @@ found undefined name 'न\u094dx' (use explicit '\\न\u094dx' syntax to bypass)
     assert parse("async def f(x):\n    return (| (y async for y in x), ((await y) for y in x) |)", "block")
     assert_raises(-> parse("ys = (| x for x in (y := xs) |)"), CoconutSyntaxError, err_has="PEP 572 disallows assignment expressions in comprehension iterable expressions")
     # (and an assignment expression in a lazy list would assign to a variable of the lambda that it's in)
-    for walrus_code in ("(| (y := x) |)", "(| 1, f'{(y := x)}' |)", "x :: f'{(y := x)}'", "x :: f'{1:{(y := x)}}'"):
+    for walrus_code in ("(| (y := x) |)", "(| *(y := x), 1 |)", "(| 1, f'{(y := x)}' |)", "x :: f'{(y := x)}'", "x :: f'{1:{(y := x)}}'"):
         assert_raises(-> parse("def f(x):\n    return " + walrus_code, "block"), CoconutSyntaxError, err_has="illegal assignment expression in lazy list or chain expression")
     # (what f-strings have in them counts the same everywhere else too, including when they compile to a call of .format)
     for f_str_target, f_str_start in (("3.8", "f'"), ("3.8", r"f'{'\n'}"), ("3.12", "f'")):
@@ -6500,6 +6501,7 @@ def f[T](x):
             ("[(1, (. + x), .index(x), .[x]) for x in xs]", []),
             # (when they're in a lazy list that does)
             ("[(| => x |) for x in xs]", []),
+            ("[(| *[=> x], 1 |) for x in xs]", []),
             ("[[=> x] :: [x] for x in xs]", []),
             ("[(| => x for y in xs |) for x in xs]", []),
             ("(| (| => x |) for x in xs |)", []),
@@ -6526,6 +6528,7 @@ def f[T](x):
         "(| (x, y) for x in ys |)",
         "(| (x => x)(y), y.x, f(x=y) |)",
         "(| [x for x in y] |)",
+        "(| *y, y, *f(y) |)",
     ):
         for comp_format in ("[{} for x in xs]", "({} for (x, z) in xs if x)", "(| {} for x in xs |)", "[*{} for x in xs]", "{{x: {} for x in xs}}"):
             lazy_list_marker = "_lazy_list_"
@@ -6537,6 +6540,10 @@ def f[T](x):
         assert "_coconut.next(" not in parse(lazy_code, "block"), lazy_code
     assert parse("[(| x, y |) for x in xs]", "lenient") == (
         "[_coconut.next(_coconut_reiterable(_coconut_func() for _coconut_func in (lambda: x, lambda: y)) for x in (x,)) for x in xs]"
+    )
+    assert parse("[(| x, *y, *f(x) |) for x in xs]", "lenient") == (
+        "[_coconut.next(_coconut_reiterable(_coconut_lazy_item for _coconut_func in (lambda: (x,), lambda: y, lambda: f(x))"
+        + " for _coconut_lazy_item in _coconut_func()) for x in (x,)) for x in xs]"
     )
     # (once for all the comprehensions around them)
     assert parse("[[(| x, y, (| x, z |) |) for x in xs] for y in ys]", "lenient") == (

@@ -1478,9 +1478,13 @@ def syntax_typing_test() -> bool:
     xs = (| 1, 2, 3 |)
     comp = (| str(x) for x in xs if x |)
     pair_comp = (| (n, s) for n, s in enumerate("ab") |)
+    starred = (| 0, *xs, *int_gen(2), *count(5) |)
+    starred_strs = (| *{"a": 1}, *"bc" |)
+    starred_mixed = (| 0, *["a"] |)
     chained = (1, 2) :: int_gen(2)
     # (which, in a comprehension, get its variables from a scope of their own)
     stored_lists = [(| n, n * 2 |) for n in [1, 2]]
+    stored_starred = [(| n, *xs, *[n] |) for n in [1, 2]]
     stored_comps = {n: (| (n, s) for s in ss |) for n, ss in [(1, ["a"]), (2, ["b", "c"])]}
     stored_chains = [[n] :: xs for n in [4, 5]]
     ms = m{1, 1, 2}
@@ -1496,8 +1500,13 @@ def syntax_typing_test() -> bool:
         assert_type(comp, reiterable[str])
         assert_type(pair_comp, reiterable[Tuple[int, str]])
         assert_type((| x.missing for x in xs |), reiterable[Any])  # type: ignore[attr-defined]
+        assert_type(starred, reiterable[int])
+        assert_type(starred_strs, reiterable[str])
+        assert_type(starred_mixed, reiterable[Union[int, str]])
+        (| 1, *2 |)  # type: ignore[union-attr]
         assert_type(chained, flatten[int])
         assert_type(stored_lists, List[reiterable[int]])
+        assert_type(stored_starred, List[reiterable[int]])
         assert_type(stored_comps, Dict[int, reiterable[Tuple[int, str]]])
         assert_type(stored_chains, List[flatten[int]])
         assert_type(ms, multiset[int])
@@ -1510,6 +1519,9 @@ def syntax_typing_test() -> bool:
     assert xs$[1:] |> list == [2, 3]
     assert comp |> list == ["1", "2", "3"]
     assert pair_comp |> list == [(0, "a"), (1, "b")]
+    assert starred$[:7] |> list == [0, 1, 2, 3, 0, 1, 5]
+    assert starred_strs |> list == ["a", "b", "c"] and starred_mixed |> list == [0, "a"]
+    assert stored_starred |> map$(list) |> list == [[1, 1, 2, 3, 1], [2, 1, 2, 3, 2]]
     assert chained |> list == [1, 2, 0, 1]
     assert [list(n_list) for n_list in stored_lists] == [[1, 2], [2, 4]]
     assert [list(stored_comps[n]) for n in [1, 2]] == [[(1, "a")], [(2, "b"), (2, "c")]]

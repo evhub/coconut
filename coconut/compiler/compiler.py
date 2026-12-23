@@ -8421,7 +8421,7 @@ while True:
             # this is necessary to prevent a segfault caused by self-reference
             return (
                 ichain_var + " = " + name + "\n"
-                + name + " = _coconut_flatten(" + self.lazy_list_handle(loc, [ichain_var, "(" + item + ")"]) + ")"
+                + name + " = _coconut_flatten(" + make_lazy_list(loc, [ichain_var, "(" + item + ")"], self.with_f_str_exprs) + ")"
             )
         else:
             return name + " " + op + " " + item
@@ -12454,7 +12454,17 @@ if TYPE_CHECKING:
 
     def lazy_list_handle(self, loc, tokens):
         """Process lazy lists."""
-        return make_lazy_list(loc, tokens, self.with_f_str_exprs)
+        groups, has_star, _ = split_star_expr_tokens(tokens)
+        if not has_star:
+            return make_lazy_list(loc, groups[0] if groups else [], self.with_f_str_exprs)
+        # (each item gets a tuple of its own, since it shouldn't be evaluated before it's needed)
+        iterables = []
+        for g in groups:
+            if isinstance(g, list):
+                iterables += [tuple_str_of([item]) for item in g]
+            else:
+                iterables.append(g)
+        return make_lazy_list(loc, iterables, self.with_f_str_exprs, unpack=True)
 
     def lazy_comp_handle(self, loc, tokens):
         """Process lazy list comprehensions."""
