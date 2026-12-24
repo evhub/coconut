@@ -184,6 +184,13 @@ def test_setup_none() -> bool:
     assert_raises(-> parse_with_state("def f(x) =\n return x"), CoconutSyntaxError, err_has="an assignment function returns its last expression without 'return'")
     assert_raises(-> parse_with_state("10 20"), CoconutSyntaxError, err_has="expected ',' or an operator between '10' and '20'")
     assert_raises(-> parse_with_state("xs = [1..10]"), CoconutSyntaxError, err_has="'..' composes functions, so '1..10' isn't a range (for the numbers from 1 to 10, use 'range(1, 11)')")
+    for step_range, step_hint in (
+        ("[1, 3 .. 9]", "for the numbers from 1 to 9 by 2, use 'range(1, 10, 2)'"),
+        ("[10, 9 .. 1]", "for the numbers from 10 to 1, use 'range(10, 0, -1)'"),
+        ("[5..1]", "for the numbers from 5 to 1, use 'range(5, 0, -1)'"),
+    ):
+        assert_raises(-> parse_with_state("xs = " + step_range), CoconutSyntaxError, err_has=step_hint)
+    assert_raises(-> parse_with_state("x = 'it's'"), CoconutSyntaxError, err_has="unclosed string (a string has to end on the line that it starts on, unless its quotes are tripled)")
     assert_raises(-> parse_with_state("x = [1 2, 3]"), CoconutSyntaxError, err_has="expected ',' or an operator between '1' and '2' (multiplying two or more numeric literals with implicit coefficient syntax is prohibited)")
     assert_raises(-> parse_with_state("f = 1 (.x) 2"), CoconutSyntaxError, err_has="expected ',' or an operator between '...' and '2'")
     assert_raises(-> parse_with_state(r'd"\n    hello"'), CoconutSyntaxError)
@@ -533,6 +540,89 @@ duplicate data field 'x' (line 1)
         ("f(1, x for x in xs)", "a generator expression has to be in its own parentheses"),
         ("x <> y", "use '!=' instead of '<>'"),
         ("x = f <$> xs", "use 'fmap' instead of '<$>' (as in 'xs |> fmap$(f)', or declare it first with 'operator <$>')"),
+        # (operators from other languages say what to use instead)
+        ("x = xs <$ 2", "use 'fmap' and 'const' instead of '<$' (as in 'xs |> fmap$(const(x))')"),
+        ("x = xs !! 2", "unknown operator '!!' (to get an item, use 'xs[n]', or 'xs$[n]' for any iterable)"),
+        ("x = a <=> b", "unknown operator '<=>' (to compare two values, use '<', '==', or '>')"),
+        ("h = f >=> g", "unknown operator '>=>' (to compose functions, use '..>', as in 'f ..> g', or '..?>' if 'f' can return None)"),
+        ("h = f <=< g", "unknown operator '<=<' (to compose functions, use '<..', as in 'g <.. f', or '<?..' if 'f' can return None)"),
+        ("h = f >>> g", "unknown operator '>>>' (to compose functions, use '..>', as in 'f ..> g', or, to shift bits, use '>>')"),
+        ("h = f &&& g", "unknown operator '&&&' (to call two functions on the same value, use 'lift(,)(f, g)')"),
+        ("x = y <|> z", "unknown operator '<|>' (to use another value when the first is None, use '??', as in 'x ?? y')"),
+        ("x = f <*> y", "unknown operator '<*>' (to use it as a custom operator, declare it first with 'operator <*>')"),
+        ("operator >=>\nx = f >=> g <*> h", "unknown operator '<*>' (to use it as a custom operator, declare it first with 'operator <*>') (line 2)"),
+        ("x = 1 <= > 2", "expected an expression between '<=' and '>'"),
+        # (an augmented assignment isn't an expression)
+        ("x = m >>= f", "'>>=' is an assignment, so it can't go inside an expression (to pass a value on to a function, use '|>', or '|?>' if it can be None)"),
+        ("print(m >>= f)", "'>>=' is an assignment, so it can't go inside an expression"),
+        ("x = y += 1", "'+=' is an assignment, so it can't go inside an expression (use '+' to just get the result)"),
+        ("while (x |>= f) < 5:\n    pass", "'|>=' is an assignment, so it can't go inside an expression (use '|>' to just get the result)"),
+        ("return x ??= 1", "'??=' is an assignment, so it can't go inside an expression (use '??' to just get the result)"),
+        ("f(x) += 1", "'+=' can only assign to a name, an attribute, or an item (as in 'x += 1')"),
+        ("x, y -= 1", "'-=' can only assign to a name, an attribute, or an item (as in 'x -= 1')"),
+        ("f = (.x += 1\n     .y += 2)", "expected an expression after '+' (line 2)"),
+        # (and neither is a block)
+        ("x = try f(x) except ValueError: 1", "'try' starts a statement, so it can't go inside an expression (to use a default when calling a function raises an exception, use 'safe_call(f, x).result_or(default)')"),
+        ("try f(x) except ValueError: 1", "expected ':' after 'try' (to use a default when calling a function raises an exception, use 'safe_call(f, x).result_or(default)')"),
+        ("try f(x):\n    pass", "expected ':' after 'try'"),
+        ("try:\n    f(x)\nfinally g(x)", "expected ':' after 'finally'"),
+        ("f(try g(x))", "'try' starts a statement, so it can't go inside an expression"),
+        ("def f(x):\n    return try g(x)", "'try' starts a statement, so it can't go inside an expression"),
+        ("x = with open(f) as g: g.read()", "'with' starts a statement, so it can't go inside an expression"),
+        ("x = with + 1", "'with' is a keyword, so it can't be used as a name"),
+        ("x.try = 5", "'try' is a keyword, so it can't be used as a name"),
+        # (comprehensions need brackets, and a 'for' or 'if' before each clause)
+        ("y = f(x) for x in xs", "a comprehension needs brackets around it (as in '[x * 2 for x in xs]', or, for a generator, '(x * 2 for x in xs)')"),
+        ("def g(xs):\n    return x for x in xs if x > 0", "a comprehension needs brackets around it"),
+        ("for x in xs for y in ys:\n    pass", "a 'for' loop can only have one 'for ... in ...' (put a second one in an indented loop inside it)"),
+        ("[(x, y) for x in xs, y in ys]", "expected 'for' or 'if' rather than ',' after a comprehension's 'for ... in ...' (as in '[(x, y) for x in xs for y in ys if x < y]')"),
+        ("[x for x in xs, x > 0]", "expected 'for' or 'if' rather than ',' after a comprehension's 'for ... in ...'"),
+        # (parentheses in an 'import')
+        ("import foo as bar, (baz)", "the parentheses in an 'import' go around everything that it imports (as in 'import (a, b as c)')"),
+        ("import Data.List (sort, nub)", "to import names from a module, use 'from Data.List import sort, nub'"),
+        ("import qualified Data.Map as M", "leave off the 'qualified' (names from an imported module always need its name before them)"),
+        # (tests with 'matches' don't have sections for the pattern)
+        ("f = (1 matches .)", "expected a pattern after 'matches' (there's no operator section for 'matches', so '.' can't take its place)"),
+        ("ys = filter$(x matches ., xs)", "expected a pattern after 'matches' (there's no operator section for 'matches'"),
+        # (class patterns match a single item, so they can't be one side of a split pattern on their own)
+        ("Comment(text) + _ = [x]", "the patterns on both sides of '+' have to match sequences, so a pattern for one item needs brackets around it (as in '[Comment(text)] + _')"),
+        ("match xs:\n    case A(a) :: rest:\n        pass", "so a pattern for one item needs brackets around it (as in '[A(a)] :: rest') (line 2)"),
+        ("match rest + A(B(1), b) in xs:\n    pass", "so a pattern for one item needs brackets around it (as in 'rest + [A(B(1), b)]')"),
+        ("def h(A(a) + rest) = a", "so a pattern for one item needs brackets around it (as in '[A(a)] + rest')"),
+        ("match x :: rest = xs", "the patterns on both sides of '::' are names, but one of them has to be a sequence pattern in brackets (to match the first item, use '[x] :: rest')"),
+        ("f(x) + y = 5", "misplaced assignment (maybe should be '==')"),
+        # (Haskell's '$', ranges, and lambdas)
+        ("x = f $ g $ y", "'$' is for partial application, as in 'f$(x)' (to call a function with what comes after it, use '<|', as in 'f <| (g <| x)')"),
+        ('print $ "a"', "'$' is for partial application, as in 'f$(x)'"),
+        ("x = 1 if y => 2 else 3", "'=>' makes a lambda, which can't be a condition here (to check whether something is greater than or equal to something else, use '>=')"),
+        ("y = [x for x in xs if x => 2]", "'=>' makes a lambda, which can't be a condition here"),
+        ("if len(x) => 2:\n    pass", "'=>' makes a lambda, which can't be a condition here"),
+        ("assert x == 1 and x[f(0)] => 2", "'=>' makes a lambda, which can't be a condition here"),
+        ("x = [1..]", "for all of the numbers from 1 on, use 'count(1)'"),
+        ("x = [1, 3 ..]", "for all of the numbers from 1 on, use 'count(1, 2)'"),
+        ("x = [1...5]", "for the numbers from 1 to 5, use 'range(1, 6)'"),
+        ("for i in 0..<n:\n    pass", "unknown operator '..<' (for the numbers from a up to b, use 'range(a, b)')"),
+        ("x = xs$[1..]", "use ':' instead of '..' for a slice (as in 'xs[1:]')"),
+        ("f = \\(x, y) -> x + y", "lambdas don't start with a '\\' (use '(x) => x' instead of '\\(x) -> x')"),
+        # (other things that go somewhere else, or are written some other way)
+        ("x = xs.[0]", "to get an item, leave off the '.' (as in 'xs[0]')"),
+        ("if x =< 2:\n    pass", "use '<=' instead of '=<'"),
+        ("x = y =< 2", "use '<=' instead of '=<'"),
+        ("with f = open(x):\n    pass", "'with' gives what it opens a name with 'as' (as in 'with open(x) as f:')"),
+        ("x = [*a, **b]", "'**' can only unpack into a call or a dict (to unpack the items of something, use '*')"),
+        ("x = (**a, 1)", "'**' can only unpack into a call or a dict"),
+        ("f$(*?)", "'?' stands for one argument, so it can't be unpacked with '*' (a partial already takes any other arguments after the ones that it has)"),
+        ("x = head:tail", "to put an item at the start of a list, use '[head] + tail' (or '::', for any iterable)"),
+        ("f = x: x + 1", "expected '=>' rather than ':' after a lambda's parameters (as in 'x => x + 1')"),
+        ("x = f(y):\n    pass", "an assignment doesn't end with a ':'"),
+        ("def f 0 = 1", "a function's parameters go in parentheses after its name (as in 'def f(0)')"),
+        ("def f [] = 0", "a function's parameters go in parentheses after its name (as in 'def f([])')"),
+        ("match [x, y] = z:\n    pass", "to run a block if a pattern matches, use 'in' instead of '=' (as in 'match [x, y] in z:')"),
+        ("def f(z):\n    match [x, y] = z else:\n        return", "to run a block if a pattern matches, use 'in' instead of '=' (as in 'match [x, y] in z:') (line 2)"),
+        ("match x:\n    case else:\n        pass", "for a case that matches anything, use 'case _' (line 2)"),
+        ("x = async f(x)", "'async' goes before a 'def', 'for', or 'with' (to wait for what an async function returns, use 'await')"),
+        ("x = y if z then w", "use 'if cond then a else b' or 'a if cond else b'"),
+        ("for (int i = 0; i < 5; i++) print(i)", "use 'for i in range(start, stop):' instead of a C-style 'for (...; ...; ...)' loop"),
         ("raise ValueError, 'x'", "to raise an exception with a message, call the exception ('raise ValueError(...)')"),
         ("def f(x) = x where y = 1", "'where' needs a ':' and then an indented block of statements after it"),
         ('x = {"a": 1 "b": 2}', "expected ',' between the items of a dict"),
@@ -6861,6 +6951,29 @@ def f[T](x):
         parse("xs = ys = [1]\nzs = xs ++ ys\n")
     assert "found '++', which is '+' followed by unary '+'" in collected[0].bare_message, collected
     assert collected[0].suggestion == ("++", "+"), collected
+    # (as do its '$' and '<-')
+    for dollar_code in ("f = x = abs\ny = f $ x", "f = x = abs\ny = f $ x.y", "f = abs\ny = f $ 5", "f = abs\ny = [1] |> map $ f |> list"):
+        with collect_warnings() as collected:
+            parse(dollar_code)
+        assert len(collected) == 1 and "found '$' with spaces around it, which is partial application, as in '" in collected[0].bare_message, (dollar_code, collected)
+        assert collected[0].suggestion == ("$", "<|"), (dollar_code, collected)
+    with collect_warnings() as collected:
+        parse("print $ sum")
+    assert "as in 'print$', rather than a call (to call 'print' with what comes after it, use '<|', as in 'print <| sum', or, for a partial, use 'print$(sum)')" in collected[0].bare_message, collected
+    for arrow_code in ("x = 0\nx <- 5", "x = 1; x <- abs(1)", "x = 0\nif True:\n    x <- 'a'", "x = y = 5\nx <- y"):
+        with collect_warnings() as collected:
+            parse(arrow_code)
+        assert len(collected) == 1 and "found '<-', which is '<' followed by unary '-', as in 'x < -...' (to assign to 'x', use '=', as in 'x = ...')" in collected[0].bare_message, (arrow_code, collected)
+        assert collected[0].suggestion == ("<-", "="), (arrow_code, collected)
+    # (and so does '=>' for '>=')
+    for lambda_code in ("x = 1\nif x => 2:\n    pass", "x = 1\nwhile x => 2 and x:\n    pass", "x = 1\nassert x => 2", "x = 1\nif x => 2 or x: pass"):
+        with collect_warnings() as collected:
+            parse(lambda_code)
+        assert len(collected) == 1 and "found the lambda 'x => 2' as a condition, which is always true (to check whether 'x' is greater than or equal to '2', use '>=')" in collected[0].bare_message, (lambda_code, collected)
+        assert collected[0].suggestion == ("x => 2", "x >= 2"), (lambda_code, collected)
+    with collect_warnings() as collected:
+        parse("f = x = abs\ny = f$ x\ny = f $ (x)\ny = f $\ny = f $ [1]\nz = x < -5\nx<-5\ny = x <- 5\nif (x => 2)(3):\n    y = [x => 2]\ny = 'if x => 2: x <- 5 $ x'\n")
+    assert not collected, collected
     # (and what looks like an operator section for 'matches', which there isn't one for)
     for matches_code in ("f = (. matches 1)", "f = [1] |> filter$(. matches [1, 2])", "f = 3 |> . matches (4)"):
         with collect_warnings() as collected:
@@ -9018,6 +9131,21 @@ def test_kernel() -> bool:
     assert k.do_is_complete("abc")["status"] == "complete"
     assert k.do_is_complete('x = "("')["status"] == "complete"
     assert k.do_is_complete('x = """a')["status"] == "incomplete"
+    from coconut.icoconut.root import TransformerManager
+    if TransformerManager is not None:
+        for cell, status in (
+            ("5 |> print", "complete"),
+            ("def f(x) =", "incomplete"),
+            ("def f(x):\n    return x |> g", "incomplete"),
+            ("def f(x):\n    return x |> g\n", "complete"),
+            ("def f(x) =\n    y = x |> g", "incomplete"),
+            ("try: 5 |> print", "incomplete"),
+            ("f(x |> g,", "incomplete"),
+            ("x := 5", "invalid"),
+            ("5 |>", "invalid"),
+        ):
+            assert k.do_is_complete(cell)["status"] == status, cell
+        assert k.do_is_complete("if x |> f:\n    def f(x) =")["indent"] == " " * 8
 
     inspect_result = k.do_inspect("derp", 4, 0)
     assert inspect_result["status"] == "ok"
@@ -9370,6 +9498,45 @@ def test_interpreter_input() -> bool:
     assert not command.may_be_complete("if x:\n    y")
     assert not command.may_be_complete("def f(x) =\n    x")
     assert not command.may_be_complete("x = y where:\n    y = 1")
+    # a mistake is reported right away, unless something on a later line could fix it
+    for bad_code in (
+        "z := 5", "x = = 1", "x = 1 +", "5 |> print |>", "x = 'abc", "x = (1]", "x = 1)", "x = f(1) y z)", "return = 5",
+        "def f(x) = x where", "@f = x", "x = f'{1 + }'", "x = (1,\n    2) = 3 +", "y = 1\nx = = 1\nz = 2",
+    ):
+        assert command.comp.check_complete(bad_code) == "invalid", bad_code
+        assert_raises(command.parse_block$(bad_code), CoconutException)
+    for incomplete_code in (
+        "@f", "@f  # comment", "@f\n@g", "try: f()", "try: f()\nexcept ValueError: g()\n@f", "x = \\", "x = f'{", "x = '''a'", "x = (1,\n2",
+        "'abc\\", "def f(x) =", "def f(x) =\n    y = x", "if x:\n    y = = 1", "union U:\n    'doc'", "x = match y:", "x = y where:  # comment",
+    ):
+        assert command.comp.check_complete(incomplete_code) == "incomplete", incomplete_code
+    for complete_code in ("x = 1", "f |> g", "x = (1,\n    2)", "@f\ndef g(x) = x", "operator <?>\nx = 1 <?> 2"):
+        assert command.comp.check_complete(complete_code) == "complete", complete_code
+    assert command.comp.check_complete("if x:\n    y |> f") == "incomplete"
+    assert command.comp.check_complete("if x:\n    y |> f", after_blank_line=True) == "complete"
+    assert not command.comp.operators
+    class EnteredCommand(Command):
+        remaining: list = []
+        def get_input(self, more=False) = self.remaining.pop(0)
+    entered = EnteredCommand()
+    entered.setup(target="sys")
+    shown: list = []
+    setattr(logger, "printerr", (*args, **kwargs) => shown.append(args))
+    try:
+        for lines, num_used, compiles in (
+            (["x = = 1", "y = 2"], 1, False),
+            (["x = (1,", "2) = 3 +", "y = 2"], 2, False),
+            (["def f(x):", "    y = = 1", "    return y", "", "y = 2"], 4, False),
+            (["@ident", "def f(x) = x", "y = 2"], 2, True),
+            (["try: f()", "except NameError: 1", "y = 2"], 2, True),
+        ):
+            entered.remaining = list(lines)
+            compiled = entered.handle_input(entered.get_input())
+            assert (len(lines) - len(entered.remaining), compiled is not None) == (num_used, compiles), (lines, entered.remaining, compiled)
+            assert len(shown) == (0 if compiles else 1), (lines, shown)
+            del shown[:]
+    finally:
+        delattr(logger, "printerr")
     # undefined names that there's more to say about get warnings in the interpreter, unless earlier input defined them
     command.execute(command.parse_block("def square(n) = n * n\nto = 5"), allow_show=False)
     with collect_warnings() as collected:
@@ -11094,6 +11261,42 @@ xs = [_coconut.Annotated['t', _coconut_type_expr_0, t] for t in (int, str)]
         assert warnings_of(bad_seq.replace("int[]", "type int[]") if " -> " not in bad_seq else bad_seq + "  # NOQA")[0] == [], bad_seq
     for not_warned in ("type A = int[]", "x: dict[str, int[]] = {}", "data A(x: int[])", "f = def (x: int[]) -> int[] => x", "x = type int[]", "x = (\\int)$[]"):
         assert warnings_of(not_warned)[0] == [], not_warned
+    # (including those that this file only defines as types, wherever it does)
+    for bad_seq in (
+        "data Item(x)\nItems = Item[]",
+        "def f(xs) = (Item[], xs)\nclass Item",
+        "class Base\nclass Item(Base):\n    pass\nItems = Item[]",
+        "from dataclasses import dataclass\n@dataclass(frozen=True)\nclass Item:\n    x: int\nItems = Item[]",
+        "class Item[T]\nItems = [Item[]]",
+        "union Item:\n    data A(x)\n    data B(y)\nItems = Item[]",
+        "union U:\n    data Item(x)\n    data B(y)\nItems = Item[]",
+        "type Item = int | str\nItems = Item[]",
+        'data Item(x)\nItems = f"{Item[]}"',
+    ):
+        assert warnings_of(bad_seq)[0] == [
+            "'Item[]' is a partial that indexes 'Item' rather than a type here, since it isn't in a type annotation (use a type expression, 'type Item[]', for the type of a sequence) (add '# NOQA' to suppress)",
+        ], bad_seq
+        assert warnings_of(bad_seq)[1] == [("Item[]", "type Item[]")], bad_seq
+        assert warnings_of(bad_seq.replace("Item[]", "type Item[]"))[0] == [], bad_seq
+    # (but not where something else could have that name, or where the class could have a metaclass that lets it be indexed)
+    for not_warned in (
+        "Item = {}\nitem = Item[]",
+        "data Item(x)\nItem = {}\nitem = Item[]",
+        "data Item(x)\ndef f(Item) = Item[]",
+        "data Item(x)\nf = Item => Item[]",
+        "data Item(x)\nfs = [Item[] for Item in [{}]]",
+        "data Item(x)\nfor Item in [{}]:\n    f = Item[]",
+        "data Item(x)\ndef f():\n    global Item\n    Item = {}\nf()\nitem = Item[]",
+        "data Item(x)\n[Item, y] = [{}, 2]\nitem = Item[]",
+        "from enum import Enum\nclass Item(Enum):\n    A = 1\nitem = Item[]",
+        "from enum import Enum\nclass Base(Enum)\nclass Item(Base):\n    A = 1\nitem = Item[]",
+        "class Item(metaclass=type)\nitem = Item[]",
+        "def make(cls) = {}\n@make\nclass Item\nitem = Item[]",
+        "class Item:\n    def __class_getitem__(cls, x) = x\nitem = Item[]",
+        "data Item(x)\ntype Items = Item[]\ndef f(xs: Item[]) -> Item[] = xs",
+        "data Item(x)\nitem = Item$[]",
+    ):
+        assert warnings_of(not_warned)[0] == [], not_warned
 
     # the names in a type expression are looked up where it is, including those of comprehensions and lambdas
     for good_code in ("x = [type t? for t in (int, str)]", "x = [def () -> type t for t in (int, str)]", "f = (t) -> type t?", "x = type Later?\nclass Later"):
@@ -11703,6 +11906,7 @@ def test_formatter() -> bool:
         #  (but not where the warning is probably about a mistake)
         ("(.%2==0)\n", "(. % 2 == 0)\n"),
         ("x = f . g\ny = xs ++ ys\nz = x <- y\nw = a.b . c\nv = (. matches 1)\n", "x = f . g\ny = xs ++ ys\nz = x <- y\nw = a.b.c\nv = (. matches 1)\n"),
+        ("x = f $ y\nx = f(1) $ 2\nx = f $ (y)\nx <- 5\ny = x <- 5\n", "x = f $ y\nx = f(1) $ 2\nx = f$(y)\nx <- 5\ny = x < -5\n"),
         ("x = f'a'\ny = [def (x) => x, y]\nz = x is 1\n", "x = f'a'\ny = [def (x) => x, y]\nz = x is 1\n"),
         #  (nor in # fmt: off regions)
         ("x=lambda x: x  # fmt: skip\ny=lambda x: x\n", "x=lambda x: x  # fmt: skip\ny = x => x\n"),
@@ -11807,6 +12011,15 @@ def test_formatter() -> bool:
         ("ys = [x for x in some_iterable if x matches [_, _]]\n", "ys = [\n    x\n    for x in some_iterable\n    if x matches [_, _]\n]\n"),
         ("y = match x:\n    case [a, *_] = go(a, some_long_argument)\n    case _ = first_value or second_value\n", "y = match x:\n    case [a, *_] = go(\n        a, some_long_argument\n    )\n    case _ = (\n        first_value or second_value\n    )\n"),
         ("y = match x:\n    case [a] if a > 0 = first_value_x + a\n", "y = match x:\n    case [a] if a > 0 = (\n        first_value_x + a\n    )\n"),
+        # (what a comprehension loops over gets parentheses if it doesn't fit, as does any other condition than an 'and' or 'or', and
+        #  commas between its variables aren't split at)
+        ("ys = f(x for x in xs |> filter$(pred) |> list if x)\n", "ys = f(\n    x\n    for x in (\n        xs |> filter$(pred) |> list\n    )\n    if x\n)\n"),
+        ("ys = [x for x in xs |> map$(function) |> filter$(some_pred) |> list]\n", "ys = [\n    x\n    for x in (\n        xs\n        |> map$(function)\n        |> filter$(some_pred)\n        |> list\n    )\n]\n"),
+        ("ys = [x for x in xs if x |> some_function |> some_pred |> bool]\n", "ys = [\n    x\n    for x in xs\n    if (\n        x\n        |> some_function\n        |> some_pred\n        |> bool\n    )\n]\n"),
+        ("ys = [x for x in xs if some_function(x) and some_pred(x)]\n", "ys = [\n    x\n    for x in xs\n    if some_function(x)\n    and some_pred(x)\n]\n"),
+        ("ys = {k: v for k, v in items if some_pred(k)}\n", "ys = {\n    k: v\n    for k, v in items\n    if some_pred(k)\n}\n"),
+        ("ys = dict((k, v) for k, v in some_function(first, second, third))\n", "ys = dict(\n    (k, v)\n    for k, v in some_function(\n        first, second, third\n    )\n)\n"),
+        ("ys = [\n    x\n    for x in xs |> filter$(pred) |> sorted\n]\n", "ys = [\n    x\n    for x in (\n        xs |> filter$(pred) |> sorted\n    )\n]\n"),
         # (and soft keywords don't matter where they can only be names)
         ("def f(match, case: str, where: int = 1) = x\n", "def f(\n    match,\n    case: str,\n    where: int = 1,\n) = x\n"),
         ("if match and call(match.group(1), data=case):\n    pass\n", "if match and call(\n    match.group(1), data=case\n):\n    pass\n"),

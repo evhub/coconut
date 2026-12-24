@@ -5497,12 +5497,14 @@ print("<success>")
                 "__init__.coco": "",
                 "a.coco": "data A(x)",
                 "ns/b.coco": "xs = [1, 2] |> map$(.+1) |> list",
+                "ns/d.coco": "",
                 "ns/empty/deep/__init__.coco": "ys = [1, 2] |> map$(.+1) |> list",
                 "ns/empty/deep/c.coco": "from pkg.a import A\nA(y) = A(3)",
             })
             pkg_src, pkg = os.path.join(package_dir, "pkg_src"), os.path.join(package_dir, "pkg")
             stdout, stderr, retcode = call_output(["coconut", pkg_src, pkg, "--strict"], color=False)
             output = "".join(stdout + stderr)
+            # (which --strict warns about once for each of those directories that has any code in it)
             assert retcode == 0 and output.count("missing __init__") == 1, output
             assert headers_in("pkg") == ["."], headers_in("pkg")
             if not PY2:  # (Python 2 has no namespace packages)

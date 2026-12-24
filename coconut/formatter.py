@@ -1454,10 +1454,10 @@ class Formatter(object):
     # -------------------------------------------------------------------------------------------------------------------
 
     def keep_misread_operators(self):
-        """Leave the spacing that shows that an operator is probably another language's as it was: a '.' with spaces around it,
-        as in 'f . g', '++', as in 'xs ++ ys', and '<-', as in 'x <- xs', which mean f.g, xs + +ys, and x < -xs, and of the
-        '.' of '(. matches x)', which means (.matches x), since the compiler goes by it to warn about them (see
-        Compiler.check_other_language_operators)."""
+        """Leave the spacing that shows that an operator is probably another language's as it was: a '.' or '$' with spaces around
+        it, as in 'f . g' and 'f $ x', '++', as in 'xs ++ ys', and '<-', as in 'x <- xs', which mean f.g, (f$)(x), xs + +ys, and
+        x < -xs, and of the '.' of '(. matches x)', which means (.matches x), since the compiler goes by it to warn about them
+        (see Compiler.check_other_language_operators)."""
         for line in self.lines:
             for k in range(1, len(line.tokens) - 1):
                 prev, tok, nxt = line.tokens[k - 1:k + 2]
@@ -1468,11 +1468,15 @@ class Formatter(object):
                     continue
                 if tok.kind == DOT and tok.ws and nxt.ws and prev.kind in (NAME, CLOSE) and nxt.kind == NAME:
                     tok.sep = nxt.sep = " "
+                elif tok.text == "$" and tok.ws and nxt.ws and prev.kind in (NAME, CLOSE) and nxt.kind in (NAME, NUMBER):
+                    tok.sep = nxt.sep = " "
                 elif tok.kind == nxt.kind == OP and not nxt.ws and k + 2 < len(line.tokens):
                     operand = line.tokens[k + 2]
                     if (
                         tok.text == nxt.text == "+" and is_atom_end(prev) and operand.kind in (NAME, NUMBER, STRING, OPEN)
-                        or tok.text == "<" and nxt.text == "-" and tok.ws and operand.ws and prev.kind == operand.kind == NAME
+                        or tok.text == "<" and nxt.text == "-" and tok.ws and operand.ws and prev.kind == NAME
+                        # (before anything, if it looks like an assignment, as in 'x <- 5')
+                        and (operand.kind == NAME or k == 1 or line.tokens[k - 2].kind == SEMI)
                     ):
                         nxt.sep = ""
                         operand.sep = " " if operand.ws else ""
@@ -2197,7 +2201,8 @@ class LineWrapper(object):
             elif depth == 0:
                 text = tok.text
                 if tok.kind == COMMA:
-                    if not in_lambda:
+                    # (not one between the variables of a comprehension, as in Black)
+                    if not in_lambda and not for_needs_in:
                         priority = comma_priority
                         in_lambda_body = False
                 elif tok.kind == COLON:
@@ -2439,6 +2444,9 @@ class LineWrapper(object):
         guard, as in the last parameter of case(x, xs if cond), before the guard)."""
         text = render_tokens(tokens)
         if not self.fits(indent, text):
+            new_lines = self.clause_lines(tokens, indent)
+            if new_lines is not None:
+                return new_lines
             # (an if with no else is a guard, unless it's part of a comprehension)
             guards = self.top_level_indices(tokens, lambda tok: tok.kind == KEYWORD and tok.text in ("if", "else", "for"))
             if guards and guards[0] > 0 and [tokens[i].text for i in guards] == ["if"]:
@@ -2447,6 +2455,35 @@ class LineWrapper(object):
             if new_lines is not None:
                 return new_lines
         return [indent + text]
+
+    def clause_value_start(self, tokens):
+        """If tokens are a clause of a comprehension (or the if of a conditional expression) that's split by adding parentheses
+        around its value, as in
+
+            for order in (
+                orders
+                |> filter$(.paid)
+                |> sorted$(key=.date)
+            )
+
+        so that its operators don't look like clauses (which Black also does for what's looped over, in its preview style), get
+        where its value starts, or None. (The and and or of an if stay at the same level as it, as in Black.)"""
+        if tokens[0].kind != KEYWORD or tokens[0].text not in ("for", "async", "if") or not self.is_balanced(tokens):
+            return None
+        keywords = self.top_level_indices(tokens, lambda tok: tok.kind == KEYWORD and tok.text in ("for", "in", "if", "then", "else"))
+        texts = [tokens[i].text for i in keywords]
+        if texts == ["if"] and all(priority != logic_priority for i, priority in self.delimiters(tokens)):
+            start = 1
+        elif texts == ["for", "in"]:
+            start = keywords[1] + 1
+        else:
+            return None
+        return start if start < len(tokens) and not self.top_level_indices(tokens, lambda tok: tok.kind in (COLON, SEMI)) else None
+
+    def clause_lines(self, tokens, indent):
+        """Get the lines to split a clause of a comprehension into at its value, if it's split that way, or None."""
+        start = self.clause_value_start(tokens)
+        return None if start is None else self.value_lines(tokens, start, len(tokens), indent)
 
     def body_lines(self, tokens, indent, trailing_comma=False):
         """Get the lines to put the contents of a pair of brackets on: one line if they fit (and they don't end in a
@@ -2467,7 +2504,7 @@ class LineWrapper(object):
                     new_lines.extend([indent + row] if self.fits(indent, row) else self.comma_item_lines(tokens[a:b], indent, trailing_comma=False))
             return new_lines
         delimiters = self.delimiters(tokens)
-        if not delimiters:
+        if not delimiters or self.clause_value_start(tokens) is not None:
             return self.item_lines(tokens, indent)
         max_priority = max(priority for i, priority in delimiters)
         if max_priority == comma_priority:

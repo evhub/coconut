@@ -1595,7 +1595,6 @@ class Grammar(object):
         expr = Forward()
         star_expr = Forward()
         dubstar_expr = Forward()
-        test_no_cond = Forward()
         infix_op = Forward()
         namedexpr_test = Forward()
         # for namedexpr locations that need parentheses below Python 3.10
@@ -2700,18 +2699,11 @@ class Grammar(object):
 
         basic_lambdef = Forward()
         basic_lambdef_ref = lambdef_base + test
-        basic_lambdef_no_cond = Forward()
-        basic_lambdef_no_cond_ref = lambdef_base + test_no_cond
 
         # (implicit lambdas, (=> <body>), are handled with their bodies, since type checkers see them differently)
         expr_lambdef_ref = (
             attach(lambda_arrow.suppress() + test, implicit_lambdef_handle)
             | basic_lambdef
-        )
-        lambdef_no_cond = Forward()
-        lambdef_no_cond_ref = (
-            attach(lambda_arrow.suppress() + test_no_cond, implicit_lambdef_handle)
-            | basic_lambdef_no_cond
         )
 
         typedef_callable_arg = Group(
@@ -2818,7 +2810,6 @@ class Grammar(object):
             | addspace(test_item + Optional(keyword("if") + test_item + keyword("else") + test))
             | alt_ternary_expr
         )
-        test_no_cond <<= lambdef_no_cond | test_item
 
         namedexpr = Forward()
         namedexpr_ref = addspace(
@@ -2875,7 +2866,8 @@ class Grammar(object):
         base_comp_for_ref = keyword("for") + expr_assignlist + keyword("in") + comp_it_item + Optional(comp_iter)
         async_comp_for_ref = addspace(keyword("async") + base_comp_for)
         comp_for <<= base_comp_for | async_comp_for
-        comp_if = addspace(keyword("if") + test_no_cond + Optional(comp_iter))
+        # (which can't be a lambda, since Python 3.9)
+        comp_if = addspace(keyword("if") + test_item + Optional(comp_iter))
         # pattern-matching for clauses only get used if the target isn't a valid assignment target
         comp_iter <<= any_of(comp_for, comp_if) | match_comp_for
         match_comp_pattern = Forward()
@@ -4289,6 +4281,15 @@ class Grammar(object):
         unary_section_regex = lazy_compile_regex(r"(?<![\w)\]}$])\([ \t]*(\+[ \t]*(?:\d[\w.]*|[^\W\d]\w*)|\*[ \t]*\d[\w.]*)[ \t]*\)", re.U)
         # '<-' with spaces around it between two names, as in Haskell's '[x * 2 | x <- xs]'
         left_arrow_regex = lazy_compile_regex(r"((?<![\w.])[^\W\d]\w*)([ \t]+<-[ \t]+)([^\W\d]\w*)", re.U)
+        # (or after the name that a statement starts with, as in 'x <- 5')
+        left_arrow_assign_regex = lazy_compile_regex(r"(?:^|(?<=[;" + openindent + closeindent + r"]))[ \t]*([^\W\d]\w*)([ \t]+<-[ \t]+)(?=\S)", re.U | re.M)
+        # '$' with spaces around it before something other than a call's '(' or an index's '[', as in Haskell's 'f $ x'
+        spaced_partial_regex = lazy_compile_regex(r"((?<![\w.])[^\W\d]\w*|[)\]}])([ \t]+\$[ \t]+)([^\W\d]\w*|(?=\d))", re.U)
+        # a condition that's just a lambda, as in 'if x => 2:' with the '>=' written backwards
+        lambda_condition_regex = lazy_compile_regex(
+            r"(?<![\w.])(?:if|elif|while|assert)[ \t]+([^\W\d][\w.]*)([ \t]*=>[ \t]*)(-?\w[\w.]*)[ \t]*(?=[:,)\]}\n]|(?:then|else|and|or)\b|\Z)",
+            re.U,
+        )
 
         def_regex = lazy_compile_regex(r"((async|addpattern|copyclosure|recursive)\s+)*def\b")
         # (a pattern-matching function's signature, the functions for its defaults, and a pattern-matching method's names for

@@ -305,6 +305,7 @@ from coconut.compiler.util import (
     addskip,
     count_end,
     paren_change,
+    should_indent,
     is_lambda_expr,
     split_display,
     split_tail_expr,
@@ -1210,6 +1211,12 @@ class Compiler(Grammar, CompilerSettings):
         # the names that are defined as classes so far, for known_import_targets (or None in the interpreter, where later
         #  input can redefine them)
         self.class_names = None if keep_state else set()
+        # the names of the classes that are known not to have a metaclass that lets them be indexed (as enums do), and where such
+        #  an index would go was left out, as in 'Item[]', for check_sequence_type
+        self.unindexable_class_names = set(self_match_types + (
+            "object", "union_base", "union_variant", "Generic", "Protocol", "NamedTuple", "TypedDict", "ABC", "Exception",
+        ))
+        self.possible_sequence_types = []
         # whether everything has been parsed, so that every name that the code defines is known
         self.done_parsing = False
         # need to keep earlier_names in interpreter, since later input uses what earlier input defined
@@ -1570,12 +1577,6 @@ class Compiler(Grammar, CompilerSettings):
             include_in_packrat_context=True,
             packrat_nesting_group="expr_setnames",
         )
-        cls.lambdef_no_cond <<= cls.expr_lambdef_start + manage(
-            cls.lambdef_no_cond_ref,
-            cls.method("has_expr_setname_manage", is_lambda=True),
-            include_in_packrat_context=True,
-            packrat_nesting_group="expr_setnames",
-        )
         # (first_comp_for_manage doesn't change what can be parsed)
         cls.first_comp_for <<= manage(cls.comp_for, cls.method("first_comp_for_manage"), include_in_packrat_context=False, greedy=False)
         cls.normal_comp_expr <<= handle_and_manage(
@@ -1847,7 +1848,6 @@ class Compiler(Grammar, CompilerSettings):
         cls.kwargs_typedef <<= attach(cls.kwargs_typedef_ref, cls.method("typedef_handle"))
         cls.impl_call <<= attach(cls.impl_call_ref, cls.method("impl_call_handle"))
         cls.basic_lambdef <<= attach(cls.basic_lambdef_ref, cls.method("basic_lambdef_handle"))
-        cls.basic_lambdef_no_cond <<= attach(cls.basic_lambdef_no_cond_ref, cls.method("basic_lambdef_handle"))
         cls.protocol_intersect_expr <<= attach(cls.protocol_intersect_expr_ref, cls.method("protocol_intersect_expr_handle"))
 
         # these handlers just do strict/target checking
@@ -2891,6 +2891,8 @@ class Compiler(Grammar, CompilerSettings):
         if suggestion is not None and suggestion[0] and suggestion[0] != suggestion[1]:
             err.suggestion = tuple(suggestion)
             err.keeps_meaning = keeps_meaning
+        if is_parse_err and highest_parse_loc is not None:
+            err.at_end = "\n" not in original[max(raw_loc, highest_parse_loc):].rstrip()
         return err
 
     def get_source_between(self, line, col, end_line, end_col):
@@ -3399,6 +3401,30 @@ class Compiler(Grammar, CompilerSettings):
                 )
         return self.capwords_name_regex.match(name) is not None and name.split(".")[-1].lstrip("_")[0].isupper()
 
+    type_before_name_regex = lazy_compile_regex(r"\b(?:(class|data)|union|type)[ \t]+\\?\Z")
+
+    def is_defined_as_type(self, original, loc, name):
+        """Whether all that this file defines by the given name, in the code at loc, once everything has been parsed, is type
+        aliases, unions, and classes whose metaclasses don't let them be indexed. This is only good enough for warnings."""
+        original, _ = outer_text(original, loc)
+        info = self.name_info[name]
+        # (names are also recorded as assigned where the parser tried them as, e.g., lambda parameters)
+        defined_locs = info["assigned"] - info["referenced"]
+        if (
+            info["imported"]
+            or not defined_locs
+            or name in self.global_names
+            or name in self.passthrough_names
+            # (which lets a class be indexed too)
+            or "__class_getitem__" in original
+        ):
+            return False
+        for defined_loc in defined_locs:
+            before_match = self.type_before_name_regex.search(original[original.rfind("\n", 0, defined_loc) + 1:defined_loc])
+            if not before_match or before_match.group(1) and name not in self.unindexable_class_names:
+                return False
+        return True
+
     def is_known_no_tco_func(self, name_targets, name, is_module):
         """Whether name is known to be what's meant by it in shadowable_no_tco_funcs, or, if is_module, in untcoable_modules,
         where name_targets is known_import_targets for the function that it's in."""
@@ -3482,6 +3508,9 @@ class Compiler(Grammar, CompilerSettings):
         """Run post-parsing checks to raise any necessary errors/warnings."""
         self.check_other_language_operators(original)
         self.check_annotation_typing_forms(original)
+        for index_original, index_loc, indexed in self.possible_sequence_types:
+            self.check_sequence_type(index_original, index_loc, indexed, done_parsing=True)
+        self.possible_sequence_types = []
         # only check for unused imports/etc. if we're not keeping state accross parses
         if not keep_state:
             # (as with pyflakes, imports of names in __all__ are exports rather than unused, and so are imports
@@ -3527,7 +3556,8 @@ class Compiler(Grammar, CompilerSettings):
         around it, as in 'f . g' (function composition in Haskell, but attribute access here), and '++' between two
         expressions, as in 'xs ++ ys' (concatenation in Haskell, but '+' followed by unary '+' here), and '<-' between
         two names, as in '[x * 2 | x <- xs]' (iteration in Haskell, but '<' followed by unary '-' here), and Haskell's
-        operator sections '(+ 1)' and '(* 2)'. Also warn on what looks like an operator section for 'matches'."""
+        operator sections '(+ 1)' and '(* 2)', and its 'f $ x' (a partial application of f that's called with x here). Also warn on
+        what looks like an operator section for 'matches', and on 'if x => 2:', whose condition is a lambda."""
         # (looking for just the operators first is much faster than looking for what's around them too)
         for spaced_dot_match in self.spaced_dot_regex.finditer(original) if re.search(r"[ \t]\.[ \t]", original) else ():
             first, second = spaced_dot_match.group(1), spaced_dot_match.group(3)
@@ -3587,9 +3617,53 @@ class Compiler(Grammar, CompilerSettings):
                 endpoint=unary_section_match.end(),
                 suggestion=(unary_section_match.group(0), "(. " + op + " " + operand + ")"),
             )
+        for dollar_match in self.spaced_partial_regex.finditer(original) if re.search(r"[ \t]\$[ \t]", original) else ():
+            func, arg = dollar_match.group(1), dollar_match.group(3)
+            if func in all_keywords or arg in all_keywords:
+                continue
+            dollar_loc = dollar_match.start(2) + dollar_match.group(2).index("$")
+            func, arg = func if func[0] not in ")]}" else "f", arg or "x"
+            self.strict_err_or_warn(
+                (
+                    "found '$' with spaces around it, which is partial application, as in '{func}$', rather than a call (to call '{func}' with"
+                    + " what comes after it, use '<|', as in '{func} <| {arg}', or, for a partial, use '{func}$({arg})')"
+                ).format(func=func, arg=arg),
+                original,
+                dollar_loc,
+                noqa_able=True,
+                endpoint=dollar_loc + 1,
+                suggestion=("$", "<|"),
+            )
+        for condition_match in self.lambda_condition_regex.finditer(original) if "=>" in original else ():
+            param, arrow, body = condition_match.groups()
+            self.strict_err_or_warn(
+                (
+                    "found the lambda '{param} => {body}' as a condition, which is always true (to check whether '{param}' is greater than or equal to"
+                    + " '{body}', use '>=')"
+                ).format(param=param, body=body),
+                original,
+                condition_match.start(1),
+                noqa_able=True,
+                endpoint=condition_match.end(3),
+                suggestion=(param + arrow + body, param + arrow.replace("=>", ">=") + body),
+            )
+        assigned_locs = set()
+        for left_arrow_match in self.left_arrow_assign_regex.finditer(original) if "<-" in original else ():
+            name = left_arrow_match.group(1)
+            if name not in all_keywords:
+                arrow_loc = left_arrow_match.start(2) + left_arrow_match.group(2).index("<-")
+                assigned_locs.add(arrow_loc)
+                self.strict_err_or_warn(
+                    "found '<-', which is '<' followed by unary '-', as in '{name} < -...' (to assign to '{name}', use '=', as in '{name} = ...')".format(name=name),
+                    original,
+                    arrow_loc,
+                    noqa_able=True,
+                    endpoint=arrow_loc + 2,
+                    suggestion=("<-", "="),
+                )
         for left_arrow_match in self.left_arrow_regex.finditer(original) if "<-" in original else ():
             first, second = left_arrow_match.group(1), left_arrow_match.group(3)
-            if first in all_keywords or second in all_keywords:
+            if first in all_keywords or second in all_keywords or left_arrow_match.start(2) + left_arrow_match.group(2).index("<-") in assigned_locs:
                 continue
             arrow_loc = left_arrow_match.start(2) + left_arrow_match.group(2).index("<-")
             self.strict_err_or_warn(
@@ -4300,7 +4374,7 @@ class Compiler(Grammar, CompilerSettings):
                             # (a backslash right before the linebreak continues the string onto the next line)
                             contents = self.str_hold_contents(hold)
                             if not contents.endswith("\n") or count_end(contents[:-1], "\\") % 2 != 1:
-                                raise self.make_err(CoconutSyntaxError, "linebreak in non-multi-line string", inputstring, i, reformat=False)
+                                raise self.make_err(CoconutSyntaxError, "unclosed string (a string has to end on the line that it starts on, unless its quotes are tripled)", inputstring, i, reformat=False)
                         # (the line break gets compiled to one, after which comes the next line, unless it's in an f string expr,
                         #  in which case what's on the next line gets compiled to part of the last line that isn't skipped)
                         skip = self.adjust(lineno(i, inputstring))
@@ -4393,13 +4467,15 @@ class Compiler(Grammar, CompilerSettings):
 
         if hold is not None and "loc" in hold:
             # (pointing at where the string starts, since its end is the end of the input)
-            raise self.make_err(
+            err = self.make_err(
                 CoconutSyntaxError,
                 "unclosed string (nothing closes the " + hold["start"] + " here)",
                 inputstring,
                 hold["loc"],
                 endpoint=hold["loc"] + len(hold["start"]),
             )
+            err.at_end = True
+            raise err
         if hold is not None or found is not None:
             raise self.make_err(CoconutSyntaxError, "unclosed string", inputstring, i, reformat=False)
 
@@ -8334,10 +8410,22 @@ if TYPE_CHECKING:
         with too few arguments."""
         if len(tokens) == 2 and all(re.match(r"\d[\d_]*\Z", func) for func in tokens):
             start, stop = tokens
+            # (or with a step, as in '[1, 3..10]')
+            step_match = re.search(r"(?<![\w)\]])\[\s*(\d+)\s*,\s*\Z", original[:loc], re.U)
+            start_num, stop_num = int(start.replace("_", "")), int(stop.replace("_", ""))
+            step = start_num - int(step_match.group(1)) if step_match else 0
+            first = step_match.group(1) if step else start
+            step = step or (1 if stop_num >= start_num else -1)
             if re.search(r"[\w)\]]\[\s*\Z", original[:loc], re.U):
                 instead = "for a slice, use ':', as in 'xs[" + start + ":" + stop + "]'"
             else:
-                instead = "for the numbers from " + start + " to " + stop + ", use 'range(" + start + ", " + str(int(stop.replace("_", "")) + 1) + ")'"
+                instead = "for the numbers from {first} to {stop}{by}, use 'range({first}, {end}{step})'".format(
+                    first=first,
+                    stop=stop,
+                    by=" by " + str(step) if abs(step) != 1 else "",
+                    end=stop_num + (1 if step > 0 else -1),
+                    step=", " + str(step) if step != 1 else "",
+                )
             raise CoconutDeferredSyntaxError(
                 "'..' composes functions, so '" + start + ".." + stop + "' isn't a range (" + instead + ")",
                 loc,
@@ -11717,14 +11805,22 @@ if not TYPE_CHECKING:
     sequence_type_regex = lazy_compile_regex(r"\\?\w+[ \t]*\[\s*\]", re.U)
     class_line_regex = lazy_compile_regex(r"\W*(?:\w+[ \t]+)*(?:class|data|union)[ \t]", re.U)
 
-    def check_sequence_type(self, original, loc, indexed):
-        """Warn about <indexed>[] if it's a built-in type, and so was probably meant to be the type of a sequence, as in
-        'cast(int[], xs)' or 'IntList = int[]', where it isn't in a type annotation."""
-        if indexed != "object" and indexed not in self_match_types or self.class_line_regex.match(original, original.rfind("\n", 0, loc) + 1):
+    def check_sequence_type(self, original, loc, indexed, done_parsing=False):
+        """Warn about <indexed>[] if it's a built-in type or one that this file defines, and so was probably meant to be the type
+        of a sequence, as in 'cast(int[], xs)' or 'Items = Item[]', where it isn't in a type annotation."""
+        if self.class_line_regex.match(original, original.rfind("\n", 0, loc) + 1):
             return
-        # (unless something else has that name)
         info = self.name_info.get(indexed)
-        if info is not None and (info["imported"] or info["assigned"] - info["referenced"]):
+        if indexed == "object" or indexed in self_match_types:
+            # (unless something else has that name)
+            if info is not None and (info["imported"] or info["assigned"] - info["referenced"]):
+                return
+        elif not done_parsing:
+            # (what else this file defines by that name is only known once it's all been parsed)
+            if identifier_regex.match(indexed):
+                self.possible_sequence_types.append((original, loc, indexed))
+            return
+        elif not self.is_defined_as_type(original, loc, indexed):
             return
         sequence_type_match = self.sequence_type_regex.match(original, loc)
         self.strict_err_or_warn(
@@ -11835,11 +11931,25 @@ if not TYPE_CHECKING:
             last_bases.append("_coconut.object")
         return own_bases + new_bases + last_bases
 
+    # decorators that return the class that they're given
+    same_class_decorator_regex = lazy_compile_regex(r"@(?:\w+\.)*(?:dataclass|total_ordering|final|runtime_checkable)\b", re.U)
+
     def note_if_class(self, name, bases, decorators):
         """Keep track of the given name being defined as a class, unless it has decorators or keyword arguments (e.g. a
         metaclass), or bases is None because it might, since those could define it as something else."""
         if self.class_names is not None and not decorators and bases is not None and not any("=" in base or "*" in base for base in bases):
             self.class_names.add(name)
+        if (
+            bases is not None
+            and all(self.same_class_decorator_regex.match(line) for line in (decorators or "").splitlines() if line.startswith("@"))
+            and all(
+                base.startswith(union_base_prefix) or base.split("[")[0].strip().split(".")[-1] in self.unindexable_class_names
+                for base in bases
+            )
+        ):
+            self.unindexable_class_names.add(name)
+        else:
+            self.unindexable_class_names.discard(name)
 
     def note_if_no_dict(self, name, bases, body_code, has_slots=True):
         """Keep track of whether the instances of the class with the given name, base classes, and body are known not to have
@@ -21561,6 +21671,43 @@ else:
         """Parse block code (checking the compiled code with Python's own compiler, if python_check,
         which is only for code that will be run like a whole module, as by the interpreter)."""
         return self.parse(inputstring, self.file_parser, {}, {"header": "none", "initial": "none", "python_check": python_check}, **kwargs)
+
+    def needs_more_lines(self, inputstring):
+        """Whether the given input ends in the middle of something that needs more lines: a string or brackets that haven't
+        been closed, or a line ending in a ':', '=', or backslash."""
+        try:
+            with self.inner_environment():
+                no_strs_code = self.str_proc(inputstring, check_markers=False)
+        except CoconutSyntaxError as err:
+            return err.at_end
+        return should_indent(no_strs_code) or paren_change(no_strs_code) < 0
+
+    def opens_block(self, inputstring):
+        """Whether any line of the given input opens a block, which, in the interpreter, only a blank line ends."""
+        no_strs_code = self.remove_strs(inputstring)
+        return no_strs_code is None or any(
+            rem_comment(line).rstrip().endswith((":", "="))
+            for line in no_strs_code.splitlines()
+        )
+
+    def check_complete(self, inputstring, after_blank_line=False):
+        """Check (without showing any errors or warnings) whether the given input is "complete", "invalid" whatever comes in the
+        lines after it, or "incomplete", which is when more lines might make it valid, such as in a block (unless there was a
+        blank line after it) or after a decorator (like Python's codeop)."""
+        in_block = inputstring.rstrip().splitlines()[-1][:1].isspace() and self.opens_block(inputstring)
+        if self.needs_more_lines(inputstring) or (in_block and not after_blank_line):
+            return "incomplete"
+        kept_state = self.temp_var_counts.copy(), list(self.operators), list(self.operator_repl_table)
+        try:
+            # (if parsing gets no further with another line after the input, no other line could have helped either)
+            self.parse_once(inputstring + "\npass", self.file_parser, {}, {"header": "none", "initial": "none"}, keep_state=True, style_errs=[])
+        except CoconutParseError as err:
+            return "incomplete" if err.at_end else "invalid"
+        except CoconutException:
+            return "invalid"
+        finally:
+            self.temp_var_counts, self.operators, self.operator_repl_table = kept_state
+        return "complete"
 
     def parse_sys(self, inputstring, **kwargs):
         """Parse code to use the Coconut module."""

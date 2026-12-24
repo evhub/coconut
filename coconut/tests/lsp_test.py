@@ -1387,6 +1387,38 @@ def test_attribute_completion(client, project):
     assert [item["label"] for item in result["items"]] == ["x"]
 
 
+def test_function_attributes(client, project):
+    # functions have attributes too, including ones in f-strings and ones that are only known to be functions by how they're used
+    lines = [
+        "def handler(x) = x + 1",
+        "class Router:",
+        "    def route(self, handler, then: int -> str) =",
+        "        names = (handler.__name__, then.__name__, self.route.__name__)",
+        "        f'{handler.__code__} {route_all.__code__}'",
+        "def route_all(routers) = routers |> map$(.route(handler, str)) |> list",
+        "print(handler.__name__, handler.__code__.co_name, (.__name__))",
+    ]
+    text = "\n".join(lines) + "\n"
+    uri = client.open(os.path.join(project, "functions.coco"), text)
+    client.diagnostics(uri)
+    version = 1
+    for i, line in enumerate(lines):
+        for match in re.finditer(r"\.(__\w+__)", line):
+            name = match.group(1)
+            result = client.request("textDocument/hover", {"textDocument": td(uri), "position": {"line": i, "character": match.start(1)}})
+            # (a method's are properties, as in 'def __name__(self) -> str')
+            assert result and re.search(name + r".*(: |-> )" + ("str" if name == "__name__" else "CodeType"), result["contents"]["value"]), (line, name, result)
+            version += 1
+            typed = lines[:i] + [line[:match.start(1)] + line[match.end(1):]] + lines[i + 1:]
+            client.change(uri, "\n".join(typed) + "\n", version)
+            result = client.request("textDocument/completion", {"textDocument": td(uri), "position": {"line": i, "character": match.start(1)}})
+            labels = [item["label"] for item in result["items"]]
+            assert {"__name__", "__code__"} <= set(labels) and len(set(labels)) == len(labels), (line, labels)
+            version += 1
+            client.change(uri, text, version)
+            client.diagnostics(uri)
+
+
 def test_signature_help(client, main_uri, project):
     path = os.path.join(project, "sig.coco")
     text = "def add(a, b) = a + b\nadd(1, "
