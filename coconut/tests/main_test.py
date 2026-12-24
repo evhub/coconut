@@ -7304,9 +7304,11 @@ print(blocking_pkg.x, blocking_pkg.mod.x)
                 process.stdin.close()
                 process.stdout.close()
                 stderr = "" if close_stderr else process.stderr.read().decode("utf-8")
-                assert process.wait() != 0, (cmd, stderr)
-                assert "report this" not in stderr, (cmd, stderr)
-                assert expected_stderr in stderr if expected_stderr else "Error" not in stderr, (cmd, stderr)
+                # (a string, since pytest only shows some of anything else)
+                err_msg = " ".join(cmd) + ":\n" + stderr
+                assert process.wait() != 0, err_msg
+                assert "report this" not in stderr, err_msg
+                assert expected_stderr in stderr if expected_stderr else "Error" not in stderr, err_msg
                 # (which includes anything that --jobs hasn't compiled yet)
                 if "--jobs" in cmd and "2" in cmd:
                     assert not os.path.exists(os.path.join(run_dir, "out", "own.py")), os.listdir(run_dir)
