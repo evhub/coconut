@@ -1640,9 +1640,10 @@ def test_references_stop_when_cancelled(goto_project):
             getattr(analyzer(path), find)(line, start, cancelled=lambda: True, **kwargs)
 
 
-def test_definitions_in_coconut_itself(tmp_path):
+def test_definitions_in_coconut_itself(tmp_path, monkeypatch):
     # not in the links to Coconut that are made for type checkers
     import coconut
+    monkeypatch.delenv("VIRTUAL_ENV", raising=False)
     if not jedi_available():
         pytest.skip("finding what's in installed packages requires jedi")
     make_venv(tmp_path / ".venv", {})
