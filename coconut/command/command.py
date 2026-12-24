@@ -214,6 +214,7 @@ class Command(object):
     fail_fast = False  # corresponds to --fail-fast flag
     profile = False  # corresponds to --profile flag
     dest_to_source = {}  # maps compiled file paths to their Coconut source paths
+    dirs_missing_init = frozenset()  # the directories that --strict has already warned about not having an __init__
 
     prompt = Prompt()
 
@@ -388,6 +389,8 @@ class Command(object):
     def execute_args(self, args, interact=True, original_args=None):
         """Handle command-line arguments."""
         with self.handling_exceptions():
+            self.dirs_missing_init = frozenset()
+
             # fix args
             if not DEVELOP:
                 args.trace = args.profile = False
@@ -982,7 +985,8 @@ class Command(object):
             if any(os.path.exists(os.path.join(check_dir, "__init__" + ext)) for ext in code_exts):
                 package_level = levels_up
             else:
-                if levels_up == 0 and self.settings.strict and in_package:
+                if levels_up == 0 and self.settings.strict and in_package and check_dir not in self.dirs_missing_init:
+                    self.dirs_missing_init |= {check_dir}
                     logger.warn("missing __init__" + code_exts[0] + " in package", check_dir, extra="remove --strict to dismiss")
                 if not in_source_dir:
                     break
