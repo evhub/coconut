@@ -31,7 +31,7 @@ except ImportError:
 from coconut.root import _coconut_exec
 from coconut.util import override
 from coconut.integrations import embed
-from coconut.tracebacks import use_coconut_tracebacks  # NOQA
+from coconut.tracebacks import use_coconut_tracebacks, get_compiled_file_source, read_header_lines  # NOQA
 from coconut.terminal import logger
 from coconut.exceptions import CoconutException
 from coconut.command.command import Command
@@ -47,7 +47,7 @@ from coconut.constants import (
     default_use_cache_dir,
     coconut_cache_dir,
 )
-from coconut.project_config import project_config_boundaries
+from coconut.project_config import project_config_boundaries, find_project_config
 
 # -----------------------------------------------------------------------------------------------------------------------
 # COMMAND:
@@ -495,13 +495,13 @@ def _get_package_finder(compile_packages=False):
             @override
             @classmethod
             def _looks_like_package(cls, path, _package_name=None):
-                is_coconut_package = any(
-                    os.path.isfile(os.path.join(path, "__init__" + ext))
-                    for ext in code_exts
-                )
-                if is_coconut_package and cls._coconut_compile is not None:
-                    cls._coconut_compile(path)
-                return is_coconut_package
+                if any(os.path.isfile(os.path.join(path, "__init__" + ext)) for ext in code_exts):
+                    if cls._coconut_compile is not None:
+                        cls._coconut_compile(path)
+                    return True
+                # (source distributions have the compiled code, but only have the Coconut code if they've been set up to)
+                init_path = os.path.join(path, "__init__" + comp_ext)
+                return get_compiled_file_source(init_path, read_header_lines(init_path)) is not None
 
         class CoconutPackageCompiler(CoconutPackageFinder):
             _coconut_command = None
@@ -511,7 +511,9 @@ def _get_package_finder(compile_packages=False):
                 """Run the Coconut compiler with the given args."""
                 if cls._coconut_command is None:
                     cls._coconut_command = Command()
-                return cls._coconut_command.cmd_sys([path], interact=False)
+                # (the project's configuration can only set the target if there's no default)
+                kwargs = {"default_target": None} if "target" in find_project_config(path) else {}
+                return cls._coconut_command.cmd_sys([path], interact=False, **kwargs)
 
         _package_finders[False] = CoconutPackageFinder
         _package_finders[True] = CoconutPackageCompiler

@@ -4734,6 +4734,12 @@ def using_temp_files(files):
         shutil.rmtree(temp_dir)
 
 
+def compiled_target(path):
+    """Get the target that the given compiled file was compiled for."""
+    with univ_open(path, "r") as compiled_file:
+        return re.search(r"_coconut_header_info = \('[^']*', '(\d*)', \w+\)", compiled_file.read()).group(1)
+
+
 @contextmanager
 def using_dest(dest=dest, allow_existing=False):
     """Makes and removes the dest folder."""
@@ -8899,6 +8905,7 @@ print("<success>")
 
             with using_coconut():
                 from coconut.api import find_packages, find_and_compile_packages
+                from coconut.compiler.util import sys_target
                 assert find_packages(proj_dir) == ["pkg", "pkg.sub"], find_packages(proj_dir)
                 assert find_packages(proj_dir, exclude=["pkg.sub"]) == ["pkg"]
                 assert not any(os.path.exists(os.path.join(proj_dir, path)) for path in compiled)
@@ -8907,6 +8914,19 @@ print("<success>")
             assert not os.path.exists(os.path.join(proj_dir, "not_pkg", "inner_pkg", "__init__.py"))
 
             call_python(["-c", "import pkg, pkg.sub; assert pkg.double(2) == 4 and pkg.sub.first([1, 2]) == 1"], cwd=proj_dir)
+            assert compiled_target(os.path.join(proj_dir, "pkg", "mod.py")) == sys_target
+
+            # the project's configuration can set the target
+            with univ_open(os.path.join(proj_dir, "pyproject.toml"), "w") as config_file:
+                config_file.write('[tool.coconut]\ntarget = "2"\n')
+            with using_coconut():
+                assert find_and_compile_packages(proj_dir) == ["pkg", "pkg.sub"]
+            assert compiled_target(os.path.join(proj_dir, "pkg", "mod.py")) == "2"
+
+            # source distributions only have the compiled code
+            os.remove(os.path.join(proj_dir, "pkg", "__init__.coco"))
+            os.remove(os.path.join(proj_dir, "pkg", "sub", "__init__.coco"))
+            assert find_packages(proj_dir) == find_and_compile_packages(proj_dir) == ["pkg", "pkg.sub"], find_packages(proj_dir)
         finally:
             shutil.rmtree(proj_dir)
 
