@@ -7125,6 +7125,37 @@ print("<success>")
         finally:
             shutil.rmtree(warn_dir)
 
+    def test_closed_output(self):
+        # when what's reading our output goes away, as in 'coconut ... | head', we stop without saying anything
+        run_dir = tempfile.mkdtemp()
+        try:
+            for name, code in (("a.coco", "x=1\n"), ("b.coco", "y=1\n"), ("bad.coco", "x = = 1\n"), ("own.coco", "raise BrokenPipeError('mine')\n")):
+                with open(os.path.join(run_dir, name), "w") as source_file:
+                    source_file.write(code)
+            for cmd, close_stderr, expected_stderr in (
+                (["coconut", "a.coco", "--force", "--no-cache"], False, ""),
+                (["coconut", "a.coco", "--and", "b.coco", "--force", "--no-cache"], False, ""),
+                (["coconut", ".", "out", "--force", "--no-cache", "--jobs", "2"], True, ""),
+                (["coconut", ".", "out", "--force", "--no-cache", "--jobs", "0", "--watch"], True, ""),
+                (["coconut", "--display", "a.coco"], False, ""),
+                (["coconut", "--ai-docs"], False, ""),
+                (["coconut", "bad.coco"], True, ""),
+                (["coconut", "-c", "x = = 1"], False, "x = = 1"),
+                (["coconut-run", "bad.coco"], True, ""),
+                # (while a program that we run gets the error that it would from Python)
+                (["coconut-run", "own.coco"], False, "BrokenPipeError: mine" if sys.version_info >= (3, 3) else "mine"),
+                ([sys.executable, "-m", "coconut.formatter", "--check", "a.coco", "b.coco"], False, ""),
+            ):
+                process = subprocess.Popen(cmd, cwd=run_dir, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT if close_stderr else subprocess.PIPE)
+                process.stdin.close()
+                process.stdout.close()
+                stderr = "" if close_stderr else process.stderr.read().decode("utf-8")
+                assert process.wait() != 0, (cmd, stderr)
+                assert "report this" not in stderr, (cmd, stderr)
+                assert expected_stderr in stderr if expected_stderr else "Error" not in stderr, (cmd, stderr)
+        finally:
+            shutil.rmtree(run_dir)
+
     def test_run_warnings(self):
         sources = {
             ("main.coco",): "import run_warnings_pkg.sub.deep\nfrom run_warnings_mod import f\nimport os\nprint(f(1), run_warnings_pkg.sub.deep.Expected is run_warnings_pkg.Expected)\n",

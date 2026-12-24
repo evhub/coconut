@@ -56,6 +56,8 @@ from coconut.tracebacks import register_coconut_source
 from coconut.terminal import (
     logger,
     format_error,
+    writing_output,
+    is_closed_output_error,
     internal_assert,
 )
 from coconut.constants import (
@@ -200,6 +202,7 @@ class Command(object):
     shown_broken_jobs = False  # whether the error for that has been shown
     exit_code = 0  # exit status to return
     errmsg = None  # error message to display
+    output_is_closed = False  # whether we're exiting because what was reading our output has gone away
     stop_watching = None  # stops --watch, while it's running
     pyright_command = None  # how the pyright package last ran Pyright, without the arguments for Pyright itself
 
@@ -284,11 +287,14 @@ class Command(object):
         """Process command-line arguments."""
         result = None
         self.exit_code = 0
+        self.output_is_closed = False
         with self.handling_exceptions(exit_on_error=True):
-            if args is None:
-                parsed_args = arguments.parse_args()
-            else:
-                parsed_args = arguments.parse_args(args)
+            with writing_output():
+                try:
+                    parsed_args = arguments.parse_args(args)
+                except SystemExit:  # (as for --help)
+                    sys.stdout.flush()
+                    raise
             if argv is not None:
                 if parsed_args.argv is not None:
                     raise CoconutException("cannot pass --argv/--args when using coconut-run (coconut-run interprets any arguments after the source file or -m module as --argv/--args)")
@@ -371,7 +377,12 @@ class Command(object):
             if self.errmsg is not None:
                 # show on stdout with error color code so that stdout
                 #  listeners see the error
-                logger.show("Coconut exiting with error: " + self.errmsg, color=error_color_code)
+                try:
+                    logger.show("Coconut exiting with error: " + self.errmsg, color=error_color_code)
+                except EnvironmentError as err:
+                    if not is_closed_output_error(err):
+                        raise
+                    logger.discard_output()
                 self.errmsg = None
             if self.using_jobs:
                 kill_children()
@@ -521,7 +532,7 @@ class Command(object):
             if args.tutorial:
                 launch_tutorial()
             if args.ai_docs:
-                print(get_ai_docs())
+                logger.print(get_ai_docs())
             if args.site_uninstall:
                 self.site_uninstall()
             if args.site_install:
@@ -904,11 +915,12 @@ class Command(object):
                 )).rstrip("\n"))
                 self.register_exit_code(errmsg=shown_path + " would be reformatted")
         else:
-            if PY2 or hasattr(sys.stdout, "buffer"):
-                getattr(sys.stdout, "buffer", sys.stdout).write(formatted.encode(default_encoding))
-            else:
-                sys.stdout.write(formatted)
-            sys.stdout.flush()
+            with writing_output():
+                if PY2 or hasattr(sys.stdout, "buffer"):
+                    getattr(sys.stdout, "buffer", sys.stdout).write(formatted.encode(default_encoding))
+                else:
+                    sys.stdout.write(formatted)
+                sys.stdout.flush()
 
     def compile_file(self, filepath, write=True, package=False, force=False, **kwargs):
         """Compile a file and return the compiled file's path."""
@@ -1132,17 +1144,34 @@ class Command(object):
             # (errors raised in the callbacks that --jobs uses wouldn't be propagated)
             if self.raise_errors and not self.using_jobs:
                 raise
-            if isinstance(err, CoconutException):
-                logger.print_exc()
-            # (when a process dies, every file that hasn't been compiled yet gets the same error, so only show it once)
-            elif not isinstance(err, KeyboardInterrupt) and not (isinstance(err, BrokenProcessPoolException) and self.shown_broken_jobs):
-                logger.print_exc()
-                logger.printerr(report_this_text)
+            output_is_closed = is_closed_output_error(err)
+            if not output_is_closed:
+                try:
+                    if isinstance(err, CoconutException):
+                        logger.print_exc()
+                    # (when a process dies, every file that hasn't been compiled yet gets the same error, so only show it once)
+                    elif not isinstance(err, KeyboardInterrupt) and not (isinstance(err, BrokenProcessPoolException) and self.shown_broken_jobs):
+                        logger.print_exc()
+                        logger.printerr(report_this_text)
+                except EnvironmentError as show_err:
+                    if not is_closed_output_error(show_err):
+                        raise
+                    err = show_err
+                    output_is_closed = True
             if isinstance(err, BrokenProcessPoolException):
                 self.shown_broken_jobs = True
-            self.register_exit_code(err=err)
+            # (when what was reading our output goes away, as in 'coconut ... | head', we just stop, without saying anything)
+            if output_is_closed:
+                self.output_is_closed = True
+                logger.discard_output()
+                self.register_exit_code()
+            else:
+                self.register_exit_code(err=err)
             if error_callback is not None:
                 error_callback(err)
+            # (exiting from a callback that --jobs or --watch uses wouldn't exit the program)
+            elif output_is_closed and not self.using_jobs:
+                sys.exit(self.exit_code)
         if exit_on_error:
             self.exit_on_error()
 
@@ -1205,6 +1234,8 @@ class Command(object):
                     self.executor = None
             else:
                 yield
+        if self.output_is_closed:
+            sys.exit(self.exit_code)
 
     def has_hash_of(self, destpath, code, package_level):
         """Determine if a file has the hash of the code."""
@@ -2210,7 +2241,7 @@ class Command(object):
                 callback()
 
             def error_callback(err):
-                if isinstance(err, KeyboardInterrupt):
+                if isinstance(err, KeyboardInterrupt) or is_closed_output_error(err):
                     interrupted[0] = True
                 failed.add(path)
                 finish()
