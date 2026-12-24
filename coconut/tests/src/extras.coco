@@ -9593,7 +9593,8 @@ def test_shown_patterns() -> bool:
             compiled = parse(code, "lenient")
         # (each of the errors that something with a pattern can raise shows the same thing)
         return list <| dict.fromkeys(
-            ast.literal_eval(shown)
+            # (compiled code has unicode_literals, which literal_eval doesn't know about)
+            ast.literal_eval("u" + shown)
             for shown in re.findall(r"raise _coconut_\w*MatchError\(('(?:[^'\\]|\\.)*'|\"(?:[^\"\\]|\\.)*\"), ", compiled)
         )
     # MatchErrors show patterns that are on several lines as they'd be on one line, and definitions with them (which includes
