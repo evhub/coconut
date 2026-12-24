@@ -100,7 +100,8 @@ class CoconutLexer(Python3Lexer):
         (r'def(?=\s*\()', Keyword),
     ] + tokens["root"]
     # (this is what root and the expressions in f-strings use, but the versions of Pygments for old Pythons don't have it)
-    tokens["expr"] = [
+    #  (and those for Python 2 only accept a py_str as the name of a new state)
+    tokens[py_str("expr")] = [
         (r"|".join(new_operators), Operator),
     ] + tokens.get("expr", [])
     # (custom operators can have these in them)
