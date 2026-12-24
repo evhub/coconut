@@ -79,6 +79,8 @@ from coconut._pyparsing import (
     line as _line,
     lineno as _lineno,
     all_parse_elements,
+    nestedExpr,
+    originalTextFor,
 )
 
 from coconut.root import _coconut_partial as partial
@@ -2915,6 +2917,25 @@ def regex_item(regex, options=None):
 
 
 any_char = regex_item(r".", re.DOTALL)
+
+
+def nested_brackets_pattern(opener, closer, depth=4):
+    """Get the pattern of a regex that matches any text in the given kind of brackets, including up to depth levels of others
+    of that kind nested in it."""
+    not_brackets = "[^" + re.escape(opener + closer) + "]*"
+    pattern = ""
+    for _ in range(depth + 1):
+        pattern = re.escape(opener) + not_brackets + ("(?:" + pattern + not_brackets + ")*" if pattern else "") + re.escape(closer)
+    return pattern
+
+
+def nested_brackets(opener, closer):
+    """Match any text in the given kind of brackets, including any others of that kind nested in it."""
+    return (
+        # (very few brackets have too many levels of others nested in them for the regex, which is much faster)
+        regex_item(nested_brackets_pattern(opener, closer))
+        | originalTextFor(nestedExpr(opener, closer, ignoreExpr=None))
+    )
 
 
 def fixto(item, output):

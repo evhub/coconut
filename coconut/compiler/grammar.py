@@ -45,7 +45,6 @@ from coconut._pyparsing import (
     hexnums,
     nums,
     originalTextFor,
-    nestedExpr,
     FollowedBy,
     NoMatch,
     restOfLine,
@@ -125,6 +124,8 @@ from coconut.compiler.util import (
     base_keyword,
     disallow_keywords,
     regex_item,
+    nested_brackets,
+    nested_brackets_pattern,
     LastIndentedBlock,
     FirstOnLine,
     TypeExprKeyword,
@@ -4201,9 +4202,9 @@ class Grammar(object):
         star_eval_parser = StartOfStrGrammar(condense(~(star_expr + ZeroOrMore(newline) + end_marker) + testlist_star_expr - ZeroOrMore(newline)) - end_marker)
         some_eval_parser = StartOfStrGrammar(eval_input)
 
-        parens = originalTextFor(nestedExpr("(", ")", ignoreExpr=None))
-        brackets = originalTextFor(nestedExpr("[", "]", ignoreExpr=None))
-        braces = originalTextFor(nestedExpr("{", "}", ignoreExpr=None))
+        parens = nested_brackets("(", ")")
+        brackets = nested_brackets("[", "]")
+        braces = nested_brackets("{", "}")
 
         # both of these pass through raw xonsh code, compiling the Coconut code in any @(...)
         unsafe_anything_stmt = Forward()
@@ -4463,11 +4464,19 @@ class Grammar(object):
             | lambdas
             | ~colon + any_char
         )
-        rest_of_tfpdef = originalTextFor(
+        # (a character where none of the alternatives of rest_of_tfpdef that could capture comma, rparen, or equals can match)
+        simple_tfpdef_char = r"(?:(?!lambda\b)[^,)=(\[{:\u03bb!<>])"
+        rest_of_tfpdef = regex_item(
+            # (almost all types and defaults only have those and brackets in them, followed by a comma, rparen, or equals that
+            #  ends them, which is much faster to find with just a regex)
+            r"(?![,)=])" + simple_tfpdef_char + r"*"
+            + r"(?:(?:" + r"|".join(nested_brackets_pattern(*brackets) for brackets in ("()", "[]", "{}")) + r")" + simple_tfpdef_char + r"*)*"
+            + r"(?<![" + default_whitespace_chars + r"])(?=[" + default_whitespace_chars + r"]*(?:[,)]|=(?![=>])))",
+        ) | originalTextFor(
             ZeroOrMore(
-                # (a run of characters where none of the alternatives below could match but the last, which would parse
-                #  them one at a time, ending right after a character that isn't whitespace, as that would)
-                regex_item(r"(?:(?!lambda\b)[^,)=(\[{:\u03bb!<>])+(?<![" + default_whitespace_chars + "])")
+                # (a run of characters that the last alternative would parse one at a time, ending right after a character
+                #  that isn't whitespace, as that would)
+                regex_item(simple_tfpdef_char + r"+(?<![" + default_whitespace_chars + r"])")
                 # handle anything that could capture comma, rparen, or equals
                 | parens
                 | brackets
