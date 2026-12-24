@@ -6,6 +6,7 @@ import array
 import weakref
 import sys
 import time
+from copy import copy
 
 if TYPE_CHECKING or sys.version_info >= (3, 5):
     from typing import Any
@@ -527,7 +528,6 @@ def copied_attrs_test() -> bool:
     """Test that compositions and tail call optimized functions have what functools.update_wrapper copies from the function that they wrap."""
     import functools
     import inspect
-    from copy import copy
     class Wrapper
     class Callable:
         attr = "of the class"
@@ -1033,7 +1033,6 @@ def match_default_names_test(late_name=1) -> bool:
 
 def lazy_parts_test() -> bool:
     """Test that only the parts of a chain (or of what's being flattened) that are used are evaluated, even when it's copied."""
-    from copy import copy
     evaluated: list = []
     def part(*xs) -> tuple:
         evaluated.append(xs)
@@ -1299,7 +1298,6 @@ data module_data_default(x, module_default=module_default)
 
 def one_arg_partials_test() -> bool:
     """Test every kind of call of partials that only leave out one positional argument, which take a faster path when they're called with just one."""
-    from copy import copy
     def got(*args, **kwargs):
         result = args, sorted(kwargs.items())
         kwargs["changed"] = True  # shouldn't change the partial's keywords
@@ -1562,6 +1560,25 @@ def iter_getitem_fast_paths_test() -> bool:
     assert map(noted, map(noted, [1, 2]))$[1] == 200
     assert map((+), [1, 2, 3], [10, 20])$[1] == 22 == map((+), [1, 2, 3], [10, 20])$[-1]
     assert noted_map$[:2] |> list == [10, 20]
+    return True
+
+
+def safe_call_test() -> bool:
+    """Test that what safe_call returns is just like any other Expected."""
+    def got(*args, **kwargs) = (args, kwargs)
+    got_result = safe_call(got, 1, 2, k=3)
+    assert got_result == Expected(((1, 2), {"k": 3})) and type(got_result) is Expected
+    assert safe_call(got, func=1, f=2).result[1] == {"func": 1, "f": 2}
+    for result in (None, 0, Expected(1), Expected(error=ValueError()), ValueError()):
+        for expected in (safe_call(-> result), safe_call(ident, result)):
+            assert expected.result is result and expected.error is None
+            assert expected and expected == Expected(result) and repr(expected) == repr(Expected(result))
+            assert expected.unwrap() is result
+    assert pickle_round_trip(safe_call(int, "5")) == Expected(5) == copy(safe_call(int, "5"))
+    failed = safe_call(int, "a")
+    assert not failed and failed.result is None and failed.error `isinstance` ValueError
+    assert_raises(-> safe_call((raise), KeyboardInterrupt()), KeyboardInterrupt)
+    assert_raises(-> safe_call(), TypeError)  # type: ignore
     return True
 
 
@@ -3500,7 +3517,6 @@ def primary_test_2_part_4() -> bool:
     assert reversed(iter([1, 2, 3]))[0] == 3  # type: ignore
     assert_raises(-> reversed(iter([1, 2])) |> list, TypeError, err_has="not reversible, so reversed() of it can be indexed and sliced but not iterated over")  # type: ignore
     assert_raises(-> reversed(map(abs, iter([-1, -2]))), TypeError, err_has="use reversed(list(...))")
-    from copy import copy
     filled_groups = groupsof(2, [1, 2, 3], fillvalue=0)
     assert copy(filled_groups) |> list == [(1, 2), (3, 0)] == pickle.loads(pickle.dumps(filled_groups)) |> list
     assert multi_enumerate(["ab", ["c"]]) |> list == [((0,), "ab"), ((1, 0), "c")]
@@ -5157,5 +5173,6 @@ line""", g=-1 if x) = (a, b, c, d, e, f, g)
     assert mapped_sections_test()
     assert fmap_types_test()
     assert iter_getitem_fast_paths_test()
+    assert safe_call_test()
 
     return True

@@ -4637,7 +4637,7 @@ def safe_call(_coconut_f{comma_slash}, *args, **kwargs):
                 return Expected(error=err)
     """
     try:
-        return {_coconut_}Expected(_coconut_f(*args, **kwargs))
+        return _coconut.tuple.__new__({_coconut_}Expected, (_coconut_f(*args, **kwargs), None)){COMMENT.what_Expected_does_for_a_result_but_faster}
     except _coconut.Exception as err:
         return {_coconut_}Expected(error=err)
 class Expected(_coconut.collections.namedtuple("Expected", ("result", "error")), _coconut_shared_builtin{comma_object}):
