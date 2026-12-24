@@ -693,7 +693,6 @@ Note that, when [distributing compiled Coconut code](#publishing-a-library), if 
 People who install a library that's written in Coconut don't need to have Coconut: what's published is the Python that it compiles to, along with a `__coconut__.py` in each top-level package that has the built-ins the code uses. So, publishing one works the same way as for any Python library, except that [`coconut.build_meta`](#coconutbuild_meta), which compiles the code and then builds the library with [setuptools](https://setuptools.pypa.io/), is what builds it. For example, for a library with these files (Coconut and Python files can be mixed):
 ```
 pyproject.toml
-MANIFEST.in
 src/my_library/__init__.coco
 src/my_library/shapes.coco
 src/my_library/helpers.py
@@ -715,15 +714,8 @@ requires-python = ">=3.10"
 target = "3.10"  # the oldest Python in requires-python
 use-mypy-types = true  # so that MyPy can check code that uses the library
 
-[tool.setuptools.exclude-package-data]
-"*" = ["*.coco"]  # only include the compiled code in wheels
-
 [tool.pytest.ini_options]
 addopts = "-p coconut.pytest_plugin"
-```
-and the `MANIFEST.in`, which adds the Coconut code to the source distribution, would be:
-```
-global-include *.coco
 ```
 
 To work on the library, install it and what it takes to test it in a virtual environment, then check its types and run its tests (see [type checking](#type-checking), [`pytest`](#pytest-support), and [`coverage`](#coverage-support)):
@@ -733,7 +725,7 @@ coconut src --pyright
 pytest
 ```
 
-To publish it, run `python -m build` (from the [`build`](https://build.pypa.io/) package) or `uv build`, and upload what that puts in `dist` as you would for any other library, such as with [`twine`](https://twine.readthedocs.io/).
+To publish it, run `python -m build` (from the [`build`](https://build.pypa.io/) package) or `uv build`, and upload what that puts in `dist` as you would for any other library, such as with [`twine`](https://twine.readthedocs.io/). The source distribution has the Coconut code as well as the Python that it compiles to, and the wheel only has the Python.
 
 Some things to keep in mind:
 - **The target.** Code compiled for a target only runs on that version of Python and up, so use the oldest version that the library supports. The default [target](#allowable-targets), `universal`, works everywhere, but on targets below `3`, `help()`, `inspect.signature`, and documentation generators can't see type annotations.
@@ -772,7 +764,7 @@ artifacts = ["*.py"]  # include compiled files even if they're in .gitignore
 
 [tool.hatch.build.hooks.custom]
 ```
-to the `pyproject.toml` (instead of the `[tool.setuptools]` configuration and `MANIFEST.in`), and put this in a `hatch_build.py` next to it:
+to the `pyproject.toml`, and put this in a `hatch_build.py` next to it:
 ```coconut_python
 from hatchling.builders.hooks.plugin.interface import BuildHookInterface
 
@@ -7367,7 +7359,7 @@ Then building the project (as `pip install .` and `python -m build` do) first co
 - **What it warns about** is compiled code whose Coconut source doesn't exist anymore (which would otherwise still be published after its source was renamed or deleted), not finding any Coconut code to compile in a project that has some, and a `target` that's newer than the oldest Python that the project's `requires-python` allows.
 - **What the built package needs.** Since packages are compiled in [package mode](#usage), each one gets its own `__coconut__.py` header, so the built package doesn't need Coconut to be installed to run (though, as with any compiled Coconut code, it does need any [backports](#backports) it uses).
 
-Source distributions include the compiled code, so building a wheel from one doesn't compile anything, but not the Coconut source; to include that too, add `global-include *.coco` to your project's [`MANIFEST.in`](https://setuptools.pypa.io/en/latest/userguide/miscellaneous.html) (which also adds it to wheels, unless you [exclude it from them](#publishing-a-library)). Editable installs (`pip install -e .`) compile the code when they're installed, so after editing it, recompile it (e.g. with `coconut src/my_package`, or `coconut src/my_package --watch` to recompile it whenever it changes) to see the changes.
+Source distributions include both the compiled code and all of the project's Coconut code (including tests, but not what's in hidden folders or virtual environments), and building a wheel from one only compiles it again if that's done with a different version of Coconut. Wheels only include the compiled code. To change either, use your project's [`MANIFEST.in`](https://setuptools.pypa.io/en/latest/userguide/miscellaneous.html), as with any other files: `global-exclude *.coco` leaves the Coconut code out of source distributions too, and `global-include *.coco` adds it to wheels too. Editable installs (`pip install -e .`) compile the code when they're installed, so after editing it, recompile it (e.g. with `coconut src/my_package`, or `coconut src/my_package --watch` to recompile it whenever it changes) to see the changes.
 
 
 ### `coconut.builtins`

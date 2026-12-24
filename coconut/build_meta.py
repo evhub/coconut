@@ -19,7 +19,7 @@ To use it, put this in your pyproject.toml:
 Then building the project (e.g. with pip install . or python -m build) first compiles, in place, the Coconut code in the
 packages and modules that setuptools looks for (see coconut_sources), using the project's [tool.coconut] configuration
 (with the universal target if it doesn't set one), and then builds the project with setuptools.build_meta, which finds
-the compiled packages and modules like any others.
+the compiled packages and modules like any others. Source distributions also get the project's Coconut code.
 """
 
 # -----------------------------------------------------------------------------------------------------------------------
@@ -32,6 +32,7 @@ from coconut.root import *  # NOQA
 
 import os
 import re
+from contextlib import contextmanager
 from fnmatch import fnmatchcase
 
 from setuptools import build_meta as _setuptools_build_meta
@@ -194,6 +195,28 @@ def compile_coconut_sources(project_dir="."):
     return sources
 
 
+@contextmanager
+def coconut_files_in_manifest(included):
+    """Have setuptools' list of the project's files, which source distributions have all of and wheels have the ones in the project's packages
+    of, start with the project's Coconut files if included, or else without them (even if the list from building a source distribution, which
+    setuptools adds to, has them). Either way, the project's MANIFEST.in can then add them or leave them out."""
+    from setuptools.command.egg_info import manifest_maker
+    old_add_defaults = manifest_maker.add_defaults
+
+    def add_defaults(self):
+        """Add the files that are in the list by default to it (which comes before reading MANIFEST.in)."""
+        old_add_defaults(self)
+        self.filelist.files[:] = [path for path in self.filelist.files if os.path.splitext(path)[1] not in code_exts]
+        if included:
+            self.filelist.extend([os.path.normpath(path) for path in coconut_files_in(".")])
+
+    manifest_maker.add_defaults = add_defaults
+    try:
+        yield
+    finally:
+        manifest_maker.add_defaults = old_add_defaults
+
+
 # -----------------------------------------------------------------------------------------------------------------------
 # HOOKS:
 # -----------------------------------------------------------------------------------------------------------------------
@@ -222,14 +245,16 @@ def prepare_metadata_for_build_wheel(metadata_directory, config_settings=None):
 def build_wheel(wheel_directory, config_settings=None, metadata_directory=None):
     """Compile the project's Coconut code, then run setuptools' build_wheel."""
     compile_coconut_sources()
-    return _setuptools_build_meta.build_wheel(wheel_directory, config_settings, metadata_directory)
+    with coconut_files_in_manifest(False):
+        return _setuptools_build_meta.build_wheel(wheel_directory, config_settings, metadata_directory)
 
 
 def build_sdist(sdist_directory, config_settings=None):
     """Compile the project's Coconut code, then run setuptools' build_sdist, so that the source distribution includes
-    the compiled code (which then doesn't have to be compiled again when a wheel is built from it)."""
+    the compiled code (which then usually doesn't have to be compiled again when a wheel is built from it) as well as the Coconut code."""
     compile_coconut_sources()
-    return _setuptools_build_meta.build_sdist(sdist_directory, config_settings)
+    with coconut_files_in_manifest(True):
+        return _setuptools_build_meta.build_sdist(sdist_directory, config_settings)
 
 
 # (editable installs, from PEP 660, are only in newer versions of setuptools)
@@ -248,4 +273,5 @@ if hasattr(_setuptools_build_meta, "build_editable"):
     def build_editable(wheel_directory, config_settings=None, metadata_directory=None):
         """Compile the project's Coconut code, then run setuptools' build_editable."""
         compile_coconut_sources()
-        return _setuptools_build_meta.build_editable(wheel_directory, config_settings, metadata_directory)
+        with coconut_files_in_manifest(False):
+            return _setuptools_build_meta.build_editable(wheel_directory, config_settings, metadata_directory)

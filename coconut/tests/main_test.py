@@ -9607,8 +9607,11 @@ print(sorted(name for _, name, _ in pkgutil.iter_modules(stale_pkg.__path__)))
             sdist_name, = [name for name in os.listdir(out_dir) if name.endswith(".tar.gz")]
             with tarfile.open(os.path.join(out_dir, sdist_name)) as sdist:
                 sdist_files = sdist.getnames()
-            for compiled in compiled_files:
-                assert any(name.endswith("/src/" + compiled.replace(os.sep, "/")) for name in sdist_files), (compiled, sdist_files)
+            # (with the Coconut code too)
+            source_files = [path.replace(os.sep, "/") for path in files if path.endswith(".coco") and not path.startswith(".")]
+            for path in ["src/" + compiled.replace(os.sep, "/") for compiled in compiled_files] + source_files:
+                assert any(name.endswith("/" + path) for name in sdist_files), (path, sdist_files)
+            assert not any(".hidden_pkg" in name for name in sdist_files), sdist_files
 
             # setuptools may not be able to build wheels here at all (e.g. without the wheel package), so only check
             #  ours if it can build one of a Python project
@@ -9627,7 +9630,9 @@ print(sorted(name for _, name, _ in pkgutil.iter_modules(stale_pkg.__path__)))
             wheel_name, = [name for name in os.listdir(out_dir) if name.startswith("bm_pkg-") and name.endswith(".whl")]
             install_dir = os.path.join(proj_dir, "installed")
             with zipfile.ZipFile(os.path.join(out_dir, wheel_name)) as wheel:
-                assert set(compiled.replace(os.sep, "/") for compiled in compiled_files) <= set(wheel.namelist()), wheel.namelist()
+                wheel_files = wheel.namelist()
+                assert set(compiled.replace(os.sep, "/") for compiled in compiled_files) <= set(wheel_files), wheel_files
+                assert not any(name.endswith(".coco") for name in wheel_files), wheel_files
                 wheel.extractall(install_dir)
             # the installed package runs without Coconut
             call_python(
@@ -9637,6 +9642,34 @@ print(sorted(name for _, name, _ in pkgutil.iter_modules(stale_pkg.__path__)))
             )
         finally:
             shutil.rmtree(proj_dir)
+
+    def test_build_meta_manifest(self):
+        try:
+            import setuptools.build_meta  # NOQA
+        except ImportError:
+            return
+        # (setup.cfg rather than pyproject.toml so that older versions of setuptools can read it too)
+        files = {
+            "setup.cfg": "[metadata]\nname = man-pkg\nversion = 0.1.0\n[options]\npackages = man_pkg\ninclude_package_data = True\n",
+            "man_pkg/__init__.coco": "x = 1\n",
+            "tests/test_man.coco": "from man_pkg import x\nassert x == 1\n",
+            "venv/pyvenv.cfg": "",
+            "venv/other.coco": "",
+        }
+        list_sdist = (
+            "import coconut.build_meta, sys, tarfile\n"
+            "with tarfile.open('dist/' + coconut.build_meta.build_sdist('dist')) as sdist:\n"
+            "    print('files: ' + ' '.join(sorted(name.partition('/')[-1] for name in sdist.getnames() if name.endswith('.coco'))))"
+        )
+        for manifest, expected_files in [
+            (None, "man_pkg/__init__.coco tests/test_man.coco"),
+            ("recursive-exclude tests *.coco\n", "man_pkg/__init__.coco"),
+            ("global-exclude *.coco\n", ""),
+        ]:
+            with using_temp_files(dict(files, **({} if manifest is None else {"MANIFEST.in": manifest}))) as proj_dir:
+                stdout, stderr, retcode = call_output([sys.executable, "-c", list_sdist], cwd=proj_dir)
+                assert retcode == 0, (stdout, stderr)
+                assert "files: " + expected_files in "".join(stdout).splitlines(), (manifest, stdout, stderr)
 
     def test_runnable(self):
         run_runnable()
