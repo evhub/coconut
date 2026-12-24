@@ -7507,7 +7507,8 @@ assert not imported, imported
                         "assert 4 == 5\n",
                         "\ntest_plugin_example.coco:5: AssertionError\n",
                         "\n        shapes = [(1, 2), 3]\n>       shapes |> total_area |> print\n\ntest_plugin_example.coco:8: \n",
-                        "\nplugin_helpers.coco:7: in total_area\n    |> sum\n",
+                        # (older Pythons only know that it's in this statement, not which of its lines it's on)
+                        "\nplugin_helpers.coco:7: in total_area\n    |> sum\n" if CPYTHON and sys.version_info >= (3, 8) else ": in total_area\n    |> ",
                         "\nshape = 3\n\n>   def area(shape) = match shape:\nE   ",
                         "MatchError: pattern-matching failed for 'def area(shape) = match shape:' in 3\n\nplugin_helpers.coco:2: MatchError\n",
                         "\nFAILED test_plugin_example.coco::test_fails - ",
