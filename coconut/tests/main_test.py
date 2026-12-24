@@ -5832,6 +5832,43 @@ print("<success>")
             stdout, stderr, retcode = call_output([sys.executable, "-c", code])
             assert retcode == 0 and "<success>" in "".join(stdout), stdout + stderr
 
+    if PY37 and not PY312 and CPYTHON and not WINDOWS:
+        def test_jobs_when_imports_block_threads(self):
+            # on Python 2 and PyPy below 3.10, even looking up a module that's already been imported waits for any import that's in
+            #  progress in another thread, which is what this makes happen on CPython 3 too
+            with using_temp_files({
+                "blocking_pkg/__init__.coco": "x = 1 |> (.+1)\n",
+                "blocking_pkg/mod.coco": "x = 2 |> (.+1)\n",
+                "calls_cmd.py": "import coconut.api\ncoconut.api.cmd('blocking_pkg --force')\n",
+                "blocking_imports.py": """
+import _imp
+import builtins
+import sys
+import coconut.api
+import coconut.command.util
+old_import = builtins.__import__
+def blocking_import(*args, **kwargs):
+    _imp.acquire_lock()
+    _imp.release_lock()
+    return old_import(*args, **kwargs)
+builtins.__import__ = blocking_import
+coconut.command.util.PYPY, coconut.command.util.PY310 = True, False
+if sys.argv[1:] == ["cmd"]:
+    _imp.acquire_lock()  # (Python 2 holds this while running a module that's being imported)
+    try:
+        import calls_cmd
+    finally:
+        _imp.release_lock()
+else:
+    coconut.api.auto_compilation(args=sys.argv[1:])
+import blocking_pkg.mod
+print(blocking_pkg.x, blocking_pkg.mod.x)
+""",
+            }) as temp_dir:
+                for args in ["--jobs", "2"], ["--jobs", "sys", "--no-cache"], ["cmd"]:
+                    stdout, stderr, retcode = call_output([sys.executable, "blocking_imports.py"] + args, cwd=temp_dir, color=False)
+                    assert retcode == 0 and "".join(stdout).splitlines()[-1:] == ["2 3"], (args, stdout, stderr)
+
     if not PY2:
         def test_broken_process_pool(self):
             temp_dir = tempfile.mkdtemp()

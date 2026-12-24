@@ -63,12 +63,14 @@ from coconut.util import (
 from coconut.constants import (
     WINDOWS,
     CPYTHON,
+    PYPY,
     kill_children_max_rounds,
     kill_children_timeout,
     PY26,
     PY32,
     PY34,
     PY37,
+    PY310,
     fixpath,
     base_dir,
     main_prompt,
@@ -334,6 +336,20 @@ def handling_broken_process_pool(get_paths):
                 + (" while compiling " + ("one of " if len(paths) > 1 else "") + ", ".join(paths) if paths else "")
                 + " (if this is due to running out of memory, try re-running with fewer '--jobs'; if this is due to a stack overflow, you may be able to fix by re-running with a larger '--stack-size'; otherwise try disabling multiprocessing with '--jobs 0')"
             )
+
+
+def imports_block_threads():
+    """Whether other threads would have to wait for an import that's in progress (such as one that's running this from an import
+    hook) to do anything that looks up a module, even one that's already been imported. That includes pickling functions and
+    classes, so waiting for something that --jobs does in another thread would then wait forever."""
+    # (Python 3 only makes looking up modules that have already been imported wait on PyPy below 3.10)
+    if PY310 or not (PY2 or PYPY):
+        return False
+    try:
+        import _imp as imp
+    except ImportError:
+        import imp
+    return imp.lock_held()
 
 
 def kill_children():

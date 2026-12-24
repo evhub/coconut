@@ -125,6 +125,7 @@ from coconut.command.util import (
     BrokenProcessPoolException,
     handling_broken_process_pool,
     kill_children,
+    imports_block_threads,
     run_cmd,
     set_mypy_path,
     is_special_dir,
@@ -1234,6 +1235,9 @@ class Command(object):
         if WASM and self.jobs not in (0, 1, None):
             if self.jobs != "sys":
                 logger.warn("got --jobs {jobs} but this platform (WebAssembly) has no processes; disabling --jobs".format(jobs=self.jobs))
+            self.jobs = 0
+        elif self.using_jobs and imports_block_threads():
+            logger.log("disabling --jobs, since this was started by an import")
             self.jobs = 0
         logger.log("Jobs:", self.jobs)
         if profile and self.jobs != 0:
