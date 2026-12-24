@@ -5359,11 +5359,12 @@ class Pair(_coconut_data_fields_Pair[_coconut_typevar_A_0, _coconut_typevar_B_0]
     assert "def __new__(_cls, cls: '_coconut_typevar_T_0', count: 'int', index: '_coconut.typing.Any'):\n            return _coconut.tuple.__new__(_cls)\n" in py35_odd_data, py35_odd_data
     assert "def count(self) -> 'int':  # type: ignore\n            raise _coconut.NotImplementedError()\n" in py35_odd_data, py35_odd_data
     # the class that only type checkers see always has its types in strings, as it needs them to be to refer to the data type itself
+    #  (as does the one used at runtime, but only for the types that do that)
     setup(line_numbers=False, target="3.5", no_wrap=True)
     no_wrap_rec_data = parse("data Rec[T](x: T, rest: Rec[T] | None)\n", "lenient")
     assert "class _coconut_data_fields_Rec(_coconut.typing.Tuple['_coconut_typevar_T_0', '_coconut.typing.Union[Rec[_coconut_typevar_T_0], None]'], _coconut.data_fields, _coconut.typing.Generic[_coconut_typevar_T_0]):" in no_wrap_rec_data, no_wrap_rec_data
     assert "def rest(self) -> '_coconut.typing.Union[Rec[_coconut_typevar_T_0], None]':" in no_wrap_rec_data, no_wrap_rec_data
-    assert """class _coconut_data_fields_Rec(_coconut.typing.NamedTuple("Rec", [("x", _coconut_typevar_T_0), ("rest", _coconut.typing.Union[Rec[_coconut_typevar_T_0], None])]), _coconut.typing.Generic[_coconut_typevar_T_0]):""" in no_wrap_rec_data, no_wrap_rec_data
+    assert """class _coconut_data_fields_Rec(_coconut.typing.NamedTuple("Rec", [("x", _coconut_typevar_T_0), ("rest", '_coconut.typing.Union[Rec[_coconut_typevar_T_0], None]')]), _coconut.typing.Generic[_coconut_typevar_T_0]):""" in no_wrap_rec_data, no_wrap_rec_data
     # the same goes for every other target, with native type parameters from 3.12, where the class used at runtime
     #  is a NamedTuple class
     setup(line_numbers=False, target="3.8")
@@ -11174,6 +11175,44 @@ def make():
             ):
                 assert dict(cls.__annotations__) == expected, (later_target, cls, cls.__annotations__)
                 assert typing.get_type_hints(cls) == expected, (later_target, cls, typing.get_type_hints(cls))
+        # with --no-wrap, field types that use the data type that they're in or a later variant of its union, which don't exist yet,
+        #  are strings below Python 3.14, where the other types are evaluated right away
+        for eager_target in (None, "3.7", "3.12", "sys"):
+            if eager_target == "3.12" and sys.version_info < (3, 12):
+                continue
+            setup(line_numbers=False, target=eager_target, no_wrap=True)
+            eager_vars: dict = {"__name__": "eager_mod"}
+            eager_code = parse("""
+data Node(val: int, next: Node?, *nodes: Node)
+data Gen[T](x: T, next: Gen[T]?)
+union Tree:
+    data Leaf(fork: Fork?, up: Tree)
+    union Inner:
+        data Fork(left: Leaf, inner: Inner, last: (Last; int))
+    data Last(*trees: Tree)
+class A:
+    data Nested(val: int, next: Nested?)
+def make():
+    data Local(val: int, next: Local?)
+    return Local
+Local = make()
+            """, "exec")
+            exec(compile(eager_code, "<eager>", "exec", dont_inherit=True), eager_vars)
+            Node, Gen, Tree, Leaf, Inner, Fork, Last, A, Local = [eager_vars[name] for name in "Node Gen Tree Leaf Inner Fork Last A Local".split()]
+            Nested = A.Nested
+            T = Gen.__parameters__[0]
+            hints = typing.get_type_hints$(?, eager_vars)
+            assert hints(Node) == {"val": int, "next": typing.Optional[Node], "nodes": typing.Tuple[Node, ...]}, (eager_target, hints(Node))
+            # (Python 3.12.3 and earlier 3.12s don't look type parameters up in the class)
+            gen_hints = typing.get_type_hints(Gen, eager_vars, {"T": T})
+            assert gen_hints == {"x": T, "next": typing.Optional[Gen[T]]}, (eager_target, gen_hints)
+            assert hints(Leaf) == {"fork": typing.Optional[Fork], "up": Tree}, (eager_target, hints(Leaf))
+            assert hints(Fork) == {"left": Leaf, "inner": Inner, "last": typing.Tuple[Last, int]}, (eager_target, hints(Fork))
+            assert hints(Last) == {"trees": typing.Tuple[Tree, ...]}, (eager_target, hints(Last))
+            assert hints(Nested) == {"val": int, "next": typing.Optional[Nested]}, (eager_target, hints(Nested))
+            assert Leaf.__annotations__["up"] is Tree and Fork.__annotations__["left"] is Leaf, eager_target
+            assert Local.__annotations__["val"] is int, eager_target
+            assert Node(1, Node(2, None)).next.val == 2 == Local(1, Local(2, None)).next.val, eager_target
     # tail calls after a type that's evaluated later aren't turned into a loop, which would change what the type evaluates to
     setup(line_numbers=False, target="3.12")
     for target in ("3.11", "3.12"):

@@ -10213,6 +10213,9 @@ if not TYPE_CHECKING:
         runtime_def = [name, " = ", base_name, endline]
         if self.no_wrap:
             out += ["if not TYPE_CHECKING:", endline, openindent] + runtime_def + [closeindent]
+        # (the names of the variants of the outermost union, including the unions in it, that don't exist yet)
+        undefined_names = set(self.union_leaf_variant_names(info, include_unions=True)) if outer is None else outer["undefined_names"]
+        undefined_names.discard(name)
 
         # variants, which inherit from the base class, which comes first in their bases, such that the with: block in it replaces
         #  the methods that data variants would otherwise get from their fields' tuple class and generate themselves (which they
@@ -10255,7 +10258,7 @@ if not TYPE_CHECKING:
                 first_bases, last_bases = add_from_bases(variant_bases, variant_loc, variant_decorators, variant_name)
                 variant_inherit = ", ".join(first_bases + last_bases)
                 variant_paramdefs = params["paramdefs"] if self.native_type_params else ()
-                variant_of = (base, shared_code, info["kind"] + " variant", union_class["variant_classes"][variant_name])
+                variant_of = (base, shared_code, info["kind"] + " variant", union_class["variant_classes"][variant_name], undefined_names)
                 if variant_kind == "data":
                     variant_def = self.make_datadef(original, variant_loc, [
                         variant_decorators,
@@ -10267,6 +10270,7 @@ if not TYPE_CHECKING:
                     ], generic_args=params["args"], variant_of=variant_of)
                 else:
                     variant_def = self.make_match_data_variant(original, variant_loc, variant, variant_paramdefs, variant_inherit, variant_of)
+                undefined_names.discard(variant_name)
             elif variant_kind == "class":
                 variant_decorators, variant_name, _, classlist_toks, body = variant
                 variant_names.append(variant_name)
@@ -10280,6 +10284,7 @@ if not TYPE_CHECKING:
                     body,
                     variant_of=(base, from_bases, partial(add_from_bases, variant_loc=variant_loc, variant_decorators=variant_decorators, variant_name=variant_name)),
                 )
+                undefined_names.discard(variant_name)
             else:
                 internal_assert(variant_kind == "union", "invalid union variant kind", variant_kind)
                 # (every line before the body of a union's base class already has its line number)
@@ -10291,6 +10296,7 @@ if not TYPE_CHECKING:
                     "name": name,
                     "from_bases": from_bases,
                     "shared_code": shared_code,
+                    "undefined_names": undefined_names,
                 })
                 variant_names += nested_variant_names
             # (with decorators, every line before the variant's body already has its line number)
@@ -10385,12 +10391,15 @@ if not TYPE_CHECKING:
             defaults_def += ops_base_def
         return self.assemble_data(original, loc, decorators, name, namedtuple_call, inherit, extra_stmts, stmts, fields, paramdefs, fields_def=defaults_def, variant_of=variant_of, field_types=field_types)
 
-    def union_leaf_variant_names(self, info):
-        """Get the names of the variants of the union that info describes that aren't unions, including those of the unions in it."""
+    def union_leaf_variant_names(self, info, include_unions=False):
+        """Get the names of the variants of the union that info describes that aren't unions, including those of the unions in it
+        (and, with include_unions, the names of those unions)."""
         out = []
         for variant_kind, _, variant in info["variants"]:
             if variant_kind == "union":
-                out += self.union_leaf_variant_names(variant)
+                if include_unions:
+                    out.append(variant["name"])
+                out += self.union_leaf_variant_names(variant, include_unions)
             else:
                 out.append(variant[1])
         return out
@@ -10564,7 +10573,8 @@ if not TYPE_CHECKING:
         (by default, those of its own type parameters), which its fields' types can refer to.
 
         variant_of is, for a union variant (which is made in the handler for its union), (the base class of the variants, the
-        code of the union's with: block, what kind of variant it is for messages, its class parsing context)."""
+        code of the union's with: block, what kind of variant it is for messages, its class parsing context, the names of the
+        variants of the outermost union that don't exist yet)."""
         if len(tokens) == 5:
             decorators, name, paramdefs, original_args, stmts = tokens
             inherit = None
@@ -10586,6 +10596,9 @@ if not TYPE_CHECKING:
         runtime_types = {}  # (and in code that type checkers don't see)
         # what's before the names of the class body that the data type is directly in, if any
         name_prefix = (self.current_parsing_context("class") if variant_of is None else variant_of[3])["name_prefix"]
+        # (the names that types can use even with --no-wrap, though what they're for doesn't exist yet: this data type and, for a
+        #  union variant, those after it)
+        undefined_names = {name} | (variant_of[4] if variant_of is not None else set())
         arg_defaults = {}  # arg position to default for arg
         default_exprs = {}  # arg position to code of default for arg
         for i, arg in enumerate(original_args):
@@ -10639,14 +10652,14 @@ if not TYPE_CHECKING:
                     req_args += 1
                 base_args.append(argname)
             if typedef:
-                typedef = self.place_protocols(typedef, part="fields")
-                types[i] = "_coconut.typing.Tuple[" + typedef + ", ...]" if star else typedef
-                header_typedef = typedef
-                typedef = self.type_in_data_body(original, typedef, name_prefix)
-                runtime_types[i] = self.type_in_data_body(original, types[i], name_prefix, for_runtime=True)
-                body_types[i] = self.type_in_data_body(original, types[i], name_prefix)
+                elem_typedef = self.place_protocols(typedef, part="fields")
+                field_typedef = "_coconut.typing.Tuple[" + elem_typedef + ", ...]" if star else elem_typedef
+                types[i] = self.wrap_typedef_using(field_typedef, undefined_names)
+                runtime_types[i] = self.type_in_data_body(original, field_typedef, name_prefix, undefined_names, for_runtime=True)
+                body_types[i] = self.type_in_data_body(original, field_typedef, name_prefix, undefined_names)
+                typedef = self.type_in_data_body(original, elem_typedef, name_prefix, undefined_names)
                 if star:
-                    starred_typedefs = (header_typedef, typedef)
+                    starred_typedefs = (self.wrap_typedef_using(elem_typedef, undefined_names), typedef)
             all_args.append((("*" if star else "") + argname, typedef))
 
         self.note_data_fields(name, original_args)
@@ -10904,7 +10917,16 @@ if not TYPE_CHECKING:
                 depth += ind_change(aft_ind)
         return cls_context["possible_types"]
 
-    def type_in_data_body(self, original, typedef, name_prefix, for_runtime=False):
+    def wrap_typedef_using(self, typedef, undefined_names):
+        """If --no-wrap would evaluate the given type right away, but it uses any of the given names, for which that's before what
+        they're for exists, wrap it in a string, as Python 3.13 and earlier would need it to be."""
+        if not self.no_wrap or undefined_names.isdisjoint(self.type_name_regex.findall(typedef)):
+            return typedef
+        # (any code that it needs goes before the data type)
+        reformatted_typedef, _, _ = self.reformat_without_adding_code_before(typedef, ignore_errors=False)
+        return self.wrap_annotation_str(reformatted_typedef)
+
+    def type_in_data_body(self, original, typedef, name_prefix, undefined_names, for_runtime=False):
         """Get what the given type of a field of the data type that's being defined is in the bodies of the classes that we make
         for it, rather than in its header.
 
@@ -10913,9 +10935,9 @@ if not TYPE_CHECKING:
         but no body of a class in that body can, so they're looked up in that class instead, which has to be in a string
         wherever the type is evaluated right away, when that class doesn't exist yet.
 
-        for_runtime is for code that type checkers don't see, which needs the names that Python mangles private names to."""
+        undefined_names is as for wrap_typedef_using, and for_runtime is for code that type checkers don't see, which needs the names that Python mangles private names to."""
         if not name_prefix or is_private_name(name_prefix.split(".", 1)[0]):
-            return typedef
+            return self.wrap_typedef_using(typedef, undefined_names)
         class_scope = self.current_parsing_context("scope")["parent"]
         type_params = self.current_parsing_context("typevars")["own_type_params"]
 
@@ -10933,11 +10955,7 @@ if not TYPE_CHECKING:
             return mangled_private_attrs(name_prefix + name) if for_runtime else name_prefix + name
 
         body_typedef = self.type_name_regex.sub(in_data_body, typedef)
-        if body_typedef != typedef and self.no_wrap:
-            # (any code that it needs goes before the header)
-            reformatted_typedef, _, _ = self.reformat_without_adding_code_before(body_typedef, ignore_errors=False)
-            body_typedef = self.wrap_annotation_str(reformatted_typedef)
-        return body_typedef
+        return self.wrap_typedef_using(body_typedef, undefined_names if body_typedef == typedef else {name_prefix.split(".", 1)[0]})
 
     def data_in_class_body(self):
         """Determine whether the data type that's being defined is directly in the body of another class."""
@@ -11958,9 +11976,10 @@ if not TYPE_CHECKING:
         own_methods = self.data_field_annotations(field_names, field_types)
         # (inside of a function or class, though, that class has them in strings with names that nothing outside of it can see)
         if (self.parsing_context["func"] or cls_context["name_prefix"]) and any(
-            name != "_coconut" and name not in all_builtins
+            strwrapper in field_type if self.no_wrap else not all_builtins.issuperset(
+                name for name in self.type_name_regex.findall(field_type) if name != "_coconut"
+            )
             for field_type in field_types if field_type
-            for name in self.type_name_regex.findall(field_type)
         ):
             own_methods.append("_coconut_data_hide_base_types = _coconut.data_hide_base_types()")
         # (namedtuple's _make, _replace, and _asdict go through its __len__ and __iter__, which it can define, as does its
