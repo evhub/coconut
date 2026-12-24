@@ -4089,6 +4089,41 @@ bad13 = K(1)  # ERR
 #  return types in their type(...) signatures mean what they would on the same kind of def, so type checkers see what
 #  awaiting, iterating, or asynchronously iterating them gives; "# ERR" lines should get errors from both type checkers,
 #  including the case defs whose signatures' return types aren't what a generator or async generator returns)
+# (type checkers see each of these names as only what this defines, except for the ones that it also uses as the built-ins)
+redefined_builtins_snip = r'''
+from itertools import \count, \cycle as \cycle
+try:
+    from functools import \reduce
+except ImportError:
+    pass
+
+def \flatten(xs) = [y for x in xs for y in x]
+def \scan(tree) = scan(tree[0]) + 1 if tree else 0
+class \multiset:
+    size: int = 1
+\consume = 0
+consume += 1
+for \ident in range(3):
+    pass
+
+def params(xs, call, tee=1) = (xs |> map$(-> _ + call) |> list, tee)
+squares = [lift ** 2 for lift in range(3)]
+class Attrs:
+    const = 3
+    def flip(self) = self.const
+all_equal = \all_equal
+total = windowsof * 2 where:
+    windowsof = 5
+
+counter: count[int] = count()
+assert (next(counter), next(counter)) == (0, 1)
+assert (flatten([[1], [2]]), scan([[]]), multiset().size, consume, ident) == ([1, 2], 1, 1, 1, 2)
+assert (reduce((+), [1, 2]), next(cycle("ab"))) == (3, "a")
+assert (params([1], 2), squares, Attrs().flip(), total) == (([3], 1), [0, 1, 4], 3, 10)
+assert all_equal([1, 1]) and windowsof(2, [1, 2, 3]) |> list == [(1, 2), (2, 3)]
+assert (call((+), 1, 2), tee([1])[0] |> list, const(3)(4), flip((-))(1, 2)) == (3, [1], 3, 1)
+'''
+
 case_def_keywords_snip = '''
 from typing import AsyncIterator, Generator, Iterator, List
 
@@ -7074,6 +7109,23 @@ print("<success>")
                         assert error_lines == expected_error_lines, (target_args, checker_args, error_lines, expected_error_lines, output)
             finally:
                 shutil.rmtree(case_def_keywords_dir)
+
+        def test_redefined_builtins_type_check(self):
+            redefined_dir = tempfile.mkdtemp()
+            try:
+                redefined_coco = os.path.join(redefined_dir, "redefined_test.coco")
+                with open(redefined_coco, "w") as redefined_file:
+                    redefined_file.write(redefined_builtins_snip)
+                for target_args in (["--target", "3.9"], ["--target", "sys"], ["--target", "sys", "--standalone"]):
+                    for checker_args in (["--pyright"], ["--mypy", "--cache-dir", os.path.join(redefined_dir, ".mypy_cache")]):
+                        stdout, stderr, retcode = call_output(
+                            ["coconut", redefined_coco, "--force", "--no-cache", "--run"] + target_args + checker_args,
+                            color=False,
+                        )
+                        output = "".join(stdout + stderr)
+                        assert retcode == 0 and "error:" not in output and "warning:" not in output, (target_args, checker_args, output)
+            finally:
+                shutil.rmtree(redefined_dir)
 
         def test_data_ops_type_check(self):
             data_ops_dir = tempfile.mkdtemp()

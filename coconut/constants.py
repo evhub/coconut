@@ -1504,6 +1504,29 @@ coconut_exceptions = (
     "CoconutWarning",
 )
 
+# the names besides those that start with _coconut that type checkers see the header's import * as importing, which are all of
+#  the public ones in __coconut__/__init__.pyi (which header_test.py checks)
+type_checked_builtins = tuple(
+    name for name in coconut_specific_builtins
+    if name not in ("breakpoint", "help", "py_raw_input", "py_xrange", "reveal_type", "reveal_locals") and not name.startswith("_")
+) + coconut_exceptions + (
+    "MYPY",
+    "enumerate",
+    "filter",
+    "map",
+    "max",
+    "min",
+    "reversed",
+    "zip",
+    # deprecated:
+    "concurrent_map",
+    "datamaker",
+    "of",
+    "parallel_map",
+    "prepattern",
+    "recursive_iterator",
+)
+
 highlight_builtins = coconut_specific_builtins + interp_only_builtins + python_builtins
 highlight_exceptions = coconut_exceptions + python_exceptions
 all_builtins = frozenset(

@@ -138,6 +138,7 @@ from coconut.constants import (
     reserved_command_symbols,
     streamline_grammar_for_len,
     all_builtins,
+    type_checked_builtins,
     highlight_exceptions,
     pure_mutation_ok_methods,
     unshadow_checked_builtins,
@@ -2721,7 +2722,7 @@ class Compiler(Grammar, CompilerSettings):
             logger.log_tag("before post-processing", result, multiline=True)
         return self.apply_procs(self.postprocs, result, **kwargs)
 
-    def getheader(self, which, use_hash=None, polish=True):
+    def getheader(self, which, use_hash=None, polish=True, redefined_builtins=()):
         """Get a formatted header."""
         header = getheader(
             which,
@@ -2730,6 +2731,7 @@ class Compiler(Grammar, CompilerSettings):
             no_tco=self.no_tco,
             strict=self.strict,
             no_wrap=self.no_wrap,
+            redefined_builtins=redefined_builtins,
         )
         if polish:
             header = self.polish(header)
@@ -3274,6 +3276,27 @@ class Compiler(Grammar, CompilerSettings):
                 elif include_escaped:
                     import_locs.add(name_loc - 1)
         return import_locs
+
+    def_or_import_regex = lazy_compile_regex(r"(?:(?!addpattern\b)\w+[ \t]+)*def\b|import\b|from\b")
+
+    def get_redefined_builtins(self, original):
+        """Get the built-ins that the header imports that the module redefines before it uses them, if it uses them at all."""
+        redefined = []
+        for name in type_checked_builtins:
+            info = self.name_info.get(name)
+            if info is None or name in ("TYPE_CHECKING", "MYPY"):
+                continue
+            # (names are also recorded as assigned where the parser tried them as, e.g., the names of parameters)
+            assign_locs = info["module_assigned"] - info["referenced"]
+            if not assign_locs:
+                continue
+            first_loc = min(assign_locs)
+            stmt = strip_line(original[original.rfind("\n", 0, first_loc) + 1:])
+            # (a function's own name in it is the function, but 'count = count()' uses the built-in)
+            uses_same_line = self.def_or_import_regex.match(stmt) is None
+            if not any(loc < first_loc or uses_same_line and same_line(original, first_loc, loc) for loc in info["referenced"]):
+                redefined.append(name)
+        return redefined
 
     def is_reassigned_import(self, original, name):
         """Whether name, which is imported, is also assigned to by something other than an import (or by one that escapes it,
@@ -4278,7 +4301,7 @@ class Compiler(Grammar, CompilerSettings):
                                 parsed = parse(parser, pre_procd, inner=False)
                             # (before the scope's callbacks run, which are for checks that need every name to be known)
                             self.done_parsing = True
-                        out = self.post(parsed, keep_state=keep_state, **postargs)
+                        out = self.post(parsed, keep_state=keep_state, redefined_builtins=self.get_redefined_builtins(pre_procd), **postargs)
                     except ParseBaseException as err:
                         raise self.make_parse_err(err)
                     except CoconutDeferredSyntaxError as err:
@@ -7583,7 +7606,7 @@ if TYPE_CHECKING:
 
         return "".join(out)
 
-    def header_proc(self, inputstring, header="file", initial="initial", use_hash=None, **kwargs):
+    def header_proc(self, inputstring, header="file", initial="initial", use_hash=None, redefined_builtins=(), **kwargs):
         """Add the header."""
         pre_header = self.getheader(initial, use_hash=use_hash, polish=False)
         source = self.header_source_path or self.filename
@@ -7593,7 +7616,7 @@ if TYPE_CHECKING:
                 generated_file_from_source_comment.format(source=source),
                 1,
             )
-        main_header = self.getheader(header, polish=False)
+        main_header = self.getheader(header, polish=False, redefined_builtins=redefined_builtins)
         if self.minify:
             main_header = minify_header(main_header)
         # (the classes type checkers see anonymous namedtuples as, and the globals that they see tail-recursive methods store

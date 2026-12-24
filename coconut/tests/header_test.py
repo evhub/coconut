@@ -41,6 +41,7 @@ from coconut.constants import (
     specific_targets,
     base_dir,
     base_stub_dir,
+    type_checked_builtins,
 )
 from coconut.compiler.header import getheader
 
@@ -164,6 +165,34 @@ def read_stub(*path):
     """Read the stub file at the given path under Coconut's base stub directory."""
     with open(os.path.join(base_stub_dir, *path)) as stub_file:
         return stub_file.read()
+
+
+def public_stub_names(statements):
+    """Get the public names that the given statements from a stub define for Python 3."""
+    names = set()
+    for statement in statements:
+        if isinstance(statement, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            names.add(statement.name)
+        elif isinstance(statement, ast.Assign):
+            names.update(target.id for target in statement.targets)
+        elif isinstance(statement, ast.AnnAssign):
+            names.add(statement.target.id)
+        elif isinstance(statement, (ast.Import, ast.ImportFrom)):
+            names.update(alias.name for alias in statement.names if alias.name == alias.asname)
+        elif isinstance(statement, ast.If):
+            for branch in python_3_branches(statement):
+                names.update(public_stub_names(branch))
+    return set(name for name in names if not name.startswith("_"))
+
+
+def python_3_branches(if_statement):
+    """Get the blocks of an if statement from a stub that can run on Python 3."""
+    test = ast.dump(if_statement.test)
+    if "version_info" not in test:
+        return [if_statement.body, if_statement.orelse]
+    # (newer than any version that a stub could check for)
+    namespace = {"sys": collections.namedtuple("sys", ["version_info"])((3, 99))}
+    return [if_statement.body if eval(compile(ast.Expression(if_statement.test), "<stub>", "eval"), namespace) else if_statement.orelse]
 
 
 def names_imported_from_coconut(header):
@@ -344,6 +373,26 @@ class TestHeader(unittest.TestCase):
                 assert not not_declared, (
                     "the 'sys' header for target {target!r} (no_tco={no_tco}) imports these names that __coconut__/__init__.pyi doesn't declare: {names}"
                 ).format(target=target, no_tco=no_tco, names=not_declared)
+
+    # (the stub's syntax is too new for older Pythons)
+    @unittest.skipIf(sys.version_info < (3, 8), "can't parse the stub before Python 3.8")
+    def test_type_checked_builtins(self):
+        """Check that the header of a file that redefines some of the built-ins imports all of the others for type checkers."""
+        in_stub = public_stub_names(ast.parse(read_stub("__coconut__", "__init__.pyi")).body)
+        assert in_stub == set(type_checked_builtins), in_stub ^ set(type_checked_builtins)
+        assert len(type_checked_builtins) == len(in_stub), type_checked_builtins
+
+        def shown_builtins(which, **kwargs):
+            """Get the built-ins that type checkers see the given kind of header as importing."""
+            header = getheader(which, use_hash=None, target="", no_tco=False, strict=False, no_wrap=False, **kwargs)
+            return [
+                alias.name for statement in shown_to_type_checkers(ast.parse(header).body)
+                if isinstance(statement, ast.ImportFrom) and statement.module.endswith("__coconut__")
+                for alias in statement.names if not alias.name.startswith("_")
+            ]
+        for which in ("package:0", "sys", "file"):
+            assert shown_builtins(which) == ["*"], which
+            assert set(shown_builtins(which, redefined_builtins=["count", "map"])) == in_stub - {"count", "map"}, which
 
     def test_type_checkers_only_see_imports(self):
         """Check that type checkers don't have to check anything but imports in the headers of compiled files, which they'd do
