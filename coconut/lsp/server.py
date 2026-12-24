@@ -31,6 +31,7 @@ from collections import OrderedDict
 
 from coconut.lsp import docs
 from coconut.lsp.compiler import DEFAULT_SETTINGS, SEVERITY_ERROR, coconut_install_info, first_error_line, make_range, project_settings, repair_source
+from coconut.lsp.hints import HintFinder
 from coconut.lsp.intel import ANALYSIS_LOCK, Analyzer, coconut_source_for, jedi_available
 from coconut.lsp.protocol import (
     INVALID_PARAMS,
@@ -44,7 +45,7 @@ from coconut.lsp.protocol import (
     stdio_connection,
 )
 from coconut.lsp.resolve import Cancelled, Files
-from coconut.lsp.semantic import TOKEN_MODIFIERS, TOKEN_TYPES, Highlighter, encode_tokens, merged_tokens, token_edits
+from coconut.lsp.semantic import TOKEN_MODIFIERS, TOKEN_TYPES, Highlighter, encode_tokens, merged_marks, token_edits
 from coconut.lsp.sourcemap import CompiledDocument, LineDiff, word_at
 from coconut.lsp.symbols import WorkspaceIndex, document_symbols, flatten_symbols
 from coconut.lsp.overlay import Overlay
@@ -100,9 +101,9 @@ class Document(object):
         self.compiled_event = threading.Event()
         self.mypy_diagnostics = []
         self.mypy_source = None  # the text mypy_diagnostics were computed for
-        self.good_tokens = None  # the last text that compiled that semantic tokens were found for, and what they were
+        self.good_marks = {}  # for semanticTokens and inlayHint, the last text that compiled that they were found for, and what they were
         self.sent_tokens = ("", ())  # the id of the last semantic tokens that were sent, and what they were
-        self.has_other_tokens = False  # whether they'd be different if the text compiles
+        self.outdated_marks = set()  # which of them would be different if the text compiles
 
 
 class CoconutLanguageServer(object):
@@ -135,7 +136,7 @@ class CoconutLanguageServer(object):
         self.mypy_thread.daemon = True
         self.reported_no_mypy = set()  # the type checkers we've told the user aren't installed
         self.utf32 = False  # whether the client accepted UTF-32 (code point) positions
-        self.refreshes_tokens = False  # whether the client can be told to ask for semantic tokens again
+        self.refreshes = set()  # which of semanticTokens and inlayHint the client can be told to ask for again
         self.token_cache = {}  # what's been found out about other files for semantic tokens
         self.initialized_event = threading.Event()
         self.handlers = {
@@ -166,6 +167,7 @@ class CoconutLanguageServer(object):
             "textDocument/prepareRename": self.on_prepare_rename,
             "textDocument/rename": self.on_rename,
             "textDocument/codeAction": self.on_code_action,
+            "textDocument/inlayHint": self.on_inlay_hint,
             "textDocument/semanticTokens/full": self.on_semantic_tokens,
             "textDocument/semanticTokens/full/delta": self.on_semantic_tokens,
             "textDocument/formatting": self.on_formatting,
@@ -269,7 +271,10 @@ class CoconutLanguageServer(object):
         capabilities = params.get("capabilities") or {}
         encodings = (capabilities.get("general") or {}).get("positionEncodings") or []
         self.utf32 = "utf-32" in encodings
-        self.refreshes_tokens = bool(((capabilities.get("workspace") or {}).get("semanticTokens") or {}).get("refreshSupport"))
+        self.refreshes = set(
+            name for name in ("semanticTokens", "inlayHint")
+            if ((capabilities.get("workspace") or {}).get(name) or {}).get("refreshSupport")
+        )
         return {
             "capabilities": {
                 "positionEncoding": "utf-32" if self.utf32 else "utf-16",
@@ -287,6 +292,7 @@ class CoconutLanguageServer(object):
                 "workspaceSymbolProvider": True,
                 "renameProvider": {"prepareProvider": True},
                 "codeActionProvider": {"codeActionKinds": ["quickfix", "refactor.rewrite", "source.fixAll"]},
+                "inlayHintProvider": True,
                 "semanticTokensProvider": {
                     "legend": {"tokenTypes": list(TOKEN_TYPES), "tokenModifiers": list(TOKEN_MODIFIERS)},
                     "full": {"delta": True},
@@ -494,9 +500,10 @@ class CoconutLanguageServer(object):
         if current:
             self.publish(doc)
             self.conn.notify("coconut/compiled", {"uri": doc.uri, "version": version, "success": result.get("compiled") is not None})
-            if doc.has_other_tokens and doc.good_version == version and self.refreshes_tokens:
-                doc.has_other_tokens = False
-                self.conn.request("workspace/semanticTokens/refresh")
+            if doc.good_version == version:
+                for name in sorted(self.refreshes & doc.outdated_marks):
+                    self.conn.request("workspace/" + name + "/refresh")
+                doc.outdated_marks = set()
         if jedi_available() and good_compiled is not None:
             try:
                 self.overlay.prepare(doc.path, text, self.roots)
@@ -820,18 +827,36 @@ class CoconutLanguageServer(object):
             results.append(info)
         return results
 
+    def stable_marks(self, doc, name, found, is_partial=False):
+        """What to show on the lines of a document (as tuples that start with their line), given what was found for its current text.
+        If that doesn't compile (or hasn't yet), it's what was there when it last did for the lines that haven't changed since."""
+        marks = found
+        if doc.good is not None and doc.good.source == doc.text:
+            doc.good_marks[name] = doc.text, found
+        elif name in doc.good_marks:
+            marks = merged_marks(doc.good_marks[name][0], doc.good_marks[name][1], doc.text, found)
+        if marks != found or is_partial:
+            doc.outdated_marks.add(name)
+        else:
+            doc.outdated_marks.discard(name)
+        return marks
+
+    def on_inlay_hint(self, params):
+        doc = self.get_doc(params)
+        first, last = params["range"]["start"]["line"], params["range"]["end"]["line"]
+        resolver = self.analyzer(doc, wait=False).resolver()
+        hints = self.stable_marks(doc, "inlayHint", HintFinder(resolver, doc.path).hints(), resolver.out_of_time())
+        return [
+            {"position": {"line": line, "character": col}, "label": text, "kind": 1}
+            for line, col, text in hints if first <= line <= last
+        ]
+
     def on_semantic_tokens(self, params):
         doc = self.get_doc(params)
         analyzer = self.analyzer(doc, wait=False)
-        text = doc.text
         highlighter = Highlighter(analyzer.resolver(), doc.path, self.token_cache)
-        tokens = found = highlighter.tokens()
-        if doc.good is not None and doc.good.source == text:
-            doc.good_tokens = text, found
-        elif doc.good_tokens is not None:
-            tokens = merged_tokens(doc.good_tokens[0], doc.good_tokens[1], text, found)
-        doc.has_other_tokens = tokens != found or highlighter.is_partial
-        data = encode_tokens(tokens, text, not self.utf32)
+        tokens = self.stable_marks(doc, "semanticTokens", highlighter.tokens(), highlighter.is_partial)
+        data = encode_tokens(tokens, doc.text, not self.utf32)
         last_id, last_data = doc.sent_tokens
         result_id = str(int(last_id or 0) + 1)
         doc.sent_tokens = result_id, data

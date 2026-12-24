@@ -352,15 +352,16 @@ def changed_lines(old, new):
     return start, len(old) - end, len(new) - end
 
 
-def merged_tokens(old_text, old_tokens, new_text, new_tokens):
-    """The tokens of a file that doesn't compile (or hasn't yet), given those from when it last did, which are used for the lines that
-    haven't changed since then (as something that's only halfway written can make everything after it look like something else)."""
+def merged_marks(old_text, old_marks, new_text, new_marks):
+    """What to show in a file that doesn't compile (or hasn't yet), as tuples that start with their line, given what there was when it
+    last did, which is used for the lines that haven't changed since then (as something that's only halfway written can make
+    everything after it look like something else)."""
     start, old_end, new_end = changed_lines(old_text.split("\n"), new_text.split("\n"))
     shift = new_end - old_end
     return (
-        [token for token in old_tokens if token[0] < start]
-        + [token for token in new_tokens if start <= token[0] < new_end]
-        + [(token[0] + shift,) + token[1:] for token in old_tokens if token[0] >= old_end]
+        [mark for mark in old_marks if mark[0] < start]
+        + [mark for mark in new_marks if start <= mark[0] < new_end]
+        + [(mark[0] + shift,) + mark[1:] for mark in old_marks if mark[0] >= old_end]
     )
 
 

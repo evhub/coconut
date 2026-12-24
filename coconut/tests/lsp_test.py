@@ -2462,6 +2462,160 @@ def test_semantic_tokens_in_tests():
     assert count > 50000
 
 
+# (each inlay hint is in angle quotes)
+HINTED = """
+from typing import Any, Callable, Dict, List, Literal, Optional, Tuple, TypeVar
+from hinted_types import Shape, Circle, Rect, Poly, Pair, Leaf, load, make
+
+K = TypeVar("K")
+
+def area(shape: Shape) -> float = match shape:
+    case Circle(center«: Point», r«: float») = 3 * r * r
+    case Rect(_, corner=(x«: int», y«: int»)) = x * y
+    case Poly(first«: Point», *rest) as poly = 0
+
+# (what's obvious, or isn't known)
+one = 1
+circle = Circle(None, 1)
+unknown = undefined(1)
+leaf = Leaf(1)
+for i in range(10):
+    print(i)
+
+found«: Shape?» = load("a")
+size«: float» = load("a") |> area
+part = area$(circle)
+name«: str», sizes«: int[]» = make(1)
+total«: int» = sizes[0]
+some«: int[]» = sizes[1:]
+squares = [n * n for n«: int» in sizes]
+
+def get(key: str, table: Dict[str, List[float]], maybe: Optional[int], shape: Shape):
+    row«: List[float]» = table[key]
+    center = shape.center
+    if maybe is not None:
+        known = maybe
+    if (cell«: float» := row[0]) > 1:
+        print(cell)
+    match shape:
+        case Circle() as other:
+            again = other
+    return row[0]
+
+def longest(xs: str[])« -> str» = pick(xs)
+def pick(xs: str[]) -> str = max(xs, key=len)
+def both(x) = x, x
+def boxed(x)« -> Circle» = Circle(x, 1)
+
+# (type parameters only mean something where they are)
+def first[T](xs: T[]) -> T = xs[0]
+def swap[A, B](pair: (A; B)) -> (B; A) = match pair:
+    case (a«: A», b«: B») = (b, a)
+def of_pair(pair) = match pair:
+    case Pair(a, count«: int») = a
+item = first([1])
+def old_first(xs: List[K]) -> K = xs[0]
+old = old_first([1])
+
+case def scaled:
+    type(shape: Shape, by: int) -> float
+    case(Circle(_, r«: float»), by) = r * by
+    case(_, by) = 0.0
+bigger«: float» = scaled(circle, 2)
+case def viewed:
+    type(xs: List[int], pair: (str; int)) -> int
+    case([n«: int»], (_, m«: int»)) = n + m
+    case(sum -> total, (name«: str», _)) = total
+    case([first«: int»] + rest, _) = first
+
+case def either:
+    type(x: int) -> int
+    type(x: str) -> str
+    case(x) = x
+chosen = either(1)
+
+async def fetch(url: str) -> bytes = b""
+async def main():
+    body«: bytes» = await fetch("a")
+    waiting = fetch("b")
+    again = await waiting
+
+def wrapped(function: Callable[..., Any]) -> Callable[..., Any] = function
+@wrapped
+def decorated() -> int = 1
+result = decorated()
+
+class Settings:
+    mode: Literal["a", "b"] = "a"
+    @property
+    def depth(self) -> int = 3
+    def with_mode(self, mode: str) -> Settings = self
+    def save(self):
+        mode«: Literal["a", "b"]» = self.mode
+        depth«: int» = self.depth
+        copy«: Settings» = self.with_mode("b").with_mode("a")
+        self.previous«: Settings» = copy
+"""
+
+HINTED_TYPES = """
+data Point(x: int, y: int)
+union Shape:
+    data Circle(center: Point, radius: "float")
+    data Rect(color: str, corner: (int; int))
+    data Poly(first: Point, *rest: Point)
+data Pair[T](item: T, count: int)
+data Leaf[T](value: T)
+def load(name: str) -> Shape? = None
+def make(count: int) -> (str; int[]) = ("", [])
+"""
+
+hint_regex = re.compile("\u00ab.*?\u00bb", re.U)
+
+
+def show_hints(text, hints):
+    """Put inlay hints in some code, like in HINTED."""
+    lines = text.split("\n")
+    for line, col, hint in sorted(hints, reverse=True):
+        lines[line] = lines[line][:col] + "\u00ab" + hint + "\u00bb" + lines[line][col:]
+    return "\n".join(lines)
+
+
+def test_inlay_hints(project):
+    client = LspClient(project, capabilities={"workspace": {"inlayHint": {"refreshSupport": True}}})
+    try:
+        assert client.init_result["capabilities"]["inlayHintProvider"]
+
+        def hints(uri, first=0, last=10**6):
+            found = client.request("textDocument/inlayHint", {"textDocument": td(uri), "range": rng(first, 0, last, 0)})
+            assert all(hint["kind"] == 1 for hint in found)
+            return [(hint["position"]["line"], hint["position"]["character"], hint["label"]) for hint in found]
+
+        Path(project, "hinted_types.coco").write_text(HINTED_TYPES, encoding="utf-8")
+        text = hint_regex.sub("", HINTED)
+        uri = client.open(os.path.join(project, "hinted.coco"), text)
+        assert [diag for diag in client.diagnostics(uri) if diag["severity"] == 1] == []
+        found = hints(uri)
+        assert show_hints(text, found) == HINTED
+        # (only for the lines that are asked for)
+        assert hints(uri, 7, 8) == [hint for hint in found if 7 <= hint[0] <= 8] != []
+        # they stay where they are while something's halfway written
+        broken = text.replace("one = 1", "one = (1\ntwo = 2")
+        client.change(uri, broken, 2)
+        line = text.split("\n").index("one = 1")
+        assert hints(uri) == [hint if hint[0] < line else (hint[0] + 1,) + hint[1:] for hint in found]
+        client.diagnostics(uri, 2)
+        assert client.requested.empty()
+        # but once it compiles, the client is told to ask for what isn't the same anymore
+        client.change(uri, text.replace("-> str = max", "-> bytes = max"), 3)
+        hints(uri)
+        client.diagnostics(uri, 3)
+        while client.requested.get(timeout=30) != "workspace/inlayHint/refresh":
+            pass
+        assert show_hints(text, hints(uri)) == HINTED.replace("\u00ab -> str\u00bb = pick", "\u00ab -> bytes\u00bb = pick")
+    finally:
+        client.close()
+
+
 UNFORMATTED = "def f( x ) = x+1\nclass A:\n\n    y=[1,2]\nprint(f(1) , A.y)\n"
 FORMATTED = "def f(x) = x + 1\n\n\nclass A:\n    y = [1, 2]\n\n\nprint(f(1), A.y)\n"
 

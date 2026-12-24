@@ -445,7 +445,7 @@ class Binding(object):
     __slots__ = (
         "name", "kind", "line", "col", "scope", "suite", "inner", "module", "imported", "bases", "annotation", "value",
         "adds", "is_overload", "is_accessor", "is_async", "is_first_param", "decorators", "params", "case_params", "pattern_class", "field_of", "bound_at",
-        "index", "iterates", "is_context", "function", "stars", "declared", "has_patterns",
+        "index", "iterates", "is_context", "function", "stars", "declared", "has_patterns", "signatures", "header_end",
     )
 
     def __init__(self, name, kind, line, col, scope, suite):
@@ -480,6 +480,8 @@ class Binding(object):
         self.stars = ""  # for parameters, the * or ** before it
         self.declared = ()  # for parameters of a case def's cases, (items, scope) of the type that each type line gives them
         self.has_patterns = False  # for data types, whether what's in its parentheses are patterns (as in match data)
+        self.signatures = 0  # for case defs, how many type lines there are
+        self.header_end = None  # for functions, the (line, col) of the end of what comes before the : or =
 
     def __repr__(self):
         return "Binding({n!r}, {k!r}, {l}, {c})".format(n=self.name, k=self.kind, l=self.line, c=self.col)
@@ -1232,6 +1234,7 @@ class FileScopes(object):
         binding.decorators = tuple(decorators)
         binding.adds = "addpattern" in modifiers
         binding.is_async = "async" in modifiers
+        binding.header_end = items[end - 1].end_position()
         for decorator in decorators:
             last = decorator[-1] if decorator else None
             if decorator and decorator[0].is_name("addpattern"):
@@ -1305,6 +1308,7 @@ class FileScopes(object):
             is_type = items[0].is_name("type")
             params = self.params(items[1].items, case_scope, type_scope, is_method=is_method, patterns=not is_type, declared=declared)
             if is_type:
+                binding.signatures += 1
                 for i, part in enumerate(self.positional_params(items[1].items)):
                     if i == len(declared):
                         declared.append([])
@@ -1379,6 +1383,10 @@ class FileScopes(object):
             else:
                 patterns = True
                 bound = self.checking_pattern(before, scope, scope, kind=bind_kind, visible=visible)
+                if positional:
+                    for binding in bound:
+                        if binding.pattern_class is None and binding.field_of is None:
+                            binding.declared = next((types for types, param in zip(declared, positional) if param[0] is before[0]), ())
             found += bound
             if default:
                 self.expr(default, earlier if patterns else outer)
@@ -1556,8 +1564,12 @@ class FileScopes(object):
         i = 0
         size = len(items)
         last_class = None
+        viewed = None  # how much of whole there was before a view pattern (which matches with the result of a function)
         while i < size:
             item = items[i]
+            if viewed is not None and item.is_name("and", "or"):
+                del whole[viewed:]
+                viewed = None
             # <function> -> <pattern>
             arrow = None
             for j in range(i, size):
@@ -1570,6 +1582,7 @@ class FileScopes(object):
                 self.expr(items[i:arrow], scope)
                 i = arrow + 1
                 last_class = None
+                viewed = len(whole)
                 continue
             if item.kind == OP:
                 if item.text in ("==", "\u2261") or item.text == "`":
@@ -1582,7 +1595,7 @@ class FileScopes(object):
                     while end < size and not (items[end].is_name("and", "or", "as", "if") or items[end].is_op("|", "`")):
                         end += 1
                     self.expr(items[start:end], scope)
-                    if item.text == "`" and whole and start - 2 > i and items[start - 2].is_name("isinstance"):
+                    if item.text == "`" and whole and start - 2 > i > 0 and items[start - 2].is_name("isinstance") and items[i - 1].kind == NAME:
                         whole[-1].pattern_class = (items[start:end], scope)
                     i = max(end, i + 1)
                     continue
@@ -1648,7 +1661,10 @@ class FileScopes(object):
                         if not parts_of_split or find_op(items, ("`",)) is not None:
                             whole.append(binding)
                 elif item.kind == GROUP:
-                    whole += self.pattern_group(item, bind, scope, kind, visible)
+                    bound = self.pattern_group(item, bind, scope, kind, visible)
+                    # (in [a, b] + rest, a is still the first item)
+                    if not parts_of_split or not i or find_op(items, ("`",)) is not None:
+                        whole += bound
             elif items[end - 1].is_group("("):
                 # <class>(<patterns>)
                 self.expr(items[i:end - 1], scope)
@@ -1680,6 +1696,8 @@ class FileScopes(object):
                 # <object>[<index>]
                 self.expr(items[i:end], scope)
             i = end
+        if viewed is not None:
+            del whole[viewed:]
         return whole
 
     def is_owner(self, name, scope):
@@ -1704,7 +1722,11 @@ class FileScopes(object):
         elif group.text == "(" and any(len(part) > 1 and part[0].kind == NAME and part[1].is_op("=") for part in split_at(group.items, ",")):
             self.class_pattern(group, None, bind, scope, kind, visible)
         elif group.text in "([":
-            self.pattern(group.items, bind, scope, kind=kind, visible=visible)
+            bound = self.pattern(group.items, bind, scope, kind=kind, visible=visible)
+            if group.text == "[" and find_op(group.items, (",",)) is None:
+                for binding in bound:
+                    binding.index = (0,) + binding.index
+            return bound
         else:
             self.expr([group], scope)
         return []

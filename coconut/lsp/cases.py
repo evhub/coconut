@@ -630,7 +630,7 @@ class CaseFinder(object):
             if binding.kind == VARIABLE and binding.value is not None:
                 return None
             return Type(binding.annotation[0], self.path, {})
-        if len(binding.declared) == 1 and not binding.stars:
+        if len(binding.declared) == 1 and not binding.stars and not binding.index:
             return Type(binding.declared[0][0], self.path, {})
         if binding.is_first_param:
             owner = enclosing_class(binding.scope)
