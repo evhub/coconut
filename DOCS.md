@@ -924,7 +924,7 @@ Other than replacing deprecated syntax (see below), the formatter only changes w
   )
   ```
   (except for pipelines that use pattern matching, which shows the line it's on in its errors, so that splitting it would change those); and
-- lines that are 90 characters or longer (or as long as the [configured](#formatting) line length, not counting a comment at the end) are split the way Black splits them: what's inside a pair of brackets goes on its own lines (all on one line if it fits, or else with each item on its own line and a trailing comma; for a function definition, a `case` or `type` line of a [`case def`](#case-functions), or a [`data`](#data) type, those are its parameters, which, unlike in Black, always each go on their own line, unless the value after them is longer, with a trailing comma unless they end with a guard), and the value of an assignment, `return`, `yield`, or `assert`, an expression on its own (like the last one in an [assignment function](#assignment-functions)), and the condition of an `if`, `elif`, `while`, or `for` get parentheses around them if that's needed to split them (each split at its loosest operators if it doesn't fit on one line), as in:
+- lines that are 90 characters or longer (or as long as the [configured](#formatting) line length, not counting a comment at the end) are split the way Black splits them: what's inside a pair of brackets goes on its own lines (all on one line if it fits, or else with each item on its own line and a trailing comma; for a function definition, a `case` or `type` line of a [`case def`](#case-functions), or a [`data`](#data) type, those are its parameters, which, unlike in Black, always each go on their own line, unless the value after them is longer, with a trailing comma unless they end with a guard; for a tuple type like `(int; str)` or an [array](#multidimensional-array-literalconcatenation-syntax) with semicolons, those are its items or rows, which always each go on their own line), and the value of an assignment, `return`, `yield`, or `assert`, an expression on its own (like the last one in an [assignment function](#assignment-functions)), and the condition of an `if`, `elif`, `while`, or `for` get parentheses around them if that's needed to split them (each split at its loosest operators if it doesn't fit on one line), as in:
   ```coconut
   def process(
       first_argument,
@@ -1437,7 +1437,7 @@ Coconut also supports infix function definition to make defining functions that 
 def <arg> `<name>` <arg>:
     <body>
 ```
-where `<name>` is the name of the function, the `<arg>`s are the function arguments, and `<body>` is the body of the function. If an `<arg>` includes a default, the `<arg>` must be surrounded in parentheses.
+where `<name>` is the name of the function, the `<arg>`s are the function arguments, and `<body>` is the body of the function. If an `<arg>` includes a default, the `<arg>` must be surrounded in parentheses (which can have a trailing comma before the closing parenthesis, as in any other list of parameters).
 
 _Note: Infix function definition can be combined with assignment and/or pattern-matching function definition._
 
