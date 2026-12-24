@@ -172,6 +172,19 @@ const { chromium } = require("playwright");
     await page.fill("#editor", own);
     checkEqual("whether the URL still has the code after editing it", page.url().includes("#code="), false);
 
+    // nothing in the toolbar gets cut off, however narrow the window is
+    for (const width of [320, 390, 600, 800, 1280]) {
+      await page.setViewportSize({ width: width, height: 800 });
+      const cutOff = await page.evaluate(() => {
+        const toolbar = document.querySelector(".playground-toolbar").getBoundingClientRect();
+        return Array.from(document.querySelectorAll(".playground-toolbar *")).filter((element) => {
+          const rect = element.getBoundingClientRect();
+          return rect.width && (rect.left < toolbar.left || rect.right > toolbar.right);
+        }).map((element) => element.id || element.tagName).join(", ");
+      });
+      checkEqual("what's cut off in a window " + width + " pixels wide", cutOff, "");
+    }
+
     // code can be run before Python has loaded
     await page.evaluate(() => sessionStorage.clear());
     await page.reload({ waitUntil: "load" });

@@ -497,6 +497,18 @@ pre.output {
   .playground-results { contain: none; min-height: 6rem; max-height: 70vh; }
   #editor, .editor-highlight { padding-left: 2.6rem; }
   .editor-lines { width: 2.1rem; }
+  /* (rows of the example, then the checkbox and Run, then the status and Share) */
+  .playground-toolbar { gap: 0.6rem; }
+  .playground-toolbar label:first-child { flex: 0 0 100%; min-width: 0; display: flex; align-items: center; }
+  .playground-toolbar select { flex: 1; min-width: 0; max-width: none; }
+  .toggle { flex: 1; }
+  .status { order: 1; }
+  #share { order: 2; }
   .features { grid-template-columns: 1fr; }
   .feature-footer { flex-direction: column; align-items: stretch; }
+}
+
+/* (iOS zooms in on anything with smaller text when it's focused, and doesn't zoom back out) */
+@supports (-webkit-touch-callout: none) {
+  #editor, .editor-highlight, .editor-lines, .playground-output input { font-size: 16px; }
 }
