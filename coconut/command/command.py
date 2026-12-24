@@ -1276,9 +1276,10 @@ class Command(object):
                     with self.executor:
                         yield
                 finally:
-                    # (Python 3.8 still tries to wake up the executor's thread when exiting, after having closed what it does
-                    #  that with, if anything still refers to the thread, such as the traceback of an error from a callback)
-                    if thread_wakeup is not None and self.executor._queue_management_thread_wakeup is None:
+                    # (below Python 3.9, Python still tries to wake up the executor's thread when exiting, after having closed the
+                    #  pipe that it does that with, if anything still refers to the thread, such as the traceback of an error
+                    #  from a callback)
+                    if getattr(getattr(thread_wakeup, "_writer", None), "closed", False):
                         thread_wakeup.wakeup = lambda: None
                     self.executor = None
                     self.job_futures = ()
