@@ -1597,6 +1597,16 @@ def _coconut_type_alias(
 ) -> _t.Any: ...
 
 
+class _coconut_star_import:
+    def __init__(self, namespace: _t.Dict[_t.Text, _t.Any], name: _t.Text, level: int = 0) -> None: ...
+    def __enter__(self) -> None: ...
+    # (None rather than bool, since type checkers would otherwise think that errors in the import might be suppressed, and so
+    #  that what it imports might not be defined)
+    def __exit__(self, err_type: _t.Any, err: _t.Any, traceback: _t.Any) -> None: ...
+
+_coconut_header_vars: _t.Dict[_t.Text, _t.Any]
+
+
 # the exponents of power sections (e.g. (.**2)) whose operands get the types _coconut_positive_int and _coconut_negative_int
 _coconut_positive_int_literal = _t.Literal[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25]
 _coconut_negative_int_literal = _t.Literal[-1, -2, -3, -4, -5, -6, -7, -8, -9, -10, -11, -12, -13, -14, -15, -16, -17, -18, -19, -20]

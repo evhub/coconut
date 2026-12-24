@@ -539,3 +539,4 @@ vars = _builtins.vars
 repr = _builtins.repr
 ascii = _builtins.ascii
 bytearray = _builtins.bytearray
+__import__ = _builtins.__import__

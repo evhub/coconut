@@ -114,6 +114,8 @@ from __coconut__ import (
     _coconut_lazy_annotate_def as _coconut_lazy_annotate_def,
     _coconut_lazy_annotate_namespace as _coconut_lazy_annotate_namespace,
     _coconut_type_alias as _coconut_type_alias,
+    _coconut_star_import as _coconut_star_import,
+    _coconut_header_vars as _coconut_header_vars,
     _coconut_lambda_partial as _coconut_lambda_partial,
     _coconut_builtin_partial as _coconut_builtin_partial,
     _coconut_left_section as _coconut_left_section,

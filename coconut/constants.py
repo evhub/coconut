@@ -809,6 +809,19 @@ untcoable_modules = (
     "typing_extensions",
 )
 
+# functions that look at the frames above the one that they're called from: what calls them itself isn't TCOd, since the function
+#  that calls TCOd functions in a loop would be one of those (calling warnings.warn with a stacklevel does that too, and each
+#  of these only applies where it's known to be what's called; see Compiler.looks_at_callers)
+frame_inspecting_funcs = (
+    "sys._getframe",
+    "sys._getframemodulename",
+    "inspect.currentframe",
+    "inspect.stack",
+    "traceback.extract_stack",
+    "traceback.format_stack",
+    "traceback.print_stack",
+)
+
 # regexes for the header functions that shouldn't be TCOd
 untcoable_header_funcs = (
     # x matches <pattern> just calls a match function, which doesn't need tco

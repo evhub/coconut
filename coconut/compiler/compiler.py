@@ -151,6 +151,7 @@ from coconut.constants import (
     implicit_cls_methods,
     import_existing,
     external_packages,
+    frame_inspecting_funcs,
     use_adaptive_any_of,
     reverse_any_of,
     tempsep,
@@ -3594,6 +3595,33 @@ class Compiler(Grammar, CompilerSettings):
         targets = name_targets(name, ignore_unknown=True)
         return bool(targets) and all(target in untcoable for target in targets)
 
+    # (the keyword argument that says how many frames up to look, which the functions of both warnings and logging take, a call of
+    #  a possibly dotted name, and a keyword argument)
+    stacklevel_kwarg_regex = lazy_compile_regex(r"(?<![\w.])stacklevel\s*=(?!=)")
+    called_name_regex = lazy_compile_regex(r"(?<![\w.])([^\W\d]\w*)(?:\s*\.\s*([^\W\d]\w*))?\s*\(", re.U)
+    kwarg_regex = lazy_compile_regex(r"\s*\w+\s*=(?!=)", re.U)
+
+    def looks_at_callers(self, raw_lines, name_targets):
+        """Whether the function with the given body, where name_targets is known_import_targets for it, is known to look at the
+        frames of what called it, where tail call optimizing it would put the frame of the function that calls it in a loop."""
+        code = "".join(raw_lines)
+        if self.stacklevel_kwarg_regex.search(code):
+            return True
+        for call_match in self.called_name_regex.finditer(code):
+            name, attr = call_match.groups()
+            # (most of what's called isn't imported from any of those)
+            for target in self.import_targets.get(name, set()) | self.earlier_names["import_targets"].get(name, set()):
+                func = target if attr is None else target + "." + attr
+                if func == "warnings.warn":
+                    # (the stacklevel is the third argument)
+                    args = split_top_level(code[call_match.end():closing_bracket(code, call_match.end(), len(code))], ",")
+                    might_look = len(args) > 2 and args[2].strip() and not self.kwarg_regex.match(args[2])
+                else:
+                    might_look = func in frame_inspecting_funcs
+                if might_look and name_targets(name, ignore_unknown=True) == set([target]):
+                    return True
+        return False
+
     def resolve_typing_form(self, original, resolved, dotted_name):
         """Get which of the forms of typing that Coconut has its own type syntax for (as in coconut_type_syntax_forms)
         the given dotted name refers to, as in 'Optional' after 'from typing import Optional', or None (including for a
@@ -5500,7 +5528,7 @@ class Compiler(Grammar, CompilerSettings):
                 return first_line, rest_of_lines
         return None, block
 
-    def tre_return_handle(self, func_name, func_args, func_store, mock_var, always_mock, self_name, rebinds_self, original, loc, tokens):
+    def tre_return_handle(self, func_name, func_args, func_store, mock_var, always_mock, self_name, rebinds_self, no_tco, original, loc, tokens):
         """Handler for tre_return_grammar."""
         args = ", ".join(tokens)
         # (the arguments that func_args are rebound to: for a method whose tail call of itself rebinds its first argument too,
@@ -5527,7 +5555,7 @@ class Compiler(Grammar, CompilerSettings):
 
         # we have to use func_ref not func_store here since we use
         #  this when we fail to verify that func_ref is func_store
-        if self.no_tco:
+        if no_tco:
             tco_recurse = "return " + func_ref + "(" + args + ")"
         else:
             tco_recurse = "return _coconut_tail_call_of(" + func_ref + ")(" + args + ")"
@@ -5571,14 +5599,15 @@ else:
 
     tre_return_handle.trim_arity = False  # fixes pypy issue
 
-    def tre_return_grammar(self, func_name, func_args, func_store, mock_var, always_mock=False, self_name=None, rebinds_self=False):
+    def tre_return_grammar(self, func_name, func_args, func_store, mock_var, always_mock=False, self_name=None, rebinds_self=False, no_tco=False):
         """Generate grammar element that matches a string which is just a TRE return statement
         (of a call to func_name, or of self_name.func_name if self_name is given, for methods).
 
         The arguments of the call are bound with mock_var if always_mock or they aren't just the function's
         positional arguments. If rebinds_self, func_args include the method's first argument, which they're
         rebound to self_name along with the rest (as for a pattern-matching method, which takes its first argument
-        as one of *args); otherwise, a method's first argument isn't one of func_args."""
+        as one of *args); otherwise, a method's first argument isn't one of func_args. If no_tco, the call that's made if the
+        name turns out not to mean the function anymore isn't tail call optimized."""
         if self_name is None:
             func_ref = base_keyword(func_name)
         else:
@@ -5587,7 +5616,7 @@ else:
         self.tre_func_name <<= (func_ref | self.lparen + func_ref + self.rparen).suppress()
         return StartOfStrGrammar(attach(
             self.tre_return_base,
-            partial(self.tre_return_handle, func_name, func_args, func_store, mock_var, always_mock, self_name, rebinds_self),
+            partial(self.tre_return_handle, func_name, func_args, func_store, mock_var, always_mock, self_name, rebinds_self, no_tco),
         ))
 
     def tre_transform(self, tre_return_grammar, text):
@@ -5693,10 +5722,11 @@ else:
             temp_var = self.get_temp_var("tail_operand", loc)
             return temp_var + " = " + expr + "\n" + block_code("if " + (temp_var if if_true else "not " + temp_var), "return " + temp_var), True
 
-    def transform_returns(self, original, loc, raw_lines, tre_return_grammar=None, is_async=False, is_gen=False, self_ref_regex=None, name_targets=None):
+    def transform_returns(self, original, loc, raw_lines, tre_return_grammar=None, is_async=False, is_gen=False, self_ref_regex=None, name_targets=None, no_tco=False):
         """Apply TCO, TRE, async, and generator return universalization to the given function.
 
-        name_targets, which is only needed for functions that aren't async or generators, is known_import_targets for it.
+        name_targets, which is only needed for functions that aren't async or generators, is known_import_targets for it,
+        and no_tco is whether not to tail call optimize it.
 
         Returns (func_code, whether TCO was done, whether TRE was done, whether a generator returns a value
         in a way that needs _coconut_returning_async_gen or _coconut_returning_gen, self_refs).
@@ -5719,7 +5749,7 @@ else:
         last_ln = None  # the last line number seen
         attempt_tre = tre_return_grammar is not None  # whether to even attempt tre
         normal_func = not (is_async or is_gen)  # whether this is a normal function
-        attempt_tco = normal_func and not self.no_tco  # whether to even attempt tco
+        attempt_tco = normal_func and not no_tco  # whether to even attempt tco
 
         # sanity checks
         self.internal_assert(not (not normal_func and (attempt_tre or attempt_tco)), original, loc, "cannot tail call optimize async/generator functions")
@@ -5962,7 +5992,7 @@ else:
                         if tre_ref_inds:
                             tre = True
                             # when tco is available, tre falls back on it if the function is changed
-                            tco = tco or not self.no_tco
+                            tco = tco or not no_tco
                         else:
                             tco = True
 
@@ -6851,6 +6881,9 @@ else:
                             in_every_case=", the same in every case" if is_case_def else "",
                         )
 
+            name_targets = partial(self.known_import_targets, original, loc, func_scope, is_stmt_lambda)
+            no_tco = self.no_tco or self.looks_at_callers(raw_lines, name_targets)
+
             # check that TRE can be done on 'recursive def' functions
             if is_recursive:
                 if no_tre_because is None:
@@ -6918,7 +6951,7 @@ else:
                 tre_return_grammar = None
                 # (most functions don't return anything with their own name in it, so don't need this, which is slow to make)
                 if is_recursive or any("return" in line and func_name in line for line in raw_lines):
-                    tre_return_grammar = self.tre_return_grammar(func_name, tre_func_args, func_store, mock_var, always_mock, tre_self_name, tre_rebinds_self)
+                    tre_return_grammar = self.tre_return_grammar(func_name, tre_func_args, func_store, mock_var, always_mock, tre_self_name, tre_rebinds_self, no_tco)
             else:
                 mock_var = func_store = tre_return_grammar = None
 
@@ -6929,7 +6962,8 @@ else:
                 tre_return_grammar,
                 is_gen=is_gen,
                 self_ref_regex=self_ref_regex,
-                name_targets=partial(self.known_import_targets, original, loc, func_scope, is_stmt_lambda),
+                name_targets=name_targets,
+                no_tco=no_tco,
             )
             if gen_returns_value:
                 decorators += "@_coconut_returning_gen\n"
@@ -7766,6 +7800,7 @@ if TYPE_CHECKING:
 
         out = []
         other_names = set()
+        global_names = set()
         # the blocks that the current line is in, from the outside in, as [what kind it is, its header, where it starts in out,
         #  the temporary variables that have to be hidden if it's the body of a class]
         blocks = []
@@ -7821,7 +7856,9 @@ if TYPE_CHECKING:
                     elif kind in ("function", "global_name"):
                         name_parts = tuple(reserved_name_parts(header_match.group(kind)))
                         other_names.update(name_parts)
-                        if kind == "function" and not in_type_checking:
+                        if kind == "global_name":
+                            global_names.update(name_parts)
+                        elif not in_type_checking:
                             class_body[3].update(name for name in name_parts if name in self.temp_var_bases)
                     elif kind == "deleted_name":
                         class_body[3].discard(header_match.group(kind))
@@ -7833,6 +7870,9 @@ if TYPE_CHECKING:
                         for found in reserved_name_regex.findall(part):
                             for name in reserved_name_parts(found):
                                 if name in self.temp_var_bases:
+                                    # (setting a global in the body of a class doesn't put it in the class)
+                                    if name in global_names:
+                                        break
                                     if found in assigned:
                                         self.class_temp_vars.add(name)
                                     if name in self.class_temp_vars and not in_type_checking:
@@ -13076,11 +13116,6 @@ except _coconut.ImportError as _coconut_imp_err:
         if imp == imp_as:
             if not explicit_as:
                 imp_as = None
-        elif imp.endswith("." + imp_as):
-            if imp_from is None:
-                imp_from = ""
-            imp_from += imp.rsplit("." + imp_as, 1)[0]
-            imp, imp_as = imp_as, None
 
         if imp_as is not None and "." in imp_as:
             import_as_var = self.get_temp_var("import", loc)
@@ -13171,6 +13206,20 @@ else:
                     ),
                 )
         return "\n".join(stmts)
+
+    def star_import_code(self, imp_from, import_code):
+        """Get the code for the given compiled 'from imp_from import *' at module level, which doesn't import the built-ins that
+        the header puts in compiled modules."""
+        mod_name = imp_from.lstrip(".")
+        # (modules from the standard library that have been renamed aren't compiled Coconut code, while importing the built-ins is
+        #  the point of importing the header)
+        if any(".".join(mod_name.split(".")[:i + 1]) in new_to_old_stdlib for i in range(mod_name.count(".") + 1)) or mod_name.split(".")[-1] == "__coconut__":
+            return import_code
+        num_dots = len(imp_from) - len(mod_name)
+        return "with _coconut_star_import(_coconut.globals(), {mod_name}{level}):\n".format(
+            mod_name='"' + mod_name + '"',
+            level=", level=" + str(num_dots) if num_dots else "",
+        ) + openindent + import_code + "\n" + closeindent
 
     def stmt_at_top_level(self, original, loc):
         """Determine whether the statement starting at loc is unindented."""
@@ -13273,6 +13322,9 @@ else:
         if not imports:
             return "pass"
         import_code = self.universal_import(loc, imports, imp_from=imp_from, lazy=lazy)
+        # (elsewhere, this is an error on Python 3)
+        if star_import and imp_from not in star_importable_modules and self.at_module_level(original, loc):
+            import_code = self.star_import_code(imp_from, import_code)
         submodules_code = self.renamed_submodules_code(loc, imports) if imp_from is None else None
         if submodules_code is not None:
             import_code = self.mark_lines_with_ln(import_code + "\n" + submodules_code, lineno(loc, original))
