@@ -791,7 +791,7 @@ def _coconut_def_params(pos_only=0, kwd_only=0, required=(), star_arg=False, dub
                             raise _coconut_params_error(func, "got some positional-only arguments passed as keyword arguments: '" + ", ".join(passed_pos_only) + "'")
                         raise _coconut_params_error(func, "got an unexpected keyword argument '" + _coconut.next(_coconut.iter(extra_kwargs)) + "'")
                 if _coconut.len(args) > num_pos and not star_arg:
-                    raise _coconut_params_error(func, "takes " + ("from " + _coconut.str(num_pos - num_pos_defaults) + " to " if num_pos_defaults else "") + _coconut.str(num_pos) + " positional argument" + ("s" if num_pos != 1 else "") + " but " + _coconut.str(_coconut.len(args)) + (" were" if _coconut.len(args) != 1 else " was") + " given")
+                    raise _coconut_params_error(func, "takes " + ("from " + _coconut.str(num_pos - num_pos_defaults) + " to " if num_pos_defaults else "") + _coconut.str(num_pos) + " positional argument" + ("s" if num_pos != 1 or num_pos_defaults else "") + " but " + _coconut.str(_coconut.len(args)) + (" were" if _coconut.len(args) != 1 else " was") + " given")
                 for kind, missing in (("positional", [name for name in required_pos_names[_coconut.len(args):] if name not in kwargs]), ("keyword-only", [kwd_names[i] for i in required if kwd_names[i] not in kwargs])):
                     if missing:
                         raise _coconut_params_error(func, "missing " + _coconut.str(_coconut.len(missing)) + " required " + kind + " argument" + ("s" if _coconut.len(missing) != 1 else "") + ": " + ", ".join("'" + name + "'" for name in missing))
