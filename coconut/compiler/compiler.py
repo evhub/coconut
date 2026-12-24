@@ -1250,7 +1250,7 @@ class Compiler(Grammar, CompilerSettings):
         # the locations of the star imports that could replace built-ins, the names of the star importable modules (see
         #  star_importable_modules) that there are star imports from, and the names in global statements and in passthroughs,
         #  for known_import_targets
-        self.shadowing_star_import_locs = set()
+        self.shadowing_star_import_locs = {}
         self.known_star_imports = set()
         self.global_names = set()
         self.passthrough_names = set()
@@ -2735,7 +2735,7 @@ class Compiler(Grammar, CompilerSettings):
             logger.log_tag("before post-processing", result, multiline=True)
         return self.apply_procs(self.postprocs, result, **kwargs)
 
-    def getheader(self, which, use_hash=None, polish=True, redefined_builtins=()):
+    def getheader(self, which, use_hash=None, polish=True, **kwargs):
         """Get a formatted header."""
         header = getheader(
             which,
@@ -2744,7 +2744,7 @@ class Compiler(Grammar, CompilerSettings):
             no_tco=self.no_tco,
             strict=self.strict,
             no_wrap=self.no_wrap,
-            redefined_builtins=redefined_builtins,
+            **kwargs  # no comma for py2
         )
         if polish:
             header = self.polish(header)
@@ -3310,6 +3310,21 @@ class Compiler(Grammar, CompilerSettings):
             if not any(loc < first_loc or uses_same_line and same_line(original, first_loc, loc) for loc in info["referenced"]):
                 redefined.append(name)
         return redefined
+
+    def get_redefining_modules(self, original):
+        """Get the modules that there's a star import from that could redefine built-ins that the header imports, the last one first,
+        if MyPy will see this (see import_star_from in the header)."""
+        if not self.use_mypy_types or not self.shadowing_star_import_locs:
+            return []
+        first_use = min([len(original)] + [
+            loc for name in type_checked_builtins if name in self.name_info and name not in ("TYPE_CHECKING", "MYPY")
+            for loc in self.name_info[name]["referenced"]
+        ])
+        # (only the ones that always run, before any of the built-ins are used)
+        return [
+            module for loc, module in sorted(self.shadowing_star_import_locs.items(), reverse=True)
+            if module not in (None, "*") and loc < first_use and enclosing_header(original, loc) is None
+        ]
 
     def is_reassigned_import(self, original, name):
         """Whether name, which is imported, is also assigned to by something other than an import (or by one that escapes it,
@@ -4325,7 +4340,7 @@ class Compiler(Grammar, CompilerSettings):
                                 parsed = parse(parser, pre_procd, inner=False)
                             # (before the scope's callbacks run, which are for checks that need every name to be known)
                             self.done_parsing = True
-                        out = self.post(parsed, keep_state=keep_state, redefined_builtins=self.get_redefined_builtins(pre_procd), **postargs)
+                        out = self.post(parsed, keep_state=keep_state, redefined_builtins=self.get_redefined_builtins(pre_procd), redefining_modules=self.get_redefining_modules(pre_procd), **postargs)
                     except ParseBaseException as err:
                         raise self.make_parse_err(err)
                     except CoconutDeferredSyntaxError as err:
@@ -7645,7 +7660,7 @@ if TYPE_CHECKING:
 
         return "".join(out)
 
-    def header_proc(self, inputstring, header="file", initial="initial", use_hash=None, redefined_builtins=(), **kwargs):
+    def header_proc(self, inputstring, header="file", initial="initial", use_hash=None, redefined_builtins=(), redefining_modules=(), **kwargs):
         """Add the header."""
         pre_header = self.getheader(initial, use_hash=use_hash, polish=False)
         source = self.header_source_path or self.filename
@@ -7655,7 +7670,7 @@ if TYPE_CHECKING:
                 generated_file_from_source_comment.format(source=source),
                 1,
             )
-        main_header = self.getheader(header, polish=False, redefined_builtins=redefined_builtins)
+        main_header = self.getheader(header, polish=False, redefined_builtins=redefined_builtins, redefining_modules=redefining_modules)
         if self.minify:
             main_header = minify_header(main_header)
         if self.shown_compiled_path is not None:
@@ -13223,7 +13238,7 @@ else:
             if imp_from in star_importable_modules:
                 self.known_star_imports.add(imp_from)
             else:
-                self.shadowing_star_import_locs.add(loc)
+                self.shadowing_star_import_locs[loc] = imp_from
             if lazy:
                 raise self.make_err(CoconutSyntaxError, "cannot lazy import *", original, loc)
             if not self.has_noqa_comment(original, loc):

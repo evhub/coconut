@@ -7179,6 +7179,41 @@ print(blocking_pkg.x, blocking_pkg.mod.x)
             finally:
                 shutil.rmtree(case_def_keywords_dir)
 
+        def test_star_imported_builtins_type_check(self):
+            # Coconut can't know which built-ins a star import redefines, but type checkers do
+            with using_temp_files({
+                "star_pkg/__init__.coco": "",
+                "star_pkg/own_names.coco": "def \\flatten(xs: list[int]) -> int = sum(xs)\ndef \\scan(x: int) -> int = x + 1\nclass \\multiset:\n    size: int = 1\n",
+                "star_pkg/user.coco": """
+from .own_names import *
+total: int = flatten([1, 2])
+two: int = scan(1)
+size: int = multiset().size
+three: int = reduce((+), [1, 2])
+assert (total, two, size, three) == (3, 2, 1, 3)
+""",
+                "star_pkg/python_user.coco": """
+import typing
+from itertools import *
+counts: typing.Iterator[int] = count()
+assert next(counts) == 0 == next(counts) - 1
+""",
+                "star_pkg/late.coco": """
+three: int = reduce((+), [1, 2])
+from .missing import *
+""",
+            }) as temp_dir:
+                for target in "3.9", "sys":
+                    for checker_args in (["--pyright"], ["--mypy", "--cache-dir", os.path.join(temp_dir, ".mypy_cache")]):
+                        stdout, stderr, retcode = call_output(
+                            ["coconut", "star_pkg", "--force", "--no-cache", "--target", target] + checker_args,
+                            cwd=temp_dir,
+                            color=False,
+                        )
+                        output = "".join(stdout + stderr)
+                        assert retcode == 1 and output.count(": error:") == 1 and "missing" in output.partition(": error:")[-1], (target, checker_args, output)
+                call_python(["-c", "import star_pkg.user, star_pkg.python_user; print('<success>')"], cwd=temp_dir, assert_output=True)
+
         def test_redefined_builtins_type_check(self):
             redefined_dir = tempfile.mkdtemp()
             try:
