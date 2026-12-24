@@ -940,7 +940,7 @@ Other than replacing deprecated and discouraged syntax (see below), the formatte
       |> list
   )
   ```
-  (except for pipelines that use pattern matching other than in [pattern-matching functions](#pattern-matching-functions), since it shows the line it's on in its [errors](#matcherror), so that splitting it would change those); and
+  (except for pipelines with a pattern-matching comprehension or loop (`for <pattern> in <items>`) in them, since it shows the line it's on in its [errors](#matcherror), so that splitting it would change those); and
 - lines that are 90 characters or longer (or as long as the [configured](#formatting) line length, not counting a comment at the end) are split the way Black splits them: what's inside a pair of brackets goes on its own lines (all on one line if it fits, or else with each item on its own line and a trailing comma; for a function definition, a `case` or `type` line of a [`case def`](#case-functions), or a [`data`](#data) type, those are its parameters, which, unlike in Black, always each go on their own line, unless the value after them is longer, with a trailing comma unless they end with a guard; for a tuple type like `(int; str)` or an [array](#multidimensional-array-literalconcatenation-syntax) with semicolons, those are its items or rows, which always each go on their own line), and the value of an assignment, `return`, `yield`, or `assert`, an expression on its own (like the last one in an [assignment function](#assignment-functions)), and the condition of an `if`, `elif`, `while`, or `for` get parentheses around them if that's needed to split them (each split at its loosest operators if it doesn't fit on one line), as in:
   ```coconut
   def process(
@@ -963,7 +963,7 @@ Other than replacing deprecated and discouraged syntax (see below), the formatte
               fifth=fifth_argument,
           )
   ```
-  (only for lines that are a whole statement, or that are inside brackets and have no unclosed brackets, and, as with pipelines, not for lines that use pattern matching, other than in pattern-matching functions and data types, whose errors just show their parameters, the same way however they're split).
+  (only for lines that are a whole statement, or that are inside brackets and have no unclosed brackets, and, as with pipelines, not for lines whose [errors](#matcherror) show them, which are the ones with patterns that aren't after `matches`, in a `case <pattern> = <value>`, or in the parameters of a function or data type).
 
 When the parameters of a definition are already on lines of their own (rather than on the same line as either bracket), each one gets its own line and a trailing comma too, however long those lines are. The formatter doesn't otherwise wrap or join lines (and it can't split lines that have no brackets or operators to split them at), and it leaves the contents of strings, comments (after the space after the `#`), and [passthroughs](#code-passthrough) alone. Since whitespace can matter in Coconut, before writing anything, the formatter checks that the formatted code compiles to the same Python as the original (with the same strings and comments). If changing the spacing of a line would change what the code does, it leaves that line as it was and warns about it. Files that don't compile can't be formatted.
 

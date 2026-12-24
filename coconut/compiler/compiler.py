@@ -12932,9 +12932,13 @@ if TYPE_CHECKING:
         r"(?P<bracket>[()\[\]{}])|(?P<other>==|[<>!:]=|::)|->|\u2192|=>|\u21d2|=|:|(?P<before_item>\bin\b)|(?P<before_bases>\bfrom\b)",
         re.U,
     )
+    # matches what's in a pattern before the '=' of the deprecated '=<name>' equality patterns
+    before_equality_pattern_regex = lazy_compile_regex(r"(?:.*(?:,|\b(?:match|or|and)))?\s*\Z", re.U | re.S)
     # matches a statement lambda that starts at a loc, up to the end of its def
     lambda_start_regex = lazy_compile_regex(r"(?:\w+\s+)*?def\s*(?=\()", re.U)
     lambda_arrow_regex = lazy_compile_regex(r"\s*(?:->|\u2192|=>|\u21d2)", re.U)
+    # matches the start of a line with a case (after any indentation, which preprocessing puts markers in)
+    case_line_regex = lazy_compile_regex(r"[^\w\n]*case\b")
 
     def find_pattern_end(self, original, loc, endpoint, is_def=False):
         """Find where the pattern, the header of the statement with a pattern, or, if is_def, the parameters (and guard) of the
@@ -12947,7 +12951,10 @@ if TYPE_CHECKING:
                 depth += 1 if end_match.group() in open_chars else -1
                 if depth < 0:
                     return end_match.start()
-            elif depth == 0 and end_match.lastgroup not in ("other", "before_item" if is_def else "before_bases"):
+            elif (
+                depth == 0 and end_match.lastgroup not in ("other", "before_item" if is_def else "before_bases")
+                and not (end_match.group() == "=" and self.before_equality_pattern_regex.match(original, loc, end_match.start()))
+            ):
                 return end_match.start()
         return endpoint
 
@@ -12957,28 +12964,36 @@ if TYPE_CHECKING:
         params_end = None if lambda_start is None else self.bracket_end(original, lambda_start.end())
         return params_end is not None and self.lambda_arrow_regex.match(original, params_end) is not None
 
-    def get_shown_pattern(self, original, loc, is_match_expr=False, is_def=False):
+    def get_shown_pattern(self, original, loc, is_match_expr=False, is_def=False, endpoint=None):
         """Get the source of the pattern at loc, or of the header of the statement at loc with the pattern (or, if is_match_expr, of a
         match expression), to show in an error: the line that it's on, as it would be if it were on one line. If is_def, it's a
         definition with patterns for its parameters, which is only shown up to the end of those, so that it's always shown the same
-        way, whatever comes after them (or before a statement lambda)."""
-        pattern_start = max(original.rfind("\n", 0, loc), original.rfind(non_syntactic_newline, 0, loc)) + 1
-        # (the comments on all of the lines that a line continues onto are at the end of the last one)
-        line_end = original.find("\n", loc)
-        line, comments = split_comment(original[pattern_start:] if line_end == -1 else original[pattern_start:line_end])
-        line_end = pattern_start + len(line)
-        pattern_end = line_end if is_match_expr else self.find_pattern_end(original, loc, line_end, is_def)
-        if is_def:
-            shown = on_one_line(original[loc if self.is_lambda_at(original, loc) else pattern_start:pattern_end])
+        way, whatever comes after them (or before a statement lambda). The cases of match expressions and, if endpoint is given,
+        what's between loc and it (a 'matches' test) are likewise shown without what's around them."""
+        if endpoint is not None:
+            shown = on_one_line(original[loc:endpoint])
         else:
-            shown = original[pattern_start:pattern_end]
-            rest, _, continued = original[pattern_end:line_end].partition(non_syntactic_newline)
-            if not continued:
-                if non_syntactic_newline in shown:
-                    continued_lines = self.continued_lines.get(self.adjust(lineno(loc, original)))
-                    comments = get_comment(continued_lines[-1][1]) if continued_lines else ""
-                rest += comments
-            shown = on_one_line(shown) + rest
+            line_start = original.rfind("\n", 0, loc) + 1
+            if not is_match_expr:
+                line_start = max(line_start, original.rfind(non_syntactic_newline, 0, loc) + 1)
+            # (the comments on all of the lines that a line continues onto are at the end of the last one)
+            line_end = original.find("\n", loc)
+            line, comments = split_comment(original[line_start:] if line_end == -1 else original[line_start:line_end])
+            line_end = line_start + len(line)
+            pattern_end = line_end if is_match_expr else self.find_pattern_end(original, loc, line_end, is_def)
+            if is_def and self.is_lambda_at(original, loc):
+                line_start = loc
+            if is_def or original.startswith("=", pattern_end) and self.case_line_regex.match(original, line_start):
+                shown = on_one_line(original[line_start:pattern_end])
+            else:
+                shown = original[line_start:pattern_end]
+                rest, _, continued = original[pattern_end:line_end].partition(non_syntactic_newline)
+                if not continued:
+                    if non_syntactic_newline in shown:
+                        continued_lines = self.continued_lines.get(self.adjust(lineno(loc, original)))
+                        comments = get_comment(continued_lines[-1][1]) if continued_lines else ""
+                    rest += comments
+                shown = on_one_line(shown) + rest
         shown = self.reformat(shown, ignore_errors=True, for_display=True).strip()
         return shown if len(shown) <= max_shown_pattern_len else shown[:max_shown_pattern_len] + "..."
 
@@ -15505,6 +15520,7 @@ def {builder_name}({params}):
         check_var = self.get_temp_var("match_check", loc_in_context)
 
         matcher = self.get_matcher(original, loc, check_var)
+        matcher.shown_endpoint = int(pattern_end)
         matcher.match(pattern, match_to_var)
         match_code = matcher.build()
         disallow_yield_and_await(self.with_f_str_exprs(match_code), loc, "a 'matches' pattern", "patterns in expressions are matched in a function of their own")

@@ -9615,6 +9615,7 @@ def test_shown_patterns() -> bool:
         ("zs = [x for [\n    int(x),\n    y,\n] in xs]", "zs = [x for [int(x), y] in xs]"),
         ("zs = [\n    x\n    for [\n        int(x),\n        y,\n    ] in xs\n    if x\n]", "for [int(x), y] in xs"),
         ("y = match foo(\n    1,\n    x,\n):\n    case 1 = 2", "y = match foo(1, x):"),
+        ("def f(\n    x,\n    y,\n) = match x:\n    case 1 = y", "def f(x, y) = match x:"),
         ("def f(x) = match foo(\n    x\n):\n    case 1 = 2", "def f(x) = match foo(x):"),
         # (without what's only there because they're on several lines, but not the commas that make tuples)
         ("match def f(\n\n    # one\n    (\n        x,\n    ),  # two\n    [\n        y,\n    ],\n    d is dict[\n        z,\n    ],\n) = x", "match def f((x,), [y], d is dict[z,])"),
@@ -9662,6 +9663,24 @@ def test_shown_patterns() -> bool:
     with collect_warnings():
         old_rules_code = parse("match def f(\n    [\n        x,\n        y,\n    ],\n) = x\nmatch [\n    x,\n    y,\n] in foo(\n    1,\n):\n    pass", "lenient")
     for shown in ("match def f([x, y])", "match [x, y] in foo("):
+        assert "matching behavior in \\'" + shown + "\\': a string" in old_rules_code, (shown, old_rules_code)
+    #  (but just the pattern for 'matches' and the cases of match expressions, whatever's around it)
+    with collect_warnings():
+        old_rules_code = parse("""
+def f(xs) = [
+    x for x in xs if x matches [
+        _, y,
+    ]
+]
+def g(z) = match z:
+    case [
+        x,
+        y,
+    ] if x = x(
+        y)
+    case (a, b) or (_, a, b) = a + b
+""", "lenient")
+    for shown in ("x matches [_, y]", "case [x, y] if x", "case (a, b) or (_, a, b)"):
         assert "matching behavior in \\'" + shown + "\\': a string" in old_rules_code, (shown, old_rules_code)
     return True
 
@@ -11127,10 +11146,13 @@ def test_formatter() -> bool:
         ("y = xs |> (x => x) |> h\n", "y = (\n    xs\n    |> (x => x)\n    |> h\n)\n"),
         ("recursive def f(xs) = xs |> g |> f\n", "recursive def f(xs) = (\n    xs\n    |> g\n    |> f\n)\n"),
         ("xs |> map$(def (x) => x) |> list\n", "(\n    xs\n    |> map$(def (x) => x)\n    |> list\n)\n"),
-        #  (including in and with pattern-matching functions, whose errors only show their parameters)
+        #  (including in and with pattern-matching functions, whose errors only show their parameters, and with 'matches' and the
+        #   cases of match expressions, whose warnings only show their patterns)
         ("def f([x] + xs) = xs |> g |> h\n", "def f([x] + xs) = (\n    xs\n    |> g\n    |> h\n)\n"),
         ("addpattern def f(int(x)) -> int = x |> g |> h\n", "addpattern def f(int(x)) -> int = (\n    x\n    |> g\n    |> h\n)\n"),
         ("ys = xs |> map$(def ([a]) => a) |> list\n", "ys = (\n    xs\n    |> map$(def ([a]) => a)\n    |> list\n)\n"),
+        ("ys = xs |> filter$(x => x matches [_]) |> list\n", "ys = (\n    xs\n    |> filter$(x => x matches [_])\n    |> list\n)\n"),
+        ("y = match x:\n    case [a] = a |> g |> h\n", "y = match x:\n    case [a] = (\n        a\n        |> g\n        |> h\n    )\n"),
         #  (keeping the where: at the end of the line where it is)
         ("def f(xs) = xs |> g |> h where:  # comment\n    k = 1\n", "def f(xs) = (\n    xs\n    |> g\n    |> h\n) where:  # comment\n    k = 1\n"),
         ("the_result_of_the_call = some_function_with_a_long_name(first_argument, second_argument, third_argument) where:\n    k = 1\n", "the_result_of_the_call = some_function_with_a_long_name(\n    first_argument, second_argument, third_argument\n) where:\n    k = 1\n"),
@@ -11150,7 +11172,7 @@ def test_formatter() -> bool:
         ("@xs |> g |> h\ndef f() = 1\n", "@xs |> g |> h\ndef f() = 1\n"),
         ("ys = xs |> map$(\n    f) |> list\n", "ys = xs |> map$(\n    f) |> list\n"),
         ("y = xs |> g |> h  # NOQA\n", "y = xs |> g |> h  # NOQA\n"),
-        ("ys = xs |> filter$(x => x matches [_]) |> list\n", "ys = xs |> filter$(x => x matches [_]) |> list\n"),
+        ("ys = xs |> map$(.+1) |> y => [z for (z, [_]) in y]\n", "ys = xs |> map$(.+1) |> y => [z for (z, [_]) in y]\n"),
         ("f = (x)->x\ng = x=>x\n", "f = (x) -> x\ng = x => x\n"),
         ("x = cast( type  int|str? ,y )\nclass A(B[ type (int,str)->(A ;int) ])\n", "x = cast(type int | str?, y)\nclass A(B[type (int, str) -> (A; int)])\n"),
         ("x = type(y)+type -1\ny = :type (+)\n", "x = type(y) + type - 1\ny = :type (+)\n"),
@@ -11200,6 +11222,7 @@ def test_formatter() -> bool:
         ("x = f{}\ny = f{1}\n", "x = fs{}\ny = f{1}\n"),
         ("f(a, ... = x)\n", "f(a, x=)\n"),
         ("match [=x, 1] in y: pass\n", "match [==x, 1] in y: pass\n"),
+        ("def f(=a, x) = 1\ndef g([x, =a]) = 1\n", "def f(==a, x) = 1\ndef g([x, ==a]) = 1\n"),
         ("match a, =b = c\nmatch =d in e: pass\nx, = y\nmatch = z\n", "match a, ==b = c\nmatch ==d in e: pass\nx, = y\nmatch = z\n"),
         (
             "y = match x:\n    case =a: 1\n    case b, =c = match b:\n        case f(d=1): 2\n        case _ = 3\n    else: 4\n",
@@ -11381,6 +11404,10 @@ def test_formatter() -> bool:
         # (a comment at the end of a line doesn't count, and goes on the last line)
         ("y = f(first, second, third)  # a comment\n", "y = f(first, second, third)  # a comment\n"),
         ("y = f(first, second, third, fourth_arg_x1)  # note\n", "y = f(\n    first, second, third, fourth_arg_x1\n)  # note\n"),
+        # (lines with 'matches' are split like any others, and cases of match expressions are like assignments)
+        ("ys = [x for x in some_iterable if x matches [_, _]]\n", "ys = [\n    x\n    for x in some_iterable\n    if x matches [_, _]\n]\n"),
+        ("y = match x:\n    case [a, *_] = go(a, some_long_argument)\n    case _ = first_value or second_value\n", "y = match x:\n    case [a, *_] = go(\n        a, some_long_argument\n    )\n    case _ = (\n        first_value or second_value\n    )\n"),
+        ("y = match x:\n    case [a] if a > 0 = first_value_x + a\n", "y = match x:\n    case [a] if a > 0 = (\n        first_value_x + a\n    )\n"),
         # (lines with nothing to split them at, other pattern matching, and the parameters of lambdas aren't split)
         ("some_long_name_that_wont_fit_anywhere_at_all\n", "some_long_name_that_wont_fit_anywhere_at_all\n"),
         ("match [first, second] in some_long_value_x:\n    pass\n", "match [first, second] in some_long_value_x:\n    pass\n"),

@@ -723,6 +723,7 @@ class Matcher(object):
         "param_ln_markers",
         "guard_ln_marker",
         "is_def",
+        "shown_endpoint",
     )
     matchers = {
         "dict": lambda self: self.match_dict,
@@ -881,6 +882,8 @@ class Matcher(object):
         self.guard_ln_marker = None
         # (whether this matches the parameters of a definition)
         self.is_def = False
+        # (where what errors show of this ends, if it isn't the header of a statement)
+        self.shown_endpoint = None
         self.increment()
 
     def add_fact_root(self, item):
@@ -1154,12 +1157,13 @@ class Matcher(object):
 
     def old_rules_warning(self):
         """Get code to issue a deprecation warning for a match that only succeeded due to Coconut's old sequence matching rules."""
+        top_matcher = self.get_top_matcher()
         message = (
             "found deprecated non-Python pattern-matching behavior in '{line}':"
             " a string was matched by a sequence pattern or a non-sequence iterable was matched by a star or tuple pattern,"
             " which will no longer match in Coconut v4 for consistency with Python pattern-matching"
             " (use a lazy list pattern like '(| x, *xs |)' to match any iterable or a string pattern like 'a + \",\" + b' to match strings)"
-        ).format(line=self.comp.get_shown_pattern(self.original, self.loc, is_def=self.is_def))
+        ).format(line=self.comp.get_shown_pattern(self.original, self.loc, is_def=top_matcher.is_def, endpoint=top_matcher.shown_endpoint))
         return "_coconut.warnings.warn(" + self.comp.wrap_str_of(message) + ", _coconut_CoconutWarning)"
 
     def set_position(self, position):

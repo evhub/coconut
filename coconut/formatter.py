@@ -213,7 +213,7 @@ lower_than_pipe_words = frozenset((
     "raise", "pass", "break", "continue", "class", "data", "union", "with", "while", "try", "except", "finally",
 ))
 # words that start pattern matching, which shows the line it's on in its errors (soft keywords included, to be safe)
-pattern_matching_words = frozenset(("match", "matches", "case", "cases", "addpattern"))
+pattern_matching_words = frozenset(("match", "case", "cases", "addpattern"))
 # characters that, right after the # that starts a comment, mean it doesn't get a space after the # (as in Black)
 comment_exclusion_chars = " \t!:#'"
 # comments that apply to the line they're on, so the line can't be split without moving them
@@ -240,6 +240,8 @@ starts_with_space_regex = re.compile(r"\w*(?:\"{3}|'{3}|[\"'])(?:\s|\\n)")
 # the parts of the compiler's warnings that depend on the code they're about
 varying_message_regex = re.compile(r"'.*'|\d+", re.S)
 any_whitespace_regex = re.compile(r"\s+", re.U)
+# the messages of the warnings that show just a pattern (see Matcher.old_rules_warning), without their whitespace
+shown_pattern_regex = re.compile(r"founddeprecatednon-Pythonpattern-matchingbehaviorin'(?P<pattern>.*)':astringwasmatchedby", re.S)
 parens_or_commas_regex = re.compile(r"[(),]+")
 
 # -----------------------------------------------------------------------------------------------------------------------
@@ -1952,8 +1954,13 @@ class LineWrapper(object):
     @classmethod
     def shows_its_line(cls, tokens, k):
         """Whether the token at index k starts pattern matching whose errors show the line it's on, so that splitting that line
-        would change them. (Those of definitions, as in match def, only show the parameters, as they'd be on one line.)"""
-        return tokens[k].kind in (NAME, KEYWORD) and tokens[k].text in pattern_matching_words and cls.def_start(tokens[k:]) is None
+        would change them. (Those of definitions, as in match def, only show the parameters, as they'd be on one line, and those of
+        'matches' and of the cases of match expressions, as in case <pattern> = <value>, only show the pattern.)"""
+        return (
+            tokens[k].kind in (NAME, KEYWORD) and tokens[k].text in pattern_matching_words
+            and cls.def_start(tokens[k:]) is None
+            and not (k == 0 and tokens[k].text == "case" and cls.top_level_indices(tokens, lambda tok: tok.text == "="))
+        )
 
     @classmethod
     def can_wrap(cls, tokens):
@@ -3429,7 +3436,12 @@ class Verifier(object):
 
         def summarize_str(value):
             value = any_whitespace_regex.sub("", value)
-            return "<masked>" if any(text in value for text in masked) else value
+            # (just part of the line is in the messages that only show a pattern or a definition's parameters)
+            shown_pattern = shown_pattern_regex.match(value)
+            shown = value if shown_pattern is None else shown_pattern.group("pattern")
+            shows_part = shown_pattern is not None or shown.endswith(")")
+            return "<masked>" if any(text in value or shows_part and shown in text for text in masked) else value
+
         for node in ast.walk(tree):
             if sys.version_info >= (3, 8):
                 if isinstance(node, ast.Constant) and isinstance(node.value, str):
