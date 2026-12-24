@@ -27,6 +27,7 @@ import shutil
 import threading
 import json
 import linecache
+import signal
 import warnings
 from select import select
 from contextlib import contextmanager
@@ -96,6 +97,7 @@ from coconut.constants import (
     kilobyte,
     min_stack_size_kbs,
     thread_join_interval,
+    watch_interval,
     coconut_base_run_args,
     high_proc_prio,
     call_timeout,
@@ -739,6 +741,27 @@ def invert_mypy_arg(arg):
         return "--no-" + assert_remove_prefix(arg, "--")
     else:
         return None
+
+
+def run_until(should_stop, args, **kwargs):
+    """Like subprocess.run(args, **kwargs), but once should_stop() is true, stops what it's running and returns None.
+    Only works on Python 3."""
+    with subprocess.Popen(args, **kwargs) as proc:
+        try:
+            while not should_stop():
+                try:
+                    stdout, stderr = proc.communicate(timeout=watch_interval)
+                except subprocess.TimeoutExpired:
+                    pass
+                else:
+                    # (a Ctrl-C at the terminal also goes to the process, which can end before should_stop() is true)
+                    if proc.returncode == -signal.SIGINT:
+                        return None
+                    return subprocess.CompletedProcess(args, proc.returncode, stdout, stderr)
+            return None
+        finally:
+            if proc.poll() is None:
+                proc.kill()
 
 
 def wait_for_event(event):

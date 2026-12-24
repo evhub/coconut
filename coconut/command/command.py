@@ -34,6 +34,10 @@ import threading
 from contextlib import contextmanager
 from functools import partial
 from subprocess import CalledProcessError
+if PY2:
+    import Queue as queue
+else:
+    import queue
 
 from coconut._pyparsing import (
     USE_CACHE,
@@ -62,6 +66,8 @@ from coconut.constants import (
     code_exts,
     comp_ext,
     watch_interval,
+    watch_first_batch_size,
+    watch_max_batch_size,
     icoconut_default_kernel_names,
     icoconut_default_kernel_dirs,
     icoconut_custom_kernel_name,
@@ -122,6 +128,7 @@ from coconut.command.util import (
     can_parse,
     invert_mypy_arg,
     run_with_stack_size,
+    run_until,
     proc_run_args,
     get_run_module_and_argv,
     find_module_source,
@@ -193,6 +200,7 @@ class Command(object):
     exit_code = 0  # exit status to return
     errmsg = None  # error message to display
     stop_watching = None  # stops --watch, while it's running
+    pyright_command = None  # how the pyright package last ran Pyright, without the arguments for Pyright itself
 
     display = False  # corresponds to --display flag
     jobs = 0  # corresponds to --jobs flag
@@ -601,7 +609,8 @@ class Command(object):
                         filepaths += self.compile_path(**kwargs)
 
                 # run type checking on compiled files
-                self.run_type_checking(filepaths)
+                # (with --watch, files that don't compile get checked once they do)
+                self.run_type_checking([path for path in filepaths if os.path.isfile(path)] if args.watch else filepaths)
 
                 # do extra compilation if there is any
                 if extra_compile_path_kwargs:
@@ -661,7 +670,7 @@ class Command(object):
                 self.start_prompt()
             if args.watch:
                 # all_compile_path_kwargs is always available here
-                self.watch(all_compile_path_kwargs)
+                self.watch(all_compile_path_kwargs, filepaths)
             if args.profile:
                 print_profiling_results()
 
@@ -1459,9 +1468,14 @@ class Command(object):
         """Enable the use of Pyright for type-checking."""
         update_pyright_config()
         self.pyright = True
+        # maps each compiled file to its diagnostics the last time that they were shown, if it had any (see show_pyright_diagnostics),
+        #  and, if the PyrightCache was used, to the key for them (see check_dependents)
+        self.pyright_msgs = {}
+        self.pyright_keys = {}
 
-    def run_type_checking(self, paths=(), code=None):
-        """Run type-checking on the given paths / code."""
+    def run_type_checking(self, paths=(), code=None, project_paths=None):
+        """Run type-checking on the given paths / code. If the paths are only some of the ones in a project that's being checked,
+        project_paths should be all of them, so that they can import each other as they can when all of them are checked."""
         if self.mypy_args is not None:
             set_mypy_path(ensure_stubs=False)
             from coconut.command.mypy import mypy_run
@@ -1576,86 +1590,171 @@ class Command(object):
                         "coconut --pyright requires Pyright",
                         extra="run '{python} -m pip install {package}[pyright]' to fix".format(python=sys.executable, package=package_name),
                     )
-                diagnostics = self.get_pyright_diagnostics(paths)
+                diagnostics = self.get_pyright_diagnostics(paths, project_paths)
                 if diagnostics is not None:
-                    compiled_lines_cache = {}
-                    unused_ignore_reports = [
-                        (diagnostic.get("file", ""), diagnostic.get("range", {}).get("start", {}).get("line", 0), diagnostic)
-                        for diagnostic in diagnostics
-                        if unused_ignore_comment_regex(diagnostic.get("message", "")) is not None
-                    ]
-                    shown_unused_ignore_reports = self.filter_unused_ignore_reports(unused_ignore_reports, compiled_lines_cache)
-                    # (Pyright reports an error in code that the compiled code has twice, such as the body of a statement
-                    #  lambda passed to a call (see stmt_lambdef_handle), twice, at the same Coconut line, so identical
-                    #  messages are only shown once)
-                    shown_msgs = set()
-                    copied_errors = CopiedErrors()
-                    for diagnostic in diagnostics:
-                        if unused_ignore_comment_regex(diagnostic.get("message", "")) is not None and not any(diagnostic is shown for shown in shown_unused_ignore_reports):
-                            continue
-                        msg = self.format_type_checking_diagnostic(diagnostic, compiled_lines_cache)
-                        if msg in shown_msgs:
-                            continue
-                        shown_msgs.add(msg)
-                        compiled_path = diagnostic.get("file", "")
-                        if diagnostic.get("severity") in ("error", "warning") and copied_errors.is_copy(
-                            diagnostic.get("message", ""),
-                            compiled_path,
-                            compiled_lines_cache.get(compiled_path, []),
-                            diagnostic.get("range", {}).get("start", {}).get("line", 0),
-                        ):
-                            continue
-                        if diagnostic.get("severity") == "error":
-                            logger.printerr(msg)
-                            self.register_exit_code(errmsg="Pyright error")
-                        else:
-                            logger.print(msg)
+                    self.show_pyright_diagnostics(paths, diagnostics)
 
-    def get_pyright_diagnostics(self, paths):
+    def check_dependents(self, changed_paths, project_paths, should_stop):
+        """Run type-checking on the files in a project that could have different errors now that the compiled files in changed_paths,
+        which have already been checked, have changed. Only shows the errors that are new.
+        Returns False if this was stopped since should_stop() was true."""
+        if not self.pyright or self.type_checking_version.startswith("2"):
+            return True
+        project_paths = [path for path in project_paths if os.path.isfile(path)]
+        config = self.get_pyright_config(project_paths)
+        cache = self.get_pyright_cache(project_paths, config)
+        if cache is None:
+            return True
+        outdated = [(path, key) for path, key in cache.get_keys_by_distance(project_paths, changed_paths) if self.pyright_keys.get(path) != key]
+        if not outdated:
+            return True
+
+        stopped = [False]  # in list to allow modification
+
+        def stop_if_needed():
+            """Whether should_stop() has been true, even if it isn't anymore (such as since what was saved didn't compile)."""
+            stopped[0] = stopped[0] or bool(should_stop())
+            return stopped[0]
+
+        files = "1 other file" if len(outdated) == 1 else str(len(outdated)) + " other files"
+        logger.show_tabulated("Checking", files + " that this could affect", "...")
+        num_errors = num_new_errors = 0
+        batch_size = watch_first_batch_size
+        while outdated:
+            batch, outdated = dict(outdated[:batch_size]), outdated[batch_size:]
+            batch_size = min(2 * batch_size, watch_max_batch_size)
+            diagnostics = cache.check(list(batch), partial(self.check_with_pyright, config, should_stop=stop_if_needed))
+            if diagnostics is None:
+                return not stopped[0]
+            num_batch_errors, num_batch_new_errors = self.show_pyright_diagnostics(batch, diagnostics, only_new=True)
+            num_errors += num_batch_errors
+            num_new_errors += num_batch_new_errors
+            self.pyright_keys.update(batch)
+        logger.show_tabulated("Checked", files, "({errors}{new}).".format(
+            errors={0: "no errors", 1: "1 error"}.get(num_errors, str(num_errors) + " errors"),
+            new=", " + (str(num_new_errors) if num_new_errors else "none") + " new" if num_errors else "",
+        ))
+        return True
+
+    def show_pyright_diagnostics(self, paths, diagnostics, only_new=False):
+        """Show Pyright's diagnostics for the given compiled files. If only_new, leaves out any that the same file already had the last
+        time that this was called for it. Returns (the number of errors, the number of errors that were shown)."""
+        compiled_lines_cache = {}
+        unused_ignore_reports = [
+            (diagnostic.get("file", ""), diagnostic.get("range", {}).get("start", {}).get("line", 0), diagnostic)
+            for diagnostic in diagnostics
+            if unused_ignore_comment_regex(diagnostic.get("message", "")) is not None
+        ]
+        shown_unused_ignore_reports = self.filter_unused_ignore_reports(unused_ignore_reports, compiled_lines_cache)
+        old_msgs = set()
+        for path in paths:
+            old_msgs |= self.pyright_msgs.pop(os.path.normcase(os.path.abspath(path)), set())
+        # (Pyright reports an error in code that the compiled code has twice, such as the body of a statement
+        #  lambda passed to a call (see stmt_lambdef_handle), twice, at the same Coconut line, so identical
+        #  messages are only shown once)
+        msgs = set()
+        copied_errors = CopiedErrors()
+        num_errors = num_shown_errors = 0
+        for diagnostic in diagnostics:
+            if unused_ignore_comment_regex(diagnostic.get("message", "")) is not None and not any(diagnostic is shown for shown in shown_unused_ignore_reports):
+                continue
+            msg = self.format_type_checking_diagnostic(diagnostic, compiled_lines_cache)
+            if msg in msgs:
+                continue
+            msgs.add(msg)
+            compiled_path = diagnostic.get("file", "")
+            is_error = diagnostic.get("severity") == "error"
+            if (is_error or diagnostic.get("severity") == "warning") and copied_errors.is_copy(
+                diagnostic.get("message", ""),
+                compiled_path,
+                compiled_lines_cache.get(compiled_path, []),
+                diagnostic.get("range", {}).get("start", {}).get("line", 0),
+            ):
+                continue
+            # (without the line of source code at the end, which is different if the source has been changed since it last compiled)
+            msg_without_source = msg.rsplit("\n    ", 1)[0]
+            self.pyright_msgs.setdefault(os.path.normcase(os.path.normpath(compiled_path)), set()).add(msg_without_source)
+            num_errors += is_error
+            if only_new and msg_without_source in old_msgs:
+                continue
+            if is_error:
+                logger.printerr(msg)
+                self.register_exit_code(errmsg="Pyright error")
+                num_shown_errors += 1
+            else:
+                logger.print(msg)
+        return num_errors, num_shown_errors
+
+    def get_pyright_diagnostics(self, paths, project_paths=None):
         """Get Pyright's diagnostics for the given compiled files, or if Pyright fails, just show its output and return None.
 
         Unless --force or --no-cache was passed, this only runs Pyright on the files whose results could have changed."""
-        config_dir = os.path.dirname(pyright_config_file)
-        config = self.get_pyright_config(paths)
-
-        def check(paths):
-            """Get (the result of running Pyright on the given paths, its diagnostics, or None if it fails)."""
-            # (in the same directory, so that any relative paths in the configuration still work)
-            fd, project_file = tempfile.mkstemp(prefix=".coconut_pyrightconfig_", suffix=".json", dir=config_dir)
-            try:
-                with os.fdopen(fd, "w") as project:
-                    json.dump(config, project, indent=tabideal)
-                result = self.run_pyright(["--project", project_file, "--pythonversion", self.type_checking_version, "--outputjson"] + list(paths))
-            finally:
-                os.remove(project_file)
-            logger.log("[Pyright:out]", result.stdout)
-            try:
-                return result, json.loads(result.stdout)["generalDiagnostics"]
-            except (ValueError, KeyError, TypeError):
-                # if we can't parse pyright's output, just show it as-is
-                logger.printerr((result.stdout or "") + (result.stderr or ""))
-                self.register_exit_code(result.returncode, errmsg="Pyright error")
-                return result, None
-
-        cache = get_pyright_cache(paths, config_dir, config, self.type_checking_version, self.run_pyright) if self.use_pyright_cache else None
-        diagnostics = check(paths)[1] if cache is None else cache.check(paths, check, force=self.force)
+        config = self.get_pyright_config(project_paths or paths)
+        cache = self.get_pyright_cache(paths, config)
+        if cache is None:
+            diagnostics = self.check_with_pyright(config, paths)[1]
+        else:
+            diagnostics = cache.check(paths, partial(self.check_with_pyright, config), force=self.force)
+            self.pyright_keys.update(cache.get_stored_keys(paths))
         # (sorted as Pyright sorts them, so that the order is always the same however many files were checked)
         return None if diagnostics is None else sorted(diagnostics, key=lambda diagnostic: diagnostic.get("file", ""))
 
-    def run_pyright(self, args):
-        """Run Pyright with the given arguments, adding pyright_node_options to the options that the environment gives to Node."""
+    def get_pyright_cache(self, paths, config):
+        """Get the PyrightCache to use for the given compiled files and Pyright configuration, or None if it shouldn't be used."""
+        if not self.use_pyright_cache:
+            return None
+        return get_pyright_cache(paths, os.path.dirname(pyright_config_file), config, self.type_checking_version, self.run_pyright)
+
+    def check_with_pyright(self, config, paths, should_stop=None):
+        """Get (the result of running Pyright on the given compiled files with the given configuration, its diagnostics), where
+        the diagnostics are None if Pyright fails (in which case this shows its output) or was stopped (see run_pyright)."""
+        # (in the same directory, so that any relative paths in the configuration still work)
+        fd, project_file = tempfile.mkstemp(prefix=".coconut_pyrightconfig_", suffix=".json", dir=os.path.dirname(pyright_config_file))
+        try:
+            with os.fdopen(fd, "w") as project:
+                json.dump(config, project, indent=tabideal)
+            args = ["--project", project_file, "--pythonversion", self.type_checking_version, "--outputjson"] + list(paths)
+            result = self.run_pyright(args, should_stop)
+        finally:
+            os.remove(project_file)
+        if result is None:
+            return None, None
+        logger.log("[Pyright:out]", result.stdout)
+        try:
+            return result, json.loads(result.stdout)["generalDiagnostics"]
+        except (ValueError, KeyError, TypeError):
+            # if we can't parse pyright's output, just show it as-is
+            logger.printerr((result.stdout or "") + (result.stderr or ""))
+            self.register_exit_code(result.returncode, errmsg="Pyright error")
+            return result, None
+
+    def run_pyright(self, args, should_stop=None):
+        """Run Pyright with the given arguments, adding pyright_node_options to the options that the environment gives to Node.
+        If should_stop is passed, stops Pyright and returns None once should_stop() is true."""
         from pyright import run as pyright_run
-        run_args = dict(stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True)
+
+        def run(**kwargs):
+            """Run Pyright with the given arguments for subprocess.run."""
+            kwargs.update(stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True)
+            if should_stop is not None:
+                return run_until(should_stop, self.pyright_command + args, **kwargs)
+            result = pyright_run(*args, **kwargs)
+            self.pyright_command = list(result.args[:-len(args)])
+            return result
+
+        if should_stop is not None and self.pyright_command is None:
+            # (the pyright package has no way to stop what it runs, so this has to find out how to run the same thing)
+            self.run_pyright(["--version", "--outputjson"])
         user_options = os.environ.get("NODE_OPTIONS", "")
         new_options = [option for option in pyright_node_options if option.split("=")[0] not in user_options.replace("_", "-")]
         if new_options:
             env = os.environ.copy()
             env["NODE_OPTIONS"] = " ".join(([user_options] if user_options else []) + new_options)
-            result = pyright_run(*args, env=env, **run_args)
+            result = run(env=env)
             # (older versions of Node refuse to start when NODE_OPTIONS has any options that they don't allow there)
-            if not (result.returncode and "NODE_OPTIONS" in result.stderr):
+            if result is None or not (result.returncode and "NODE_OPTIONS" in result.stderr):
                 return result
-        return pyright_run(*args, **run_args)
+        return run()
 
     def get_pyright_config(self, paths):
         """Get the Pyright configuration to use for type checking the given paths.
@@ -2008,25 +2107,38 @@ class Command(object):
         if run_args is not None:
             self.register_exit_code(run_cmd(run_args, raise_errs=False), errmsg="Jupyter error")
 
-    def watch(self, all_compile_path_kwargs):
-        """Watch a source and recompile on change."""
+    def watch(self, all_compile_path_kwargs, project_paths):
+        """Watch sources and recompile on change. project_paths are the compiled files for everything that's there already."""
         from coconut.command.watch import Observer, RecompilationWatcher
 
         interrupted = [False]  # in list to allow modification
+        # what's being compiled now
+        compiling = set()
+        # (compiled path, callback) for what has been compiled but still has to be type checked, which the main thread does
+        compiled = queue.Queue()
+        # (without --jobs, the thread that calls recompile does the compiling, and the callbacks from type checking call it too)
+        compile_lock = threading.RLock()
 
         def stop_watching():
             interrupted[0] = True
 
         def recompile(path, callback, **kwargs):
+            job = object()
+
+            def finish():
+                compiling.discard(job)
+                callback()
+
             def error_callback(err):
                 if isinstance(err, KeyboardInterrupt):
                     interrupted[0] = True
-                callback()
+                finish()
             path = fixpath(path)
             src = kwargs.pop("source")
             dest = kwargs.pop("dest")
             if os.path.isfile(path) and os.path.splitext(path)[1] in code_exts:
-                with self.handling_exceptions(error_callback=error_callback):
+                compiling.add(job)
+                with compile_lock, self.handling_exceptions(error_callback=error_callback):
                     if dest is True or dest is None:
                         writedir = dest
                     else:
@@ -2035,8 +2147,11 @@ class Command(object):
                         writedir = os.path.join(dest, os.path.relpath(dirpath, src))
 
                     def inner_callback(path):
-                        self.run_type_checking([path])
-                        callback()
+                        if self.type_checking:
+                            compiled.put((path, callback))
+                            compiling.discard(job)
+                        else:
+                            finish()
                     self.compile_path(
                         path,
                         writedir,
@@ -2047,6 +2162,44 @@ class Command(object):
                         **kwargs  # no comma for py2
                     )
             else:
+                callback()
+
+        def should_stop_checking_dependents():
+            return interrupted[0] or compiling or not compiled.empty()
+
+        @contextmanager
+        def handling_type_checking_exceptions():
+            with self.handling_exceptions():
+                try:
+                    yield
+                except KeyboardInterrupt:
+                    interrupted[0] = True
+
+        project_paths = list(project_paths)
+        # the files that have been compiled since everything that depends on them was last checked
+        changed_paths = set()
+
+        def type_check():
+            """Type check what has been compiled, and then, unless something else is saved first, everything that depends on it."""
+            try:
+                to_check = [compiled.get(timeout=watch_interval)]
+            except queue.Empty:
+                if changed_paths and not should_stop_checking_dependents():
+                    is_done = True
+                    with handling_type_checking_exceptions():
+                        is_done = self.check_dependents(changed_paths, project_paths, should_stop_checking_dependents)
+                    if is_done:
+                        changed_paths.clear()
+                return
+            while not compiled.empty():
+                to_check.append(compiled.get())
+            paths = sorted(set(path for path, _ in to_check))
+            project_paths.extend(path for path in paths if path not in project_paths)
+            changed_paths.update(paths)
+            with handling_type_checking_exceptions():
+                self.run_type_checking(paths, project_paths=[path for path in project_paths if os.path.isfile(path)])
+            # (only now, so that a file that's saved again while it's being checked doesn't change what its errors point to)
+            for _, callback in to_check:
                 callback()
 
         observer = Observer()
@@ -2069,7 +2222,10 @@ class Command(object):
                         logger.show()
                         logger.show_tabulated("Watching", showpath(kwargs["source"]), "(press Ctrl-C to end)...")
                     while not interrupted[0]:
-                        time.sleep(watch_interval)
+                        if self.type_checking:
+                            type_check()
+                        else:
+                            time.sleep(watch_interval)
                 except KeyboardInterrupt:
                     interrupted[0] = True
                 finally:

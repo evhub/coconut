@@ -25,7 +25,10 @@ import os
 import re
 import shutil
 import functools
+import signal
+import subprocess
 import tempfile
+import time
 import json
 from io import StringIO
 from contextlib import contextmanager
@@ -55,6 +58,7 @@ from coconut.command.util import (
     reload,
     run_cmd,
     run_file,
+    run_until,
 )
 from coconut.compiler.util import (
     get_psf_target,
@@ -4820,6 +4824,62 @@ def interpreter_exit_status(p):
     return p.exitstatus
 
 
+class WatchProcess(object):
+    """A coconut --watch that's running, with its output going to log_path."""
+    # (generous, since just starting the compiler can take a while on PyPy)
+    timeout = 300  # seconds
+    poll_interval = .1  # seconds
+
+    def __init__(self, proc, log_path):
+        self.proc = proc
+        self.log_path = log_path
+
+    def read_log(self):
+        """Get everything that has been output."""
+        with univ_open(self.log_path, "r") as opened:
+            return opened.read()
+
+    def wait_for(self, desc, condition):
+        """Wait until condition() is true."""
+        stop_time = time.time() + self.timeout
+        while not condition():
+            assert self.proc.poll() is None, "coconut --watch exited with " + str(self.proc.returncode) + " while waiting for " + desc + ":\n" + self.read_log()
+            assert time.time() < stop_time, "timed out waiting for " + desc + ":\n" + self.read_log()
+            time.sleep(self.poll_interval)
+
+    def stop(self, retcode=0):
+        """Stop it (as Ctrl-C does)."""
+        self.proc.send_signal(signal.SIGINT)
+        stop_time = time.time() + self.timeout
+        while self.proc.poll() is None:
+            assert time.time() < stop_time, "coconut --watch didn't stop on SIGINT:\n" + self.read_log()
+            time.sleep(self.poll_interval)
+        watch_log = self.read_log()
+        assert self.proc.returncode == retcode, "coconut --watch exited with " + str(self.proc.returncode) + ":\n" + watch_log
+        assert "stopping watcher" in watch_log, watch_log
+        assert "Traceback" not in watch_log, watch_log
+
+
+@contextmanager
+def running_watch(args, log_path):
+    """Run coconut --watch with the given arguments and its output going to log_path, yielding a WatchProcess once it's watching."""
+    cmd = get_coconut_cmd(args + ["--watch"])
+    print("\n>", " ".join(cmd))
+    with open(log_path, "w") as log_file:
+        # (in a session of its own so that it and everything it starts can all be killed if anything goes wrong)
+        new_session_kwargs = dict(preexec_fn=os.setsid) if PY2 else dict(start_new_session=True)
+        with using_env_vars({"COCONUT_USE_COLOR": "FALSE"}):
+            proc = subprocess.Popen(cmd, stdout=log_file, stderr=subprocess.STDOUT, **new_session_kwargs)
+        try:
+            watch = WatchProcess(proc, log_path)
+            watch.wait_for("the initial compile", lambda: "Watching" in watch.read_log())
+            yield watch
+        finally:
+            if proc.poll() is None:
+                os.killpg(proc.pid, signal.SIGKILL)
+                proc.wait()
+
+
 @contextmanager
 def using_env_vars(env_vars):
     """Run using the given environment variables."""
@@ -6265,6 +6325,129 @@ print("<success>")
             finally:
                 shutil.rmtree(cache_test_dir)
 
+        def test_run_until(self):
+            assert run_until(lambda: True, [sys.executable, "-c", "import time; time.sleep(1000)"]) is None
+            result = run_until(lambda: False, [sys.executable, "-c", "import time; time.sleep(.5); print(1)"], stdout=subprocess.PIPE, universal_newlines=True)
+            assert (result.returncode, result.stdout) == (0, "1\n"), result
+
+        def test_check_dependents_stopped(self):
+            # what depends on a saved file still has to be checked if something else stopped that, even if that's already done
+            #  (such as since it didn't compile)
+            from coconut.command.command import Command
+
+            class FakePyrightCache(object):
+                def get_keys_by_distance(self, paths, changed_paths):
+                    return [(path, "key") for path in paths]
+
+                def check(self, paths, run_pyright):
+                    return run_pyright(paths)[1]
+
+            command = Command()
+            command.setup(target="sys")
+            command.pyright, command.pyright_msgs, command.pyright_keys = True, {}, {}
+            command.get_pyright_config = lambda paths: {}
+            command.get_pyright_cache = lambda paths, config: FakePyrightCache()
+            command.check_with_pyright = lambda config, paths, should_stop: (None, None if should_stop() else [])
+            path = os.path.abspath(__file__)
+            should_stop_results = [True]
+            should_stop = lambda: should_stop_results.pop() if should_stop_results else False
+            assert command.check_dependents([], [path], should_stop) is False
+            assert command.pyright_keys == {}
+            assert command.check_dependents([], [path], should_stop) is True
+            assert command.pyright_keys == {path: "key"}
+
+        if not WINDOWS:
+            def test_watch_pyright(self):
+                watch_dir = tempfile.mkdtemp()
+                try:
+                    src_dir = os.path.join(watch_dir, "src")
+                    dest_dir = os.path.join(watch_dir, "dest")
+                    other_src_dir = os.path.join(watch_dir, "other_src")
+                    other_dest_dir = os.path.join(watch_dir, "other_dest")
+
+                    def write(folder, name, contents):
+                        path = os.path.join(folder, name)
+                        if not os.path.isdir(os.path.dirname(path)):
+                            os.makedirs(os.path.dirname(path))
+                        # (all at once, so that half of a file is never compiled)
+                        with univ_open(path + ".tmp", "w") as opened:
+                            opened.write(contents)
+                        os.rename(path + ".tmp", path)
+
+                    write(src_dir, "watch_test_pkg/__init__.coco", "")
+                    write(src_dir, "watch_test_pkg/base.coco", "def f(x: int) -> int = x\n")
+                    write(src_dir, "watch_test_pkg/middle.coco", "from watch_test_pkg.base import f\ndef g(x: int) = f(x)\n")
+                    write(src_dir, "watch_test_pkg/uses.coco", "from watch_test_pkg.middle import g\ny: int = g(1)\nold: str = 1\n")
+                    write(src_dir, "watch_test_pkg/unrelated.coco", "z: str = 1\n")
+                    write(other_src_dir, "watch_test_other.coco", "from watch_test_pkg.middle import g\nw: int = g(1)\n")
+                    # (Pyright looks for imports in every source)
+                    args = [src_dir, dest_dir, "--target", "sys", "--and", other_src_dir, other_dest_dir]
+
+                    # (with a Coconut home of its own, so that nothing is in Pyright's cache yet)
+                    with using_env_vars({home_env_var: os.path.join(watch_dir, "home")}):
+                        # what was compiled and checked before should also be checked when something that it depends on changes
+                        call_output(["coconut"] + args + ["--pyright"], color=False)
+                        with running_watch(args + ["--pyright"], os.path.join(watch_dir, "watch.log")) as watch:
+
+                            def get_output(num_checks):
+                                """Wait until the saved file and then what depends on it have been checked, and get (the errors, the
+                                numbers of other files that were checked) since the last time."""
+                                def is_done():
+                                    return len(re.findall("^Checked ", watch.read_log()[seen[0]:], re.M)) >= num_checks
+                                watch.wait_for(str(num_checks) + " checks of what depends on a saved file", is_done)
+                                output = watch.read_log()[seen[0]:]
+                                seen[0] += len(output)
+                                errors = re.findall(r"^\S*?(\w+\.coco:[0-9]+): error:", output, re.M)
+                                return errors, re.findall(r"^Checked +([^\n]+)", output, re.M)
+
+                            seen = [len(watch.read_log())]
+                            assert "Left unchanged" in watch.read_log() and "Compiling" not in watch.read_log(), watch.read_log()
+
+                            # only new errors are shown for the files that depend on the one that was saved
+                            write(src_dir, "watch_test_pkg/base.coco", "def f(x: int) -> str = str(x)\nv: str = 1\n")
+                            output = get_output(1)
+                            assert output == (
+                                ["base.coco:2", "uses.coco:2", "watch_test_other.coco:2"],
+                                ["3 other files (3 errors, 2 new)."],
+                            ), (output, watch.read_log())
+                            # and nothing else is checked if they can't have changed
+                            write(src_dir, "watch_test_pkg/base.coco", "def f(x: int) -> str = str(x)  # a comment\nv: str = 1\n")
+                            watch.wait_for("a saved file's errors", lambda: "base.coco:2: error:" in watch.read_log()[seen[0]:])
+                            # (or if what was saved doesn't compile)
+                            write(src_dir, "watch_test_pkg/middle.coco", "def g(x: int) = = f(x)\n")
+                            watch.wait_for("a syntax error", lambda: "CoconutParseError" in watch.read_log()[seen[0]:])
+                            write(src_dir, "watch_test_pkg/middle.coco", "from watch_test_pkg.base import f\ndef g(x: int) = [f(x)]\n")
+                            output = get_output(1)
+                            assert output == (
+                                ["base.coco:2", "uses.coco:2", "watch_test_other.coco:2"],
+                                ["2 other files (3 errors, 2 new)."],
+                            ), (output, watch.read_log())
+                            # if something is saved while they're being checked, they still get checked after it
+                            write(src_dir, "watch_test_pkg/middle.coco", "def g(x: int) = b''\n")
+                            watch.wait_for("a check to start", lambda: "\nChecking " in watch.read_log()[seen[0]:])
+                            write(src_dir, "watch_test_pkg/unrelated.coco", "\nz: str = 1\n")
+                            watch.wait_for("a saved file's errors", lambda: "unrelated.coco:2: error:" in watch.read_log()[seen[0]:])
+                            errors, checked = get_output(1)
+                            assert sorted(errors) == ["unrelated.coco:2", "uses.coco:2", "watch_test_other.coco:2"], (errors, watch.read_log())
+                            assert checked == ["2 other files (3 errors, 2 new)."], (checked, watch.read_log())
+                            # errors that aren't there anymore can be new again
+                            write(src_dir, "watch_test_pkg/middle.coco", "def g(x: int) = x\n")
+                            output = get_output(1)
+                            assert output == ([], ["2 other files (1 error, none new)."]), (output, watch.read_log())
+                            write(src_dir, "watch_test_pkg/middle.coco", "def g(x: int) = b''\n")
+                            output = get_output(1)
+                            assert output == (["uses.coco:2", "watch_test_other.coco:2"], ["2 other files (3 errors, 2 new)."]), (output, watch.read_log())
+                            # and errors that are still there aren't, even if the file that they're in doesn't compile anymore
+                            write(src_dir, "watch_test_pkg/uses.coco", "\n\n= =\n")
+                            watch.wait_for("a syntax error", lambda: "CoconutParseError" in watch.read_log()[seen[0]:])
+                            write(src_dir, "watch_test_pkg/middle.coco", "def g(x: int) = b''\nh = 1\n")
+                            output = get_output(1)
+                            assert output == ([], ["2 other files (3 errors, none new)."]), (output, watch.read_log())
+
+                            watch.stop(retcode=1)
+                finally:
+                    shutil.rmtree(watch_dir)
+
         def test_type_checker_messages(self):
             messages_dir = tempfile.mkdtemp()
             try:
@@ -7335,13 +7518,6 @@ print("<success>")
 
     if not WINDOWS:
         def test_watch(self):
-            import signal
-            import subprocess
-            import time
-            # (generous, since just starting the compiler can take a while on PyPy)
-            timeout = 300  # seconds
-            poll_interval = .1  # seconds
-
             watch_dir = tempfile.mkdtemp()
             src_dir = os.path.join(watch_dir, "src")
             dest_dir = os.path.join(watch_dir, "dest")
@@ -7350,7 +7526,6 @@ print("<success>")
             sub_py = os.path.join(dest_dir, "sub", "watched_sub.py")
             new_coco = os.path.join(src_dir, "sub", "watched_new.coco")
             new_py = os.path.join(dest_dir, "sub", "watched_new.py")
-            log_path = os.path.join(watch_dir, "watch.log")
 
             def write(path, version):
                 with univ_open(path, "w") as opened:
@@ -7362,65 +7537,29 @@ print("<success>")
                 with univ_open(path, "r") as opened:
                     return version in opened.read()
 
-            def read_log():
-                with univ_open(log_path, "r") as opened:
-                    return opened.read()
-
-            def wait_for(desc, condition):
-                stop_time = time.time() + timeout
-                while not condition():
-                    if proc.poll() is not None:
-                        raise AssertionError("coconut --watch exited with " + str(proc.returncode) + " while waiting for " + desc + ":\n" + read_log())
-                    if time.time() > stop_time:
-                        raise AssertionError("timed out waiting for " + desc + ":\n" + read_log())
-                    time.sleep(poll_interval)
-
-            proc = None
-            log_file = None
             try:
                 os.makedirs(os.path.join(src_dir, "sub"))
                 write(main_coco, "first")
                 write(os.path.join(src_dir, "sub", "watched_sub.coco"), "sub")
-                cmd = get_coconut_cmd([src_dir, dest_dir, "--watch"])
-                print("\n>", " ".join(cmd))
-                log_file = open(log_path, "w")
-                # (in a session of its own so that it and everything it starts can all be killed if anything goes wrong)
-                new_session_kwargs = dict(preexec_fn=os.setsid) if PY2 else dict(start_new_session=True)
-                with using_env_vars({"COCONUT_USE_COLOR": "FALSE"}):
-                    proc = subprocess.Popen(cmd, stdout=log_file, stderr=subprocess.STDOUT, **new_session_kwargs)
+                with running_watch([src_dir, dest_dir], os.path.join(watch_dir, "watch.log")) as watch:
+                    assert compiled(main_py, "first") and compiled(sub_py, "sub"), watch.read_log()
 
-                wait_for("the initial compile", lambda: "Watching" in read_log() and compiled(main_py, "first") and compiled(sub_py, "sub"))
+                    write(main_coco, "second")
+                    watch.wait_for("an edited file to be recompiled", lambda: compiled(main_py, "second"))
 
-                write(main_coco, "second")
-                wait_for("an edited file to be recompiled", lambda: compiled(main_py, "second"))
+                    # (as editors that save by writing a temporary file and renaming it to the file's name do)
+                    write(main_coco + ".tmp", "third")
+                    os.rename(main_coco + ".tmp", main_coco)
+                    watch.wait_for("a file saved by renaming to be recompiled", lambda: compiled(main_py, "third"))
 
-                # (as editors that save by writing a temporary file and renaming it to the file's name do)
-                write(main_coco + ".tmp", "third")
-                os.rename(main_coco + ".tmp", main_coco)
-                wait_for("a file saved by renaming to be recompiled", lambda: compiled(main_py, "third"))
+                    write(new_coco, "new")
+                    watch.wait_for("a new file to be compiled", lambda: compiled(new_py, "new"))
 
-                write(new_coco, "new")
-                wait_for("a new file to be compiled", lambda: compiled(new_py, "new"))
-
-                # (as Ctrl-C does)
-                proc.send_signal(signal.SIGINT)
-                stop_time = time.time() + timeout
-                while proc.poll() is None:
-                    assert time.time() < stop_time, "coconut --watch didn't stop on SIGINT:\n" + read_log()
-                    time.sleep(poll_interval)
-                watch_log = read_log()
-                assert proc.returncode == 0, "coconut --watch exited with " + str(proc.returncode) + ":\n" + watch_log
-                assert "stopping watcher" in watch_log, watch_log
-                assert "Traceback" not in watch_log, watch_log
+                    watch.stop()
 
                 call_python([main_py], assert_output="THIRD", convert_to_import=False)
                 call_python([new_py], assert_output="NEW", convert_to_import=False)
             finally:
-                if proc is not None and proc.poll() is None:
-                    os.killpg(proc.pid, signal.SIGKILL)
-                    proc.wait()
-                if log_file is not None:
-                    log_file.close()
                 shutil.rmtree(watch_dir)
 
     def test_type_checker_arg_conflicts(self):
