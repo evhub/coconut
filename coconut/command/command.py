@@ -1338,9 +1338,9 @@ class Command(object):
             if self.using_jobs:
                 from concurrent.futures import ProcessPoolExecutor
                 import multiprocessing
-                # (on Python 3.14+, the processes come from a server process that hasn't imported anything by default, so each of
-                #  them would have to import the compiler for itself)
-                if hasattr(multiprocessing, "set_forkserver_preload"):
+                # (on Python 3.14+ other than on Windows and macOS, the processes come from a server process that hasn't imported
+                #  anything by default, so each of them would have to import the compiler for itself)
+                if PY34 and multiprocessing.get_start_method() == "forkserver":
                     multiprocessing.set_forkserver_preload(["__main__", "coconut.compiler"])
                 self.unfinished_jobs = []
                 self.job_futures = []
