@@ -1595,6 +1595,19 @@ def render_tokens(tokens):
     return "".join((tok.ws if i else "") + tok.text for i, tok in enumerate(tokens))
 
 
+def split_line_end(tokens):
+    """Split the tokens of a line into (the ones that can be moved to other lines, the text of what stays at the end of the line
+    after them: the 'where:' that starts its block and any comment)."""
+    end = ""
+    if tokens[-1].kind == COMMENT:
+        end = "  " + tokens[-1].text
+        tokens = tokens[:-1]
+    if len(tokens) > 2 and tokens[-1].kind == COLON and tokens[-2].text == "where":
+        end = " where:" + end
+        tokens = tokens[:-2]
+    return tokens, end
+
+
 class PipelineSplitter(object):
     """Puts each step of the pipelines in formatted code on its own line, as in
 
@@ -1696,13 +1709,9 @@ class PipelineSplitter(object):
 
     def split_line(self, line):
         """Get the lines to replace line with to put the steps of its pipeline on their own lines, or None."""
-        tokens = line.tokens
-        comment = None
-        if tokens[-1].kind == COMMENT:
-            comment = tokens[-1]
-            tokens = tokens[:-1]
-            if not tokens or line_comment_regex.search(comment.text):
-                return None
+        tokens, line_end = split_line_end(line.tokens)
+        if not tokens or line_comment_regex.search(line_end):
+            return None
         if any("\n" in tok.text for tok in tokens):
             return None
         start = self.expression_start(tokens)
@@ -1726,7 +1735,7 @@ class PipelineSplitter(object):
         new_lines = [line.indent + opening, step_indent + render_tokens(steps[0])]
         for step in steps[1:]:
             new_lines.append(step_indent + step[0].text + " " + render_tokens(step[1:]))
-        new_lines.append(line.indent + ")" + ("" if comment is None else "  " + comment.text))
+        new_lines.append(line.indent + ")" + line_end)
         return new_lines
 
     @staticmethod
@@ -1925,14 +1934,11 @@ class LineWrapper(object):
         line = self.lines[i]
         if line.verbatim:
             return
-        tokens, comment = line.tokens, ""
-        if tokens[-1].kind == COMMENT:
-            comment = "  " + tokens[-1].text
-            tokens = tokens[:-1]
+        tokens, line_end = split_line_end(line.tokens)
         new_lines = wrap(tokens, line.indent)
         if new_lines is None or new_lines == [line.indent + render_tokens(tokens)]:
             return
-        new_lines[-1] += comment
+        new_lines[-1] += line_end
         self.candidates.append((i, new_lines))
 
     @classmethod
@@ -1963,7 +1969,8 @@ class LineWrapper(object):
                     return False
                 if tok.text == "for" and LineWrapper.is_pattern_target(tokens, k + 1):
                     return False
-                if tok.text == "where":
+                # (other than at the end of a line, which split_line_end keeps where it is)
+                if tok.text == "where" and [other.kind for other in tokens[k + 1:] if other.kind != COMMENT] != [COLON]:
                     return False
         return True
 

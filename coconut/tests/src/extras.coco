@@ -10958,6 +10958,10 @@ def test_formatter() -> bool:
         ("def f([x] + xs) = xs |> g |> h\n", "def f([x] + xs) = (\n    xs\n    |> g\n    |> h\n)\n"),
         ("addpattern def f(int(x)) -> int = x |> g |> h\n", "addpattern def f(int(x)) -> int = (\n    x\n    |> g\n    |> h\n)\n"),
         ("ys = xs |> map$(def ([a]) => a) |> list\n", "ys = (\n    xs\n    |> map$(def ([a]) => a)\n    |> list\n)\n"),
+        #  (keeping the where: at the end of the line where it is)
+        ("def f(xs) = xs |> g |> h where:  # comment\n    k = 1\n", "def f(xs) = (\n    xs\n    |> g\n    |> h\n) where:  # comment\n    k = 1\n"),
+        ("the_result_of_the_call = some_function_with_a_long_name(first_argument, second_argument, third_argument) where:\n    k = 1\n", "the_result_of_the_call = some_function_with_a_long_name(\n    first_argument, second_argument, third_argument\n) where:\n    k = 1\n"),
+        ("def some_function_with_a_long_name(first_argument, second_argument, third_argument, fourth_argument) = first_argument where:\n    k = 1\n", "def some_function_with_a_long_name(\n    first_argument,\n    second_argument,\n    third_argument,\n    fourth_argument,\n) = first_argument where:\n    k = 1\n"),
         #  (and the parameters get split too if they don't fit on the line that's left)
         ("def f(first_parameter: int, second_parameter: str, third_parameter: list[int], fourth_parameter=None) = first_parameter |> g |> h\n", "def f(\n    first_parameter: int,\n    second_parameter: str,\n    third_parameter: list[int],\n    fourth_parameter=None,\n) = (\n    first_parameter\n    |> g\n    |> h\n)\n"),
         ('match def f({"first_key": int(first)}, {"second_key": str(second)}, third_parameter=None) = g(\n    first,\n    second,\n)\n', 'match def f(\n    {"first_key": int(first)},\n    {"second_key": str(second)},\n    third_parameter=None,\n) = g(\n    first,\n    second,\n)\n'),
