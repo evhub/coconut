@@ -1133,7 +1133,11 @@ Coconut includes a [language server](https://microsoft.github.io/language-server
 - hover information (types, signatures, and docstrings, plus Coconut's own documentation for built-ins, keywords, and operators like `fmap`, `match`, and `|>`);
 - completions (including while the line being typed doesn't compile yet) and signature help;
 - go to definition, declaration, type definition, and implementations (the classes that inherit from a class, such as the variants of a [`union`](#union), or the methods that override a method), find references, highlighting of other uses of the name under the cursor, and rename, in all of the Coconut (and Python) files in the workspace, including ones that haven't been compiled or that are compiled into another directory;
-- document outlines and workspace symbol search;
+- document outlines and workspace symbol search, folding (of blocks, cases, brackets, docstrings, comments, and imports), and expanding the selection to what's around it;
+- semantic highlighting, which colors each name as what it is (such as a parameter, field, [`union`](#union), type parameter, or built-in), and words like `data`, `match`, and `type` as keywords only where they are;
+- inlay hints that show the types of names and functions that don't have type annotations, where the source says what they are;
+- quick fixes for undefined names that import them, from the standard library or from other files in the workspace;
+- adding the cases that a [`match`](#match) block or [`case def`](#case-functions) is missing, as a quick fix for [exhaustiveness errors](#exhaustiveness-checking), or, even without type checking, as a refactoring wherever there are any;
 - quick fixes for removing unused imports and unnecessary `from __future__` imports, suppressing warnings with `# NOQA`, and making the changes that Coconut's errors and warnings suggest (e.g. `map(f)` to `map$(f)` in `xs |> map(f)`, `elsif` to `elif`, `"\d"` to `"\\d"`, or removing the `(object)` in `class A(object):`), which can also all be made at once (e.g. on save in VS Code, with `"editor.codeActionsOnSave": {"source.fixAll": "explicit"}`); and
 - [formatting](#formatting).
 
@@ -1184,6 +1188,9 @@ It finds the packages in that environment from the directories they're installed
 How the server finds what it shows:
 - **Go to definition, find references, rename, and the features like them** work by analyzing the source of the Coconut and Python files in the workspace, so they work in files that have errors in them or have never been compiled. Only what's defined outside of the workspace, such as in Python packages, is found with `jedi`. If there's no way to tell what something is an attribute of (such as a parameter without a type annotation), go to definition shows everything in the workspace with an attribute of that name, as long as there are only a few.
 - **Renaming doesn't guess:** if there's a use that may or may not be of what's being renamed, the server says where it is instead of only changing the others. (It can't know about names in strings, such as in `getattr(x, "name")`, except for the ones in `__all__`, which it does change.)
+- **Adding the missing cases** also works from the source, and is only offered if there's definitely something that the cases don't handle: a variant of a [`union`](#union), a member of an enum, a value of a `Literal` type, `True`, `False`, or `None`. The server has to be able to tell what's being matched, either from its type or from the other cases, and never offers anything for a match that has a case for everything else. The bodies of the new cases are placeholders for you to replace: `raise NotImplementedError`, or `...` in cases that use `=`.
+- **Inlay hints** only show types that are written in the source: those of the [`data`](#data) fields and tuple items that patterns match, and of what functions that say what they return give. They never run a type checker, and show nothing where they can't tell.
+- **While a file has an error in it,** highlighting, folding, and inlay hints stay as they were on the lines that haven't changed since it last compiled.
 - **Hover, completions, and the other code intelligence features** work by analyzing the compiled Python with `jedi` and mapping the results back to the Coconut source. Compilation happens in a background process that reuses parsing work between edits, and when the current version of a file doesn't compile, the server analyzes it with the broken lines neutralized, so the rest of the file stays analyzable.
 
 The same analysis is also available from the command line, for scripts, CI, and AI agents:
@@ -1191,6 +1198,7 @@ The same analysis is also available from the command line, for scripts, CI, and 
 - `python -m coconut.lsp compile <file>` prints the compiled Python,
 - `python -m coconut.lsp hover`, `definition`, `references`, and `implementations` query code intelligence at a (1-based) position (looking for uses in all of the files under the current directory),
 - `python -m coconut.lsp symbols <file>` lists what's defined in a file,
+- `python -m coconut.lsp missing-cases <files or dirs>` finds the `match` blocks and `case def`s that don't handle everything, and what to add to them,
 - `python -m coconut.lsp format <files or dirs>` [formats](#formatting) files in place (or, with `--check`, lists the files that would change), and
 - `python -m coconut.lsp docs <name>` looks up Coconut's documentation for a built-in, keyword, or operator.
 
@@ -1208,7 +1216,7 @@ AI coding assistants can also use Coconut's [language server](#language-server) 
 ```
 /plugin install coconut --marketplace evhub/coconut
 ```
-in Claude Code (or, before Claude Code 2.1.275, `/plugin marketplace add evhub/coconut` and then `/plugin install coconut@coconut`). The plugin's language server and the `coconut_check` tool also type check with [Pyright](#pyright-integration) whenever it's installed. For other MCP-capable assistants, configure `coconut --mcp` as a stdio MCP server, which provides the tools `coconut_check`, `coconut_compile`, `coconut_format`, `coconut_docs`, `coconut_hover`, `coconut_definition`, `coconut_references`, and `coconut_symbols`.
+in Claude Code (or, before Claude Code 2.1.275, `/plugin marketplace add evhub/coconut` and then `/plugin install coconut@coconut`). The plugin's language server and the `coconut_check` tool also type check with [Pyright](#pyright-integration) whenever it's installed. For other MCP-capable assistants, configure `coconut --mcp` as a stdio MCP server, which provides the tools `coconut_check`, `coconut_compile`, `coconut_format`, `coconut_docs`, `coconut_hover`, `coconut_definition`, `coconut_references`, `coconut_symbols`, and `coconut_missing_cases`.
 
 #### `pytest` Support
 
