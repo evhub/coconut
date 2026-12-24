@@ -3574,6 +3574,16 @@ class Compiler(Grammar, CompilerSettings):
         else:
             return bool(targets) and all(target in untcoable_imports[name] for target in targets)
 
+    def is_untcoable_by_another_name(self, name_targets, name, is_module):
+        """Whether name is known to be something in untcoable_imports, or, if is_module, in untcoable_modules, that was imported
+        under another name, as in 'import typing as t', where name_targets is as in is_known_no_tco_func."""
+        # (most of what's called isn't imported from any of those)
+        if not self.import_targets.get(name):
+            return False
+        untcoable = untcoable_modules if is_module else tuple(chain(*untcoable_imports.values()))
+        targets = name_targets(name, ignore_unknown=True)
+        return bool(targets) and all(target in untcoable for target in targets)
+
     def resolve_typing_form(self, original, resolved, dotted_name):
         """Get which of the forms of typing that Coconut has its own type syntax for (as in coconut_type_syntax_forms)
         the given dotted name refers to, as in 'Optional' after 'from typing import Optional', or None (including for a
@@ -5721,6 +5731,8 @@ else:
                         and not self.is_known_no_tco_func(name_targets, name, is_module=bool(is_attr))
                     ):
                         tco_return = self.shadowed_tco_return
+                    elif self.is_untcoable_by_another_name(name_targets, name, is_module=bool(is_attr)):
+                        return None, False
                     # (classes can't return tail calls, so making a tail call of one would only call it from the same frame)
                     elif self.is_known_class(name_targets, name) and does_parse(self.return_name_call, base):
                         return None, False

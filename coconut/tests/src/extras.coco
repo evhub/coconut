@@ -4575,6 +4575,9 @@ found undefined name 'न\u094dx' (use explicit '\\न\u094dx' syntax to bypass)
             "def f(x) = cast(int, x)\ndef cast(t, x) = [x]",
             "def f(x) = sys.g(x)\nsys = h()",
             "from foo import cast\ndef f(x) = cast(int, x)",
+            "import foo as t\ndef f(x) = t.cast(int, x)",
+            "import typing as t\ndef f(t, x) = t.cast(int, x)",
+            "from typing import cast as c\ndef f(c, x) = c(int, x)",
         ):
             assert "_coconut_tail_call" in parse(shadowed_code, "block"), shadowed_code
         # (but not if nothing that the function can see does)
@@ -4588,6 +4591,10 @@ found undefined name 'न\u094dx' (use explicit '\\न\u094dx' syntax to bypass)
             "from \\builtins import \\len\ndef f(xs) = len(xs)",
             "from typing import *  # NOQA\ndef f(xs) = len(xs)\ndef g(x) = cast(int, x)",
             "from typing import cast\ndef f(x) = cast(int, x)",
+            "import typing as t\ndef f(x) = t.cast(int, x)",
+            "import typing_extensions\ndef f(x) = typing_extensions.cast(int, x)",
+            "from typing import cast as c\ndef f(x) = c(int, x)",
+            "import sys as _sys\ndef f() = _sys._getframe(1)",
             "import sys\nfrom foo import *  # NOQA\ndef f() = sys._getframe(1)\ndef g() = locals()\nclass A(B):\n    def h(self) = super().h()",
         ):
             assert "_coconut_tail_call" not in parse(unshadowed_code, "block"), unshadowed_code

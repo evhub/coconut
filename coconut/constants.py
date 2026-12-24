@@ -806,6 +806,7 @@ untcoable_modules = (
     "sys",
     "traceback",
     "typing",
+    "typing_extensions",
 )
 
 # regexes for the header functions that shouldn't be TCOd
