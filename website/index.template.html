@@ -135,17 +135,25 @@
   <div class="cards">
     <div class="card">
       <h3>Type checking</h3>
-      <p>Coconut's built-ins are fully typed, and <code>coconut --pyright</code> (or <code>--mypy</code>) type checks your code with errors pointing at your Coconut source, including <a href="https://coconut.readthedocs.io/en/master/DOCS.html#exhaustiveness-checking">exhaustiveness checking</a> for <code>case def</code> and <code>match</code>:</p>
-      <pre class="output">shapes.coco:5: error: not every union
-variant is handled (unhandled: Rect)</pre>
+      <p>Coconut's built-ins are fully typed, and <code>coconut --pyright</code> (or <code>--mypy</code>) type checks your code with errors pointing at your Coconut source, including <a href="https://coconut.readthedocs.io/en/master/DOCS.html#exhaustiveness-checking">exhaustiveness checking</a> for <code>case def</code> and <code>match</code>. If <code>area</code> at the top of this page had no case for <code>Rect</code>:</p>
+      <pre class="output">shapes.coco:5: error: not every union variant is handled (unhandled: Rect) [reportArgumentType]
+    case def area:</pre>
     </div>
     <div class="card">
       <h3>Editors</h3>
-      <p>Coconut's <a href="https://coconut.readthedocs.io/en/master/DOCS.html#language-server">language server</a> (<code>coconut --lsp</code>) gives you errors as you type, completions, hover documentation, go to definition, and renaming. Get it with the <a href="https://marketplace.visualstudio.com/items?itemName=evhub.coconut">VS Code extension</a>, the <a href="https://packagecontrol.io/packages/Coconut">Sublime Text package</a>, or any editor with LSP support, like Neovim.</p>
+      <p>Coconut's <a href="https://coconut.readthedocs.io/en/master/DOCS.html#language-server">language server</a> (<code>coconut --lsp</code>) gives you errors as you type, completions, hover documentation, go to definition, renaming, and formatting. Install it with <code>pip install "coconut[lsp]"</code>, and use it with the <a href="https://marketplace.visualstudio.com/items?itemName=evhub.coconut">VS Code extension</a>, the <a href="https://packagecontrol.io/packages/Coconut">Sublime Text package</a>, or any editor with LSP support, like Neovim.</p>
+    </div>
+    <div class="card">
+      <h3>Formatting and debugging</h3>
+      <p><code>coconut --format</code> <a href="https://coconut.readthedocs.io/en/master/DOCS.html#formatting">formats</a> your code before compiling it. <code>python -m coconut.debugger</code> is Python's <code>pdb</code> for Coconut: it <a href="https://coconut.readthedocs.io/en/master/DOCS.html#debugging">steps through</a> the lines of your Coconut source, and evaluates Coconut expressions.</p>
+    </div>
+    <div class="card">
+      <h3>Testing</h3>
+      <p>Coconut's <a href="https://coconut.readthedocs.io/en/master/DOCS.html#pytest-support">pytest plugin</a> runs tests written in Coconut, and its <a href="https://coconut.readthedocs.io/en/master/DOCS.html#coverage-support">coverage.py plugin</a> reports which lines of your Coconut source they ran.</p>
     </div>
     <div class="card">
       <h3>Jupyter and the REPL</h3>
-      <p>Run <code>coconut</code> for an interactive interpreter with syntax highlighting, or <code>coconut --jupyter notebook</code> for Coconut in <a href="https://coconut.readthedocs.io/en/master/DOCS.html#kernel">Jupyter</a>. Coconut also works with IPython, xonsh, and pytest.</p>
+      <p>Run <code>coconut</code> for an interactive interpreter with syntax highlighting, or <code>coconut --jupyter notebook</code> for Coconut in <a href="https://coconut.readthedocs.io/en/master/DOCS.html#kernel">Jupyter</a>. Coconut also works with IPython and xonsh.</p>
     </div>
     <div class="card">
       <h3>AI coding assistants</h3>
