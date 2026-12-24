@@ -91,6 +91,9 @@ KIND_FIELD = 5
 KIND_CLASS = 7
 KIND_PROPERTY = 10
 
+# how long to look for what to import for a name (in seconds)
+IMPORT_TIME = 1.0
+
 # how far back to look for the call that something is an argument of
 MAX_CALL_LINES = 100
 
@@ -419,11 +422,26 @@ class Analyzer(object):
         # never compiled successfully: treat the Coconut source as (error-recovered) Python
         return self.script(self.text), line + 1, col, None
 
-    def resolver(self, cancelled=None, files=None):
-        resolver = Resolver(files or self.files, self.workspace_roots, self.package_dirs(), coconut_stub_file(), cancelled=cancelled)
+    def resolver(self, cancelled=None, files=None, time_limit=None):
+        resolver = Resolver(files or self.files, self.workspace_roots, self.package_dirs(), coconut_stub_file(), time_limit=time_limit, cancelled=cancelled)
         resolver.find_external = lambda external: bool(self.external_locations(external))
         resolver.has_parameter = lambda external, name: bool(self.external_parameters(external, name))
         return resolver
+
+    def imports_for(self, line, col, name):
+        """Find what could be imported for a name that isn't defined, as (title, edits)s."""
+        from coconut.lsp.imports import ImportFinder, attributes_after, describe_import
+        source_lines = self.text.split("\n")
+        finder = ImportFinder(self.resolver(time_limit=IMPORT_TIME), self.path)
+        found = []
+        adder = None
+        for item in finder.find(name, attributes_after(source_lines, line, col + len(name))):
+            if adder is None:
+                adder = finder.adder()
+            edits = adder.add(*item)
+            if edits:
+                found.append((describe_import(*item), edits))
+        return found
 
     def package_dirs(self):
         """The directories of the packages that the project can import."""

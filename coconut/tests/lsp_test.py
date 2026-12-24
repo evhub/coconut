@@ -331,6 +331,132 @@ def test_lint_diagnostics(client, project):
         assert any(a["title"] == "Suppress with # NOQA" for a in actions)
 
 
+def text_edits(edits):
+    """(start line, start column, end line, end column, new text)s as LSP edits."""
+    return [{"range": rng(*edit[:4]), "newText": edit[4]} for edit in edits]
+
+
+IMPORTABLE = {
+    "app/__init__.coco": "",
+    "app/models/__init__.coco": "from app.models.users import User\n",
+    "app/models/users.coco": "import typing as T\n\ndata User(name: str)\n\ndef load_user(name: T.Any) = User(name)\n\ndef _hidden() = 1\n\nx = 1\n\nMAX_USERS = 10\n",
+    "app/views.coco": "import typing as T\nfrom app.models import User\nimport app.config as cfg\n\ndef view(user: User) -> T.Any = cfg.NAME\n",
+    "app/config.py": "import typing as T\n\nNAME: T.Any = 'app'\n",
+    "app/tests/test_users.coco": "from app.models.users import User as TestUser\n\ndef load_users() = [TestUser('a')]\n",
+    "tools.coco": "def helper() = 1\n",
+}
+
+# (code, where in it something isn't defined, and what's offered for it)
+IMPORTS_FOUND = (
+    ("x = json.dumps(1)\n", "json", ["import json"]),
+    ("x = json.no_such_function(1)\n", "json", []),
+    ("x = os.path.join('a', 'b')\n", "os", ["import os"]),
+    ("x = xml.etree.ElementTree.parse('a')\n", "xml", ["import xml.etree.ElementTree"]),
+    ("x = concurrent.futures.wait([])\n", "concurrent", ["import concurrent.futures"]),
+    ("x = json\n", "json", []),
+    ("x = this.that\n", "this", []),
+    ("x = Path('a')\n", "Path", ["from pathlib import Path"]),
+    ("x: OrderedDict = dict()\n", "OrderedDict", ["from collections import OrderedDict"]),
+    # (from the workspace, the same way that its other files do it, or else from where it's defined)
+    ("def f(x: T.Any) = x\n", "T", ["import typing as T"]),
+    ("x = User('a')\n", "User", ["from app.models import User", "from app.models.users import User"]),
+    ("x = load_user('a')\n", "load_user", ["from app.models.users import load_user"]),
+    ("x = MAX_USERS\n", "MAX_USERS", ["from app.models.users import MAX_USERS"]),
+    ("x = cfg.NAME\n", "cfg", ["import app.config as cfg"]),
+    ("x = tools.helper()\n", "tools", ["import tools"]),
+    ("x = tools.no_such_function()\n", "tools", []),
+    ("x = users.load_user('a')\n", "users", ["from app.models import users"]),
+    # (but not things that are private, only in tests, or variables that something else probably just has the same name as)
+    ("y = x + 1\n", "x", []),
+    ("y = _hidden()\n", "_hidden", []),
+    ("y = load_users()\n", "load_users", []),
+    ("y = no_such_name()\n", "no_such_name", []),
+)
+
+
+def import_code(edits):
+    """What a single edit that adds an import to a file without any adds."""
+    (_, _, _, _, code), = edits
+    return code.strip()
+
+
+def test_find_imports(tmp_path):
+    write_files(tmp_path, IMPORTABLE)
+    for code, name, expected in IMPORTS_FOUND:
+        path = str(tmp_path / "main.coco")
+        found = Analyzer(path, code, workspace_roots=[str(tmp_path)]).imports_for(0, code.index(name), name)
+        assert [import_code(edits) for _, edits in found] == expected, (code, found)
+    # inside of a package that uses relative imports, so do the new ones
+    code = "from .models import users\nfrom . import config\n\nx = load_user('a')\ny = User('a')\n"
+    analyzer = Analyzer(str(tmp_path / "app" / "main.coco"), code, workspace_roots=[str(tmp_path)])
+    (title, edits), = analyzer.imports_for(3, 4, "load_user")
+    assert title == "Import 'load_user' from '.models.users'"
+    assert apply_edits(code, text_edits(edits)) == code.replace("import config\n", "import config\nfrom .models.users import load_user\n")
+    (title, edits), _ = analyzer.imports_for(4, 4, "User")
+    assert title == "Import 'User' from '.models'"
+    assert apply_edits(code, text_edits(edits)) == code.replace("import users\n", "import users, User\n")
+
+
+# (code, what to import, and the code after importing it)
+IMPORTS_ADDED = (
+    ("x = 1\n", ("json", None, None), "import json\n\nx = 1\n"),
+    ("", ("json", None, None), "import json\n"),
+    # after what has to come first
+    ("#!/usr/bin/env coconut-run\n# -*- coding: utf-8 -*-\nx = 1\n", ("json", None, None), "#!/usr/bin/env coconut-run\n# -*- coding: utf-8 -*-\n\nimport json\n\nx = 1\n"),
+    ("# what x is\nx = 1\n", ("json", None, None), "import json\n\n# what x is\nx = 1\n"),
+    ('"""\nDocs.\n"""\n\nx = 1\n', ("json", None, None), '"""\nDocs.\n"""\n\nimport json\n\nx = 1\n'),
+    ('"""Docs."""\nx = 1\n', ("json", None, None), '"""Docs."""\n\nimport json\n\nx = 1\n'),
+    ("from __future__ import annotations\n\nx = 1\n", ("json", None, None), "from __future__ import annotations\n\nimport json\n\nx = 1\n"),
+    # with the others like it, in the same order
+    ("import abc\nimport sys\n\nx = 1\n", ("json", None, None), "import abc\nimport json\nimport sys\n\nx = 1\n"),
+    ("import sys\nimport abc\n\nx = 1\n", ("json", None, None), "import sys\nimport abc\nimport json\n\nx = 1\n"),
+    ("import os\nfrom abc import ABC\n\nx = 1\n", ("json", None, None), "import json\nimport os\nfrom abc import ABC\n\nx = 1\n"),
+    ("import requests\n\nfrom app.models import User\n", ("json", None, None), "import json\n\nimport requests\n\nfrom app.models import User\n"),
+    ("import json\n\nimport requests\n", ("app.config", None, "cfg"), "import json\n\nimport requests\n\nimport app.config as cfg\n"),
+    ("import os  # for paths\n\ntry:\n    import fast\nexcept ImportError:\n    fast = None\n\nimport sys\n\nx = 1\nimport abc\n", ("typing", None, "T"),
+     "import os  # for paths\n\ntry:\n    import fast\nexcept ImportError:\n    fast = None\n\nimport sys\nimport typing as T\n\nx = 1\nimport abc\n"),
+    # to the same import if there's one
+    ("from os import getcwd, remove\n", ("os", "listdir", None), "from os import getcwd, listdir, remove\n"),
+    ("from os import remove, getcwd  # both\n", ("os", "listdir", None), "from os import remove, getcwd, listdir  # both\n"),
+    ("from os import remove\n", ("os", "listdir", "ls"), "from os import remove, listdir as ls\n"),
+    ("from os import listdir\n", ("os", "listdir", None), None),
+    ("from os import *\n", ("os", "listdir", None), "from os import *\nfrom os import listdir\n"),
+    ("from os import (\n    getcwd,\n    remove,\n)\n", ("os", "listdir", None), "from os import (\n    getcwd,\n    listdir,\n    remove,\n)\n"),
+    ("from os import (\n    getcwd,\n    remove,  # (a file)\n)\n", ("os", "stat", None), "from os import (\n    getcwd,\n    remove,  # (a file)\n    stat,\n)\n"),
+    ("from os import (\n    getcwd,\n    remove\n)\n", ("os", "stat", None), "from os import (\n    getcwd,\n    remove,\n    stat\n)\n"),
+    ("from ops import operator <+>, x\n", ("ops", "y", None), "from ops import operator <+>, x, y\n"),
+)
+
+
+def test_add_imports(tmp_path):
+    write_files(tmp_path, IMPORTABLE)
+    from coconut.lsp.imports import ImportFinder
+    for code, item, expected in IMPORTS_ADDED:
+        path = str(tmp_path / "main.coco")
+        edits = ImportFinder(Analyzer(path, code, workspace_roots=[str(tmp_path)]).resolver(), path).adder().add(*item)
+        assert (apply_edits(code, text_edits(edits)) if edits is not None else None) == expected
+
+
+def test_import_actions(client, project):
+    text = "import sys  # NOQA\n\nemoji, x = '😀', json.dumps(1)\ndouble_it = double\n"
+    uri = client.open(os.path.join(project, "undefined.coco"), text)
+    diags = [diag for diag in client.diagnostics(uri) if "undefined name" in diag["message"]]
+    for name, title, expected in (
+        ("json", "Import 'json'", "import json\n" + text),
+        ("double", "Import 'double' from 'helpers'", text.replace("# NOQA\n", "# NOQA\n\nfrom helpers import double\n")),
+    ):
+        diag = [diag for diag in diags if "'" + name + "'" in diag["message"]][0]
+        actions = client.request("textDocument/codeAction", {"textDocument": td(uri), "range": diag["range"], "context": {"diagnostics": [diag]}})
+        action, = [action for action in actions if action["title"].startswith("Import")]
+        assert action["title"] == title and action["kind"] == "quickfix" and action["isPreferred"]
+        assert apply_edits(text, action["edit"]["changes"][uri]) == expected
+    # (and for what type checkers say)
+    for message in ('"json" is not defined', 'Name "json" is not defined'):
+        diag = {"range": rng(2, 17, 2, 21), "severity": 1, "message": message}
+        actions = client.request("textDocument/codeAction", {"textDocument": td(uri), "range": diag["range"], "context": {"diagnostics": [diag]}})
+        assert [action["title"] for action in actions] == ["Import 'json'"]
+
+
 def test_suggested_fix_code_actions(client, project):
     # quick fixes that make the changes Coconut's errors and warnings suggest
     for name, text, fixed in (

@@ -127,18 +127,28 @@ _CLOSERS = {"(": ")", "[": "]", "{": "}"}
 
 class Token(object):
     """A token, or a pair of brackets and what's in it (its items)."""
-    __slots__ = ("kind", "text", "line", "col", "items", "escaped")
+    __slots__ = ("kind", "text", "line", "col", "items", "escaped", "end")
 
-    def __init__(self, kind, text, line, col, items=None, escaped=False):
+    def __init__(self, kind, text, line, col, items=None, escaped=False, end=None):
         self.kind = kind
         self.text = text
         self.line = line
         self.col = col
         self.items = items
         self.escaped = escaped  # (whether there's a backslash before it, so that it's never a keyword)
+        self.end = end  # for brackets (and f-strings), the (line, column) of where they end
 
     def __repr__(self):
         return "Token({t!r}, {i!r})".format(t=self.text, i=self.items) if self.items is not None else repr(self.text)
+
+    def end_position(self):
+        """The (line, column) of the end of the token."""
+        if self.end is not None:
+            return self.end
+        newlines = self.text.count("\n")
+        if newlines:
+            return self.line + newlines, len(self.text) - self.text.rfind("\n") - 1
+        return self.line, self.col + len(self.text)
 
     def is_name(self, *texts):
         return self.kind == NAME and not self.escaped and self.text in texts
@@ -173,6 +183,7 @@ class Reader(object):
         self.field_open = False  # whether the last field of an f-string that was read ended before its closing bracket
         self.custom_ops = set()
         self.token_regex = _plain_token_regex
+        self.top = None  # the Statement with everything that's been read in it
 
     def newlines(self, start, end):
         """Keep track of the line number when moving from start to end."""
@@ -183,7 +194,9 @@ class Reader(object):
 
     def statements(self):
         """Get the top-level Statements."""
-        top = Statement(-1, [])
+        if self.top is not None:
+            return self.top.children
+        self.top = top = Statement(-1, [])
         stack = [top]
         size = len(self.text)
         while self.pos < size:
@@ -270,6 +283,7 @@ class Reader(object):
                     items.append(Token(CUSTOM_OP, token_text, line, col))
             elif token_text in _CLOSERS:
                 items.append(Token(GROUP, token_text, line, col, self.read_items(_CLOSERS[token_text])))
+                items[-1].end = (self.line, self.pos - self.line_start)
                 if self.unclosed:
                     return items
             elif token_text in ")]}":
@@ -320,14 +334,14 @@ class Reader(object):
                     break
             else:
                 self.pos += 1
-        return Token(GROUP, "f", line, col, items)
+        return Token(GROUP, "f", line, col, items, end=(self.line, self.pos - self.line_start))
 
     def read_field(self, items):
         """Read a {field} of an f-string into items, as brackets."""
         line, col = self.line, self.pos - self.line_start
         self.pos += 1
         field_items = self.read_items("}", field=True)
-        items.append(Token(GROUP, "{f", line, col, field_items))
+        items.append(Token(GROUP, "{f", line, col, field_items, end=(self.line, self.pos - self.line_start)))
         field_open, self.field_open = self.field_open, False
         if self.unclosed or not field_open:
             return
@@ -431,7 +445,7 @@ class Binding(object):
     __slots__ = (
         "name", "kind", "line", "col", "scope", "suite", "inner", "module", "imported", "bases", "annotation", "value",
         "adds", "is_overload", "is_accessor", "is_async", "is_first_param", "decorators", "params", "case_params", "pattern_class", "field_of", "bound_at",
-        "index", "iterates", "is_context", "function", "stars", "declared",
+        "index", "iterates", "is_context", "function", "stars", "declared", "has_patterns",
     )
 
     def __init__(self, name, kind, line, col, scope, suite):
@@ -465,6 +479,7 @@ class Binding(object):
         self.function = None  # for attributes, the name of the method that they're assigned to in
         self.stars = ""  # for parameters, the * or ** before it
         self.declared = ()  # for parameters of a case def's cases, (items, scope) of the type that each type line gives them
+        self.has_patterns = False  # for data types, whether what's in its parentheses are patterns (as in match data)
 
     def __repr__(self):
         return "Binding({n!r}, {k!r}, {l}, {c})".format(n=self.name, k=self.kind, l=self.line, c=self.col)
@@ -553,14 +568,15 @@ def header_end(items, start, texts=(":",)):
 class FileScopes(object):
     """The names in a Coconut (or Python) file, and what they refer to."""
 
-    def __init__(self, text):
+    def __init__(self, text, reader=None):
         self.uses = {}  # line -> [Use]
         self.module = Scope("module")
         self.classes = []  # the Bindings of all of the classes in the file
         self.class_members = None  # (made by members)
         self.all_strings = []  # the strings in __all__
         self.custom_ops = set()
-        reader = Reader(text)
+        if reader is None:
+            reader = Reader(text)
         self.custom_ops = reader.custom_ops
         self.suite = self.module.suite
         self.block(reader.statements(), self.module, self.module)
@@ -1426,8 +1442,19 @@ class FileScopes(object):
                 outer_suite = self.suite
                 self.suite = inner.suite
                 binding.params = self.params(items[i].items, inner, type_scope, patterns=class_index == 1, bind_kind=FIELD, visible=False)
+                binding.has_patterns = items[0].is_name("match") or any(
+                    len(part) > 1 and not part[1].is_op(":", "=") or part[0].kind != NAME
+                    for part in (skip_final(part[1:] if part[0].is_op("*") else part) for part in self.split_params(items[i].items) if part) if part
+                )
                 self.suite = outer_suite
-                for field in binding.params:
+                fields = binding.params
+                if binding.has_patterns:
+                    # (everything that its patterns bind is a field)
+                    fields = [
+                        use.info for line in range(items[i].line, items[i].end_position()[0] + 1) for use in self.uses.get(line, ())
+                        if use.kind == BIND and use.info.kind == FIELD and use.info.scope is inner
+                    ]
+                for field in fields:
                     inner.bindings.setdefault(field.name, []).insert(0, field)
             else:
                 self.arguments(items[i], [name], type_scope)
@@ -2111,6 +2138,14 @@ def narrowing(condition, scope):
     return found
 
 
+def last_line(statement):
+    """The last line that a statement, or anything under it, is on."""
+    while statement.children:
+        statement = statement.children[-1]
+    line, col = max(item.end_position() for item in statement.items)
+    return line - 1 if col == 0 else line
+
+
 def last_position(items):
     """The position of the last thing in items."""
     while items and items[-1].items:
@@ -2123,6 +2158,8 @@ def offset_tokens(tokens, line, col):
     for token in tokens:
         token.line += line
         token.col += col
+        if token.end is not None:
+            token.end = (token.end[0] + line, token.end[1] + col)
         if token.items:
             offset_tokens(token.items, line, col)
 

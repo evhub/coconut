@@ -859,9 +859,11 @@ class CoconutLanguageServer(object):
             action = self.fix_all_action(doc, explicit=only is not None)
             if action is not None:
                 actions.append(action)
+        diagnostics = context.get("diagnostics", [])
         if only is not None and "quickfix" not in only:
             return actions
-        for diag in context.get("diagnostics", []):
+        actions += self.import_actions(doc, diagnostics)
+        for diag in diagnostics:
             line = diag["range"]["start"]["line"]
             text = lines[line] if 0 <= line < len(lines) else ""
             message = diag.get("message", "")
@@ -903,6 +905,33 @@ class CoconutLanguageServer(object):
                         "diagnostics": [diag],
                         "edit": {"changes": {doc.uri: [{"range": make_range(line, end, line, end), "newText": "  # NOQA"}]}},
                     })
+        return actions
+
+    def import_actions(self, doc, diagnostics):
+        """Actions that import the names that diagnostics say aren't defined."""
+        lines = doc.text.split("\n")
+        actions = []
+        names = set()
+        for diag in diagnostics:
+            undefined = undefined_name_regex.search(diag.get("message", ""))
+            name = next((group for group in undefined.groups() if group), None) if undefined is not None else None
+            if name is None or name in names:
+                continue
+            names.add(name)
+            start = self.decode_range(diag["range"], lines)["start"]
+            try:
+                found = self.analyzer(doc, wait=False).imports_for(start["line"], start["character"], name)
+            except Exception:
+                log("finding what to import failed:", traceback.format_exc())
+                continue
+            for title, edits in found:
+                actions.append({
+                    "title": title,
+                    "kind": "quickfix",
+                    "diagnostics": [diag],
+                    "isPreferred": len(found) == 1,
+                    "edit": {"changes": {doc.uri: to_text_edits(edits)}},
+                })
         return actions
 
     def fix_all_action(self, doc, explicit=False):
@@ -1017,6 +1046,11 @@ def apply_edit(text, rng, new_text):
     return text[:start] + new_text + text[end:]
 
 
+def to_text_edits(edits):
+    """Convert (start line, start column, end line, end column, new text)s to LSP edits."""
+    return [{"range": make_range(*edit[:4]), "newText": edit[4]} for edit in edits]
+
+
 def range_lines(rng):
     """The (first, last) line numbers (counting from 1) of the lines an LSP range is on (not counting the line a range
     that ends at the start of a line ends on, as when whole lines are selected)."""
@@ -1061,6 +1095,10 @@ def utf16_to_index(line, char):
         units += 2 if ord(ch) > 0xFFFF else 1
         idx += 1
     return idx
+
+
+# what diagnostics about names that aren't defined say (Coconut's and pyflakes's, Pyright's, and MyPy's)
+undefined_name_regex = re.compile(r"undefined name '(\w+)'|^[\"'](\w+)[\"'] is not defined|^Name \"(\w+)\" is not defined", re.U)
 
 
 # a whole line of just a from __future__ import (and maybe a comment)
