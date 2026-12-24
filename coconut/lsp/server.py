@@ -1102,7 +1102,8 @@ def remove_import_action(uri, lines, line, name, diag, is_operator=False):
 def serve_stdio(default_settings=None):
     # (reading all of the files in a large workspace makes millions of objects, which takes twice as long when they're checked for
     #  garbage as often as they are by default)
-    gc.set_threshold(10000, 10, 10)
+    if hasattr(gc, "set_threshold"):  # (which PyPy doesn't have)
+        gc.set_threshold(10000, 10, 10)
     conn = stdio_connection()
     server = CoconutLanguageServer(conn, default_settings=default_settings)
     return server.run()

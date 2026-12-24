@@ -87,8 +87,9 @@ def starred_assignment_test() -> bool:
     x: list = [0, 0, 0, 0]
     x[0], *x[1], (x[2]) = 1, 2, 3, 4
     assert x == [1, [2, 3], 4, 0]
-    (x[0:2]), *x[(0,)[0]] = [5, 6], 7
-    assert x == [[7], 6, 4, 0]
+    #  (with more values than targets, since PyPy's own compiler rejects starred targets after one that isn't a name otherwise)
+    (x[0:2]), *x[(0,)[0]] = [5, 6], 7, 8
+    assert x == [[7, 8], 6, 4, 0]
 
     # everything happens in the same order as in Python
     log: list = []
