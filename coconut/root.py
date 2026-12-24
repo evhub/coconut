@@ -419,14 +419,6 @@ _py26_extras = '''if _coconut_sys.version_info < (2, 7):
     _coconut_copy_reg.pickle(_coconut_functools.partial, _coconut_reduce_partial)
 '''
 
-_py3_before_py311_extras = '''try:
-    from exceptiongroup import ExceptionGroup, BaseExceptionGroup
-except ImportError:
-    class you_need_to_install_exceptiongroup(object):
-        __slots__ = ()
-    ExceptionGroup = BaseExceptionGroup = you_need_to_install_exceptiongroup()
-'''
-
 # CPython 3.13.0-3.14.7 register operator.methodcaller's tp_clear with the wrong C signature, which is a fatal
 #  error on WebAssembly (e.g. in Pyodide) when the garbage collector clears one in a reference cycle, so there
 #  (.method(args)) uses this instead (which only replaces the built-in one, not another pure-Python one)
@@ -552,10 +544,6 @@ dict.items = _coconut_OrderedDict.viewitems
     else:
         assert version_info >= (3, 9), version
 
-    if (3,) <= version_info < (3, 11):
-        header += r'''if _coconut_sys.version_info < (3, 11):
-''' + _indent(_py3_before_py311_extras)
-
     if (3,) <= version_info < (3, 15):
         header += _wasm_methodcaller_extras
 
@@ -604,3 +592,12 @@ exec(_get_root_header(
     else "3" if not PY2
     else "2"
 ))
+
+# (compiled code instead gets these from its header, which only imports them once they're used; see exc_group_proc in the compiler)
+if (3,) <= _coconut_sys.version_info < (3, 11):
+    try:
+        from exceptiongroup import ExceptionGroup, BaseExceptionGroup
+    except ImportError:
+        class you_need_to_install_exceptiongroup(object):
+            __slots__ = ()
+        ExceptionGroup = BaseExceptionGroup = you_need_to_install_exceptiongroup()

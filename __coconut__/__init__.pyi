@@ -3649,6 +3649,8 @@ def _coconut_arr_concat_op(dim: int, *arrs: _t.Any) -> _Sequence: ...
 
 
 
+class _coconut_StdlibProtocol(_t.Protocol): ...
+
 class _coconut_SupportsAdd(_t.Protocol, _t.Generic[_Tco, _Ucontra, _Vco]):
     """Coconut (+) Protocol. Equivalent to:
 

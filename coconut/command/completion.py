@@ -37,7 +37,6 @@ except ImportError:  # (before prompt_toolkit 2.0.10)
 from coconut.util import lazy_regex
 from coconut.constants import (
     all_keywords,
-    import_existing,
     tabideal,
 )
 
@@ -80,10 +79,10 @@ if not isinstance(namedtuple(py_str("fields"), py_str("field")).field, property)
 
 def without_lazy_import(obj):
     """Get what obj was imported as if it's a lazy import, or else obj, or raise an AttributeError if it's a lazy import
-    that hasn't been loaded yet. (Unless it's one that Coconut makes lazy itself, as for a normal 'import numpy'.)"""
+    that hasn't been loaded yet."""
     lazy_import_type = getattr(types, "LazyImportType", None)
     lazy_state = type(obj).__dict__.get("_coconut_lazy_state")
-    if lazy_state is not None and (lazy_state[0] is not None or lazy_state[3] in import_existing):
+    if lazy_state is not None and lazy_state[0] is not None:
         return type(obj)._coconut_lazy_load(obj)
     if lazy_state is not None or lazy_import_type is not None and type(obj) is lazy_import_type:
         raise AttributeError("lazy import hasn't been loaded yet")

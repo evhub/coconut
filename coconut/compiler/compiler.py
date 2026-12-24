@@ -144,6 +144,7 @@ from coconut.constants import (
     pattern_temp_var_names,
     implicit_cls_methods,
     import_existing,
+    external_packages,
     use_adaptive_any_of,
     reverse_any_of,
     tempsep,
@@ -159,6 +160,7 @@ from coconut.constants import (
     max_name_lookbehind,
     max_call_arg_lookbehind,
     max_match_nesting,
+    op_func_protocols,
 )
 from coconut.compiler_settings import CompilerSettings
 from coconut.util import (
@@ -533,6 +535,11 @@ typed_match_func_paramdef = match_first_arg_var + ": _coconut.typing.Any = _coco
 cls_match_func_paramdef = match_cls_arg_var + "=_coconut_sentinel, " + match_args_paramdef
 typed_cls_match_func_paramdef = match_cls_arg_var + "=_coconut_sentinel, " + typed_match_args_paramdef
 
+
+# binds the names of the built-in exception groups in a module that needs them to be global variables (see Compiler.exc_group_proc)
+bind_exc_groups_code = """if not TYPE_CHECKING and _coconut_sys.version_info < (3, 11):
+    BaseExceptionGroup, ExceptionGroup = _coconut.BaseExceptionGroup, _coconut.ExceptionGroup
+"""
 
 comment_marker_regex = lazy_regex(r"#(\d+)" + re.escape(unwrapper))
 type_ignore_comment_regex = lazy_regex(r"^\s*type:\s*ignore(\[[^\]]*\])?\s*(#.*)?$")
@@ -992,10 +999,13 @@ class Compiler(Grammar, CompilerSettings):
         # name_chars_repl must come after str_repl, since names can also be in the strings that the compiler makes
         lambda self: self.name_chars_repl,
     ]
-    # class_temp_vars_proc must come after everything that has code for classes in it is there, but before strings are
+    # class_temp_vars_proc must come after everything that has code for classes in it is there, but before strings are, and
+    #  exc_group_proc after all of the code but what's in strings is there
     postprocs = reformatprocs[:2] + [
         lambda self: self.class_temp_vars_proc,
-    ] + reformatprocs[2:] + [
+    ] + reformatprocs[2:-2] + [
+        lambda self: self.exc_group_proc,
+    ] + reformatprocs[-2:] + [
         lambda self: self.renumber_temp_vars_proc,
         lambda self: self.python_check_proc,
         lambda self: self.header_proc,
@@ -1190,6 +1200,8 @@ class Compiler(Grammar, CompilerSettings):
         self.known_star_imports = set()
         self.global_names = set()
         self.passthrough_names = set()
+        # whether the exception groups have to be global variables of the module (see exc_group_proc)
+        self.binds_exc_groups = False
         # whether globals() is used in a way that could define names (as in 'globals().update(...)')
         self.globals_modified = False
         # the names that are defined as classes so far, for known_import_targets (or None in the interpreter, where later
@@ -7274,10 +7286,78 @@ if TYPE_CHECKING:
         # (the classes type checkers see anonymous namedtuples as, and the globals that they see tail-recursive methods store
         #  themselves in, are only needed for type checking whole files)
         if header != "none":
+            if self.binds_exc_groups:
+                inputstring = bind_exc_groups_code + inputstring
             inputstring = self.anon_namedtuple_types_code(inputstring) + self.method_tre_stores_code(inputstring) + inputstring
         out = pre_header + self.docstring + main_header + inputstring
         if self.future_annotations:
             out = out.replace("from __future__ import generator_stop\n", "from __future__ import generator_stop, annotations\n", 1)
+        return out
+
+    exc_group_pattern = r"(?<![\w.])(?:Base)?ExceptionGroup(?!\w)"
+    exc_group_regex = lazy_compile_regex(exc_group_pattern)
+    # (the strings that the compiler makes and the comments with the lines of the source are already there by exc_group_proc)
+    str_comment_or_exc_group_regex = lazy_compile_regex(
+        r'''"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'|#[^\n]*|(?P<name>''' + exc_group_pattern + r")",
+    )
+    # (the name of what an import statement imports, an attribute, or a keyword argument isn't a use of the built-in)
+    before_other_name_regex = lazy_compile_regex(r"\bimport\b[^;]*\Z|\.\s*\Z")
+    keyword_arg_equals_regex = lazy_compile_regex(r"\s*=(?!=)")
+    # what can run code that uses the module's globals, which it doesn't have to say uses the exception groups
+    uses_globals_regex = lazy_compile_regex(r"(?<![\w.])(?:exec|_coconut_exec|eval|globals)(?!\w)")
+
+    def exc_group_proc(self, inputstring, header="file", **kwargs):
+        """Get the built-in exception groups, which are only built-ins on Python 3.11+, from _coconut, which imports them from the
+        exceptiongroup package below that, but only once something uses them (e.g. once an except clause for them is evaluated),
+        so that code that has them but doesn't end up needing them doesn't need the package.
+
+        Where that can't be done, because the file binds the names itself or because it's in a string that gets evaluated,
+        they're global variables of the module instead (see binds_exc_groups), which are there from when it starts. That's
+        always so for the code that the interpreter runs, whose header defines them, and with a sys header, which gets them
+        from coconut.__coconut__."""
+        if self.target_info >= (3, 11) or header == "none":
+            return inputstring
+
+        bound_names = set()
+        for name in ("BaseExceptionGroup", "ExceptionGroup"):
+            info = self.name_info.get(name)
+            if (
+                name in self.global_names
+                or name in self.passthrough_names
+                or self.shadowing_star_import_locs
+                or self.globals_modified
+                # (names are also recorded as assigned where the parser tried them as, e.g., lambda parameters)
+                or info is not None and (info["imported"] or info["assigned"] - info["referenced"])
+            ):
+                bound_names.add(name)
+        needs_binding = []
+
+        def get_replacement(match):
+            name = match.group("name")
+            if name is None:
+                return match.group()
+            line_start = inputstring.rfind("\n", 0, match.start()) + 1
+            if (
+                self.before_other_name_regex.search(inputstring, line_start, match.start())
+                or self.keyword_arg_equals_regex.match(inputstring, match.end())
+            ):
+                return name
+            if name in bound_names:
+                needs_binding.append(name)
+                return name
+            return "_coconut." + name
+
+        out = self.str_comment_or_exc_group_regex.sub(get_replacement, inputstring)
+
+        self.binds_exc_groups = header != "sys" and bool(
+            needs_binding
+            or self.uses_globals_regex.search(inputstring)
+            or any(
+                self.exc_group_regex.search(self.get_str_ref(index)[0])
+                for refs in (self.f_str_exprs, self.annotation_strs, self.strs_in_annotations, self.exec_str_code)
+                for index in refs
+            )
+        )
         return out
 
     # (the names of variables where they're assigned to in statements that the compiler makes, other than those of where blocks,
@@ -11143,7 +11223,7 @@ if not TYPE_CHECKING:
             all_needed_code += needed_code
             typedef = self.wrap_typedef(field_type, for_py_typedef=not needed_code, duplicate=bool(needed_code), always_wrap=bool(needed_code))
             fields += [argname, ": ", typedef, self.data_field_type_ignore(argname), "\n"]
-        base = "_coconut.typing.NamedTuple"
+        base = "_coconut.NamedTuple"
         if all_needed_code:
             base = self.add_code_before_marker_with_replacement(base, self.wrap_code_before(all_needed_code), add_spaces=False, ignore_names=all_needed_names)
         return "".join(["class ", class_name, "(", base, (", " + generic if generic else ""), "):\n", openindent] + fields + [closeindent])
@@ -11333,7 +11413,7 @@ if not TYPE_CHECKING:
         elif wrapped_types is None:
             return '_coconut.collections.namedtuple("' + name + '", ' + tuple_str_of(namedtuple_args, add_quotes=True) + ')' + ("" if of_args is None else tuple_str_of(of_args))
         else:
-            return '_coconut.typing.NamedTuple("' + name + '", [' + ", ".join(
+            return '_coconut.NamedTuple("' + name + '", [' + ", ".join(
                 '("' + argname + '", ' + wrapped_type + ")"
                 for argname, wrapped_type in zip(namedtuple_args, wrapped_types)
             ) + "])" + ("" if of_args is None else tuple_str_of(of_args))
@@ -12161,7 +12241,7 @@ __slots__ = ()
         for typevar in typevars:
             lines.append('    {typevar} = _coconut.typing.TypeVar("{typevar}", covariant=True)'.format(typevar=typevar))
         for fields in all_fields:
-            lines.append("    class {name}(_coconut.typing.NamedTuple, _coconut.typing.Generic[{typevars}]):".format(
+            lines.append("    class {name}(_coconut.NamedTuple, _coconut.typing.Generic[{typevars}]):".format(
                 name=anon_namedtuple_type_name(fields),
                 typevars=", ".join(typevars[:len(fields)]),
             ))
@@ -12190,9 +12270,14 @@ __slots__ = ()
             for name in names
         )
 
-    def ensure_module_or_create_fake(self, mod_name, type_ignore=True):
-        """Create a fake module if it does not already exist."""
-        return handle_indentation("""
+    def ensure_module_or_create_fake(self, mod_name, type_ignore=True, import_real=False):
+        """Create a fake module if it does not already exist (as a variable or, if import_real, as something to import)."""
+        return handle_indentation(("""
+try:
+    import {mod_name}{type_ignore}
+except _coconut.ImportError:
+    pass
+        """.strip() + "\n" if import_real else "") + """
 try:
     {mod_name}{type_ignore}
 except:
@@ -12205,11 +12290,16 @@ else:
             type_ignore=" " + self.type_ignore_comment() if type_ignore else "",
         )
 
-    def make_import_stmt(self, imp_from, imp, imp_as, raw=False, lazy=False):
-        """Generate an import statement."""
+    def make_import_stmt(self, imp_from, imp, imp_as, raw=False, lazy=False, backport_of=None):
+        """Generate an import statement.
+
+        If given, backport_of is the (name, version of Python that added it) of what this gets from something that backports it,
+        whose error should say so if that's one of the external_packages and it's missing."""
+        missing_package_args = None if backport_of is None or (imp if imp_from is None else imp_from) not in external_packages else (
+            "\"{name} needs\", {version}".format(name=backport_of[0], version=backport_of[1])
+        )
         if not raw and imp != "*":
-            module_path = (imp if imp_from is None else imp_from).split(".", 1)
-            existing_imp = import_existing.get(module_path[0])
+            existing_imp = import_existing.get(imp if imp_from is None else imp_from)
             if existing_imp is not None:
                 # (the header defines TYPE_CHECKING, and pyright only recognizes the bare name, not _coconut.typing.TYPE_CHECKING)
                 return handle_indentation(
@@ -12220,12 +12310,12 @@ else:
     try:
         {imp_name} = {imp_lookup}
     except _coconut.AttributeError as _coconut_imp_err:
-        raise _coconut.ImportError(_coconut.str(_coconut_imp_err))
+        raise _coconut.missing_package(_coconut_imp_err)
                     """,
                 ).format(
                     raw_import=self.make_import_stmt(imp_from, imp, imp_as, raw=True),
                     imp_name=imp_as if imp_as is not None else imp,
-                    imp_lookup=".".join([existing_imp] + module_path[1:] + ([imp] if imp_from is not None else [])),
+                    imp_lookup=existing_imp + ("." + imp if imp_from is not None else ""),
                 )
         if lazy == "emulated":
             out_lines = [
@@ -12251,29 +12341,47 @@ del _coconut_lazy_parent
             else:
                 bind_to = imp_as if imp_as is not None else imp
                 module = imp_from if imp_from is not None else imp
-                out_lines.append('{bind_to} = _coconut_lazy_module("{module}"{attr_param}{globals_param})'.format(
+                out_lines.append('{bind_to} = _coconut_lazy_module("{module}"{attr_param}{globals_param}{external_param})'.format(
                     bind_to=bind_to,
                     module=module,
                     attr_param=', attr="' + imp + '"' if imp_from is not None else "",
                     # (relative imports are resolved against the importing module's package)
                     globals_param=", importer_globals=_coconut.globals()" if module.startswith(".") else "",
+                    external_param=", external=(" + missing_package_args + ")" if missing_package_args is not None else "",
                 ))
             out_lines.append(closeindent)
             return "\n".join(out_lines)
         else:
             internal_assert(not lazy or lazy == "native", "invalid lazy import type", lazy)
-            return (
+            import_stmt = (
                 ("lazy " if lazy else "")
                 + ("from " + imp_from + " " if imp_from is not None else "")
                 + "import " + imp
                 + (" as " + imp_as if imp_as is not None else "")
             )
+            if missing_package_args is None:
+                return import_stmt
+            return handle_indentation(
+                """
+try:
+    {import_stmt}
+except _coconut.ImportError as _coconut_imp_err:
+    raise _coconut.missing_package(_coconut_imp_err, "{module}", {missing_package_args})
+                """,
+            ).format(
+                import_stmt=import_stmt,
+                module=imp_from if imp_from is not None else imp,
+                missing_package_args=missing_package_args,
+            )
 
-    def single_import(self, loc, path, imp_as, type_ignore=False, lazy=False, explicit_as=False):
+    def single_import(self, loc, path, imp_as, type_ignore=False, lazy=False, explicit_as=False, backport_of=None):
         """Generate import statements from a fully qualified import and the name to bind it to.
 
         explicit_as is for imports like 'import a as a' and 'from a import b as b', whose 'as' clauses
-        type checkers take to mark explicit re-exports (PEP 484), so they have to be kept."""
+        type checkers take to mark explicit re-exports (PEP 484), so they have to be kept.
+
+        If given, backport_of is the (name, version of Python that added it) of the module or part of one that path is what
+        backports (or, if it's not needed, the module or part of one itself)."""
         out = []
 
         parts = path.split("./")  # denotes from ... import ...
@@ -12293,14 +12401,15 @@ del _coconut_lazy_parent
 
         if imp_as is not None and "." in imp_as:
             import_as_var = self.get_temp_var("import", loc)
-            out.append(self.make_import_stmt(imp_from, imp, import_as_var, lazy=lazy))
+            out.append(self.make_import_stmt(imp_from, imp, import_as_var, lazy=lazy, backport_of=backport_of))
             fake_mods = imp_as.split(".")
             for i in range(1, len(fake_mods)):
                 mod_name = ".".join(fake_mods[:i])
-                out.append(self.ensure_module_or_create_fake(mod_name))
+                # (as Python does, 'import a.b' binds a to the real a, even where b only gets put in it here)
+                out.append(self.ensure_module_or_create_fake(mod_name, import_real=backport_of is not None and backport_of[0] == imp_as))
             out.append(".".join(fake_mods) + " = " + import_as_var)
         else:
-            out.append(self.make_import_stmt(imp_from, imp, imp_as, lazy=lazy))
+            out.append(self.make_import_stmt(imp_from, imp, imp_as, lazy=lazy, backport_of=backport_of))
 
         if type_ignore:
             for i, line in enumerate(out):
@@ -12311,7 +12420,7 @@ del _coconut_lazy_parent
     def universal_import(self, loc, imports, imp_from=None, lazy=False):
         """Generate code for a universal import of imports from imp_from.
         imports = [[imp1], [imp2, as], ...]"""
-        importmap = []  # [((imp | old_imp, imp, version_check), imp_as, type_ignore, explicit_as), ...]
+        importmap = []  # [((imp | old_imp, imp, version_check), imp_as, type_ignore, explicit_as, backport_of), ...]
         for imps in imports:
             if len(imps) == 1:
                 imp, imp_as = imps[0], imps[0]
@@ -12323,6 +12432,7 @@ del _coconut_lazy_parent
                 imp = imp_from + "./" + imp  # marker for from ... import ...
 
             old_imp = None
+            backport_of = None
             type_ignore = False
             path = imp.split(".")
             for i in reversed(range(1, len(path) + 1)):
@@ -12330,6 +12440,7 @@ del _coconut_lazy_parent
                 clean_base = base.replace("/", "")
                 if clean_base in new_to_old_stdlib:
                     old_imp, version_check = new_to_old_stdlib[clean_base]
+                    backport_of = (clean_base, version_check)
                     if old_imp.endswith("#"):
                         type_ignore = True
                         old_imp = old_imp[:-1]
@@ -12352,12 +12463,12 @@ del _coconut_lazy_parent
                 paths = (old_imp, imp, version_check)
             else:  # "35" and above can safely use new
                 paths = (imp,)
-            importmap.append((paths, imp_as, type_ignore, explicit_as))
+            importmap.append((paths, imp_as, type_ignore, explicit_as, backport_of))
 
         stmts = []
-        for paths, imp_as, type_ignore, explicit_as in importmap:
+        for paths, imp_as, type_ignore, explicit_as, backport_of in importmap:
             if len(paths) == 1:
-                more_stmts = self.single_import(loc, paths[0], imp_as, lazy=lazy, explicit_as=explicit_as)
+                more_stmts = self.single_import(loc, paths[0], imp_as, lazy=lazy, explicit_as=explicit_as, backport_of=backport_of)
                 stmts.extend(more_stmts)
             else:
                 old_imp, new_imp, version_check = paths
@@ -12372,7 +12483,7 @@ else:
                         version_check=version_check,
                         new_imp="\n".join(self.single_import(loc, new_imp, imp_as, lazy=lazy, explicit_as=explicit_as)),
                         # should only type: ignore the old import
-                        old_imp="\n".join(self.single_import(loc, old_imp, imp_as, type_ignore=type_ignore, lazy=lazy, explicit_as=explicit_as)),
+                        old_imp="\n".join(self.single_import(loc, old_imp, imp_as, type_ignore=type_ignore, lazy=lazy, explicit_as=explicit_as, backport_of=backport_of)),
                         type_ignore=self.type_ignore_comment(),
                     ),
                 )
@@ -18094,6 +18205,14 @@ async with {iter_item} as {temp_var}:
             param_args.append(self.get_typevar_arg(TypeVarFunc, name))
             protocol_params.append(self.get_typevar_arg(TypeVarFunc, new_name))
 
+        # (operator protocols inherit from the standard library's Protocol, while others can inherit from typing_extensions', and,
+        #  below Python 3.12, isinstance doesn't work for what inherits from both unless the standard library's comes first)
+        order_base = ""
+        if self.target_info < (3, 12):
+            are_op_protocols = [token.strip("() ") in op_func_protocols.values() for token in tokens]
+            if any(are_op_protocols) and not are_op_protocols[0]:
+                order_base = "_coconut_StdlibProtocol, "
+
         type_param_defs = protocol_subscript = param_code = ""
         if type_params:
             if self.native_type_params:
@@ -18114,7 +18233,7 @@ async with {iter_item} as {temp_var}:
                 else:
                     defs += info["get_defs"](later_scope_kind, qualified_names)
 
-            code_bases = replace_names(bases, qualified_names)
+            code_bases = order_base + replace_names(bases, qualified_names)
             protocol_def = "class " + protocol_var + type_param_defs + "(" + code_bases + ", _coconut.typing.Protocol" + protocol_subscript + "): pass"
             later_def = None
             if later_scope_kind is not None:

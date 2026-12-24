@@ -1,6 +1,11 @@
 import sys
 import asyncio
-from typing import Literal, get_type_hints
+from typing import get_type_hints
+
+from .util import assert_raises, assert_needs_package, hidden_modules
+
+if TYPE_CHECKING or sys.version_info >= (3, 8) or "typing_extensions" not in hidden_modules:
+    from typing import Literal
 
 # where statements at the top level of a module, whose variables nonlocal reaches as it does in functions, unlike global
 where_count = 100
@@ -217,10 +222,52 @@ def except_star_test() -> bool:
         loop.close()
     return True
 
+def no_exc_groups_test() -> bool:
+    """Test that, without the package that has exception groups, everything works that doesn't have to make one."""
+    # nothing is an exception group, so except clauses for them don't match
+    def caught_as(exc: Exception) -> str:
+        try:
+            raise exc
+        except ExceptionGroup:
+            return "group"
+        except (BaseExceptionGroup, ValueError):
+            return "value error"
+    assert caught_as(ValueError(1)) == "value error"
+    assert_raises(-> caught_as(KeyError(1)), KeyError)
+    assert all_args(ValueError(1)) == (1,)
+    match ValueError(1):
+        case ExceptionGroup():
+            assert False
+        case ValueError():
+            pass
+        case _:
+            assert False
+    # and except* clauses only need them once they handle something
+    def handle(exc: Exception?) -> str:
+        handled = "nothing"
+        try:
+            if exc is not None:
+                raise exc
+        except* ValueError:
+            handled = "value error"
+        return handled
+    assert handle(None) == "nothing"
+    assert_raises(-> handle(KeyError(1)), KeyError)
+    for needs_groups in (
+        -> handle(ValueError(1)),
+        -> ExceptionGroup("a", [ValueError(1)]),
+        -> BaseExceptionGroup("a", [ValueError(1)]),
+        -> SubGroup("a", [ValueError(1)]),
+    ):
+        assert_needs_package(needs_groups, "exceptiongroup", "except* clauses and ExceptionGroup need")
+    return True
+
 def py3_test() -> bool:
     """Performs Python-3-specific tests."""
+    if "exceptiongroup" in hidden_modules:
+        assert no_exc_groups_test() is True
     # (nothing backports exception groups below 3.7)
-    if sys.version_info >= (3, 7):
+    elif sys.version_info >= (3, 7):
         assert except_star_test() is True
     five: Literal[5] = 5
     assert five == 5

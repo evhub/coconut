@@ -378,15 +378,16 @@ class TestHeader(unittest.TestCase):
     def test_generic_mock(self):
         # what the header uses as typing.Generic on Python 3.4 and earlier when typing_extensions isn't installed
         header = getheader("file", use_hash=None, target="27", no_tco=False, strict=False, no_wrap=False)
-        mock_code = re.search(r'^([ \t]*)if not hasattr\(typing, "Generic"\):\n(?:\1[ \t]+.*\n)+', header, re.M)
+        mock_code = re.search(r'^([ \t]*)if not _coconut\.hasattr\(typing, "Generic"\):\n(?:\1[ \t]+.*\n)+', header, re.M)
         assert mock_code, "the header for target '27' has no mock of typing.Generic"
         indent = mock_code.group(1)
         # (on Python 2, coconut.root's str and dict are Coconut's versions, not the native ones the header means)
         typing = types.ModuleType(py_str("typing"))
+        _coconut = types.ModuleType(py_str("_coconut"))
+        _coconut.abc, _coconut.object, _coconut.hasattr = abc, object, hasattr
         exec("".join(line[len(indent):] for line in mock_code.group().splitlines(True)), {
             "typing": typing,
-            "abc": abc,
-            "object": object,
+            "_coconut": _coconut,
             "_coconut_type": type,
             "_coconut_py_str": py_str,
             "_coconut_py_dict": py_dict,

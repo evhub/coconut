@@ -12,10 +12,12 @@ operator log10
 from math import \log10 as (log10)
 
 from importlib import reload  # NOQA
-if platform.python_implementation() == "CPython":  # fixes weird aenum issue on pypy
-    from enum import Enum  # noqa
+from .util import assert_raises, assert_needs_package, hidden_modules
 
-from .util import assert_raises
+if "aenum" in hidden_modules:
+    assert_needs_package((def -> from enum import Enum), "aenum", "enum needs")  # noqa
+elif platform.python_implementation() == "CPython":  # fixes weird aenum issue on pypy
+    from enum import Enum  # noqa
 
 
 def primary_test_1() -> bool:
@@ -40,10 +42,13 @@ def primary_test_1() -> bool:
             List,
             Dict,
             cast,
-            Protocol,
             TypeVar,
             Generic,
         )  # NOQA
+        if sys.version_info >= (3, 8) or "typing_extensions" not in hidden_modules:
+            from typing import (
+                Protocol,
+            )  # NOQA
 
     assert 1 | 2 == 3
     assert "\n" == (

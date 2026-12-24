@@ -11,7 +11,7 @@ except ImportError:
 if TYPE_CHECKING:
     from typing import Any
 
-from .util import mod, assert_raises  # NOQA
+from .util import mod, assert_raises, assert_needs_package, hidden_modules  # NOQA
 
 operator <^>
 
@@ -186,7 +186,11 @@ def py33_spec_test() -> bool:
 def py36_spec_test(tco: bool) -> bool:
     """Tests for any py36+ version."""
     from dataclasses import dataclass
-    from typing import \Any, Literal  # \Any to suppress overwriting
+    from typing import \Any  # \Any to suppress overwriting
+    if sys.version_info < (3, 8) and "typing_extensions" in hidden_modules:
+        assert_needs_package((def -> from typing import Literal), "typing_extensions", "typing.Literal needs")  # NOQA
+    else:
+        from typing import Literal
 
     outfile = StringIO()
 
@@ -328,7 +332,7 @@ def py36_spec_test(tco: bool) -> bool:
 
 def py37_spec_test() -> bool:
     """Tests for any py37+ version."""
-    import asyncio, typing, typing_extensions
+    import asyncio, typing
     assert callable(py_breakpoint)
     ns: typing.Dict[str, typing.Any] = {}
     exec("""async def toa(it):
@@ -342,11 +346,26 @@ def py37_spec_test() -> bool:
     l: typing.List[int] = []
     range(10) |> toa |> fmap$(l.append) |> aconsume |> asyncio.run
     assert l == list(range(10))
-    class HasVarGen[*Ts]
-    assert HasVarGen `issubclass` object
-    assert typing.Protocol is typing_extensions.Protocol
-    assert_raises((def -> raise ExceptionGroup("derp", [Exception("herp")])), ExceptionGroup)
-    assert_raises((def -> raise BaseExceptionGroup("derp", [BaseException("herp")])), BaseExceptionGroup)
+    def make_var_gen():
+        class HasVarGen[*Ts]
+        return HasVarGen
+    if sys.version_info < (3, 11) and "typing_extensions" in hidden_modules:
+        assert_needs_package(make_var_gen, "typing_extensions", "typing.Unpack needs")
+    else:
+        assert make_var_gen() `issubclass` object
+    if "typing_extensions" not in hidden_modules:
+        import typing_extensions
+        assert typing.Protocol is typing_extensions.Protocol
+    def raise_group():
+        raise ExceptionGroup("derp", [Exception("herp")])
+    def raise_base_group():
+        raise BaseExceptionGroup("derp", [BaseException("herp")])
+    if "exceptiongroup" in hidden_modules:
+        assert_needs_package(raise_group, "exceptiongroup")
+        assert_needs_package(raise_base_group, "exceptiongroup")
+    else:
+        assert_raises(raise_group, ExceptionGroup)
+        assert_raises(raise_base_group, BaseExceptionGroup)
 
     # update sections on dataclasses
     import dataclasses

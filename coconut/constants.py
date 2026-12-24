@@ -1015,6 +1015,9 @@ new_to_old_stdlib = {
     "inspect.isasyncgenfunction": ("async_generator./isasyncgenfunction", (3, 6)),
     "sys.get_asyncgen_hooks": ("async_generator./get_asyncgen_hooks", (3, 6)),
     "sys.set_asyncgen_hooks": ("async_generator./set_asyncgen_hooks", (3, 6)),
+    "string.templatelib": ("tstr", (3, 14)),
+    "builtins.ExceptionGroup": ("exceptiongroup./ExceptionGroup", (3, 11)),
+    "builtins.BaseExceptionGroup": ("exceptiongroup./BaseExceptionGroup", (3, 11)),
 
     # typing_extensions (even though we have special support for getting
     #  these from typing, we need to do this for the sake of type checkers)
@@ -1071,19 +1074,49 @@ new_to_old_stdlib = {
     "typing.override": ("typing_extensions./override", (3, 12)),
     "typing.TypeAliasType": ("typing_extensions./TypeAliasType", (3, 12)),
     "typing.get_original_bases": ("typing_extensions./get_original_bases", (3, 12)),
+    "types.get_original_bases": ("typing_extensions./get_original_bases", (3, 12)),
     "collections.abc.Buffer": ("typing_extensions./Buffer", (3, 12)),
     "typing.TypeIs": ("typing_extensions./TypeIs", (3, 13)),
     "typing.ReadOnly": ("typing_extensions./ReadOnly", (3, 13)),
     "typing.NoDefault": ("typing_extensions./NoDefault", (3, 13)),
     "typing.get_protocol_members": ("typing_extensions./get_protocol_members", (3, 13)),
     "typing.is_protocol": ("typing_extensions./is_protocol", (3, 13)),
+    "types.CapsuleType": ("typing_extensions./CapsuleType", (3, 13)),
     "warnings.deprecated": ("typing_extensions./deprecated", (3, 13)),
+    "typing.evaluate_forward_ref": ("typing_extensions./evaluate_forward_ref", (3, 14)),
+    "annotationlib.Format": ("typing_extensions./Format", (3, 14)),
+    "annotationlib.get_annotations": ("typing_extensions./get_annotations", (3, 14)),
+    "annotationlib.type_repr": ("typing_extensions./type_repr", (3, 14)),
+    "io.Reader": ("typing_extensions./Reader", (3, 14)),
+    "io.Writer": ("typing_extensions./Writer", (3, 14)),
     "typing.TypeForm": ("typing_extensions./TypeForm", (3, 15)),
+    "typing.NoExtraItems": ("typing_extensions./NoExtraItems", (3, 15)),
+    "typing.disjoint_base": ("typing_extensions./disjoint_base", (3, 15)),
 }
 
+# all the packages outside of the standard library that compiled code can need, which it only imports once it needs them (see
+#  missing_package in the header for what happens then if they're missing, and all_reqs for what installs them)
+external_packages = {
+    # module: (package on PyPI, what needs it, (first Python it's available for, first one after that it isn't available for),
+    #  first Python that doesn't need it), where None is for no such Python
+    "typing_extensions": ("typing_extensions", "newer features of typing need", ((2, 7), None), None),
+    "exceptiongroup": ("exceptiongroup", "except* clauses and ExceptionGroup need", ((3, 7), None), (3, 11)),
+    "tstr": ("tstr", 'template strings (t"...") need', ((3, 10), None), (3, 14)),
+    "async_generator": ("async_generator", "async generators compiled with --target 3.5 need", ((3, 5), None), None),
+    "anyio": ("anyio", "async_map needs", ((3, 6), None), None),
+    "numpy": ("numpy", "Coconut's support for arrays needs", ((2, 7), None), None),
+    "trollius": ("trollius", "async functions need", ((2, 7), (3,)), (3, 5)),
+    "aenum": ("aenum", "enum needs", ((2, 7), None), (3, 4)),
+    "backports.functools_lru_cache": ("backports.functools-lru-cache", "memoize needs", ((2, 6), None), (3, 2)),
+    # (these are for the modules by the same names, so whatever needs them just imports them)
+    "typing": ("typing", "typing needs", ((2, 7), (3, 5)), (3, 5)),
+    "dataclasses": ("dataclasses", "dataclasses needs", ((3, 6), (3, 7)), (3, 7)),
+    "concurrent.futures": ("futures", "concurrent.futures needs", ((2, 6), (3,)), (3, 2)),
+}
+
+# modules that compiled code gets from the header instead of importing them
 import_existing = {
     "typing": "_coconut.typing",
-    "numpy": "_coconut.numpy",
 }
 
 self_match_types = (

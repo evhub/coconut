@@ -1,6 +1,7 @@
 # (tests redefine things on purpose, which MyPy allows with --allow-redefinition)
 # pyright: reportRedeclaration=false
 # Imports:
+import os
 import sys
 import random
 import pickle
@@ -39,6 +40,20 @@ def assert_raises(c, exc, err_has=None):
         raise AssertionError(f"got wrong exception {err} (expected {exc})")
     else:
         raise AssertionError(f"{c} failed to raise exception {exc}")
+
+# the modules of the external packages that coconut/tests/run_without_packages.py is running this without (if it is)
+hidden_modules = os.environ.get("COCONUT_TEST_HIDDEN_MODULES", "").split(",")
+
+def assert_needs_package(c, package, needed_by=""):
+    """Test whether callable c raises the error for the given package, which needed_by needs, not being installed."""
+    try:
+        c()
+    except ImportError as err:
+        assert str(err).startswith(needed_by) and f" the {package} package" in str(err), err
+        # (or, if there's nothing to install, says that instead)
+        assert str(err).endswith((f" (run 'pip install {package}' to fix)", " and up")), err
+    else:
+        raise AssertionError(f"{c} doesn't need the {package} package")
 
 def x `typed_eq` y = (type(x), x) == (type(y), y)
 
@@ -1607,7 +1622,12 @@ if TYPE_CHECKING or sys.version_info >= (3, 5):
     # test from typing import *, but that doesn't actually get us
     #  the typing_extensions stuff we need, so also then import those
     from typing import *
-    from typing import Protocol
+    if sys.version_info < (3, 8) and "typing_extensions" in hidden_modules:
+        assert_needs_package((def -> from typing import Protocol), "typing_extensions", "typing.Protocol needs")
+        # (Coconut's version of typing has something in its place, so that classes that use it still work)
+        \Protocol = typing.Protocol
+    else:
+        from typing import Protocol
 
     T = TypeVar("T", covariant=True)
     U = TypeVar("U", contravariant=True)
@@ -1803,6 +1823,26 @@ def sum2(ab) = a + b where:
 
 # Memoization
 import functools
+
+if "backports.functools_lru_cache" in hidden_modules:
+    assert_needs_package(-> memoize(ident), "backports.functools-lru-cache", "memoize needs")
+    # (so that the rest of what uses memoize can still be tested)
+    def lru_cache_without_package(maxsize=None, typed=False):
+        def memoizer(func):
+            cache: dict = {}
+            hits: list = []
+            @wraps(func)
+            def memoized_func(*args):
+                key = (args, map(type, args) |> tuple if typed else None)
+                if key in cache:
+                    hits.append(key)
+                else:
+                    cache[key] = func(*args)
+                return cache[key]
+            setattr(memoized_func, "cache_info", -> (hits=len(hits)))
+            return memoized_func
+        return memoizer
+    setattr(functools, "lru_cache", lru_cache_without_package)
 
 @memoize(None)
 def ridiculously_recursive1(n):

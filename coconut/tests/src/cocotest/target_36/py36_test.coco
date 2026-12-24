@@ -2,6 +2,8 @@ import asyncio
 import platform
 import typing
 
+from .util import assert_needs_package, hidden_modules
+
 
 annotated_global = 10
 
@@ -319,7 +321,11 @@ def py36_test() -> bool:
             )
             |> await
         ) == {0: 12, 2: 13}
-    loop.run_until_complete(atest())
+    if "anyio" in hidden_modules:
+        async def needs_anyio() = await async_map(aplus1, [1])
+        assert_needs_package(-> loop.run_until_complete(needs_anyio()), "anyio", "async_map needs")
+    else:
+        loop.run_until_complete(atest())
     assert loop.run_until_complete(pep828_test())
     assert loop.run_until_complete(agen_pats_test())
     assert loop.run_until_complete(async_match_comp_test())

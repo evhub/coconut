@@ -2,7 +2,11 @@ import os
 import re
 import sys
 import pickle
+import shutil
+import subprocess
+import tempfile
 from collections.abc import Sequence
+from typing import Any
 
 os.environ["COCONUT_USE_COLOR"] = "False"
 
@@ -3380,7 +3384,7 @@ found undefined name 'न\u094dx' (use explicit '\\न\u094dx' syntax to bypass)
     # type checkers see anonymous namedtuples as instances of generic NamedTuple classes defined at the top of the file
     setup(line_numbers=False, target="3.6")
     anon_namedtuple_code = parse("x = (a=1, bc=2)", "sys")
-    assert "class _coconut_anon_namedtuple_1a_2bc(_coconut.typing.NamedTuple, _coconut.typing.Generic[_coconut_anon_T0, _coconut_anon_T1]):" in anon_namedtuple_code, anon_namedtuple_code
+    assert "class _coconut_anon_namedtuple_1a_2bc(_coconut.NamedTuple, _coconut.typing.Generic[_coconut_anon_T0, _coconut_anon_T1]):" in anon_namedtuple_code, anon_namedtuple_code
     assert "x = (_coconut_mk_anon_namedtuple(('a', 'bc'), of_args=(1, 2), _coconut_type=(_coconut_anon_namedtuple_1a_2bc if TYPE_CHECKING else None)))" in anon_namedtuple_code, anon_namedtuple_code
     # (only when compiling whole files, which is when type checkers need them)
     assert "class _coconut_anon_namedtuple" not in parse("x = (a=1, bc=2)", "lenient")
@@ -4199,7 +4203,7 @@ found undefined name 'न\u094dx' (use explicit '\\न\u094dx' syntax to bypass)
     assert "_coconut_lazy_annotate" not in parse("def f(x: int) -> int = x", "block")
     assert "_coconut_lazy_annotate" not in parse("class C:\n    x: int = 1", "block")
     # (and so pattern-matching data types only get field types from patterns on built-in types, which can't be forward references)
-    assert '_coconut.typing.NamedTuple("A", [("x", int), ("b", _coconut.typing.Any), ("rest", _coconut.typing.Any)])' in parse("match data A(int(x), b `isinstance` A, *rest)", "lenient")
+    assert '_coconut.NamedTuple("A", [("x", int), ("b", _coconut.typing.Any), ("rest", _coconut.typing.Any)])' in parse("match data A(int(x), b `isinstance` A, *rest)", "lenient")
 
     setup(line_numbers=False, target="3.8")
     # errors about misplaced argument separators point at the misplaced separator
@@ -4761,7 +4765,7 @@ found undefined name 'न\u094dx' (use explicit '\\न\u094dx' syntax to bypass)
     setup(line_numbers=False, target="3.8")
     assert_raises(-> parse("recursive f(n) = f(n - 1)\n"), CoconutParseError, err_has="expected 'def' after 'recursive'")
     # the fields of pattern-matching data types get the types that their patterns show
-    assert '_coconut.typing.NamedTuple("A", [("x", \'int\'), ("b", \'A\'), ("rest", \'_coconut.typing.Tuple[_coconut.typing.Any, ...]\')])' in parse("match data A(int(x), b `isinstance` A, *rest)", "lenient")
+    assert '_coconut.NamedTuple("A", [("x", \'int\'), ("b", \'A\'), ("rest", \'_coconut.typing.Tuple[_coconut.typing.Any, ...]\')])' in parse("match data A(int(x), b `isinstance` A, *rest)", "lenient")
     assert '_coconut.collections.namedtuple("A", (\'x\', \'y\'))' in parse("match data A(x, (y, _) `isinstance` tuple or [y])", "lenient")
     # on 3.8+, None-aware operators use assignment expressions instead of lambdas, except where Python doesn't allow them
     assert "lambda _coconut_x" not in parse("x = f()?.y", "block")
@@ -5106,7 +5110,7 @@ found undefined name 'न\u094dx' (use explicit '\\न\u094dx' syntax to bypass)
     # a union's pattern-matching data variants inherit from the union first, as its other data variants do, and the
     #  with: block's __new__ replaces the one that checks their patterns, which their _replace keeps
     match_data_variant_out = parse("union E:\n    match data A(int(x))\n    match data B(y)\n    with:\n        def __new__(cls, *args) = makedata(cls, *args)\n", "lenient")
-    assert 'class A(_coconut_union_E, _coconut.typing.NamedTuple("A", [("x", \'int\')]), _coconut.union_variant):' in match_data_variant_out, match_data_variant_out
+    assert 'class A(_coconut_union_E, _coconut.NamedTuple("A", [("x", \'int\')]), _coconut.union_variant):' in match_data_variant_out, match_data_variant_out
     assert "class B(_coconut_union_E, _coconut.collections.namedtuple(\"B\", ('y',)), _coconut.union_variant):" in match_data_variant_out, match_data_variant_out
     assert match_data_variant_out.count("        def _replace(_self, *, _coconut_match_new=__new__, **kwds):\n") == 2, match_data_variant_out
     assert match_data_variant_out.count("    if not TYPE_CHECKING:\n        del __new__\n") == 2, match_data_variant_out
@@ -5264,7 +5268,7 @@ found undefined name 'न\u094dx' (use explicit '\\न\u094dx' syntax to bypass)
         def y(self):  # type: (...) -> _coconut_typevar_B_0
             raise _coconut.NotImplementedError()
 else:
-    class _coconut_data_fields_Pair(_coconut.typing.NamedTuple("Pair", [("x", '_coconut_typevar_A_0'), ("y", '_coconut_typevar_B_0')]), _coconut.typing.Generic[_coconut_typevar_A_0, _coconut_typevar_B_0]):
+    class _coconut_data_fields_Pair(_coconut.NamedTuple("Pair", [("x", '_coconut_typevar_A_0'), ("y", '_coconut_typevar_B_0')]), _coconut.typing.Generic[_coconut_typevar_A_0, _coconut_typevar_B_0]):
         __slots__ = ()
 class Pair(_coconut_data_fields_Pair[_coconut_typevar_A_0, _coconut_typevar_B_0], _coconut.typing.Generic[_coconut_typevar_A_0, _coconut_typevar_B_0], _coconut.object):
 """ in univ_generic_data, univ_generic_data
@@ -5297,7 +5301,7 @@ class Pair(_coconut_data_fields_Pair[_coconut_typevar_A_0, _coconut_typevar_B_0]
         def x(self):  # type: (...) -> _coconut_typevar_T_0
             raise _coconut.NotImplementedError()
 else:
-    class _coconut_data_fields_Some(_coconut.typing.NamedTuple("Some", [("x", '_coconut_typevar_T_0')]), _coconut.typing.Generic[_coconut_typevar_T_0]):
+    class _coconut_data_fields_Some(_coconut.NamedTuple("Some", [("x", '_coconut_typevar_T_0')]), _coconut.typing.Generic[_coconut_typevar_T_0]):
         __slots__ = ()
 class Some(_coconut_union_Opt[_coconut_typevar_T_0], _coconut_data_fields_Some[_coconut_typevar_T_0], _coconut.union_variant, _coconut.object):
 """ in univ_union, univ_union
@@ -5351,7 +5355,7 @@ class Some(_coconut_union_Opt[_coconut_typevar_T_0], _coconut_data_fields_Some[_
         def y(self) -> '_coconut_typevar_B_0':
             raise _coconut.NotImplementedError()
 else:
-    class _coconut_data_fields_Pair(_coconut.typing.NamedTuple("Pair", [("x", '_coconut_typevar_A_0'), ("y", '_coconut_typevar_B_0')]), _coconut.typing.Generic[_coconut_typevar_A_0, _coconut_typevar_B_0]):
+    class _coconut_data_fields_Pair(_coconut.NamedTuple("Pair", [("x", '_coconut_typevar_A_0'), ("y", '_coconut_typevar_B_0')]), _coconut.typing.Generic[_coconut_typevar_A_0, _coconut_typevar_B_0]):
         __slots__ = ()
 class Pair(_coconut_data_fields_Pair[_coconut_typevar_A_0, _coconut_typevar_B_0], _coconut.typing.Generic[_coconut_typevar_A_0, _coconut_typevar_B_0]):
 """ in py35_generic_data, py35_generic_data
@@ -5363,7 +5367,7 @@ class Pair(_coconut_data_fields_Pair[_coconut_typevar_A_0, _coconut_typevar_B_0]
     no_wrap_rec_data = parse("data Rec[T](x: T, rest: Rec[T] | None)\n", "lenient")
     assert "class _coconut_data_fields_Rec(_coconut.typing.Tuple['_coconut_typevar_T_0', '_coconut.typing.Union[Rec[_coconut_typevar_T_0], None]'], _coconut.data_fields, _coconut.typing.Generic[_coconut_typevar_T_0]):" in no_wrap_rec_data, no_wrap_rec_data
     assert "def rest(self) -> '_coconut.typing.Union[Rec[_coconut_typevar_T_0], None]':" in no_wrap_rec_data, no_wrap_rec_data
-    assert """class _coconut_data_fields_Rec(_coconut.typing.NamedTuple("Rec", [("x", _coconut_typevar_T_0), ("rest", _coconut.typing.Union[Rec[_coconut_typevar_T_0], None])]), _coconut.typing.Generic[_coconut_typevar_T_0]):""" in no_wrap_rec_data, no_wrap_rec_data
+    assert """class _coconut_data_fields_Rec(_coconut.NamedTuple("Rec", [("x", _coconut_typevar_T_0), ("rest", _coconut.typing.Union[Rec[_coconut_typevar_T_0], None])]), _coconut.typing.Generic[_coconut_typevar_T_0]):""" in no_wrap_rec_data, no_wrap_rec_data
     # the same goes for every other target, with native type parameters from 3.12, where the class used at runtime
     #  is a NamedTuple class
     setup(line_numbers=False, target="3.8")
@@ -5380,7 +5384,7 @@ class Pair(_coconut_data_fields_Pair[_coconut_typevar_A_0, _coconut_typevar_B_0]
         def y(self) -> '_coconut_typevar_B_0':
             raise _coconut.NotImplementedError()
 else:
-    class _coconut_data_fields_Pair(_coconut.typing.NamedTuple("Pair", [("x", '_coconut_typevar_A_0'), ("y", '_coconut_typevar_B_0')]), _coconut.typing.Generic[_coconut_typevar_A_0, _coconut_typevar_B_0]):
+    class _coconut_data_fields_Pair(_coconut.NamedTuple("Pair", [("x", '_coconut_typevar_A_0'), ("y", '_coconut_typevar_B_0')]), _coconut.typing.Generic[_coconut_typevar_A_0, _coconut_typevar_B_0]):
         __slots__ = ()
 class Pair(_coconut_data_fields_Pair[_coconut_typevar_A_0, _coconut_typevar_B_0], _coconut.typing.Generic[_coconut_typevar_A_0, _coconut_typevar_B_0]):
 """ in py38_generic_data, py38_generic_data
@@ -5398,7 +5402,7 @@ class Pair(_coconut_data_fields_Pair[_coconut_typevar_A_0, _coconut_typevar_B_0]
         def y(self) -> 'B':
             raise _coconut.NotImplementedError()
 else:
-    class _coconut_data_fields_Pair[A, B](_coconut.typing.NamedTuple):
+    class _coconut_data_fields_Pair[A, B](_coconut.NamedTuple):
         x: A
         y: B
     _coconut.class_named(_coconut_py_str('Pair'))(_coconut_data_fields_Pair)
@@ -5417,7 +5421,7 @@ class Pair[A, B](_coconut_data_fields_Pair[A, B]):
         plain_fields = plain_data_src.split("if TYPE_CHECKING:\n")[1].split("\nelse:\n")[0]
         assert f"""if TYPE_CHECKING:
     if _coconut.MYPY:
-        class _coconut_data_fields_Pair{type_params}(_coconut.typing.NamedTuple{generic_base}):  # pyright: ignore[reportRedeclaration]
+        class _coconut_data_fields_Pair{type_params}(_coconut.NamedTuple{generic_base}):  # pyright: ignore[reportRedeclaration]
             x: {field_types[0]}
             y: {field_types[1]}
         _coconut.only_for_mypy()
@@ -5724,7 +5728,7 @@ match a.b:
         def rest(self) -> '_coconut.typing.Tuple[float, ...]':
             raise _coconut.NotImplementedError()
 else:
-    _coconut_data_fields_D = _coconut.typing.NamedTuple("D", [("a", 'int'), ("b", 'str'), ("rest", '_coconut.typing.Tuple[float, ...]')])
+    _coconut_data_fields_D = _coconut.NamedTuple("D", [("a", 'int'), ("b", 'str'), ("rest", '_coconut.typing.Tuple[float, ...]')])
     _coconut_data_fields_D.rest = _coconut.data_star_field_getter(2, "rest")
 class D(_coconut_data_fields_D):
     __slots__ = ()
@@ -5759,7 +5763,7 @@ class S(_coconut_data_fields_S):
             return _coconut.tuple.__new__(cls)
 """ in starred_generic_data, starred_generic_data
     assert """else:
-    class _coconut_data_fields_G(_coconut.typing.NamedTuple("G", [("a", 'int'), ("rest", '_coconut.typing.Tuple[_coconut_typevar_A_0, ...]')]), _coconut.typing.Generic[_coconut_typevar_A_0]):
+    class _coconut_data_fields_G(_coconut.NamedTuple("G", [("a", 'int'), ("rest", '_coconut.typing.Tuple[_coconut_typevar_A_0, ...]')]), _coconut.typing.Generic[_coconut_typevar_A_0]):
         __slots__ = ()
     _coconut_data_fields_G.rest = _coconut.data_star_field_getter(1, "rest")
 class G(_coconut_data_fields_G[_coconut_typevar_A_0], _coconut.typing.Generic[_coconut_typevar_A_0]):
@@ -5808,7 +5812,7 @@ class U(_coconut_data_fields_U, _coconut.typing.Generic[_coconut_typevar_A_0]):
         def count(self):  # type: ignore
             return self[1:]
 else:
-    _coconut_data_fields_C = _coconut.typing.NamedTuple("C", [("cls", 'int'), ("count", '_coconut.typing.Tuple[str, ...]')])
+    _coconut_data_fields_C = _coconut.NamedTuple("C", [("cls", 'int'), ("count", '_coconut.typing.Tuple[str, ...]')])
     _coconut_data_fields_C.count = _coconut.data_star_field_getter(1, "count")
 class C(_coconut_data_fields_C, _coconut.object):
 """ in parse("data C(cls: int, *count: str)", "lenient")
@@ -6227,7 +6231,7 @@ def f(v):
         "lenient",
     )
     for expected in (
-        """class B(_coconut.typing.NamedTuple("B", [("x", 'int')])):  #4 (line in Coconut source)""",
+        """class B(_coconut.NamedTuple("B", [("x", 'int')])):  #4 (line in Coconut source)""",
         "class C():  #6 (line in Coconut source)",
         "        pass  #8 (line in Coconut source)",
         """        _coconut_func_vars_0.update(_coconut.locals())  #12 (line in Coconut source)""",
@@ -6255,7 +6259,7 @@ def f(v):
         "    class _coconut_data_fields_L[X](_coconut.typing.Tuple['X'], _coconut.data_fields):  #2 (line in Coconut source)",
         "        def __new__(cls, v: 'X'):  #2 (line in Coconut source)",
         "        def v(self) -> 'X':  #2 (line in Coconut source)",
-        "    class _coconut_data_fields_L[X](_coconut.typing.NamedTuple):  #2 (line in Coconut source)",
+        "    class _coconut_data_fields_L[X](_coconut.NamedTuple):  #2 (line in Coconut source)",
         "        v: X  #2 (line in Coconut source)",
         "class L[X](_coconut_union_T[X], _coconut_data_fields_L[X], _coconut.union_variant):  #2 (line in Coconut source)",
         "        def l(self) -> 'T[X]':  #3 (line in Coconut source)",
@@ -8455,6 +8459,29 @@ def f[T](x):
     return True
 
 
+def as_if_below(vers, code: str) -> str:
+    """Make compiled code do on the current Python what it does below the given versions."""
+    for ver in vers:
+        code = code.replace(f"_coconut_sys.version_info < {ver}", "True").replace(f"_coconut_sys.version_info >= {ver}", "False")
+    return code
+
+
+def without_module(name: str, func, new_module=None):
+    """Call the given function with importing the given module raising an ImportError (or giving new_module), as if by then nothing
+    had imported it yet."""
+    modules: dict = sys.modules
+    old_modules = {mod_name: mod for mod_name, mod in modules.items() if (mod_name + ".").startswith(name + ".")}
+    for mod_name in old_modules:
+        del modules[mod_name]
+    modules[name] = new_module
+    try:
+        return func()
+    finally:
+        for mod_name in [mod_name for mod_name in modules if (mod_name + ".").startswith(name + ".")]:
+            del modules[mod_name]
+        modules.update(old_modules)
+
+
 def test_except_star() -> bool:
     """Test compiling except* clauses (py3_test.coco has the tests of what they do)."""
     def line_of(code, target):
@@ -8504,12 +8531,8 @@ def test_except_star() -> bool:
 
     # they only need exception groups once there's an exception for them to handle, and say what's missing if there aren't any
     setup(line_numbers=False, target="")
-    no_groups_vars: dict = {"BaseExceptionGroup": None}
-    modules: dict = sys.modules
-    old_modules = modules.copy()
-    modules["exceptiongroup"] = None  # which makes it an ImportError to import
-    try:
-        exec(parse("""
+    no_groups_vars: dict = {}
+    exec(as_if_below([(3, 11)], parse("""
 def f(exc):
     log = []
     try:
@@ -8524,26 +8547,172 @@ def f(exc):
     finally:
         log.append("finally")
     return log
-""", "exec"), no_groups_vars)
-    finally:
-        del modules["exceptiongroup"]
-        if "exceptiongroup" in old_modules:
-            modules["exceptiongroup"] = old_modules["exceptiongroup"]
+""", "exec")), no_groups_vars)
     handle = no_groups_vars["f"]
-    assert handle(None) == ["else", "finally"]
+    def handle_without_groups(exc) = without_module("exceptiongroup", -> handle(exc))
+    assert handle_without_groups(None) == ["else", "finally"]
     not_handled = OSError(1)
     try:
-        handle(not_handled)
+        handle_without_groups(not_handled)
     except OSError as err:
         assert err is not_handled
     else:
         assert False
-    needs_groups = "an except* clause that handles an exception needs ExceptionGroup, which " + (
-        "needs the exceptiongroup package below Python 3.11 (run 'pip install exceptiongroup' to fix)"
-        if sys.version_info >= (3, 7) else "isn't available below Python 3.7"
-    )
+    needs_groups = "except* clauses and ExceptionGroup need the exceptiongroup package"
     for handled in (ValueError(1), TypeError(1), KeyError(1)):
-        assert_raises(-> handle(handled), ImportError, err_has=needs_groups)
+        assert_raises(-> handle_without_groups(handled), ImportError, err_has=needs_groups)
+
+    setup()
+    return True
+
+
+def test_exc_groups() -> bool:
+    """Test that the built-in exception groups are gotten from _coconut below Python 3.11, wherever they're what the name is."""
+    def compiled(code, target="3.10") =
+        setup(line_numbers=False, target=target)
+        parse(code, "package").split("# Compiled Coconut: ", 1)[1].split("\n\n", 1)[1].strip()
+    bind_code = "if not TYPE_CHECKING and _coconut_sys.version_info < (3, 11):\n    BaseExceptionGroup, ExceptionGroup = _coconut.BaseExceptionGroup, _coconut.ExceptionGroup\n"
+    for name in ("ExceptionGroup", "BaseExceptionGroup"):
+        for code, line in (
+            (f"x = {name}", f"x = _coconut.{name}"),
+            (f"try: pass\nexcept {name} as e: pass", f"except _coconut.{name} as e:"),
+            (f"try: pass\nexcept ValueError, {name}: pass", f"except (ValueError, _coconut.{name}):"),
+            (f"class A({name}): pass", f"class A(_coconut.{name}):"),
+            (f"def f(x: {name}[ValueError]) = 1", f"def f(x: _coconut.{name}[ValueError]):"),
+            (f"def f(x) = x\nf({name}={name})", f"f({name}=_coconut.{name})"),
+            (f"def f(x) = x.{name}, '{name}'  # {name}", f"return x.{name}, '{name}'  # {name}"),
+            (f"from a import {name} as x", f"from a import {name} as x"),
+        ):
+            assert line in compiled(code) and bind_code not in compiled(code), (code, compiled(code))
+            assert line.replace("_coconut." + name, name) in compiled(code, "3.11"), (code, compiled(code, "3.11"))
+        assert f"_coconut.isinstance(_coconut_match_to_0, _coconut.{name})" in compiled(f"match {name}() in 1: pass")
+
+        # but it can be the name of something else, which could just be for some of the file
+        for code, line in (
+            (f"\\{name} = 1\nx = {name}", f"x = {name}"),
+            (f"def \\{name}() = 1\nx = {name}", f"x = {name}"),
+            (f"class \\{name}\nx = {name}", f"x = {name}"),
+            (f"def f(\\{name}) = {name}", f"return {name}"),
+            (f"from a import \\{name}\nx = {name}", f"x = {name}"),
+            (f"for \\{name} in []: pass\nx = {name}", f"x = {name}"),
+            (f"from a import *  # NOQA\nx = {name}", f"x = {name}"),
+            (f"globals().update(a=1)\nx = {name}", f"x = {name}"),
+        ):
+            assert compiled(code).startswith(bind_code) and compiled(code).endswith(line), (code, compiled(code))
+            assert bind_code not in compiled(code, "3.11"), code
+        # and something else could look it up
+        for code in (f"exec('{name}')", f"eval('{name}')", f"def f() = f'{{{name}}}'", f"x: '{name}' = 1"):
+            assert compiled(code).startswith(bind_code), (code, compiled(code))
+
+    # (in what runs without a header of its own, which has them as global variables)
+    setup(line_numbers=False, target="3.10")
+    assert parse("x = ExceptionGroup", "block") == "x = ExceptionGroup\n"
+    assert parse("exec('ExceptionGroup')", "sys").endswith("\nexec('ExceptionGroup')\n")
+    if sys.version_info >= (3, 7):
+        assert coconut_eval("ExceptionGroup") is coconut_eval("eval('ExceptionGroup')")
+        assert str(coconut_eval("ExceptionGroup('a', [ValueError(1)])")) == "a (1 sub-exception)"
+
+    setup()
+    return True
+
+
+def test_external_packages() -> bool:
+    """Test that what needs one of the packages outside of the standard library only imports it once it's used, and that, if it's
+    missing, the error says what needs it and how to install it."""
+    def get_needs(code, vers, target=""):
+        setup(line_numbers=False, target=target)
+        namespace: dict = {}
+        exec(as_if_below(vers, parse(code, "exec")), namespace)
+        return namespace["needs"]
+    def package_error(name, needs) =
+        """Get the error from needs() when the given module is missing."""
+        without_module(name, -> error_of(needs))
+    def error_of(func):
+        try:
+            func()
+        except Exception as err:
+            return err
+        raise AssertionError(f"{func} raised no error")
+
+    cases = [
+        # (module, code, versions that it only needs it below, what needs it, the package)
+        ("typing_extensions", "def needs(): from typing import TypeForm  # NOQA", [(3, 15)], "typing.TypeForm needs", "typing_extensions"),
+        ("typing_extensions", "def needs(): from warnings import deprecated as d  # NOQA", [(3, 13)], "warnings.deprecated needs", "typing_extensions"),
+        ("exceptiongroup", "def needs() = ExceptionGroup('', [ValueError()])", [(3, 11)], "except* clauses and ExceptionGroup need", "exceptiongroup"),
+        ("tstr", "def needs() = t'{1}'", [(3, 14)], 'template strings (t"...") need', "tstr"),
+        ("tstr", "def needs(): from string.templatelib import Template  # NOQA", [(3, 14)], "string.templatelib needs", "tstr"),
+        ("tstr", "def needs(): import string.templatelib  # NOQA", [(3, 14)], "string.templatelib needs", "tstr"),
+        ("aenum", "def needs(): from enum import Enum  # NOQA", [(3, 4)], "enum needs", "aenum"),
+        # (since arrays from elsewhere can be there without numpy)
+        ("numpy", "class Tensor\nTensor.__module__ = 'torch'\ndef needs() = fmap(ident, Tensor())", [], "Coconut's support for arrays needs", "numpy"),
+    ]
+    if PY36:
+        cases.append(("anyio", "def needs() = async_map(ident, [1]).send(None)", [], "async_map needs", "anyio"))
+    first_vers = {"tstr": (3, 10), "exceptiongroup": (3, 7)}
+    for name, code, vers, needed_by, package in cases:
+        err: Any = package_error(name, get_needs(code, vers))
+        assert err `isinstance` ImportError and type(err).__name__ == ("ModuleNotFoundError" if PY36 else "ImportError"), (code, err)
+        below = "".join(f" below Python {major}.{minor}" for (major, minor) in vers if sys.version_info < (major, minor))
+        fix = f" (run 'pip install {package}' to fix)"
+        first_ver = first_vers.get(package, (2, 7))
+        if sys.version_info < first_ver:
+            fix = f", which is only available for Python {first_ver[0]}.{first_ver[1]} and up"
+        assert str(err) == f"{needed_by} the {package} package{below}{fix}", (code, err)
+        assert err.name == name, (code, err.name)
+        if package == "exceptiongroup" and sys.version_info < first_ver:
+            assert err.__cause__ is None, (code, err.__cause__)  # (since there's nothing to try to import)
+        else:
+            assert err.__cause__ `isinstance` ImportError and name in str(err.__cause__), (code, err.__cause__)
+
+    # code that imports one of them itself gets Python's own error, right away
+    for code in ("import numpy as np", "from numpy import ndarray", "import numpy.linalg"):
+        assert without_module("numpy", get_needs(f"def needs():\n    try:\n        {code}\n    except ImportError:\n        return 'missing'", [])) == "missing", code
+
+    # there might not be a version of the package for the current Python
+    if not PY2:
+        err = package_error("trollius", get_needs("def needs(): import asyncio  # NOQA", [(3, 4)]))
+        assert str(err) == "asyncio needs the trollius package, which isn't available for Python %s.%s" % sys.version_info[:2], err
+    # async generators are native ones above --target 3.5
+    if PY35:
+        async_gen = "def needs():\n    async def gen(): yield 1\n    return gen()"
+        err = package_error("async_generator", get_needs(async_gen, [], target="3.5"))
+        assert str(err) == "async generators compiled with --target 3.5 need the async_generator package (run 'pip install async_generator' to fix)", err
+
+    # typing has whatever the current Python's typing has without it (which has to be missing from the start here, since below
+    #  Python 3.8, the header uses typing right away)
+    missing_typing = "typing.NotInTyping isn't available on Python %s.%s itself, so looking it up needs the typing_extensions package (run 'pip install typing_extensions' to fix)" % sys.version_info[:2]
+    err = package_error("typing_extensions", -> get_needs("def needs():\n    import typing\n    return typing.NotInTyping", [])())
+    assert err `isinstance` AttributeError and str(err) == missing_typing, err
+    err = package_error("typing_extensions", -> get_needs("def needs(): from typing import NotInTyping  # NOQA", [])())
+    assert err `isinstance` ImportError and str(err) == missing_typing and err.name == "typing_extensions", err
+    assert_raises(get_needs("def needs(): from typing import NotInTyping  # NOQA", []), ImportError, err_has="couldn't be looked up in typing_extensions")
+
+    # a package that is installed, but that something is wrong with, has its own error
+    broken_dir = tempfile.mkdtemp()
+    sys.path.insert(0, broken_dir)
+    try:
+        for i, (broken_code, broken_err) in enumerate((
+            ("import coconut_test_not_installed", "coconut_test_not_installed"),
+            ("raise ImportError('broken')", "broken"),
+            ("raise ValueError('broken')", "broken"),
+        )):
+            # (with another name each time, since Python could still have the last one's bytecode)
+            broken_name = f"coconut_test_broken_{i}"
+            with open(os.path.join(broken_dir, broken_name + ".py"), "w") as broken_file:
+                broken_file.write(broken_code)
+            for code in ("def needs() = t'{1}'", "def needs(): from string.templatelib import Template  # NOQA"):
+                setup(line_numbers=False, target="")
+                broken_vars: dict = {}
+                exec(as_if_below([(3, 14)], parse(code, "exec")).replace("tstr", broken_name), broken_vars)
+                err = error_of(broken_vars["needs"])
+                assert broken_err in str(err) and " package" not in str(err), (broken_code, code, err)
+    finally:
+        sys.path.remove(broken_dir)
+        shutil.rmtree(broken_dir)
+
+    # as do the user's own lazy imports
+    err = error_of(get_needs("lazy import coconut_test_not_installed\ndef needs() = coconut_test_not_installed.x", []))
+    assert err `isinstance` ImportError and "coconut_test_not_installed" in str(err) and " package" not in str(err), err
 
     setup()
     return True
@@ -8852,8 +9021,44 @@ def test_kernel() -> bool:
     return True
 
 
+def test_numpy_imports() -> None:
+    """Test that importing (part of) numpy does what it does in Python, and that numpy arrays match sequence patterns no matter
+    what imported numpy."""
+    def norm():
+        import numpy.linalg
+        return numpy.linalg.norm([3, 4])
+    assert norm() == 5
+    import numpy.lib.recfunctions as rfn
+    from numpy.lib import recfunctions
+    from numpy.lib.recfunctions import merge_arrays
+    assert rfn is recfunctions is sys.modules["numpy.lib.recfunctions"] and rfn.merge_arrays is merge_arrays
+    lazy import numpy.linalg as la
+    assert la.norm([3, 4]) == 5
+    import_dir = tempfile.mkdtemp()
+    try:
+        with open(os.path.join(import_dir, "makes_arrays.py"), "w") as arrays_file:
+            arrays_file.write("def make_array(*items):\n    import numpy\n    return numpy.array(items)\n")
+        with open(os.path.join(import_dir, "matches_arrays.py"), "w") as match_file:
+            setup(line_numbers=False, target="sys")
+            match_file.write(parse("""
+from makes_arrays import make_array  # type: ignore
+def first([x, *_]) = x
+import sys
+assert "numpy" not in sys.modules
+assert first(make_array(1, 2)) == 1
+assert not (make_array(1, 2) matches [_])
+print("<success>")
+            """, "file"))
+        assert subprocess.check_output([sys.executable, os.path.join(import_dir, "matches_arrays.py")]).strip() == b"<success>"
+    finally:
+        setup()
+        shutil.rmtree(import_dir)
+
+
 def test_numpy() -> bool:
     import numpy as np
+    assert np is sys.modules["numpy"]
+    test_numpy_imports()
     A = np.array([1, 2;; 3, 4])
     B = np.array([5, 6;; 7, 8])
     C = np.array([19, 22;; 43, 50])
@@ -10964,6 +11169,8 @@ type Pair[T] = X
                 ("def f(a: Later &: Z): pass\ntype Later = X", "Later, Z"),
             ):
                 alias_out = parse(alias_defs + alias_use, "lenient")
+                if "_coconut_Supports" in alias_bases and alias_target != "3.13":
+                    alias_bases = "_coconut_StdlibProtocol, " + alias_bases
                 assert f"({alias_bases}, _coconut.typing.Protocol): pass" in alias_out.split("Pair", 1)[1], (alias_target, alias_use, alias_out)
         # the classes that &: needs go before the classes that it's in the bodies of, unless they use something defined there
         for in_class_target in ("3", "3.6", "3.7", "sys"):
@@ -11638,6 +11845,8 @@ def test_extras() -> bool:
         assert test_other_language_errors() is True
         assert test_newer_syntax_targets() is True
         assert test_except_star() is True
+        assert test_exc_groups() is True
+        assert test_external_packages() is True
         assert test_annotation_typing_forms() is True
         assert test_type_exprs() is True
     assert test_doctest() is True

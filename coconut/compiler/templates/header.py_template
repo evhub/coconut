@@ -1,4 +1,4 @@
-def _coconut_lazy_module(name, on_import=None, attr=None, importer_globals=None, submodule=None, parent=None):
+def _coconut_lazy_module(name, on_import=None, attr=None, importer_globals=None, submodule=None, parent=None, external=None):{COMMENT.external_is_the_rest_of_the_arguments_to_missing_package_for_a_module_of_one_of_the_external_packages}
     if submodule is not None and parent is not None:
         # (for 'lazy import a.b', where parent is what a was before: a lazy module a that hasn't been loaded yet just
         #  also imports a.b once it is, and a module a that's already imported along with a.b stays as it is)
@@ -43,7 +43,7 @@ def _coconut_lazy_module(name, on_import=None, attr=None, importer_globals=None,
                     if not _coconut.hasattr(mod, attr):
                         raise _coconut.ImportError("cannot import name '%s' from '%s'" % (attr, mod_name))
             except _coconut.ImportError as err:
-                state[1] = err
+                state[1] = err if external is None else _coconut.missing_package(err, name, *external)
             else:
                 state[0] = mod
                 loaded = _coconut.getattr(state[0], attr) if attr is not None else state[0]
@@ -122,8 +122,42 @@ class _coconut{object}:{COMMENT.EVERYTHING_HERE_MUST_BE_COPIED_TO_STUB_FILE}
             self.load = load
         def __get__(self, obj, objtype=None):
             mod = self.load()
+            other_mod = objtype.__dict__.get(self.load.__name__)
+            if other_mod is not self:{COMMENT.another_thread_got_here_first_and_everything_should_use_the_same_one}
+                return other_mod
             _coconut.setattr(objtype, self.load.__name__, mod)
             return mod
+    external_packages = {external_packages}{COMMENT.see_external_packages_in_Coconuts_constants}
+    @staticmethod
+    def missing_package(err, mod_name=None, needed_by=None, unneeded_ver=None):
+        """Get the error to raise for the given one from importing the given module of one of the external packages: if that's because the package isn't installed, one that says what needs it (needed_by, if given, including the verb), below what version of Python (unneeded_ver, if given), and how to install it, and otherwise the same one. (If err is None, the package isn't available. Without a module, err is instead the AttributeError from looking up what was imported in Coconut's version of a module.)"""
+        if mod_name is None:
+            cause = _coconut.getattr(err, "__cause__", None)
+            return cause if _coconut.isinstance(cause, _coconut.ImportError) else _coconut.ImportError(_coconut.str(err))
+        exc_type = _coconut.ImportError
+        if err is not None:
+            if _coconut_type(err).__name__ == "ModuleNotFoundError":
+                exc_type = _coconut_type(err)
+            elif _coconut_sys.version_info >= (3, 6) or not _coconut.str(err).startswith(("No module named ", "import of ")):
+                return err
+            not_found = _coconut.getattr(err, "name", None) or _coconut.str(err).split(" ")[-1]
+            if not (mod_name + ".").startswith(not_found + ".") and not (_coconut_sys.version_info < (3,) and mod_name.endswith("." + not_found)):
+                return err
+        package, default_needed_by, (first_ver, end_ver), default_unneeded_ver = _coconut.external_packages[mod_name]
+        unneeded_ver = unneeded_ver or default_unneeded_ver
+        message = (needed_by or default_needed_by) + " the " + package + " package"
+        if unneeded_ver is not None and _coconut_sys.version_info < unneeded_ver:
+            message += " below Python " + ".".join(_coconut.str(ver) for ver in unneeded_ver)
+        if _coconut_sys.version_info < first_ver:
+            message += ", which is only available for Python " + ".".join(_coconut.str(ver) for ver in first_ver) + " and up"
+        elif end_ver is not None and _coconut_sys.version_info >= end_ver:
+            message += ", which isn't available for Python %s.%s" % _coconut_sys.version_info[:2]
+        else:
+            message += " (run 'pip install " + package + "' to fix)"
+        new_err = exc_type(message)
+        new_err.name = mod_name
+        new_err.__cause__ = err
+        return new_err
     @_coconut_lazy_import
     def traceback():
         import traceback
@@ -146,36 +180,58 @@ class _coconut{object}:{COMMENT.EVERYTHING_HERE_MUST_BE_COPIED_TO_STUB_FILE}
         return array
 {maybe_bind_lru_cache}{import_copyreg}
 {import_asyncio}
-    async_generator = _coconut_lazy_module("async_generator", on_import=lambda async_generator: _coconut_register_async_generator(async_generator))
+{def_exc_groups}
+    async_generator = _coconut_lazy_module("async_generator", on_import=lambda async_generator: _coconut_register_async_generator(async_generator), external=())
 {import_tstr}
 {import_pickle}
 {import_OrderedDict}
 {import_collections_abc}
-    typing = types.ModuleType({py_str_typing})
-    try:
-        import typing_extensions
-    except ImportError:
-        typing_extensions = None
-    else:
-        for _name in dir(typing_extensions):
-            if not _name.startswith("__"):
-                setattr(typing, _name, getattr(typing_extensions, _name))
-    typing.__doc__ = "Coconut version of typing that makes use of typing.typing_extensions when possible.\n\n" + (getattr(typing, "__doc__") or "The typing module is not available at runtime in Python 3.4 or earlier; try hiding your typedefs behind an 'if TYPE_CHECKING:' block.")
+    @_coconut_lazy_import
+    def typing():{COMMENT.only_made_once_its_needed_since_importing_typing_extensions_takes_about_as_long_as_the_rest_of_the_header}
+        typing = _coconut.types.ModuleType({py_str_typing})
+        real_typing = import_err = None
+        try:
+            import typing_extensions
+        except _coconut.ImportError as err:
+            import_err = err
+        else:
+            for name in _coconut.dir(typing_extensions):
+                if not name.startswith("__"):
+                    _coconut.setattr(typing, name, _coconut.getattr(typing_extensions, name))
+        typing.__doc__ = "Coconut version of typing that makes use of typing.typing_extensions when possible.\n\n" + (_coconut.getattr(typing, "__doc__", None) or "The typing module is not available at runtime in Python 3.4 or earlier; try hiding your typedefs behind an 'if TYPE_CHECKING:' block.")
+        class needs_typing_extensions(_coconut.object):
+            """What takes the place of something in typing that needs typing_extensions, which says so once it's used."""
+            __slots__ = ("name", "unneeded_ver")
+            def __init__(self, name, unneeded_ver):
+                self.name = name
+                self.unneeded_ver = unneeded_ver
+            def __repr__(self):
+                return "typing." + self.name
+            def __call__(self, *args, **kwargs):
+                if import_err is None:
+                    raise _coconut.ImportError("typing." + self.name + " needs a newer version of the typing_extensions package below Python " + ".".join(_coconut.str(ver) for ver in self.unneeded_ver))
+                raise _coconut.missing_package(import_err, "typing_extensions", "typing." + self.name + " needs", self.unneeded_ver)
+            def __getitem__(self, item):
+                return self()
 {import_typing}
 {import_typing_36}{import_typing_38}{import_typing_310}{import_typing_311}{import_typing_312}{import_typing_313}
-    def _typing_getattr(name):
-        # (Python 3.13+ only makes some of what's in typing when it's looked up, which dir doesn't show)
-        make = _coconut.getattr(_coconut.getattr(_coconut, "_typing", None), "__getattr__", None)
-        if make is not None:
-            try:
-                return make(name)
-            except _coconut.AttributeError:
-                pass
-        raise _coconut.AttributeError("typing.%s is not available on the current Python version and couldn't be looked up in typing_extensions; try hiding your typedefs behind an 'if TYPE_CHECKING:' block" % (name,))
-    typing.__getattr__ = _typing_getattr
-    _typing_getattr = staticmethod(_typing_getattr)
+        def typing_getattr(name):
+            if real_typing is not None and _coconut.hasattr(real_typing, "__getattr__"):{COMMENT.python_3_13_and_up_only_makes_some_of_whats_in_typing_when_its_looked_up_which_dir_doesnt_show}
+                try:
+                    return real_typing.__getattr__(name)
+                except _coconut.AttributeError:
+                    pass
+            if import_err is None or name.startswith("__"):
+                raise _coconut.AttributeError("typing.%s is not available on the current Python version and couldn't be looked up in typing_extensions; try hiding your typedefs behind an 'if TYPE_CHECKING:' block" % (name,))
+            package_err = _coconut.missing_package(import_err, "typing_extensions", "typing." + name + " isn't available on Python %s.%s itself, so looking it up needs" % _coconut_sys.version_info[:2])
+            err = _coconut.AttributeError(_coconut.str(package_err))
+            err.__cause__ = package_err
+            raise err
+        typing.__getattr__ = typing_getattr
+        return typing
+{def_NamedTuple}
 {set_zip_longest}
-    numpy = _coconut_lazy_module("numpy", on_import=lambda np: _coconut.abc.Sequence.register(np.ndarray))
+    numpy = _coconut_lazy_module("numpy", external=())
     numpy_modules = {numpy_modules}
     xarray_modules = {xarray_modules}
     pandas_modules = {pandas_modules}
@@ -391,6 +447,13 @@ class _coconut{object}:{COMMENT.EVERYTHING_HERE_MUST_BE_COPIED_TO_STUB_FILE}
     def match_class(cls, cls_again):
         """Only ever used by type checkers, for checking the types of the names patterns bind."""
         return cls
+class _coconut_numpy_array_meta(_coconut_type):
+    """Metaclass of a class that every numpy array type is a subclass of, which, once registered as a Sequence, makes numpy arrays Sequences without having to import numpy, whatever imports it."""
+    def __subclasscheck__(cls, subcls):
+        ndarray = _coconut.getattr(_coconut_sys.modules.get("numpy"), "ndarray", None)
+        return ndarray is not None and _coconut.issubclass(subcls, ndarray)
+_coconut_numpy_array = _coconut_numpy_array_meta({py_str_numpy_array}, (_coconut.object,), {{}})
+_coconut.abc.Sequence.register(_coconut_numpy_array)
 class _coconut_cls_bases{object}:
     """Stand-in for base classes of a class compiled for Python 2 with keyword arguments or starred base classes, which makes the class's metaclass create it from its real base classes, with its keyword arguments, once, as Python 3 does. Some code taken from six under the terms of its MIT license."""
     __slots__ = ("bases", "kwargs")
@@ -4857,7 +4920,7 @@ def _coconut_mk_anon_namedtuple(fields, types=None, of_kwargs={empty_dict}, of_a
     if types is None:
         NT = _coconut.collections.namedtuple("_namedtuple_of", fields)
     else:
-        NT = _coconut.typing.NamedTuple("_namedtuple_of", [(f, t) for f, t in _coconut.zip(fields, types)])
+        NT = _coconut.NamedTuple("_namedtuple_of", [(f, t) for f, t in _coconut.zip(fields, types)])
     _coconut.copyreg.pickle(NT, lambda nt: (_coconut_mk_anon_namedtuple, (nt._fields, types, nt._asdict())))
 {set_NT_match_args}    if of_kwargs or of_args:
         return NT(*of_args, **of_kwargs)
@@ -4933,7 +4996,10 @@ def _coconut_call_or_coefficient(func, *args):
     for x in args:
         func = func * x{COMMENT.no_times_equals_to_avoid_modification}
     return func
-class _coconut_SupportsAdd(_coconut.typing.Protocol):
+{def_Protocol}
+class _coconut_StdlibProtocol(_coconut_Protocol):
+    """An empty Protocol for making the standard library's Protocol come before typing_extensions' in what inherits from both (see protocol_intersect_expr_handle)."""
+class _coconut_SupportsAdd(_coconut_Protocol):
     """Coconut (+) Protocol. Equivalent to:
 
         class SupportsAdd[T, U, V](Protocol):
@@ -4942,7 +5008,7 @@ class _coconut_SupportsAdd(_coconut.typing.Protocol):
     """
     def __add__(self, other):
         raise _coconut.NotImplementedError("Protocol methods cannot be called at runtime ((+) in a typing context is a Protocol)")
-class _coconut_SupportsMinus(_coconut.typing.Protocol):
+class _coconut_SupportsMinus(_coconut_Protocol):
     """Coconut (-) Protocol. Equivalent to:
 
         class SupportsMinus[T, U, V](Protocol):
@@ -4955,7 +5021,7 @@ class _coconut_SupportsMinus(_coconut.typing.Protocol):
         raise _coconut.NotImplementedError("Protocol methods cannot be called at runtime ((-) in a typing context is a Protocol)")
     def __neg__(self):
         raise _coconut.NotImplementedError("Protocol methods cannot be called at runtime ((-) in a typing context is a Protocol)")
-class _coconut_SupportsMul(_coconut.typing.Protocol):
+class _coconut_SupportsMul(_coconut_Protocol):
     """Coconut (*) Protocol. Equivalent to:
 
         class SupportsMul[T, U, V](Protocol):
@@ -4964,7 +5030,7 @@ class _coconut_SupportsMul(_coconut.typing.Protocol):
     """
     def __mul__(self, other):
         raise _coconut.NotImplementedError("Protocol methods cannot be called at runtime ((*) in a typing context is a Protocol)")
-class _coconut_SupportsPow(_coconut.typing.Protocol):
+class _coconut_SupportsPow(_coconut_Protocol):
     """Coconut (**) Protocol. Equivalent to:
 
         class SupportsPow[T, U, V](Protocol):
@@ -4973,7 +5039,7 @@ class _coconut_SupportsPow(_coconut.typing.Protocol):
     """
     def __pow__(self, other):
         raise _coconut.NotImplementedError("Protocol methods cannot be called at runtime ((**) in a typing context is a Protocol)")
-class _coconut_SupportsTruediv(_coconut.typing.Protocol):
+class _coconut_SupportsTruediv(_coconut_Protocol):
     """Coconut (/) Protocol. Equivalent to:
 
         class SupportsTruediv[T, U, V](Protocol):
@@ -4982,7 +5048,7 @@ class _coconut_SupportsTruediv(_coconut.typing.Protocol):
     """
     def __truediv__(self, other):
         raise _coconut.NotImplementedError("Protocol methods cannot be called at runtime ((/) in a typing context is a Protocol)")
-class _coconut_SupportsFloordiv(_coconut.typing.Protocol):
+class _coconut_SupportsFloordiv(_coconut_Protocol):
     """Coconut (//) Protocol. Equivalent to:
 
         class SupportsFloordiv[T, U, V](Protocol):
@@ -4991,7 +5057,7 @@ class _coconut_SupportsFloordiv(_coconut.typing.Protocol):
     """
     def __floordiv__(self, other):
         raise _coconut.NotImplementedError("Protocol methods cannot be called at runtime ((//) in a typing context is a Protocol)")
-class _coconut_SupportsMod(_coconut.typing.Protocol):
+class _coconut_SupportsMod(_coconut_Protocol):
     """Coconut (%) Protocol. Equivalent to:
 
         class SupportsMod[T, U, V](Protocol):
@@ -5000,7 +5066,7 @@ class _coconut_SupportsMod(_coconut.typing.Protocol):
     """
     def __mod__(self, other):
         raise _coconut.NotImplementedError("Protocol methods cannot be called at runtime ((%) in a typing context is a Protocol)")
-class _coconut_SupportsAnd(_coconut.typing.Protocol):
+class _coconut_SupportsAnd(_coconut_Protocol):
     """Coconut (&) Protocol. Equivalent to:
 
         class SupportsAnd[T, U, V](Protocol):
@@ -5009,7 +5075,7 @@ class _coconut_SupportsAnd(_coconut.typing.Protocol):
     """
     def __and__(self, other):
         raise _coconut.NotImplementedError("Protocol methods cannot be called at runtime ((&) in a typing context is a Protocol)")
-class _coconut_SupportsXor(_coconut.typing.Protocol):
+class _coconut_SupportsXor(_coconut_Protocol):
     """Coconut (^) Protocol. Equivalent to:
 
         class SupportsXor[T, U, V](Protocol):
@@ -5018,7 +5084,7 @@ class _coconut_SupportsXor(_coconut.typing.Protocol):
     """
     def __xor__(self, other):
         raise _coconut.NotImplementedError("Protocol methods cannot be called at runtime ((^) in a typing context is a Protocol)")
-class _coconut_SupportsOr(_coconut.typing.Protocol):
+class _coconut_SupportsOr(_coconut_Protocol):
     """Coconut (|) Protocol. Equivalent to:
 
         class SupportsOr[T, U, V](Protocol):
@@ -5027,7 +5093,7 @@ class _coconut_SupportsOr(_coconut.typing.Protocol):
     """
     def __or__(self, other):
         raise _coconut.NotImplementedError("Protocol methods cannot be called at runtime ((|) in a typing context is a Protocol)")
-class _coconut_SupportsLshift(_coconut.typing.Protocol):
+class _coconut_SupportsLshift(_coconut_Protocol):
     """Coconut (<<) Protocol. Equivalent to:
 
         class SupportsLshift[T, U, V](Protocol):
@@ -5036,7 +5102,7 @@ class _coconut_SupportsLshift(_coconut.typing.Protocol):
     """
     def __lshift__(self, other):
         raise _coconut.NotImplementedError("Protocol methods cannot be called at runtime ((<<) in a typing context is a Protocol)")
-class _coconut_SupportsRshift(_coconut.typing.Protocol):
+class _coconut_SupportsRshift(_coconut_Protocol):
     """Coconut (>>) Protocol. Equivalent to:
 
         class SupportsRshift[T, U, V](Protocol):
@@ -5045,7 +5111,7 @@ class _coconut_SupportsRshift(_coconut.typing.Protocol):
     """
     def __rshift__(self, other):
         raise _coconut.NotImplementedError("Protocol methods cannot be called at runtime ((>>) in a typing context is a Protocol)")
-class _coconut_SupportsMatmul(_coconut.typing.Protocol):
+class _coconut_SupportsMatmul(_coconut_Protocol):
     """Coconut (@) Protocol. Equivalent to:
 
         class SupportsMatmul[T, U, V](Protocol):
@@ -5054,7 +5120,7 @@ class _coconut_SupportsMatmul(_coconut.typing.Protocol):
     """
     def __matmul__(self, other):
         raise _coconut.NotImplementedError("Protocol methods cannot be called at runtime ((@) in a typing context is a Protocol)")
-class _coconut_SupportsInv(_coconut.typing.Protocol):
+class _coconut_SupportsInv(_coconut_Protocol):
     """Coconut (~) Protocol. Equivalent to:
 
         class SupportsInv[T, V](Protocol):
@@ -5063,7 +5129,7 @@ class _coconut_SupportsInv(_coconut.typing.Protocol):
     """
     def __invert__(self):
         raise _coconut.NotImplementedError("Protocol methods cannot be called at runtime ((~) in a typing context is a Protocol)")
-class _coconut_SupportsLt(_coconut.typing.Protocol):
+class _coconut_SupportsLt(_coconut_Protocol):
     """Coconut (<) Protocol. Equivalent to:
 
         class SupportsLt[T, U, V](Protocol):
@@ -5072,7 +5138,7 @@ class _coconut_SupportsLt(_coconut.typing.Protocol):
     """
     def __lt__(self, other):
         raise _coconut.NotImplementedError("Protocol methods cannot be called at runtime ((<) in a typing context is a Protocol)")
-class _coconut_SupportsLe(_coconut.typing.Protocol):
+class _coconut_SupportsLe(_coconut_Protocol):
     """Coconut (<=) Protocol. Equivalent to:
 
         class SupportsLe[T, U, V](Protocol):
@@ -5081,7 +5147,7 @@ class _coconut_SupportsLe(_coconut.typing.Protocol):
     """
     def __le__(self, other):
         raise _coconut.NotImplementedError("Protocol methods cannot be called at runtime ((<=) in a typing context is a Protocol)")
-class _coconut_SupportsGt(_coconut.typing.Protocol):
+class _coconut_SupportsGt(_coconut_Protocol):
     """Coconut (>) Protocol. Equivalent to:
 
         class SupportsGt[T, U, V](Protocol):
@@ -5090,7 +5156,7 @@ class _coconut_SupportsGt(_coconut.typing.Protocol):
     """
     def __gt__(self, other):
         raise _coconut.NotImplementedError("Protocol methods cannot be called at runtime ((>) in a typing context is a Protocol)")
-class _coconut_SupportsGe(_coconut.typing.Protocol):
+class _coconut_SupportsGe(_coconut_Protocol):
     """Coconut (>=) Protocol. Equivalent to:
 
         class SupportsGe[T, U, V](Protocol):
@@ -5159,7 +5225,6 @@ def _coconut_except_if(caught, guard=None):
         if exc[1] if guard is None else guard(exc):
             return _coconut_sys.exc_info()[0]
     return ()
-{set_exc_group}
 class _coconut_except_star{object}:{COMMENT.what_except_star_clauses_compile_to_below_Python_3_11}
     """Goes through the num_clauses except* clauses that handle the given exception, as a context manager for each clause that collects any
     exception raised in it.
@@ -5170,7 +5235,7 @@ class _coconut_except_star{object}:{COMMENT.what_except_star_clauses_compile_to_
     exc = _coconut.BaseException
     def __init__(self, exc, num_clauses):
         self.orig = self.rest = exc
-        self.is_group = _coconut_exc_group is not None and _coconut.isinstance(exc, _coconut_exc_group)
+        self.is_group = _coconut.isinstance(exc, _coconut.BaseExceptionGroup)
         self.num_clauses = num_clauses
         self.clause_num = 0
         self.raised = []
@@ -5186,16 +5251,14 @@ class _coconut_except_star{object}:{COMMENT.what_except_star_clauses_compile_to_
         exc_clses = types if _coconut.isinstance(types, _coconut.tuple) else (types,)
         if not _coconut.all(_coconut.isinstance(cls, _coconut_type) and _coconut.issubclass(cls, _coconut.BaseException) for cls in exc_clses):
             raise _coconut.TypeError("catching classes that do not inherit from BaseException is not allowed")
-        if _coconut_exc_group is not None and _coconut.any(_coconut.issubclass(cls, _coconut_exc_group) for cls in exc_clses):
+        if _coconut.any(_coconut.issubclass(cls, _coconut.BaseExceptionGroup) for cls in exc_clses):
             raise _coconut.TypeError("catching ExceptionGroup with except* is not allowed. Use except instead.")
         self.matched = None
         if self.rest is not None:
             if _coconut.any(_coconut_type.__subclasscheck__(cls, _coconut_type(self.rest)) for cls in exc_clses):
                 self.matched, self.rest = self.rest, None
                 if not self.is_group:
-                    if _coconut_exc_group is None:
-                        raise _coconut.ImportError("an except* clause that handles an exception needs ExceptionGroup, which " + ("needs the exceptiongroup package below Python 3.11 (run 'pip install exceptiongroup' to fix)" if _coconut_sys.version_info >= (3, 7) else "isn't available below Python 3.7"))
-                    self.matched = _coconut_exc_group("", (self.matched,))
+                    self.matched = _coconut.BaseExceptionGroup("", (self.matched,))
             elif self.is_group:
                 self.matched, self.rest = self.rest.split(types)
         self.matched_info = self.get_info(self.matched)
@@ -5241,7 +5304,7 @@ class _coconut_except_star{object}:{COMMENT.what_except_star_clauses_compile_to_
                     raised.append(exc)
             if reraised:
                 raised.append(self.orig if self.rest is self.orig else self.orig.split(lambda exc: _coconut.id(exc) in reraised)[0])
-            self.result = raised[0] if _coconut.len(raised) == 1 else _coconut_exc_group("", raised)
+            self.result = raised[0] if _coconut.len(raised) == 1 else _coconut.BaseExceptionGroup("", raised)
         elif excs:
             self.result = excs[0]
         self.unhandled = self.result is not None and self.result is self.orig
@@ -5249,7 +5312,7 @@ class _coconut_except_star{object}:{COMMENT.what_except_star_clauses_compile_to_
         return self.result is None
     def add_leaves(self, exc, leaves):
         """Add the ids of all the exceptions in the given exception that aren't groups to leaves."""
-        if _coconut.isinstance(exc, _coconut_exc_group):
+        if _coconut.isinstance(exc, _coconut.BaseExceptionGroup):
             for sub_exc in exc.exceptions:
                 self.add_leaves(sub_exc, leaves)
         else:
