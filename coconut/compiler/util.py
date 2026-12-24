@@ -4833,6 +4833,16 @@ def is_private_name(name):
     return name.startswith("__") and not name.endswith("__")
 
 
+def mangled_private_attrs(dotted_name):
+    """Get the given dotted name of something in the body of a class with the names in it that Python mangles as what it
+    mangles them to (other than the first name, which isn't in a class)."""
+    parts = dotted_name.split(".")
+    return ".".join(parts[:1] + [
+        "_" + cls_name.lstrip("_") + name if is_private_name(name) and cls_name.strip("_") else name
+        for cls_name, name in zip(parts, parts[1:])
+    ])
+
+
 def add_stmt_to_end_of_block(block, stmt):
     """Add the given statement to the end of the given (compiled) indented block."""
     end_index = block.rfind(closeindent)

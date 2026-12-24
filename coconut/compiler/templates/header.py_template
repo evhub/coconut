@@ -372,6 +372,14 @@ class _coconut{object}:{COMMENT.EVERYTHING_HERE_MUST_BE_COPIED_TO_STUB_FILE}
                 return _coconut_tuple_getitem(self, index)
             return _coconut.property(data_field_get, doc="Alias for field number %d" % (index,))
         return _coconut.tuple(field_getter(index) for index in _coconut.range(num_fields))
+    class data_hide_base_types{object}:
+        """Hides the types of the fields of the data type that this is defined in that the namedtuple that it gets them from has, which are strings with names in them that only what's in the function or class that the data type is in can see, from typing.get_type_hints, since the data type itself has them too."""
+        __slots__ = ()
+        def __set_name__(self, owner, name):
+            for base in owner.__mro__[1:]:
+                if "_fields" in _coconut.vars(base):
+                    base.__annotations__ = {empty_dict}
+                    break
     @staticmethod
     def data_star_field_getter(index, name):
         """The property for the starred field of a data type, which is all the elements of the tuple of its fields from the given index on."""

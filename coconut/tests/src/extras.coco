@@ -11123,6 +11123,57 @@ def make():
             if not in_body_no_wrap:
                 assert LocalA.D.__annotations__["z"] is LocalA.Z, in_body_target
                 assert LocalA.S.__annotations__ == {"z": LocalA.Z, "zs": typing.Tuple[LocalA.Z, ...]}, in_body_target
+        #  (including what it only defines after them, and private names, and also for typing.get_type_hints)
+        for later_target in (None, "3.7", "sys"):
+            setup(line_numbers=False, target=later_target)
+            later_in_body_vars: dict = {"__name__": "later_in_body_mod"}
+            exec(compile(parse("""
+class A:
+    data D(z: Z, d: D, p: __P, q: Q, r: R, s: S, t: T, o: OD, n: int = 0)
+    data __S(z: Z, *ps: __P)
+    union U:
+        data V(z: Z, w: W)
+        union X:
+            data W(v: V)
+    class Z:
+        class Hidden
+    class __P:
+        data In(p: Later, h: Hidden)
+        class Later
+    Q = R = int
+    S: type = str
+    from collections import (
+        deque,  # comment
+        OrderedDict as OD,
+    )
+    type T = int
+    data G[T](z: Z2, t: T, g: G[T])
+    class Z2
+class Hidden
+def make():
+    class Local
+    data D(x: Local, d: D, l: Later)
+    class Later
+    class A:
+        data E(x: Local, e: E, z: Z)
+        class Z
+    return D, A.E, Local, Later, A.Z
+            """, "exec"), "<later_in_body>", "exec", dont_inherit=True), later_in_body_vars)
+            A = later_in_body_vars["A"]
+            P = getattr(A, "_A__P")
+            D, E, Local, Later, LocalZ = later_in_body_vars["make"]()
+            for cls, expected in (
+                (A.D, {"z": A.Z, "d": A.D, "p": P, "q": int, "r": int, "s": str, "t": A.T, "o": A.OD, "n": int}),
+                (getattr(A, "_A__S"), {"z": A.Z, "ps": typing.Tuple[P, ...]}),
+                (A.G, {"z": A.Z2, "t": A.G.__parameters__[0], "g": A.G[A.G.__parameters__[0]]}),
+                (A.V, {"z": A.Z, "w": A.W}),
+                (A.W, {"v": A.V}),
+                (P.In, {"p": P.Later, "h": later_in_body_vars["Hidden"]}),
+                (D, {"x": Local, "d": D, "l": Later}),
+                (E, {"x": Local, "e": E, "z": LocalZ}),
+            ):
+                assert dict(cls.__annotations__) == expected, (later_target, cls, cls.__annotations__)
+                assert typing.get_type_hints(cls) == expected, (later_target, cls, typing.get_type_hints(cls))
     # tail calls after a type that's evaluated later aren't turned into a loop, which would change what the type evaluates to
     setup(line_numbers=False, target="3.12")
     for target in ("3.11", "3.12"):

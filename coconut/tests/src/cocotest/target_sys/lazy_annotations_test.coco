@@ -233,6 +233,23 @@ class InBody[S]:
         data Dots(ts: typing.List[T], *zs: Z)
     def total(self, starred: Starred, generic: Generic[int]) -> int = sum(z.z for z in starred.zs) + generic.t
 
+# (including what it only defines after them, and private names)
+class LaterInBody:
+    data Plain(z: Z, private: __Private?, me: Plain?)
+    data Starred(z: Z, *privates: __Private)
+    class __Private:
+        p: str = "p"
+    def make(self) -> (Plain; Starred; Generic[int]) =
+        (self.Plain(self.Z(), self.__Private(), None), self.Starred(self.Z(), self.__Private()), self.Generic(self.Z(), 1, None))
+    # (Python 3.12.3 and earlier 3.12s mangle any private names after a generic class wrong)
+    data Generic[T](z: Z, t: T, me: Generic[T]?):
+        def get(self) -> T = self.t
+    union Tree:
+        data Fork(left: Join?, z: Z)
+        data Join(right: Fork?)
+    class Z:
+        z: int = 1
+
 # (and which can also be of what's only imported for type checkers)
 if TYPE_CHECKING:
     from typing import Sized as CheckedSized, Hashable as CheckedHashable
@@ -434,6 +451,14 @@ def lazy_annotations_test() -> bool:
         assert typing.get_type_hints(in_body_type) == in_body_hints == in_body_type.__annotations__, in_body_type
     assert InBody.Generic.__annotations__["z"] is InBody.Z is InBody.Dots.__annotations__["zs"].__args__[0]
     assert InBody.Both.__annotations__["has_z"].__bases__[0] is InBody.HasZ
+    later_plain, later_starred, later_generic = LaterInBody().make()
+    later_z: LaterInBody.Z = later_plain.z
+    later_int: int = later_generic.get()
+    assert later_starred.privates[0].p == "p" and later_plain.me is None is later_generic.me
+    assert later_z.z == 1 == later_int == LaterInBody.Fork(LaterInBody.Join(None), later_z).z.z
+    assert typing.get_type_hints(LaterInBody.Plain) == LaterInBody.Plain.__annotations__ and list(LaterInBody.Plain.__annotations__) == ["z", "private", "me"]
+    assert typing.get_type_hints(LaterInBody.Generic) == LaterInBody.Generic.__annotations__ and list(LaterInBody.Generic.__annotations__) == ["z", "t", "me"]
+    assert LaterInBody.Plain.__annotations__["z"] is LaterInBody.Z
     assert InBody.Node.__annotations__ == {"num": InBody.Num, "nexts": typing.List[InBody.Node]}
     assert both_cases(int_xy) == 3
     for both_annotations in (
