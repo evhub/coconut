@@ -94,6 +94,7 @@ from coconut.constants import (
     create_package_retries,
     default_use_cache_dir,
     coconut_cache_dir,
+    auto_compilation_env_var,
     coconut_sys_kwargs,
     interpreter_uses_incremental,
     pyright_config_file,
@@ -101,6 +102,8 @@ from coconut.constants import (
     tabideal,
 )
 from coconut.util import (
+    discard_output,
+    noop_ctx,
     univ_open,
     get_ai_docs,
     ver_tuple_to_str,
@@ -198,6 +201,7 @@ class Command(object):
     background_setup = None  # the BackgroundCall setting up the compiler and the Runner, while the interpreter's prompt comes up (see start_running)
     executor = None  # runs --jobs
     unfinished_jobs = ()  # the paths that executor hasn't finished compiling, in the order that it compiles them in
+    job_futures = ()  # the futures for everything that executor has been given to compile
     broken_jobs = None  # the ones it was compiling when one of its processes died, if one has
     shown_broken_jobs = False  # whether the error for that has been shown
     exit_code = 0  # exit status to return
@@ -217,7 +221,7 @@ class Command(object):
     force = False  # corresponds to --force flag
     fail_fast = False  # corresponds to --fail-fast flag
     compiles_to_run = False  # whether this only compiles code in order to run it right away (see cmd_to_run)
-    compiled_dirs = {}  # where every directory that's been compiled to run went, by its path and whether that's in-place (shared by every Command)
+    compiled_dirs = {}  # where every directory (or file, with -m) that's been compiled to run went, by its path and whether that's in-place (shared by every Command)
     raise_errors = False  # whether to raise errors rather than showing them and exiting (as for compiling a module when it's imported)
     profile = False  # corresponds to --profile flag
     dest_to_source = {}  # maps compiled file paths to their Coconut source paths
@@ -382,7 +386,7 @@ class Command(object):
                 except EnvironmentError as err:
                     if not is_closed_output_error(err):
                         raise
-                    logger.discard_output()
+                    discard_output()
                 self.errmsg = None
             if self.using_jobs:
                 kill_children()
@@ -636,7 +640,8 @@ class Command(object):
 
                 # run type checking on compiled files
                 # (with --watch, files that don't compile get checked once they do)
-                self.run_type_checking([path for path in filepaths if os.path.isfile(path)] if args.watch else filepaths)
+                # (and when compiling a directory to run it, only the ones that do get checked)
+                self.run_type_checking([path for path in filepaths if os.path.isfile(path)] if args.watch or self.compiles_to_run else filepaths)
 
                 # do extra compilation if there is any
                 if extra_compile_path_kwargs:
@@ -661,7 +666,7 @@ class Command(object):
 
             # run the module for -m/--module now that it's compiled
             if args.module is not None:
-                self.run_module(args.module)
+                self.run_module(args.module, args.source)
 
             # handle extra cli tasks
             if args.code is not None:
@@ -739,18 +744,23 @@ class Command(object):
 
         # when something in a directory that was already compiled to run is imported, it's already up to date there (unless it's
         #  changed since), so long as it's compiled the same way
-        source_dir_kwargs = {}
+        extra_kwargs = {}
         if self.compiles_to_run and not args.no_write:
             in_place = dest is None
             compiled_dir = self.get_compiled_dir(processed_source, in_place)
-            if compiled_dir is not None:
-                source_dir_kwargs["source_dir"] = compiled_dir
+            if compiled_dir is not None and os.path.isdir(compiled_dir):
+                extra_kwargs["source_dir"] = compiled_dir
                 package = not args.standalone
                 if not in_place:
                     rel_source = os.path.relpath(processed_source, compiled_dir)
                     processed_dest = os.path.join(self.compiled_dirs[compiled_dir, in_place], rel_source if os.path.isdir(processed_source) else os.path.dirname(rel_source))
             elif os.path.isdir(processed_source):
                 self.compiled_dirs[processed_source, in_place] = processed_dest
+
+        # as in Python, a file that doesn't compile in a directory that's being compiled to run something in it only matters if it's
+        #  imported, which compiles it on its own (except with -m/--module, since python -m doesn't compile anything)
+        if self.compiles_to_run and args.module is None and not args.watch and os.path.isdir(processed_source):
+            extra_kwargs["skip_errors"] = True
 
         # handle running directories
         run = args.run
@@ -784,13 +794,13 @@ class Command(object):
                 force=args.force,
                 # (a file on its own that only gets compiled in package mode for type checking doesn't have to be in a package)
                 in_package=args.package or not os.path.isfile(processed_source),
-                **source_dir_kwargs  # no comma for py2
+                **extra_kwargs  # no comma for py2
             ),
         ]
         return main_compilation_tasks, extra_compilation_tasks
 
     def get_compiled_dir(self, path, in_place):
-        """Get the directory that the given path is in, or is, that's already been compiled to run (see compiled_dirs), if any."""
+        """Get the directory (or file) that the given path is in, or is, that's already been compiled to run (see compiled_dirs), if any."""
         directory = path
         while (directory, in_place) not in self.compiled_dirs:
             parent = os.path.dirname(directory)
@@ -812,8 +822,11 @@ class Command(object):
         else:
             raise CoconutException("could not find source path", source)
 
-    def compile_folder(self, directory, write=True, package=True, source_dir=None, **kwargs):
-        """Compile a directory and return paths to compiled files (source_dir is the directory it's in that was compiled before it, if any)."""
+    def compile_folder(self, directory, write=True, package=True, source_dir=None, skip_errors=False, **kwargs):
+        """Compile a directory and return paths to compiled files (source_dir is the directory it's in that was compiled before it, if any).
+        If skip_errors, files that don't compile are skipped."""
+        if skip_errors:
+            kwargs["handling_exceptions_kwargs"] = dict(kwargs.get("handling_exceptions_kwargs", {}), skip_errors=True)
         if not isinstance(write, bool) and os.path.isfile(write):
             raise CoconutException("destination path cannot point to a file when compiling a directory")
         filepaths = []
@@ -861,8 +874,7 @@ class Command(object):
             for path in self.coconut_files_in(source):
                 with self.handling_exceptions():
                     # (newline="" keeps \r\n line endings, which format_code keeps too)
-                    with univ_open(path, "r", newline="") as opened:
-                        code = opened.read()
+                    code = self.read_source(path, newline="")
                     try:
                         formatted = format_code(code, line_length=line_length if line_length is not None else configured_line_length(path))
                     except CoconutSyntaxError:
@@ -959,17 +971,29 @@ class Command(object):
         self.compile(filepath, destpath, package, force=force, **kwargs)
         return destpath
 
+    def read_source(self, path, **kwargs):
+        """Read the code in the given Coconut file."""
+        with univ_open(path, "r", **kwargs) as opened:
+            try:
+                return opened.read()
+            except UnicodeDecodeError as err:
+                syntax_err = CoconutSyntaxError(
+                    "found a character that isn't encoded in UTF-8 (save the file as UTF-8 to fix)",
+                    ln=err.object.count(b"\n", 0, err.start) + 1,
+                    filename=showpath(path),
+                )
+        raise syntax_err.python_syntax_err(os.path.abspath(path), "") if self.raise_errors else syntax_err
+
     def compile(self, codepath, destpath=None, package=False, run=False, force=False, show_unchanged=True, handling_exceptions_kwargs={}, callback=None, in_package=True, source_dir=None):
         """Compile a source Coconut file to a destination Python file (source_dir is the directory being compiled that it's in, if any)."""
-        with univ_open(codepath, "r") as opened:
-            code = opened.read()
+        code = self.read_source(codepath)
 
         # the package level is needed even when not writing (e.g. with --no-write)
         package_level = self.get_package_level(codepath, in_package, source_dir) if package is True else -1
         if destpath is not None:
             destpath = fixpath(destpath)
             destdir = os.path.dirname(destpath)
-            ensure_dir(destdir, logger=logger)
+            ensure_dir(destdir, logger=logger, required=True)
             if package is True and package_level == 0:
                 self.create_package(destdir)
 
@@ -1072,7 +1096,9 @@ class Command(object):
             with self.handling_exceptions(**handling_exceptions_kwargs):
                 syntax_err = None
                 try:
-                    compiled = getattr(self.comp, method)(*args, **kwargs)
+                    # (if it's going to be skipped if it doesn't compile, it shouldn't show any warnings if it doesn't either)
+                    with logger.collect_warnings() if handling_exceptions_kwargs.get("skip_errors") else noop_ctx() as collected_warnings:
+                        compiled = getattr(self.comp, method)(*args, **kwargs)
                 except CoconutSyntaxError as err:
                     if not self.raise_errors:
                         raise
@@ -1080,15 +1106,21 @@ class Command(object):
                 # (raised here so that it doesn't show the error that it was made from too)
                 if syntax_err is not None:
                     raise syntax_err
+                for warning in collected_warnings or ():
+                    logger.warn_err(warning)
                 callback(compiled)
-        else:
+        # (nothing else should get compiled once what was reading our output has gone away)
+        elif not self.output_is_closed:
             path = showpath(path)
             with logger.in_path(path):  # pickle the compiler in the path context
                 future = self.executor.submit(multiprocess_wrapper(self.comp, method), *args, **kwargs)
                 self.unfinished_jobs.append(path)
+                self.job_futures.append(future)
 
                 def callback_wrapper(completed_future):
                     """Ensures that all errors are always caught, since errors raised in a callback won't be propagated."""
+                    if completed_future.cancelled():
+                        return
                     with logger.in_path(path):  # handle errors in the path context
                         with self.handling_exceptions(**handling_exceptions_kwargs):
                             result = completed_future.result()
@@ -1123,8 +1155,8 @@ class Command(object):
             self.exit_code = code or self.exit_code
 
     @contextmanager
-    def handling_exceptions(self, exit_on_error=None, error_callback=None):
-        """Perform proper exception handling."""
+    def handling_exceptions(self, exit_on_error=None, error_callback=None, skip_errors=False):
+        """Perform proper exception handling (if skip_errors, errors are only logged)."""
         if exit_on_error is None:
             exit_on_error = self.fail_fast
         try:
@@ -1141,6 +1173,9 @@ class Command(object):
             if error_callback is not None:
                 error_callback(err)
         except BaseException as err:
+            if skip_errors and isinstance(err, Exception) and not is_closed_output_error(err):
+                logger.log_exc()
+                return
             # (errors raised in the callbacks that --jobs uses wouldn't be propagated)
             if self.raise_errors and not self.using_jobs:
                 raise
@@ -1149,6 +1184,9 @@ class Command(object):
                 try:
                     if isinstance(err, CoconutException):
                         logger.print_exc()
+                    # (such as not being allowed to read the source or write the compiled code)
+                    elif isinstance(err, EnvironmentError) and getattr(err, "filename", None) is not None:
+                        logger.print_exc(show_tb=logger.verbose)
                     # (when a process dies, every file that hasn't been compiled yet gets the same error, so only show it once)
                     elif not isinstance(err, KeyboardInterrupt) and not (isinstance(err, BrokenProcessPoolException) and self.shown_broken_jobs):
                         logger.print_exc()
@@ -1163,8 +1201,10 @@ class Command(object):
             # (when what was reading our output goes away, as in 'coconut ... | head', we just stop, without saying anything)
             if output_is_closed:
                 self.output_is_closed = True
-                logger.discard_output()
+                discard_output()
                 self.register_exit_code()
+                for future in self.job_futures:
+                    future.cancel()
             else:
                 self.register_exit_code(err=err)
             if error_callback is not None:
@@ -1225,6 +1265,7 @@ class Command(object):
             if self.using_jobs:
                 from concurrent.futures import ProcessPoolExecutor
                 self.unfinished_jobs = []
+                self.job_futures = []
                 self.broken_jobs = None
                 self.shown_broken_jobs = False
                 try:
@@ -1270,6 +1311,9 @@ class Command(object):
         """Start running the Runner. When the interpreter's prompt can come up while the compiler and the Runner are
         still being set up (see can_set_up_in_background), they're set up in the background, and whatever needs them
         waits for them (see finish_background_setup)."""
+        # (as in Python's interpreter, the current directory comes before what's installed)
+        if os.getcwd() not in sys.path:
+            sys.path.insert(0, os.getcwd())
         if self.background_setup is None and self.can_set_up_in_background():
             self.set_sys_vars()
             # (prompt_toolkit is loaded first, so that bringing up the prompt doesn't have to share the CPU with setting up)
@@ -1455,13 +1499,22 @@ class Command(object):
 
             self.run_type_checking(code=self.runner.was_run_code())
 
-    def run_module(self, module):
-        """Run the given (compiled) module with python -m, passing it any --argv arguments."""
+    def run_module(self, module, source=None):
+        """Run the given module, whose source (see find_module_source) has been compiled, with python -m, passing it any --argv arguments."""
         # make sure anything we've printed shows up before the module's output
         sys.stdout.flush()
         sys.stderr.flush()
         run_args = [sys.executable, "-m", module] + (self.argv_args or [])
-        self.register_exit_code(run_cmd(run_args, raise_errs=False))
+        # if automatic compilation is on there (as with --site-install), it should compile whatever else the module imports the same
+        #  way, and shouldn't compile what's just been compiled again
+        env = os.environ.copy()
+        env[py_str(auto_compilation_env_var)] = py_str(json.dumps({
+            "args": self.settings.get_cli_args() + (["--quiet"] if logger.quiet is True else []) + [
+                "--silence-warnings=" + regex.pattern for regex in logger.silenced_warnings
+            ],
+            "compiled_source": None if source is None else fixpath(source),
+        }))
+        self.register_exit_code(run_cmd(run_args, raise_errs=False, env=env))
 
     def execute_file(self, destpath, **kwargs):
         """Execute compiled file."""

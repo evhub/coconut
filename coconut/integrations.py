@@ -22,6 +22,7 @@ from coconut.root import *  # NOQA
 from types import MethodType
 
 from coconut.constants import (
+    reserved_prefix,
     coconut_kernel_kwargs,
     enabled_xonsh_modes,
     xonsh_exec_env_var,
@@ -66,13 +67,16 @@ def load_ipython_extension(ipython):
     from coconut.terminal import format_error
     from coconut.command.util import import_coconut_header
 
-    # add Coconut built-ins
     __coconut__ = import_coconut_header()
-    newvars = {}
-    for var, val in vars(__coconut__).items():
-        if not var.startswith("__"):
-            newvars[var] = val
-    ipython.push(newvars)
+
+    def add_builtins():
+        """Add Coconut's built-ins, except for any names that the user has already defined."""
+        ipython.push({
+            var: val
+            for var, val in vars(__coconut__).items()
+            if not var.startswith("__") and (var.startswith(reserved_prefix) or var not in ipython.user_ns)
+        })
+    add_builtins()
 
     magic_state = api.get_state()
     api.setup(state=magic_state, **coconut_kernel_kwargs)
@@ -102,7 +106,7 @@ def load_ipython_extension(ipython):
         compile_err = None
         try:
             with compiling_cells_of(ipython, magic_state.comp):
-                compiled = api.parse(code, state=magic_state)
+                compiled = api.parse_block(code, state=magic_state)
         except CoconutException as err:
             compile_err = err
         # (in the Coconut kernel, which compiles whatever it runs)
@@ -111,6 +115,8 @@ def load_ipython_extension(ipython):
         if compile_err is not None:
             raise_with_traceback(compile_err, [format_error(compile_err)])
 
+        # (in case they've been removed, as with %reset)
+        add_builtins()
         # get the traceback of any error rather than showing it, since it'll be shown when raised
         tracebacks = []
         show_traceback = ipython._showtraceback
@@ -374,7 +380,8 @@ class CoconutXontribLoader(object):
         self.timing_info.append(("load", get_clock_time() - start_time))
         self.loaded = True
 
-        return self.runner.vars
+        # (xonsh puts these in its context too, so they can't replace what's already there)
+        return dict((var, xsh.ctx[var]) for var in self.runner.vars)
 
     def unload(self, xsh):
         if not self.loaded:

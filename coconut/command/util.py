@@ -85,6 +85,7 @@ from coconut.constants import (
     tutorial_url,
     documentation_url,
     reserved_vars,
+    reserved_prefix,
     minimum_recursion_limit,
     oserror_retcode,
     base_stub_dir,
@@ -1194,15 +1195,11 @@ class Runner(object):
             elif on_error is not None:
                 on_error()
 
-    def update_vars(self, global_vars, ignore_vars=None):
-        """Add Coconut built-ins to given vars."""
-        if ignore_vars:
-            update_vars = self.vars.copy()
-            for del_var in ignore_vars:
-                del update_vars[del_var]
-        else:
-            update_vars = self.vars
-        global_vars.update(update_vars)
+    def update_vars(self, global_vars):
+        """Add Coconut built-ins to given vars, except for any names that are already in them (other than the ones reserved for Coconut)."""
+        for var, val in self.vars.items():
+            if var.startswith(reserved_prefix) or var not in global_vars:
+                global_vars[var] = val
 
     def run(self, code, use_eval=False, path=None, all_errors_exit=False, store=True, filename=None, on_error=None, ignore_compile_warnings=False, cache_name=None):
         """Execute Python code.

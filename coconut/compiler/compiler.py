@@ -40,6 +40,7 @@ from contextlib import contextmanager
 from functools import update_wrapper
 from itertools import chain, groupby
 from collections import OrderedDict, defaultdict
+from bisect import bisect_left
 from threading import Lock
 from types import ModuleType
 from copy import copy
@@ -113,6 +114,8 @@ from coconut.constants import (
     reserved_vars,
     other_language_constants,
     other_language_functions,
+    other_language_module_functions,
+    other_language_optional_types,
     deprecated_builtin_replacements,
     deprecated_builtin_aliases,
     coconut_type_syntax_forms,
@@ -862,9 +865,11 @@ def call_decorators(decorators, func_name):
     """Convert decorators into function calls on func_name."""
     out = func_name
     for decorator in reversed(decorators.splitlines()):
-        internal_assert(decorator.startswith("@"), "invalid decorator", decorator)
-        base_decorator = rem_comment(decorator[1:])
-        out = "(" + base_decorator + ")(" + out + ")"
+        decorator = rem_comment(decorator)
+        # (there can be lines with only a comment, or nothing, between decorators)
+        if decorator.strip():
+            internal_assert(decorator.startswith("@"), "invalid decorator", decorator)
+            out = "(" + decorator[1:] + ")(" + out + ")"
     return out
 
 
@@ -1106,6 +1111,9 @@ class Compiler(Grammar, CompilerSettings):
         self.comments = defaultdict(dictset)
         # the lines of each statement that spans several, by the number of its first one: [(line number, preprocessed line), ...]
         self.continued_lines = {}
+        # the comments on lines that preprocessing removes, by the number of the line they're on, or of the first line of the
+        #  statement they're in: [(index of the line after them in the statement's continued_lines, comment), ...]
+        self.removed_comments = defaultdict(list)
         self.wrapped_type_ignore = None
         # who the code of the functions that type checkers see differently is only made for, if anyone (see code_only_for)
         self.code_reader = None
@@ -1297,6 +1305,7 @@ class Compiler(Grammar, CompilerSettings):
         keep_lines, self.keep_lines = self.keep_lines, False
         comments, self.comments = self.comments, defaultdict(dictset)
         continued_lines, self.continued_lines = self.continued_lines, {}
+        removed_comments, self.removed_comments = self.removed_comments, defaultdict(list)
         wrapped_type_ignore, self.wrapped_type_ignore = self.wrapped_type_ignore, None
         skips, self.skips = self.skips, []
         docstring, self.docstring = self.docstring, ""
@@ -1335,6 +1344,7 @@ class Compiler(Grammar, CompilerSettings):
             self.keep_lines = keep_lines
             self.comments = comments
             self.continued_lines = continued_lines
+            self.removed_comments = removed_comments
             self.wrapped_type_ignore = wrapped_type_ignore
             self.skips = skips
             self.docstring = docstring
@@ -2546,7 +2556,7 @@ class Compiler(Grammar, CompilerSettings):
     def add_comments_to(self, line, comments):
         """Add the given comments to the end of the given line, except that a type: ignore comment gets merged into the one before
         it if there is one (since type checkers don't allow multiple type: ignore comments on the same line), or else goes before
-        a pyright: ignore comment there (since MyPy only looks for one at the start of a line's comments)."""
+        the other comments (since MyPy only looks for one at the start of a line's comments)."""
         ignore_marker, ignore_codes = None, None
         pyright_marker = None
         if comments:
@@ -2558,7 +2568,8 @@ class Compiler(Grammar, CompilerSettings):
                 if ignore_codes is not None:
                     break
         added = ""
-        for comment in comments:
+        # (a comment can be all of those on the lines of a statement that spans several)
+        for comment in [marker for comment in comments for marker in self.comment_marker_regex.findall(comment)]:
             codes = self.type_ignore_codes(comment)
             if codes is not None:
                 if ignore_codes is not None:
@@ -2573,7 +2584,9 @@ class Compiler(Grammar, CompilerSettings):
                 ignore_marker, ignore_codes = comment, codes
                 if pyright_marker is not None:
                     line = line.replace(pyright_marker, comment + " " + pyright_marker)
-                    continue
+                else:
+                    added = comment + (" " if added else "") + added
+                continue
             added += (" " if added else "") + comment
         return line + added
 
@@ -4765,6 +4778,7 @@ class Compiler(Grammar, CompilerSettings):
                 if stripped_line != base_line:
                     raise self.make_err(CoconutSyntaxError, "operator declaration statement only allowed at top level", raw_line, ln=self.adjust(ln), endpoint=False)
                 self.declare_operator(op, raw_line, ln, keep_state)
+                self.removed_comments[self.adjust(ln)] += [(0, marker) for marker in self.comment_marker_regex.findall(raw_line)]
                 skips = addskip(skips, self.adjust(ln))
             else:
                 # (the line is kept as written, with just the imported operators replaced by their names, so that comments on
@@ -4908,6 +4922,9 @@ class Compiler(Grammar, CompilerSettings):
             if not line or line.lstrip().startswith("#"):  # blank line or comment
                 if opens:  # inside parens
                     skips = addskip(skips, self.adjust(ln))
+                    self.removed_comments[continued_lines[0][0] if continued_lines else self.adjust(ln)] += [
+                        (len(continued_lines), marker) for marker in self.comment_marker_regex.findall(line)
+                    ]
                 else:
                     new.append(line)
                     last_split = None
@@ -4916,13 +4933,13 @@ class Compiler(Grammar, CompilerSettings):
                 self.strict_err("found backslash continuation (use parenthetical continuation instead)", new[-1], len(last_line) - 1, self.adjust(ln - 1), endpoint=len(last_line))
                 skips = addskip(skips, self.adjust(ln))
                 line_base, line_comment = split_comment(line)
-                last_split = (last_line[:-1] + non_syntactic_newline + line_base, line_comment + last_comment)
+                last_split = (last_line[:-1] + non_syntactic_newline + line_base, last_comment + line_comment)
                 new[-1] = last_split[0] + last_split[1]
                 self.add_continued_line(continued_lines, self.adjust(ln), line)
             elif opens:  # inside parens
                 skips = addskip(skips, self.adjust(ln))
                 line_base, line_comment = split_comment(line)
-                last_split = (last_line + non_syntactic_newline + line_base, line_comment + last_comment)
+                last_split = (last_line + non_syntactic_newline + line_base, last_comment + line_comment)
                 new[-1] = last_split[0] + last_split[1]
                 self.add_continued_line(continued_lines, self.adjust(ln), line)
             else:
@@ -5150,23 +5167,33 @@ class Compiler(Grammar, CompilerSettings):
                 ln += 1
 
         # then add comments based on source line number
-        #  (a blank line only gets its source line's comments if that source line didn't compile to anything
-        #  else, since otherwise e.g. a type: ignore could end up on a line of its own)
+        #  (a blank line only gets its source line's comments if that source line is only a comment and didn't compile
+        #  to anything else, since otherwise e.g. a type: ignore could end up on a line of its own)
         src_lns_with_content = set(src_ln for line, src_ln, has_wrapped_ln in lines_with_src_lns if line.strip())
         src_lns_with_blank_comments = set()
         out_lines = []
         split_lines = {}
-        if self.line_numbers and not reformatting and self.continued_lines:
-            split_lines = self.split_by_source_line(lines_with_src_lns, line_spans)
+        comment_lines = {}
+        if not reformatting:
+            if self.line_numbers and self.continued_lines:
+                split_lines = self.split_by_source_line(lines_with_src_lns, line_spans)
+            comment_lines = self.get_comment_lines(lines_with_src_lns, split_lines)
         for i, (line, src_ln, has_wrapped_ln) in enumerate(lines_with_src_lns):
             if i in split_lines:
-                out_lines += split_lines[i]
+                for j, (part, part_ln) in enumerate(split_lines[i]):
+                    out_lines += comment_lines.get((i, j), [])
+                    out_lines.append(part + self.ln_comment(part_ln))
                 continue
+            out_lines += comment_lines.get((i, 0), [])
             if src_ln is not None:
                 try:
                     # (lines that are just generated comments, e.g. a function's type comment, don't need the source line's comments)
                     if (not reformatting or has_wrapped_ln) and not line.lstrip().startswith("#"):
-                        if line.strip() or (src_ln not in src_lns_with_content and src_ln not in src_lns_with_blank_comments):
+                        if line.strip() or (
+                            src_ln not in src_lns_with_content
+                            and src_ln not in src_lns_with_blank_comments
+                            and (reformatting or self.is_comment_line(src_ln))
+                        ):
                             if self.comments[src_ln] and not line.strip():
                                 src_lns_with_blank_comments.add(src_ln)
                             line = self.add_comments_to(line, self.comments[src_ln])
@@ -5178,11 +5205,58 @@ class Compiler(Grammar, CompilerSettings):
             out_lines.append(line)
         return "\n".join(out_lines)
 
+    def is_comment_line(self, ln):
+        """Whether the given line of the source only has a comment on it."""
+        return ln <= len(self.original_lines) and self.original_lines[ln - 1].lstrip().startswith("#")
+
+    def get_comment_lines(self, lines_with_src_lns, split_lines):
+        """Get the comments that none of the lines of compiled code have, since they're on a line of the source that didn't compile to
+        anything (as with 'match x:' or 'x = where:'), or on a line of their own in brackets, on lines of their own to put before the
+        compiled code of what comes after them in the source. Leaves out comments about the line that they're on (e.g. type: ignore).
+
+        Returns {(index of the line, index of the part of it in split_lines[index] if it's split): [comment line, ...]}."""
+        # [(line of the source, which comment on it, comment), ...]
+        remaining = []
+        lns_with_code = set()
+        # the first place that the code of each line of the source is at
+        first_places = {}
+        for i, (line, src_ln, _) in enumerate(lines_with_src_lns):
+            if src_ln is None:
+                continue
+            if line.strip() and not line.lstrip().startswith("#"):
+                lns_with_code.add(src_ln)
+                for j, (_, part_ln) in enumerate(split_lines.get(i, ((line, src_ln),))):
+                    first_places.setdefault(part_ln, (i, j))
+            elif self.is_comment_line(src_ln):
+                lns_with_code.add(src_ln)
+        for src_ln, comments in self.comments.items():
+            if src_ln not in lns_with_code:
+                remaining += [(src_ln, k, marker) for k, marker in enumerate(self.comment_marker_regex.findall("".join(comments)))]
+        for src_ln, comments in self.removed_comments.items():
+            # (the lines of a statement that wasn't split all have the number of its first one)
+            statement_lines = self.continued_lines.get(src_ln, ())
+            is_split = any(ln in first_places for ln, _ in statement_lines[1:])
+            for k, (next_line_ind, marker) in enumerate(comments):
+                next_ln = statement_lines[next_line_ind][0] if is_split and next_line_ind < len(statement_lines) else src_ln
+                remaining.append((next_ln, k, marker))
+
+        comment_lines = defaultdict(list)
+        code_lns = sorted(first_places)
+        for src_ln, _, marker in sorted(remaining):
+            if not statement_comment_regex.search(self.get_ref("comment", marker[1:-1])):
+                next_ln_ind = bisect_left(code_lns, src_ln)
+                # (if there isn't any code after it, before the last of the code is as close as it can be)
+                i, j = first_places[code_lns[min(next_ln_ind, len(code_lns) - 1)]] if code_lns else (0, 0)
+                line = lines_with_src_lns[i][0] if j == 0 else split_lines[i][j][0]
+                comment_lines[i, j].append(line[:len(line) - len(line.lstrip())] + marker)
+        return comment_lines
+
     def split_by_source_line(self, lines_with_src_lns, line_spans):
         """Split the lines of compiled code of each statement that spans several lines of source, inside of their brackets, such
         that each part is on a line of its own with the number of the line of source that it came from (see expression_lines).
         line_spans has the indices of the first and last of the lines of source that lines came from, for those that say so.
-        Returns {index of the line: [line, ...]} (with their comments) for the lines that that changes."""
+        Returns {index of the line: [(line, number of the line of source), ...]} (with their comments, other than ones with line
+        numbers) for the lines that that changes."""
         line_inds_of = defaultdict(list)
         for i, (line, src_ln, _) in enumerate(lines_with_src_lns):
             if src_ln in self.continued_lines and line.strip():
@@ -5198,26 +5272,24 @@ class Compiler(Grammar, CompilerSettings):
             if line_span is not None:
                 start, end = line_span
                 src_lns, src_lines = src_lns[start:end + 1], src_lines[start:end + 1]
-                comment_markers = [marker for marker in comment_markers if any(marker in src_line for src_line in src_lines)]
             code_lines = [lines_with_src_lns[i][0] for i in line_inds]
             split_lines = SourceStatement(src_lines, self.string_origins, self.inline_f_str_exprs).split_lines(code_lines)
             for i, line, parts in zip(line_inds, code_lines, split_lines):
                 if len(parts) > 1 or parts[0][1] != 0 or line_span is not None:
-                    out[i] = self.join_split_line(line, parts, src_lns, src_lines, comment_markers)
+                    out[i] = self.join_split_line(line, parts, src_lns, src_lines)
         return out
 
-    def join_split_line(self, line, parts, src_lns, src_lines, comment_markers):
+    def join_split_line(self, line, parts, src_lns, src_lines):
         """Get the lines that the given line of compiled code becomes when it's split into the given parts (see SourceStatement)."""
-        # put the comments on each line of the source on the first part that came from it (or else at the end)
+        # put the comments on each line of the source on the first part that came from it, or, if there isn't one, from the closest
+        #  line before it that has one
         comments_on = defaultdict(list)
         part_line_inds = [line_ind for _, line_ind in parts]
-        for comment_marker in comment_markers:
-            for part_ind, line_ind in enumerate(part_line_inds):
-                if comment_marker in src_lines[line_ind]:
-                    break
-            else:
-                part_ind = len(parts) - 1
-            comments_on[part_ind].append(comment_marker)
+        for line_ind, src_line in enumerate(src_lines):
+            comment_markers = self.comment_marker_regex.findall(src_line)
+            if comment_markers:
+                closest_line_ind = max([part_line_ind for part_line_ind in part_line_inds if part_line_ind <= line_ind] or [part_line_inds[0]])
+                comments_on[part_line_inds.index(closest_line_ind)] += comment_markers
 
         line_indent = line[:len(line) - len(line.lstrip())]
         out = []
@@ -5226,7 +5298,7 @@ class Compiler(Grammar, CompilerSettings):
                 # (indented as in the source, but always by at least one level)
                 indent = max(get_indent_width(src_lines[line_ind]) - get_indent_width(src_lines[0]), tabideal)
                 part = line_indent + " " * (indent * self.tabideal // tabideal) + part
-            out.append(part + " ".join(comments_on[i]) + self.ln_comment(src_lns[line_ind]))
+            out.append((part + " ".join(comments_on[i]), src_lns[line_ind]))
         return out
 
     def base_passthrough_repl(self, inputstring, wrap_char, ignore_errors=False, show_passthroughs=False, **kwargs):
@@ -5326,7 +5398,8 @@ class Compiler(Grammar, CompilerSettings):
 
                 if comment is not None:
                     ref = self.get_ref("comment", comment)
-                    if out and not out[-1].endswith("\n"):
+                    # (a comment on a line of its own stays indented as it is)
+                    if out and not out[-1].rstrip(" ").endswith("\n"):
                         # (all the spaces at the end of a comment before this one, but at most one at the end of code)
                         out[-1] = out[-1][:-1] if code.endswith(" ") else out[-1].rstrip(" ")
                         if not self.minify:
@@ -9286,7 +9359,8 @@ if TYPE_CHECKING:
             else:  # [index] or [index, ...] (as in update_section_item)
                 indices = [index for index in step if index != ","]
                 index = indices[0] if len(indices) == 1 and len(step) == 1 else tuple_str_of(indices)
-                if not self.is_lambda_safe_expr(index):
+                # (repeating an index with update sections in it would double their code each time that they're nested)
+                if not self.is_lambda_safe_expr(index) or "_coconut_update" in index:
                     return None
                 if "_coconut.slice(" in index:
                     check_new = False
@@ -9329,11 +9403,38 @@ if TYPE_CHECKING:
         #  argument and result would have no type, whereas _coconut_updater's result has the type of its argument
         if check is None or not self.is_lambda_safe_expr(value):
             return runtime
+        # (since the value has to be repeated, only put the code from this that applies in each, or else the code would double
+        #  in size each time that these are nested)
         return "((lambda _coconut_obj: _coconut_update(_coconut_obj, {update}, _coconut_check={check})) if TYPE_CHECKING else {runtime})".format(
-            update=update_section_item(tokens),
+            update=self.choose_obj_lambdas(update_section_item(tokens), for_type_checkers=True),
             check=check,
-            runtime=runtime,
+            runtime=self.choose_obj_lambdas(runtime, for_type_checkers=False),
         )
+
+    def choose_obj_lambdas(self, code, for_type_checkers):
+        """Replace each '((lambda _coconut_obj: ...) if TYPE_CHECKING else ...)' in the given compiled code (see implicit_partial_handle
+        and update_section_arg_handle) with either just what type checkers see or just what runs."""
+        out = []
+        while True:
+            before, start, rest = code.partition("((lambda _coconut_obj: ")
+            out.append(before)
+            if not start:
+                return "".join(out)
+            code = start + rest
+            # (strings are placeholders, so the parentheses can just be counted)
+            _, lambda_end = split_at_top_level(code, "", start=2, stop_at=")")
+            _, end = split_at_top_level(code, "", start=1, stop_at=")")
+            choice, after = code[lambda_end + 1:end], code[end + 1:]
+            before_runtime = " if TYPE_CHECKING else "
+            if not choice.startswith(before_runtime):
+                # (this already chose what type checkers see, and it's in parentheses)
+                out.append("((")
+                code = code[2:]
+            elif for_type_checkers:
+                out.append("(")
+                code = code[2:lambda_end + 1] + after
+            else:
+                code = choice[len(before_runtime):] + after
 
     # type and then whitespace and parentheses, with just an operator in them if in the op group
     spaced_type_call_regex = lazy_compile_regex(r"type[ \t\f]+\((?:\s*(?P<op>\*\*|//|<<|>>|[-+*/%@&|^~])\s*\))?")
@@ -12239,6 +12340,29 @@ if not TYPE_CHECKING:
                 endpoint=line_loc + len(annotation),
             )
 
+    nested_data_regex = lazy_compile_regex(r"(?:match[ \t]+)?(data[ \t]+\\?(\w+))\b(?![ \t]*[=.])", re.U)
+
+    def warn_variants_in_data_body(self, original, body_loc, name):
+        """Warn about a data type with the given name with no fields and no base classes where everything in its body, whose first
+        statement is at body_loc, is another data type, since they're likely meant to be the variants of a union."""
+        variant_matches = [
+            (line_loc, self.nested_data_regex.match(line))
+            for line_loc, line in self.block_lines(original, body_loc)
+            if not line.startswith(strwrapper)  # (a docstring)
+        ]
+        if len(variant_matches) > 1 and all(match for _, match in variant_matches):
+            line_loc, variant_match = variant_matches[0]
+            self.strict_err_or_warn(
+                "data type '{name}' has no fields, just other data types that have nothing to do with it (if '{variant}' should be one kind of '{name}', use 'union {name}:' instead)".format(
+                    name=name,
+                    variant=variant_match.group(2),
+                ),
+                original,
+                line_loc,
+                noqa_able=True,
+                endpoint=line_loc + variant_match.end(1),
+            )
+
     # (the decorators end with the markers for their line numbers, rather than with a newline)
     derive_data_methods_decorator_regex = lazy_compile_regex(r"^[ \t]*@[ \t]*derive_data_methods(?![\w.(\[ \t])", re.MULTILINE)
 
@@ -12438,6 +12562,7 @@ if not TYPE_CHECKING:
             )
         if not field_names and body_loc is not None and all(base == "_coconut.union_variant" for base in own_bases):
             self.warn_fields_in_data_body(original, body_loc, data_name)
+            self.warn_variants_in_data_body(original, body_loc, data_name)
         # (the class that a data type gets its fields from has their types too, but only the class that a type annotation is in has
         #  it in its __annotations__, which is where other libraries look for it)
         own_methods = self.data_field_annotations(field_names, field_types)
@@ -21258,6 +21383,20 @@ else:
         if print_match:
             message = "found undefined name '{name}' (to print, use 'print(...)')".format(name=name)
             suggestion = (print_match.group(0), "print")
+        # functions in modules from other languages, as in 'Math.max(...)'
+        attr_match = re.match(r"\.(\w+)", original[loc + len(name):]) if name in other_language_module_functions and suggestion is None and original.startswith(name, loc) else None
+        module_func = other_language_module_functions[name].get(attr_match.group(1)) if attr_match else None
+        if module_func is not None:
+            module, dot, _ = module_func.rpartition(".")
+            message = "found undefined name '{name}' (did you mean '{func}'{from_module}?)".format(
+                name=name,
+                func=module_func,
+                from_module=", from 'import " + module + "'" if dot else "",
+            )
+            suggestion = (name + attr_match.group(0), module_func)
+        # what other languages wrap optional values in, as in 'Some(x)'
+        if name in other_language_optional_types and suggestion is None and re.match(name + r"[ \t]*\(", original[loc:]):
+            message = "found undefined name '{name}' (Coconut doesn't wrap optional values in anything, so use just the value itself, or 'None' for no value)".format(name=name)
         # 'end' on its own line, as in Ruby or Lua, which ends a block
         if name == "end" and suggestion is None and re.match(r"[ \t" + openindent + closeindent + r"]*end[ \t]*(?:#\d+" + unwrapper + r")?(?:\n|\Z)", original[original.rfind("\n", 0, loc) + 1:]):
             message = "found undefined name 'end' (blocks end where their indentation does, so they don't need an 'end')"

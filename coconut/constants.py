@@ -698,6 +698,7 @@ other_language_constants = {
     "nil": "None",
     "none": "None",
     "undefined": "None",
+    "Nothing": "None",
 }
 
 # functions from other languages, and what to use instead, when they're used as functions
@@ -717,6 +718,29 @@ other_language_functions = {
     "printf": "print",
     "printfn": "print",
 }
+
+# functions (and constants) that other languages have in modules that are always available, and what to use instead
+other_language_module_functions = {
+    "Math": dict(
+        ((name, "math." + name) for name in (
+            "floor", "ceil", "trunc", "sqrt", "pow", "exp", "log", "log2", "log10", "hypot", "sin", "cos", "tan", "asin", "acos", "atan", "atan2",
+        )),
+        max="max",
+        min="min",
+        abs="abs",
+        round="round",
+        random="random.random",
+        PI="math.pi",
+        E="math.e",
+    ),
+    "JSON": {
+        "parse": "json.loads",
+        "stringify": "json.dumps",
+    },
+}
+
+# what other languages wrap optional values in
+other_language_optional_types = ("Some", "Just")
 
 # deprecated Coconut built-ins (which --strict disables) and what to use instead
 # methods that change their object in place and return None, with what returns a changed copy instead
@@ -1215,6 +1239,9 @@ more_prompt = "    "
 
 default_use_cache_dir = get_bool_env_var("COCONUT_USE_CACHE_DIR", PY34)
 coconut_cache_dir = "__coconut_cache__"
+
+# how -m/--module, which runs the module in another process, tells automatic compilation there, if it's on, what it compiled
+auto_compilation_env_var = "COCONUT_AUTO_COMPILATION"
 
 mypy_path_env_var = "MYPYPATH"
 

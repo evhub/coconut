@@ -41,6 +41,7 @@ from io import StringIO
 
 from coconut.constants import custom_op_var
 from coconut.exceptions import CoconutException
+from coconut.util import exiting_on_closed_output
 from coconut.tracebacks import (
     get_coconut_source_line,
     get_compiled_file_source,
@@ -407,4 +408,5 @@ def main(args=None):
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    with exiting_on_closed_output():
+        sys.exit(main())

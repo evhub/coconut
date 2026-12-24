@@ -102,13 +102,8 @@ class InPlaceCoconutImporter(CoconutImporter, object):
         if destpath is None:
             return None
         from importlib.util import spec_from_file_location
-        if os.path.isdir(destpath):
-            return spec_from_file_location(
-                fullname,
-                os.path.join(destpath, "__init__.py"),
-                submodule_search_locations=[destpath],
-            )
-        return spec_from_file_location(fullname, destpath)
+        package_dir, filename = os.path.split(destpath)
+        return spec_from_file_location(fullname, destpath, submodule_search_locations=[package_dir] if filename == "__init__.py" else None)
 
 
 in_place_importer = InPlaceCoconutImporter()

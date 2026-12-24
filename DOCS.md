@@ -401,6 +401,10 @@ require("dap").configurations.coconut = {{
 
 Files compiled with `--no-line-numbers` or `--minify` can only be debugged by the lines of the compiled Python.
 
+#### Profiling
+
+Python's profilers work on compiled Coconut code, e.g. `python -m cProfile -s cumtime demo.py` after compiling `demo.coco`. Functions are listed by the names they have in the Coconut code, but with their line numbers in the compiled Python. To find out where those are in the Coconut code, look at the `#N (line in Coconut source)` comments at the ends of those lines. Anything in `__coconut__.py` (or in the header, if the code was compiled in [standalone mode](#compilation-modes)) is one of Coconut's built-ins. As when [debugging](#debugging), since [tail calls](#tail-call-optimization) are only run once the function that made them has returned, that function's cumulative time doesn't include them, and they're shown as called by `tail_call_optimized_func`. To have them counted as part of the function that made them, compile with `--no-tco`.
+
 #### Running Modules
 
 The usual way to run Coconut code is to compile it and then run the compiled Python just like any other Python code, e.g. with
@@ -420,7 +424,7 @@ coconut -m <module> --argv <args>
 ```
 which looks up `<module>` the same way `python -m` would (in the current directory, then the rest of `sys.path`), compiles it along with the rest of the top-level package it's in (in place, exactly as `coconut <package directory>` would, such that the package's relative imports work), and then runs it with `python -m <module> <args>`. If `<module>` isn't in a package, only `<module>` itself is compiled. All the usual compilation options (e.g. `--target`, `--strict`, `--force`, `--mypy`) can be combined with `-m`, but not `--run`, `--interact`, `--watch`, `--no-write`, or a source path, since `-m` determines what to compile and always runs it.
 
-`-m` also works with [`coconut-run`](#coconut-scripts): `coconut-run -m <module> <args>` is equivalent to `coconut --quiet --target sys --keep-lines -m <module> --argv <args>`, passing any arguments after the module name to the module. Unlike `coconut-run <source>`, `coconut-run -m <module>` doesn't use a `__coconut_cache__` directory, since `python -m` has to be able to import the compiled package.
+`-m` also works with [`coconut-run`](#coconut-scripts): `coconut-run -m <module> <args>` is equivalent to `coconut --target sys --keep-lines -m <module> --argv <args>`, passing any arguments after the module name to the module, except that it only shows errors and warnings about the code being compiled. Unlike `coconut-run <source>`, `coconut-run -m <module>` doesn't use a `__coconut_cache__` directory, since `python -m` has to be able to import the compiled package. If [automatic compilation](#automatic-compilation) is always enabled (with `coconut --site-install`), anything else that `<module>` imports is compiled with the same compilation options.
 
 #### Naming Source Files
 
@@ -596,6 +600,7 @@ The style issues which will cause `--strict` to throw an error are:
 - `return`, `break`, or `continue` statements that exit a `finally` block, which silently swallow any exception being raised (Python 3.14 warns about these, per [PEP 765](https://peps.python.org/pep-0765/); Coconut warns about them on every target)
 - calls of built-in exception classes after `except`, as in `except OSError(errno=2):`, which [can't catch anything](#except-statements) (use a [guard](#except-guards) instead)
 - a [`data`](#data) type with no fields and no base classes that has type annotations without values in its body, as in `data Point:` followed by `x: int`, since a `data` type's fields go in parentheses after its name (as in `data Point(x: int)`)
+- a [`data`](#data) type with no fields and no base classes that has nothing but other `data` types in its body, as in `data Shape:` followed by `data Circle(r)` and `data Square(s)`, which aren't kinds of `Shape` (use [`union Shape:`](#union) for that)
 - `case`s that can never match because an earlier unguarded `case` has an irrefutable pattern such as `_` or a bare variable (Python makes these a syntax error in its `match` statement)
 - `case`s of a [`case def`](#case-functions) that take a different number of arguments (or different keyword arguments) than any call that its `type(...)` signatures allow, as in `case(0)` under `type(x: int, y: int) -> int`
 - unparenthesized [`??`](#none-coalescing) expressions next to an operator that binds less tightly than `??` does now but more tightly than it will in Coconut v4 (comparisons, pipes, `not`, `and`, and `or`; see [PEP 824](https://peps.python.org/pep-0824/)), which `coconut --format` adds the parentheses to
@@ -679,7 +684,102 @@ Coconut also installs [`anyio`](https://pypi.org/project/anyio/), which [`async_
 
 Compiled code only imports one of these packages once it uses something that needs it (except that, below Python 3.8, it always uses `typing` and `typing_extensions` if they're installed), so code that never does so runs just as well without it. If a package that's needed isn't installed, the `ImportError` says what needs it and how to install it, as in `template strings (t"...") need the tstr package below Python 3.14 (run 'pip install tstr' to fix)`. Without `exceptiongroup`, that only happens when an `ExceptionGroup` has to be created: until then, nothing can be one, so `except ExceptionGroup:` and `isinstance(err, ExceptionGroup)` just don't match.
 
-Note that, when distributing compiled Coconut code, if you use any of these packages, you'll need to make sure that the requisite package is included as a dependency.
+Note that, when [distributing compiled Coconut code](#publishing-a-library), if you use any of these packages, you'll need to make sure that the requisite package is included as a dependency.
+
+#### Publishing a Library
+
+People who install a library that's written in Coconut don't need to have Coconut: what's published is the Python that it compiles to, along with a `__coconut__.py` in each top-level package that has the built-ins the code uses. So, publishing one works the same way as for any Python library, except that [`coconut.build_meta`](#coconutbuild_meta), which compiles the code and then builds the library with [setuptools](https://setuptools.pypa.io/), is what builds it. For example, for a library with these files (Coconut and Python files can be mixed):
+```
+pyproject.toml
+MANIFEST.in
+src/my_library/__init__.coco
+src/my_library/shapes.coco
+src/my_library/helpers.py
+src/my_library/py.typed
+tests/test_shapes.coco
+```
+the `pyproject.toml` could be:
+```toml
+[build-system]
+requires = ["setuptools>=61", "coconut"]
+build-backend = "coconut.build_meta"
+
+[project]
+name = "my-library"
+version = "0.1.0"
+requires-python = ">=3.10"
+
+[tool.coconut]
+target = "3.10"  # the oldest Python in requires-python
+use-mypy-types = true  # so that MyPy can check code that uses the library
+
+[tool.setuptools.exclude-package-data]
+"*" = ["*.coco"]  # only include the compiled code in wheels
+
+[tool.pytest.ini_options]
+addopts = "-p coconut.pytest_plugin"
+```
+and the `MANIFEST.in`, which adds the Coconut code to the source distribution, would be:
+```
+global-include *.coco
+```
+
+To work on the library, install it and what it takes to test it in a virtual environment, then check its types and run its tests (see [type checking](#type-checking), [`pytest`](#pytest-support), and [`coverage`](#coverage-support)):
+```
+pip install -e . "coconut[pyright]" pytest
+coconut src --pyright
+pytest
+```
+
+To publish it, run `python -m build` (from the [`build`](https://build.pypa.io/) package) or `uv build`, and upload what that puts in `dist` as you would for any other library, such as with [`twine`](https://twine.readthedocs.io/).
+
+Some things to keep in mind:
+- **The target.** Code compiled for a target only runs on that version of Python and up, so use the oldest version that the library supports. The default [target](#allowable-targets), `universal`, works everywhere, but on targets below `3`, `help()`, `inspect.signature`, and documentation generators can't see type annotations.
+- **Dependencies.** If the library uses any newer features that need [backports](#backports) on some of the Pythons that it supports, add those backports to its `dependencies`, e.g. `"exceptiongroup; python_version < '3.11'"`.
+- **Public names.** Since Coconut's built-ins are imported into every module, set `__all__` in any module that people might use `from my_library import *` with.
+- **Types.** The empty [`py.typed`](https://peps.python.org/pep-0561/) file tells type checkers to use the library's type annotations. They work for ordinary functions and classes without Coconut, but anything whose type comes from Coconut, such as [`data`](#data) types and partial application, is only checked for people who also have Coconut's stub files, which `pip install coconut --no-deps` is enough for.
+- **Compiled files.** They go next to the Coconut code, so you'll probably want to add them (including each `__coconut__.py`) and `__coconut_cache__` to your `.gitignore`. If you rename or delete a Coconut file, delete what it was compiled to as well.
+- **Checking what was built.** To make sure that nothing's missing, install the wheel in a new virtual environment without Coconut and try it there, e.g. with `uv run --isolated --no-project --with dist/my_library-0.1.0-py3-none-any.whl python -c "import my_library"`.
+- **Documentation.** Generators that import the library, like [Sphinx's `autodoc`](https://www.sphinx-doc.org/en/master/usage/extensions/autodoc.html), work on it as they do on any other once it's installed.
+
+To do all of this in GitHub Actions on each push, for each version of Python that the library supports, add a `.github/workflows/test.yml`:
+```yaml
+name: Test
+on: [push, pull_request]
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        python-version: ["3.10", "3.14"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+      - run: pip install -e . "coconut[pyright]" pytest build
+      - run: coconut src --pyright
+      - run: pytest
+      - run: python -m build
+```
+
+Other build backends work if they can run code before they look for files. With [Hatch](https://hatch.pypa.io/), for example, use `requires = ["hatchling", "coconut"]` and `build-backend = "hatchling.build"`, add
+```toml
+[tool.hatch.build]
+artifacts = ["*.py"]  # include compiled files even if they're in .gitignore
+
+[tool.hatch.build.hooks.custom]
+```
+to the `pyproject.toml` (instead of the `[tool.setuptools]` configuration and `MANIFEST.in`), and put this in a `hatch_build.py` next to it:
+```coconut_python
+from hatchling.builders.hooks.plugin.interface import BuildHookInterface
+
+class CoconutBuildHook(BuildHookInterface):
+    def initialize(self, version, build_data):
+        from coconut.api import cmd
+        cmd(["src", "--jobs", "0"])
+```
+`uv_build` can't do that, but `uv` can use any of the other build backends, including `coconut.build_meta`.
 
 
 ## Integrations
@@ -800,7 +900,7 @@ You can also run `pyright`—or any other static type checker—directly on the 
 1. run `coconut --mypy install` (which installs Coconut's stub files, whether or not you use MyPy) and
 2. tell your static type checker of choice to look in `~/.coconut_stubs` for stub files (for Pyright, by adding it to [`extraPaths`](https://microsoft.github.io/pyright/#/configuration?id=main-configuration-options); for MyPy, by adding it to your [`MYPYPATH`](https://mypy.readthedocs.io/en/latest/running_mypy.html#how-imports-are-found)).
 
-To distribute your code with checkable type annotations, you'll need to include `coconut` as a dependency (though a `--no-deps` install should be fine), as installing it is necessary to make the requisite stub files available. You'll also probably want to include a [`py.typed`](https://peps.python.org/pep-0561/) file.
+To [distribute your code](#publishing-a-library) with checkable type annotations, include a [`py.typed`](https://peps.python.org/pep-0561/) file. For type checkers to also see the types of things that come from Coconut, such as the fields of [`data`](#data) types, whoever uses your code needs Coconut's stub files, which installing `coconut` makes available (`pip install coconut --no-deps` is enough).
 
 ##### MyPy Integration
 
@@ -6968,9 +7068,13 @@ Recommended usage is as a debugging tool, where the code `from coconut import em
 
 Automatic compilation lets you simply import Coconut files directly without having to go through a compilation step first. Automatic compilation can be enabled either by importing [`coconut.api`](#coconut-api) before you import anything else, or by running `coconut --site-install`.
 
-Once automatic compilation is enabled, Coconut will check each of your imports to see if you are attempting to import a `.coco` file and, if so, automatically compile it for you. Note that, for Coconut to know what file you are trying to import, it will need to be accessible via `sys.path`, just like a normal import. If the file doesn't compile, importing it raises a `SyntaxError` that says where in the Coconut source the error is, just like importing a Python file with a syntax error in it.
+Once automatic compilation is enabled, Coconut will check each of your imports to see if you are attempting to import a `.coco` file and, if so, automatically compile it for you. Note that, for Coconut to know what file you are trying to import, it will need to be accessible via `sys.path`, just like a normal import (and, just like a normal import, whichever comes first on `sys.path` is what gets imported, whether it's a Coconut or a Python module). If the file doesn't compile, importing it raises a `SyntaxError` that says where in the Coconut source the error is, just like importing a Python file with a syntax error in it (while the rest of the package that it's in can still be imported).
+
+The modules of a package can be any mix of Coconut and Python files, which can import each other and use the package's data files as usual (other than with `importlib.resources.files` on Python 3.9, which only looks in `__coconut_cache__`).
 
 If automatic compilation is enabled whenever Python starts (by running `coconut --site-install`), it also applies to `python -m`, such that `python -m my_package.my_module` will compile and run `my_package/my_module.coco`, along with anything it imports from `my_package` (including through relative imports). That makes it the recommended way to [run Coconut modules](#running-modules).
+
+Coconut code that's installed as part of a package that also includes the Python it was compiled to (see [publishing a library](#publishing-a-library)) isn't compiled again. Importing it just imports that Python.
 
 Automatic compilation always compiles with `--target sys --line-numbers --keep-lines` by default. On Python 3.4+, automatic compilation will use a `__coconut_cache__` directory to cache the compiled Python. Note that `__coconut_cache__` will always be removed from `__file__`. As with [`coconut-run`](#coconut-scripts), warnings about a module's code show up on stderr when it's compiled, but not when it's imported again without having changed.
 
@@ -7125,13 +7229,13 @@ Same as `coconut.api.cmd` but _default\_target_ is `"sys"` rather than `None` (u
 
 **coconut.api.coconut_exec**(_expression_, _globals_=`None`, _locals_=`None`, _state_=`False`, _keep\_internal\_state_=`None`)
 
-Version of [`exec`](https://docs.python.org/3/library/functions.html#exec) which can execute Coconut code.
+Version of [`exec`](https://docs.python.org/3/library/functions.html#exec) which can execute Coconut code. Coconut's [built-ins](#built-ins) are added to _globals_, except for any names that are already in it, which take precedence over them.
 
 #### `coconut_eval`
 
 **coconut.api.coconut_eval**(_expression_, _globals_=`None`, _locals_=`None`, _state_=`False`, _keep\_internal\_state_=`None`)
 
-Version of [`eval`](https://docs.python.org/3/library/functions.html#eval) which can evaluate Coconut code.
+Version of [`eval`](https://docs.python.org/3/library/functions.html#eval) which can evaluate Coconut code, with _globals_ as in [`coconut_exec`](#coconut_exec).
 
 #### `auto_compilation`
 
@@ -7163,7 +7267,9 @@ Makes tracebacks show, under each line of compiled Coconut code in them, where i
 
 Both functions behave identically to [`setuptools.find_packages`](https://setuptools.pypa.io/en/latest/userguide/quickstart.html#package-discovery), except that they find Coconut packages rather than Python packages. `find_and_compile_packages` additionally compiles any Coconut packages that it finds in-place.
 
-These functions are for projects with a `setup.py`; to package a project that's configured with just a `pyproject.toml`, use [`coconut.build_meta`](#coconutbuild_meta) as its build backend instead.
+These functions are for use in a `setup.py`. Using [`coconut.build_meta`](#coconutbuild_meta) as the project's build backend instead is recommended, including for projects with a `setup.py` (where `packages` can then be `setuptools.find_packages()`), since it also finds Coconut code in Python packages and Python packages inside of Coconut ones.
+
+`find_and_compile_packages` compiles for the Python that it's running on unless the project [configures](#project-configuration) a `target`, so to publish what it compiles, set `target` to the oldest Python that the project supports.
 
 Note that if you want to use either of these functions in your `setup.py`, you'll need to include `coconut` as a [build-time dependency in your `pyproject.toml`](https://pip.pypa.io/en/stable/reference/build-system/#build-time-dependencies). If you want `setuptools` to package your Coconut files, you'll also need to add `global-include *.coco` to your [`MANIFEST.in`](https://setuptools.pypa.io/en/latest/userguide/miscellaneous.html) and [pass `include_package_data=True` to `setuptools.setup`](https://setuptools.pypa.io/en/latest/userguide/datafiles.html).
 
@@ -7211,7 +7317,7 @@ The location attributes are `None` if the location is unknown. Warnings (`Coconu
 
 ### `coconut.build_meta`
 
-`coconut.build_meta` is a [build backend](https://peps.python.org/pep-0517/) for packaging a Coconut project that's configured with just a `pyproject.toml`: it compiles the project's Coconut code and then builds the project with [setuptools](https://setuptools.pypa.io/en/latest/build_meta.html), exactly as setuptools' own `setuptools.build_meta` backend would. To use it, put this in your `pyproject.toml`:
+`coconut.build_meta` is a [build backend](https://peps.python.org/pep-0517/) for packaging Coconut projects (see [publishing a library](#publishing-a-library) for an example of a whole project): it compiles the project's Coconut code and then builds the project with [setuptools](https://setuptools.pypa.io/en/latest/build_meta.html), exactly as setuptools' own `setuptools.build_meta` backend would. To use it, put this in your `pyproject.toml`:
 ```toml
 [build-system]
 requires = ["setuptools>=61", "coconut"]
@@ -7222,13 +7328,14 @@ name = "my-project"
 version = "0.1.0"
 ```
 
-Then building the project (as `pip install .` and `python -m build` do) first compiles your Coconut code and then builds the project with `setuptools.build_meta`, which finds the compiled packages and modules (as [configured in `[tool.setuptools]`](https://setuptools.pypa.io/en/latest/userguide/pyproject_config.html), or else by [automatic discovery](https://setuptools.pypa.io/en/latest/userguide/package_discovery.html#automatic-discovery)) the same way it finds any others.
+Then building the project (as `pip install .` and `python -m build` do) first compiles your Coconut code and then builds the project with `setuptools.build_meta`, which finds the compiled packages and modules (as given in the project's `setup.py`, if it has one, or [configured in `[tool.setuptools]`](https://setuptools.pypa.io/en/latest/userguide/pyproject_config.html), or else by [automatic discovery](https://setuptools.pypa.io/en/latest/userguide/package_discovery.html#automatic-discovery)) the same way it finds any others.
 
-- **What's compiled** is each Coconut package (a folder with an `__init__.coco`) that's directly in the project's folder or in its `src` folder, and each Coconut file that's directly in one of those folders. The compiled code goes next to its source. As with the `coconut` command, files whose source and compilation options haven't changed since they were last compiled aren't compiled again.
+- **What's compiled** is all the Coconut code in the packages that are directly in the project's folder or in its `src` folder, and each Coconut file that's directly in one of those folders. Packages can have an `__init__.coco` or an `__init__.py`, and in `src`, can also be [namespace packages](https://packaging.python.org/en/latest/guides/packaging-namespace-packages/), which don't have either. In the project's folder, folders that setuptools doesn't look for packages in, such as `tests`, are only compiled if they have an `__init__.coco`. If `[tool.setuptools]` lists packages, or says to look for them somewhere else, those are compiled too. The compiled code goes next to its source. As with the `coconut` command, files whose source and compilation options haven't changed since they were last compiled aren't compiled again.
 - **How it's compiled** is up to the project's [`[tool.coconut]` configuration](#project-configuration). The target is `universal` unless that sets a different `target`.
+- **What it warns about** is compiled code whose Coconut source doesn't exist anymore (which would otherwise still be published after its source was renamed or deleted), not finding any Coconut code to compile in a project that has some, and a `target` that's newer than the oldest Python that the project's `requires-python` allows.
 - **What the built package needs.** Since packages are compiled in [package mode](#usage), each one gets its own `__coconut__.py` header, so the built package doesn't need Coconut to be installed to run (though, as with any compiled Coconut code, it does need any [backports](#backports) it uses).
 
-Source distributions include the compiled code, so building a wheel from one doesn't compile anything, but not the Coconut source; to include that too, add `global-include *.coco` to your project's [`MANIFEST.in`](https://setuptools.pypa.io/en/latest/userguide/miscellaneous.html). Editable installs (`pip install -e .`) compile the code when they're installed, so after editing it, recompile it (e.g. with `coconut src/my_package`, or `coconut src/my_package --watch` to recompile it whenever it changes) to see the changes.
+Source distributions include the compiled code, so building a wheel from one doesn't compile anything, but not the Coconut source; to include that too, add `global-include *.coco` to your project's [`MANIFEST.in`](https://setuptools.pypa.io/en/latest/userguide/miscellaneous.html) (which also adds it to wheels, unless you [exclude it from them](#publishing-a-library)). Editable installs (`pip install -e .`) compile the code when they're installed, so after editing it, recompile it (e.g. with `coconut src/my_package`, or `coconut src/my_package --watch` to recompile it whenever it changes) to see the changes.
 
 
 ### `coconut.builtins`

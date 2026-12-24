@@ -793,6 +793,16 @@ def test_errors(code_dir):
         opened.write("x = 1\ny = (\n")
     output = run_cmd(debugger_cmd + ["invalid.coco"], code_dir, expected_retcode=1)
     assert "Error: " in output and "(line 2 in " in output and "Traceback" not in output, output
+    # a file that doesn't compile only matters if it's what's being run or something imports it
+    package_dir = os.path.join(code_dir, "pkg")
+    os.makedirs(package_dir)
+    for name, code in (("__init__.coco", ""), ("__main__.coco", "print('ran')\n"), ("invalid.coco", "x = 1\ny = (\n")):
+        with univ_open(os.path.join(package_dir, name), "w") as opened:
+            opened.write(code)
+    for args in ["pkg"], ["-m", "pkg"]:
+        assert "ran" in run_cmd(debugger_cmd + args, code_dir, "continue\nquit\n")
+    output = run_cmd(debugger_cmd + ["-m", "pkg.invalid"], code_dir, expected_retcode=1)
+    assert "invalid.coco\", line 2" in output and "SyntaxError: " in output and "Traceback" not in output, output
 
 
 # -----------------------------------------------------------------------------------------------------------------------

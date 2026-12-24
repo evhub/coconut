@@ -53,7 +53,7 @@ from importlib import import_module
 
 from coconut.constants import CPYTHON
 from coconut.exceptions import CoconutException, CoconutWarning
-from coconut.util import native_filename
+from coconut.util import native_filename, exiting_on_closed_output
 from coconut.tracebacks import (
     compiled_code_section_regex,
     read_text,
@@ -648,7 +648,8 @@ class DebugImporter(object):
                 spec = None if find_spec is None else find_spec(fullname, path, target)
                 if spec is not None:
                     from importlib.machinery import SourceFileLoader
-                    if type(spec.loader) is SourceFileLoader:
+                    from coconut.api import CoconutLoader
+                    if type(spec.loader) in (SourceFileLoader, CoconutLoader):
                         mapped = load_mapped_code(spec.loader.path)
                         if mapped is not None:
                             spec.loader = make_mapped_loader(spec.loader, mapped)
@@ -709,10 +710,8 @@ class MappedModuleLoader(object):
 
 
 def make_mapped_loader(loader, mapped):
-    """Make a loader that's the same as the given SourceFileLoader, but runs the given mapped code."""
-    from importlib.machinery import SourceFileLoader
-
-    class MappedSourceFileLoader(SourceFileLoader, object):
+    """Make a loader that's the same as the given SourceFileLoader (or CoconutLoader), but runs the given mapped code."""
+    class MappedSourceFileLoader(type(loader)):
         """Runs a module compiled from Coconut with code objects that refer to its Coconut source."""
 
         def exec_module(self, module):
@@ -1714,13 +1713,16 @@ class Target(object):
         path = fixpath(path)
         source_dir = path if os.path.isdir(path) else os.path.dirname(path)
         dest = os.path.join(source_dir, coconut_cache_dir) if default_use_cache_dir else None
-        compiled_paths = Command().cmd_to_run(proc_run_args(self.compiler_args) + [path], use_dest=dest, interact=False)
-        if not os.path.isdir(path):
-            return compiled_paths[0]
-        for compiled_path in compiled_paths:
-            if os.path.basename(compiled_path) == "__main__.py" and os.path.dirname(compiled_path) == (dest or path):
-                return compiled_path
-        raise CoconutException("could not find a __main__" + coconut_source_ext + " file in " + repr(path))
+        args = proc_run_args(self.compiler_args)
+        if os.path.isdir(path):
+            main_path = os.path.join(path, "__main__" + coconut_source_ext)
+            if not os.path.isfile(main_path):
+                raise CoconutException("could not find a __main__" + coconut_source_ext + " file in " + repr(path))
+            # (which skips anything that doesn't compile)
+            Command().cmd_to_run(args + [path], use_dest=dest, interact=False)
+            path = main_path
+        compiled_path, = Command().cmd_to_run(args + [path], use_dest=dest, interact=False)
+        return compiled_path
 
     def find_module(self):
         """Compile the package that the module to run is in (as coconut-run -m does), and get the (path, package, spec) of the module."""
@@ -1763,9 +1765,10 @@ class Target(object):
         a function that takes a function to run a code object in a namespace with and runs the program with it)."""
         try:
             path, package, spec = self.find()
-        except CoconutException:
+        except (CoconutException, SyntaxError) as err:
             from coconut.terminal import logger
-            logger.print_exc()
+            # (a SyntaxError is from looking for the module)
+            logger.print_exc(show_tb=False if isinstance(err, SyntaxError) else None)
             sys.exit(1)
         main_module = types.ModuleType(py_str("__main__"))
         main_module.__dict__.update({
@@ -1908,7 +1911,8 @@ def main(args=None):
     if args is None:
         args = sys.argv[1:]
     if args and args[0] in ("-h", "--help"):
-        print(usage)
+        with exiting_on_closed_output():
+            print(usage)
         return 0
     parsed_args = parse_args(args)
     if parsed_args is None:
@@ -1923,7 +1927,8 @@ def main(args=None):
         set_up_debugpy()
         run(target)
     else:
-        debug(target, commands)
+        with exiting_on_closed_output():
+            debug(target, commands)
     return 0
 
 

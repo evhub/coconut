@@ -21,6 +21,7 @@ from coconut.root import *  # NOQA
 
 import sys
 import os.path
+import json
 import codecs
 from functools import partial
 try:
@@ -31,7 +32,7 @@ except ImportError:
 from coconut.root import _coconut_exec
 from coconut.util import override
 from coconut.integrations import embed
-from coconut.tracebacks import use_coconut_tracebacks  # NOQA
+from coconut.tracebacks import use_coconut_tracebacks, get_compiled_file_source, read_header_lines  # NOQA
 from coconut.terminal import logger
 from coconut.exceptions import CoconutException
 from coconut.command.command import Command
@@ -40,12 +41,16 @@ from coconut.command.util import proc_run_args, compile_exec_and_eval
 # (the compiler is only imported once it's needed, so that running compiled code doesn't have to import it)
 from coconut.constants import (
     PY34,
+    fixpath,
     version_tag,
     code_exts,
     coconut_kernel_kwargs,
+    comp_ext,
     default_use_cache_dir,
     coconut_cache_dir,
+    auto_compilation_env_var,
 )
+from coconut.project_config import project_config_boundaries, find_project_config
 
 # -----------------------------------------------------------------------------------------------------------------------
 # COMMAND:
@@ -177,7 +182,18 @@ def format_code(code, line_length=None, line_ranges=None):
     return _format_code(code, line_length=line_length, line_ranges=line_ranges)
 
 
-def coconut_base_exec(exec_func, mode, expression, globals=None, locals=None, state=False, **kwargs):
+def parse_block(code="", state=False, **kwargs):
+    """Compile Coconut code to run in a namespace that Coconut's built-ins have already been added to (see Runner.update_vars). Unlike
+    importing them, as the header for mode="sys" does, that doesn't replace any names in it."""
+    from coconut.compiler.header import get_future_imports
+    compiled = parse(code, "block", state, **kwargs)
+    comp = get_state(state).comp
+    if "annotations" in get_future_imports(comp.target, comp.no_wrap):
+        compiled = "from __future__ import annotations as _coconut_annotations\n" + compiled
+    return compiled
+
+
+def coconut_base_exec(exec_func, parse_func, expression, globals=None, locals=None, state=False, **kwargs):
     """Compile and evaluate Coconut code."""
     command = get_state(state)
     if command.comp is None:
@@ -192,7 +208,7 @@ def coconut_base_exec(exec_func, mode, expression, globals=None, locals=None, st
     if kwargs.get("keep_internal_state") is None:
         kwargs["keep_internal_state"] = bool(state)
     with command.comp.interactive(names):
-        compiled_python = parse(expression, mode, command, **kwargs)
+        compiled_python = parse_func(expression, state=command, **kwargs)
     return exec_func(compiled_python, globals, locals)
 
 
@@ -203,8 +219,8 @@ def eval_compiled(compiled_python, globals, locals):
     return eval(eval_code, globals, locals)
 
 
-coconut_exec = partial(coconut_base_exec, _coconut_exec, "sys")
-coconut_eval = partial(coconut_base_exec, eval_compiled, "eval")
+coconut_exec = partial(coconut_base_exec, _coconut_exec, parse_block)
+coconut_eval = partial(coconut_base_exec, eval_compiled, partial(parse, mode="eval"))
 
 
 # -----------------------------------------------------------------------------------------------------------------------
@@ -252,6 +268,43 @@ use_coconut_tracebacks()
 # -----------------------------------------------------------------------------------------------------------------------
 
 
+registered_iter_modules = False
+
+
+def use_coconut_iter_modules():
+    """Keep pkgutil.iter_modules from taking the __coconut_cache__ directory in a package for a package in it."""
+    global registered_iter_modules
+    if registered_iter_modules:
+        return
+    registered_iter_modules = True
+    from pkgutil import iter_importer_modules
+    from importlib.machinery import FileFinder
+    iter_finder_modules = iter_importer_modules.dispatch(FileFinder)
+
+    @iter_importer_modules.register(FileFinder)
+    def iter_finder_modules_outside_cache(finder, prefix=""):
+        for name, is_package in iter_finder_modules(finder, prefix):
+            if name != prefix + coconut_cache_dir:
+                yield name, is_package
+
+
+def without_cache_dir(path):
+    """Get where something in __coconut_cache__ would be if it weren't in there (as compiled code does for __file__)."""
+    return os.path.sep.join(component for component in path.split(os.path.sep) if component != coconut_cache_dir)
+
+
+if PY34:
+    from importlib.machinery import SourceFileLoader, PathFinder
+
+    class CoconutLoader(SourceFileLoader, object):
+        """Loader for a module that's been compiled to __coconut_cache__."""
+
+        if hasattr(SourceFileLoader, "get_resource_reader"):  # Python 3.7+
+            def get_resource_reader(self, module=None):
+                """Get what importlib.resources reads the package's data files with, which are next to its source."""
+                return SourceFileLoader(self.name, without_cache_dir(self.path)).get_resource_reader(self.name)
+
+
 class CoconutImporter(object):
     """Finder and loader for compiling Coconut files at import time."""
     ext = code_exts[0]
@@ -274,15 +327,19 @@ class CoconutImporter(object):
         """Set the Coconut command line args to use for auto compilation."""
         self.args = proc_run_args(args)
 
-    def cmd(self, *args):
-        """Run the Coconut compiler with the given args, raising a SyntaxError if there is one, as importing Python does."""
+    def get_command(self):
+        """Get the Command to compile with."""
         if self.command is None:
             self.command = Command()
             self.command.raise_errors = True
+        return self.command
+
+    def cmd(self, *args):
+        """Run the Coconut compiler with the given args, raising a SyntaxError if there is one, as importing Python does."""
         # (so that what the command sets up doesn't change what's shown by whatever is importing the module, such as the interpreter)
         old_logger = logger.copy()
         try:
-            return self.command.cmd_to_run(list(args) + self.args, interact=False)
+            return self.get_command().cmd_to_run(list(args) + self.args, interact=False)
         except SystemExit:
             pass
         finally:
@@ -291,58 +348,70 @@ class CoconutImporter(object):
         raise SyntaxError("failed to compile Coconut module due to the above error")
 
     def compile(self, path, package):
-        """Compile a path to a file or package."""
+        """Compile a path to a file or package, returning the path that the file (or the package's __init__) was compiled to."""
         extra_args = []
-        if self.cache_dir:
-            if package:
-                cache_dir = os.path.join(path, self.cache_dir)
-            else:
-                cache_dir = os.path.join(os.path.dirname(path), self.cache_dir)
-            extra_args.append(cache_dir)
-        else:
-            cache_dir = None
-
+        # (what's already been compiled in-place in order to run it is up to date there)
+        if self.cache_dir and self.get_command().get_compiled_dir(fixpath(path), in_place=True) is None:
+            extra_args.append(os.path.join(path if package else os.path.dirname(path), self.cache_dir))
         if package:
-            destpaths = self.cmd(path, *extra_args)
-            if cache_dir:
-                # (which isn't in cache_dir if the package is in one that was already compiled)
-                return min((destpath for destpath in destpaths if os.path.basename(destpath) == "__init__.py"), key=len)
-            else:
-                return path
-        else:
-            destpath, = self.cmd(path, *extra_args)
-            return destpath
+            # everything in the package gets compiled the first time that something in it is imported, except for what doesn't
+            #  compile, which, as in Python, only matters once it's imported itself
+            if self.get_command().get_compiled_dir(fixpath(path), in_place=not extra_args) is None:
+                self.cmd(path, *extra_args)
+            path = os.path.join(path, "__init__" + self.ext)
+        destpath, = self.cmd(path, *extra_args)
+        return destpath
 
     def find_coconut(self, fullname, path=None):
-        """Searches for a Coconut file of the given name and compiles it."""
-        basepaths = list(sys.path) + [""]
-        if fullname.startswith("."):
-            if path is None:
-                # we can't do a relative import if there's no package path
-                return None
-            fullname = fullname[1:]
-            basepaths.insert(0, path)
+        """Searches for a Coconut file of the given name (in the __path__ of the package it's in, if given) and compiles it."""
+        if path is None:
+            basepaths = list(sys.path) + [""]
+            path_tail = os.path.join(*fullname.split("."))
+        else:
+            basepaths = list(path)
+            path_tail = fullname.rpartition(".")[-1]
 
-        path_tail = os.path.join(*fullname.split("."))
-        for path_head in basepaths:
+        for i, path_head in enumerate(basepaths):
             path = os.path.join(path_head, path_tail)
             filepath = path + self.ext
             initpath = os.path.join(path, "__init__" + self.ext)
-            if os.path.exists(filepath):
-                return self.compile(filepath, package=False)
-            if os.path.exists(initpath):
-                return self.compile(path, package=True)
+            is_package = os.path.exists(initpath)
+            if is_package or os.path.exists(filepath):
+                # (as in Python, whatever comes first is what gets imported, whether it's Coconut or Python)
+                if i > 0 and self.is_python_module(fullname, basepaths[:i]):
+                    return None
+                if self.is_installed(initpath if is_package else filepath):
+                    return None
+                return self.compile(path if is_package else filepath, package=is_package)
         return None
+
+    @staticmethod
+    def is_python_module(fullname, basepaths):
+        """Determine if Python would find a module (other than a namespace package) of the given name in the given directories."""
+        if not PY34:
+            return False
+        if fullname in sys.builtin_module_names:
+            return True
+        spec = PathFinder.find_spec(fullname, basepaths)
+        return spec is not None and spec.loader is not None
+
+    @staticmethod
+    def is_installed(filepath):
+        """Whether the given Coconut file is part of an installed package that includes the code it was compiled to,
+        which is what importing it should run, since that's what was published (and we might not be able to write there)."""
+        return (
+            any(name in project_config_boundaries for name in os.path.abspath(filepath).split(os.path.sep))
+            and os.path.exists(os.path.splitext(filepath)[0] + comp_ext)
+        )
 
     def find_module(self, fullname, path=None):
         """Get a loader for a Coconut module if it exists."""
         destpath = self.find_coconut(fullname, path)
         # return None to let Python do the import when nothing was found or compiling in-place
-        if destpath is None or not self.cache_dir:
+        if destpath is None or without_cache_dir(destpath) == destpath:
             return None
         else:
-            from importlib.machinery import SourceFileLoader
-            return SourceFileLoader(fullname, destpath)
+            return CoconutLoader(fullname, destpath)
 
     def get_spec(self, fullname, path=None):
         """Compile a Coconut module and get a modulespec for it if it exists."""
@@ -351,7 +420,12 @@ class CoconutImporter(object):
             return None
         else:
             from importlib.util import spec_from_loader
-            return spec_from_loader(fullname, loader)
+            spec = spec_from_loader(fullname, loader)
+            if spec.submodule_search_locations is not None:
+                # (where the package's Python modules, and Python packages in it, are)
+                spec.submodule_search_locations.insert(0, without_cache_dir(os.path.dirname(loader.path)))
+                use_coconut_iter_modules()
+            return spec
 
     def find_spec(self, fullname, path=None, target=None):
         """Get a modulespec for a Coconut module if it exists."""
@@ -363,6 +437,13 @@ class CoconutImporter(object):
 
 
 coconut_importer = CoconutImporter()
+
+# (when this is running in a process that -m/--module started)
+if os.getenv(auto_compilation_env_var):
+    compiled_info = json.loads(os.getenv(auto_compilation_env_var))
+    coconut_importer.args = compiled_info["args"]
+    if compiled_info["compiled_source"] is not None:
+        Command.compiled_dirs[compiled_info["compiled_source"], True] = True
 
 
 def auto_compilation(on=True, args=None, use_cache_dir=None):
@@ -456,13 +537,13 @@ def _get_package_finder(compile_packages=False):
             @override
             @classmethod
             def _looks_like_package(cls, path, _package_name=None):
-                is_coconut_package = any(
-                    os.path.isfile(os.path.join(path, "__init__" + ext))
-                    for ext in code_exts
-                )
-                if is_coconut_package and cls._coconut_compile is not None:
-                    cls._coconut_compile(path)
-                return is_coconut_package
+                if any(os.path.isfile(os.path.join(path, "__init__" + ext)) for ext in code_exts):
+                    if cls._coconut_compile is not None:
+                        cls._coconut_compile(path)
+                    return True
+                # (source distributions have the compiled code, but only have the Coconut code if they've been set up to)
+                init_path = os.path.join(path, "__init__" + comp_ext)
+                return get_compiled_file_source(init_path, read_header_lines(init_path)) is not None
 
         class CoconutPackageCompiler(CoconutPackageFinder):
             _coconut_command = None
@@ -472,7 +553,9 @@ def _get_package_finder(compile_packages=False):
                 """Run the Coconut compiler with the given args."""
                 if cls._coconut_command is None:
                     cls._coconut_command = Command()
-                return cls._coconut_command.cmd_sys([path], interact=False)
+                # (the project's configuration can only set the target if there's no default)
+                kwargs = {"default_target": None} if "target" in find_project_config(path) else {}
+                return cls._coconut_command.cmd_sys([path], interact=False, **kwargs)
 
         _package_finders[False] = CoconutPackageFinder
         _package_finders[True] = CoconutPackageCompiler

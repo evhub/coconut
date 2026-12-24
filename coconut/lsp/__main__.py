@@ -22,10 +22,12 @@ from coconut.root import *  # NOQA
 import sys
 
 from coconut.lsp.cli import main
+from coconut.util import exiting_on_closed_output
 
 # -----------------------------------------------------------------------------------------------------------------------
 # MAIN:
 # -----------------------------------------------------------------------------------------------------------------------
 
 if __name__ == "__main__":
-    sys.exit(main())
+    with exiting_on_closed_output():
+        sys.exit(main())

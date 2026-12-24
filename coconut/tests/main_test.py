@@ -4734,6 +4734,12 @@ def using_temp_files(files):
         shutil.rmtree(temp_dir)
 
 
+def compiled_target(path):
+    """Get the target that the given compiled file was compiled for."""
+    with univ_open(path, "r") as compiled_file:
+        return re.search(r"_coconut_header_info = \('[^']*', '(\d*)', \w+\)", compiled_file.read()).group(1)
+
+
 @contextmanager
 def using_dest(dest=dest, allow_existing=False):
     """Makes and removes the dest folder."""
@@ -7145,14 +7151,28 @@ print("<success>")
                 # (while a program that we run gets the error that it would from Python)
                 (["coconut-run", "own.coco"], False, "BrokenPipeError: mine" if sys.version_info >= (3, 3) else "mine"),
                 ([sys.executable, "-m", "coconut.formatter", "--check", "a.coco", "b.coco"], False, ""),
-            ):
-                process = subprocess.Popen(cmd, cwd=run_dir, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT if close_stderr else subprocess.PIPE)
+                ([sys.executable, "-m", "coconut.formatter", "--help"], False, ""),
+                ([sys.executable, "-m", "coconut.debugger", "--help"], False, ""),
+                ([sys.executable, "-m", "coconut.debugger", "a.coco"], True, ""),
+                ([sys.executable, "-m", "coconut.doctest", "-v", "a.coco"], False, ""),
+            ) + ((
+                ([sys.executable, "-m", "coconut.lsp", "--help"], False, ""),
+                ([sys.executable, "-m", "coconut.lsp", "docs", "map"], False, ""),
+                ([sys.executable, "-m", "coconut.lsp", "check", "bad.coco"], False, ""),
+            ) if sys.version_info >= (3, 8) else ()):
+                # (without PYTHONUNBUFFERED, most output only gets written when the program exits)
+                env = os.environ.copy()
+                env.pop("PYTHONUNBUFFERED", None)
+                process = subprocess.Popen(cmd, cwd=run_dir, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT if close_stderr else subprocess.PIPE)
                 process.stdin.close()
                 process.stdout.close()
                 stderr = "" if close_stderr else process.stderr.read().decode("utf-8")
                 assert process.wait() != 0, (cmd, stderr)
                 assert "report this" not in stderr, (cmd, stderr)
                 assert expected_stderr in stderr if expected_stderr else "Error" not in stderr, (cmd, stderr)
+                # (which includes anything that --jobs hasn't compiled yet)
+                if "--jobs" in cmd and "2" in cmd:
+                    assert not os.path.exists(os.path.join(run_dir, "out", "own.py")), os.listdir(run_dir)
         finally:
             shutil.rmtree(run_dir)
 
@@ -7203,6 +7223,36 @@ print("<success>")
                         assert warning in stderr, (cmd, warning, stderr)
             finally:
                 shutil.rmtree(run_dir)
+
+    def test_module_arg_with_auto_compilation(self):
+        # what automatic compilation does in the process that runs the module, as with --site-install, has to be the same as what
+        #  -m does, without compiling, or warning about, anything twice
+        with using_temp_files({
+            "site_dir/sitecustomize.py": "import coconut.api\n",
+            "module_arg_pkg/__init__.coco": "",
+            "module_arg_pkg/__main__.coco": "from .mod import f\nimport module_arg_helper\nprint(f(1), module_arg_helper.f(1))\n",
+            "module_arg_pkg/mod.coco": "def f(x) = x\ndef g(x) = undefined_in_mod\n",
+            "module_arg_helper.coco": "def f(x) = g(x)\ndef g(x) = undefined_in_helper if x is None else x\n",
+            "module_arg_single.coco": "import module_arg_helper\nprint(module_arg_helper.f(1))\nif False: undefined_in_single\n",
+        }) as temp_dir:
+            python_path = [os.path.join(temp_dir, "site_dir")] + ([os.environ["PYTHONPATH"]] if os.environ.get("PYTHONPATH") else [])
+            with using_env_vars({"PYTHONPATH": os.pathsep.join(python_path)}):
+                for cmd, warnings, output in (
+                    (["coconut-run", "-m", "module_arg_pkg"], ["undefined_in_mod", "undefined_in_helper"], "1 1"),
+                    (["coconut-run", "-m", "module_arg_pkg"], [], "1 1"),
+                    (["coconut", "--target", "sys", "--jobs", "0", "-m", "module_arg_pkg"], ["undefined_in_mod", "undefined_in_helper"], "1 1"),
+                    (["coconut-run", "--quiet", "--no-tco", "-m", "module_arg_pkg"], [], "1 1"),
+                    (["coconut-run", "--silence-warnings", "helper", "-m", "module_arg_single"], ["undefined_in_single"], "1"),
+                ):
+                    stdout, stderr, retcode = call_output(cmd, cwd=temp_dir, color=False)
+                    stdout, stderr = "".join(stdout), "".join(stderr)
+                    assert retcode == 0, (cmd, stdout, stderr)
+                    assert stdout.splitlines()[-1] == output, (cmd, stdout, stderr)
+                    assert re.findall(r"undefined name '(\w+)'", stderr) == warnings, (cmd, warnings, stdout, stderr)
+                    if "--no-tco" in cmd:
+                        with univ_open(os.path.join(temp_dir, "__coconut_cache__", "module_arg_helper.py"), "r") as compiled_file:
+                            assert "@_coconut_tco" not in compiled_file.read()
+            assert not os.path.exists(os.path.join(temp_dir, "module_arg_pkg", "__coconut_cache__", "mod.py"))
 
     def test_cached_parse_errors(self):
         err_dir = tempfile.mkdtemp()
@@ -7999,6 +8049,34 @@ assert not imported, imported
                 )
         finally:
             shutil.rmtree(src_dir)
+
+    def test_unpickle_in_another_process(self):
+        # what's pickled has to refer to the header by a name that a process that hasn't imported the package can import it by
+        lib_code = "data Point(x, y)\nobjs = [Point(1, 2), Expected(3), pow$(?, 2), multiset('aab'), map(Point$(1), (4, 5))]\n"
+        dump_code = "import importlib, pickle, sys; f = open('objs.pkl', 'wb'); pickle.dump(importlib.import_module(sys.argv[1]).objs, f, 2); f.close()"
+        load_code = (
+            "import pickle, sys; point, expected, square, counts, points = pickle.load(open('objs.pkl', 'rb'));"
+            + " assert type(point).__module__ == sys.argv[1] and (point.x, point.y) == (1, 2);"
+            + " assert type(expected).__module__ == sys.argv[1] + '.__coconut__' and expected.result == 3, type(expected).__module__;"
+            + " assert square(3) == 9 and counts['a'] == 2 and [p.y for p in points] == [4, 5];"
+            # (documentation generators document what says that it's from the module that it's found in, or doesn't say where it's from)
+            + " assert sys.modules[sys.argv[1]].async_map.__module__ == sys.argv[1] + '.__coconut__';"
+            + " print('<success>')"
+        )
+        with using_temp_files({
+            "pickle_lib/__init__.coco": lib_code,
+            "pickle_namespace/__init__.py": "",
+            "pickle_namespace/tools/__init__.coco": lib_code,
+        }) as temp_dir:
+            for package in ["pickle_lib", "pickle_namespace.tools"]:
+                call_coconut([os.path.join(temp_dir, *package.split("."))])
+                call_python(["-c", dump_code, package], cwd=temp_dir)
+                call_python(["-c", load_code, package], cwd=temp_dir, assert_output=True)
+            # (including with automatic compilation, where the code compiled above, which now has another header, isn't what's used)
+            for package in ["pickle_lib", "pickle_namespace.tools"]:
+                call_coconut([os.path.join(temp_dir, *package.split(".")), "--target", "2" if PY2 else "3"])
+                call_python(["-c", "import coconut.api; " + dump_code, package], cwd=temp_dir)
+                call_python(["-c", "import coconut.api; " + load_code, package], cwd=temp_dir, assert_output=True)
 
     def test_separately_compiled_code(self):
         # a library and the code using it are compiled separately, with different options, so that each has its own
@@ -8810,6 +8888,189 @@ except SyntaxError as err:
             assert "unrecognized arguments: --not-an-arg" in stderr, stderr
             assert "expected" not in stderr, stderr
 
+    def test_import_hook_python_modules(self):
+        # the Python modules and data files in a package have to work when its Coconut modules are compiled to __coconut_cache__
+        with using_temp_files({
+            "mixed_pkg/__init__.coco": "from .plain import plus_one\nx = 1 |> plus_one\n",
+            "mixed_pkg/helper.coco": "def helper(x) = x |> (.*2)\n",
+            "mixed_pkg/plain.py": "from .helper import helper\nfrom . import helper as helper_mod\ndef plus_one(x): return x + 1\n",
+            "mixed_pkg/data.txt": "data\n",
+            "mixed_pkg/python_only/__init__.py": "",
+            "mixed_pkg/python_only/mod.py": "from ..helper import helper\nfrom .inner import y\nz = helper(y)\n",
+            "mixed_pkg/python_only/inner.coco": "y = 5 |> (.+1)\n",
+            "mixed_pkg/namespace/coconut_mod.coco": "a = 1 |> (.+1)\n",
+            "mixed_pkg/namespace/python_mod.py": "b = 3\n",
+            "mixed_pkg/sub/__init__.coco": "from . import python_mod  # NOQA\nfrom .. import plain  # NOQA\n",
+            "mixed_pkg/sub/python_mod.py": "",
+            # (this isn't in the package that gets imported, even though it's first on sys.path)
+            "first/mixed_pkg/shadowed.coco": "x = 1\n",
+            "try_import.py": """
+import os
+import sys
+import pkgutil
+sys.path.insert(0, os.path.join(os.getcwd(), "first"))
+import coconut.api
+import mixed_pkg
+from mixed_pkg import plain
+assert mixed_pkg.x == 2 and plain.helper(2) == 4 and plain.helper_mod is sys.modules["mixed_pkg.helper"]
+package_dir = os.path.join(os.path.realpath(os.getcwd()), "mixed_pkg")
+assert mixed_pkg.__file__ == os.path.join(package_dir, "__init__.py"), mixed_pkg.__file__
+assert os.path.realpath(mixed_pkg.__path__[0]) == package_dir, mixed_pkg.__path__
+import mixed_pkg.python_only.mod
+assert mixed_pkg.python_only.mod.z == 12
+import mixed_pkg.sub
+assert mixed_pkg.sub.python_mod is sys.modules["mixed_pkg.sub.python_mod"] and mixed_pkg.sub.plain is plain
+assert pkgutil.get_data("mixed_pkg", "data.txt").strip() == b"data"
+modules = [name for _, name, _ in pkgutil.walk_packages(mixed_pkg.__path__, "mixed_pkg.") if not name.endswith(".__coconut__")]
+assert sorted(modules) == [
+    "mixed_pkg." + name for name in ("helper", "plain", "python_only", "python_only.inner", "python_only.mod", "sub", "sub.python_mod")
+    if coconut.api.coconut_importer.cache_dir is None or name != "python_only.inner"
+], modules
+try:
+    import mixed_pkg.shadowed
+except ImportError:
+    pass
+else:
+    assert False, mixed_pkg.shadowed
+if sys.version_info >= (3, 3):
+    import mixed_pkg.namespace.coconut_mod, mixed_pkg.namespace.python_mod
+    assert mixed_pkg.namespace.coconut_mod.a == 2 and mixed_pkg.namespace.python_mod.b == 3
+if sys.version_info >= (3, 4):
+    from importlib import reload
+if sys.version_info >= (3, 10):
+    from importlib.resources import files
+    assert files("mixed_pkg").joinpath("data.txt").read_text().strip() == "data"
+for module in plain, mixed_pkg.helper, mixed_pkg.sub, mixed_pkg:
+    reload(module)
+print("<success>")
+""",
+        }) as temp_dir:
+            for _ in range(2):
+                call([sys.executable, "try_import.py"], cwd=temp_dir, assert_output=True)
+
+    if sys.version_info >= (3, 4):
+        def test_import_hook_path_order(self):
+            # as in Python, what comes first on sys.path is what gets imported (the current directory, which isn't on it when running
+            #  a script in another one, comes last)
+            with using_temp_files({
+                "scripts/try_import.py": (
+                    "import coconut.api, sys, os\n"
+                    "sys.modules.pop('sched', None)\n"
+                    "import sched, in_both, only_in_cwd\n"
+                    "assert hasattr(sched, 'scheduler') and in_both.x == 'python' and only_in_cwd.x == 'coconut'\n"
+                    "sys.modules.pop('in_both')\n"
+                    "sys.path.insert(0, os.getcwd())\n"
+                    "import in_both\n"
+                    "assert in_both.x == 'coconut'\n"
+                    "print('<success>')\n"
+                ),
+                "scripts/in_both.py": "x = 'python'\n",
+                "in_both.coco": "x = 'coconut'\n",
+                "only_in_cwd.coco": "x = 'coconut'\n",
+                "sched.coco": "x = 'coconut'\n",
+            }) as temp_dir:
+                call([sys.executable, os.path.join("scripts", "try_import.py")], cwd=temp_dir, assert_output=True)
+
+    def test_import_hook_broken_module(self):
+        # as in Python, a module that doesn't compile only matters if it's imported
+        with using_temp_files({
+            "broken_mod_pkg/__init__.coco": "from .good import f\nx = f(1)\n",
+            "broken_mod_pkg/good.coco": "def f(x) = x + 1\n",
+            "broken_mod_pkg/broken.coco": "import os\nx = 5 5\n",
+            "broken_mod_pkg/broken_later.coco": "import os\ndef f() = 1\nnonlocal x\n",
+            "broken_mod_pkg/sub/__init__.coco": "x = 1\n",
+            "broken_mod_pkg/sub/broken.coco": "y = |>\n",
+            "broken_mod_app/__main__.coco": "from good import f\nf(1) |> print\nimport broken  # NOQA\n",
+            "broken_mod_app/good.coco": "def f(x) = x + 1\n",
+            "broken_mod_app/broken.coco": "y = |>\n",
+            "try_import.py": """
+import os
+import sys
+from importlib import import_module
+import coconut.api
+# (--jobs runs this again in each process it starts)
+if __name__ == "__main__":
+    coconut.api.auto_compilation(args=sys.argv[1:])
+    import broken_mod_pkg
+    assert broken_mod_pkg.x == 2
+    for module in "broken", "sub", "broken_later", "sub.broken":
+        try:
+            import_module("broken_mod_pkg." + module)
+        except SyntaxError as err:
+            print(module + ": " + os.path.basename(err.filename or "") + ":" + str(err.lineno))
+        else:
+            print(module + ": imported")
+""",
+        }) as temp_dir:
+            for args in [], [], ["--no-cache"], ["--jobs", "2"]:
+                stdout, stderr, retcode = call_output([sys.executable, "try_import.py"] + args, cwd=temp_dir, color=False)
+                assert retcode == 0, (stdout, stderr)
+                if "--jobs" not in args:
+                    assert "Error" not in "".join(stderr), (stdout, stderr)
+                assert "".join(stdout).splitlines() == [
+                    "broken: broken.coco:2",
+                    "sub: imported",
+                    "broken_later: broken_later.coco:3",
+                    "sub.broken: broken.coco:1",
+                ], (stdout, stderr)
+            stdout, stderr, retcode = call_output(["coconut-run", "broken_mod_app"], cwd=temp_dir, color=False)
+            assert retcode == 1, (stdout, stderr)
+            assert "".join(stdout).splitlines()[:1] == ["2"], (stdout, stderr)
+            assert "broken.coco" in "".join(stderr) and "Coconut exiting" not in "".join(stdout), (stdout, stderr)
+
+    def test_unreadable_and_unwritable_files(self):
+        # problems with the files themselves aren't bugs in Coconut, so they shouldn't look like it
+        with using_temp_files({"mod.coco": "x = 1\n", "mod.py/file.txt": "", "encoded_pkg/__init__.coco": "x = 1 |> (.+1)\n"}) as temp_dir:
+            with open(os.path.join(temp_dir, "encoded_pkg", "latin.coco"), "wb") as latin_file:
+                latin_file.write(b"x = 1\ny = '\xe9'\n")
+            for args, expected in [
+                (["mod.coco"], "mod.py'"),
+                (["mod.coco", os.path.join("mod.coco", "dest")], "mod.coco"),
+                (["encoded_pkg"], "encoded in UTF-8 (save the file as UTF-8 to fix) (line 2 in 'encoded_pkg{sep}latin.coco')".format(sep=os.sep)),
+                (["--format-check", "encoded_pkg"], "encoded in UTF-8 (save the file as UTF-8 to fix) (line 2 in 'encoded_pkg{sep}latin.coco')".format(sep=os.sep)),
+            ]:
+                stdout, stderr, retcode = call_output(["coconut"] + args, cwd=temp_dir, color=False)
+                stderr = "".join(stderr)
+                assert retcode == 1 and expected in stderr, (args, stdout, stderr)
+                assert "Traceback" not in stderr and "report this" not in stderr, (args, stdout, stderr)
+            stdout, stderr, retcode = call_output([sys.executable, "-c", "import coconut.api, encoded_pkg; print(encoded_pkg.x); import encoded_pkg.latin"], cwd=temp_dir, color=False)
+            assert retcode == 1 and "".join(stdout).strip() == "2", (stdout, stderr)
+            assert "".join(stderr).strip().splitlines()[-1].startswith("SyntaxError: found a character that isn't encoded in UTF-8"), (stdout, stderr)
+
+    def test_import_hook_packages(self):
+        with using_temp_files({
+            # a package with Python modules and data files next to its Coconut modules
+            "mixed_pkg/__init__.coco": "from mixed_pkg.coco_mod import double_plus_one\nfrom mixed_pkg.sub import x\n__all__ = ['double_plus_one', 'x']\n",
+            "mixed_pkg/coco_mod.coco": "from .py_mod import double\ndouble_plus_one = double ..> (.+1)\n",
+            "mixed_pkg/py_mod.py": "def double(x): return x * 2\n",
+            "mixed_pkg/sub/__init__.coco": "from .py_sub_mod import x\n__all__ = ['x']\n",
+            "mixed_pkg/sub/py_sub_mod.py": "x = 5\n",
+            "mixed_pkg/data/data.txt": "data\n",
+            # an installed package, which should run the code it was installed with
+            "site-packages/installed_pkg/__init__.coco": "x = 'recompiled'\n",
+            "site-packages/installed_pkg/__init__.py": "x = 'installed'\n",
+            "site-packages/uncompiled_pkg/__init__.coco": "x = 'compiled'\n",
+            "try_import.py": """
+import os, sys, pkgutil
+import coconut.api
+sys.path.append(os.path.join(os.getcwd(), "site-packages"))
+import mixed_pkg
+assert mixed_pkg.double_plus_one(2) == mixed_pkg.x == 5
+assert os.path.dirname(mixed_pkg.__file__) == os.path.join(os.getcwd(), "mixed_pkg"), mixed_pkg.__file__
+assert pkgutil.get_data("mixed_pkg", "data/data.txt").decode("ascii").strip() == "data"
+# (on Python 3.9, files() doesn't ask the package's loader where its files are, unlike the rest of importlib.resources)
+if sys.version_info >= (3, 10):
+    import importlib.resources
+    assert importlib.resources.files("mixed_pkg").joinpath("data", "data.txt").read_text() == "data\\n"
+import installed_pkg, uncompiled_pkg
+assert installed_pkg.x == "installed" and uncompiled_pkg.x == "compiled"
+assert not os.path.exists(os.path.join("site-packages", "installed_pkg", "__coconut_cache__"))
+print("<success>")
+""",
+        }) as temp_dir:
+            for _ in range(2):  # (the second time, everything is already compiled)
+                call_python(["try_import.py"], cwd=temp_dir, assert_output=True)
+
     def test_run_from_another_dir(self):
         # a script should be able to import what's next to it from any directory, as with python
         with using_temp_files({
@@ -8843,6 +9104,7 @@ except SyntaxError as err:
 
             with using_coconut():
                 from coconut.api import find_packages, find_and_compile_packages
+                from coconut.compiler.util import sys_target
                 assert find_packages(proj_dir) == ["pkg", "pkg.sub"], find_packages(proj_dir)
                 assert find_packages(proj_dir, exclude=["pkg.sub"]) == ["pkg"]
                 assert not any(os.path.exists(os.path.join(proj_dir, path)) for path in compiled)
@@ -8851,8 +9113,93 @@ except SyntaxError as err:
             assert not os.path.exists(os.path.join(proj_dir, "not_pkg", "inner_pkg", "__init__.py"))
 
             call_python(["-c", "import pkg, pkg.sub; assert pkg.double(2) == 4 and pkg.sub.first([1, 2]) == 1"], cwd=proj_dir)
+            assert compiled_target(os.path.join(proj_dir, "pkg", "mod.py")) == sys_target
+
+            # the project's configuration can set the target
+            with univ_open(os.path.join(proj_dir, "pyproject.toml"), "w") as config_file:
+                config_file.write('[tool.coconut]\ntarget = "2"\n')
+            with using_coconut():
+                assert find_and_compile_packages(proj_dir) == ["pkg", "pkg.sub"]
+            assert compiled_target(os.path.join(proj_dir, "pkg", "mod.py")) == "2"
+
+            # source distributions only have the compiled code
+            os.remove(os.path.join(proj_dir, "pkg", "__init__.coco"))
+            os.remove(os.path.join(proj_dir, "pkg", "sub", "__init__.coco"))
+            assert find_packages(proj_dir) == find_and_compile_packages(proj_dir) == ["pkg", "pkg.sub"], find_packages(proj_dir)
         finally:
             shutil.rmtree(proj_dir)
+
+    def test_build_meta_sources(self):
+        # (the paths that are compiled when the project is built, for each way of laying out a project)
+        find_lib = '[tool.setuptools.packages.find]\nwhere = ["lib"]\n'
+        find_acme = '[tool.setuptools.packages.find]\ninclude = ["acme*"]\n'
+        list_acme = '[tool.setuptools]\npackages = ["acme.tools"]\n'
+        lib_dir = '[tool.setuptools.package-dir]\n"" = "lib"\nother = "other_dir"\n'
+        with using_coconut():
+            from coconut.build_meta import coconut_sources, load_project_file, get_excluded_names
+            for config, paths, expected_sources in [
+                ("", ["pkg/__init__.coco", "pkg/sub/mod.coco", "mod.coco"], ["mod.coco", "pkg"]),
+                ("", ["src/pkg/__init__.coco", "src/pkg/sub/mod.coco", "src/mod.coco"], ["src/mod.coco", "src/pkg"]),
+                # Python packages with Coconut modules or packages in them
+                ("", ["pkg/__init__.py", "pkg/mod.coco", "tests/__init__.py", "tests/mod.coco", "py_pkg/__init__.py"], ["pkg"]),
+                ("", ["src/pkg/__init__.py", "src/pkg/sub/__init__.coco", "src/tests/mod.coco", "src/py_pkg/__init__.py"], ["src/pkg", "src/tests"]),
+                # namespace packages
+                ("", ["src/acme/tools/__init__.coco", "src/__coconut_cache__/mod.coco", "src/.hidden/mod.coco"], ["src/acme"]),
+                ("", ["acme/tools/__init__.coco"], []),
+                (find_acme, ["acme/tools/__init__.coco", "other/tools/__init__.coco"], ["acme"]),
+                (list_acme, ["acme/tools/__init__.coco", "other/tools/__init__.coco"], ["acme"]),
+                # packages in other folders
+                (find_lib, ["lib/pkg/__init__.coco", "lib/mod.coco", "lib/__init__.py", "src/pkg2/mod.coco"], ["src/pkg2", "lib/mod.coco", "lib/pkg"]),
+                (lib_dir, ["lib/pkg/__init__.coco", "other_dir/__init__.coco", "other_dir/mod.coco"], ["other_dir", "lib/pkg"]),
+            ]:
+                with using_temp_files(dict([(path, "") for path in paths] + [("pyproject.toml", config)])) as proj_dir:
+                    if config and not load_project_file(proj_dir):
+                        continue  # setuptools is too old to be configured in pyproject.toml
+                    if not get_excluded_names():
+                        expected_sources = sorted(expected_sources + ["tests"] * ("tests/__init__.py" in paths))  # setuptools is too old to leave out any
+                    sources = [os.path.relpath(path, proj_dir).replace(os.sep, "/") for path in coconut_sources(proj_dir)]
+                    assert sources == expected_sources, (config, paths, sources)
+
+    def test_build_meta_warnings(self):
+        with using_coconut():
+            from coconut.build_meta import compile_coconut_sources, load_project_file
+            from coconut.terminal import logger
+            with using_temp_files({"pkg/__init__.coco": "", "pkg/old.coco": "x = 1\n", "other/pkg/__init__.coco": ""}) as proj_dir:
+                with logger.collect_warnings() as warnings:
+                    compile_coconut_sources(proj_dir)
+                assert not warnings, warnings
+                # building it again still includes what a file that's gone was compiled to
+                os.remove(os.path.join(proj_dir, "pkg", "old.coco"))
+                with logger.collect_warnings() as warnings:
+                    compile_coconut_sources(proj_dir)
+                warning, = warnings
+                assert "old.py, which was compiled from old.coco, which doesn't exist" in str(warning), warning
+                # there's nothing to warn about if there's only compiled code, as in a source distribution
+                os.remove(os.path.join(proj_dir, "pkg", "__init__.coco"))
+                with logger.collect_warnings() as warnings:
+                    assert compile_coconut_sources(proj_dir) == []
+                assert not warnings, warnings
+                shutil.rmtree(os.path.join(proj_dir, "pkg"))
+                with logger.collect_warnings() as warnings:
+                    assert compile_coconut_sources(proj_dir) == []
+                warning, = warnings
+                assert "not compiling any Coconut code" in str(warning), warning
+
+            for config, warns in [
+                ('[project]\nrequires-python = ">=3.8, <4"\n[tool.coconut]\ntarget = "3.10"\n', True),
+                ('[project]\nname = "pkg"\n[tool.coconut]\ntarget = "3.10"\n', True),
+                ('[project]\nrequires-python = ">=3.10.1"\n[tool.coconut]\ntarget = "3.10"\n', False),
+                ('[project]\ndynamic = ["requires-python"]\n[tool.coconut]\ntarget = "3.10"\n', False),
+                ('[project]\nrequires-python = ">=3.8"\n', False),
+                ('[tool.coconut]\ntarget = "3.10"\n', False),
+            ]:
+                with using_temp_files({"pkg/__init__.coco": "", "pyproject.toml": config}) as proj_dir:
+                    if not load_project_file(proj_dir):
+                        break  # setuptools is too old to be configured in pyproject.toml
+                    with logger.collect_warnings() as warnings:
+                        compile_coconut_sources(proj_dir)
+                    assert warns == any("compiled for Python 3.10+, but it can be installed on older" in str(warning) for warning in warnings), (config, warnings)
+                    assert len(warnings) == int(warns), warnings
 
     def test_build_meta(self):
         proj_dir = tempfile.mkdtemp()
@@ -8863,12 +9210,14 @@ except SyntaxError as err:
             files = {
                 "pyproject.toml": (
                     '[build-system]\nrequires = ["setuptools>=61", "coconut"]\nbuild-backend = "coconut.build_meta"\n\n'
-                    + '[project]\nname = "bm-pkg"\nversion = "0.1.0"\n\n'
+                    # (with a version that setuptools gets from the compiled code)
+                    + '[project]\nname = "bm-pkg"\ndynamic = ["version"]\n\n'
+                    + '[tool.setuptools.dynamic]\nversion = {attr = "bm_pkg.__version__"}\n\n'
                     + '[tool.coconut]\nstrict = true\n'
                 ),
                 os.path.join(".hidden_pkg", "__init__.coco"): "x = 1\n",
                 os.path.join("src", "bm_mod.coco"): 'def helper() = "helper"\n',
-                os.path.join("src", "bm_pkg", "__init__.coco"): "from bm_pkg.core import double, first\n__all__ = ['double', 'first']\n",
+                os.path.join("src", "bm_pkg", "__init__.coco"): "from bm_pkg.core import double, first\n__all__ = ['double', 'first']\n__version__ = '0.1.0'\n",
                 os.path.join("src", "bm_pkg", "core.coco"): "def double(x) = x |> (.*2)\nmatch def first([x] + _) = x\n",
             }
             for path, contents in files.items():
@@ -8896,6 +9245,9 @@ except SyntaxError as err:
             def build(hook):
                 call(build_cmd(hook), cwd=proj_dir, check_errors=False, stderr_first=True, assert_output="built ")
 
+            # (which is the first thing that building a source distribution runs)
+            call([sys.executable, "-c", "import coconut.build_meta; print('requires', coconut.build_meta.get_requires_for_build_sdist())"], cwd=proj_dir, check_errors=False)
+            assert os.path.isfile(os.path.join(pkg_dir, "__init__.py"))
             build("build_sdist")
             compiled_files = ("bm_mod.py", os.path.join("bm_pkg", "__init__.py"), os.path.join("bm_pkg", "core.py"), os.path.join("bm_pkg", "__coconut__.py"))
             for compiled in compiled_files:
@@ -9083,7 +9435,9 @@ def run(cell):
     result = shell.run_cell(cell)
     err = result.error_before_exec or result.error_in_exec
     print("[" + ("ok" if err is None else type(err).__name__) + "]")
+run("count = 'my count'")
 run("%load_ext coconut")
+run("%coconut count |> print")
 run("%coconut x = 5 |> (.+1)")
 run("x += 1")
 run("%%coconut --strict\nf = lambda x: x")
@@ -9094,11 +9448,33 @@ run("%%coconut\nx |> print\nx |> (./0)")
 run("%coconut x")
 """], color=False)
             results = re.findall(r"^\[(\w+)\]$", stdout, re.M)
-            expected = ["ok", "ok", "ok", "CoconutStyleError", "ok", "UsageError", "CoconutParseError", "ZeroDivisionError", "ok"]
+            expected = ["ok", "ok", "ok", "ok", "ok", "CoconutStyleError", "ok", "UsageError", "CoconutParseError", "ZeroDivisionError", "ok"]
             assert results == expected, (results, stdout, stderr)
             assert stdout.count("expected an expression after") == 1, (stdout, stderr)
             assert stdout.count("ZeroDivisionError: ") == 1, (stdout, stderr)
             assert "\n7\n" in stdout and "not run" not in stdout, (stdout, stderr)
+            # (Coconut's built-ins don't replace the user's variables)
+            assert "\nmy count\n" in stdout, (stdout, stderr)
+
+        def test_embed_variables(self):
+            # Coconut's built-ins shouldn't replace the variables of what it's embedded in, or be added to them
+            call_python(
+                ["-c", "\n".join((
+                    "from coconut.icoconut.embed import CoconutShellEmbed",
+                    "def interact(self, *args, **kwargs):",
+                    "    assert self.user_ns['count'] == 1 and self.user_ns['data'] == 2, self.user_ns",
+                    "    assert self.user_ns['scan'].__module__.endswith('__coconut__'), self.user_ns",
+                    "    self.user_ns['count'] += 1",
+                    "CoconutShellEmbed.interact = interact",
+                    "import coconut",
+                    "count, data = 1, 2",
+                    "coconut.embed()",
+                    "assert count == 2 and data == 2 and 'scan' not in globals()",
+                    "print('<success>')",
+                ))],
+                assert_output=True,
+                assert_output_only_at_end=False,
+            )
 
         def test_kernel_run_cell_kwargs(self):
             # newer ipykernels pass extra kwargs (cell_id, cell_meta) that older IPythons don't accept (#908)
