@@ -5660,9 +5660,9 @@ else:
 
     def compiled_annotation_source(self, annotation):
         """Get the Python source of the given compiled annotation (which might have been wrapped in a string)."""
-        # (without any code that has to go before it, e.g. for &:)
-        source, _, _ = self.reformat_without_adding_code_before(annotation.strip(), ignore_errors=True)
-        source = source.strip()
+        # (without making any of the code that has to go before it, e.g. for &:, or for statement lambdas, whose own annotations'
+        #  sources would then each be found twice as many times at every level that they're nested)
+        source = self.reformat(annotation.strip(), ignore_errors=True, ignore_names=tuple(self.add_code_before)).strip()
         # below 3.7 (where there's no from __future__ import annotations) we wrap all function annotations in strings
         if self.target_info < (3, 7) and not self.no_wrap:
             try:

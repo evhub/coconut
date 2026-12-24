@@ -2794,27 +2794,33 @@ class CompAhead(ScannedToken):
     parse that as a comprehension is what gets the furthest. With only, it only matches where nothing else can be what's in them (nor could anything else be parsed any further
     than the for): where there's no comma, semicolon, or = before the for (all of which could still be part of a lambda) and
     it doesn't start with a ** (unless in_dict). With dict_comp, it only matches where it could be a dictionary comprehension:
-    where there's a colon before the for or it starts with a **.
+    where there's a colon before the for that isn't a lambda's or in a := or it starts with a **. With only_dict_comp, it only
+    matches where nothing but a dictionary comprehension could be parsed any further than the colon: where there's such a colon
+    and none of the above or := before the for and it doesn't start with a *.
 
     Every bracket could be the start of many different things, most of which start with an expression, which has to be parsed
     again for each comprehension that it could be in (see Wrap.parse_wrapped), so, without finding out first which of them
     it can be, brackets in brackets would take exponentially long to parse."""
     # (compiled code, unlike source code when it's parsed, can have strings in it)
-    token_regex = lazy_regex(r"[()\[\]{},;:\n]|(?<![=!<>:])=(?![=>])|(?<![\\\w])(?:for|async|match)\b|'(?:[^'\\\n]|\\.)*'|\"(?:[^\"\\\n]|\\.)*\"", re.U)
+    token_regex = lazy_regex(r":=|[()\[\]{},;:\n]|(?<![=!<>:])=(?![=>])|(?<![\\\w])(?:for|async|match|lambda)\b|'(?:[^'\\\n]|\\.)*'|\"(?:[^\"\\\n]|\\.)*\"", re.U)
     dubstar_regex = lazy_regex(r"[ \t\f]*(?:\*\*|\u2191)", re.U)
+    star_regex = lazy_regex(r"[ \t\f]*\*(?!\*)")
 
-    def __init__(self, incomplete=False, only=False, in_dict=False, dict_comp=False):
+    def __init__(self, incomplete=False, only=False, in_dict=False, dict_comp=False, only_dict_comp=False):
         super(CompAhead, self).__init__("comprehension")
         self.incomplete = incomplete
         self.only = only
         self.in_dict = in_dict
         self.dict_comp = dict_comp
+        self.only_dict_comp = only_dict_comp
 
     def find_end(self, instring, loc):
         """Get (loc if there is such a for in the brackets that loc is in else None, how far in instring that depended on)."""
         starts_with_dubstar = self.dubstar_regex.match(instring, loc) is not None
         could_be_other = starts_with_dubstar and not self.in_dict
-        could_be_dict_comp = starts_with_dubstar
+        dict_comp_colon = False
+        walrus = False
+        open_lambdas = 0
         depth = 0
         for match in self.token_regex.finditer(instring, loc):
             token = match.group()
@@ -2828,10 +2834,21 @@ class CompAhead(ScannedToken):
                 return None, match.end()
             elif depth == 0:
                 if token == "for" or self.incomplete and token in ("async", "match") and instring[loc:match.start()].strip():
-                    matches = not (self.only and could_be_other or self.dict_comp and not could_be_dict_comp)
+                    matches = not (
+                        self.only and could_be_other
+                        or self.dict_comp and not (dict_comp_colon or starts_with_dubstar)
+                        or self.only_dict_comp and (could_be_other or walrus or not dict_comp_colon or self.star_regex.match(instring, loc))
+                    )
                     return (loc if matches else None), match.end()
+                elif token == "lambda":
+                    open_lambdas += 1
+                elif token == ":=":
+                    walrus = True
                 elif token == ":":
-                    could_be_dict_comp = True
+                    if open_lambdas:
+                        open_lambdas -= 1
+                    else:
+                        dict_comp_colon = True
                 elif token in ",;=":
                     could_be_other = True
         return None, len(instring) - 1

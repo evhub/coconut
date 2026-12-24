@@ -9245,12 +9245,21 @@ def test_nested_parses() -> bool:
         "f(@ for a in b)",
         "(|@ for a in b|)",
         "f(a, *[(@) for a in b])",
+        "(@ for a in b)",
+        "{@: a for a in b}",
+        "f{@: a for a in b}",
+        "{lambda: @ for a in b}",
+        "(.m(@) for a in b)",
+        "((def (a) -> @) for a in b)",
         # statement lambdas, whose bodies could start with the target or pattern of an assignment
         "f(def (a) => [@ for b in c])",
         "f(def (a) -> (b -> @))",
         "f(def (a) => b = 1; (c => @))",
         "f(def (a) -> [b] = (c -> @); b)",
         "f(def (a) -> int => @)",
+        # statement lambdas in the type annotations of others
+        "(def (a: @) -> a)",
+        "(def (a: (@ for a in b)) -> a)",
         # brackets that aren't comprehensions, but which are in one
         "([(@)])",
         "f(@)",

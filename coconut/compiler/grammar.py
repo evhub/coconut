@@ -1616,6 +1616,7 @@ class Grammar(object):
         only_comp_ahead = for_in_line + CompAhead(only=True)
         only_comp_in_dict_ahead = for_in_line + CompAhead(only=True, in_dict=True)
         dict_comp_ahead = comp_in_line + CompAhead(incomplete=True, dict_comp=True)
+        only_dict_comp_ahead = comp_in_line + CompAhead(incomplete=True, only_dict_comp=True)
 
         typedef = Forward()
         typedef_default = Forward()
@@ -1992,15 +1993,11 @@ class Grammar(object):
             # everything here must end with rparen
             rparen,
             ~only_comp_ahead + testlist_star_namedexpr + rparen,
-            (
-                comprehension_expr + rparen
-                # (this can never match, but it's what gets the furthest in (x + for y in z))
-                | only_comp_ahead + test_no_infix + partialable_op + dot + rparen
-            ),
+            comprehension_expr + rparen,
             op_item + rparen,
             yield_expr + rparen,
             anon_namedtuple + rparen,
-            typedef_tuple + rparen,
+            ~only_comp_ahead + typedef_tuple + rparen,
         ))
 
         list_expr = Forward()
@@ -2059,8 +2056,13 @@ class Grammar(object):
                 | (set_star_expr + FollowedBy(rbrace))("testlist_star_expr")
             )
         )
-        set_literal_ref = lbrace.suppress() + setmaker + rbrace.suppress()
-        set_letter_literal_ref = combine(set_letter + lbrace.suppress()) + Optional(setmaker) + rbrace.suppress()
+        # (for after a brace that could also be that of a dictionary)
+        not_dict_setmaker = ~only_dict_comp_ahead + setmaker
+        set_literal_ref = lbrace.suppress() + not_dict_setmaker + rbrace.suppress()
+        set_letter_literal_ref = (
+            combine(set_f + lbrace.suppress()) + Optional(not_dict_setmaker)
+            | combine((set_fs | set_s | set_m) + lbrace.suppress()) + Optional(setmaker)
+        ) + rbrace.suppress()
         # (the letter has to come right before the {, since otherwise it's implicit function application)
         dict_letter_literal_ref = combine(dict_letter + FollowedBy(lbrace)) + (dict_literal | dict_comp)
 
@@ -2209,7 +2211,7 @@ class Grammar(object):
         implicit_partial_chain = Forward()
 
         # (in pipes, these are applied directly, like unparenthesized ones; see pipe_handle)
-        paren_implicit_partial_chain_tokens = lparen.suppress() + implicit_partial_chain_tokens + rparen.suppress()
+        paren_implicit_partial_chain_tokens = lparen.suppress() + ~only_comp_ahead + implicit_partial_chain_tokens + rparen.suppress()
 
         implicit_partial_atom = (
             implicit_partial_chain
@@ -2721,7 +2723,7 @@ class Grammar(object):
         typedef_callable_params = Optional(Group(
             labeled_group(maybeparens(lparen, ellipsis_tokens, rparen), "ellipsis")
             # (in types like ()? and (int)[], the parentheses are only the start of the one parameter's type)
-            | lparen.suppress() + Optional(tokenlist(typedef_callable_arg, comma)) + rparen.suppress() + FollowedBy(arrow)
+            | lparen.suppress() + ~only_comp_ahead + Optional(tokenlist(typedef_callable_arg, comma)) + rparen.suppress() + FollowedBy(arrow)
             | labeled_group(negable_atom_item, "arg")
         ))
         unsafe_typedef_callable = Forward()
@@ -2889,7 +2891,11 @@ class Grammar(object):
             + comp_it_item
         ) + Optional(comp_iter, default="")
         # (these have to be one item, and thus one parsing context, so that what comes before the for isn't parsed twice)
-        normal_comp_expr_ref = namedexpr_test + (first_comp_for | match_comp_for)
+        normal_comp_expr_ref = (
+            namedexpr_test + (first_comp_for | match_comp_for)
+            # (this can never match, but it's what gets the furthest in (x + for y in z))
+            | only_comp_ahead + test_no_infix + partialable_op + dot + rparen
+        )
         # PEP 798 iterable unpacking in comprehensions
         unpack_comp_expr = Forward()
         unpack_comp_expr_ref = star.suppress() + unpack_comp_item + (comp_for | match_comp_for)
