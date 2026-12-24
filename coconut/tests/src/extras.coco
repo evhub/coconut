@@ -3441,7 +3441,7 @@ found undefined name 'न\u094dx' (use explicit '\\न\u094dx' syntax to bypass)
     assert parse("def f(x) = x\ndef g(x):\n    def f(y) = y\n    return f(x)\nprint(f, g)\n")
     assert parse("operator <+>\nmatch def (x) <+> (0) = x\naddpattern def (x) <+> (y) = y\nprint((<+>))\n")
     #  (which is shown as it was written, even without spaces around it)
-    assert "match def x<+>(0) = x" in parse("operator <+>\nmatch def x<+>(0) = x\n")
+    assert "'match def x<+>(0)'" in parse("operator <+>\nmatch def x<+>(0) = x\n")
     assert parse("def f(0) = 1\n@addpattern(f)\ndef f(n) = n\nprint(f)\n")
     # (but a later def can't replace one, nor can a class, data type, or type alias come after one)
     pure_redef_msg = "(all variable reassignment is prohibited in --pure mode, so a later definition of a name can only add to it, with 'addpattern def', '@overload', or a property's '.setter', '.getter', or '.deleter'"
@@ -10958,6 +10958,9 @@ def test_formatter() -> bool:
         ("def f([x] + xs) = xs |> g |> h\n", "def f([x] + xs) = (\n    xs\n    |> g\n    |> h\n)\n"),
         ("addpattern def f(int(x)) -> int = x |> g |> h\n", "addpattern def f(int(x)) -> int = (\n    x\n    |> g\n    |> h\n)\n"),
         ("ys = xs |> map$(def ([a]) => a) |> list\n", "ys = (\n    xs\n    |> map$(def ([a]) => a)\n    |> list\n)\n"),
+        #  (and the parameters get split too if they don't fit on the line that's left)
+        ("def f(first_parameter: int, second_parameter: str, third_parameter: list[int], fourth_parameter=None) = first_parameter |> g |> h\n", "def f(\n    first_parameter: int,\n    second_parameter: str,\n    third_parameter: list[int],\n    fourth_parameter=None,\n) = (\n    first_parameter\n    |> g\n    |> h\n)\n"),
+        ('match def f({"first_key": int(first)}, {"second_key": str(second)}, third_parameter=None) = g(\n    first,\n    second,\n)\n', 'match def f(\n    {"first_key": int(first)},\n    {"second_key": str(second)},\n    third_parameter=None,\n) = g(\n    first,\n    second,\n)\n'),
         ("return xs |> starmap$(match def (a, _) => a) |> list\n", "return (\n    xs\n    |> starmap$(match def (a, _) => a)\n    |> list\n)\n"),
         #  (but not ones with only one pipe, ones that are part of a bigger expression or statement, ones with comments
         #   that apply to their line, or ones that use other pattern matching, which shows the line it's on in its errors)

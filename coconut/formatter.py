@@ -1879,6 +1879,12 @@ class LineWrapper(object):
                     whole_body = prev.kind == OPEN and bool(next_tokens) and next_tokens[0].kind == CLOSE
                     trailing_comma = whole_body and self.can_have_trailing_comma([prev] + tokens + next_tokens, 0, len(tokens) + 1)
                     self.add_candidate(i, lambda tokens, indent: self.continuation_lines(tokens, indent, whole_body, trailing_comma))
+                elif k == 0 and tokens and self.too_long(line):
+                    # (a definition with something else on several lines, as in def f(x, y) = ( before a split pipeline)
+                    for start, end in self.bracket_pairs(tokens):
+                        if self.splits_params(tokens, start, end):
+                            self.add_candidate(i, lambda tokens, indent: self.bracket_lines(tokens, start, end, indent, explode=True))
+                            break
                 if tokens:
                     prev = tokens[-1]
                 for tok in line.tokens:
