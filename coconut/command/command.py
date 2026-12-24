@@ -2131,6 +2131,8 @@ class Command(object):
         interrupted = [False]  # in list to allow modification
         # what's being compiled now
         compiling = set()
+        # the files whose last compile failed
+        failed = set()
         # (compiled path, callback) for what has been compiled but still has to be type checked, which the main thread does
         compiled = queue.Queue()
         # (without --jobs, the thread that calls recompile does the compiling, and the callbacks from type checking call it too)
@@ -2149,6 +2151,7 @@ class Command(object):
             def error_callback(err):
                 if isinstance(err, KeyboardInterrupt):
                     interrupted[0] = True
+                failed.add(path)
                 finish()
             path = fixpath(path)
             src = kwargs.pop("source")
@@ -2163,16 +2166,20 @@ class Command(object):
                         dirpath = os.path.dirname(path)
                         writedir = os.path.join(dest, os.path.relpath(dirpath, src))
 
-                    def inner_callback(path):
+                    # (undoing a mistake can make a file the same as when it was last compiled, so say that its error is gone)
+                    show_unchanged = path in failed
+
+                    def inner_callback(destpath):
+                        failed.discard(path)
                         if self.type_checking:
-                            compiled.put((path, callback))
+                            compiled.put((destpath, callback))
                             compiling.discard(job)
                         else:
                             finish()
                     self.compile_path(
                         path,
                         writedir,
-                        show_unchanged=False,
+                        show_unchanged=show_unchanged,
                         handling_exceptions_kwargs=dict(error_callback=error_callback),
                         callback=inner_callback,
                         source_dir=src if os.path.isdir(src) else None,

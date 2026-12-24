@@ -7656,7 +7656,15 @@ print("<success>")
                     write(new_coco, "new")
                     watch.wait_for("a new file to be compiled", lambda: compiled(new_py, "new"))
 
-                    watch.stop()
+                    # (undoing a mistake shows that the file is fine again, even though it's already been compiled like that)
+                    with univ_open(new_coco, "w") as opened:
+                        opened.write("print((\n")
+                    watch.wait_for("an error", lambda: "unclosed open '('" in watch.read_log())
+                    assert "Left unchanged" not in watch.read_log(), watch.read_log()
+                    write(new_coco, "new")
+                    watch.wait_for("the file to be fine again", lambda: "Left unchanged" in watch.read_log())
+
+                    watch.stop(retcode=1)
 
                 call_python([main_py], assert_output="THIRD", convert_to_import=False)
                 call_python([new_py], assert_output="NEW", convert_to_import=False)
