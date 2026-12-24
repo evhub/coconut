@@ -4177,8 +4177,9 @@ def final_indentation_level(code):
     return level
 
 
-def strip_comments_and_join_lines(code, join_lines=True):
-    """Remove comments and line breaks outside of strings from the given expression.
+def strip_comments_and_join_lines(code, join_lines=True, comments=None):
+    """Remove comments and line breaks outside of strings from the given expression. If comments is a list, adds the text of the
+    comments (without the #) to it.
 
     Inside f-string replacement fields (as inside brackets), line breaks and comments
     are insignificant (PEP 701), so this gives an equivalent single-line expression.
@@ -4190,8 +4191,11 @@ def strip_comments_and_join_lines(code, join_lines=True):
         c = code[i]
         if quote is None:
             if c == "#":
+                comment_start = i + 1
                 while i < len(code) and code[i] != "\n":
                     i += 1
+                if comments is not None:
+                    comments.append(code[comment_start:i].rstrip())
             elif join_lines and c == "\\" and code[i + 1:i + 2] == "\n":
                 out.append(" ")
                 i += 2

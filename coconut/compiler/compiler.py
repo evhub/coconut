@@ -1120,6 +1120,8 @@ class Compiler(Grammar, CompilerSettings):
         BracketRegions.by_text.clear()
         # which expression of which f-string is being compiled, if any (since locations in it are relative to its start)
         self.f_str_expr_key = None
+        # the text of the comments in the replacement fields of f-strings that that's in
+        self.f_str_expr_comments = []
         self.err_lines_cache = None
         self.indchar = None
         self.comments = defaultdict(dictset)
@@ -1337,6 +1339,7 @@ class Compiler(Grammar, CompilerSettings):
         outer_scope = self.current_parsing_context("scope")
         parsing_context = self.parsing_context
         old_f_str_expr_key = self.f_str_expr_key
+        f_str_expr_comments = self.f_str_expr_comments
         if f_str_expr_key is None:
             self.parsing_context = defaultdict(list)
             # (assignment expressions in f-strings also assign to the variables of where statements and of the scopes they're in)
@@ -1372,6 +1375,7 @@ class Compiler(Grammar, CompilerSettings):
             self.annotation_subscript_locs = annotation_subscript_locs
             self.parsing_context = parsing_context
             self.f_str_expr_key = old_f_str_expr_key
+            self.f_str_expr_comments = f_str_expr_comments
 
     @contextmanager
     def disable_checks(self):
@@ -2182,7 +2186,7 @@ class Compiler(Grammar, CompilerSettings):
             #  directly in the line (including after any brackets that loc is in, which is where comments in them are)
             line_end = original.find("\n", loc)
             comment_markers = self.comment_marker_regex.findall(original[original.rfind("\n", 0, loc) + 1:len(original) if line_end == -1 else line_end])
-        return self.reformat(" ".join(comment_markers), ignore_errors=True)
+        return " ".join([self.reformat(" ".join(comment_markers), ignore_errors=True)] + ["#" + comment for comment in self.f_str_expr_comments])
 
     def has_noqa_comment(self, original, loc):
         """Check if the given location has a NOQA comment."""
@@ -3098,8 +3102,16 @@ class Compiler(Grammar, CompilerSettings):
         Returns (the expression after pre-processing, the compiled expression before post-processing, whether it uses anything
         whose code gets added before the statement that uses it)."""
         # (line breaks and comments are allowed in replacement fields (PEP 701))
+        comments = []
         if "\n" in co_expr or "#" in co_expr:
-            co_expr = strip_comments_and_join_lines(co_expr)
+            co_expr = strip_comments_and_join_lines(co_expr, comments=comments)
+        # (as in brackets, comments for other tools go on the line of compiled code that the f-string is on, except for what would be
+        #  a type comment for the whole statement there)
+        outer_original, outer_loc = outer_text(original, loc)
+        outer_comments = self.comments[self.adjust(lineno(outer_loc, outer_original))]
+        for comment in comments:
+            if statement_comment_regex.search(comment) and (not type_comment_start_regex.match("#" + comment) or self.type_ignore_regex.search(comment)):
+                outer_comments.add(self.wrap_comment(comment))
         # (as are yield expressions that aren't in parentheses)
         if self.yield_start_regex.match(co_expr):
             co_expr = "(" + co_expr + ")"
@@ -3109,6 +3121,7 @@ class Compiler(Grammar, CompilerSettings):
             ln=self.source_ln(original, loc) if self.outer_ln is None else self.outer_ln,
             f_str_expr_key=(self.loc_in_context(loc), expr_ind),
         ):
+            self.f_str_expr_comments = self.f_str_expr_comments + comments
             self.streamline(parser, co_expr, inner=True)
             pre_procd = self.pre(co_expr, strip=True)
             inner_original = ComputationNode.override_original = InnerText(pre_procd, original, loc)

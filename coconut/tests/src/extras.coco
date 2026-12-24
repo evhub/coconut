@@ -10314,12 +10314,29 @@ x = [  #2
         ("x = 1\nprint(f'{x::>3}{x::{x}}{([x] :: [x]) |> list}')\n", []),
         ("x = 1\nprint(f'{[x] :: [x]}')\n", [("found '::' after '[x]' in f-string, where the first ':' starts the format specification, as in Python (put the whole expression in parentheses", 2)]),
         ("x = 1\nprint(f'{[x] :: [x]}')  # NOQA\n", []),
+        # (and so are comments in it, which can also suppress what only gets reported once everything has been parsed)
+        ("print(f'{\n    undefined  # NOQA\n}')\n", []),
+        ("print(f'{\n    (def () -> undefined)()  # NOQA: undefined for now\n}')\nprint(f'{\n    undefined2  # comment\n}')\n", [("found undefined name 'undefined2'", 4)]),
     ):
         with collect_warnings() as collected:
             parse(source, "block")
         assert len(collected) == len(warnings), (source, collected)
         for warning, (message, ln) in zip(collected, warnings):
             assert message in str(warning) and f"(line {ln})" in str(warning), (source, warning)
+    setup(line_numbers=False, target="sys", strict=True)
+    strings_in_f_str = "x = f'''{\n    \"a\" \"b\""
+    assert_raises(-> parse(strings_in_f_str + "\n}'''\n", "block"), CoconutStyleError, err_has="implicit string concatenation")
+    assert parse(strings_in_f_str + "  # NOQA\n}'''\n", "block").endswith("  # NOQA\n")
+    setup(line_numbers=False, target="sys")
+    # (which other tools need on the line that the compiled f-string is on)
+    assert "}'  # type: ignore[arg-type]  # pyright: ignore, for now\n" in parse("""f = y = 1
+x = f'{
+    f(1)  # type: ignore[arg-type]
+    + 1  # type: int
+} {
+    y  # pyright: ignore, for now
+}'
+""", "block")
     assert_raises(-> parse("x = (\n    1,\n    f'{(def (a) -> (b = a; b))(1)}',\n)\n"), CoconutSyntaxError, err_has=[
         "parsing failed for format string expression: (def (a) -> (b = a; b))(1) (';' separates statements, so it can't go inside parentheses)",
         "(line 3)",
