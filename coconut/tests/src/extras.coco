@@ -10673,6 +10673,11 @@ def test_formatter() -> bool:
         ("x = f{}\ny = f{1}\n", "x = fs{}\ny = f{1}\n"),
         ("f(a, ... = x)\n", "f(a, x=)\n"),
         ("match [=x, 1] in y: pass\n", "match [==x, 1] in y: pass\n"),
+        ("match a, =b = c\nmatch =d in e: pass\nx, = y\nmatch = z\n", "match a, ==b = c\nmatch ==d in e: pass\nx, = y\nmatch = z\n"),
+        (
+            "y = match x:\n    case =a: 1\n    case b, =c = match b:\n        case f(d=1): 2\n        case _ = 3\n    else: 4\n",
+            "y = match x:\n    case ==a = 1\n    case b, ==c = match b:\n        case f(d=1) = 2\n        case _ = 3\n    case _ = 4\n",
+        ),
         ("def f[T <= int, U: str, V: (int, str)](x: T) = x\n", "def f[T <: int, U <: str, V: (int, str)](x: T) = x\n"),
         ("case x:\n    match 1:\n        y = 1\nelse:\n    y = 3\n", "match x:\n    case 1:\n        y = 1\nelse:\n    y = 3\n"),
         ("match a:\n    case 1:\n        match b:\n            case 2:\n                pass\n", "match a:\n    case 1:\n        match b:\n            case 2:\n                pass\n"),

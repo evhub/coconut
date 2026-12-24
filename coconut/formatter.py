@@ -2524,8 +2524,10 @@ def deprecated_syntax_fixes(tokens):
     (token index, new whitespace before the token or None to keep it, new text)."""
     fixes = []
     meaningful = [i for i, tok in enumerate(tokens) if tok.kind not in (NEWLINE, COMMENT)]
+    depth = 0
     for n, i in enumerate(meaningful):
         tok = tokens[i]
+        depth += (tok.kind == OPEN) - (tok.kind == CLOSE)
         prev = tokens[meaningful[n - 1]] if n > 0 else None
         nxt = tokens[meaningful[n + 1]] if n + 1 < len(meaningful) else None
         nxt2 = tokens[meaningful[n + 2]] if n + 2 < len(meaningful) else None
@@ -2551,12 +2553,10 @@ def deprecated_syntax_fixes(tokens):
         # =x as an equality pattern -> ==x
         elif (
             tok.kind == OP and tok.text == "="
-            and prev is not None and (
-                prev.kind in (OPEN, COMMA, COLON)
-                or prev.kind == NAME and prev.text in pattern_soft_keywords
-                or prev.kind == KEYWORD and prev.text in ("and", "or")
-                or prev.kind == OP and prev.text == "|"
-            )
+            and prev is not None and can_come_before_pattern(prev)
+            # (not the = of an assignment to a name like match, of 'x, = y', or of a keyword argument like match=y)
+            and not (depth == 0 and (prev.kind == COMMA or prev.text in pattern_soft_keywords) and ends_with_value(tokens, i))
+            and not (depth > 0 and prev.text in pattern_soft_keywords and tokens[meaningful[n - 2]].kind in (OPEN, COMMA))
         ):
             fixes.append([(i, None, "==")])
 
@@ -2621,6 +2621,34 @@ def deprecated_syntax_fixes(tokens):
 
     fixes += match_expr_fixes(tokens, lines)
     return fixes
+
+
+def can_come_before_pattern(tok):
+    """Whether an = after tok can be the start of an equality pattern."""
+    return (
+        tok.kind in (OPEN, COMMA, COLON)
+        or tok.kind == NAME and tok.text in pattern_soft_keywords
+        or tok.kind == KEYWORD and tok.text in ("and", "or")
+        or tok.kind == OP and tok.text == "|"
+    )
+
+
+def ends_with_value(tokens, i):
+    """Whether the = at tokens[i], outside of any brackets, is certainly that of an assignment, as in 'x, = y' or
+    'match = y', since a pattern in a statement always has an =, in, or : after it."""
+    depth = 0
+    for k in range(i + 1, len(tokens)):
+        tok = tokens[k]
+        if tok.kind == OPEN:
+            depth += 1
+        elif tok.kind == CLOSE:
+            depth -= 1
+        elif depth == 0:
+            if tok.kind == NEWLINE and tokens[k - 1].kind != BACKSLASH:
+                break
+            if tok.kind == COLON or tok.text in ("=", "in"):
+                return False
+    return True
 
 
 def top_level_index(tokens, start, end, kind, text=None):
@@ -2740,7 +2768,11 @@ def match_expr_fixes(tokens, lines):
             tok = tokens[child_first]
             if tok.kind == NAME and tok.text == "case":
                 colon = top_level_index(tokens, child_first + 1, child_last, COLON)
-                if colon is not None:
+                # (not the : of a match expression that's the result, as in 'case <pattern> = match <value>:')
+                if colon is not None and all(
+                    can_come_before_pattern(tokens[child_first + i - 1])
+                    for i in LineWrapper.top_level_indices(tokens[child_first:colon], lambda tok: tok.text == "=")
+                ):
                     fixes.append([(colon, " ", "=")])
             elif tok.kind == KEYWORD and tok.text == "else" and child_first < child_last and tokens[child_first + 1].kind == COLON:
                 fixes.append([(child_first, None, "case _"), (child_first + 1, " ", "=")])
