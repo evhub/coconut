@@ -3563,7 +3563,8 @@ class Compiler(Grammar, CompilerSettings):
         around it, as in 'f . g' (function composition in Haskell, but attribute access here), and '++' between two
         expressions, as in 'xs ++ ys' (concatenation in Haskell, but '+' followed by unary '+' here), and '<-' between
         two names, as in '[x * 2 | x <- xs]' (iteration in Haskell, but '<' followed by unary '-' here), and Haskell's
-        operator sections '(+ 1)' and '(* 2)'. Also warn on what looks like an operator section for 'matches'."""
+        operator sections '(+ 1)' and '(* 2)', and its 'f $ x' (a partial application of f that's called with x here). Also warn on
+        what looks like an operator section for 'matches', and on 'if x => 2:', whose condition is a lambda."""
         # (looking for just the operators first is much faster than looking for what's around them too)
         for spaced_dot_match in self.spaced_dot_regex.finditer(original) if re.search(r"[ \t]\.[ \t]", original) else ():
             first, second = spaced_dot_match.group(1), spaced_dot_match.group(3)
@@ -3623,9 +3624,53 @@ class Compiler(Grammar, CompilerSettings):
                 endpoint=unary_section_match.end(),
                 suggestion=(unary_section_match.group(0), "(. " + op + " " + operand + ")"),
             )
+        for dollar_match in self.spaced_partial_regex.finditer(original) if re.search(r"[ \t]\$[ \t]", original) else ():
+            func, arg = dollar_match.group(1), dollar_match.group(3)
+            if func in all_keywords or arg in all_keywords:
+                continue
+            dollar_loc = dollar_match.start(2) + dollar_match.group(2).index("$")
+            func, arg = func if func[0] not in ")]}" else "f", arg or "x"
+            self.strict_err_or_warn(
+                (
+                    "found '$' with spaces around it, which is partial application, as in '{func}$', rather than a call (to call '{func}' with"
+                    + " what comes after it, use '<|', as in '{func} <| {arg}', or, for a partial, use '{func}$({arg})')"
+                ).format(func=func, arg=arg),
+                original,
+                dollar_loc,
+                noqa_able=True,
+                endpoint=dollar_loc + 1,
+                suggestion=("$", "<|"),
+            )
+        for condition_match in self.lambda_condition_regex.finditer(original) if "=>" in original else ():
+            param, arrow, body = condition_match.groups()
+            self.strict_err_or_warn(
+                (
+                    "found the lambda '{param} => {body}' as a condition, which is always true (to check whether '{param}' is greater than or equal to"
+                    + " '{body}', use '>=')"
+                ).format(param=param, body=body),
+                original,
+                condition_match.start(1),
+                noqa_able=True,
+                endpoint=condition_match.end(3),
+                suggestion=(param + arrow + body, param + arrow.replace("=>", ">=") + body),
+            )
+        assigned_locs = set()
+        for left_arrow_match in self.left_arrow_assign_regex.finditer(original) if "<-" in original else ():
+            name = left_arrow_match.group(1)
+            if name not in all_keywords:
+                arrow_loc = left_arrow_match.start(2) + left_arrow_match.group(2).index("<-")
+                assigned_locs.add(arrow_loc)
+                self.strict_err_or_warn(
+                    "found '<-', which is '<' followed by unary '-', as in '{name} < -...' (to assign to '{name}', use '=', as in '{name} = ...')".format(name=name),
+                    original,
+                    arrow_loc,
+                    noqa_able=True,
+                    endpoint=arrow_loc + 2,
+                    suggestion=("<-", "="),
+                )
         for left_arrow_match in self.left_arrow_regex.finditer(original) if "<-" in original else ():
             first, second = left_arrow_match.group(1), left_arrow_match.group(3)
-            if first in all_keywords or second in all_keywords:
+            if first in all_keywords or second in all_keywords or left_arrow_match.start(2) + left_arrow_match.group(2).index("<-") in assigned_locs:
                 continue
             arrow_loc = left_arrow_match.start(2) + left_arrow_match.group(2).index("<-")
             self.strict_err_or_warn(

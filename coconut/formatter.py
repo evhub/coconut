@@ -1454,10 +1454,10 @@ class Formatter(object):
     # -------------------------------------------------------------------------------------------------------------------
 
     def keep_misread_operators(self):
-        """Leave the spacing that shows that an operator is probably another language's as it was: a '.' with spaces around it,
-        as in 'f . g', '++', as in 'xs ++ ys', and '<-', as in 'x <- xs', which mean f.g, xs + +ys, and x < -xs, and of the
-        '.' of '(. matches x)', which means (.matches x), since the compiler goes by it to warn about them (see
-        Compiler.check_other_language_operators)."""
+        """Leave the spacing that shows that an operator is probably another language's as it was: a '.' or '$' with spaces around
+        it, as in 'f . g' and 'f $ x', '++', as in 'xs ++ ys', and '<-', as in 'x <- xs', which mean f.g, (f$)(x), xs + +ys, and
+        x < -xs, and of the '.' of '(. matches x)', which means (.matches x), since the compiler goes by it to warn about them
+        (see Compiler.check_other_language_operators)."""
         for line in self.lines:
             for k in range(1, len(line.tokens) - 1):
                 prev, tok, nxt = line.tokens[k - 1:k + 2]
@@ -1468,11 +1468,15 @@ class Formatter(object):
                     continue
                 if tok.kind == DOT and tok.ws and nxt.ws and prev.kind in (NAME, CLOSE) and nxt.kind == NAME:
                     tok.sep = nxt.sep = " "
+                elif tok.text == "$" and tok.ws and nxt.ws and prev.kind in (NAME, CLOSE) and nxt.kind in (NAME, NUMBER):
+                    tok.sep = nxt.sep = " "
                 elif tok.kind == nxt.kind == OP and not nxt.ws and k + 2 < len(line.tokens):
                     operand = line.tokens[k + 2]
                     if (
                         tok.text == nxt.text == "+" and is_atom_end(prev) and operand.kind in (NAME, NUMBER, STRING, OPEN)
-                        or tok.text == "<" and nxt.text == "-" and tok.ws and operand.ws and prev.kind == operand.kind == NAME
+                        or tok.text == "<" and nxt.text == "-" and tok.ws and operand.ws and prev.kind == NAME
+                        # (before anything, if it looks like an assignment, as in 'x <- 5')
+                        and (operand.kind == NAME or k == 1 or line.tokens[k - 2].kind == SEMI)
                     ):
                         nxt.sep = ""
                         operand.sep = " " if operand.ws else ""

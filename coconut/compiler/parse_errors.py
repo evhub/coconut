@@ -3952,9 +3952,16 @@ def misread_syntax_message(original, endpoint):
     backwards_match = re.compile(r"(?<![=!<>:+*/%|&^@~.?-])=<(?![<=|.*?$:])").search(original, max(endpoint - 1, 0), endpoint + 2)
     if backwards_match:
         return ("use '<=' instead of '=<'", backwards_match.start(), ("=<", "<="))
+    #  (or as '=>', which makes a lambda)
+    if stripped_after.startswith("=>") and re.search(r"(?<![\w.])if[ \t]+[^\W\d][\w.]*\Z", stripped_before, re.U):
+        return ("'=>' makes a lambda, which can't be a condition here (to check whether something is greater than or equal to something else, use '>=')", after_loc)
     # Haskell's 'f $ g $ x'
     spaced_partial_match = re.compile(r"[\w)\]}][ \t]+(\$)[ \t]+[^\s)\]},]", re.U).search(original, code_start, code_start + len(code))
-    if spaced_partial_match and spaced_partial_match.start() < endpoint and re.match(r"\$(?!\w)|[ \t]*\$[ \t]", before[-1:] + after):
+    if spaced_partial_match and spaced_partial_match.start() < endpoint and (
+        re.match(r"\$(?!\w)|[ \t]*\$[ \t]", before[-1:] + after)
+        # (including before a string, which can't be an argument in implicit function application, as in 'f $ "a"')
+        or stripped_before.endswith("$") and stripped_after.startswith((strwrapper, "{"))
+    ):
         return (
             "'$' is for partial application, as in 'f$(x)' (to call a function with what comes after it, use '<|', as in 'f <| (g <| x)')",
             spaced_partial_match.start(1),
@@ -4029,7 +4036,9 @@ def misread_syntax_message(original, endpoint):
     ):
         return ("an assignment doesn't end with a ':'", code_start + assign_match.end(2))
     # a conditional expression with both kinds of syntax, as in 'x if y then z'
-    if re.match(r"then\b", stripped_after) and re.search(r"[^\s=(,\[{][ \t]+if[ \t][^,;=]*\Z", before[code_start if open_index is None else open_index + 1:], re.U):
+    if re.match(r"then\b", stripped_after) and re.search(
+        r"(?:(?<![\w.])(?!(?:" + "|".join(hard_keywords) + r")\b)\w+|[)\]}" + unwrapper + r"])[ \t]+if[ \t][^,;=]*\Z", before[code_start if open_index is None else open_index + 1:], re.U,
+    ):
         return ("use 'if cond then a else b' or 'a if cond else b'", after_loc)
     # a ':' in a value, as in Haskell's 'x = head:tail', or for a lambda, as in 'f = x: x + 1'
     value_match = re.match(

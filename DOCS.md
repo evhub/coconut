@@ -1145,7 +1145,7 @@ In Coconut v4, `??` will move down to just below `or`, as it is in Python 3.16; 
 
 ### Lambdas
 
-Coconut provides the simple, clean `=>` operator as an alternative to Python's `lambda` statements. The syntax for the `=>` operator is `(parameters) => expression` (or `parameter => expression` for one-argument lambdas). The operator has the same precedence as the old statement, which means it will often be necessary to surround the lambda in parentheses, and is right-associative.
+Coconut provides the simple, clean `=>` operator as an alternative to Python's `lambda` statements. The syntax for the `=>` operator is `(parameters) => expression` (or `parameter => expression` for one-argument lambdas). The operator has the same precedence as the old statement, which means it will often be necessary to surround the lambda in parentheses, and is right-associative. Since a function is always true, Coconut warns when a condition is just a lambda, as in `if x => 2:`, suggesting `>=`.
 
 Additionally, Coconut also supports an implicit usage of the `=>` operator of the form `(=> expression)`, which is equivalent to `((_=None) => expression)`, which allows an implicit lambda to be used both when no arguments are required, and when one argument (assigned to `_`) is required.
 
@@ -1296,7 +1296,7 @@ Additionally, some special syntax constructs are only available in pipes to enab
 * All non-starred pipes support piping into `(<name> := .)` (mirroring the syntax for [operator implicit partials](#implicit-partial-application)) to assign the piped in item to `<name>`.
 * All pipe operators support a lambda as the last argument, despite lambdas having a lower precedence. Thus, `a |> x => b |> c` is equivalent to `a |> (x => b |> c)`, not `a |> (x => b) |> c`.
 
-_Note: Since backward pipes are left-associative too, `f <| g <| x` is `(f <| g) <| x`, which calls `f` with `g` (as in `mod$ <| 5 <| 3`), unlike Haskell's `$`. To call `f` with the result of `g(x)`, use `f <| (g <| x)`, `f <.. g <| x`, or `x |> g |> f`._
+_Note: Since backward pipes are left-associative too, `f <| g <| x` is `(f <| g) <| x`, which calls `f` with `g` (as in `mod$ <| 5 <| 3`), unlike Haskell's `$`. To call `f` with the result of `g(x)`, use `f <| (g <| x)`, `f <.. g <| x`, or `x |> g |> f`. Coconut's `$` is for [partial application](#partial-application), so Coconut warns on Haskell's `f $ x`, with spaces around the `$`, suggesting `<|`._
 
 _Note: To visually spread operations across several lines, just use [parenthetical continuation](#enhanced-parenthetical-continuation)._
 
@@ -1356,7 +1356,7 @@ async def do_stuff(some_data):
 
 Coconut has three basic function composition operators: `..`, `..>`, and `<..`. Both `..` and `<..` use math-style "backwards" function composition, where the first function is called last, while `..>` uses "forwards" function composition, where the first function is called first. Forwards and backwards function composition pipes cannot be used together in the same expression (unlike normal pipes) and have a precedence directly below [the `None`-coalescing operator `??`](#none-coalescing) and above normal [pipes](#pipes) (see the [precedence table](#precedence)).
 
-Note that a single `.`, as in Haskell's `f . g`, is attribute access (`f . g` is `f.g`), so Coconut warns on a `.` with spaces around it, suggesting `..` instead (and likewise on Haskell's `++`, which is `+` followed by unary `+`, suggesting `+`, and on the `<-` of Haskell's `[x * 2 | x <- xs]`, which is `<` followed by unary `-`, suggesting `[x * 2 for x in xs]`).
+Note that a single `.`, as in Haskell's `f . g`, is attribute access (`f . g` is `f.g`), so Coconut warns on a `.` with spaces around it, suggesting `..` instead (and likewise on Haskell's `++`, which is `+` followed by unary `+`, suggesting `+`, and on the `<-` of Haskell's `[x * 2 | x <- xs]`, which is `<` followed by unary `-`, suggesting `[x * 2 for x in xs]`, or, at the start of a statement, `=`).
 
 The `..>` and `<..` function composition pipe operators also have multi-arg, keyword, and None variants as with [normal pipes](#pipes). The full list of function composition pipe operators is:
 ```
