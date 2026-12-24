@@ -10595,7 +10595,19 @@ xs = [_coconut.Annotated['t', _coconut_type_expr_0, t] for t in (int, str)]
                 assert warnings_of(code)[1] == [(func_type, "type " + func_type)], code
                 assert warnings_of(code + "  # NOQA")[0] == [], code
                 assert warnings_of(class_def.format(bases.format("type " + func_type)))[0] == [], code
-    for not_warned in ("class A(list[-> int])", "class A(list[x -> x])", "class A(dict[int, x -> x > 0])", "class A(type(() -> int))", "x = list[() -> int]"):
+    for not_warned in ("class A(list[-> int])", "class A(list[x -> x])", "class A(dict[int, x -> x > 0])", "class A(type(() -> int))", "x = list[() -> int]", "class A(list[type dict[int, int -> str]])", "class A: x = list[int -> str]", "data A(n) from list[int]: x = [int -> str]"):
+        assert warnings_of(not_warned)[0] == [], not_warned
+    # and sequence types, which are partials there
+    for full_type, seq_type, indexed in (("int[]", "int[]", "int"), ("int[][]", "int[][]", "int[]"), ("int[] | str", "int[]", "int"), ("str | int.real[]", "int.real[]", "int.real")):
+        for bases in ("list[{}]", "object, dict[str, {}]", "list[dict[str, {}]]", "dict[{}, int]"):
+            warning = "'" + seq_type + "' is a partial that indexes '" + indexed + "' rather than a type here, since the subscripts of base classes are ordinary expressions (use a type expression, 'type " + full_type + "', for the type of a sequence) (add '# NOQA' to suppress)"
+            for class_def in ("class A({})", "data A(x) from {}"):
+                code = class_def.format(bases.format(full_type))
+                assert warnings_of(code)[0] == [warning], code
+                assert warnings_of(code)[1] == [(full_type, "type " + full_type)], code
+                assert warnings_of(code + "  # NOQA")[0] == [], code
+                assert warnings_of(class_def.format(bases.format("type " + full_type)))[0] == [], code
+    for not_warned in ("class A(list[type dict[str, int[]]])", "class A(list[int[...]])", "class A(list[int[0]])", "class A(type(int[]))", "x = list[int[]]", "class A: x = [int[]]", "class A(list[int]): x = [int[]]", "data A(n) from list[int]: x = [int[]]"):
         assert warnings_of(not_warned)[0] == [], not_warned
 
     # the names in a type expression are looked up where it is, including those of comprehensions and lambdas

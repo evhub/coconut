@@ -575,7 +575,7 @@ The style issues which will cause `--strict` to throw an error are:
 - use of `:` instead of `<:` to specify upper bounds in [Coconut's type parameter syntax](#type-parameter-syntax)
 - use of the forms of `typing` that [Coconut's type syntax](#enhanced-type-annotation) replaces (`Callable`, `Optional`, `Union`, fixed-length `Tuple`, `Sequence`, and `Iterable`) in type annotations, `type` statements, and [type expressions](#type-expressions), as in `Optional[int]` rather than `int?` (the error says what to write instead)
 - calls of the built-in `type` that look like [type expressions](#type-expressions), such as `type (+)` or `type (int)[]` (use `:type (+)` for the type, or `type(+)`, without the space, for the call)
-- lambdas that look like function types in the subscripts of base classes, as in `class T(Box[int -> str])` (use a [type expression](#type-expressions), as in `class T(Box[type int -> str])`)
+- lambdas that look like function types and [implicit partials](#implicit-partial-application) that look like sequence types in the subscripts of base classes, as in `class T(Box[int -> str])` or `class T(Box[int[]])` (use a [type expression](#type-expressions), as in `class T(Box[type int -> str])` or `class T(Box[type int[]])`)
 - ambiguous [operator implicit partials](#implicit-partial-application) whose operand binds less tightly than their operator, as in `(.%2==0)` (which means `x => x % (2==0)`; these will be a syntax error in Coconut v4)
 - unreachable code after a `return`, `raise`, `break`, or `continue` statement in the same block (other than a bare `yield` or `yield None` after a `return`, the standard way to make a function a generator)
 - `return`, `break`, or `continue` statements that exit a `finally` block, which silently swallow any exception being raised (Python 3.14 warns about these, per [PEP 765](https://peps.python.org/pep-0765/); Coconut warns about them on every target)
@@ -2471,7 +2471,7 @@ Subclassing `data` types can be done easily by inheriting from them either in an
 ```coconut
 __slots__ = ()
 ```
-which will need to be put in the subclass body before any method or attribute definitions. If you need to inherit magic methods from a base class in your `data` type, such subclassing is the recommended method, as the `data ... from ...` syntax will overwrite any magic methods in the base class with magic methods built for the new `data` type.
+which will need to be put in the subclass body before any method or attribute definitions. If you need to inherit magic methods from a base class in your `data` type, such subclassing is the recommended method: in `data ... from ...`, the `data` type's own `__eq__`, `__ne__`, `__repr__`, `__reversed__`, and pickling methods and the methods that it gets from `tuple` (`__len__`, `__iter__`, `__getitem__`, `__contains__`, `__hash__`, `count`, `index`, and `<` and the other ordering comparisons) are used instead of any that the base class defines. Other methods, such as `__add__`, `__mul__`, `__bool__`, and `__str__`, are inherited as usual.
 
 Type checkers, however, reject a `data` type that inherits from another `data` type with a different number of fields (e.g. `data Leaf(n) from Tree` where `Tree` is a `data` type with no fields), since the two `tuple` types they derive from conflict (`tuple[Any]` and `tuple[()]`). Inheriting from a normal `class` doesn't have this problem, and for an algebraic data type that type checkers understand, including [checking that matches handle every variant](#exhaustiveness-checking), use [`union`](#union).
 

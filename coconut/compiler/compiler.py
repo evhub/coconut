@@ -11438,11 +11438,24 @@ if not TYPE_CHECKING:
 
     # a compiled expression that's just a type expression (whose type is a placeholder while parsing)
     type_expr_only_regex = lazy_compile_regex(r"\s*(?:\(\s*)*_coconut\.Annotated\[[^\[\]]*\](?:\s*\))*\s*\Z")
-    # a function type from and to built-in types in the subscript of a base class (in the source)
+    # what can come before a type in the subscript of a base class (in the source, starting from the base classes, which end before
+    #  any ':' or '='), other than a type expression, which it could be part of
+    before_type_arg = r"(?:(?!\btype\b)[^()\n:=])*"
+    # a function type from and to built-in types in the subscript of a base class
     callable_type_arg_regex = lazy_compile_regex(
-        r"\s*\(?[^()\n]*\[(?:[^()\n]*,)?\s*(?P<type>(?:\((?:\s*(?:{type})\s*(?:,|(?=\))))*\s*\)|(?:{type})\b)\s*(?:->|\u2192)\s*(?:{type})\b)".format(
+        r"\s*\(?{before}\[(?:{before},)?\s*(?P<type>(?:\((?:\s*(?:{type})\s*(?:,|(?=\))))*\s*\)|(?:{type})\b)\s*(?:->|\u2192)\s*(?:{type})\b)".format(
+            before=before_type_arg,
             type="|".join(("None", "object") + self_match_types),
         ),
+    )
+    # a sequence type (possibly in a union) in the subscript of a base class, as for callable_type_arg_regex
+    sequence_type_arg_regex = lazy_compile_regex(
+        r"\s*\(?{before}\[(?:{before},)?\s*(?P<type>(?:{type}\s*\|\s*)*(?P<seq>{name}(?:\[\])+)(?:\s*\|\s*{type})*)\s*[\],]".format(
+            before=before_type_arg,
+            name=r"[^\W\d]\w*(?:\.[^\W\d]\w*)*",
+            type=r"[^\W\d]\w*(?:\.[^\W\d]\w*)*(?:\[\])*",
+        ),
+        re.U,
     )
 
     def class_bases_handle(self, original, loc, tokens):
@@ -11466,6 +11479,22 @@ if not TYPE_CHECKING:
                 endpoint=callable_type_match.end("type"),
                 noqa_able=True,
                 suggestion=(callable_type, "type " + callable_type),
+            )
+        sequence_type_match = self.sequence_type_arg_regex.match(original, loc)
+        if sequence_type_match:
+            full_type = sequence_type_match.group("type")
+            sequence_type = sequence_type_match.group("seq")
+            self.strict_err_or_warn(
+                "'{sequence_type}' is a partial that indexes '{indexed}' rather than a type here, since the subscripts of base classes are ordinary expressions (use a type expression, 'type {full_type}', for the type of a sequence)".format(
+                    sequence_type=sequence_type,
+                    indexed=sequence_type[:-len("[]")],
+                    full_type=full_type,
+                ),
+                original,
+                sequence_type_match.start("seq"),
+                endpoint=sequence_type_match.end("seq"),
+                noqa_able=True,
+                suggestion=(full_type, "type " + full_type),
             )
         return tokens
 
