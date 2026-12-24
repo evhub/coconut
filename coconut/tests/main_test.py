@@ -7123,6 +7123,51 @@ print("<success>")
         assert complete("      ", more=True) == ["  "]
         assert complete("    xs.app", more=True)[0] == "append"
 
+    def test_interpreter_values(self):
+        from coconut.command.util import Runner
+        from coconut.compiler import Compiler
+        comp = Compiler(target="sys")
+        runner = Runner(comp)
+
+        def interpret(code):
+            old_stdout, sys.stdout = sys.stdout, LoggingStringIO(sys.stdout)
+            try:
+                runner.run(comp.parse_block(code), use_eval=None)
+                return sys.stdout.getvalue()
+            finally:
+                sys.stdout = old_stdout
+
+        # expressions, including ones that compile to several statements, show their value
+        for code, value in [
+            ("(1, 'a')", "(1, 'a')"),
+            ("(1, 'a') matches (int(), str())", "True"),
+            ("[x for x in range(5) if x matches 1 or x matches 3]", "[1, 3]"),
+            ("a + 1 where:\n    a = 2", "3"),
+            ("x = 1; x + 1", "2"),
+        ]:
+            shown = interpret(code)
+            assert shown == value + "\n", (code, shown)
+        # everything else, and None, doesn't
+        for code in [
+            "x = 1",
+            "None",
+            "def f(x: int) -> int = x",
+            "match def f(1) = 1",
+            "case def f:\n    case(1) = 2",
+            "data A(x)",
+            "union B:\n    data C(x)\n    data D",
+            "class E:\n    '''a docstring'''",
+            "@property\ndef f(self) = 1",
+        ]:
+            shown = interpret(code)
+            assert not shown, (code, shown)
+        if not PY2:
+            # (as in Python's interpreter, without escapes, and with _ as the last value)
+            assert interpret("'\xe9'") == "'\xe9'\n"
+            assert interpret("_ + 'a'") == "'\xe9a'\n"
+            import builtins
+            del builtins._
+
     def test_code_interact(self):
         call(["coconut", "-s", "-c", coconut_snip, "--interact"], assert_output=True, assert_output_only_at_end=False)
 

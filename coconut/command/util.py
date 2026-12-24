@@ -20,6 +20,7 @@ from __future__ import print_function, absolute_import, unicode_literals, divisi
 from coconut.root import *  # NOQA
 
 import sys
+import ast
 import types
 import os
 import subprocess
@@ -265,42 +266,41 @@ def ignoring_compile_warnings(ignore=True):
         yield
 
 
-def compile_with_filename(code, filename, mode="exec", ignore_warnings=False):
-    """Compile the given Python code under the given filename, registering it
-    with linecache so that tracebacks can show its lines (and ignoring the warnings
-    Python's compiler gives for it, if ignore_warnings)."""
+def register_code(code, filename):
+    """Register the given Python code with linecache under the given filename, so that tracebacks can show its lines,
+    and get the filename to compile it with."""
     # (on Python 2, compile needs the filename to be a native str)
     if not isinstance(filename, py_str):
         filename = filename.encode(sys.getfilesystemencoding() or "utf-8")
     # (an mtime of None stops linecache.checkcache from clearing the entry)
     linecache.cache[filename] = (len(code), None, code.splitlines(True), filename)
-    with ignoring_compile_warnings(ignore_warnings):
-        return compile(code, filename, mode)
+    return filename
+
+
+def display_value(value):
+    """Display the value of an expression in the interpreter, as Python's interpreter does."""
+    if not PY2:
+        sys.displayhook(value)
+    # (Python 2's displayhook doesn't use Coconut's repr)
+    elif value is not None:
+        logger.print(repr(value))
 
 
 def interpret(code, in_vars, filename=None, ignore_warnings=False):
-    """Try to evaluate the given code, otherwise execute it (ignoring the warnings
-    Python's compiler gives for it, if ignore_warnings)."""
-    # only a SyntaxError from compiling the code (not one raised by running it) means it isn't an expression
-    try:
-        if filename is None:
-            with ignoring_compile_warnings(ignore_warnings):
-                eval_code = compile(code, "<string>", "eval")
-        else:
-            eval_code = compile_with_filename(code, filename, "eval", ignore_warnings)
-    except SyntaxError:
-        pass  # exec code outside of exception context
-    else:
-        result = eval(eval_code, in_vars)
-        if result is not None:
-            logger.print(ascii(result))
-        return result  # don't also exec code
-    if filename is None:
-        with ignoring_compile_warnings(ignore_warnings):
-            exec_code = compile(code, "<string>", "exec")
-    else:
-        exec_code = compile_with_filename(code, filename, ignore_warnings=ignore_warnings)
+    """Execute the given code, displaying and returning the value of the expression at the end of it, if there is one
+    (and ignoring the warnings Python's compiler gives for the code, if ignore_warnings)."""
+    filename = py_str("<string>") if filename is None else register_code(code, filename)
+    with ignoring_compile_warnings(ignore_warnings):
+        # (an expression in Coconut can compile to statements that define what an expression after them uses)
+        tree = compile(code, filename, "exec", ast.PyCF_ONLY_AST)
+        last_expr = tree.body.pop() if tree.body and isinstance(tree.body[-1], ast.Expr) else None
+        exec_code = compile(tree, filename, "exec")
+        eval_code = None if last_expr is None else compile(ast.Expression(last_expr.value), filename, "eval")
     _coconut_exec(exec_code, in_vars)
+    if eval_code is not None:
+        result = eval(eval_code, in_vars)
+        display_value(result)
+        return result
 
 
 class BrokenProcessPoolException(BaseCoconutException):
@@ -1225,7 +1225,9 @@ class Runner(object):
                     else:
                         run_code = compile(code, "<string>", "eval" if use_eval else "exec")
             else:
-                run_code = compile_with_filename(code, filename, "eval" if use_eval else "exec", ignore_compile_warnings)
+                filename = register_code(code, filename)
+                with ignoring_compile_warnings(ignore_compile_warnings):
+                    run_code = compile(code, filename, "eval" if use_eval else "exec")
             if path is None:
                 with self.using_main_module():
                     result = run_func(run_code, self.vars)
