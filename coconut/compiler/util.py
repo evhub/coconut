@@ -4066,7 +4066,11 @@ def split_trailing_indent(inputstr, max_indents=None, handle_comments=True):
         main = inputstr.rstrip()
         while main.endswith(indchars):
             main = main.rstrip(all_indchars).rstrip()
-        indents_from_end = [inputstr[len(main):]]
+        indent = inputstr[len(main):]
+        # (only comments that aren't on the first line are moved)
+        if not handle_comments or "\n" not in main:
+            return main, indent
+        indents_from_end = [indent]
         inputstr = main
     else:
         indents_from_end = []

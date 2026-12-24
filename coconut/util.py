@@ -238,7 +238,7 @@ class OperatorImportFinder(object):
             self.in_parens_of = None
         # [(from import statement, where its names start in line, whether they're in parentheses)]
         imports = [(self.in_parens_of, 0, True)] if self.in_parens_of is not None else []
-        for start_match in self.from_import_start_regex.finditer(line):
+        for start_match in self.from_import_start_regex.finditer(line) if "import" in line else ():
             names_start = start_match.end()
             imports.append(((start_match.group(1), start_match.start() == 0), names_start, line[names_start:].lstrip().startswith("(")))
         self.in_parens_of = None
@@ -287,19 +287,14 @@ def literal_lines(text, keep_newlines=False, yield_next_line_is_real=False):
     """Iterate over the literal code lines in text."""
     prev_content = None
     for line in text.splitlines(True):
-        real_line = True
-        if line.endswith("\r\n"):
+        real_line = line.endswith(("\n", "\r"))
+        if real_line:
             if not keep_newlines:
-                line = line[:-2]
-        elif line.endswith(("\n", "\r")):
-            if not keep_newlines:
-                line = line[:-1]
-        else:
-            if not yield_next_line_is_real:
-                if prev_content is None:
-                    prev_content = ""
-                prev_content += line
-            real_line = False
+                line = line[:-2] if line.endswith("\r\n") else line[:-1]
+        elif not yield_next_line_is_real:
+            if prev_content is None:
+                prev_content = ""
+            prev_content += line
         if yield_next_line_is_real:
             yield real_line, line
         elif real_line:
