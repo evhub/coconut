@@ -334,6 +334,23 @@ def test_lint_diagnostics(client, project):
         })
         remove_op, = [a for a in actions if a["title"] == "Remove unused import of operator '$$'"]
         assert apply_edits(op_text, remove_op["edit"]["changes"][op_uri]) == op_removed
+    # (and one of several imports, or one in brackets, which other lines and comments are left alone around)
+    for i, (import_text, name, removed) in enumerate((
+        ("import sys, json\njson\n", "sys", "import json\njson\n"),
+        ("import json, os.path as p  # both\njson\n", "p", "import json  # both\njson\n"),
+        ("from os import (\n    getcwd,\n    listdir,  # old\n    path,\n)\n(getcwd, path)\n", "listdir", "from os import (\n    getcwd,\n    path,\n)\n(getcwd, path)\n"),
+        ("from os import (getcwd, path as p)\ngetcwd\n", "p", "from os import (getcwd)\ngetcwd\n"),
+        ("from os import (\n    getcwd,\n)\nx = 1\n", "getcwd", "x = 1\n"),
+        ("def f():\n    import sys\nf()\n", "sys", "def f():\n    pass\nf()\n"),
+    )):
+        import_uri = client.open(os.path.join(project, "unused_import_{i}.coco".format(i=i)), import_text)
+        found = [d for d in client.diagnostics(import_uri) if "'" + name + "'" in d["message"] or "as " + name + "'" in d["message"]]
+        assert found, (import_text, client.diagnostics(import_uri))
+        actions = client.request("textDocument/codeAction", {
+            "textDocument": td(import_uri), "range": found[0]["range"], "context": {"diagnostics": found[:1]},
+        })
+        remove, = [a for a in actions if a["title"] == "Remove unused import '" + name + "'"]
+        assert apply_edits(import_text, remove["edit"]["changes"][import_uri]) == removed
     noqa = [d for d in diags if d.get("source") == "coconut" and "NOQA" in d["message"]]
     if noqa:
         actions = client.request("textDocument/codeAction", {
@@ -1737,6 +1754,51 @@ def test_union_document_symbols(client, project):
     num, op, hole, size = expr["children"]
     assert num["detail"] == "data" and op["detail"] == "union"
     assert [c["name"] for c in op["children"]] == ["Add"]
+
+
+def test_symbols_from_source(client, project):
+    text = (
+        "from typing import Iterable, Any as Anything, TypeForm\n"
+        "import os.path\n"
+        "data Vec(x: int, y: int):\n"
+        "    case def scaled:\n"
+        "        case(self, 1) = self\n"
+        "        case(self, by) = (\n"
+        "            Vec(self.x * by, self.y * by)\n"
+        "        )\n"
+        "\n"
+        "# after\n"
+        "case def total:\n"
+        "    type(vecs: Iterable[Vec]) -> Anything\n"
+        "    case([]) = os.path.sep\n"
+        "    case(vecs) = 1\n"
+        "\n"
+        "last = (\n"
+        "    1\n"
+        ")\n"
+    )
+    uri = client.open(os.path.join(project, "symbols_from_source.coco"), text)
+    client.diagnostics(uri)
+    symbols = client.request("textDocument/documentSymbol", {"textDocument": td(uri)})
+    # (what's only imported isn't defined here, whatever imports are compiled to)
+    assert [s["name"] for s in symbols] == ["Vec", "total", "last"]
+    vec, total, last = symbols
+    # (each covers everything in it, for breadcrumbs and sticky scroll, including cases that aren't compiled to anything in it)
+    scaled, = [c for c in vec["children"] if c["name"] == "scaled"]
+    assert (scaled["range"]["start"]["line"], scaled["range"]["end"]["line"]) == (3, 7)
+    assert (vec["range"]["start"]["line"], vec["range"]["end"]) == (2, {"line": 7, "character": 9})
+    assert (total["range"]["start"]["line"], total["range"]["end"]["line"]) == (10, 13)
+    # (also while the file doesn't compile, and if it hasn't ever)
+    broken = text.replace("    case(vecs) = 1\n", "    case([x]) = 1\n    case(vecs) = 1 +\n")
+    for broken_uri, version in ((uri, 2), (os.path.join(project, "symbols_from_broken_source.coco"), 1)):
+        if version == 1:
+            broken_uri = client.open(broken_uri, broken)
+        else:
+            client.change(broken_uri, broken, version)
+        assert any(d["severity"] == 1 for d in client.diagnostics(broken_uri, version=version))
+        symbols = client.request("textDocument/documentSymbol", {"textDocument": td(broken_uri)})
+        total, = [s for s in symbols if s["name"] == "total"]
+        assert (total["range"]["start"]["line"], total["range"]["end"]["line"]) == (10, 14)
 
 
 def test_workspace_symbols(client, main_uri):
@@ -3742,6 +3804,16 @@ def test_server_reports_coconut_failing_to_load(tmp_path):
         with pytest.raises(LspError) as err:
             c.request("textDocument/formatting", {"textDocument": td(uri), "options": {"tabSize": 4, "insertSpaces": True}}, timeout=120)
         assert "can't format this file: Coconut is installed for " in str(err.value) and " but failed to load (" in str(err.value), str(err.value)
+    finally:
+        c.close()
+    # (editors that say so themselves, going by coconut/status, don't get the message too)
+    c = LspClient(str(tmp_path), env=env, init_options={"showsStatus": True})
+    try:
+        c.open(str(tmp_path / "a.coco"), "x = 1\n")
+        methods = []
+        while methods.count("coconut/status") < 2:  # (once at the start, and once after what the message would be about)
+            methods.append(c.notifications.get(timeout=120)["method"])
+        assert "window/showMessage" not in methods, methods
     finally:
         c.close()
 

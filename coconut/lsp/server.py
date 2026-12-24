@@ -33,6 +33,7 @@ from coconut.lsp import docs
 from coconut.lsp.compiler import DEFAULT_SETTINGS, SEVERITY_ERROR, coconut_install_info, first_error_line, make_range, project_settings, repair_source
 from coconut.lsp.folding import folding_ranges, merged_folds, selection_range
 from coconut.lsp.hints import HintFinder
+from coconut.lsp.imports import remove_import
 from coconut.lsp.intel import ANALYSIS_LOCK, Analyzer, coconut_source_for, jedi_available
 from coconut.lsp.protocol import (
     INVALID_PARAMS,
@@ -48,7 +49,7 @@ from coconut.lsp.protocol import (
 from coconut.lsp.resolve import Cancelled, Files
 from coconut.lsp.semantic import TOKEN_MODIFIERS, TOKEN_TYPES, Highlighter, encode_tokens, merged_marks, token_edits
 from coconut.lsp.sourcemap import CompiledDocument, LineDiff, word_at
-from coconut.lsp.symbols import WorkspaceIndex, document_symbols, flatten_symbols
+from coconut.lsp.symbols import WorkspaceIndex, document_symbols, fit_to_source, flatten_symbols
 from coconut.lsp.overlay import Overlay
 from coconut.lsp.uris import path_to_uri, uri_to_path
 from coconut.lsp.worker import CompileTimeout, WorkerClient
@@ -132,6 +133,7 @@ class CoconutLanguageServer(object):
         self.files = Files(coconut_source_for)
         self.info = None
         self.reported_fatal = False
+        self.shows_status = False  # whether the client says itself what's wrong with the Coconut installation, going by coconut/status
         self.compile_thread = threading.Thread(target=self.compile_loop, name="coconut-compile")
         self.compile_thread.daemon = True
         self.mypy_queue = []
@@ -274,6 +276,7 @@ class CoconutLanguageServer(object):
                 roots.append(params["rootPath"])
         self.roots = [r for r in roots if r]
         self.update_settings(params.get("initializationOptions"))
+        self.shows_status = flatten_settings(params.get("initializationOptions")).get("showsStatus") is True
         capabilities = params.get("capabilities") or {}
         encodings = (capabilities.get("general") or {}).get("positionEncodings") or []
         self.utf32 = "utf-32" in encodings
@@ -489,7 +492,8 @@ class CoconutLanguageServer(object):
         if result.get("fatal"):
             if not self.reported_fatal:
                 self.reported_fatal = True
-                self.conn.notify("window/showMessage", {"type": MESSAGE_WARNING, "message": result["fatal"]})
+                if not self.shows_status:
+                    self.conn.notify("window/showMessage", {"type": MESSAGE_WARNING, "message": result["fatal"]})
             self.send_status()
         with self.cond:
             if self.docs.get(doc.uri) is not doc:
@@ -787,7 +791,7 @@ class CoconutLanguageServer(object):
             text, good = doc.text, doc.good
         if good is None:
             return []
-        return document_symbols(good, LineDiff(good.source_lines, text.splitlines()).old_to_new)
+        return document_symbols(good, LineDiff(good.source_lines, text.splitlines()).old_to_new, self.reader(doc))
 
     def on_document_symbol(self, params):
         doc = self.get_doc(params)
@@ -811,6 +815,7 @@ class CoconutLanguageServer(object):
                     symbols.append(sym)
                 if kind != 13 and kind != 14:  # variables can't contain anything
                     stack.append((indent, sym))
+            symbols = fit_to_source(symbols, self.reader(doc))
         return symbols
 
     def on_workspace_symbol(self, params):
@@ -975,14 +980,9 @@ class CoconutLanguageServer(object):
             line = diag["range"]["start"]["line"]
             text = lines[line] if 0 <= line < len(lines) else ""
             message = diag.get("message", "")
-            unused = re.search(r"(?:unused import '([\w.]+)'|'([\w.]+)' imported but unused)", message)
+            unused = unused_import_regex.search(message)
             if unused:
-                action = remove_import_action(doc.uri, lines, line, (unused.group(1) or unused.group(2)), diag)
-                if action is not None:
-                    actions.append(action)
-            unused_operator = re.search(r"unused import of custom operator '(\S+)'", message)
-            if unused_operator:
-                action = remove_import_action(doc.uri, lines, line, unused_operator.group(1), diag, is_operator=True)
+                action = self.remove_import_action(doc, lines, diag, next(group for group in unused.groups() if group), "custom operator" in message)
                 if action is not None:
                     actions.append(action)
             if message.startswith("unnecessary from __future__ import") and future_import_line_regex.match(text):
@@ -1067,6 +1067,20 @@ class CoconutLanguageServer(object):
                     "edit": {"changes": {doc.uri: to_text_edits(edits)}},
                 })
         return actions
+
+    def remove_import_action(self, doc, lines, diag, name, is_operator):
+        """An action that removes the import of something that a diagnostic says isn't used."""
+        start = self.decode_range(diag["range"], lines)["start"]
+        edit = remove_import(doc.text, self.reader(doc).statements(), start["line"], start["character"], name)
+        if edit is None:
+            return None
+        return {
+            "title": "Remove unused import " + ("of operator '" + name if is_operator else "'" + name.split(".")[-1]) + "'",
+            "kind": "quickfix",
+            "diagnostics": [diag],
+            "isPreferred": True,
+            "edit": {"changes": {doc.uri: to_text_edits([edit])}},
+        }
 
     def fix_all_action(self, doc, explicit=False):
         """An action that makes all the replacements that the compiler suggests in doc (if there are any, or, unless
@@ -1235,44 +1249,16 @@ def utf16_to_index(line, char):
 undefined_name_regex = re.compile(r"undefined name '(\w+)'|^[\"'](\w+)[\"'] is not defined|^Name \"(\w+)\" is not defined", re.U)
 
 
+# what diagnostics about imports that aren't used say (Coconut's, for names and custom operators, and pyflakes's)
+unused_import_regex = re.compile(r"unused import (?:of custom operator )?'(\S+)'|'(?:\S+ as )?([^' ]+)' imported but unused", re.U)
+
+
 # what type checkers say (see typecheck_messages.py) when there are missing cases
 missing_case_regex = re.compile(r"\bnot every (?:union variant|case data variant|possible value) is handled\b")
 
 
 # a whole line of just a from __future__ import (and maybe a comment)
 future_import_line_regex = re.compile(r"\s*from\s+__future__\s+import\s+(?:\w+(?:\s*,\s*\w+)*|\(\s*\w+(?:\s*,\s*\w+)*\s*,?\s*\))\s*(?:#.*)?$")
-
-
-# a whole line of just the import of a custom operator (and maybe a comment)
-operator_import_line_regex = re.compile(r"from\s+[\w.]+\s+import\s+:?operator\s+\S+\s*(?:#.*)?$")
-
-
-def remove_import_action(uri, lines, line, name, diag, is_operator=False):
-    text = lines[line] if 0 <= line < len(lines) else ""
-    if is_operator:
-        imported = "operator " + name
-        single = operator_import_line_regex.match(text)
-    else:
-        imported = name.split(".")[-1]
-        single = re.match(r"^\s*(?:import\s+[\w.]+(?:\s+as\s+\w+)?|from\s+[\w.]+\s+import\s+\w+(?:\s+as\s+\w+)?)\s*(?:#.*)?$", text)
-    if single:
-        edit = {"range": make_range(line, 0, line + 1, 0), "newText": ""}
-    else:
-        m = re.match(r"^(\s*from\s+[\w.]+\s+import\s+)(.+?)(\s*(?:#.*)?)$", text)
-        if not m or "(" in m.group(2):
-            return None
-        parts = [p.strip() for p in m.group(2).split(",")]
-        kept = [p for p in parts if re.sub(r"^:?operator\s+(?!as\b)", "operator ", p).split(" as ")[-1].strip() != imported]
-        if len(kept) == len(parts) or not kept:
-            return None
-        edit = {"range": make_range(line, 0, line, len(text)), "newText": m.group(1) + ", ".join(kept) + m.group(3)}
-    return {
-        "title": "Remove unused import of operator '{n}'".format(n=name) if is_operator else "Remove unused import '{n}'".format(n=imported),
-        "kind": "quickfix",
-        "diagnostics": [diag],
-        "isPreferred": True,
-        "edit": {"changes": {uri: [edit]}},
-    }
 
 
 def serve_stdio(default_settings=None):
