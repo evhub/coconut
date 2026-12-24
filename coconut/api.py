@@ -40,6 +40,7 @@ from coconut.command.util import proc_run_args, compile_exec_and_eval
 # (the compiler is only imported once it's needed, so that running compiled code doesn't have to import it)
 from coconut.constants import (
     PY34,
+    fixpath,
     version_tag,
     code_exts,
     coconut_kernel_kwargs,
@@ -310,15 +311,19 @@ class CoconutImporter(object):
         """Set the Coconut command line args to use for auto compilation."""
         self.args = proc_run_args(args)
 
-    def cmd(self, *args):
-        """Run the Coconut compiler with the given args, raising a SyntaxError if there is one, as importing Python does."""
+    def get_command(self):
+        """Get the Command to compile with."""
         if self.command is None:
             self.command = Command()
             self.command.raise_errors = True
+        return self.command
+
+    def cmd(self, *args):
+        """Run the Coconut compiler with the given args, raising a SyntaxError if there is one, as importing Python does."""
         # (so that what the command sets up doesn't change what's shown by whatever is importing the module, such as the interpreter)
         old_logger = logger.copy()
         try:
-            return self.command.cmd_to_run(list(args) + self.args, interact=False)
+            return self.get_command().cmd_to_run(list(args) + self.args, interact=False)
         except SystemExit:
             pass
         finally:
@@ -327,27 +332,18 @@ class CoconutImporter(object):
         raise SyntaxError("failed to compile Coconut module due to the above error")
 
     def compile(self, path, package):
-        """Compile a path to a file or package."""
+        """Compile a path to a file or package, returning the path that the file (or the package's __init__) was compiled to."""
         extra_args = []
         if self.cache_dir:
-            if package:
-                cache_dir = os.path.join(path, self.cache_dir)
-            else:
-                cache_dir = os.path.join(os.path.dirname(path), self.cache_dir)
-            extra_args.append(cache_dir)
-        else:
-            cache_dir = None
-
+            extra_args.append(os.path.join(path if package else os.path.dirname(path), self.cache_dir))
         if package:
-            destpaths = self.cmd(path, *extra_args)
-            if cache_dir:
-                # (which isn't in cache_dir if the package is in one that was already compiled)
-                return min((destpath for destpath in destpaths if os.path.basename(destpath) == "__init__.py"), key=len)
-            else:
-                return path
-        else:
-            destpath, = self.cmd(path, *extra_args)
-            return destpath
+            # everything in the package gets compiled the first time that something in it is imported, except for what doesn't
+            #  compile, which, as in Python, only matters once it's imported itself
+            if self.get_command().get_compiled_dir(fixpath(path), in_place=not extra_args) is None:
+                self.cmd(path, *extra_args)
+            path = os.path.join(path, "__init__" + self.ext)
+        destpath, = self.cmd(path, *extra_args)
+        return destpath
 
     def find_coconut(self, fullname, path=None):
         """Searches for a Coconut file of the given name (in the __path__ of the package it's in, if given) and compiles it."""

@@ -101,6 +101,7 @@ from coconut.constants import (
     tabideal,
 )
 from coconut.util import (
+    noop_ctx,
     univ_open,
     get_ai_docs,
     ver_tuple_to_str,
@@ -636,7 +637,8 @@ class Command(object):
 
                 # run type checking on compiled files
                 # (with --watch, files that don't compile get checked once they do)
-                self.run_type_checking([path for path in filepaths if os.path.isfile(path)] if args.watch else filepaths)
+                # (and when compiling a directory to run it, only the ones that do get checked)
+                self.run_type_checking([path for path in filepaths if os.path.isfile(path)] if args.watch or self.compiles_to_run else filepaths)
 
                 # do extra compilation if there is any
                 if extra_compile_path_kwargs:
@@ -739,18 +741,23 @@ class Command(object):
 
         # when something in a directory that was already compiled to run is imported, it's already up to date there (unless it's
         #  changed since), so long as it's compiled the same way
-        source_dir_kwargs = {}
+        extra_kwargs = {}
         if self.compiles_to_run and not args.no_write:
             in_place = dest is None
             compiled_dir = self.get_compiled_dir(processed_source, in_place)
             if compiled_dir is not None:
-                source_dir_kwargs["source_dir"] = compiled_dir
+                extra_kwargs["source_dir"] = compiled_dir
                 package = not args.standalone
                 if not in_place:
                     rel_source = os.path.relpath(processed_source, compiled_dir)
                     processed_dest = os.path.join(self.compiled_dirs[compiled_dir, in_place], rel_source if os.path.isdir(processed_source) else os.path.dirname(rel_source))
             elif os.path.isdir(processed_source):
                 self.compiled_dirs[processed_source, in_place] = processed_dest
+
+        # as in Python, a file that doesn't compile in a directory that's being compiled to run something in it only matters if it's
+        #  imported, which compiles it on its own (except with -m/--module, since python -m doesn't compile anything)
+        if self.compiles_to_run and args.module is None and not args.watch and os.path.isdir(processed_source):
+            extra_kwargs["skip_errors"] = True
 
         # handle running directories
         run = args.run
@@ -784,7 +791,7 @@ class Command(object):
                 force=args.force,
                 # (a file on its own that only gets compiled in package mode for type checking doesn't have to be in a package)
                 in_package=args.package or not os.path.isfile(processed_source),
-                **source_dir_kwargs  # no comma for py2
+                **extra_kwargs  # no comma for py2
             ),
         ]
         return main_compilation_tasks, extra_compilation_tasks
@@ -812,8 +819,11 @@ class Command(object):
         else:
             raise CoconutException("could not find source path", source)
 
-    def compile_folder(self, directory, write=True, package=True, source_dir=None, **kwargs):
-        """Compile a directory and return paths to compiled files (source_dir is the directory it's in that was compiled before it, if any)."""
+    def compile_folder(self, directory, write=True, package=True, source_dir=None, skip_errors=False, **kwargs):
+        """Compile a directory and return paths to compiled files (source_dir is the directory it's in that was compiled before it, if any).
+        If skip_errors, files that don't compile are skipped."""
+        if skip_errors:
+            kwargs["handling_exceptions_kwargs"] = dict(kwargs.get("handling_exceptions_kwargs", {}), skip_errors=True)
         if not isinstance(write, bool) and os.path.isfile(write):
             raise CoconutException("destination path cannot point to a file when compiling a directory")
         filepaths = []
@@ -1072,7 +1082,9 @@ class Command(object):
             with self.handling_exceptions(**handling_exceptions_kwargs):
                 syntax_err = None
                 try:
-                    compiled = getattr(self.comp, method)(*args, **kwargs)
+                    # (if it's going to be skipped if it doesn't compile, it shouldn't show any warnings if it doesn't either)
+                    with logger.collect_warnings() if handling_exceptions_kwargs.get("skip_errors") else noop_ctx() as collected_warnings:
+                        compiled = getattr(self.comp, method)(*args, **kwargs)
                 except CoconutSyntaxError as err:
                     if not self.raise_errors:
                         raise
@@ -1080,6 +1092,8 @@ class Command(object):
                 # (raised here so that it doesn't show the error that it was made from too)
                 if syntax_err is not None:
                     raise syntax_err
+                for warning in collected_warnings or ():
+                    logger.warn_err(warning)
                 callback(compiled)
         else:
             path = showpath(path)
@@ -1123,8 +1137,8 @@ class Command(object):
             self.exit_code = code or self.exit_code
 
     @contextmanager
-    def handling_exceptions(self, exit_on_error=None, error_callback=None):
-        """Perform proper exception handling."""
+    def handling_exceptions(self, exit_on_error=None, error_callback=None, skip_errors=False):
+        """Perform proper exception handling (if skip_errors, errors are only logged)."""
         if exit_on_error is None:
             exit_on_error = self.fail_fast
         try:
@@ -1141,6 +1155,9 @@ class Command(object):
             if error_callback is not None:
                 error_callback(err)
         except BaseException as err:
+            if skip_errors and isinstance(err, Exception) and not is_closed_output_error(err):
+                logger.log_exc()
+                return
             # (errors raised in the callbacks that --jobs uses wouldn't be propagated)
             if self.raise_errors and not self.using_jobs:
                 raise

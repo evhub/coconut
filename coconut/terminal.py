@@ -113,12 +113,10 @@ def format_error(err_value, err_type=None, err_trace=None):
     if err_type is None:
         err_type = err_value.__class__
     if err_trace is None:
-        err_parts = "".join(traceback.format_exception_only(err_type, err_value)).strip().split(": ", 1)
-        if len(err_parts) == 1:
-            err_name, err_msg = err_parts[0], ""
-        else:
-            err_name, err_msg = err_parts
-        err_name = err_name.split(".")[-1]
+        err_name, _, err_msg = "".join(traceback.format_exception_only(err_type, err_value)).rstrip().partition(": ")
+        # (a SyntaxError starts with where it is instead of its name)
+        if "\n" not in err_name:
+            err_name = err_name.split(".")[-1]
         formatted = err_name + ": " + err_msg
     else:
         formatted = "".join(traceback.format_exception(err_type, err_value, err_trace)).strip()

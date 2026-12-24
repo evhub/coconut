@@ -8893,6 +8893,53 @@ print("<success>")
             }) as temp_dir:
                 call([sys.executable, os.path.join("scripts", "try_import.py")], cwd=temp_dir, assert_output=True)
 
+    def test_import_hook_broken_module(self):
+        # as in Python, a module that doesn't compile only matters if it's imported
+        with using_temp_files({
+            "broken_mod_pkg/__init__.coco": "from .good import f\nx = f(1)\n",
+            "broken_mod_pkg/good.coco": "def f(x) = x + 1\n",
+            "broken_mod_pkg/broken.coco": "import os\nx = 5 5\n",
+            "broken_mod_pkg/broken_later.coco": "import os\ndef f() = 1\nnonlocal x\n",
+            "broken_mod_pkg/sub/__init__.coco": "x = 1\n",
+            "broken_mod_pkg/sub/broken.coco": "y = |>\n",
+            "broken_mod_app/__main__.coco": "from good import f\nf(1) |> print\nimport broken  # NOQA\n",
+            "broken_mod_app/good.coco": "def f(x) = x + 1\n",
+            "broken_mod_app/broken.coco": "y = |>\n",
+            "try_import.py": """
+import os
+import sys
+from importlib import import_module
+import coconut.api
+# (--jobs runs this again in each process it starts)
+if __name__ == "__main__":
+    coconut.api.auto_compilation(args=sys.argv[1:])
+    import broken_mod_pkg
+    assert broken_mod_pkg.x == 2
+    for module in "broken", "sub", "broken_later", "sub.broken":
+        try:
+            import_module("broken_mod_pkg." + module)
+        except SyntaxError as err:
+            print(module + ": " + os.path.basename(err.filename or "") + ":" + str(err.lineno))
+        else:
+            print(module + ": imported")
+""",
+        }) as temp_dir:
+            for args in [], [], ["--no-cache"], ["--jobs", "2"]:
+                stdout, stderr, retcode = call_output([sys.executable, "try_import.py"] + args, cwd=temp_dir, color=False)
+                assert retcode == 0, (stdout, stderr)
+                if "--jobs" not in args:
+                    assert "Error" not in "".join(stderr), (stdout, stderr)
+                assert "".join(stdout).splitlines() == [
+                    "broken: broken.coco:2",
+                    "sub: imported",
+                    "broken_later: broken_later.coco:3",
+                    "sub.broken: broken.coco:1",
+                ], (stdout, stderr)
+            stdout, stderr, retcode = call_output(["coconut-run", "broken_mod_app"], cwd=temp_dir, color=False)
+            assert retcode == 1, (stdout, stderr)
+            assert "".join(stdout).splitlines()[:1] == ["2"], (stdout, stderr)
+            assert "broken.coco" in "".join(stderr) and "Coconut exiting" not in "".join(stdout), (stdout, stderr)
+
     def test_run_from_another_dir(self):
         # a script should be able to import what's next to it from any directory, as with python
         with using_temp_files({

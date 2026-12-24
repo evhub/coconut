@@ -1713,13 +1713,16 @@ class Target(object):
         path = fixpath(path)
         source_dir = path if os.path.isdir(path) else os.path.dirname(path)
         dest = os.path.join(source_dir, coconut_cache_dir) if default_use_cache_dir else None
-        compiled_paths = Command().cmd_to_run(proc_run_args(self.compiler_args) + [path], use_dest=dest, interact=False)
-        if not os.path.isdir(path):
-            return compiled_paths[0]
-        for compiled_path in compiled_paths:
-            if os.path.basename(compiled_path) == "__main__.py" and os.path.dirname(compiled_path) == (dest or path):
-                return compiled_path
-        raise CoconutException("could not find a __main__" + coconut_source_ext + " file in " + repr(path))
+        args = proc_run_args(self.compiler_args)
+        if os.path.isdir(path):
+            main_path = os.path.join(path, "__main__" + coconut_source_ext)
+            if not os.path.isfile(main_path):
+                raise CoconutException("could not find a __main__" + coconut_source_ext + " file in " + repr(path))
+            # (which skips anything that doesn't compile)
+            Command().cmd_to_run(args + [path], use_dest=dest, interact=False)
+            path = main_path
+        compiled_path, = Command().cmd_to_run(args + [path], use_dest=dest, interact=False)
+        return compiled_path
 
     def find_module(self):
         """Compile the package that the module to run is in (as coconut-run -m does), and get the (path, package, spec) of the module."""
@@ -1762,9 +1765,10 @@ class Target(object):
         a function that takes a function to run a code object in a namespace with and runs the program with it)."""
         try:
             path, package, spec = self.find()
-        except CoconutException:
+        except (CoconutException, SyntaxError) as err:
             from coconut.terminal import logger
-            logger.print_exc()
+            # (a SyntaxError is from looking for the module)
+            logger.print_exc(show_tb=False if isinstance(err, SyntaxError) else None)
             sys.exit(1)
         main_module = types.ModuleType(py_str("__main__"))
         main_module.__dict__.update({
