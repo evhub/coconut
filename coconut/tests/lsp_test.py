@@ -789,6 +789,8 @@ def «matching»(«value»):
             return ‹kv›
         case ty.‹Square›(«sd») as «whole»:
             return ‹sd›, ‹whole›.‹side›
+        case ty.‹Base›(‹size:Base.size›=«bs», ‹limit›=3):
+            return ‹bs›
         case «num» `isinstance` ‹int:!› and (len -> «ln»):
             return ‹num›, ‹ln›
         case ==‹first› or «rest_of»:

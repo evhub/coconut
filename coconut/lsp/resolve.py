@@ -528,7 +528,10 @@ class Resolver(object):
         if use.kind == KEYWORD_ARG:
             if use.info is None:
                 return []
-            return self.parameters(self.infer(use.info, path, use.scope, use.suite), use.name)
+            values = self.infer(use.info, path, use.scope, use.suite)
+            # (without an attribute in the workspace, a parameter of the class is the best guess for one in a pattern)
+            attributes = [found for found in self.members(values, use.name) if isinstance(found, Found)] if use.in_pattern else []
+            return attributes or self.parameters(values, use.name)
         return []
 
     def named(self, path, name, scope, position=None, suite=None, builtins=True):
