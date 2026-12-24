@@ -35,6 +35,7 @@ import tokenize
 import inspect
 import importlib
 import linecache
+from functools import partial
 from contextlib import contextmanager
 from copy import copy
 from io import StringIO
@@ -276,29 +277,50 @@ def with_coconut_source(example):
     return example
 
 
-class DocTestRunner(_doctest.DocTestRunner, object):
-    """A doctest.DocTestRunner that shows the Coconut source of each example."""
+class CoconutSourceReporter(object):
+    """Makes the doctest.DocTestRunner that this is put in front of show the Coconut source of each example."""
 
     def report_start(self, out, test, example):
-        super(DocTestRunner, self).report_start(out, test, with_coconut_source(example))
+        super(CoconutSourceReporter, self).report_start(out, test, with_coconut_source(example))
 
     def report_failure(self, out, test, example, got):
-        super(DocTestRunner, self).report_failure(out, test, with_coconut_source(example), got)
+        super(CoconutSourceReporter, self).report_failure(out, test, with_coconut_source(example), got)
 
     def report_unexpected_exception(self, out, test, example, exc_info):
-        super(DocTestRunner, self).report_unexpected_exception(out, test, with_coconut_source(example), exc_info)
+        super(CoconutSourceReporter, self).report_unexpected_exception(out, test, with_coconut_source(example), exc_info)
+
+
+class DocTestRunner(CoconutSourceReporter, _doctest.DocTestRunner):
+    """A doctest.DocTestRunner that shows the Coconut source of each example."""
 
 
 @contextmanager
-def patching_doctest():
-    """Have the functions of Python's doctest module find and run doctests written in Coconut."""
-    old_finder, _doctest.DocTestFinder = _doctest.DocTestFinder, DocTestFinder
-    old_runner, _doctest.DocTestRunner = _doctest.DocTestRunner, DocTestRunner
+def patching_doctest(**replacements):
+    """Have the functions of Python's doctest module use the given replacements for what's in it, or, if there aren't any, find and run
+    doctests written in Coconut."""
+    replacements = replacements or {"DocTestFinder": DocTestFinder, "DocTestRunner": DocTestRunner}
+    originals = dict((name, getattr(_doctest, name)) for name in replacements)
+    vars(_doctest).update(replacements)
     try:
         yield
     finally:
-        _doctest.DocTestFinder = old_finder
-        _doctest.DocTestRunner = old_runner
+        vars(_doctest).update(originals)
+
+
+def show_coconut_source_in(suite):
+    """Make the tests in the given unittest suite of doctests show the Coconut source of each example."""
+    runners = {"DocTestRunner": DocTestRunner}
+    # (what unittest uses on Python 3.15+)
+    if hasattr(_doctest, "_DocTestCaseRunner"):
+        runners["_DocTestCaseRunner"] = type("_DocTestCaseRunner", (CoconutSourceReporter, _doctest._DocTestCaseRunner), {})
+
+    def run_test(original_run_test):
+        """Run one of the tests."""
+        with patching_doctest(**runners):
+            original_run_test()
+    for test in suite:
+        test.runTest = partial(run_test, test.runTest)
+    return suite
 
 
 def calling_module():
@@ -351,13 +373,13 @@ def DocTestSuite(module=None, globs=None, extraglobs=None, test_finder=None, **o
         if not inspect.ismodule(module):
             module = importlib.import_module(module)
         globs = with_coconut_globals(module.__dict__)
-    return _doctest.DocTestSuite(
+    return show_coconut_source_in(_doctest.DocTestSuite(
         module,
         globs=globs,
         extraglobs=extraglobs,
         test_finder=DocTestFinder() if test_finder is None else test_finder,
         **options
-    )
+    ))
 
 
 def DocFileSuite(*paths, **kwargs):
@@ -366,7 +388,7 @@ def DocFileSuite(*paths, **kwargs):
         kwargs["package"] = calling_module()
     kwargs["globs"] = with_coconut_globals(kwargs.get("globs") or {})
     kwargs.setdefault("parser", DocTestParser())
-    return _doctest.DocFileSuite(*paths, **kwargs)
+    return show_coconut_source_in(_doctest.DocFileSuite(*paths, **kwargs))
 
 
 # -----------------------------------------------------------------------------------------------------------------------

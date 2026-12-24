@@ -9666,6 +9666,7 @@ def doctest_failing_example() -> None:
 def test_doctest() -> bool:
     import doctest
     import types
+    import unittest
     from coconut.doctest import DocTestFinder, DocTestParser, with_coconut_globals
     for func, failures, tries in [
         (doctest_example, 0, 7),
@@ -9695,10 +9696,15 @@ def test_doctest() -> bool:
     suite_module: Any = types.ModuleType(py_str("doctest_suite_test"))
     sys.modules["doctest_suite_test"] = suite_module
     try:
-        exec('def f():\n    """\n    >>> 1 |> (.+1)\n    2\n    """\nfrom coconut.doctest import DocTestSuite\nsuite = DocTestSuite()\n', suite_module.__dict__)
+        exec('def f():\n    """\n    >>> 1 |> (.+1)\n    3\n    """\nfrom coconut.doctest import DocTestSuite\nsuite = DocTestSuite()\n', suite_module.__dict__)
     finally:
         del sys.modules["doctest_suite_test"]
     assert suite_module.suite.countTestCases() == 1
+    # (and what fails should be shown the way it was written)
+    suite_result = unittest.TestResult()
+    suite_module.suite.run(suite_result)
+    assert len(suite_result.failures) == 1 and not suite_result.errors, suite_result
+    assert "Failed example:\n    1 |> (.+1)\nExpected:\n    3\nGot:\n    2\n" in suite_result.failures[0][1], suite_result.failures
     # the examples can use the module's custom operators
     op_globs: dict = {}
     exec(parse("operator <&>\noperator then_add\ndef a <&> b = (a, b)\ndef a then_add b = a + b", "exec"), op_globs)
