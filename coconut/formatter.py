@@ -206,14 +206,18 @@ lower_than_pipe_ops = frozenset((
     "=>", "\u21d2", "->", "\u2192", ":=",
 ))
 # words that bind less tightly than pipes or start something a pipeline can't simply be split out of
-#  (soft keywords included, even though they could also be names, to be safe)
+#  (soft keywords included, unless they can only be names; see LineWrapper.is_name)
 lower_than_pipe_words = frozenset((
     "if", "else", "then", "not", "and", "or", "in", "is", "lambda", "\u03bb", "for", "async", "def", "where",
     "yield", "return", "match", "matches", "case", "cases", "import", "from", "del", "global", "nonlocal",
     "raise", "pass", "break", "continue", "class", "data", "union", "with", "while", "try", "except", "finally",
 ))
-# words that start pattern matching, which shows the line it's on in its errors (soft keywords included, to be safe)
+# words that start pattern matching, which shows the line it's on in its errors (soft keywords included, unless they can only be names)
 pattern_matching_words = frozenset(("match", "case", "cases", "addpattern"))
+# operators and keywords that a soft keyword right before them has to be a name for (rather than them starting a pattern or value)
+after_name_words = frozenset((
+    "=", "and", "or", "in", "else", "for", "/", "//", "%", "|", "&", "^", "<<", ">>", "??", "::", "$",
+)) | (lower_than_pipe_ops - frozenset(("==",))) | pipe_ops
 # characters that, right after the # that starts a comment, mean it doesn't get a space after the # (as in Black)
 comment_exclusion_chars = " \t!:#'"
 # comments that apply to the line they're on, so the line can't be split without moving them
@@ -1696,7 +1700,7 @@ class PipelineSplitter(object):
         with enough pipes and nothing that binds less tightly than a pipe, or get None."""
         steps = [[]]
         depth = 0
-        for tok in tokens:
+        for k, tok in enumerate(tokens):
             if tok.kind == OPEN:
                 depth += 1
             elif tok.kind == CLOSE:
@@ -1704,7 +1708,7 @@ class PipelineSplitter(object):
             elif depth == 0:
                 if tok.kind in (COMMA, SEMI, COLON, BACKSLASH, PASSTHROUGH, LINE_PASSTHROUGH, COMMENT):
                     return None
-                if tok.kind in (NAME, KEYWORD) and tok.text in lower_than_pipe_words:
+                if tok.kind in (NAME, KEYWORD) and tok.text in lower_than_pipe_words and not LineWrapper.is_name(tokens, k):
                     return None
                 if tok.kind == CUSTOM_AUGASSIGN:
                     return None
@@ -1962,8 +1966,21 @@ class LineWrapper(object):
         'matches' and of the cases of match expressions, as in case <pattern> = <value>, only show the pattern.)"""
         return (
             tokens[k].kind in (NAME, KEYWORD) and tokens[k].text in pattern_matching_words
+            and not cls.is_name(tokens, k)
             and cls.def_start(tokens[k:]) is None
             and not (k == 0 and tokens[k].text == "case" and cls.top_level_indices(tokens, lambda tok: tok.text == "="))
+        )
+
+    @staticmethod
+    def is_name(tokens, k):
+        """Whether what's at index k can only be a name even if it's a soft keyword, going by what comes right before and after it."""
+        nxt = tokens[k + 1] if k + 1 < len(tokens) else None
+        return tokens[k].kind == NAME and (
+            k > 0 and tokens[k - 1].kind == DOT and not tokens[k].ws
+            or nxt is None
+            or nxt.kind in (COMMA, CLOSE, COLON, SEMI, COMMENT)
+            or nxt.kind == DOT and not nxt.ws
+            or nxt.text in after_name_words
         )
 
     @classmethod
@@ -1988,8 +2005,11 @@ class LineWrapper(object):
                     return False
                 if tok.text == "for" and LineWrapper.is_pattern_target(tokens, k + 1):
                     return False
-                # (other than at the end of a line, which split_line_end keeps where it is)
-                if tok.text == "where" and [other.kind for other in tokens[k + 1:] if other.kind != COMMENT] != [COLON]:
+                # (other than at the end of a line, which split_line_end keeps where it is, or as a name)
+                if (
+                    tok.text == "where" and depth == 0 and k + 1 < len(tokens) and tokens[k + 1].kind == COLON
+                    and any(other.kind != COMMENT for other in tokens[k + 2:])
+                ):
                     return False
         return True
 
@@ -1999,7 +2019,7 @@ class LineWrapper(object):
         rather than names (possibly unpacked from tuples or lists)."""
         depth = 0
         prev = None
-        for tok in tokens[start:]:
+        for k, tok in enumerate(tokens[start:], start):
             if depth == 0 and tok.text == "in":
                 return False
             if tok.kind == OPEN:
@@ -2008,7 +2028,7 @@ class LineWrapper(object):
                 depth += 1
             elif tok.kind == CLOSE:
                 depth -= 1
-            elif tok.kind not in (NAME, COMMA, DOT) and tok.text != "*" or tok.kind == NAME and tok.text in pattern_matching_words:
+            elif tok.kind not in (NAME, COMMA, DOT) and tok.text != "*" or tok.kind == NAME and tok.text in pattern_matching_words and not LineWrapper.is_name(tokens, k):
                 return True
             prev = tok
         return False

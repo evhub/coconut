@@ -11206,6 +11206,9 @@ def test_formatter() -> bool:
         ("if c: y = xs |> g |> h\n", "if c: y = xs |> g |> h\n"),
         ("@xs |> g |> h\ndef f() = 1\n", "@xs |> g |> h\ndef f() = 1\n"),
         ("ys = xs |> map$(\n    f) |> list\n", "ys = xs |> map$(\n    f) |> list\n"),
+        #  (including with soft keywords that can only be names there)
+        ("data = match |> matches.where$(data=case) |> x.data\n", "data = (\n    match\n    |> matches.where$(data=case)\n    |> x.data\n)\n"),
+        ("ys = xs |> map$(match => match.group(1)) |> list\n", "ys = (\n    xs\n    |> map$(match => match.group(1))\n    |> list\n)\n"),
         ("y = xs |> g |> h  # NOQA\n", "y = xs |> g |> h  # NOQA\n"),
         ("ys = xs |> map$(.+1) |> y => [z for (z, [_]) in y]\n", "ys = xs |> map$(.+1) |> y => [z for (z, [_]) in y]\n"),
         ("f = (x)->x\ng = x=>x\n", "f = (x) -> x\ng = x => x\n"),
@@ -11443,6 +11446,10 @@ def test_formatter() -> bool:
         ("ys = [x for x in some_iterable if x matches [_, _]]\n", "ys = [\n    x\n    for x in some_iterable\n    if x matches [_, _]\n]\n"),
         ("y = match x:\n    case [a, *_] = go(a, some_long_argument)\n    case _ = first_value or second_value\n", "y = match x:\n    case [a, *_] = go(\n        a, some_long_argument\n    )\n    case _ = (\n        first_value or second_value\n    )\n"),
         ("y = match x:\n    case [a] if a > 0 = first_value_x + a\n", "y = match x:\n    case [a] if a > 0 = (\n        first_value_x + a\n    )\n"),
+        # (and soft keywords don't matter where they can only be names)
+        ("def f(match, case: str, where: int = 1) = x\n", "def f(\n    match,\n    case: str,\n    where: int = 1,\n) = x\n"),
+        ("if match and call(match.group(1), data=case):\n    pass\n", "if match and call(\n    match.group(1), data=case\n):\n    pass\n"),
+        ("ys = [match for match in some_function(cases)]\n", "ys = [\n    match\n    for match in some_function(cases)\n]\n"),
         # (lines with nothing to split them at, other pattern matching, and the parameters of lambdas aren't split)
         ("some_long_name_that_wont_fit_anywhere_at_all\n", "some_long_name_that_wont_fit_anywhere_at_all\n"),
         ("match [first, second] in some_long_value_x:\n    pass\n", "match [first, second] in some_long_value_x:\n    pass\n"),
