@@ -501,7 +501,7 @@ from coconut.compiler.header import (
 
 # the name a custom operator is replaced with before parsing (with the backticks around it, if any), as in
 #  '`_coconut_op_U2295`' for '\u2295', with the hex code points of its characters as group 2
-custom_op_name_re = lazy_regex(r"(?<!\w)(`)?" + custom_op_var + r"((?:_U[0-9a-f]+)+)(?(1)`)(?!\w)")
+custom_op_name_re = lazy_regex(r"(?:(`)|(?<!\w))" + custom_op_var + r"((?:_U[0-9a-f]+)+)(?(1)`|(?!\w))")
 
 
 # a condition that's always true, but has an await in it, which (as with any await in it) is what makes a comprehension

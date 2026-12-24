@@ -9283,11 +9283,14 @@ def test_shown_patterns() -> bool:
         ("match def (int(x)) `f` (y):\n    return x", "match def (int(x)) `f` (y)"),
         ("match def (int(x)) `f` (y) if x in y and y == [x] = x", "match def (int(x)) `f` (y) if x in y and y == [x]"),
         ("operator ***\nmatch def (int(x))***(y) -> int = x", "match def (int(x))***(y)"),
+        ("operator ***\nmatch def x***(1) = x", "match def x***(1)"),
         ("ys = xs |> map$(copyclosure match def (int(x)) => x) |> list", "copyclosure match def (int(x))"),
         ("ys = xs |> map$(def (int(x))->x)", "def (int(x))"),
         ("print(def ([x, y]) -> int => x + y)", "def ([x, y])"),
         ("print(f\"{(def (int(x)) => x)(1)}\")", "def (int(x))"),
         ("union A:\n    match data B(x, int(y)) from object\n    data C(z)", "match data B(x, int(y))"),
+        # (custom operators are shown the way they're written)
+        ("operator ***\n[int(x)] = a***b *** (***)(1)", "[int(x)] = a***b *** (***)(1)"),
     ):
         assert shown_patterns(code) == [shown], (code, shown, shown_patterns(code))
         #  (which is what's shown for them if they really are on one)
@@ -10898,6 +10901,8 @@ def test_formatter() -> bool:
         ("first = second; third = f(fourth, fifth, sixth)\n", "first = second; third = f(fourth, fifth, sixth)\n"),
         # (infix definitions can have a trailing comma too)
         ("def (first_arg: int) `f` (second_arg: int) = x\n", "def (\n    first_arg: int,\n) `f` (second_arg: int) = x\n"),
+        # (what looks like a trailing comma in a string isn't one)
+        ("y = f(first_argument, second_argument, ',  # x')\n", "y = f(\n    first_argument,\n    second_argument,\n    ',  # x',\n)\n"),
         # (a comment at the end of a line doesn't count, and goes on the last line)
         ("y = f(first, second, third)  # a comment\n", "y = f(first, second, third)  # a comment\n"),
         ("y = f(first, second, third, fourth_arg_x1)  # note\n", "y = f(\n    first, second, third, fourth_arg_x1\n)  # note\n"),
@@ -11023,6 +11028,10 @@ def f(first_arg, x):
         (
             "operator <$>\nmatch def ([x,y])<$>((z,w))=x\naddpattern def (x)<$>(y)=x  # type: ignore\nmatch x<$>y in v:\n  pass\n",
             "operator <$>\nmatch def ([x, y]) <$> ((z, w)) = x\naddpattern def (x) <$> (y) = x  # type: ignore\nmatch x <$> y in v:\n    pass\n",
+        ),
+        (
+            "operator ***\nmatch def x***(1) = x\naddpattern def (int(x))***(y) = x\n[int(x)] = a***b\n",
+            "operator ***\nmatch def x *** (1) = x\naddpattern def (int(x)) *** (y) = x\n[int(x)] = a *** b\n",
         ),
         #  (operators that are called on one operand, or none, keep their spacing)
         ("operator !\nx = ! 1  !  2\ny = 0 !\nz = ( ! )\nw = f( ! , !x , x! )\ndef !x = x\n", "operator !\nx = ! 1 ! 2\ny = 0 !\nz = (!)\nw = f(!, !x, x!)\ndef !x = x\n"),

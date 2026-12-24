@@ -2974,7 +2974,8 @@ class Verifier(object):
         (which, if added_parens, can differ by parentheses and trailing commas as well as whitespace)."""
         def stripped(text):
             if added_parens:
-                text = parens_regex.sub("", trailing_comma_regex.sub("", text))
+                # (other than in strings and comments, which summarize checks)
+                text = parens_regex.sub("", trailing_comma_regex.sub("", mask_literals(text)))
             return any_whitespace_regex.sub("", text)
         if stripped(original) != stripped(formatted):
             return False
