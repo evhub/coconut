@@ -1337,6 +1337,11 @@ class Command(object):
         with self.handling_exceptions(exit_on_error=exit_on_error):
             if self.using_jobs:
                 from concurrent.futures import ProcessPoolExecutor
+                import multiprocessing
+                # (on Python 3.14+, the processes come from a server process that hasn't imported anything by default, so each of
+                #  them would have to import the compiler for itself)
+                if hasattr(multiprocessing, "set_forkserver_preload"):
+                    multiprocessing.set_forkserver_preload(["__main__", "coconut.compiler"])
                 self.unfinished_jobs = []
                 self.job_futures = []
                 self.broken_jobs = None
