@@ -1364,6 +1364,17 @@ extra_pyright_args = {
 pyright_node_options = (
     "--max-semi-space-size=64",
 )
+# by default, --pyright-threads is the same as --jobs, but no more than there's enough work and memory for: each thread has to
+#  load the built-ins and whatever else is imported everywhere for itself, and then keeps the types of most of the files
+min_files_per_pyright_thread = 100
+pyright_thread_memory = 300 * 1024 ** 2
+pyright_thread_memory_per_file = 3 * 1024 ** 2
+# what Pyright says when one of its threads (which are processes) couldn't be started or stopped before it was done
+pyright_thread_errs = (
+    "Worker process exited unexpectedly",
+    "Fatal error from worker",
+    "Failed to start child process",
+)
 
 oserror_retcode = 127
 

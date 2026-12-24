@@ -283,7 +283,7 @@ arguments.add_argument(
     "--pyright-threads",
     metavar="N",
     type=positive_int,
-    help="with --pyright, have Pyright check files in N processes at once, which is faster for large projects but takes a lot more memory (defaults to 1)",
+    help="with --pyright, have Pyright check files in up to N processes at once (defaults to the same as --jobs, or fewer when there are few files or there isn't much memory)",
 )
 
 arguments.add_argument(

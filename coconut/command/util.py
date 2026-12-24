@@ -105,6 +105,9 @@ from coconut.constants import (
     watch_interval,
     coconut_base_run_args,
     high_proc_prio,
+    min_files_per_pyright_thread,
+    pyright_thread_memory,
+    pyright_thread_memory_per_file,
     call_timeout,
     use_fancy_call_output,
     extra_pyright_args,
@@ -184,6 +187,18 @@ def get_psutil():
     except ImportError:
         return None
     return psutil
+
+
+def get_default_pyright_threads(jobs, num_files):
+    """Get how many threads Pyright should use to check the given number of files if --jobs is the given number (None for as
+    many as the computer has processors) and --pyright-threads isn't passed."""
+    threads = min(os.cpu_count() or 1 if jobs is None else jobs, num_files // min_files_per_pyright_thread)
+    if threads > 1:
+        psutil = get_psutil()
+        if psutil is not None:
+            thread_memory = pyright_thread_memory + pyright_thread_memory_per_file * num_files
+            threads = min(threads, psutil.virtual_memory().available // thread_memory)
+    return max(threads, 1)
 
 
 # -----------------------------------------------------------------------------------------------------------------------

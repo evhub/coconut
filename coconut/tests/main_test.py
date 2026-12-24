@@ -6516,6 +6516,47 @@ print(blocking_pkg.x, blocking_pkg.mod.x)
             finally:
                 shutil.rmtree(pyright_dir)
 
+        def test_pyright_threads(self):
+            from coconut.command.command import Command
+            from coconut.command.util import get_default_pyright_threads
+
+            # by default, it's the same as --jobs, but only for as many files as make that worth it
+            assert [get_default_pyright_threads(jobs, 10 ** 3) for jobs in (0, 1)] == [1, 1]
+            assert [get_default_pyright_threads(jobs, num_files) for jobs in (None, 8) for num_files in (0, 1, 50)] == [1] * 6
+            assert 1 <= get_default_pyright_threads(None, 10 ** 3) <= os.cpu_count()
+            assert 1 <= get_default_pyright_threads(2, 10 ** 3) <= 2
+            assert get_default_pyright_threads(64, 10 ** 8) == 1  # (which there wouldn't be enough memory for)
+
+            # Pyright waits forever if one of its threads stops, so everything has to be checked again without them
+            import pyright
+            old_run = pyright.run
+            old_stderr = sys.stderr
+            fake_dir = tempfile.mkdtemp()
+            try:
+                fake_pyright = os.path.join(fake_dir, "fake_pyright.py")
+                with open(fake_pyright, "w") as fake_file:
+                    fake_file.write("""
+import sys, time
+if "--threads" in sys.argv:
+    sys.stderr.write("Worker process exited unexpectedly: exit code=null, signal=SIGKILL\\n")
+    sys.stderr.flush()
+    time.sleep(1000)
+print('{"generalDiagnostics": ["no threads"]}')
+""")
+                command = Command()
+                command.setup(target="sys")
+                command.enable_pyright(threads=2)
+                pyright.run = lambda *args, **kwargs: subprocess.run([sys.executable, fake_pyright] + list(args), **kwargs)
+                sys.stderr = StringIO()
+                result, diagnostics = command.check_with_pyright({}, [fake_pyright, fake_pyright])
+                output = sys.stderr.getvalue()
+                assert result.returncode == 0 and diagnostics == ["no threads"], (result, diagnostics)
+                assert "one of Pyright's 2 processes stopped" in output, output
+            finally:
+                sys.stderr = old_stderr
+                pyright.run = old_run
+                shutil.rmtree(fake_dir)
+
         def test_pyright_cache(self):
             cache_test_dir = tempfile.mkdtemp()
             try:

@@ -100,6 +100,7 @@ from coconut.constants import (
     interpreter_uses_incremental,
     pyright_config_file,
     pyright_node_options,
+    pyright_thread_errs,
     tabideal,
 )
 from coconut.util import (
@@ -123,6 +124,7 @@ from coconut.util import (
 from coconut.command.util import (
     showpath,
     rem_encoding,
+    get_default_pyright_threads,
     Runner,
     multiprocess_wrapper,
     Prompt,
@@ -220,7 +222,7 @@ class Command(object):
     jobs = 0  # corresponds to --jobs flag
     mypy_args = None  # corresponds to --mypy flag
     pyright = False  # corresponds to --pyright flag
-    pyright_threads = 1  # corresponds to --pyright-threads flag
+    pyright_threads = None  # corresponds to --pyright-threads flag
     argv_args = None  # corresponds to --argv flag
     stack_size = 0  # corresponds to --stack-size flag
     use_cache = USE_CACHE  # corresponds to --no-cache flag
@@ -1706,10 +1708,10 @@ class Command(object):
             self.mypy_errs = []
 
     def enable_pyright(self, threads=None):
-        """Enable the use of Pyright for type-checking, with the given number of threads."""
+        """Enable the use of Pyright for type-checking, with the given number of threads (None for the default)."""
         update_pyright_config()
         self.pyright = True
-        self.pyright_threads = 1 if threads is None else threads
+        self.pyright_threads = threads
         # maps each compiled file to its diagnostics the last time that they were shown, if it had any (see show_pyright_diagnostics),
         #  and, if the PyrightCache was used, to the key for them (see check_dependents)
         self.pyright_msgs = {}
@@ -1963,11 +1965,19 @@ class Command(object):
                 json.dump(config, project, indent=tabideal)
             args = ["--project", project_file, "--pythonversion", self.type_checking_version, "--outputjson"]
             # (each of Pyright's threads is a process, which could keep going if Pyright were stopped)
-            if should_stop is None and min(self.pyright_threads, len(paths)) > 1:
-                args += ["--threads", str(min(self.pyright_threads, len(paths)))]
-            args += list(paths)
-            logger.log("Pyright args:", args)
-            result = self.run_pyright(args, should_stop)
+            if should_stop is not None:
+                threads = 1
+            elif self.pyright_threads is not None:
+                threads = min(self.pyright_threads, len(paths))
+            else:
+                threads = get_default_pyright_threads(self.get_max_workers(), len(paths))
+            result = None
+            if threads > 1:
+                result = self.run_pyright_threads(threads, args + list(paths))
+                if result is None:
+                    logger.warn("one of Pyright's {threads} processes stopped, probably because there wasn't enough memory, so checking everything again with just one (pass --pyright-threads 1 to always do that)".format(threads=threads))
+            if result is None:
+                result = self.run_pyright(args + list(paths), should_stop)
         finally:
             os.remove(project_file)
         if result is None:
@@ -1981,14 +1991,41 @@ class Command(object):
             self.register_exit_code(result.returncode, errmsg="Pyright error")
             return result, None
 
-    def run_pyright(self, args, should_stop=None):
+    def run_pyright_threads(self, threads, args):
+        """Run Pyright with the given number of threads and arguments, but return None if one of the threads stops before it's done,
+        such as when the operating system stops it because there isn't enough memory (which Pyright itself would wait for forever)."""
+        fd, stderr_file = tempfile.mkstemp(prefix=".coconut_pyright_", suffix=".txt")
+        os.close(fd)
+
+        def thread_stopped():
+            """Whether Pyright has said that one of its threads stopped."""
+            with univ_open(stderr_file, "r", errors="replace") as opened:
+                stderr = opened.read()
+            return any(err in stderr for err in pyright_thread_errs)
+
+        try:
+            return self.run_pyright(["--threads", str(threads)] + args, should_stop=thread_stopped, stderr_file=stderr_file)
+        finally:
+            os.remove(stderr_file)
+
+    def run_pyright(self, args, should_stop=None, stderr_file=None):
         """Run Pyright with the given arguments, adding pyright_node_options to the options that the environment gives to Node.
-        If should_stop is passed, stops Pyright and returns None once should_stop() is true."""
+        If should_stop is passed, stops Pyright and returns None once should_stop() is true. If stderr_file is passed, that's
+        where what Pyright writes to stderr goes while it's running."""
         from pyright import run as pyright_run
+        logger.log("Pyright args:", args)
 
         def run(**kwargs):
             """Run Pyright with the given arguments for subprocess.run."""
             kwargs.update(stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True)
+            if stderr_file is not None:
+                with open(stderr_file, "w") as opened:
+                    kwargs["stderr"] = opened
+                    result = run_until(should_stop, self.pyright_command + args, **kwargs)
+                if result is not None:
+                    with univ_open(stderr_file, "r", errors="replace") as opened:
+                        result.stderr = opened.read()
+                return result
             if should_stop is not None:
                 return run_until(should_stop, self.pyright_command + args, **kwargs)
             result = pyright_run(*args, **kwargs)
