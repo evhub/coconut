@@ -952,6 +952,8 @@ def suite_test_part_3() -> bool:
     typed_it: typing.Iterator[int] = typed_it_of_ints(1, 2)
     assert typed_it |> list == [1, 2] == list(typed_it_of_int(1)) + list(typed_it_of_int(2, times=1))
     assert typed_it_of_ints(3) |> list == [3] and typed_it_of_int(3, 0) |> list == []
+    assert typed_it_of_two(1, 2) |> list == [1, 2] == typed_it_methods().pair(1, 2) |> list
+    assert_raises(-> typed_it_of_two(1) |> list, MatchError)
     typed_its: typing.List[int] = typed_it_methods().items(3) |> list
     typed_strs: typing.List[str] = typed_it_methods.static_items(2) |> list
     assert typed_its == [0, 1, 2] and typed_strs == ["0", "1"]

@@ -4149,6 +4149,17 @@ async yield case def agf:
     type(x: str, y: str = ...) -> AsyncIterator[str]
     case(x, y=""):
         yield x
+yield case def two_gf:
+    type(x: int) -> Iterator[int]
+    type(x: int, y: int) -> Generator[int, None, str]
+    case(x, y):
+        yield x
+        return "done"
+async case def two_agf:
+    type(x: int) -> AsyncIterator[int]
+    type(x: int, y: int) -> AsyncIterator[int]
+    case(x, y):
+        yield x
 yield case def bad_gf:  # ERR
     type(x: int) -> int
     case(x):
@@ -4211,6 +4222,8 @@ async def main() -> None:
     ok10: int = C().count(10) + C().typed_count(10) + C().match_count(10) + C().plain_count(10)
     ok11: int = await Circle(1).area()
     ok12: List[int] = list(Square(1).sides())
+    ok13: Generator[int, None, str] = two_gf(1, 2)
+    ok14: List[int] = [x async for x in two_agf(1, 2)]
     bad1: str = await af(1)  # ERR
     bad2: str = await af_(1)  # ERR
     bad3: List[str] = list(gf(1))  # ERR

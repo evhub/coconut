@@ -15000,7 +15000,8 @@ if TYPE_CHECKING:
         is_gen = decl_gen and not is_impl and type_def.endswith(body + closeindent)
         if is_gen:
             body_start = len(type_def) - len(body + closeindent)
-            body_indent = type_def[type_def.rfind("\n", 0, body_start) + 1:body_start]
+            # (what's before the body on its line can also be the dedent from the exhaustiveness check before it)
+            body_indent, _ = rem_and_count_indents(type_def[type_def.rfind("\n", 0, body_start) + 1:body_start])
             # (an async generator can't return a value, and nor can a generator below Python 3.3, where it raises
             #  StopIteration instead, as a return in a generator gets compiled to there, which type checkers also see as not
             #  falling off the end of it)
