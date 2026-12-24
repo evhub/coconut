@@ -1435,10 +1435,16 @@ class _coconut_base_compose(_coconut_compostion_baseclass):
     def __repr__(self):
         return _coconut.repr(self._coconut_func) + " " + " ".join(".." + "?"*none_aware + "*"*stars + "> " + _coconut.repr(f) for f, stars, none_aware in self._coconut_func_infos)
 def _coconut_unary_func(func):
-    """Get a function that does what calling func with one argument does, which is much faster than func if it's a right section like (.+1)."""
-    if _coconut_type(func) is _coconut_complex_partial and func._right_arg is not _coconut_sentinel and not func.keywords:
-        section_func, right_arg = func.func, func._right_arg
-        return lambda arg: section_func(arg, right_arg)
+    """Get a function that does what calling func with one argument does, which is much faster than func if it's a right section like (.+1) or a composition of two functions."""
+    func_type = _coconut_type(func)
+    if func_type is _coconut_complex_partial:
+        if func._right_arg is not _coconut_sentinel and not func.keywords:
+            section_func, right_arg = func.func, func._right_arg
+            return lambda arg: section_func(arg, right_arg)
+    elif func_type is _coconut_base_compose:
+        if _coconut.len(func._coconut_func_infos) == 1 and func._coconut_is_plain():
+            first_func, second_func = _coconut_unary_func(func._coconut_func), _coconut_unary_func(func._coconut_func_infos[0][0])
+            return lambda arg: second_func(first_func(arg))
     return func
 def _coconut_map_iter(func, *iters):
     """Python's map(func, *iters), but if func is a right section or a composition, it calls what func would call itself, which is much faster."""

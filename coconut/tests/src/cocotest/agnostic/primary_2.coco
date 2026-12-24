@@ -1419,6 +1419,14 @@ def mapped_sections_test() -> bool:
     # the other built-ins that take a function
     evens = filter((.%2) ..> (.==0), range(5))
     assert list(evens) == [0, 2, 4] == list(evens)
+    assert filter(len ..> (.>1), ["ab", "c", "def"]) |> list == ["ab", "def"]
+    assert filter((.+1) ..> (.%2) ..> (.==0), range(5)) |> list == [1, 3]
+    assert filter(.get("a") ..?> (.>1), [{"a": 1}, {}, {"a": 2}]) |> list == [{"a": 2}]
+    assert filter(divmod$(?, 2) ..*> (<), range(4)) |> list == [1]
+    assert_raises(-> list(filter(len ..> (.>1), ["ab", 1])), TypeError)
+    assert takewhile(len ..> (.>1), ["ab", "c", "def"]) |> list == ["ab"]
+    assert dropwhile(len ..> (.>1), ["ab", "c", "def"]) |> list == ["c", "def"]
+    assert collectby(len ..> (.%2), ["ab", "c", "def"], len ..> (.*2)) == {0: [4], 1: [2, 6]}
     big = filter((.>2), [1, 5, 2, 4])
     assert list(big) == [5, 4] == list(big)
     assert repr(big) == "filter(" + repr((.>2)) + ", [1, 5, 2, 4])"
