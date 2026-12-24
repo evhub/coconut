@@ -216,8 +216,8 @@ dest                destination directory for compiled files (defaults to
 -c, --code code       run Coconut passed in as a string (can also be piped into stdin)
 -j, --jobs processes  number of additional processes to use (defaults to 'sys') (0 is no additional
                       processes; 'sys' uses machine default)
--f, --force           force re-compilation even when source code and compilation parameters haven't
-                      changed
+-f, --force           force re-compilation (and, with --pyright, re-checking) even when source code
+                      and compilation parameters haven't changed
 --minify              reduce size of compiled Python
 --jupyter, --ipython ...
                       run Jupyter/IPython with Coconut as the kernel (remaining args passed to
@@ -259,7 +259,8 @@ dest                destination directory for compiled files (defaults to
 --fail-fast           causes the compiler to fail immediately upon encountering a compilation error
                       rather than attempting to continue compiling other files
 --no-cache            disables use of Coconut's parsing cache (caches information about previous
-                      parses in __coconut_cache__ directories)
+                      parses in __coconut_cache__ directories) and of its cache of Pyright's
+                      results for --pyright
 --site-install, --siteinstall
                       set up coconut.api to be imported on Python start
 --site-uninstall, --siteuninstall
@@ -750,6 +751,10 @@ Whichever target you use, type checkers check your code as the newest Python ver
 ##### Pyright Integration
 
 Simply pass `--pyright` to `coconut` to automatically run Pyright on all compiled code. Pyright errors are reported with the file name and line number of the original Coconut source (along with the offending line of Coconut code) rather than the compiled Python. To adjust Pyright options, rather than pass them at the command-line, add your settings to the file `~/.coconut_pyrightconfig.json` (automatically generated the first time `coconut --pyright` is run). As with MyPy, the root of the package each compiled file is in (or its directory, if it isn't in a package) is added to Pyright's import search path, so packages can import their own modules. Since Pyright doesn't support Python 2, `--pyright` is skipped (with a warning) when compiling for a Python 2 target.
+
+Coconut remembers what Pyright said about each file (in `~/.coconut_pyright_cache`), so that running `coconut --pyright` again only checks the files whose errors could be different now, which are the ones that have changed and the ones that import something that has (other than in its comments), directly or not, including any stub files and installed packages (or every file, if Pyright itself or its configuration has changed). The errors in the rest of the files are still shown. To have Pyright check every file anyway, pass `--force`, or pass `--no-cache` to also not use or save any results. Some Pyright options that change where it looks for imports (`extends`, `executionEnvironments`, `stubPath`, `typeshedPath`, `venv`, and `venvPath`) turn this off, so that every file is always checked.
+
+Where modules infer types from each other (such as two modules that import each other, with functions that don't have return types), Pyright's own answers can depend on which files it checks and in what order. In that case, a file that isn't checked again can show the results of an earlier check, which can be different from what checking every file would show. To be sure, pass `--force`, or add type annotations to the functions that the modules use from each other.
 
 Pyright is recommended over MyPy since it supports more of the typing features that Coconut compiles to, such as inferring the variance of [type parameters](#type-parameter-syntax) on targets below 3.12.
 
