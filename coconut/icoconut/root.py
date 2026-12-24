@@ -267,6 +267,8 @@ if LOAD_MODULE:
         def ast_parse(self, source, filename="<unknown>", *args, **kwargs):
             """Version of ast_parse that compiles Coconut code first, such that what it returns has the line numbers of the Coconut code."""
             source = to_text(source)
+            if not isinstance(filename, (str, bytes)):  # a Path
+                filename = str(filename)
             syntax_err = None
             try:
                 compiled = parse_cell(source)
@@ -424,6 +426,17 @@ if asyncio is not None and hasattr(InteractiveShell, "run_cell_async"):
         # same as above
         kwargs = filter_kwargs_for(InteractiveShell.run_cell_async, kwargs)
         return super({cls}, self).run_cell_async(raw_cell, store_history, silent, shell_futures=True, **kwargs)
+
+@override
+def safe_execfile(self, fname, *where, **kwargs):
+    """Version of safe_execfile that compiles Coconut files first (e.g. for %run)."""
+    if os.path.splitext(str(fname))[1] in code_exts:
+        for namespace in where[:1]:
+            for name, value in RUNNER.vars.items():
+                namespace.setdefault(name, value)
+        # (this makes it use our compiler)
+        kwargs["shell_futures"] = True
+    return super({cls}, self).safe_execfile(fname, *where, **kwargs)
 
 if _should_be_async is not None and hasattr(InteractiveShell, "should_run_async"):
     @override

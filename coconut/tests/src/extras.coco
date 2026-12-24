@@ -9042,6 +9042,17 @@ def test_kernel() -> bool:
             assert k.do_execute("if 5 is 5: pass", False, True, {}, True) |> unwrap_future$(loop) |> .["status"] == "ok"
         assert len(collected) == 1, collected
 
+    # %run should be able to run Coconut files
+    run_dir = tempfile.mkdtemp()
+    try:
+        with open(os.path.join(run_dir, "to_run.coco"), "w") as run_file:
+            run_file.write("ran_with = [1, 2] |> map$(.+1) |> list\nran_file = __file__\n")
+        assert k.do_execute("%run " + os.path.join(run_dir, "to_run.coco"), False, True, {}, True) |> unwrap_future$(loop) |> .["status"] == "ok"
+        assert k.shell.user_ns["ran_with"] == [2, 3]
+        assert k.shell.user_ns["ran_file"].endswith("to_run.coco")
+    finally:
+        shutil.rmtree(run_dir)
+
     assert k.do_is_complete("if abc:")["status"] == "incomplete"
     assert k.do_is_complete("f(")["status"] == "incomplete"
     assert k.do_is_complete("abc")["status"] == "complete"
