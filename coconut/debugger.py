@@ -1731,8 +1731,10 @@ class Target(object):
         """Compile the package that the module to run is in (as coconut-run -m does), and get the (path, package, spec) of the module."""
         from coconut.command.command import Command
         from coconut.command.util import proc_run_args, find_module_source
+        from coconut.util import can_write_to
         source = find_module_source(self.module, [path or os.getcwd() for path in sys.path])
-        if source is not None:
+        # (if it can't be compiled in place, automatic compilation compiles it to somewhere else once it's imported)
+        if source is not None and can_write_to(source if os.path.isdir(source) else os.path.dirname(source)):
             Command().cmd_to_run(proc_run_args(self.compiler_args) + [source], interact=False)
         name = self.module
         if PY2:

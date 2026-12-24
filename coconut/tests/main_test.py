@@ -9427,6 +9427,13 @@ print(sub_mod.data, read_text("app_pkg.sub", "data.txt"), app_mod.x, os.path.rel
                     set_mode(0o555)
                     run()
                     run("data " + os.path.join("app_pkg", "__main__.py"), ["-m", "app_pkg"])
+                    call(
+                        [sys.executable, "-m", "coconut.debugger", "-c", "c", "-c", "q", "-m", "app_pkg"],
+                        cwd=app_dir,
+                        env=env,
+                        assert_output="data " + os.path.join("app_pkg", "__main__.py"),
+                        assert_output_only_at_end=False,
+                    )
                     assert not compiled_in(app_dir) and len(compiled_in(user_cache)) == 7
                     shutil.rmtree(user_cache)
                     set_mode(0o755)
