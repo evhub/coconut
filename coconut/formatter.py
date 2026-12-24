@@ -1492,6 +1492,14 @@ class Formatter(object):
                     break
             opens_block[i] = not line.is_comment and following_code is not None and following_code.depth > line.depth
 
+        # which statements are definitions that take up more than one line, whether because they have a body or because they have
+        #  brackets or a string that spans lines, as in 'def f(x) = ('
+        continued = set(before for before, line in zip(self.lines, self.lines[1:]) if line.tokens and not line.starts_statement)
+        multi_line_def = [
+            self.is_def(line) and (opens_block[i] or line in continued or any("\n" in tok.text for tok in line.tokens))
+            for i, line in enumerate(statements)
+        ]
+
         def is_decorator(line):
             return line.tokens[0].text == "@" and line.tokens[0].role == "unary"
 
@@ -1507,7 +1515,7 @@ class Formatter(object):
         # which statements start a definition's group (its decorators and the comments right before it)
         group_start = set()
         for i, line in enumerate(statements):
-            if self.is_def(line) and opens_block[i]:
+            if multi_line_def[i]:
                 start = i
                 while start > 0:
                     before = statements[start - 1]
@@ -1543,7 +1551,7 @@ class Formatter(object):
                 else:
                     # blank lines after a definition
                     last = last_at_depth.get(depth)
-                    if last is not None and self.is_def(statements[last]) and opens_block[last] and last != prev_i:
+                    if last is not None and multi_line_def[last] and (last != prev_i or not opens_block[last]):
                         blank = wanted
                     # blank lines before a definition
                     if i in group_start and prev.depth >= depth:
@@ -3555,6 +3563,9 @@ def format_code(code, verify=True, line_length=None, line_ranges=None):
                         formatted = wrapped
         if wrapper is not None and wrapper.candidates:
             formatted = apply_verified(code, wrapper)
+    if formatted != unsplit:
+        # (there are more blank lines around definitions that have been split)
+        formatted = normalize_blank_lines(formatted)
     if runs is not None:
         formatted = unmark_line_ranges(formatted, runs)
     return formatted.replace("\n", newline) if newline != "\n" else formatted
@@ -3702,6 +3713,17 @@ def apply_verified(code, splitter):
     if works_alone is not None:
         candidates = [k for k in candidates if works_alone(k) is not False]
     return splitter.render(set(keep_working(candidates, works)))
+
+
+def normalize_blank_lines(code):
+    """Format just the blank lines between the statements in some code."""
+    formatter = Formatter(code)
+    formatter.find_statements()
+    formatter.assign_roles()
+    for line in formatter.lines:
+        line.new_indent = line.leading_ws
+    formatter.set_blank_lines()
+    return formatter.render(spacing_lines=())
 
 
 def fallback_format(code, formatter):

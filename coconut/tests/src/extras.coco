@@ -11164,6 +11164,10 @@ def test_formatter() -> bool:
         # (as are the code's line endings, and form feeds at the start of a line don't count toward its indentation)
         ("x=1\ry=2\r", "x = 1\ry = 2\r"),
         ("\x0cx=1\nif x:\n\x0c  y=2\n", "x = 1\nif x:\n    y = 2\n"),
+        #  (definitions are what goes on several lines, with a body or not, while the rest can be grouped)
+        ("def f(x) = 1\ndata A(x)\ndef g(x) = (\n    x\n    + 1\n)\ndef h(x) = 1\n", "def f(x) = 1\ndata A(x)\n\n\ndef g(x) = (\n    x\n    + 1\n)\n\n\ndef h(x) = 1\n"),
+        ("def f(x) = 1\ndef g(x) = x |> f |> f\ndef h(x) = 1\n", "def f(x) = 1\n\n\ndef g(x) = (\n    x\n    |> f\n    |> f\n)\n\n\ndef h(x) = 1\n"),
+        ("class A:\n    def f(self) = 1\n    def g(self) = \"\"\"\na\"\"\"\n    y = 2\n", "class A:\n    def f(self) = 1\n\n    def g(self) = \"\"\"\na\"\"\"\n\n    y = 2\n"),
         ("import os\ndef f():\n    pass\nx = 1\n\n\n\n\ny = 2\n", "import os\n\n\ndef f():\n    pass\n\n\nx = 1\n\n\ny = 2\n"),
         ("def f(x) = x\ndef g(x) = x\n", "def f(x) = x\ndef g(x) = x\n"),
         #  (definitions of operator functions are definitions too)
@@ -11250,7 +11254,7 @@ def test_formatter() -> bool:
         ("x = a and \\\n    b(1, \\\n      2)  # c\n", "x = (\n    a and\n    b(1,\n      2)\n)  # c\n"),
         ("x = \\\n    a\nassert x, \\\n    'y'\n", "x = a\nassert x, 'y'\n"),
         ("def f(x):\n    if x \\\n            |> g:\n        return x, \\\n            y\n", "def f(x):\n    if (\n        x\n        |> g\n    ):\n        return (\n            x,\n            y\n        )\n"),
-        ("with a as b, \\\n  c as d:\n  pass\nfrom a import b, \\\n  c\ndef f(x) = \\\n  x + \\\n  1\n", "with (\n    a as b,\n    c as d\n):\n    pass\nfrom a import (\n    b,\n    c\n)\ndef f(x) = (\n    x +\n    1\n)\n"),
+        ("with a as b, \\\n  c as d:\n  pass\nfrom a import b, \\\n  c\ndef f(x) = \\\n  x + \\\n  1\n", "with (\n    a as b,\n    c as d\n):\n    pass\nfrom a import (\n    b,\n    c\n)\n\n\ndef f(x) = (\n    x +\n    1\n)\n"),
         ("x = xs \\\n    .f() \\\n    |> g \\\n    |> h\n", "x = (\n    xs\n    .f()\n    |> g\n    |> h\n)\n"),
         #   (but not where there's nothing to put parentheses around, or where it could change what a warning is about)
         ("import a, \\\n    b\nx = f \\\n    y\nx = a + \\\n    b  # NOQA\n", "import a, \\\n    b\nx = f \\\n    y\nx = a + \\\n    b  # NOQA\n"),
@@ -11317,7 +11321,7 @@ def test_formatter() -> bool:
         ("def f(x, y) -> Dict[\n    str, int\n]:\n    pass\n", "def f(x, y) -> Dict[\n    str, int\n]:\n    pass\n"),
         ("data Point(first: int, second: int, x: str)\n", "data Point(\n    first: int,\n    second: int,\n    x: str,\n)\n"),
         ("data Point(\n    x, y\n) from Base:\n    z = 1\n", "data Point(\n    x,\n    y,\n) from Base:\n    z = 1\n"),
-        ("union E:\n    data A(first: int, second: int, x: str)\n    data B(first: int)\n", "union E:\n    data A(\n        first: int,\n        second: int,\n        x: str,\n    )\n    data B(first: int)\n"),
+        ("union E:\n    data A(first: int, second: int, x: str)\n    data B(first: int)\n", "union E:\n    data A(\n        first: int,\n        second: int,\n        x: str,\n    )\n\n    data B(first: int)\n"),
         ("class A(FirstBase, SecondBase, metaclass=M):\n    pass\n", "class A(\n    FirstBase, SecondBase, metaclass=M\n):\n    pass\n"),
         ("case def f:\n    type(first: int, second: str) -> List[int]\n    case(_, _) = 1\n", "case def f:\n    type(\n        first: int,\n        second: str,\n    ) -> List[int]\n    case(_, _) = 1\n"),
         ("def f(x) = some_function(first_arg, second_arg)\n", "def f(x) = some_function(\n    first_arg, second_arg\n)\n"),
@@ -11332,7 +11336,7 @@ def test_formatter() -> bool:
         # (the parameters of pattern-matching functions and data types are split the same way)
         ("match def f(int(first), (second,), *rest) = 1\n", "match def f(\n    int(first),\n    (second,),\n    *rest,\n) = 1\n"),
         ("def f(int(first), [second], *args, **kws):\n    pass\n", "def f(\n    int(first),\n    [second],\n    *args,\n    **kws,\n):\n    pass\n"),
-        ("def f(0) = 1\naddpattern def f(\n    int(x), y\n) = x  # note\n", "def f(0) = 1\naddpattern def f(\n    int(x),\n    y,\n) = x  # note\n"),
+        ("def f(0) = 1\naddpattern def f(\n    int(x), y\n) = x  # note\n", "def f(0) = 1\n\n\naddpattern def f(\n    int(x),\n    y,\n) = x  # note\n"),
         ("async match def f(int(x), y, z if x > y) = z\n", "async match def f(\n    int(x),\n    y,\n    z if x > y\n) = z\n"),
         ("match def f(\n    int(x), y if x > y\n):\n    pass\n", "match def f(\n    int(x),\n    y if x > y\n):\n    pass\n"),
         ("match def f(int(x), y if x > y and f(x) > some_value and x) = 1\n", "match def f(\n    int(x),\n    y\n    if x > y\n    and f(x) > some_value\n    and x\n) = 1\n"),
