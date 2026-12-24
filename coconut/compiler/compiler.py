@@ -5573,6 +5573,7 @@ else:
         return StartOfStrGrammar(attach(
             self.tre_return_base,
             partial(self.tre_return_handle, func_name, func_args, func_store, mock_var, always_mock, self_name, rebinds_self),
+            trim_arity=False,  # (which is slow to find out for a partial)
         ))
 
     def tre_transform(self, tre_return_grammar, text):
