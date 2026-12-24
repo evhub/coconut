@@ -78,9 +78,10 @@ MAX_NESTING = 4
 # (of patterns to go through, which there can be exponentially many of)
 MAX_STEPS = 5000
 
-# what goes in the cases that get added
+# what goes in the cases that get added, after : and after = (even on a line of its own, since what's last there has to be an
+#  expression), which both raise, so that a case that nobody's filled in can't go unnoticed
 STATEMENT_PLACEHOLDER = "raise NotImplementedError"
-EXPRESSION_PLACEHOLDER = "..."
+EXPRESSION_PLACEHOLDER = "(raise)(NotImplementedError())"
 
 # built-in types that nothing which inherits from another class here can be an instance of
 _CONCRETE_TYPES = frozenset(("int", "float", "complex", "str", "bytes", "bytearray", "bool", "list", "dict", "set", "frozenset"))

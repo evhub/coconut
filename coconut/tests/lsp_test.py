@@ -393,9 +393,9 @@ x = 1
     case Leaf(0) = "zero"
     case Node(Leaf(_), right) = "node"
     case Empty() = "empty"
-¦""", "Add the missing cases Leaf(value), Node(Node(left, right), right2) and Node(Empty(), right)", """    case Leaf(value) = ...
-    case Node(Node(left, right), right2) = ...
-    case Node(Empty(), right) = ...
+¦""", "Add the missing cases Leaf(value), Node(Node(left, right), right2) and Node(Empty(), right)", """    case Leaf(value) = (raise)(NotImplementedError())
+    case Node(Node(left, right), right2) = (raise)(NotImplementedError())
+    case Node(Empty(), right) = (raise)(NotImplementedError())
 """),
     # case defs
     ("""case def scale:
@@ -406,7 +406,27 @@ x = 1
 ¦
 x = 1
 """, "Add the missing case(Poly(*points), by)", """    case(Poly(*points), by) =
-        ...
+        (raise)(NotImplementedError())
+"""),
+    ("""class Painter:
+    async case def name:
+        type(self, shape: Shape) -> str
+        case(self, Circle(_)) = "circle"
+        case(self, Rect(_, _)) = "rect"
+¦
+    async def color(self, color: Color) -> str = match color:
+        case Color.RED = "red"
+        case Color.GREEN =
+            "green"
+""", "Add the missing case(self, Poly(*points))", """        case(self, Poly(*points)) = (raise)(NotImplementedError())
+"""),
+    ("""class Painter:
+    async def color(self, color: Color) -> str = match color:
+        case Color.RED =
+            red = "red"
+            red
+¦""", "Add the missing case Color.GREEN", """        case Color.GREEN =
+            (raise)(NotImplementedError())
 """),
     ("""class Painter:
     case def paint:
@@ -430,7 +450,7 @@ x = 1
     # (without a type, only what the cases have in common says what it is)
     ("""case def is_red:
     case(Color.RED) = True
-¦""", "Add the missing case(Color.GREEN)", """    case(Color.GREEN) = ...
+¦""", "Add the missing case(Color.GREEN)", """    case(Color.GREEN) = (raise)(NotImplementedError())
 """),
     # type aliases, and data types with patterns
     ("""def describe(token: Token):
@@ -569,10 +589,10 @@ def size(tree: shapes.Tree) = match tree:
 """)
     assert actions(4) == actions(7) == []
     action, = actions(10)
-    assert apply_edits(text, action["edit"]["changes"][uri]) == text.replace("= True\n", "= True\n    case(Colour.GREEN) = ...\n")
+    assert apply_edits(text, action["edit"]["changes"][uri]) == text.replace("= True\n", "= True\n    case(Colour.GREEN) = (raise)(NotImplementedError())\n")
     # (at the end of a file, without a newline)
     action, = actions(13)
-    assert apply_edits(text, action["edit"]["changes"][uri]) == text + "\n    case shapes.Empty() = ..."
+    assert apply_edits(text, action["edit"]["changes"][uri]) == text + "\n    case shapes.Empty() = (raise)(NotImplementedError())"
     # it's a quick fix if a type checker says that they're missing
     diagnostic = {"range": rng(5, 4, 5, 9), "severity": 1, "source": "pyright", "message": "not every union variant is handled (unhandled: Poly | Rect)"}
     action, = actions(5, [diagnostic])
