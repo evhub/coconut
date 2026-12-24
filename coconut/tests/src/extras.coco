@@ -10205,6 +10205,8 @@ def test_line_numbers() -> bool:
         ("sys", "case def f:\n    case(1) =\n        # c\n        from a import b, c\n        b\n", {"from a import b": 4, "from a import c": 4, "return b": 5}),
         ("sys", "x = match z:\n    case 1 =\n\n        from a import b, c\n        b\n", {"from a import b": 4, "from a import c": 4}),
         ("sys", "x = z where:\n    # c\n    from a import b, c\ny = 1\n", {"from a import b": 3, "from a import c": 3, "x = ": 1, "y = 1": 4}),
+        ("sys", "data A(x):\n    # c\n    from a import b, c\ny = 1\n", {"class A": 1, "from a import b": 3, "from a import c": 3, "y = 1": 4}),
+        ("sys", "union U:\n    # c\n\n    data A(x)\n    with:\n        # c\n        from a import b, c\ny = 1\n", {"class _coconut_union_U": 1, "from a import b": 7, "from a import c": 7, "class A": 4, "y = 1": 8}),
         # what goes at the end of a class, whose last line can be in a where block
         ("sys", "class A:\n    y: int = 1\n    def f(self) = x where:\n        x = self.x\n\ndef g() = 1\n", {"return _coconut_where_x": 3, "if not TYPE_CHECKING: _coconut_lazy": 4, "def g": 6}),
         # the parameters of functions with type comments, which are on lines of their own
@@ -10221,6 +10223,37 @@ def test_line_numbers() -> bool:
     setup(target="sys")
     out = parse("def f(x):\n    if x: pass\n    elif x matches (.append(-> 1)) -> None: pass\n    return g(x)\n", "lenient")
     assert "return _coconut_tail_call_of(g)(x)" in out, out
+
+    # the comments that a block starts with are kept, once, each before the same code as in the source
+    for source, code_after in (
+        ("match z:\n    # c1\n    case 1:  # c2\n\n        # c3\n        f()\n", {1: "_coconut_case_match_check_0 = False", 2: "_coconut_case_match_check_0 = False", 3: "f()"}),
+        ("x = match z:\n    # c1\n    case 1 = 2\n    # c2\n    case 2 =\n        # c3\n        5\n", {1: "_coconut_case_match_check_0 = False", 2: "else:", 3: "x = 5"}),
+        ("case def f:\n    # c1\n\n    # c2\n    case(1) = 1\n", {1: "_coconut_match_check_0 = False", 2: "if not _coconut_match_check_0"}),
+        ("case def f:\n    type(x: int) -> int\n    # c1\n    case(1) =\n        # c2\n        1\n", {1: "if not _coconut_match_check_0", 2: "return 1"}),
+        ("data A(x):  # c1\n    # c2\n\n    # c3\n    y = 1  # c4\n", {1: "class A", 2: "y = 1", 3: "y = 1", 4: "y = 1"}),
+        ("data A(x):  # c1\n    # c2\n    pass\n", {2: "pass"}),
+        ("data A(\n    x: int,\n):\n    # c1\n    \"\"\"doc\"\"\"\n    # c2\n\ny = 1", {1: '"""doc"""', 2: "__slots__"}),
+        ("data A(x):\n    # c1\n    \"\"\"doc\"\"\"\n    # c2\n    y = 1\n", {1: '"""doc"""', 2: "__slots__"}),
+        ("data A(x): y = 1\n# c1\nz = 1\n", {1: "z = 1"}),
+        (
+            "union U:  # c1\n    # c2\n    @dec\n    # c3\n    data A(x)  # c4\n    # c5\n    class B:\n        # c6\n        y = 1\n"
+            + "    with:  # c7\n        # c8\n\n        # c9\n        z = 1\n",
+            {1: "class _coconut_union_U", 2: "@dec", 3: "class A", 4: "class A", 5: "class B", 6: "y = 1", 7: "z = 1", 8: "z = 1", 9: "z = 1"},
+        ),
+        ("union U:\n    # c1\n    \"\"\"doc\"\"\"\n    # c2\n    data A\n    with: z = 1  # c3\n", {1: '"""doc"""', 2: "__slots__", 3: "z = 1"}),
+        ("union U:\n    union V:\n        # c1\n        data A(x)\n    data B\n", {1: "class A"}),
+    ):
+        setup(line_numbers=False, target="sys")
+        out = parse(source, "lenient") + "\n"
+        for n, code in code_after.items():
+            comment = "# c{n}".format(n=n)
+            assert out.count(comment + "\n") >= 1, (source, comment, out)
+            before, after = out.split(comment + "\n", 1)
+            comment_line = before.rsplit("\n", 1)[-1]
+            if not comment_line.strip():
+                assert comment + "\n" not in after, (source, comment, out)
+                comment_line = next(line for line in after.splitlines() if line.strip() and not line.strip().startswith("#"))
+            assert comment_line.strip().startswith(code), (source, comment, out)
     return True
 
 

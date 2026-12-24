@@ -1756,7 +1756,7 @@ class Compiler(Grammar, CompilerSettings):
         cls.destructuring_stmt <<= attach(cls.destructuring_stmt_ref, cls.method("destructuring_stmt_handle"))
         cls.block_stmts <<= attach(cls.block_stmts_ref, cls.method("block_stmts_handle"))
         cls.block_where_stmts <<= attach(cls.block_where_stmts_ref, cls.method("block_stmts_handle"), ignore_no_tokens=True)
-        cls.match_expr_block_stmts <<= attach(cls.match_expr_block_stmts_ref, cls.method("block_stmts_handle"), ignore_no_tokens=True)
+        cls.match_expr_block_stmts <<= attach(cls.match_expr_block_stmts_ref, cls.method("block_stmts_handle"))
         cls.math_funcdef_stmts <<= attach(cls.math_funcdef_stmts_ref, cls.method("block_stmts_handle"), ignore_no_tokens=True)
         cls.full_match <<= attach(cls.full_match_ref, cls.method("full_match_handle"))
         cls.name_match_funcdef <<= attach(cls.name_match_funcdef_ref, cls.method("name_match_funcdef_handle"))
@@ -9953,7 +9953,12 @@ if not TYPE_CHECKING:
                 body_loc = int(stmts_loc)
                 self.check_union_attrs_not_defined(original, body_loc, self.with_raw_funcdefs("".join(stmts)), "its 'with:' block")
                 # (the with: block goes before the variants, so its first line needs its line number)
-                shared_stmts.append(self.mark_start_with_ln("".join(stmts), lineno(body_loc, original)))
+                with_ln, body_ln = lineno(item_loc, original), lineno(body_loc, original)
+                if "#" in getline(item_loc, original) and with_ln != body_ln:
+                    # (nothing else has the comments on the line of the with: itself)
+                    shared_stmts.append(self.wrap_line_number(with_ln) + "\n")
+                start_comments = self.block_start_comments(original, item_loc)
+                shared_stmts.append(start_comments + "".join(stmts) if start_comments else self.mark_start_with_ln("".join(stmts), body_ln))
             elif "case" in item:
                 raise CoconutDeferredSyntaxError(
                     "the variants of a union are written as 'data <name>(<fields>)', not 'case <name>(<fields>)'",
@@ -10029,6 +10034,8 @@ if not TYPE_CHECKING:
         data_loc = info["data_loc"]
         base_name = union_base_prefix + name
         endline = self.wrap_loc(original, data_loc) + "\n"
+        # (which are before the union's docstring, or, if it doesn't have one, its first variant)
+        start_comments = self.block_start_comments(original, data_loc)
         out = []
         self.union_variant_names[name] = tuple(self.union_leaf_variant_names(info))
 
@@ -10174,7 +10181,7 @@ if not TYPE_CHECKING:
         out += [
             "class ", base_name, params["native_params"], "(", ", ".join(base_bases), "):", endline,
             openindent,
-            info["docstring"],
+            start_comments + info["docstring"] if info["docstring"] else "",
             "__slots__ = ()", endline,
             "if TYPE_CHECKING:", endline,
             openindent, variants_decl, endline, union_decl, endline, closeindent,
@@ -10233,6 +10240,8 @@ if not TYPE_CHECKING:
         self.note_if_no_dict(base_name, base_bases, own_shared_code)
         self.note_if_plain_data(base_name, base_bases, own_shared_code, decorators)
         variant_names = []
+        if not info["docstring"]:
+            out.append(start_comments)
         for variant_kind, variant_loc, variant in info["variants"]:
             if variant_kind in ("data", "match data"):
                 if variant_kind == "data":
@@ -12031,20 +12040,21 @@ __slots__ = ()
 
         # manage docstring
         rest = None
+        start_comments = self.block_start_comments(original, self.get_data_loc(original, loc, decorators))
         if "simple" in stmts and len(stmts) == 1:
             out += [all_extra_stmts]
             rest = stmts[0]
         elif "docstring" in stmts and len(stmts) == 1:
             # (the generated statements go back to the data line, so the docstring's last line comes after them again)
-            out += [stmts[0], all_extra_stmts, self.wrap_line_number(self.last_ln_in(stmts[0], data_ln)), "\n"]
+            out += [start_comments, stmts[0], all_extra_stmts, self.wrap_line_number(self.last_ln_in(stmts[0], data_ln)), "\n"]
         elif "complex" in stmts and len(stmts) == 2:
             stmts_loc, body = stmts
             out += [all_extra_stmts]
-            # the newline before the body is suppressed, so its first line needs its line number
-            rest = self.mark_start_with_ln("".join(body), lineno(int(stmts_loc), original))
+            # the newline before the body is suppressed, so its first line needs its line number (which any comments before it give it)
+            rest = start_comments + "".join(body) if start_comments else self.mark_start_with_ln("".join(body), lineno(int(stmts_loc), original))
         elif "complex" in stmts and len(stmts) == 3:
             docstring, stmts_loc, body = stmts
-            out += [docstring, all_extra_stmts]
+            out += [start_comments, docstring, all_extra_stmts]
             rest = self.mark_start_with_ln("".join(body), lineno(int(stmts_loc), original))
         elif "empty" in stmts and len(stmts) == 1:
             out += [all_extra_stmts.rstrip(), stmts[0]]
@@ -13056,19 +13066,34 @@ if TYPE_CHECKING:
             value += ", " + match_to_kwargs_var
         return self.pattern_error(original, loc, value, check_var, function_match_error_var, is_def=True)
 
-    def block_stmts_handle(self, original, loc, tokens):
-        """Put back the lines with just comments or nothing on them that an indented block starts with, since they go with the
-        newline after its header, which the grammar leaves out (so that they keep their comments, and what comes after them
-        its line number)."""
+    def blank_lines_before(self, original, loc, need_comment=False):
+        """Get the lines, with their line numbers, with just comments or nothing on them that come right before the line at loc
+        (with need_comment, only if there's a comment on any of them)."""
         ln = first_ln = lineno(loc, original)
-        line_start = original.rfind("\n", 0, loc) + 1
+        end = line_start = original.rfind("\n", 0, loc) + 1
         while line_start:
             prev_line_start = original.rfind("\n", 0, line_start - 1) + 1
             if original[prev_line_start:line_start].strip().partition("#")[0]:
                 break
             line_start = prev_line_start
             first_ln -= 1
-        return "".join([self.wrap_line_number(blank_ln) + "\n" for blank_ln in range(first_ln, ln)] + list(tokens))
+        if need_comment and "#" not in original[line_start:end]:
+            return ""
+        return "".join(self.wrap_line_number(blank_ln) + "\n" for blank_ln in range(first_ln, ln))
+
+    block_start_regex = lazy_compile_regex(r"(?:[^\S\n]*(?:#[^\n]*)?\n)+" + openindent)
+
+    def block_start_comments(self, original, header_loc):
+        """Get the lines that the indented block after the line at header_loc (if there is one) starts with before its first
+        line of code, if any of them are comments (see block_stmts_handle)."""
+        start_match = self.block_start_regex.match(original, original.find("\n", header_loc) + 1)
+        return self.blank_lines_before(original, start_match.end(), need_comment=True) if start_match else ""
+
+    def block_stmts_handle(self, original, loc, tokens):
+        """Put back the lines with just comments or nothing on them that an indented block starts with, since they go with the
+        newline after its header, which the grammar leaves out (so that they keep their comments, and what comes after them
+        its line number). In a match expression's case, there might not be any statements, just the case's result."""
+        return self.blank_lines_before(original, loc, need_comment=not tokens) + "".join(tokens)
 
     def full_match_handle(self, original, loc, tokens):
         """Process match blocks (or destructuring statements, whose stmts are None)."""
@@ -13749,6 +13774,9 @@ if TYPE_CHECKING:
                     self.mark_lines_with_ln(code, lineno(int(case_loc), original))
                     for code in case_code.split(body_placeholder + "\n")
                 )
+                if not all_case_code:
+                    # (what comes before the later cases goes with the case before them)
+                    before_body = self.blank_lines_before(original, int(case_loc), need_comment=True) + before_body
                 all_case_code.append(before_body + body + after_body)
             elif "type" in case_toks:
                 typed_params, typed_ret = case_toks
@@ -16740,6 +16768,7 @@ __annotations__["{name}"] = {annotation}
             )
         return (
             match_var + " = " + assignable_namedexpr(item) + "\n"
+            + self.block_start_comments(original, kwd_loc)
             + self.match_cases_code(
                 original, loc, item, match_var, check_var, cases, exhaustiveness_code,
                 default, "" if default is None else "if " + check_var + " is False" + default,
@@ -16892,7 +16921,7 @@ __annotations__["{name}"] = {annotation}
             # (the error comes after the match expression, but should point to its first line)
             default = "raise"
             default_code = self.pattern_error(original, loc, match_var, None if returns else check_var, ln_marker=self.wrap_loc(original, loc), is_match_expr=True)
-        out = first_line + self.match_cases_code(
+        out = first_line + self.block_start_comments(original, loc) + self.match_cases_code(
             original, loc, item, match_var, check_var, cases, exhaustiveness_code,
             default, default_code,
             irrefutable_case, bound_names, where_names,
