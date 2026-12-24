@@ -9819,23 +9819,23 @@ while not {done}:
             result = delegator + ".result"
 
         elif self.target_info < (3, 3):
-            result = self.get_temp_var("yield_from_return", loc)
+            delegator = self.get_temp_var("yield_from", loc)
             loop = handle_indentation(
                 '''
-{yield_from_var} = _coconut.iter({expr})
-while True:
+{delegator} = _coconut_yield_from({expr})
+for {item} in {delegator}:
     try:
-        yield _coconut.next({yield_from_var})
-    except _coconut.StopIteration as {yield_err_var}:
-        {ret_val_name} = {yield_err_var}.args[0] if _coconut.len({yield_err_var}.args) > 0 else None
-        break
+        {delegator}.sent = yield {item}
+    except _coconut.BaseException as {err}:
+        {delegator}.throw({err})
                 ''',
             ).format(
                 expr=expr,
-                yield_from_var=self.get_temp_var("yield_from", loc),
-                yield_err_var=self.get_temp_var("yield_err", loc),
-                ret_val_name=result,
+                delegator=delegator,
+                item=self.get_temp_var("yield_from_item", loc),
+                err=self.get_temp_var("yield_from_err", loc),
             )
+            result = delegator + ".result"
 
         else:
             return "yield from " + expr

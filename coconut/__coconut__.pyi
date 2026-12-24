@@ -6,6 +6,7 @@ from __coconut__ import (
     _coconut_tail_call_of as _coconut_tail_call_of,
     _coconut_tco as _coconut_tco,
     _coconut_call_set_names as _coconut_call_set_names,
+    _coconut_yield_from as _coconut_yield_from,
     _coconut_async_yield_from as _coconut_async_yield_from,
     _coconut_async_gen_return as _coconut_async_gen_return,
     _coconut_returning_async_gen as _coconut_returning_async_gen,

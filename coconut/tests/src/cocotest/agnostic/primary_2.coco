@@ -5256,6 +5256,43 @@ cd' == b"abcd"
         b = yield from ReturningGens.smeth(1)
         yield (a, b)
     assert list(delegating_to_methods()) == [1, 1, (2, 3)]
+    # yield from passes on what's sent to and raised in a generator to the one that it delegates to
+    def receiving_gen(log):
+        while True:
+            try:
+                received = yield len(log)
+            except ValueError as err:
+                log.append(str(err))
+                yield "raised"
+            except KeyError:
+                return "returned"
+            else:
+                log.append(received)
+            finally:
+                log.append("finally")
+    def receiving_delegator(log):
+        yield (yield from receiving_gen(log))
+    received_log: list = []
+    receiver = receiving_delegator(received_log)
+    assert [next(receiver), receiver.send("a"), next(receiver), receiver.throw(ValueError("b")), receiver.send("c")] == [0, 2, 4, "raised", 6]
+    assert received_log == ["a", "finally", None, "finally", "b", "finally"]
+    assert receiver.throw(KeyError("d")) == "returned" and list(receiver) == []
+    received_log = []
+    receiver = receiving_delegator(received_log)
+    next(receiver)
+    receiver.close()
+    assert received_log == ["finally"] and list(receiver) == []
+    receiver = receiving_delegator([])
+    next(receiver)
+    assert_raises(-> receiver.throw(TypeError("e")), TypeError, err_has="e")
+    def list_delegator():
+        try:
+            yield from [1, 2]
+        except ValueError as err:
+            yield str(err)
+        yield (yield from (3, 4))
+    receiver = list_delegator()
+    assert next(receiver) == 1 and receiver.throw(ValueError("f")) == "f" and list(receiver) == [3, 4, None]
 
     # comparisons with an equals sign in them in parameter defaults
     eq_a, eq_b = 1, 2
