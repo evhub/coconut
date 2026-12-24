@@ -3651,6 +3651,7 @@ def test_works_without_jedi(monkeypatch):
     analyzer = intel.Analyzer("/tmp/nojedi.coco", src + "fm", doc)
     hover = analyzer.hover(0, src.index("fmap") + 1)
     assert hover and "fmap" in hover[0]
+    assert "[Coconut documentation](" in hover[0], hover
     labels = [i["label"] for i in analyzer.completions(1, 2)]
     assert "fmap" in labels
     assert analyzer.definitions(0, 0) == [] or analyzer.definitions(0, 0)

@@ -667,7 +667,13 @@ class Analyzer(object):
                     if coconut_builtin and "_coconut" in formatted:
                         continue
                 parts.append(formatted)
-        if use is not None:
+        # (without jedi, one of Coconut's built-ins is only known by where it is in the type stub, which can have any number of overloads)
+        if (
+            not parts and found and use.kind != ATTR and isinstance(found[0], Found)
+            and found[0].path == coconut_stub_file() and docs.lookup(word) is not None
+        ):
+            coconut_builtin = True
+        elif use is not None:
             for find in (
                 lambda: found,
                 # (as with definitions, a Python built-in, or an attribute of something that isn't known)
