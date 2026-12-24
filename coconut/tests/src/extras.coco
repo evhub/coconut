@@ -5158,7 +5158,7 @@ found undefined name 'न\u094dx' (use explicit '\\न\u094dx' syntax to bypass)
     expr_union_type = "'_coconut.typing.ClassVar[_coconut.typing.Type[_coconut_union_Expr]]'"
     op_union_type = "'_coconut.typing.ClassVar[_coconut.typing.Type[_coconut_union_Op]]'  # pyright: ignore[reportIncompatibleVariableOverride]"
     assert 'class _coconut_union_Expr(_coconut.union_base, Base):\n    """An expression."""\n    __slots__ = ()\n    if TYPE_CHECKING:\n        __union_variants__: ' + expr_variants_type + '\n        __union__: ' + expr_union_type + '\n    else:\n        _coconut_union_variants = (\'Num\', \'Add\', \'Neg\', \'Hole\')\n\n    def f(self: Expr):' in nested_out, nested_out
-    assert "class _coconut_union_Op(_coconut_union_Expr, Base):\n    __slots__ = ()\n    if TYPE_CHECKING:\n        __union_variants__: " + op_variants_type + "\n        __union__: " + op_union_type + "\n    else:\n        _coconut_union_variants = ('Add', 'Neg')\n_coconut.class_named(_coconut_py_str('Op'))(_coconut_union_Op)\nclass Add(_coconut_union_Op, " in nested_out, nested_out
+    assert "class _coconut_union_Op(_coconut_union_Expr, Base):\n    __slots__ = ()\n    if TYPE_CHECKING:\n        __union_variants__: " + op_variants_type + "\n        __union__: " + op_union_type + "\n    else:\n        _coconut_union_variants = ('Add', 'Neg')\nif not TYPE_CHECKING: _coconut_union_Op = _coconut.class_named(_coconut_py_str('Op'))(_coconut_union_Op)\nclass Add(_coconut_union_Op, " in nested_out, nested_out
     assert "class Neg(_coconut_union_Op, Mixin, _coconut.union_variant, Base):\n    pass\n" in nested_out and "class Hole(_coconut_union_Expr, _coconut.union_variant, Base): pass\n" in nested_out, nested_out
     assert "if TYPE_CHECKING:\n    Op = Add | Neg\nelse:\n    _coconut_union_Op.__union_variants__ = (Add, Neg)\n    _coconut_union_Op.__union__ = _coconut_union_Op\n    Op = _coconut_union_Op\n" in nested_out, nested_out
     assert nested_out.endswith("if TYPE_CHECKING:\n    Expr = Num | Add | Neg | Hole\nelse:\n    _coconut_union_Expr.__union_variants__ = (Num, Add, Neg, Hole)\n    _coconut_union_Expr.__union__ = _coconut_union_Expr\n    Expr = _coconut_union_Expr"), nested_out
@@ -5194,7 +5194,7 @@ found undefined name 'न\u094dx' (use explicit '\\न\u094dx' syntax to bypass)
     #  (while decorators on a variant apply to that variant)
     undecorated_union = parse("union Shape:\n    data Circle(r)\n    data Square(s)\n", "lenient")
     shape_variants_def = "    if TYPE_CHECKING:\n        __union_variants__: '_coconut.typing.ClassVar[_coconut.typing.Tuple[_coconut.typing.Union[_coconut.typing.Type[Circle], _coconut.typing.Type[Square]], ...]]'\n        __union__: '_coconut.typing.ClassVar[_coconut.typing.Type[_coconut_union_Shape]]'\n    else:\n        _coconut_union_variants = ('Circle', 'Square')\n"
-    assert "class _coconut_union_Shape(_coconut.union_base):\n    __slots__ = ()\n" + shape_variants_def + "_coconut.class_named(_coconut_py_str('Shape'))(_coconut_union_Shape)\n" in undecorated_union, undecorated_union
+    assert "class _coconut_union_Shape(_coconut.union_base):\n    __slots__ = ()\n" + shape_variants_def + "if not TYPE_CHECKING: _coconut_union_Shape = _coconut.class_named(_coconut_py_str('Shape'))(_coconut_union_Shape)\n" in undecorated_union, undecorated_union
     assert "@_coconut.class_named" not in undecorated_union
     decorated_union = parse("@ident\n@ident(ident)\nunion Shape:\n    @ident\n    data Circle(r)\n    data Square(s)\n", "lenient")
     assert "@ident\n@ident(ident)\n@_coconut.class_named(_coconut_py_str('Shape'))\nclass _coconut_union_Shape(_coconut.union_base):\n    __slots__ = ()\n" + shape_variants_def + "@ident\nclass Circle(" in decorated_union, decorated_union
@@ -5434,7 +5434,7 @@ else:
     class _coconut_data_fields_Pair[A, B](_coconut.NamedTuple):
         x: A
         y: B
-    _coconut.class_named(_coconut_py_str('Pair'))(_coconut_data_fields_Pair)
+    _coconut_data_fields_Pair = _coconut.class_named(_coconut_py_str('Pair'))(_coconut_data_fields_Pair)
     _coconut_data_fields_Pair.__annotations__ = _coconut.dict.fromkeys(_coconut_data_fields_Pair._fields, _coconut.typing.Any)
 class Pair[A, B](_coconut_data_fields_Pair[A, B]):
 """ in py312_generic_data, py312_generic_data
@@ -9409,9 +9409,11 @@ def test_doctest() -> bool:
     for op_test in (
         DocTestParser().get_doctest(">>> 1 <&> 2\n(1, 2)\n>>> reduce((then_add), [1, 2])\n3\n", op_globs, "ops", None, 0),
         DocTestParser().get_doctest(">>> 1 <&> 2\n", {}, "no_ops", None, 0),
+        # (definitions shouldn't show anything)
+        DocTestParser().get_doctest(">>> union S:\n...     data A(x)\n>>> data G[T](x: T)\n>>> G(1)\nG(x=1)\n", with_coconut_globals({}), "definitions", None, 0),
     ):
         op_runner.run(op_test, out=(_ => None))
-    assert (op_runner.failures, op_runner.tries) == (1, 3), (op_runner.failures, op_runner.tries)
+    assert (op_runner.failures, op_runner.tries) == (1, 6), (op_runner.failures, op_runner.tries)
     return True
 
 
