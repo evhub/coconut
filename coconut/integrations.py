@@ -19,6 +19,7 @@ from __future__ import print_function, absolute_import, unicode_literals, divisi
 
 from coconut.root import *  # NOQA
 
+import os
 import copy
 from types import MethodType
 
@@ -30,6 +31,7 @@ from coconut.constants import (
     enabled_xonsh_modes,
     xonsh_exec_env_var,
     interpreter_uses_incremental,
+    code_exts,
 )
 from coconut.util import memoize_with_exceptions
 
@@ -217,6 +219,120 @@ def show_source_in_ipython_tracebacks(formatter, is_hidden_frame=is_coconut_head
         formatter._extract_tb = extract_source_tb
 
 
+def get_class_codes(cls):
+    """Get the code objects of the functions defined in the given class."""
+    codes = []
+    # (Python 2 doesn't have __qualname__)
+    prefix = getattr(cls, "__qualname__", cls.__name__) + "."
+    for value in vars(cls).values():
+        func = getattr(value, "fget", None) or getattr(value, "__func__", value)
+        code = getattr(func, "__code__", None)
+        if code is not None and getattr(func, "__qualname__", prefix).startswith(prefix):
+            codes.append(code)
+    return codes
+
+
+def find_statements_at(statements, line):
+    """Get the statement that the given line is in, and the ones that that's in, starting with the outermost one, from the statements
+    of a coconut.lsp.scopes.Reader. Each is given as the index of its first line and the index of its last one, including decorators,
+    and its tokens."""
+    from coconut.lsp.scopes import last_line
+    first_line = None
+    for statement in statements:
+        if first_line is None:
+            first_line = statement.items[0].line
+        # (each decorator is a statement of its own)
+        if statement.items[0].text == "@":
+            continue
+        if first_line <= line <= last_line(statement):
+            return [(first_line, last_line(statement), statement.items)] + find_statements_at(statement.children, line)
+        first_line = None
+    return []
+
+
+def get_coconut_object_source(obj, compiles_cells=False):
+    """Get (path to the compiled file or name of the cell, Coconut source) for where the given function, class, or module is defined, or
+    None if it isn't from Coconut code. If compiles_cells, code that isn't from a file is from a cell with Coconut code in it."""
+    import inspect
+    import linecache
+    from coconut.debugger import get_function_codes
+    from coconut.lsp.scopes import Reader
+    from coconut.tracebacks import to_text, read_text, get_coconut_source_path, get_coconut_source_context
+
+    if inspect.ismodule(obj):
+        filename = getattr(getattr(obj, "__spec__", None), "origin", None) or obj.__file__
+        source_path = get_coconut_source_path(filename)
+        return None if source_path is None else (filename, read_text(source_path))
+
+    class_name = None
+    codes = get_function_codes(obj)
+    if not codes:
+        cls = obj if isinstance(obj, type) else type(obj)
+        class_name = to_text(cls.__name__)
+        # (a union without any methods can be found by its variants)
+        for some_class in [cls] + type.__subclasses__(cls):
+            codes = get_class_codes(some_class)[:1]
+            if codes:
+                break
+
+    blocks = []
+    for code in codes:
+        filename = to_text(code.co_filename)
+        source_context = get_coconut_source_context(filename, code.co_firstlineno, ())
+        if source_context is not None:
+            source_name, source_ln, _, _ = source_context
+        elif compiles_cells and (os.path.splitext(filename)[1] in code_exts or not os.path.exists(filename)):
+            source_name, source_ln = filename, code.co_firstlineno
+        else:
+            return None
+        source_lines = [to_text(line) for line in linecache.getlines(source_name)]
+        found = find_statements_at(Reader("".join(source_lines)).statements(), source_ln - 1)
+        if class_name is not None:
+            found = [
+                (first_line, last_line, items) for first_line, last_line, items in found
+                if any(item.text in ("class", "data", "union") and name.text == class_name for item, name in zip(items, items[1:]))
+            ]
+        if not found:
+            return None
+        first_line, last_line, _ = found[-1]
+        block = "".join(source_lines[first_line:last_line + 1])
+        if block not in blocks:
+            blocks.append(block)
+    return (filename, "".join(blocks)) if blocks else None
+
+
+def show_source_in_ipython_help(compiles_cells=False):
+    """Make IPython's <object>?? show the Coconut source of compiled Coconut code (see get_coconut_object_source)."""
+    from IPython.core import oinspect
+
+    getsource, find_file = oinspect.getsource, oinspect.find_file
+    if getattr(getsource, "shows_coconut_source", False):
+        return
+
+    def get_filename_and_source(obj):
+        """Get the filename and the Coconut source for the given object, or (None, None) to show it the way it is without Coconut."""
+        try:
+            return get_coconut_object_source(obj, compiles_cells) or (None, None)
+        except Exception:
+            return None, None
+
+    def get_shown_source(obj, *args, **kwargs):
+        """Version of getsource that gets the Coconut source."""
+        # (for a property, getsource calls this for each of its functions)
+        source = None if isinstance(obj, property) else get_filename_and_source(obj)[1]
+        return getsource(obj, *args, **kwargs) if source is None else source
+    get_shown_source.shows_coconut_source = True
+    oinspect.getsource = get_shown_source
+
+    def find_shown_file(obj):
+        """Version of find_file that also finds the cells that classes are defined in, since the source is only shown if there's a file."""
+        filename = find_file(obj)
+        if filename is None:
+            filename = get_filename_and_source(obj)[0]
+        return filename
+    oinspect.find_file = find_shown_file
+
+
 def load_ipython_extension(ipython):
     """Loads Coconut as an IPython extension."""
     # import here to avoid circular dependencies
@@ -238,6 +354,7 @@ def load_ipython_extension(ipython):
     add_builtins()
 
     show_source_in_ipython_tracebacks(ipython.InteractiveTB)
+    show_source_in_ipython_help()
 
     magic_state = api.get_state()
     api.setup(state=magic_state, **coconut_kernel_kwargs)

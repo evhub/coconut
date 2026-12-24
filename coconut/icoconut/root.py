@@ -57,7 +57,7 @@ from coconut.command.util import Runner, ignoring_compile_warnings
 from coconut.tracebacks import to_text
 from coconut.debugger import use_source_line_numbers
 from coconut.integrations import compiling_cells_of, is_coconut_header_frame
-from coconut.integrations import show_source_in_ipython_tracebacks  # NOQA (used in exec'd code)
+from coconut.integrations import show_source_in_ipython_help, show_source_in_ipython_tracebacks  # NOQA (used in exec'd code)
 
 try:
     from IPython.core.interactiveshell import InteractiveShell, InteractiveShellABC  # NOQA (InteractiveShell is used in exec'd code)
@@ -346,9 +346,10 @@ input_transformer_manager = CoconutSplitter(line_input_checker=False)
 ''') + '''
 @override
 def init_instance_attrs(self):
-    """Version of init_instance_attrs that uses CoconutCompiler."""
+    """Version of init_instance_attrs that uses CoconutCompiler, and shows Coconut source for <object>??."""
     super({cls}, self).init_instance_attrs()
     self.compile = CoconutCompiler()
+    show_source_in_ipython_help(compiles_cells=True)
 
 @override
 def init_traceback_handlers(self, *args, **kwargs):

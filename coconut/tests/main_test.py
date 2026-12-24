@@ -10120,6 +10120,42 @@ for code in ("import tb_mod", "tb_mod.match_fail(1)", "%xmode Verbose", "tb_mod.
                     assert "tb_mod.coco" in tb and "_coconut" not in tb and "line in Coconut source" not in tb, (tb, stderr)
                     assert "at line" not in tb or "recurse at line 10 (" in tb, (tb, stderr)
 
+        def test_ipython_help(self):
+            # <object>?? should show the Coconut source of what's from Coconut code, whether it's in a cell or in an imported module
+            parts = [
+                ("P", "data P(x):\n    \"\"\"A point.\"\"\"\n    def double(self) =\n        self.x * 2\n"),
+                ("U", "union U:\n    data V(x)\n    data W(y)\n"),
+                ("f", "def f(0) = 0\naddpattern def f(x) = x\n"),
+                ("g", "@(def g -> g)\ncase def g:\n    case(0) = 0\n    case(x) = (\nx\n)\n"),
+            ]
+            code = "\n# (a comment)\n".join(source for _, source in parts)
+            parts += [("P.double", "    def double(self) =\n        self.x * 2\n"), ("W", "    data W(y)\n")]
+            with using_temp_files({
+                "help_mod.coco": code,
+                "py_mod.py": "def py_func(): return 1\n",
+                "run_shell.py": """
+import json
+from coconut.icoconut.root import CoconutShell
+shell = CoconutShell.instance(colors="NoColor")
+def get_sources(names):
+    return {name: shell.object_inspect(name, detail_level=1)["source"] for name in names}
+shell.run_cell("import help_mod, py_mod")
+sources = [get_sources(["help_mod." + name for name in """ + repr([str(name) for name, _ in parts]) + """] + ["help_mod", "py_mod.py_func"])]
+shell.run_cell(open("help_mod.coco").read())
+sources.append(get_sources(""" + repr([str(name) for name, _ in parts]) + """))
+print("<sources>" + json.dumps(sources))
+""",
+            }) as temp_dir:
+                stdout, stderr, _ = call_output([sys.executable, "run_shell.py"], cwd=temp_dir, color=False)
+            # (IPython strips what's after the source)
+            mod_sources, cell_sources = json.loads(stdout.rpartition("<sources>")[-1])
+            assert mod_sources.pop("help_mod") == code.rstrip(), (mod_sources, stderr)
+            assert mod_sources.pop("py_mod.py_func") == "def py_func(): return 1", (mod_sources, stderr)
+            for name, source in parts:
+                source = source.rstrip()
+                assert mod_sources["help_mod." + name] == source, (name, mod_sources, stderr)
+                assert cell_sources[name] == source, (name, cell_sources, stderr)
+
         def test_embed_variables(self):
             # Coconut's built-ins shouldn't replace the variables of what it's embedded in, or be added to them
             call_python(
