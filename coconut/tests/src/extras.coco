@@ -10946,6 +10946,16 @@ def test_formatter() -> bool:
         ("x = [\n    first_item, call(argument_one, argument_two),\n]\n", "x = [\n    first_item,\n    call(argument_one, argument_two),\n]\n"),
         ("xs = some_function(\n    first_argument_value + second_argument_value\n)\n", "xs = some_function(\n    first_argument_value\n    + second_argument_value\n)\n"),
         ("y = f(\n    first_argument_value, second_argument_val  # x\n)\n", "y = f(\n    first_argument_value,\n    second_argument_val,  # x\n)\n"),
+        # (the items of a tuple type and the rows of an array each go on their own line)
+        ("def f(x: List[int], y: str) -> (int; str) = x\n", "def f(\n    x: List[int],\n    y: str,\n) -> (int; str) = x\n"),
+        ("def f(x) -> (List[int]; Dict[str, int]) = x\n", "def f(\n    x,\n) -> (List[int]; Dict[str, int]) = x\n"),
+        ("x: (List[int]; Dict[str, int]; Set[float]) = y\n", "x: (\n    List[int];\n    Dict[str, int];\n    Set[float]\n) = y\n"),
+        ("x = [first, second; third, fourth; fifth, sixth]\n", "x = [\n    first, second;\n    third, fourth;\n    fifth, sixth\n]\n"),
+        ("x = [first_value, second_value, third_value, a ;; b, c, d, e]\n", "x = [\n    first_value,\n    second_value,\n    third_value,\n    a ;;\n    b, c, d, e\n]\n"),
+        ("x = [\n    first, second; third, fourth; fifth, sixth\n]\n", "x = [\n    first, second;\n    third, fourth;\n    fifth, sixth\n]\n"),
+        ("first = second; third = f(fourth, fifth, sixth)\n", "first = second; third = f(fourth, fifth, sixth)\n"),
+        # (infix definitions can have a trailing comma too)
+        ("def (first_arg: int) `f` (second_arg: int) = x\n", "def (\n    first_arg: int,\n) `f` (second_arg: int) = x\n"),
         # (a comment at the end of a line doesn't count, and goes on the last line)
         ("y = f(first, second, third)  # a comment\n", "y = f(first, second, third)  # a comment\n"),
         ("y = f(first, second, third, fourth_arg_x1)  # note\n", "y = f(\n    first, second, third, fourth_arg_x1\n)  # note\n"),
@@ -10957,6 +10967,33 @@ def test_formatter() -> bool:
     ):
         assert format_code(code, line_length=40) == formatted, (code, format_code(code, line_length=40), formatted)
         assert format_code(formatted, line_length=40) == formatted, (formatted, format_code(formatted, line_length=40))
+    # (when some splits can't be used, all of the others still are, so that formatting again doesn't change anything)
+    from coconut.formatter import apply_verified, LineWrapper
+    class FakeSplitter:
+        candidates = list(range(64))
+        code = "".join("x" + str(i) + " = " + str(i) + "\n" for i in range(64))
+        def __init__(self, broken) =
+            self.broken = broken
+            None
+        def render(self, which) = (
+            "".join(
+                "x" + str(i) + " = " + ("(\n    " + str(-i if i in self.broken else i) + "\n)" if i in which else str(i)) + "\n"
+                for i in range(64)
+            )
+        )
+    for broken in ({5}, {63}, {1, 60}, {30, 33}, {1, 21, 22, 50}, {7, 8, 40, 41, 62}):
+        splitter = FakeSplitter(broken)
+        assert apply_verified(splitter.code, splitter) == splitter.render(set(range(64)) - broken), broken
+    # (each split is first checked on its own, including when it uses custom operators or is a case of a case def)
+    wrapper = LineWrapper("""operator <$>
+def (first_arg: int) <$> (second_arg: int) = x
+case def f:
+    case([first, second], third) = first <$> second
+    type(first: List[int], second: int) -> int
+def f(first_arg, x):
+    return some_function(first_arg, second)
+""", 40)
+    assert [wrapper.works_alone(k) for k in range(len(wrapper.candidates))] == [True, True, None, True]
     # (lines are split when they're 90 characters or longer by default)
     long_call = "result = some_function(argument_number_one, argument_number_two, argument_number_three, x)\n"
     assert format_code(long_call) == format_code(long_call, line_length=90) != long_call == format_code(long_call, line_length=91)

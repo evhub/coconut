@@ -3400,7 +3400,8 @@ class Grammar(object):
         any_funcname_typeparams = funcname_typeparams | op_funcname_typeparams
         name_funcdef = condense(any_funcname_typeparams + parameters)
         op_tfpdef = unsafe_typedef_default | condense(setname + Optional(param_default))
-        op_funcdef_arg = setname | condense(lparen.suppress() + op_tfpdef + rparen.suppress())
+        # (with an optional trailing comma, as for any other parameters)
+        op_funcdef_arg = setname | condense(lparen.suppress() + op_tfpdef + Optional(comma.suppress()) + rparen.suppress())
         op_funcdef_name = unsafe_backtick.suppress() + funcname_typeparams + unsafe_backtick.suppress()
         op_funcdef_name_tokens = unsafe_backtick.suppress() + funcname_typeparams_tokens + unsafe_backtick.suppress()
         op_funcdef = attach(
@@ -3479,6 +3480,7 @@ class Grammar(object):
                     lparen.suppress()
                     + match
                     + Optional(equals.suppress() + match_arg_default)
+                    + Optional(comma.suppress())
                     + rparen.suppress()
                 ) | interior_name_match
             )

@@ -100,6 +100,7 @@ from coconut.util import (
     python_module_argv,
     get_clock_time,
     ensure_dir,
+    write_atomically,
     first_import_time,
 )
 from coconut.command.util import (
@@ -923,8 +924,7 @@ class Command(object):
                 if destpath is None:
                     logger.show_tabulated("Compiled", showpath(codepath), "without writing to file.")
                 else:
-                    with univ_open(destpath, "w") as opened:
-                        opened.write(compiled)
+                    write_atomically(destpath, compiled)
                     logger.show_tabulated("Compiled to", showpath(destpath), ".")
                 if self.display:
                     logger.print(compiled)
@@ -980,10 +980,15 @@ class Command(object):
     def create_package(self, dirpath, retries_left=create_package_retries):
         """Set up a package directory."""
         filepath = os.path.join(dirpath, "__coconut__.py")
+        header = self.comp.getheader("__coconut__")
         try:
-            with univ_open(filepath, "w") as opened:
-                opened.write(self.comp.getheader("__coconut__"))
-        except OSError:
+            # (this gets called for every file directly in the package, and something else could be importing it)
+            if os.path.isfile(filepath):
+                with univ_open(filepath, "rb") as opened:
+                    if opened.read().replace(b"\r\n", b"\n") == header.encode(default_encoding):
+                        return
+            write_atomically(filepath, header)
+        except (OSError, IOError):
             logger.log_exc()
             if retries_left <= 0:
                 logger.warn("Failed to write header file at", filepath)
