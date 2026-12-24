@@ -1172,6 +1172,14 @@ class Compiler(Grammar, CompilerSettings):
         # {each name that the pattern of a matches test binds: (the text that the pattern is in (see inner_text_key), where in it
         #  the pattern starts, where it ends) for each such pattern}
         self.matches_pattern_spans = defaultdict(set)
+        # what's undefined only because of a mistake that already gets a warning that explains it (see find_explained_names),
+        #  as (scope, names), along with the keys of what's already gotten such a warning, and where undefined names are
+        self.explained_names = []
+        self.missing_defs = defaultdict(list)
+        self.explained_mistakes = set()
+        self.undefined_name_locs = set()
+        # the names of the imports that got a warning about being shadowed
+        self.shadowed_import_names = set()
         # pipes into (or compositions of) calls of built-ins like xs |> map(f), to warn about if the built-in isn't shadowed,
         #  as (name, call, loc, composed)
         self.pipe_into_calls = []
@@ -3594,6 +3602,9 @@ class Compiler(Grammar, CompilerSettings):
             string_annotation_names = None
             for name, info in self.name_info.items():
                 if info["imported"] and not info["referenced"] and name not in exported_names and not (name.startswith("__") and name.endswith("__")):
+                    # (that something else was defined with the same name before the import got used was already warned about)
+                    if name in self.shadowed_import_names:
+                        continue
                     # (names used only in string annotations, as in 'def f() -> "Node"', are used too)
                     if string_annotation_names is None:
                         string_annotation_names = self.get_string_annotation_names(original)
@@ -9040,7 +9051,18 @@ if TYPE_CHECKING:
             msg += hint.format(op=source[0], line="it", continues="the line before it")
         elif continued:
             msg += hint.format(op=continued.group("op")[0], line="the next line", continues="it")
+        if kind == "name":
+            self.root_scope(self.current_parsing_context("scope"))["callbacks"].append(
+                partial(self.check_inert_name_stmt, msg, original, loc, ln=self.outer_ln, endpoint=loc + len(source)),
+            )
+            return None
         return self.strict_err_or_warn(msg, original, loc, noqa_able=True, endpoint=loc + len(source), raise_err_func=self.deferred_error)
+
+    def check_inert_name_stmt(self, msg, original, loc, **kwargs):
+        """Run a deferred check for the statement at loc that's just a name, which, if the name is undefined, as in 'pas', is what's
+        wrong with it."""
+        if outer_text(original, loc)[1] not in self.undefined_name_locs:
+            self.strict_err_or_warn(msg, original, loc, noqa_able=True, **kwargs)
 
     # (in source with the contents of its brackets blanked out) an unparenthesized await that's the left operand of a backtick
     #  call, or of a custom operator, which has been turned into one by now, where nothing after that can bind less tightly than
@@ -18925,6 +18947,8 @@ except _coconut.NameError:
                 if "callbacks" in popped_ctx:
                     popped_ctx["succeeded"] = succeeded
                     if succeeded:
+                        if name == "scope":
+                            self.find_explained_names(popped_ctx["callbacks"])
                         for callback in popped_ctx["callbacks"]:
                             callback()
 
@@ -20645,6 +20669,7 @@ else:
                 )
                 if err is not None:
                     return err
+                self.shadowed_import_names.add(name)
 
         # undefined name checking
         #  (which needs the computation graph, since without it, handlers run during
@@ -20864,34 +20889,27 @@ else:
         with self.add_to_parsing_context({"typedef": {"is_type_expr": True}}):
             yield
 
-    def check_undefined_name(self, original, loc, name, scope, expr_setnames_context, outer_ln, handled_early=False):
-        """Run a deferred check for name being undefined in the scope chain, where handled_early is whether it's in a statement
-        lambda or type expression.
-
-        We need outer_ln=self.outer_ln to be put in the partial so we know what
-        the outer_ln was when this check was set up."""
+    def is_undefined_name(self, original, loc, name, scope, expr_setnames_context, handled_early=False):
+        """Determine whether name, at loc, is undefined in the scope chain, once everything that could define it has been parsed."""
         # names might have been defined by modifying globals()
         if self.globals_modified:
-            return
+            return False
         # (or by the interpreter's earlier input)
         if self.is_interpreter_name(name):
-            return
+            return False
         # expr setnames (e.g. comprehension variables) can be added after the name is referenced
         current_context = expr_setnames_context
         while current_context is not None:
             if name in current_context["new_names"]:
-                return
+                return False
             current_context = current_context["parent"]
-        bound_by_matches = self.interpreter_names is not None and name in self.earlier_names["matches_vars"]
         current_scope = scope
         while current_scope is not None:
             if current_scope["all_vars"] is None or name in current_scope["all_vars"]:
-                return
-            if name in current_scope["matches_vars"]:
-                bound_by_matches = True
+                return False
             current_scope = current_scope["parent"]
-        if bound_by_matches and self.is_bound_by_matches_pattern_around(original, loc, name):
-            return
+        if self.is_matches_var(name, scope) and self.is_bound_by_matches_pattern_around(original, loc, name):
+            return False
         # an inner comprehension can use an outer comprehension's variable, which is bound later
         #  on the same line (e.g. '[tuple(x for x in xs) for xs in xss]'), but the inner
         #  comprehension can get processed (and cached) in a failed parse attempt before the
@@ -20914,69 +20932,143 @@ else:
                 f_str_loc == outer_loc and assign_loc != loc
                 for f_str_loc, assign_loc in self.name_info[name]["f_str_expr_assigned"]
             ):
-                return
+                return False
         # keywords that can be used as names (e.g. where) might have been speculatively
         #  parsed as names when they're actually being used as keywords (e.g. x = where:)
         if name in reserved_vars and original[loc + len(name):].lstrip(" \t").startswith(":"):
+            return False
+        return True
+
+    def is_matches_var(self, name, scope):
+        """Determine whether the pattern of a matches test in the scope chain binds the given name."""
+        while scope is not None:
+            if name in scope["matches_vars"]:
+                return True
+            scope = scope["parent"]
+        return self.interpreter_names is not None and name in self.earlier_names["matches_vars"]
+
+    # the names that a pattern binds, as opposed to those of classes, attributes, or keyword arguments
+    pattern_var_regex = lazy_compile_regex(r"(?<![\w.])(?<!==)[^\W\d]\w*(?!\w)(?![ \t]*(?:[.(]|=(?!=)))", re.U)
+    # Python 2's 'except E, e:', up to the 'e'
+    except_comma_regex = lazy_compile_regex(r"[ \t" + openindent + closeindent + r"]*except\*?[ \t]+[^\n]*?[^\s,(]([ \t]*,[ \t]*)\Z")
+
+    def match_list_pattern_end(self, original, loc, name):
+        """Get the index of the end of the pattern if the given name, at loc, is the 'match' of 'match [...] = ...', which assigns to
+        an item of a variable named 'match', since anything that's valid Python keeps its Python meaning, else None."""
+        subscript_match = re.match(r"match[ \t]+\[", original[loc:loc + 100]) if name == "match" else None
+        if not subscript_match:
+            return None
+        close_index = closing_bracket(original, loc + subscript_match.end(), line_bounds(original, loc)[1])
+        return close_index + 1 if close_index is not None and re.match(r"[ \t]*=(?![=>])", original[close_index + 1:]) else None
+
+    def is_missing_def(self, original, loc, name):
+        """Determine whether the given name, at loc, is that of a function definition without 'def', as in 'square(n) = n * n', which
+        is a destructuring assignment with a class pattern instead."""
+        # (where capitalized names are more likely to be classes, and keywords that can be names, like 'case', are more
+        #  likely to be misplaced keywords)
+        #  (whether the name is at the start of its line is checked without a regex on everything before it, since
+        #  that would take time proportional to the length of the file for every undefined name)
+        if (
+            name in reserved_vars
+            or name[:1].isupper()
+            or original[original.rfind("\n", 0, loc) + 1:loc].strip(" \t" + openindent + closeindent)
+            or not original.startswith(name, loc)
+        ):
+            return False
+        call_match = re.match(r"[ \t]*\(", original[loc + len(name):line_bounds(original, loc)[1]])
+        if not call_match:
+            return False
+        close_index = closing_bracket(original, loc + len(name) + call_match.end(), line_bounds(original, loc)[1])
+        return close_index is not None and re.match(r"[ \t]*=(?![=>])", original[close_index + 1:]) is not None
+
+    def except_comma_match(self, original, loc, name):
+        """Get the match of except_comma_regex if the given name, at loc, is the 'e' of Python 2's 'except E, e:', which catches
+        'E' or 'e' instead of binding the exception to 'e', else None."""
+        header = original[original.rfind("\n", 0, loc) + 1:loc]
+        except_match = self.except_comma_regex.match(header) if "except" in header else None
+        if except_match and not name[:1].isupper() and re.match(r"[ \t]*(?::|if\b)", original[loc + len(name):]) and original.startswith(name, loc):
+            return except_match
+        return None
+
+    def find_explained_names(self, callbacks):
+        """Find what's undefined only because of a mistake in the code that the given callbacks are about that gets a warning that
+        explains it, wherever it's used, so that it only gets that one."""
+        for callback in callbacks:
+            if not (isinstance(callback, partial) and callback.func == self.check_undefined_name):
+                continue
+            original, loc, name, scope = callback.args[:4]
+            pattern_end = self.match_list_pattern_end(original, loc, name)
+            if pattern_end is not None:
+                names = set(self.pattern_var_regex.findall(original[loc + len(name):pattern_end]))
+            elif self.except_comma_match(original, loc, name) or self.is_missing_def(original, loc, name):
+                names = {name}
+            else:
+                continue
+            if self.is_undefined_name(original, loc, *callback.args[2:5] + callback.args[6:]) and not self.has_noqa_comment(original, loc):
+                self.explained_names.append((scope, names))
+                if self.is_missing_def(original, loc, name):
+                    self.missing_defs[id(scope), name].append(loc)
+
+    def is_explained_name(self, name, scope):
+        """Determine whether the given undefined name is only undefined because of a mistake that gets a warning (see
+        find_explained_names)."""
+        while scope is not None:
+            if any(name in names and explained_scope is scope for explained_scope, names in self.explained_names):
+                return True
+            scope = scope["parent"]
+        return False
+
+    def matches_pattern_before(self, original, loc, name):
+        """Get the pattern of a matches test before loc that binds the given name, if any (else just the name)."""
+        text_key = inner_text_key(original)
+        spans = [span for span in self.matches_pattern_spans[name] if span[0] == text_key and span[2] <= loc]
+        return max(spans, key=lambda span: span[2]) if spans else name
+
+    def check_undefined_name(self, original, loc, name, scope, expr_setnames_context, outer_ln, handled_early=False):
+        """Run a deferred check for name being undefined in the scope chain, where handled_early is whether it's in a statement
+        lambda or type expression.
+
+        We need outer_ln=self.outer_ln to be put in the partial so we know what
+        the outer_ln was when this check was set up."""
+        if not self.is_undefined_name(original, loc, name, scope, expr_setnames_context, handled_early):
             return
+        self.undefined_name_locs.add(outer_text(original, loc)[1])
         generic_message = message = "found undefined name '{name}' (use explicit '\\{name}' syntax to bypass)".format(name=name)
         suggestion = None
+        # (what the mistake that a warning explains is, if that also goes for other uses of undefined names)
+        mistake = None
         # a custom operator that's declared but not defined
         if name in self.operators:
+            mistake = ("operator", name)
             message = "found undefined custom operator '{op}' (define it after declaring it, as in '({op}) = ...' or 'def a {op} b = ...')".format(
                 op=self.unmangle_custom_ops(name),
             )
         # 'recursive' as a decorator, rather than the keyword that goes before 'def'
         if name == "recursive" and original[:loc].rstrip(" \t").endswith("@"):
             message = "found undefined name 'recursive' ('recursive' isn't a decorator, but a keyword that goes before 'def', as in 'recursive def f(...)')"
-        # a list pattern in destructuring assignment, as in 'match [a, b] = xs', is an assignment to an item of a
-        #  variable named 'match' instead, since anything that's valid Python keeps its Python meaning; ':match'
-        #  always means the keyword
-        subscript_match = re.match(r"match[ \t]+\[", original[loc:]) if name == "match" else None
-        if subscript_match:
-            depth = 0
-            for i in range(loc + subscript_match.end() - 1, len(original)):
-                if original[i] in "([{":
-                    depth += 1
-                elif original[i] in ")]}":
-                    depth -= 1
-                    if depth == 0:
-                        break
-                elif original[i] == "\n":
-                    break
-            if original[i] == "]" and re.match(r"[ \t]*=(?![=>])", original[i + 1:]):
-                pattern = original[loc + subscript_match.end() - 1:i + 1]
-                message = (
-                    "found undefined name 'match' ('match [...] = ...' assigns to an item of a variable named 'match', so for"
-                    + " destructuring assignment with a list pattern, use ':match [...] = ...')"
-                )
-                suggestion = tuple(self.reformat(text, ignore_errors=True) for text in (original[loc:i + 1], ":match " + pattern))
-        # a function definition without 'def', as in 'square(n) = n * n', is a destructuring assignment with a class
-        #  pattern instead (where capitalized names are more likely to be classes, and keywords that can be names, like
-        #  'case', are more likely to be misplaced keywords)
-        #  (whether the name is at the start of its line is checked without a regex on everything before it, since
-        #  that would take time proportional to the length of the file for every undefined name)
-        elif name not in reserved_vars and not name[:1].isupper() and not original[original.rfind("\n", 0, loc) + 1:loc].strip(" \t" + openindent + closeindent):
-            call_match = re.match(r"[ \t]*\(", original[loc + len(name):]) if original.startswith(name, loc) else None
-            close_index = None
-            if call_match:
-                depth = 0
-                for i in range(loc + len(name) + call_match.end() - 1, len(original)):
-                    if original[i] in "([{":
-                        depth += 1
-                    elif original[i] in ")]}":
-                        depth -= 1
-                        if depth == 0:
-                            close_index = i
-                            break
-                    elif original[i] == "\n":
-                        break
-            if close_index is not None and re.match(r"[ \t]*=(?![=>])", original[close_index + 1:]):
-                message = (
-                    "found undefined name '{name}' ('{name}(...) = ...' without 'def' is a destructuring assignment that matches"
-                    + " against a class named '{name}'; to define a function, use 'def {name}(...) = ...')"
-                ).format(name=name)
-                suggestion = (name, "def " + name)
+        # a list pattern in destructuring assignment, as in 'match [a, b] = xs', where ':match' always means the keyword
+        match_pattern_end = self.match_list_pattern_end(original, loc, name)
+        if match_pattern_end is not None:
+            message = (
+                "found undefined name 'match' ('match [...] = ...' assigns to an item of a variable named 'match', so for"
+                + " destructuring assignment with a list pattern, use ':match [...] = ...')"
+            )
+            suggestion = tuple(
+                self.reformat(text, ignore_errors=True)
+                for text in (original[loc:match_pattern_end], ":match " + original[loc + len(name):match_pattern_end].lstrip())
+            )
+        # a function definition without 'def', as in 'square(n) = n * n'
+        elif self.is_missing_def(original, loc, name):
+            mistake = ("missing def", id(scope), name)
+            message = (
+                "found undefined name '{name}' ('{name}(...) = ...' without 'def' is a destructuring assignment that matches"
+                + " against a class named '{name}'; to define a function, use 'def {name}(...) = ...'{cases_hint})"
+            ).format(
+                name=name,
+                cases_hint=", or, for one with several cases, 'case def {name}:' with a 'case(...) = ...' for each of them below it".format(name=name)
+                if len(self.missing_defs[id(scope), name]) > 1 else "",
+            )
+            suggestion = (name, "def " + name)
         # a data type's field in one of its methods without 'self.', as in 'def norm(self) = (x**2 + y**2)**0.5'
         field_method = data_field_method(original, loc, name) if suggestion is None and original.startswith(name, loc) else None
         if field_method is not None:
@@ -21053,12 +21145,9 @@ else:
         if suggestion is None and name in other_language_constants:
             message = "found undefined name '{name}' (did you mean '{constant}'?)".format(name=name, constant=other_language_constants[name])
             suggestion = (name, other_language_constants[name])
-        # Python 2's 'except E, e:', which catches 'E' or 'e' instead of binding the exception to 'e'
-        except_match = None if suggestion is not None else re.search(
-            r"(?:^|\n)[ \t" + openindent + closeindent + r"]*except\*?[ \t]+[^\n]*?[^\s,(]([ \t]*,[ \t]*)\Z",
-            original[:loc],
-        )
-        if except_match and not name[:1].isupper() and re.match(r"[ \t]*(?::|if\b)", original[loc + len(name):]) and original.startswith(name, loc):
+        # Python 2's 'except E, e:'
+        except_match = self.except_comma_match(original, loc, name) if suggestion is None else None
+        if except_match:
             message = (
                 "found undefined name '{name}' ('except E, {name}:' catches either 'E' or '{name}'; to give the exception"
                 + " the name '{name}', use 'except E as {name}:')"
@@ -21070,7 +21159,8 @@ else:
             suggestion = ("//", "#")
         # a name that only the pattern of a matches test binds, as in 'a if x matches P(a) else b', which is more likely to be
         #  what was meant than anything above
-        if bound_by_matches:
+        if self.is_matches_var(name, scope):
+            mistake = self.matches_pattern_before(original, loc, name)
             message = (
                 "found undefined name '{name}' (a 'matches' pattern only tests a value, so the names that it binds, like this '{name}',"
                 + " stay inside of it; to use them, use 'match <pattern> in <value>:' or a match expression instead)"
@@ -21080,6 +21170,11 @@ else:
         #  there's more to say about it, as in 'square(n) = n * n')
         if self.interpreter_names is not None and message == generic_message and name not in self.interpreter_names:
             return
+        # each mistake only needs one warning
+        if mistake in self.explained_mistakes or message == generic_message and self.is_explained_name(name, scope):
+            return
+        if mistake is not None and not self.has_noqa_comment(original, loc):
+            self.explained_mistakes.add(mistake)
         self.strict_err_or_warn(
             message,
             original,

@@ -7268,8 +7268,9 @@ def f[T](x):
         ("print(xs |> map$(def x => a if x matches P(a) else 0))", ["a"]),
         ("print(xs |> filter$(=> _ matches P(a)))\nprint(a)", ["a"]),
         ("print(f'{a if x matches P(a) else 0}', f'{x matches P(b)}{b}')", ["a", "b"]),
-        ("print(x matches [a, *b] | (*b, a), a, b)", ["a", "b"]),
-        ("print(x matches {'k': a, **b}, a, b)", ["a", "b"]),
+        # (once for each pattern, however many of its names get used)
+        ("print(x matches [a, *b] | (*b, a), a, b)", ["a"]),
+        ("print(x matches {'k': a, **b}, b, a)\nprint(a)", ["b"]),
         ("print(x matches (P(_) as a), a, x matches 'k' + b, b)", ["a", "b"]),
         # (another pattern on the same line can't see them either)
         ("print(x matches P(a) and x matches P(==a))", ["a"]),
@@ -9574,6 +9575,39 @@ def test_doctest() -> bool:
     ):
         op_runner.run(op_test, out=(_ => None))
     assert (op_runner.failures, op_runner.tries) == (1, 6), (op_runner.failures, op_runner.tries)
+    return True
+
+
+def test_one_warning_per_mistake() -> bool:
+    for code, *expected in (
+        ("xs = [1, 2]\nmatch [a, *b] = xs\nprint(a, f'{b}')\ndef f() = a", "use ':match [...] = ...'"),
+        # (including where it's used before it)
+        ("def g() = fact(5)\nfact(0) = 1\nfact(n) = n * fact(n - 1)\nprint(fact(3), g)", "use 'def fact(...) = ...', or, for one with several cases, 'case def fact:' with a 'case(...) = ...'"),
+        ("square(n) = n * n\nprint(square(3))", "to define a function, use 'def square(...) = ...')"),
+        ("try:\n    print(1)\nexcept ValueError, e:\n    print(e)\n    raise e", "use 'except E as e:'"),
+        ("operator %%\nprint(1 %% 2)\nprint(1 %% 2)", "found undefined custom operator '%%'"),
+        ("from os import path\npath = 1", "assignment shadows imported 'path'"),
+        ("x = 1\npas", "found undefined name 'pas'"),
+        # what the warning isn't about still gets its own
+        ("square(n) = n * n  # NOQA\nprint(square(3))", "found undefined name 'square' (use explicit"),
+        ("x = [1]\ndef f():\n    match [a] = x\n    return a\nprint(a, f)", "use ':match [...] = ...'", "found undefined name 'a' (use explicit"),
+        ("x = [1]\nmatch [a, Foo(b), c.d] = x\nprint(b)", "use ':match [...] = ...'", "found undefined name 'Foo'", "found undefined name 'c'"),
+        ("x = 1\nif x matches [a, b]:\n    print(a, b, a)\nif x matches (b, c):\n    print(c, b)", "like this 'a'", "like this 'c'"),
+        ("from os import path\n\\path = 1", "found unused import 'path'"),
+        ("x = 1\nx", "this statement does nothing"),
+    ):
+        # (--strict makes the same ones errors)
+        for strict in (False, True):
+            setup(target="sys", strict=strict)
+            with collect_warnings() as collected:
+                try:
+                    parse(code + "\n", "file")
+                except CoconutStyleError as err:
+                    collected += [err, *err.other_errors]
+            assert len(collected) == len(expected), (code, strict, collected)
+            for warning, message in zip(collected, expected):
+                assert message in warning.bare_message, (code, strict, collected)
+    setup()
     return True
 
 
@@ -12462,6 +12496,7 @@ def test_extras() -> bool:
         assert test_annotation_typing_forms() is True
         assert test_type_exprs() is True
     assert test_doctest() is True
+    assert test_one_warning_per_mistake() is True
     assert test_interpreter_input() is True
     assert test_interpreter_warnings() is True
     assert test_parse_in_threads() is True
