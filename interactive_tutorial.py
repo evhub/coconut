@@ -44,7 +44,7 @@ codemirror_url = "https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/"
 pyodide_packages = ["micropip"]
 
 # code blocks in the tutorial that aren't complete examples (e.g. ones showing syntax or a single method)
-non_example_prefixes = ("Coconut Interpreter", ".attr", "reduce(f,", "return ", "range(1, n+1) |> reduce")
+non_example_prefixes = ("from stats import", "reduce(f,")
 
 # lexers for the non-runnable code blocks in the tutorial
 lexer_names = {
