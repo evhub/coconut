@@ -1297,6 +1297,50 @@ module_default = 7
 data module_data_default(x, module_default=module_default)
 
 
+def one_arg_partials_test() -> bool:
+    """Test every kind of call of partials that only leave out one positional argument, which take a faster path when they're called with just one."""
+    from copy import copy
+    def got(*args, **kwargs):
+        result = args, sorted(kwargs.items())
+        kwargs["changed"] = True  # shouldn't change the partial's keywords
+        return result
+    middle = got$(1, ?, 3)
+    first = got$(?, 2, 3)
+    starred = got$(1, ?, *(3, 4))
+    keyword = got$(1, ?, 3, k=5)
+    only_keyword = got$(?, k=5)
+    for _ in range(2):
+        assert middle(2) == ((1, 2, 3), [])
+        assert middle(None) == ((1, None, 3), [])
+        assert middle(2, 4) == ((1, 2, 3, 4), [])
+        assert middle(2, k=5) == ((1, 2, 3), [("k", 5)])
+        assert first(1) == ((1, 2, 3), []) == first(*[1])
+        assert starred(2) == ((1, 2, 3, 4), [])
+        assert starred(2, 5) == ((1, 2, 3, 4, 5), [])
+        assert keyword(2) == ((1, 2, 3), [("k", 5)]) == keyword(2, k=5)
+        assert keyword(2, k=6, j=7) == ((1, 2, 3), [("j", 7), ("k", 6)])
+        assert only_keyword(1) == ((1,), [("k", 5)])
+        assert only_keyword(1, 2) == ((1, 2), [("k", 5)])
+        assert [middle(2), 2 |> middle, 2 |> keyword] == [middle(2)] * 2 + [keyword(2)]
+        for no_args in (-> middle(), -> first(), -> starred(), -> keyword(k=1)):
+            assert_raises(no_args, TypeError, err_has="expected at least 1 argument(s) to ")
+        # (those that leave out more than one, or a keyword argument, still need all of them)
+        assert got$(?, 2, ?)(1, 3) == ((1, 2, 3), [])
+        assert_raises(-> got$(?, 2, ?)(1), TypeError, err_has="expected at least 2 argument(s) to ")
+        assert got$(?, 2, k=?)(1, 3) == ((1, 2), [("k", 3)])
+        assert_raises(-> got$(?, 2, k=?)(1), TypeError, err_has="expected at least 2 argument(s) to ")
+    # (having been called doesn't change what they are)
+    new_max, called_max = max$(1, ?, 3, key=abs), max$(1, ?, 3, key=abs)
+    assert called_max(-5) == -5
+    assert new_max == called_max and hash(new_max) == hash(called_max) and repr(new_max) == repr(called_max)
+    assert new_max.args == called_max.args == (1, None, 3)
+    for max_copy in (pickle_round_trip(new_max), pickle_round_trip(called_max), copy(called_max)):
+        assert max_copy == called_max
+        assert max_copy(-5) == -5 == max_copy(-4, 0, -5)
+        assert max_copy(2) == 3
+    return True
+
+
 def trailing_comma_params_test() -> bool:
     """Test that parameters can end in a comma after *args and **kwargs, which Python only allows on 3.6+."""
     def args_fn(x, *args,) = (x, args)
@@ -4885,5 +4929,6 @@ line""", g=-1 if x) = (a, b, c, d, e, f, g)
     assert data_base_ops_test()
     assert bracketed_ops_test()
     assert trailing_comma_params_test()
+    assert one_arg_partials_test()
 
     return True

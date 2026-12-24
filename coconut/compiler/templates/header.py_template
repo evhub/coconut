@@ -4079,7 +4079,7 @@ def addpattern(base_func, *add_funcs, **kwargs):
     return _coconut_partial(_coconut_base_pattern_func, base_func)
 _coconut_addpattern = addpattern
 class _coconut_complex_partial(_coconut_base_callable):
-    __slots__ = ("func", "_argdict", "_arglen", "_pos_kwargs", "_stargs", "keywords", "__name__", "_right_arg")
+    __slots__ = ("func", "_argdict", "_arglen", "_pos_kwargs", "_stargs", "keywords", "__name__", "_right_arg", "_other_args")
     def __init__(_coconut_self, _coconut_func, _coconut_argdict, _coconut_arglen, _coconut_pos_kwargs, *args, **kwargs):
         _coconut_self.func = _coconut_func
         _coconut_self._argdict = _coconut_argdict
@@ -4088,10 +4088,11 @@ class _coconut_complex_partial(_coconut_base_callable):
         _coconut_self._stargs = args
         _coconut_self.keywords = kwargs
         _coconut_self.__name__ = _coconut.getattr(_coconut_func, "__name__", None)
-        if _coconut_arglen == 2 and _coconut.len(_coconut_argdict) == 1 and 1 in _coconut_argdict and not _coconut_pos_kwargs and not args:{COMMENT.right_sections_like_dot_plus_1_are_called_much_more_often_than_other_complex_partials_so_they_get_a_fast_path}
+        if _coconut_arglen == 2 and _coconut.len(_coconut_argdict) == 1 and 1 in _coconut_argdict and not _coconut_pos_kwargs and not args and not kwargs:{COMMENT.right_sections_like_dot_plus_1_are_called_much_more_often_than_other_complex_partials_so_they_get_a_fast_path}
             _coconut_self._right_arg = _coconut_argdict[1]
         else:
             _coconut_self._right_arg = _coconut_sentinel
+            _coconut_self._other_args = None{COMMENT.set_the_first_time_that_this_is_called_with_one_argument}
     def __reduce__(self):
         return (self.__class__, (self.func, self._argdict, self._arglen, self._pos_kwargs) + self._stargs, {lbrace}"keywords": self.keywords{rbrace})
     def _coconut_parts(self):
@@ -4112,10 +4113,24 @@ class _coconut_complex_partial(_coconut_base_callable):
         return self._arglen - _coconut.len(self._argdict) + _coconut.len(self._pos_kwargs)
     def __call__(_coconut_self, *args, **kwargs):
         right_arg = _coconut_self._right_arg
-        if right_arg is not _coconut_sentinel and _coconut.len(args) == 1 and not kwargs and not _coconut_self.keywords:
-            return _coconut_self.func(args[0], right_arg)
+        if right_arg is not _coconut_sentinel:
+            if _coconut.len(args) == 1 and not kwargs and not _coconut_self.keywords:
+                return _coconut_self.func(args[0], right_arg)
+        elif _coconut.len(args) == 1 and not kwargs:
+            other_args = _coconut_self._other_args
+            if other_args is None:
+                other_args = _coconut_self._other_args = _coconut_self._coconut_get_other_args()
+            if other_args:
+                return _coconut_self.func(*(other_args[0] + args + other_args[1]), **_coconut_self.keywords)
         callargs, callkwargs = _coconut_self._coconut_call_args(args, kwargs)
         return _coconut_self.func(*callargs, **callkwargs)
+    def _coconut_get_other_args(self):
+        """Get the arguments before and after the one that this takes, or an empty tuple if it takes some other number of arguments."""
+        missing_inds = [i for i in _coconut.range(self._arglen) if i not in self._argdict]
+        if _coconut.len(missing_inds) != 1 or self._pos_kwargs:
+            return ()
+        args = self.args
+        return (args[:missing_inds[0]], args[missing_inds[0] + 1:])
     def _coconut_tail_caller(_coconut_self, *args, **kwargs):{COMMENT.what_a_tail_call_of_this_partial_calls_see_coconut_tail_call_of}
         callargs, callkwargs = _coconut_self._coconut_call_args(args, kwargs)
         return _coconut_tail_call_of(_coconut_self.func)(*callargs, **callkwargs)
