@@ -424,6 +424,24 @@ class TestHeader(unittest.TestCase):
         assert namespace["to_built_in"]("1") == 1
         self.assertRaises(ValueError, namespace["to_built_in"], "a")
 
+    def test_cleared_modules(self):
+        # Python 2 sets all of a module's variables to None once nothing refers to it, which can't break what the header registers
+        #  with standard classes that everything else uses too
+        namespace = {py_str("__name__"): py_str("cleared_module")}
+        exec(getheader("code", use_hash=None, target="", no_tco=False, strict=False, no_wrap=False), namespace)
+        values = list(namespace.values())
+        for name in list(namespace):
+            if name != "__builtins__":
+                namespace[name] = None
+
+        class NewClass(object):
+            pass
+        for cls in vars(abc).values():
+            if isinstance(cls, type) and cls is not type(cls):
+                issubclass(NewClass, cls)
+                isinstance(NewClass(), cls)
+        assert values
+
     def test_generic_mock(self):
         # what the header uses as typing.Generic on Python 3.4 and earlier when typing_extensions isn't installed
         header = getheader("file", use_hash=None, target="27", no_tco=False, strict=False, no_wrap=False)

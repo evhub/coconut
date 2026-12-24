@@ -478,7 +478,7 @@ class _coconut{object}:{COMMENT.EVERYTHING_HERE_MUST_BE_COPIED_TO_STUB_FILE}
         return cls
 class _coconut_numpy_array_meta(_coconut_type):
     """Metaclass of a class that every numpy array type is a subclass of, which, once registered as a Sequence, makes numpy arrays Sequences without having to import numpy, whatever imports it."""
-    def __subclasscheck__(cls, subcls):
+    def __subclasscheck__(cls, subcls, _coconut=_coconut, _coconut_sys=_coconut_sys):{COMMENT.Sequence_outlives_this_module_whose_variables_Python_2_clears}
         ndarray = _coconut.getattr(_coconut_sys.modules.get("numpy"), "ndarray", None)
         return ndarray is not None and _coconut.issubclass(subcls, ndarray)
 _coconut_numpy_array = _coconut_numpy_array_meta({py_str_numpy_array}, (_coconut.object,), {{}})
@@ -680,7 +680,7 @@ class _coconut_Sentinel(_coconut_baseclass):
             return _coconut_py_str("_coconut_sentinel"){COMMENT.reduce_must_return_a_native_str_on_py2_rather_than_unicode}
         return (self.__class__, ())
 _coconut_sentinel = _coconut_Sentinel()
-def _coconut_shared_builtin_subclasshook(cls, other):{COMMENT.code_compiled_separately_eg_a_library_and_the_program_using_it_can_each_have_its_own_copy_of_the_header_and_so_of_each_built_in_type_and_this_makes_isinstance_and_issubclass_treat_every_copy_s_class_for_a_built_in_type_as_that_type}
+def _coconut_shared_builtin_subclasshook(cls, other, _coconut=_coconut):{COMMENT.code_compiled_separately_eg_a_library_and_the_program_using_it_can_each_have_its_own_copy_of_the_header_and_so_of_each_built_in_type_and_this_makes_isinstance_and_issubclass_treat_every_copy_s_class_for_a_built_in_type_as_that_type}
     shared_as = cls.__dict__.get("_coconut_shared_as"){COMMENT.only_the_class_the_header_made_has_this_in_its_own_dict_not_subclasses_of_it_and_it_says_which_classes_can_stand_in_for_each_other_by_name_and_version_so_a_version_of_Coconut_that_changes_what_one_of_these_types_has_or_can_do_must_increase_the_version_in_what_it_is_shared_as}
     if shared_as is not None:
         for base in _coconut.getattr(other, "__mro__", ()):

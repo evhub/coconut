@@ -12256,6 +12256,7 @@ def test_formatter() -> bool:
         ("class A:\n    def f(self, xs):\n        return (xs |> g |> h)\n", "class A:\n    def f(self, xs):\n        return (\n            xs\n            |> g\n            |> h\n        )\n"),
         ("print(xs |> g |> h)\n", "print(\n    xs\n    |> g\n    |> h\n)\n"),
         ("y = a \u21a6 b \u21a6 c\n", "y = (\n    a\n    \u21a6 b\n    \u21a6 c\n)\n"),
+        ("y='\u00e9 \u3042 )'\n", "y = '\u00e9 \u3042 )'\n"),
         ("z: int = await a |> b |> c\n", "z: int = (\n    await a\n    |> b\n    |> c\n)\n"),
         ("y = xs |> (x => x) |> h\n", "y = (\n    xs\n    |> (x => x)\n    |> h\n)\n"),
         ("recursive def f(xs) = xs |> g |> f\n", "recursive def f(xs) = (\n    xs\n    |> g\n    |> f\n)\n"),

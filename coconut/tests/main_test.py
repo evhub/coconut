@@ -7433,7 +7433,11 @@ elif "exit" in sys.argv:
                         assert run("coconut-run", "-m", "run_module_pkg", arg) == expected
                     stdout, stderr, retcode = run("coconut-run", "-m", "run_module_pkg", "import")
                     assert retcode == 0 and stdout.splitlines()[-1] == "2", (stdout, stderr)
-            # (which coconut -m doesn't do)
+            # (which coconut -m doesn't do, though the module could still import what's already been compiled next to it, as on Python 2)
+            for ext in ".py", ".pyc":
+                compiled_helper = os.path.join(temp_dir, "run_module_helper" + ext)
+                if os.path.exists(compiled_helper):
+                    os.remove(compiled_helper)
             stdout, stderr, retcode = run("coconut", "--quiet", "-m", "run_module_pkg", "--argv", "import")
             assert retcode == 1 and "run_module_helper" in stderr.splitlines()[-1], (stdout, stderr)
 

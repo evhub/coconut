@@ -3506,6 +3506,9 @@ class Verifier(object):
             tree = EquivalentCode(tree).visit(tree)
 
         def summarize_str(value):
+            # (on Python 2, a string without a prefix is bytes here, in UTF-8 if it's not from a bytes literal)
+            if isinstance(value, bytes):
+                value = value.decode("utf-8", "replace")
             value = any_whitespace_regex.sub("", value)
             # (just part of the line is in the messages that only show a pattern or a definition's parameters)
             shown_pattern = shown_pattern_regex.match(value)

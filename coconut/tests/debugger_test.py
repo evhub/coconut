@@ -802,7 +802,8 @@ def test_errors(code_dir):
     for args in ["pkg"], ["-m", "pkg"]:
         assert "ran" in run_cmd(debugger_cmd + args, code_dir, "continue\nquit\n")
     output = run_cmd(debugger_cmd + ["-m", "pkg.invalid"], code_dir, expected_retcode=1)
-    assert "invalid.coco\", line 2" in output and "SyntaxError: " in output and "Traceback" not in output, output
+    # (Python 2's traceback module puts it after the message instead)
+    assert ("(invalid.coco, line 2)" if PY2 else "invalid.coco\", line 2") in output and "SyntaxError: " in output and "Traceback" not in output, output
 
 
 # -----------------------------------------------------------------------------------------------------------------------
