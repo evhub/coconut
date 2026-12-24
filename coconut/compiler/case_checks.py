@@ -786,6 +786,9 @@ class CaseChecks(object):
             self.guard_narrows = known_match is not None and not field
             guard_left = guard if known_match is None else guard[known_match.end():]
             for name, pos in self.names:
+                # (which is much faster to check than making regexes for the name)
+                if name not in guard:
+                    continue
                 if any(not guard_left[:mention.start()].endswith("len(") for mention in checked_name_regex(name).finditer(guard_left)):
                     guard_checks[pos] = ("other", guard_left)
                 for attr, ind in checked_field_regex(name).findall(guard_left):
@@ -795,7 +798,7 @@ class CaseChecks(object):
                         self.guard_checked.add(pos)
                     self.guard_aliases.update(other_name for other_name, other_pos in self.names if other_pos == pos and other_name != name)
             for name, pos in other_names.items():
-                if checked_name_regex(name).search(guard_left):
+                if name in guard_left and checked_name_regex(name).search(guard_left):
                     guard_checks[pos] = ("other", guard_left)
             if guard_left and not guard_checks:
                 guard_checks[("guard",)] = ("other", guard_left)

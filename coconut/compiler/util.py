@@ -2644,6 +2644,48 @@ def lazy_compile_regex(regex, options=None):
     return lazy_regex(regex, re.U if options is None else options | re.U)
 
 
+def any_name_pattern(*names):
+    """Get a regex pattern for any of the given names on their own, rather than as an attribute or a part of a longer name.
+
+    What comes before the name is only looked at after it, since the start of a regex is what decides how fast it is to look for
+    (as in '(?<![\\w.])name', which has to be tried at every character, rather than only where there's a 'n')."""
+    return "(?:" + "|".join(name + r"(?<![\w.]" + name + ")" for name in names) + r")(?!\w)"
+
+
+def find_name(name, text, start=0, end=None, or_attr=True):
+    """Iterate over where the given name is in text[start:end] on its own, rather than as a part of a longer name (or, unless or_attr,
+    as an attribute). This is much faster than compiling a regex that's only for that name."""
+    if end is None:
+        end = len(text)
+    while True:
+        start = text.find(name, start, end)
+        if start == -1:
+            return
+        name_end = start + len(name)
+        before, after = text[start - 1:start], text[name_end:name_end + 1]
+        if not (before == "_" or before.isalnum() or before == "." and not or_attr or after == "_" or after.isalnum()):
+            yield start
+        start = name_end
+
+
+def has_name(name, text, or_attr=True):
+    """Whether the given name is in text on its own (see find_name)."""
+    return any(True for _ in find_name(name, text, or_attr=or_attr))
+
+
+def replace_name(name, replacement, text, and_spaces=False):
+    """Replace the given name everywhere that it's in text on its own (see find_name), and, if and_spaces, a space on each side."""
+    out = []
+    end = 0
+    for start in find_name(name, text):
+        out.append(text[end:start - 1 if and_spaces and start > end and text[start - 1] == " " else start])
+        out.append(replacement)
+        end = start + len(name)
+        if and_spaces and text.startswith(" ", end):
+            end += 1
+    return "".join(out) + text[end:]
+
+
 class ScannedToken(Empty):
     """Base class for PyParsing tokens whose find_end(instring, loc) method scans the text itself to get (where the token that
     starts at loc ends, or None if there isn't one there, how far in instring that depended on).
@@ -3947,7 +3989,7 @@ def anon_namedtuple_type_name(fields):
     return anon_namedtuple_type_prefix + "".join("_" + str(len(field)) + field for field in fields)
 
 
-anon_namedtuple_type_regex = lazy_regex(r"\b" + anon_namedtuple_type_prefix + r"(_\w+)", re.U)
+anon_namedtuple_type_regex = lazy_regex(anon_namedtuple_type_prefix + r"(_\w+)", re.U)
 
 
 def anon_namedtuple_fields_of(encoded_fields):

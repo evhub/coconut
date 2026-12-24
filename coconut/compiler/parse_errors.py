@@ -449,7 +449,8 @@ def strip_line(line):
 
 def strip_comment(line):
     """Strip a trailing comment hold and whitespace from a processed line."""
-    return comment_hold_re.sub("", line).rstrip()
+    # (most lines don't have a comment, and this gets called for a lot of them)
+    return (comment_hold_re.sub("", line) if "#" in line else line).rstrip()
 
 
 def code_line_at(original, loc):
