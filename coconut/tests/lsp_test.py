@@ -397,7 +397,13 @@ x = 1
     case Node(Node(left, right), right2) = (raise)(NotImplementedError())
     case Node(Empty(), right) = (raise)(NotImplementedError())
 """),
-    # case defs
+    # case defs (which need a \\ to use the names of built-ins)
+    ("""case def push:
+    type(\\open: Tree[int], id: int) -> int
+    case(Leaf(\\input), _) = \\input
+¦""", "Add the missing case(Node(left, right), \\id) and case(Empty(), \\id)", """    case(Node(left, right), \\id) = (raise)(NotImplementedError())
+    case(Empty(), \\id) = (raise)(NotImplementedError())
+"""),
     ("""case def scale:
     type(shape: Shape, by: float) -> Shape
     case(Circle(r), by) = Circle(r * by)
