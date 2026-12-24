@@ -559,6 +559,14 @@ def ensure_dir(dirpath, logger=None, required=False):
     return True
 
 
+def get_file_size(path):
+    """Get the size of the given file in bytes, or 0 if there's no such file."""
+    try:
+        return os.path.getsize(path)
+    except (OSError, IOError):
+        return 0
+
+
 def write_atomically(path, contents):
     """Write the given contents to the given text file such that anything else that opens it, such as another process that's
     importing it, always gets either all of the old contents or all of the new ones."""

@@ -21,12 +21,9 @@ from coconut.root import *  # NOQA
 
 import gc
 import sys
-import difflib
 import os
 import time
 import shutil
-import random
-import sysconfig
 import re
 import json
 import subprocess
@@ -106,6 +103,7 @@ from coconut.constants import (
     tabideal,
 )
 from coconut.util import (
+    disabled_gc,
     discard_output,
     noop_ctx,
     univ_open,
@@ -117,6 +115,7 @@ from coconut.util import (
     python_module_argv,
     get_clock_time,
     ensure_dir,
+    get_file_size,
     write_atomically,
     first_import_time,
     native_filename,
@@ -342,11 +341,12 @@ class Command(object):
         imported) once it's needed, since running files that are already compiled (as coconut-run usually does) doesn't need it."""
         self.finish_background_setup()
         if self._comp is None and self.comp_settings is not None:
-            from coconut.compiler import Compiler
-            # (the grammar is kept until Python exits, so having the garbage collector go through all of it then, or before
-            #  then, only takes time, but this would also keep any garbage that code that isn't Coconut's has already made)
-            if self.is_main_program and self.runner is None and hasattr(gc, "freeze"):
-                gc.freeze()
+            with disabled_gc():
+                from coconut.compiler import Compiler
+                # (the grammar is kept until Python exits, so having the garbage collector go through all of it then, or before
+                #  then, only takes time, but this would also keep any garbage that code that isn't Coconut's has already made)
+                if self.is_main_program and self.runner is None and hasattr(gc, "freeze"):
+                    gc.freeze()
             self._comp = Compiler(*self.comp_settings.__reduce__()[1])
             self.comp_settings = None
             if self.comp_warm_up_kwargs is not None:
@@ -839,7 +839,7 @@ class Command(object):
             kwargs["handling_exceptions_kwargs"] = dict(kwargs.get("handling_exceptions_kwargs", {}), skip_errors=True)
         if not isinstance(write, bool) and os.path.isfile(write):
             raise CoconutException("destination path cannot point to a file when compiling a directory")
-        filepaths = []
+        to_compile = []
         for dirpath, dirnames, filenames in os.walk(directory):
             if isinstance(write, bool):
                 writedir = write
@@ -847,16 +847,24 @@ class Command(object):
                 writedir = os.path.join(write, os.path.relpath(dirpath, directory))
             for filename in filenames:
                 if os.path.splitext(filename)[1] in code_exts:
-                    with self.handling_exceptions(**kwargs.get("handling_exceptions_kwargs", {})):
-                        destpath = self.compile_file(os.path.join(dirpath, filename), writedir, package, source_dir=source_dir or directory, **kwargs)
-                        if destpath is not None:
-                            filepaths.append(destpath)
+                    to_compile.append((os.path.join(dirpath, filename), writedir))
             for name in dirnames[:]:
                 if not is_special_dir(name) and name.startswith("."):
                     if logger.verbose:
                         logger.show_tabulated("Skipped directory", name, "(explicitly pass as source to override).")
                     dirnames.remove(name)  # directories removed from dirnames won't appear in further os.walk iterations
-        return filepaths
+
+        inds = range(len(to_compile))
+        if self.using_jobs:
+            # (compiling the largest files first keeps one of them from being all that's left to do at the end, when only one
+            #  process could do anything)
+            inds = sorted(inds, key=lambda i: get_file_size(to_compile[i][0]), reverse=True)
+        destpaths = [None] * len(to_compile)
+        for i in inds:
+            filepath, writedir = to_compile[i]
+            with self.handling_exceptions(**kwargs.get("handling_exceptions_kwargs", {})):
+                destpaths[i] = self.compile_file(filepath, writedir, package, source_dir=source_dir or directory, **kwargs)
+        return [destpath for destpath in destpaths if destpath is not None]
 
     def warn_stale_files(self, all_compile_path_kwargs, already_shown=()):
         """Warn about what's still there from Coconut files that were deleted or renamed (other than what's in already_shown), which
@@ -903,6 +911,16 @@ class Command(object):
             dirnames[:] = sorted(name for name in dirnames if is_special_dir(name) or not name.startswith("."))
         return paths
 
+    def show_formatting_diff(self, code, formatted, shown_path):
+        """Show what formatting the given code would change."""
+        import difflib  # (here since most commands don't need it, and starting up should be fast)
+        logger.print("".join(difflib.unified_diff(
+            code.splitlines(True),
+            formatted.splitlines(True),
+            fromfile=shown_path,
+            tofile=shown_path + " (formatted)",
+        )).rstrip("\n"))
+
     def format_paths(self, sources, check=False, skip_syntax_errors=False, line_length=None):
         """Format the Coconut files in the given files/folders in place (--format),
         or show what formatting them would change (--format-check).
@@ -929,12 +947,7 @@ class Command(object):
                             logger.show_tabulated("Left unchanged", showpath(path), "(already formatted).")
                     elif check:
                         unformatted += 1
-                        logger.print("".join(difflib.unified_diff(
-                            code.splitlines(True),
-                            formatted.splitlines(True),
-                            fromfile=showpath(path),
-                            tofile=showpath(path) + " (formatted)",
-                        )).rstrip("\n"))
+                        self.show_formatting_diff(code, formatted, showpath(path))
                     else:
                         contents = formatted.encode(encoding)
                         with univ_open(path, "wb") as opened:
@@ -960,12 +973,7 @@ class Command(object):
         formatted = format_code(code, line_length=line_length)
         if check:
             if formatted != code:
-                logger.print("".join(difflib.unified_diff(
-                    code.splitlines(True),
-                    formatted.splitlines(True),
-                    fromfile=shown_path,
-                    tofile=shown_path + " (formatted)",
-                )).rstrip("\n"))
+                self.show_formatting_diff(code, formatted, shown_path)
                 self.register_exit_code(errmsg=shown_path + " would be reformatted")
         else:
             with writing_output():
@@ -1146,6 +1154,7 @@ class Command(object):
             if retries_left <= 0:
                 logger.warn("Failed to write header file at", filepath)
             else:
+                import random  # (here since this almost never happens, and starting up should be fast)
                 # sleep a random amount of time from 0 to 0.1 seconds to
                 #  stagger calls across processes
                 time.sleep(random.random() / 10)
@@ -1328,6 +1337,11 @@ class Command(object):
         with self.handling_exceptions(exit_on_error=exit_on_error):
             if self.using_jobs:
                 from concurrent.futures import ProcessPoolExecutor
+                import multiprocessing
+                # (on Python 3.14+ other than on Windows and macOS, the processes come from a server process that hasn't imported
+                #  anything by default, so each of them would have to import the compiler for itself)
+                if PY34 and multiprocessing.get_start_method() == "forkserver":
+                    multiprocessing.set_forkserver_preload(["__main__", "coconut.compiler"])
                 self.unfinished_jobs = []
                 self.job_futures = []
                 self.broken_jobs = None
@@ -2260,6 +2274,7 @@ class Command(object):
 
     def get_jupyter_command(self):
         """Get the correct jupyter command."""
+        import sysconfig  # (here since most commands don't need it, and starting up should be fast)
         for jupyter in (
             [os.path.join(sysconfig.get_path("scripts"), "jupyter")],
             [sys.executable, "-m", "ipython"],

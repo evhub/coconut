@@ -53,7 +53,6 @@ from coconut._pyparsing import (
 from coconut.util import (
     memoize,
     get_clock_time,
-    disabled_gc,
     keydefaultdict,
     assert_remove_prefix,
     lazy_regex,
@@ -952,7 +951,8 @@ def tco_return_handle(tokens):
     return "return _coconut_tail_call_of(" + tokens[0] + ")(" + ", ".join(tokens[1:]) + ")"
 
 
-ln_number_regex = lazy_compile_regex(r"(?=" + re.escape(lnwrapper) + r"([0-9]+))" + ln_marker_pattern)
+# (looking for the marker before looking for the number after it is much faster than looking for both everywhere)
+ln_number_regex = lazy_compile_regex(re.escape(lnwrapper) + r"(?=([0-9]+))" + assert_remove_prefix(ln_marker_pattern, re.escape(lnwrapper)))
 
 
 def join_match_funcdef(tokens):
@@ -1217,7 +1217,7 @@ def match_stmt_equals_case_handle(original, loc, tokens):
 class Grammar(object):
     """Coconut grammar specification."""
     grammar_init_time = get_clock_time()
-    with disabled_gc(), using_fast_grammar_methods():
+    with using_fast_grammar_methods():
 
         comma = Literal(",")
         dubstar = Literal("**")

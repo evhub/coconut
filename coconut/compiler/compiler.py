@@ -364,6 +364,10 @@ from coconut.compiler.util import (
     find_top_level_assign,
     compile_regex,
     lazy_compile_regex,
+    any_name_pattern,
+    find_name,
+    has_name,
+    replace_name,
     append_it,
     interleaved_join,
     add_list_spacing,
@@ -1279,8 +1283,9 @@ class Compiler(Grammar, CompilerSettings):
         # (each name in add_code_before is a single word, or, for yield from in async generators, a word and then '.result';
         #  see add_code_before_name_regex)
         self.add_code_before = {}
-        self.add_code_before_regexes = {}
         self.add_code_before_replacements = {}
+        # (the names that were given spaces around them, which get replaced along with them)
+        self.add_code_before_spaced_names = set()
         self.add_code_before_ignore_names = {}
         # (names whose replacements refer to other names in add_code_before whose code has already been added)
         self.add_code_before_already_added = set()
@@ -3269,8 +3274,7 @@ class Compiler(Grammar, CompilerSettings):
             return import_locs
         for imp_loc in info["imported"]:
             stmt_end = import_stmt_end(original, imp_loc)
-            for name_match in re.finditer(r"(?<![\w.])" + re.escape(name) + r"(?!\w)", original[imp_loc:stmt_end], re.U):
-                name_loc = imp_loc + name_match.start()
+            for name_loc in find_name(name, original, imp_loc, stmt_end, or_attr=False):
                 if original[name_loc - 1] != "\\":
                     import_locs.add(name_loc)
                 elif include_escaped:
@@ -3484,15 +3488,17 @@ class Compiler(Grammar, CompilerSettings):
 
         return targets
 
+    call_paren_regex = lazy_compile_regex(r"[ \t]*\(")
+
     def could_bind_name(self, source, name, ignore_unknown=False):
         """Whether the given (pre-processed) source, which might not have been parsed yet, could bind the given name: whether
         there's a star import in it (unless ignore_unknown), or the name is anywhere in it other than as an attribute or as
         something that's called."""
         if not ignore_unknown and self.star_import_regex.search(source):
             return True
-        for name_match in compile_regex(r"(?<![\w.])" + re.escape(name) + r"(?!\w)(?:[ \t]*(\())?", re.U).finditer(source):
-            before = source[source.rfind("\n", 0, name_match.start()) + 1:name_match.start()]
-            if not name_match.group(1) or self.def_before_name_regex.search(before):
+        for name_loc in find_name(name, source, or_attr=False):
+            before = source[source.rfind("\n", 0, name_loc) + 1:name_loc]
+            if self.call_paren_regex.match(source, name_loc + len(name)) is None or self.def_before_name_regex.search(before):
                 return True
         return False
 
@@ -3577,10 +3583,10 @@ class Compiler(Grammar, CompilerSettings):
     def is_untcoable_by_another_name(self, name_targets, name, is_module):
         """Whether name is known to be something in untcoable_imports, or, if is_module, in untcoable_modules, that was imported
         under another name, as in 'import typing as t', where name_targets is as in is_known_no_tco_func."""
-        # (most of what's called isn't imported from any of those)
-        if not self.import_targets.get(name):
-            return False
         untcoable = untcoable_modules if is_module else tuple(chain(*untcoable_imports.values()))
+        # (most of what's called isn't imported from any of those)
+        if not any(target in untcoable for target in self.import_targets.get(name, ())):
+            return False
         targets = name_targets(name, ignore_unknown=True)
         return bool(targets) and all(target in untcoable for target in targets)
 
@@ -4739,7 +4745,7 @@ class Compiler(Grammar, CompilerSettings):
         #  operators' names turned back into the operators, as in an error message, is the code as it was written)
         self.operator_repl_table.append((
             op,
-            compile_regex(r"\((\s*)" + re.escape(op) + r"(\s*)\)"),
+            lazy_compile_regex(r"\((\s*)" + re.escape(op) + r"(\s*)\)"),
             "in parens",
             op_name,
         ))
@@ -4747,14 +4753,14 @@ class Compiler(Grammar, CompilerSettings):
         # in-place version (x <op>= y), unless <op>= is already an operator (e.g. for !, since != is)
         if not self.existing_operator_regex.match(op + "="):
             self.operator_repl_table.append((
-                op,
-                compile_regex(r"(^|\s|(?<!\\)\b|" + any_delimiter + r")" + re.escape(op) + r"=(?!=)"),
+                op + "=",
+                lazy_compile_regex(r"(^|\s|(?<!\\)\b|" + any_delimiter + r")" + re.escape(op) + r"=(?!=)"),
                 ("in-place", op_name + "_U" + hex(ord("="))[2:]),
                 "`" + op_name + "`=",
             ))
         self.operator_repl_table.append((
             op,
-            compile_regex(r"(^|\s|(?<!\\)\b|" + any_delimiter + r")" + re.escape(op) + r"(?=\s|\b|$|" + any_delimiter + r")"),
+            lazy_compile_regex(r"(^|\s|(?<!\\)\b|" + any_delimiter + r")" + re.escape(op) + r"(?=\s|\b|$|" + any_delimiter + r")"),
             "prepend group 1",
             "`" + op_name + "`",
         ))
@@ -4762,8 +4768,8 @@ class Compiler(Grammar, CompilerSettings):
 
     def replace_operators(self, code):
         """Replace the uses of declared custom operators in the given code with their names."""
-        for op, repl, repl_type, repl_to in self.operator_repl_table:
-            if op not in code:  # (which is a lot faster to check than looking for repl)
+        for needed, repl, repl_type, repl_to in self.operator_repl_table:
+            if needed not in code:  # (which is a lot faster to check than looking for repl)
                 continue
             if repl_type == "in parens":
                 def sub_func(match):
@@ -5567,6 +5573,7 @@ else:
         return StartOfStrGrammar(attach(
             self.tre_return_base,
             partial(self.tre_return_handle, func_name, func_args, func_store, mock_var, always_mock, self_name, rebinds_self),
+            trim_arity=False,  # (which is slow to find out for a partial)
         ))
 
     def tre_transform(self, tre_return_grammar, text):
@@ -6932,7 +6939,7 @@ else:
 
             if tre:
                 # build mock to handle arg rebinding
-                if not compile_regex(r"\b" + mock_var + r"\b").search(func_code):
+                if not has_name(mock_var, func_code):
                     mock_def = ""
                 else:
                     # find defaults and replace them with sentinels
@@ -7391,8 +7398,8 @@ if TYPE_CHECKING:
         if ignore_names is not None:
             self.add_code_before_ignore_names[temp_marker] = ignore_names
         if add_spaces:
-            # if we're adding spaces, modify the regex to remove them later
-            self.add_code_before_regexes[temp_marker] = compile_regex(r"( |\b)%s( |\b)" % (temp_marker,))
+            # if we're adding spaces, remove them later
+            self.add_code_before_spaced_names.add(temp_marker)
 
         return " " + temp_marker + " " if add_spaces else temp_marker
 
@@ -7405,11 +7412,9 @@ if TYPE_CHECKING:
             return code
         return self.add_code_before_marker_with_replacement(replaced_code, "", add_spaces=False, ignore_names=tuple(needed_code))
 
-    def get_add_code_before_regex(self, name):
-        """Get the regex to use to find the given add_code_before name."""
-        if name not in self.add_code_before_regexes:
-            self.add_code_before_regexes[name] = compile_regex(r"\b%s\b" % (name,))
-        return self.add_code_before_regexes[name]
+    def replace_add_code_before_name(self, name, replacement, code):
+        """Replace the given add_code_before name with the given replacement in code."""
+        return replace_name(name, replacement, code, and_spaces=name in self.add_code_before_spaced_names)
 
     # (the names are all of temporary variables (see get_temp_var and none_aware_temp_var), and looking for the underscore that
     #  they start with before looking at what's around it is much faster than looking for any name)
@@ -7560,9 +7565,8 @@ if TYPE_CHECKING:
             else:
                 inner_ignore_names = ignore_names
                 for name, raw_code in self.add_code_before_in_line_order(line) if self.add_code_before else ():
-                    regex = self.get_add_code_before_regex(name)
                     # (replacing an earlier name can change the line)
-                    if not regex.search(line):
+                    if not has_name(name, line):
                         continue
                     replacement = self.add_code_before_replacements.get(name)
 
@@ -7570,7 +7574,7 @@ if TYPE_CHECKING:
                     if name in ignore_names:
                         if replacement is not None and name not in no_replace_names:
                             replacement = self.deferred_code_proc(replacement, ignore_names=ignore_names, no_replace_names=no_replace_names + (name,), **kwargs)
-                            line, _ = regex.subn(lambda match: replacement, line)
+                            line = self.replace_add_code_before_name(name, replacement, line)
                         continue
 
                     # once a name is found, don't add its code again for the same line
@@ -7584,7 +7588,7 @@ if TYPE_CHECKING:
                         if name in self.add_code_before_already_added:
                             replacement_ignore_names += tuple(self.add_code_before)
                         replacement = self.deferred_code_proc(replacement, ignore_names=replacement_ignore_names, no_replace_names=inner_no_replace_names, **kwargs)
-                        line, _ = regex.subn(lambda match: replacement, line)
+                        line = self.replace_add_code_before_name(name, replacement, line)
 
                     if raw_code:
                         # process inner code
@@ -7658,7 +7662,7 @@ if TYPE_CHECKING:
     before_other_name_regex = lazy_compile_regex(r"\bimport\b[^;]*\Z|\.\s*\Z")
     keyword_arg_equals_regex = lazy_compile_regex(r"\s*=(?!=)")
     # what can run code that uses the module's globals, which it doesn't have to say uses the exception groups
-    uses_globals_regex = lazy_compile_regex(r"(?<![\w.])(?:exec|_coconut_exec|eval|globals)(?!\w)")
+    uses_globals_regex = lazy_compile_regex(any_name_pattern("exec", "_coconut_exec", "eval", "globals"))
 
     def exc_group_proc(self, inputstring, header="file", **kwargs):
         """Get the built-in exception groups, which are only built-ins on Python 3.11+, from _coconut, which imports them from the
@@ -7701,7 +7705,8 @@ if TYPE_CHECKING:
                 return name
             return "_coconut." + name
 
-        out = self.str_comment_or_exc_group_regex.sub(get_replacement, inputstring)
+        # (looking for a part of what the regex matches first is much faster, and most code doesn't have it)
+        out = self.str_comment_or_exc_group_regex.sub(get_replacement, inputstring) if "ExceptionGroup" in inputstring else inputstring
 
         self.binds_exc_groups = header != "sys" and bool(
             needs_binding
@@ -11902,7 +11907,7 @@ if not TYPE_CHECKING:
                 arg.startswith("*")
                 or not re.match(r"[^\W\d]\w*$", arg, re.U)
                 or arg in not_typevars
-                or re.search(r"(?<![\w.])" + re.escape(arg) + r"(?!\w)", field_types)
+                or has_name(arg, field_types, or_attr=False)
             ):
                 return_args.append(arg)
             else:
@@ -12012,7 +12017,7 @@ if not TYPE_CHECKING:
         return (
             bool(shared_code)
             and defined_before_use(shared_code, name, ignore_uses=True)
-            and not compile_regex(r"(?<![\w.])" + re.escape(name) + r"(?!\w)").search(body_code)
+            and not has_name(name, body_code, or_attr=False)
         )
 
     def data_has_bases(self, inherit):
@@ -17264,6 +17269,8 @@ if not TYPE_CHECKING:
             level += ind_change(line)
         return last_level != top_level or self.ends_block_regex.match(last_line) is None
 
+    assign_op_regex = lazy_compile_regex(r"[ \t]*(?:[-+*/%@&|^:]|//|\*\*|<<|>>)?=(?!=)")
+
     def narrow_match_item(self, item, cases, unmatched, handled, ends, unmatched_ends):
         """Get what to tell type checkers about item, the compiled expression that a match matches, for get_match_narrowing:
         (item, or None if there's nothing to say about it, and then for each case, the condition for it to be something that the
@@ -17273,12 +17280,14 @@ if not TYPE_CHECKING:
         expr = narrowable_subject(item)
         if expr is None or expr.startswith(reserved_prefix):
             return nothing
-        assign_regex = compile_regex(r"(?<![\w.])" + re.escape(expr) + r"[ \t]*(?:[-+*/%@&|^:]|//|\*\*|<<|>>)?=(?!=)")
+
+        def assigns_expr(code):
+            return any(self.assign_op_regex.match(code, loc + len(expr)) for loc in find_name(expr, code, or_attr=False))
         bound_names = self.names_bound_by_patterns(matches for matches, _, _ in cases)
         if (
             name_regex.match(expr).group() in bound_names
             or any(":=" in code for code in iter_strings([matches for matches, _, _ in cases]))
-            or any(cond and assign_regex.search(cond) for _, cond, _ in cases)
+            or any(cond and assigns_expr(cond) for _, cond, _ in cases)
         ):
             return nothing
 
@@ -17295,11 +17304,11 @@ if not TYPE_CHECKING:
             return nothing
 
         # (strings are hidden, so any constant indexes are left out)
-        expr_regex = compile_regex(r"(?<![\w.])" + re.escape(expr.split("[", 1)[0]) + r"(?!\w)")
+        name = expr.split("[", 1)[0]
 
         def uses_expr(code):
-            return bool(code) and any(expr_regex.search(used_code) for used_code, _ in self.code_used_by([code]))
-        assigns = any(code is not None and assign_regex.search(code) for code in [code for _, _, code in cases] + [unmatched])
+            return bool(code) and any(has_name(name, used_code, or_attr=False) for used_code, _ in self.code_used_by([code]))
+        assigns = any(code is not None and assigns_expr(code) for code in [code for _, _, code in cases] + [unmatched])
         after_depends = assigns or unmatched_ends or any(ends)
         guard_uses = [uses_expr(cond) for _, cond, _ in cases]
         needs = [
@@ -17803,7 +17812,7 @@ if not TYPE_CHECKING:
         for name, _ in self.add_code_before_in_line_order(code):
             marker = self.add_code_before_marker_with_replacement(name, "", add_spaces=False)
             self.add_code_before_already_added.add(marker)
-            code = self.get_add_code_before_regex(name).sub(marker, code)
+            code = self.replace_add_code_before_name(name, marker, code)
         return code
 
     def typed_assign_match_expr_stmt_handle(self, original, loc, tokens):
@@ -19170,7 +19179,7 @@ except _coconut.NameError:
                 continue
             if info["subscript"]:
                 # (which it already has if this has already been given what it returned)
-                typedef = self.get_add_code_before_regex(name).sub(lambda match: name + info["subscript"], typedef.replace(name + info["subscript"], name))
+                typedef = self.replace_add_code_before_name(name, name + info["subscript"], typedef.replace(name + info["subscript"], name))
 
             def get_hoisted_code(qualified_names=(), info=info, allow_later=allow_later):
                 """Get the code to put before the class."""
@@ -20474,7 +20483,7 @@ else:
         return typed_match_func_paramdef if self.match_func_params_annotated() else match_func_paramdef
 
     # (__class__ as a variable, rather than as an attribute)
-    class_cell_regex = lazy_compile_regex(r"(?<![\w.])__class__\b")
+    class_cell_regex = lazy_compile_regex(any_name_pattern("__class__"))
 
     def match_func_first_arg(self, original):
         """Get what the first parameter of the pattern-matching function being defined is called, or None if it doesn't have

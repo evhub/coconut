@@ -150,7 +150,8 @@ reverse_any_of = get_bool_env_var(reverse_any_of_env_var, False)
 use_packrat_parser = True  # True also gives us better error messages
 packrat_cache_size = None  # only works because final() clears the cache
 
-streamline_grammar_for_len = 1536
+# (streamlining the grammar takes about as long as parsing 20 lines, and parsing with it afterwards isn't any faster)
+streamline_grammar_for_len = None
 
 use_pyparsing_cache_file = True
 

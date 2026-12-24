@@ -72,6 +72,7 @@ from coconut.compiler.util import (
     add_int_and_strs,
     tuple_str_of,
     lazy_compile_regex,
+    has_name,
     is_literal_code,
     dont_reuse_failures_over,
     LocatedToken,
@@ -3872,7 +3873,7 @@ if {check_var} and not ({guards}):
                 temp_var = assigned_name_match.group(1)
                 if (
                     temp_var in self.comp.temp_var_bases
-                    and re.search(r"\b" + temp_var + r"\b", after_checks)
+                    and has_name(temp_var, after_checks)
                 ):
                     # (only a variable's first definition can have a type comment)
                     untyped_def_line, _, type_comment = def_line.partition(" #")
