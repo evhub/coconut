@@ -5511,12 +5511,17 @@ class Compiler(Grammar, CompilerSettings):
         else:
             tco_recurse = "return _coconut_tail_call_of(" + func_ref + ")(" + args + ")"
 
+        num_func_args = len(func_args.split(",")) if func_args else 0
+        # (Pyright can take forever to work out the types of many variables that depend on each other in a loop, so type checkers
+        #  only see the ordinary call after the else then; hiding a loop with few arguments would make it slower for nothing)
+        hide_loop = num_func_args > 3
         if func_args == rebind_args:
             tre_recurse = "continue"
         # the arguments can only be rebound directly if they're exactly the function's positional arguments; anything else
         #  (defaults, keyword or starred arguments, or the wrong number of arguments, which has to raise a TypeError) goes
         #  through the mock, which binds the arguments the way the function does
-        elif always_mock or not is_plain_positional_args(rebind_args, len(func_args.split(",")) if func_args else 0):
+        elif always_mock or not is_plain_positional_args(rebind_args, num_func_args):
+            hide_loop = True
             tre_recurse = (tuple_str_of_str(func_args) + " = " if func_args else "") + mock_var + "(" + rebind_args + ")" + "\ncontinue"
         else:
             tre_recurse = tuple_str_of_str(func_args) + " = " + tuple_str_of_str(rebind_args) + "\ncontinue"
@@ -5528,13 +5533,14 @@ try:
     {tre_check_var} = {tre_check}
 except {check_errs}:
     {tre_check_var} = False
-if {tre_check_var}:
+if {hide_loop}{tre_check_var}:
     {tre_recurse}
 else:
     {tco_recurse}
             """,
             add_newline=True,
         ).format(
+            hide_loop="not TYPE_CHECKING and " if hide_loop else "",
             tre_check_var=tre_check_var,
             tre_check=tre_check,
             check_errs=check_errs,

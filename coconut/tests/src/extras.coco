@@ -4686,6 +4686,12 @@ found undefined name 'न\u094dx' (use explicit '\\न\u094dx' syntax to bypass)
     tre_no_args_out = parse("def f():\n    return f(1)\n", "block")
     assert "_coconut_mock_0(1)" in tre_no_args_out and "= _coconut_mock_0" not in tre_no_args_out and "def _coconut_mock_0():" in tre_no_args_out, tre_no_args_out
     assert "_coconut_mock" not in parse("def f():\n    return f()\n", "block")
+    # (type checkers only see the ordinary call when that's what binds the arguments, or there are many of them, which Pyright can
+    #  take forever to work out the types of in a loop)
+    for tre_args, is_shown in (("a, b, c", True), ("a, b, c, d", False), ("a, b=1", False)):
+        tre_loop_out = parse("def f(" + tre_args + "):\n    return f(" + tre_args.replace("=1", "=b") + ")\n", "block")
+        assert ("    if _coconut_tre_check_0:\n" in tre_loop_out) is is_shown, tre_loop_out
+        assert ("    if not TYPE_CHECKING and _coconut_tre_check_0:\n" in tre_loop_out) is not is_shown, tre_loop_out
     # piping into a partial with one ? is just a call, unless that would evaluate anything in a different order
     for placeholder_pipe, placeholder_call in (
         ("x |> f$(?, y)", "(f)(x, y)"),
@@ -10762,6 +10768,37 @@ def f(x):  #1
         else:  #4
             return _coconut_tail_call_of(f)(  #4
                     x.parent)  #5
+        return None  #1
+
+_coconut_recursive_func_0 = f  #1
+""",
+        ),
+        (
+            """def f(x, y=1):
+    return f(
+        x.parent,
+        y=2,
+    )
+""",
+            """@_coconut_tco  #1
+def f(x, y=1):  #1
+    def _coconut_mock_0(x, y=_coconut_sentinel):  # type: (...) -> _coconut.typing.Any  #1
+        if y is _coconut_sentinel: y = _coconut_recursive_func_0._coconut_tco_func.__defaults__[0]  # type: ignore  #1
+        return (x, y,)  #1
+    while True:  #1
+        try:  #2
+            _coconut_tre_check_0 = f is _coconut_recursive_func_0  #2
+        except _coconut.NameError:  #2
+            _coconut_tre_check_0 = False  #2
+        if not TYPE_CHECKING and _coconut_tre_check_0:  #2
+            (x, y,) = _coconut_mock_0(  #2
+                x.parent,  #3
+                y=2)  #4
+            continue  #2
+        else:  #2
+            return _coconut_tail_call_of(f)(  #2
+                x.parent,  #3
+                y=2)  #4
         return None  #1
 
 _coconut_recursive_func_0 = f  #1
