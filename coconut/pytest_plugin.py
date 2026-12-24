@@ -27,6 +27,7 @@ import re
 import sys
 import fnmatch
 import textwrap
+from traceback import format_exception_only
 from contextlib import contextmanager
 
 import pytest
@@ -36,6 +37,7 @@ from coconut.constants import (
     coconut_cache_dir,
     reserved_prefix,
 )
+from coconut.exceptions import CoconutException
 from coconut.api import (
     CoconutImporter,
     coconut_importer,
@@ -64,8 +66,8 @@ class InPlaceCoconutImporter(CoconutImporter, object):
     def __init__(self, *args):
         super(InPlaceCoconutImporter, self).__init__(*(("--no-cache",) + args))
 
-    def find_spec(self, fullname, path=None, target=None):
-        """Get a modulespec for the in-place compiled version of a Coconut module."""
+    def get_spec(self, fullname, path=None):
+        """Compile a Coconut module in-place and get a modulespec for it if it exists."""
         destpath = self.find_coconut(fullname, path)
         if destpath is None:
             return None
@@ -144,8 +146,9 @@ class CoconutTestFile(pytest.File):
         with capturing_stderr() as compile_errors:
             try:
                 compiled_path = in_place_importer.compile(str(self.path), package=False)
-            except SystemExit:
+            except (CoconutException, SyntaxError) as err:
                 compiled_path = None
+                compile_errors.write("".join(format_exception_only(type(err), err)))
         if compiled_path is None:
             raise self.CollectError("failed to compile Coconut test file:\n" + compile_errors.getvalue())
         # (the tests are directly in this file, so that they have the same ids as they would in a Python file)

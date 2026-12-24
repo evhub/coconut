@@ -4660,6 +4660,22 @@ def using_paths(*paths):
 
 
 @contextmanager
+def using_temp_files(files):
+    """Create a temporary directory with the given {path: contents} in it, whose paths use /."""
+    temp_dir = tempfile.mkdtemp()
+    try:
+        for path, contents in files.items():
+            path = os.path.join(temp_dir, *path.split("/"))
+            if not os.path.isdir(os.path.dirname(path)):
+                os.makedirs(os.path.dirname(path))
+            with univ_open(path, "w") as opened:
+                opened.write(contents)
+        yield temp_dir
+    finally:
+        shutil.rmtree(temp_dir)
+
+
+@contextmanager
 def using_dest(dest=dest, allow_existing=False):
     """Makes and removes the dest folder."""
     try:
@@ -8526,6 +8542,38 @@ assert not imported, imported
                     if not PY2:  # triggers a weird metaclass conflict
                         reload(runnable)
         assert runnable.success == "<success>"
+
+    def test_import_hook_errors(self):
+        # a module that doesn't compile should raise a SyntaxError that says where it is, as a Python module does, rather than
+        #  exiting, which would lose everything in an interactive session
+        with using_temp_files({
+            "bad_module.coco": "x = 5\ny = x |>\n",
+            "bad_pkg/__init__.coco": "from .bad_submodule import x\n",
+            "bad_pkg/bad_submodule.coco": "x = 5 5\n",
+            "try_import.py": """
+import os
+import coconut.api
+for module in "bad_module", "bad_pkg":
+    try:
+        __import__(module)
+    except SyntaxError as err:
+        print(os.path.basename(err.filename) + ":" + str(err.lineno) + " " + err.text.strip() + ": " + err.msg[:22])
+coconut.api.auto_compilation(args=["--not-an-arg"])
+try:
+    import bad_module
+except SyntaxError as err:
+    print("<success>")
+""",
+        }) as temp_dir:
+            stdout, stderr, retcode = call_output([sys.executable, "try_import.py"], cwd=temp_dir, color=False)
+            assert retcode == 0, (stdout, stderr)
+            assert stdout.splitlines() == [
+                "bad_module.coco:2 y = x |>: expected an expression",
+                "bad_submodule.coco:1 x = 5 5: expected ',' or an ope",
+                "<success>",
+            ], (stdout, stderr)
+            assert "unrecognized arguments: --not-an-arg" in stderr, stderr
+            assert "expected" not in stderr, stderr
 
     def test_find_packages(self):
         # (a small tree of packages rather than the test suite, which the other tests already compile)

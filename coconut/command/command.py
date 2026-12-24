@@ -212,6 +212,7 @@ class Command(object):
     use_pyright_cache = True  # same as use_cache, but for --pyright, whose cache doesn't depend on which parser is used
     force = False  # corresponds to --force flag
     fail_fast = False  # corresponds to --fail-fast flag
+    raise_errors = False  # whether to raise errors rather than showing them and exiting (as for compiling a module when it's imported)
     profile = False  # corresponds to --profile flag
     dest_to_source = {}  # maps compiled file paths to their Coconut source paths
 
@@ -1020,7 +1021,17 @@ class Command(object):
         """Submits a job on self.comp to be run in parallel."""
         if self.executor is None:
             with self.handling_exceptions(**handling_exceptions_kwargs):
-                callback(getattr(self.comp, method)(*args, **kwargs))
+                syntax_err = None
+                try:
+                    compiled = getattr(self.comp, method)(*args, **kwargs)
+                except CoconutSyntaxError as err:
+                    if not self.raise_errors:
+                        raise
+                    syntax_err = err.python_syntax_err(os.path.abspath(path), args[0])
+                # (raised here so that it doesn't show the error that it was made from too)
+                if syntax_err is not None:
+                    raise syntax_err
+                callback(compiled)
         else:
             path = showpath(path)
             with logger.in_path(path):  # pickle the compiler in the path context
@@ -1081,6 +1092,9 @@ class Command(object):
             if error_callback is not None:
                 error_callback(err)
         except BaseException as err:
+            # (errors raised in the callbacks that --jobs uses wouldn't be propagated)
+            if self.raise_errors and not self.using_jobs:
+                raise
             if isinstance(err, CoconutException):
                 logger.print_exc()
             # (when a process dies, every file that hasn't been compiled yet gets the same error, so only show it once)

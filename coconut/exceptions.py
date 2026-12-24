@@ -28,6 +28,7 @@ from coconut._pyparsing import (
 )
 
 from coconut.constants import (
+    PY310,
     taberrfmt,
     report_this_text,
     min_squiggles_in_err_msg,
@@ -353,6 +354,31 @@ class CoconutSyntaxError(CoconutException):
             err.lineno = ln
         if filename is not None:
             err.filename = filename
+        if self.other_errors:
+            err.__notes__ = self.__notes__
+        return err
+
+    def python_syntax_err(self, filename, source):
+        """Creates a SyntaxError like Python's own, for the file with the given name and source: rather than having the code in
+        its message, it says where it is, such that tracebacks show that line of the file."""
+        if self.location is None:
+            err = self.syntax_err()
+            err.filename = filename
+            return err
+        line, col, end_line, end_col = self.location
+        if self.point_to_endpoint:
+            line, col = end_line, max(end_col - 1, 0)
+        source_lines = normalize_newlines(source).split("\n")
+        err = _SyntaxError(self.bare_message)
+        err.filename = filename
+        err.lineno = line + 1
+        err.offset = col + 1
+        err.text = source_lines[line] + "\n" if line < len(source_lines) else ""
+        if PY2:
+            err.text = err.text.encode("utf-8")
+        if PY310:
+            err.end_lineno = err.lineno
+            err.end_offset = (end_col if line == end_line else len(err.text.rstrip())) + 1
         if self.other_errors:
             err.__notes__ = self.__notes__
         return err

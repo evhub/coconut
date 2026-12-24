@@ -261,10 +261,16 @@ class CoconutImporter(object):
         self.args = proc_run_args(args)
 
     def cmd(self, *args):
-        """Run the Coconut compiler with the given args."""
+        """Run the Coconut compiler with the given args, raising a SyntaxError if there is one, as importing Python does."""
         if self.command is None:
             self.command = Command()
-        return self.command.cmd_sys(list(args) + self.args, interact=False)
+            self.command.raise_errors = True
+        try:
+            return self.command.cmd_sys(list(args) + self.args, interact=False)
+        except SystemExit:
+            pass
+        # (for errors that have already been shown, such as those with --jobs)
+        raise SyntaxError("failed to compile Coconut module due to the above error")
 
     def compile(self, path, package):
         """Compile a path to a file or package."""
@@ -319,14 +325,22 @@ class CoconutImporter(object):
             from importlib.machinery import SourceFileLoader
             return SourceFileLoader(fullname, destpath)
 
-    def find_spec(self, fullname, path=None, target=None):
-        """Get a modulespec for a Coconut module if it exists."""
+    def get_spec(self, fullname, path=None):
+        """Compile a Coconut module and get a modulespec for it if it exists."""
         loader = self.find_module(fullname, path)
         if loader is None:
             return None
         else:
             from importlib.util import spec_from_loader
             return spec_from_loader(fullname, loader)
+
+    def find_spec(self, fullname, path=None, target=None):
+        """Get a modulespec for a Coconut module if it exists."""
+        try:
+            return self.get_spec(fullname, path)
+        except SyntaxError as err:
+            # (without where in the compiler it came from)
+            raise err.with_traceback(None)
 
 
 coconut_importer = CoconutImporter()
