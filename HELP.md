@@ -1142,7 +1142,7 @@ flip(pow)(2, 3) |> print  # 9
 
 ### Type Annotations
 
-You can use Python's type annotations in Coconut, and check them with a static type checker like [Pyright](https://github.com/microsoft/pyright) or [MyPy](http://mypy-lang.org/), by compiling your code with [`--pyright`](./DOCS.md#pyright-integration) or [`--mypy`](./DOCS.md#mypy-integration), like we did for [exhaustiveness checking](#exhaustiveness-checking). Any errors point to your Coconut code. For example, if `lengths.coco` has
+You can use Python's type annotations in Coconut, and check them with a static type checker like [Pyright](https://github.com/microsoft/pyright) or [MyPy](https://mypy-lang.org/), by compiling your code with [`--pyright`](./DOCS.md#pyright-integration) or [`--mypy`](./DOCS.md#mypy-integration), like we did for [exhaustiveness checking](#exhaustiveness-checking). Any errors point to your Coconut code. For example, if `lengths.coco` has
 ```coconut
 def plus1(x: int) -> int = x + 1
 
