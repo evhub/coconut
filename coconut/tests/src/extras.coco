@@ -9976,7 +9976,8 @@ z = f(x) + (
         if CPYTHON:
             assert with_line_numbers |> ast.parse |> ast.dump == without_line_numbers |> ast.parse |> ast.dump, with_line_numbers
 
-    # (an f-string is only ever on one line, other than for any line breaks in its text)
+    # (an f-string is only ever on one line, other than for any line breaks in its text, and like any other statement, each of its
+    #  lines has the line number of the first line that it comes from)
     f_str_source = '''x = f"""a {
     b  # comment
 } c
@@ -9989,7 +9990,7 @@ z = f(x) + (
         setup(line_numbers=True, target=f_str_target)
         out = parse(f_str_source, "lenient") |> short_line_numbers
         assert out.strip() == '''x = f"""a {b} c
-{d + e}""" + f"{f(g)}"  #7''', out
+{d + e}""" + f"{f(g)}"  #4''', out
 
     # errors come from the right line (below Python 3.8, calls are on the line that their arguments end on)
     if CPYTHON and PY38:

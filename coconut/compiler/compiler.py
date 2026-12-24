@@ -4159,7 +4159,7 @@ class Compiler(Grammar, CompilerSettings):
                             # add any skips from where we're fast-forwarding (except don't include c since we handle that below)
                             for j in range(i + 1, str_match.end()):
                                 if inputstring[j] == "\n":
-                                    skips = addskip(skips, self.adjust(lineno(j, inputstring)))
+                                    skips = addskip(skips, self.adjust(lineno(j, inputstring)) + 1)
                             i = str_match.end() - 1
                         elif hold["paren_level"] < 0:
                             hold["paren_level"] += paren_change(c)
@@ -4246,7 +4246,17 @@ class Compiler(Grammar, CompilerSettings):
                             contents = self.str_hold_contents(hold)
                             if not contents.endswith("\n") or count_end(contents[:-1], "\\") % 2 != 1:
                                 raise self.make_err(CoconutSyntaxError, "linebreak in non-multi-line string", inputstring, i, reformat=False)
-                        skips = addskip(skips, self.adjust(lineno(i, inputstring)))
+                        # (the line break gets compiled to one, after which comes the next line, unless it's in an f string expr,
+                        #  in which case what's on the next line gets compiled to part of the last line that isn't skipped)
+                        skip = self.adjust(lineno(i, inputstring))
+                        if hold.get("in_expr", False):
+                            skip += 1
+                        else:
+                            for prev_skip in reversed(skips):
+                                if prev_skip != skip:
+                                    break
+                                skip -= 1
+                        skips = addskip(skips, skip)
 
             elif found is not None:
 
