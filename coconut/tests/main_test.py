@@ -9329,6 +9329,8 @@ if __name__ == "__main__":
                 with open(path, "rb") as source_file:
                     contents = source_file.read()
                 assert contents == formatted, (contents, formatted)
+                stdout, stderr, retcode = call_output(["coconut-run", path], cwd=temp_dir, color=False)
+                assert retcode == 0 and "".join(stdout).strip() == str(list(map(ord, text))), (formatted, stdout, stderr)
 
     def test_import_hook_packages(self):
         with using_temp_files({

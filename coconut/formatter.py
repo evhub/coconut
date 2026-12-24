@@ -48,6 +48,7 @@ from collections import Counter, OrderedDict
 
 from coconut.terminal import logger
 from coconut.constants import (
+    default_encoding,
     reserved_vars,
     allow_explicit_keyword_vars,
     specific_targets,
@@ -61,6 +62,7 @@ from coconut.constants import (
 )
 from coconut.util import (
     exiting_on_closed_output,
+    get_source_encoding,
     OperatorImportFinder,
     is_nonword_name_char,
     nonword_name_start_chars,
@@ -3488,7 +3490,8 @@ class Verifier(object):
             with warnings.catch_warnings():
                 # (e.g. invalid escape sequences in strings, which the compiler already warns about)
                 warnings.simplefilter("ignore")
-                tree = ast.parse(compiled)
+                # (Python 2 can't parse unicode with a coding line, which only the first two lines can be)
+                tree = ast.parse("\n\n" + compiled)
         except SyntaxError:
             # code with passthroughs (e.g. to Cython) can compile to something that isn't Python,
             #  in which case its tokens (with indentation as INDENT/DEDENT tokens) are compared instead
@@ -3595,6 +3598,7 @@ def format_code(code, verify=True, line_length=None, line_ranges=None):
     first_newline = re.search(r"\r\n|\r|\n", code)
     newline = "\n" if first_newline is None else first_newline.group(0)
     code = code.replace("\r\n", "\n").replace("\r", "\n")
+    encoding, coding_ln = get_source_encoding(code.encode(default_encoding, "replace"))
     runs = None
     if line_ranges is None:
         if verify:
@@ -3654,6 +3658,10 @@ def format_code(code, verify=True, line_length=None, line_ranges=None):
         formatted = normalize_blank_lines(formatted)
     if runs is not None:
         formatted = unmark_line_ranges(formatted, runs)
+    while coding_ln is None and get_source_encoding(formatted.encode(default_encoding, "replace"))[0] != encoding:
+        # (a comment like '# coding: latin-1' only says what encoding a file is in if it's on one of the first two lines, so
+        #  the blank lines that kept it from being on one of them have to stay)
+        formatted = "\n" + formatted
     return formatted.replace("\n", newline) if newline != "\n" else formatted
 
 

@@ -12450,6 +12450,16 @@ def test_formatter() -> bool:
         assert format_code(code) == formatted, (code, format_code(code), formatted)
         assert format_code(formatted) == formatted, (formatted, format_code(formatted))
     assert_raises(-> format_code("x = (\n"), CoconutSyntaxError)
+    # (blank lines that keep a comment from saying what encoding the file is in, as only one on the first two lines does, have to stay)
+    for code, formatted in [
+        ("\n\n\n# coding: latin-1\nx  = 1\n", "\n\n# coding: latin-1\nx = 1\n"),
+        ("\n#!/usr/bin/env python\n# coding: latin-1\nx  = 1\n", "\n#!/usr/bin/env python\n# coding: latin-1\nx = 1\n"),
+        ("\r\n\r\n# coding: latin-1\r\nx  = 1\r\n", "\r\n\r\n# coding: latin-1\r\nx = 1\r\n"),
+        ("\n# coding: latin-1\nx  = 1\n", "# coding: latin-1\nx = 1\n"),
+        ("\n\n# coding: utf-8\nx  = 1\n", "# coding: utf-8\nx = 1\n"),
+        ("\n\n# a comment\nx  = 1\n", "# a comment\nx = 1\n"),
+    ]:
+        assert format_code(code) == formatted == format_code(formatted), (code, format_code(code), format_code(formatted))
     # (long lines are split as in Black, shown here with a shorter line length)
     for code, formatted in (
         ("y = f(first, second, third, fourth_arg_x1)\n", "y = f(\n    first, second, third, fourth_arg_x1\n)\n"),
