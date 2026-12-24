@@ -1144,6 +1144,8 @@ class Compiler(Grammar, CompilerSettings):
         # names of all the fields of the data types defined so far, by data type name, with a * before a starred one (or None if
         #  we don't know them), which pattern-matching uses to tell type checkers how the data types will be matched
         self.data_type_fields = {}
+        # the names of the variants of each of the unions that have type parameters defined so far
+        self.generic_unions = {}
         # names of the data types defined so far with a starred field, whose data patterns type checkers can't follow
         self.starred_data_type_names = set()
         # names of the classes defined so far (including data types and the base classes of unions) whose instances are known
@@ -9587,6 +9589,8 @@ if not TYPE_CHECKING:
             params = outer["params"]
             outer_shared_code = outer["shared_code"]
         params_subscript = params["subscript"]
+        if params["args"]:
+            self.generic_unions[name] = tuple(self.union_leaf_variant_names(info))
 
         # (inside a class body, the union and its variants, as forward references, have to be qualified by the classes they're in)
         cls_context = self.current_parsing_context("class")
@@ -13951,6 +13955,7 @@ if TYPE_CHECKING:
             case_params,
             self.pure,
             self.data_type_fields,
+            self.generic_unions,
             self.get_temp_var,
             self.wrap_loc(original, loc),
         )

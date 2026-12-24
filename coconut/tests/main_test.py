@@ -3090,6 +3090,10 @@ case def left_after_length_err:
     type(x: Union[List[int], int]) -> int
     case([n, *_]) = n
     case(x) = x + 1  # ERR
+case def by_whole_generic_union:
+    type(x: Union[Opt[int], str]) -> int
+    case(Opt()) = 1
+    case(str(x)) = len(x)
 
 # kinds of functions
 case def gen:
