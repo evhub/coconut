@@ -4301,6 +4301,33 @@ cd' == b"abcd"
             assert pickle_round_trip(err).message == err.message
         else:
             assert False, fme_kwargs
+    # (patterns that are on several lines are shown as they'd be on one)
+    match def fme_many(
+        {"kind": "rect", "width": int(width)},  # a comment
+        (scale,),
+        *_,
+    ) = (
+        width * scale
+    )
+    any_fme_many: Any = fme_many
+    assert any_fme_many({"kind": "rect", "width": 2}, (3,)) == 6
+    for fme_args in (({"kind": "circle"}, (1,)), ({"kind": "rect", "width": 2}, 3), ()):
+        try:
+            any_fme_many(*fme_args)
+        except MatchError as err:
+            assert err.pattern == 'match def fme_many({"kind": "rect", "width": int(width)}, (scale,), *_) = (', err
+            assert err.value == fme_args
+        else:
+            assert False, fme_args
+    try:
+        {
+            "a": fme_a,
+            "b": [fme_b, _],
+        } = {"a": 1}
+    except MatchError as err:
+        assert err.pattern == '{"a": fme_a, "b": [fme_b, _]} = {"a": 1}', err
+    else:
+        assert False
     FME: type[MatchError] = getattr(fme_f, "FunctionMatchError")
     fme = FME("def fme_f(0)", (5,))
     assert isinstance(fme, MatchError)

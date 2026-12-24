@@ -251,6 +251,9 @@ max_match_nesting = 20
 # how long the repr of a value shown in the error message of a failed assert can be
 max_assert_msg_repr_len = 1000
 
+# how much of the source of a pattern to show in the error raised when it doesn't match
+max_shown_pattern_len = 500
+
 # both must be in ascending order and must be unbroken with no missing 2 num vers
 #  and must be kept in sync with eols and targets below
 supported_py2_vers = (

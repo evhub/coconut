@@ -9235,6 +9235,70 @@ def outer(xs, y, log):
     return True
 
 
+def test_shown_patterns() -> bool:
+    import ast
+    import io
+    def shown_patterns(code: str) -> list[str]:
+        # (nothing here is about the names that these use)
+        with collect_warnings():
+            compiled = parse(code, "lenient")
+        return [
+            ast.literal_eval(shown)
+            for shown in re.findall(r"raise _coconut_\w*MatchError\(('(?:[^'\\]|\\.)*'|\"(?:[^\"\\]|\\.)*\"), ", compiled)
+        ]
+    # MatchErrors show patterns that are on several lines, and the headers of definitions with them, as they'd be on one line
+    for code, shown in (
+        ("match def f(\n    int(x),\n    y,\n) = x + y", "match def f(int(x), y) = x + y"),
+        ("match def f(\n    int(x), y\n):\n    return x", "match def f(int(x), y):"),
+        ("def f(int(x),\n      [y,\n       z], *xs) -> dict[\n    int,\n    int,\n] = x", "def f(int(x), [y, z], *xs) -> dict[int, int] = x"),
+        ("match def f(\n    x,\n    y if (\n        x > y\n        and y > 0\n    )\n) = x", "match def f(x, y if (x > y and y > 0)) = x"),
+        ("match def f(int(x)) \\\n    -> int = x", "match def f(int(x)) -> int = x"),
+        ("match def (\n    int(x)\n) `f` (\n    str(y)\n) = x", "match def (int(x)) `f` (str(y)) = x"),
+        ("case def f[\n    T,\n]:\n    type(\n        x: T,\n    ) -> T\n    case(\n        x,\n    ) = x", "case def f[T]:"),
+        ("g = def (\n    int(x),\n    y,\n) => (\n    x\n)", "g = def (int(x), y) => ("),
+        ("g = print(\n    1,\n    def (\n        int(x),\n    ) -> x,\n)", "def (int(x)) -> x,"),
+        ("match data A(\n    int(x),\n    y,\n) from object:\n    pass", "match data A(int(x), y) from object:"),
+        ("data A(\n    int(x),\n    *ys,\n)", "data A(int(x), *ys)"),
+        ("[\n    int(x),\n    *ys,\n] = foo(\n    1,\n)", "[int(x), *ys] = foo("),
+        (":match [\n    x,\n    y,\n] = foo(1)", ":match [x, y] = foo(1)"),
+        ("match for (\n    int(x),\n    y,\n) in foo(\n    1,\n):\n    pass", "match for (int(x), y) in foo("),
+        ("zs = [x for [\n    int(x),\n    y,\n] in xs]", "zs = [x for [int(x), y] in xs]"),
+        ("zs = [\n    x\n    for [\n        int(x),\n        y,\n    ] in xs\n    if x\n]", "for [int(x), y] in xs"),
+        ("y = match foo(\n    1,\n    x,\n):\n    case 1 = 2", "y = match foo(1, x):"),
+        ("def f(x) = match foo(\n    x\n):\n    case 1 = 2", "def f(x) = match foo(x):"),
+        # (without what's only there because they're on several lines, but not the commas that make tuples)
+        ("match def f(\n\n    # one\n    (\n        x,\n    ),  # two\n    [\n        y,\n    ],\n    d is dict[\n        z,\n    ],\n) = x", "match def f((x,), [y], d is dict[z,]) = x"),
+        ("{\n    'a, \\n(  b': x,  # an a\n    'c': 'd' | 'e',\n} = foo(1)", "{'a, \\n(  b': x, 'c': 'd' | 'e'} = foo(1)"),
+        ("(|\n    int(x),\n    y,\n|) = foo(1)", "(| int(x), y |) = foo(1)"),
+        # (comments are part of the line, unless they're on one of the ones before the last)
+        ("match def f(  # one\n    int(x),  # two\n    y,\n) = x  # three", "match def f(int(x), y) = x  # three"),
+    ):
+        assert shown_patterns(code) == [shown], (code, shown, shown_patterns(code))
+        #  (which is what's shown for them if they really are on one)
+        if shown.endswith((" = x", "# three", "foo(1)", "in xs]", "*ys)")):
+            assert shown_patterns(shown) == [shown], (shown, shown_patterns(shown))
+    #  (the lines after a pattern aren't shown, whatever's on them)
+    for shown in ("match def f(int(x)) = foo(", "match def f(int(x), y=1) -> int = foo(", "int() as x = foo(", "for_, [in_, int(x)] = foo("):
+        assert shown_patterns(shown + "\n    1,  # one\n    [\n        2,\n    ],\n)  # two") == [shown]
+    #  (or the end of a very long pattern)
+    long_pattern, = shown_patterns("match def f(\n" + "".join("    int(x{}),\n".format(i) for i in range(1000)) + ") = 1")
+    assert long_pattern.startswith("match def f(int(x0), int(x1), ") and long_pattern.endswith("...") and len(long_pattern) == 503, long_pattern
+    #  (and compiled code doesn't depend on what the terminal can show)
+    stdout = sys.stdout
+    try:
+        for encoding in ("ascii", "utf-8"):
+            sys.stdout = io.TextIOWrapper(io.BytesIO(), encoding=encoding)
+            assert shown_patterns("match def f('\u2295') = 1") == ["match def f('\u2295') = 1"], encoding
+    finally:
+        sys.stdout = stdout
+    # the warning about old sequence matching rules shows them the same way
+    with collect_warnings():
+        old_rules_code = parse("match def f(\n    [\n        x,\n        y,\n    ],\n) = x\nmatch [\n    x,\n    y,\n] in foo(\n    1,\n):\n    pass", "lenient")
+    for shown in ("match def f([x, y]) = x", "match [x, y] in foo("):
+        assert "matching behavior in \\'" + shown + "\\': a string" in old_rules_code, (shown, old_rules_code)
+    return True
+
+
 def test_lazy_regex() -> bool:
     import copy
     import threading
@@ -10972,6 +11036,7 @@ def test_extras() -> bool:
         assert test_f_strings() is True
         assert test_f_string_exprs() is True
         assert test_annotations_in_threads() is True
+        assert test_shown_patterns() is True
         assert test_expression_lines() is True
     assert test_typecheck_messages() is True
     assert test_formatter() is True
