@@ -10184,6 +10184,41 @@ print("<sources>" + json.dumps(sources))
                 assert mod_sources["help_mod." + name] == source, (name, mod_sources, stderr)
                 assert cell_sources[name] == source, (name, cell_sources, stderr)
 
+        def test_ipython_autoreload(self):
+            # %autoreload should reload an imported Coconut module when its source changes, and update what's already been imported from it
+            mod_source = "data P(x):\n    def add(self) = {n} |> (.+self.x)\ndef val() = {n} |> (.+0)\n"
+            with using_temp_files({
+                "reload_mod.coco": mod_source.format(n=1),
+                "run_shell.py": """
+import os
+from coconut.icoconut.root import CoconutShell
+shell = CoconutShell.instance(colors="NoColor")
+def change_to(n):
+    old_time = os.stat("reload_mod.coco").st_mtime
+    with open("reload_mod.coco", "w") as mod_file:
+        mod_file.write(""" + repr(str(mod_source)) + """.format(n=n))
+    os.utime("reload_mod.coco", (old_time + 10, old_time + 10))
+for cell in [
+    "%load_ext autoreload\\n%autoreload 2",
+    "import reload_mod\\nfrom reload_mod import val, P\\np = P(10)",
+    "vals = [(reload_mod.val(), val(), p.add())]",
+    "change_to(20)",
+    "vals.append((reload_mod.val(), val(), p.add()))",
+    "change_to('(')",
+    "vals.append((reload_mod.val(), val(), p.add()))",
+    "change_to(300)",
+    "vals.append((reload_mod.val(), val(), p.add()))",
+]:
+    shell.user_ns["change_to"] = change_to
+    shell.run_cell(cell)
+print("<vals>" + repr(shell.user_ns["vals"]))
+""",
+            }) as temp_dir:
+                stdout, stderr, _ = call_output([sys.executable, "run_shell.py"], cwd=temp_dir, color=False)
+            vals = stdout.rpartition("<vals>")[-1].strip()
+            # (each change is a different length because Python's bytecode cache can miss changes of the same length in the same second)
+            assert vals == "[(1, 1, 11), (20, 20, 30), (20, 20, 30), (300, 300, 310)]", (stdout, stderr)
+
         def test_embed_variables(self):
             # Coconut's built-ins shouldn't replace the variables of what it's embedded in, or be added to them
             call_python(

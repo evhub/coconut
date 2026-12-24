@@ -20,10 +20,12 @@ from __future__ import print_function, absolute_import, unicode_literals, divisi
 from coconut.root import *  # NOQA
 
 import os
+import sys
 import copy
 from types import MethodType
 
 from coconut.constants import (
+    PY34,
     reserved_prefix,
     match_to_args_var,
     match_to_kwargs_var,
@@ -333,6 +335,66 @@ def show_source_in_ipython_help(compiles_cells=False):
     oinspect.find_file = find_shown_file
 
 
+def reload_coconut_modules_in_ipython():
+    """Make IPython's %autoreload reload automatically compiled Coconut modules when their source changes."""
+    if not PY34:
+        # (automatic compilation is in-place, so there's nothing to do)
+        return
+    from importlib import import_module
+    from IPython.extensions import autoreload
+
+    patch_autoreload(autoreload)
+    # (before IPython 8, all of its extensions are imported as top-level modules)
+    if os.path.dirname(autoreload.__file__) in sys.path:
+        toplevel_autoreload = import_module("autoreload")
+        if getattr(toplevel_autoreload, "__file__", None) == autoreload.__file__:
+            patch_autoreload(toplevel_autoreload)
+
+
+def patch_autoreload(autoreload):
+    """Make the given copy of IPython's autoreload module handle automatically compiled Coconut modules."""
+    from coconut.api import CoconutLoader
+    from coconut.command.util import import_coconut_header
+    from coconut.tracebacks import get_coconut_source_path
+
+    if getattr(autoreload, "reloads_coconut_modules", False):
+        return
+    autoreload.reloads_coconut_modules = True
+
+    def is_coconut_module(module):
+        """Whether the given module is from automatic compilation."""
+        return isinstance(getattr(getattr(module, "__spec__", None), "loader", None), CoconutLoader)
+
+    filename_and_mtime = autoreload.ModuleReloader.filename_and_mtime
+
+    def source_filename_and_mtime(self, module):
+        """Version of filename_and_mtime that gets the Coconut source file, since the __file__ of a Coconut module is where it would be
+        compiled to if that weren't in __coconut_cache__, where there usually isn't a file."""
+        if is_coconut_module(module) and module.__name__ not in ("__main__", "__mp_main__"):
+            source_path = get_coconut_source_path(module.__spec__.origin)
+            if source_path is not None and os.path.exists(source_path):
+                return source_path, os.stat(source_path).st_mtime
+        return filename_and_mtime(self, module)
+    autoreload.ModuleReloader.filename_and_mtime = source_filename_and_mtime
+
+    # (what decides which of a module's objects to update in-place when it's reloaded, where that's a function of its own)
+    append_obj = getattr(autoreload, "append_obj", None)
+
+    def append_user_obj(module, objs, name, *args, **kwargs):
+        """Version of append_obj that skips what's in Coconut's header, which can't all be updated in-place."""
+        if is_coconut_module(module) and (name.startswith(reserved_prefix) or name in vars(import_coconut_header())):
+            return False
+        return append_obj(module, objs, name, *args, **kwargs)
+    if append_obj is not None:
+        autoreload.append_obj = append_user_obj
+
+    # (what tries to only update what changed in the module's __file__ first, on newer versions of IPython)
+    deduper = getattr(autoreload, "DeduperReloader", None)
+    maybe_reload_module = getattr(deduper, "maybe_reload_module", None)
+    if maybe_reload_module is not None:
+        deduper.maybe_reload_module = lambda self, module: not is_coconut_module(module) and maybe_reload_module(self, module)
+
+
 def load_ipython_extension(ipython):
     """Loads Coconut as an IPython extension."""
     # import here to avoid circular dependencies
@@ -355,6 +417,7 @@ def load_ipython_extension(ipython):
 
     show_source_in_ipython_tracebacks(ipython.InteractiveTB)
     show_source_in_ipython_help()
+    reload_coconut_modules_in_ipython()
 
     magic_state = api.get_state()
     api.setup(state=magic_state, **coconut_kernel_kwargs)
