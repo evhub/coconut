@@ -118,6 +118,9 @@ def py38_test() -> bool:
     assert {first := 5, 6, *nums, last := 7} == {1, 2, 3, 5, 6, 7} and (first, last) == (5, 7)
     assert {only := 8} == {8} == {only}
     assert {squared := x ** 2 for x in nums if x > 1} == {4, 9} and squared == 9
+    @decorator := (f -> [f, f()])
+    def decorated() = 10
+    assert decorated[1] == 10 == decorator(decorated[0])[1]
     a = 1
     assert (a := 2) == 2
     b = a

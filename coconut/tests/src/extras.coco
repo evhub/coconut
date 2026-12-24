@@ -8615,6 +8615,7 @@ def test_newer_syntax_targets() -> bool:
         ("{1, x := 2}", ", x :=", "310", "38"),
         ("{*a, x := 1}", ", x :=", "310", "38"),
         ("{x := 1 for a in b}", r"\{x :=", "310", "38"),
+        ("@x := a\ndef f(): pass", "@x := a", "310", "38"),
         ("async def f(): await a", "async def f.*\n?.*await a", "35", "2"),
         ("async def f(): yield 1", "async def f.*\n +yield 1", "36", "35"),
         ("async def f():\n    async for x in a: pass", "async for", "35", "35"),
@@ -10189,6 +10190,11 @@ def test_line_numbers() -> bool:
         ("sys", "x: T = def (y: int) => y\nz = 1\n", {"def _coconut_lambda": 1, "x: T": 1, "z = 1": 2}),
         ("sys", "@(def (y: int) => y + 1)\n@(def (z: int) => z + 2)\ndef f(x=(def (x: int) => x + 3)) = 4\n", {
             "return y": 1, "return z": 2, "return x": 3, "def f": 3, "return 4": 3,
+        }),
+        # the variables that decorators which aren't just a name or a call of one are put in below 3.9
+        ("3.8", "x = 1\n@a(1)\n@b[1]\n@c\n@d(\n    1,\n).e\n@f(1)\ndef g() = 1\n", {
+            "_coconut_decorator_0 = ": 2, "_coconut_decorator_1 = ": 3, "_coconut_decorator_2 = ": 5, "@_coconut_decorator_0": 2, "@_coconut_decorator_1": 3, "@c": 4, "@_coconut_decorator_2": 5, "@f": 8,
+            "def g": 9,
         }),
         ("sys", "class A:\n\n    f = def (y: int) => y\nx = 1\n", {"if TYPE_CHECKING:": 3, "def _coconut_lambda": 3, "return y": 3, "class A": 1, "x = 1": 4}),
         ("sys", "if (def (y: int) => y)(0): f()\nx = 1\n", {"def _coconut_lambda": 1, "if (_coconut_lambda": 1, "f()": 1, "x = 1": 2}),

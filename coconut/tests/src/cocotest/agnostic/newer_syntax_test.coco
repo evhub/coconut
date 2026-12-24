@@ -588,6 +588,47 @@ def exec_attr_test() -> bool:
     return True
 
 
+def decorators_test() -> bool:
+    """Decorators that aren't just a name or a call of one, which have to be put in variables below 3.9."""
+    log: str[] = []
+
+    def logs[T](name: str) -> T -> T:
+        log.append("make " + name)
+        def decorator(func: T) -> T:
+            log.append("apply " + name)
+            return func
+        return decorator
+
+    def plain[T](func: T) -> T:
+        log.append("apply plain")
+        return func
+
+    loggers = {"logs": logs}
+
+    # each one is evaluated from first to last, and then applied from last to first
+    @loggers["logs"]("a")
+    @plain
+    @logs("b")  # (a comment)
+    # (and another)
+    @loggers["logs"](
+        "c",
+    )
+    @logs("d")
+    def decorated(x: int) -> int = x + 1
+    assert decorated(1) == 2
+    assert log == ["make a", "make b", "make c", "make d", "apply d", "apply c", "apply b", "apply plain", "apply a"]
+
+    del log[:]
+    class HasDecorated:
+        @loggers["logs"]("e")
+        @[logs][0]("f")
+        @staticmethod
+        def method(x: int) -> int = x * 2
+    assert HasDecorated.method(2) == 4
+    assert log == ["make e", "make f", "apply f", "apply e"]
+    return True
+
+
 def newer_syntax_test() -> bool:
     assert starred_assignment_test() is True
     assert starred_loop_test() is True
@@ -600,6 +641,7 @@ def newer_syntax_test() -> bool:
     assert raise_from_test() is True
     assert raw_string_test() is True
     assert exec_attr_test() is True
+    assert decorators_test() is True
     return True
 
 

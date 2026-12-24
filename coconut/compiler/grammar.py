@@ -4075,7 +4075,7 @@ class Grammar(object):
         )
 
         simple_decorator = condense(dotted_refname + Optional(function_call) + newline)("simple")
-        complex_decorator = condense(namedexpr_test + newline)("complex")
+        complex_decorator = condense(new_namedexpr_test + newline)("complex")
         decorators_ref = OneOrMore(
             at.suppress()
             + Group(

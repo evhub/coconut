@@ -17359,20 +17359,25 @@ __annotations__["{name}"] = {annotation}
 
     def decorators_handle(self, loc, tokens):
         """Process decorators."""
+        # below 3.9, a decorator can only be a dotted name or a call of one, so any other one has to be put in a variable first, as
+        #  do all the calls before it, so that they're still evaluated in the same order
+        num_in_vars = 0
+        for i, tok in enumerate(tokens):
+            internal_assert(len(tok) == 1 and ("simple" in tok or "complex" in tok), "invalid decorator tokens", tok)
+            if "complex" in tok and self.target_info < (3, 9):
+                num_in_vars = i + 1
         defs = []
         decorators = []
-        for tok in tokens:
-            if "simple" in tok and len(tok) == 1:
-                decorators.append("@" + tok[0])
-            elif "complex" in tok and len(tok) == 1:
-                if self.target_info >= (3, 9):
-                    decorators.append("@" + tok[0])
-                else:
-                    varname = self.get_temp_var("decorator", loc)
-                    defs.append(varname + " = " + tok[0])
-                    decorators.append("@" + varname + "\n")
+        for i, tok in enumerate(tokens):
+            decorator, = tok
+            if i < num_in_vars and ("complex" in tok or "(" in decorator):
+                varname = self.get_temp_var("decorator", (loc, i))
+                defs.append(varname + " = " + decorator)
+                # (the line that applies the decorator gets the same line number as the one that evaluates it)
+                _, sep, ln_part = decorator.split("\n", 1)[0].partition(lnwrapper)
+                decorators.append("@" + varname + sep + ln_part + "\n")
             else:
-                raise CoconutInternalException("invalid decorator tokens", tok)
+                decorators.append("@" + decorator)
         return "".join(defs + decorators)
 
     def unsafe_typedef_callable_handle(self, original, loc, tokens):
