@@ -9213,7 +9213,9 @@ def run(cell):
     result = shell.run_cell(cell)
     err = result.error_before_exec or result.error_in_exec
     print("[" + ("ok" if err is None else type(err).__name__) + "]")
+run("count = 'my count'")
 run("%load_ext coconut")
+run("%coconut count |> print")
 run("%coconut x = 5 |> (.+1)")
 run("x += 1")
 run("%%coconut --strict\nf = lambda x: x")
@@ -9224,11 +9226,33 @@ run("%%coconut\nx |> print\nx |> (./0)")
 run("%coconut x")
 """], color=False)
             results = re.findall(r"^\[(\w+)\]$", stdout, re.M)
-            expected = ["ok", "ok", "ok", "CoconutStyleError", "ok", "UsageError", "CoconutParseError", "ZeroDivisionError", "ok"]
+            expected = ["ok", "ok", "ok", "ok", "ok", "CoconutStyleError", "ok", "UsageError", "CoconutParseError", "ZeroDivisionError", "ok"]
             assert results == expected, (results, stdout, stderr)
             assert stdout.count("expected an expression after") == 1, (stdout, stderr)
             assert stdout.count("ZeroDivisionError: ") == 1, (stdout, stderr)
             assert "\n7\n" in stdout and "not run" not in stdout, (stdout, stderr)
+            # (Coconut's built-ins don't replace the user's variables)
+            assert "\nmy count\n" in stdout, (stdout, stderr)
+
+        def test_embed_variables(self):
+            # Coconut's built-ins shouldn't replace the variables of what it's embedded in, or be added to them
+            call_python(
+                ["-c", "\n".join((
+                    "from coconut.icoconut.embed import CoconutShellEmbed",
+                    "def interact(self, *args, **kwargs):",
+                    "    assert self.user_ns['count'] == 1 and self.user_ns['data'] == 2, self.user_ns",
+                    "    assert self.user_ns['scan'].__module__.endswith('__coconut__'), self.user_ns",
+                    "    self.user_ns['count'] += 1",
+                    "CoconutShellEmbed.interact = interact",
+                    "import coconut",
+                    "count, data = 1, 2",
+                    "coconut.embed()",
+                    "assert count == 2 and data == 2 and 'scan' not in globals()",
+                    "print('<success>')",
+                ))],
+                assert_output=True,
+                assert_output_only_at_end=False,
+            )
 
         def test_kernel_run_cell_kwargs(self):
             # newer ipykernels pass extra kwargs (cell_id, cell_meta) that older IPythons don't accept (#908)

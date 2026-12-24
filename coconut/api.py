@@ -178,7 +178,18 @@ def format_code(code, line_length=None, line_ranges=None):
     return _format_code(code, line_length=line_length, line_ranges=line_ranges)
 
 
-def coconut_base_exec(exec_func, mode, expression, globals=None, locals=None, state=False, **kwargs):
+def parse_block(code="", state=False, **kwargs):
+    """Compile Coconut code to run in a namespace that Coconut's built-ins have already been added to (see Runner.update_vars). Unlike
+    importing them, as the header for mode="sys" does, that doesn't replace any names in it."""
+    from coconut.compiler.header import get_future_imports
+    compiled = parse(code, "block", state, **kwargs)
+    comp = get_state(state).comp
+    if "annotations" in get_future_imports(comp.target, comp.no_wrap):
+        compiled = "from __future__ import annotations as _coconut_annotations\n" + compiled
+    return compiled
+
+
+def coconut_base_exec(exec_func, parse_func, expression, globals=None, locals=None, state=False, **kwargs):
     """Compile and evaluate Coconut code."""
     command = get_state(state)
     if command.comp is None:
@@ -193,7 +204,7 @@ def coconut_base_exec(exec_func, mode, expression, globals=None, locals=None, st
     if kwargs.get("keep_internal_state") is None:
         kwargs["keep_internal_state"] = bool(state)
     with command.comp.interactive(names):
-        compiled_python = parse(expression, mode, command, **kwargs)
+        compiled_python = parse_func(expression, state=command, **kwargs)
     return exec_func(compiled_python, globals, locals)
 
 
@@ -204,8 +215,8 @@ def eval_compiled(compiled_python, globals, locals):
     return eval(eval_code, globals, locals)
 
 
-coconut_exec = partial(coconut_base_exec, _coconut_exec, "sys")
-coconut_eval = partial(coconut_base_exec, eval_compiled, "eval")
+coconut_exec = partial(coconut_base_exec, _coconut_exec, parse_block)
+coconut_eval = partial(coconut_base_exec, eval_compiled, partial(parse, mode="eval"))
 
 
 # -----------------------------------------------------------------------------------------------------------------------

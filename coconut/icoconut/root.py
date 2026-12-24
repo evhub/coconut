@@ -382,7 +382,8 @@ def init_user_ns(self):
     """Version of init_user_ns that adds Coconut built-ins."""
     super({cls}, self).init_user_ns()
     RUNNER.update_vars(self.user_ns)
-    RUNNER.update_vars(self.user_ns_hidden)
+    # (except for names that something else, such as what this is embedded in, has already defined)
+    self.user_ns_hidden.update((var, val) for var, val in RUNNER.vars.items() if self.user_ns.get(var) is val)
 
 @override
 def run_cell(self, raw_cell, store_history=False, silent=False, shell_futures=True, **kwargs):

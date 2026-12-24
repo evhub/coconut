@@ -36,7 +36,7 @@ from coconut.root import *  # NOQA
 
 import sys
 
-from coconut.icoconut.root import CoconutKernelApp, CoconutShellEmbed
+from coconut.icoconut.root import CoconutKernelApp, CoconutShellEmbed, RUNNER
 
 from IPython.utils.frame import extract_module_locals
 from IPython.terminal.ipapp import load_default_config
@@ -110,6 +110,9 @@ def embed(stack_depth=2, **kwargs):
         ),
         **kwargs
     )
+    # (IPython leaves out any variables of what it's embedded in with the names of hidden ones, and gets them again once it has the rest)
+    for var in RUNNER.vars:
+        shell.user_ns_hidden.pop(var, None)
     shell(
         header=header,
         stack_depth=stack_depth,

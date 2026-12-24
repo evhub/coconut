@@ -143,6 +143,12 @@ def test_setup_none() -> bool:
     exec_vars: dict = {}
     coconut_exec("def f(x) = x", exec_vars)
     assert exec_vars["f"](10) == 10
+    # (the names that are passed in take precedence over Coconut's built-ins, as they do over Python's with exec)
+    def my_map(f, xs) = "mine"
+    exec_vars = {"map": my_map, "data": 1, "__name__": "some_module"}
+    coconut_exec("xs = [1] |> map$(print)\nname = __name__\nflatten = data", exec_vars)
+    assert exec_vars["xs"] == "mine" == coconut_eval("[1] |> map$(print)", exec_vars) == coconut_eval("[1] |> map$(print)", {}, {"map": my_map})
+    assert exec_vars["name"] == "some_module" and exec_vars["data"] == 1 == coconut_eval("flatten", exec_vars)
 
     assert parse_with_state("abc") == parse_with_state("abc", "sys")
     assert parse_with_state("abc", "file")

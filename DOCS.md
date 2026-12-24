@@ -7127,13 +7127,13 @@ Same as `coconut.api.cmd` but _default\_target_ is `"sys"` rather than `None` (u
 
 **coconut.api.coconut_exec**(_expression_, _globals_=`None`, _locals_=`None`, _state_=`False`, _keep\_internal\_state_=`None`)
 
-Version of [`exec`](https://docs.python.org/3/library/functions.html#exec) which can execute Coconut code.
+Version of [`exec`](https://docs.python.org/3/library/functions.html#exec) which can execute Coconut code. Coconut's [built-ins](#built-ins) are added to _globals_, except for any names that are already in it, which take precedence over them.
 
 #### `coconut_eval`
 
 **coconut.api.coconut_eval**(_expression_, _globals_=`None`, _locals_=`None`, _state_=`False`, _keep\_internal\_state_=`None`)
 
-Version of [`eval`](https://docs.python.org/3/library/functions.html#eval) which can evaluate Coconut code.
+Version of [`eval`](https://docs.python.org/3/library/functions.html#eval) which can evaluate Coconut code, with _globals_ as in [`coconut_exec`](#coconut_exec).
 
 #### `auto_compilation`
 
