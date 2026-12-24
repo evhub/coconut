@@ -1576,12 +1576,6 @@ class Compiler(Grammar, CompilerSettings):
             include_in_packrat_context=True,
             packrat_nesting_group="expr_setnames",
         )
-        cls.lambdef_no_cond <<= cls.expr_lambdef_start + manage(
-            cls.lambdef_no_cond_ref,
-            cls.method("has_expr_setname_manage", is_lambda=True),
-            include_in_packrat_context=True,
-            packrat_nesting_group="expr_setnames",
-        )
         # (first_comp_for_manage doesn't change what can be parsed)
         cls.first_comp_for <<= manage(cls.comp_for, cls.method("first_comp_for_manage"), include_in_packrat_context=False, greedy=False)
         cls.normal_comp_expr <<= handle_and_manage(
@@ -1853,7 +1847,6 @@ class Compiler(Grammar, CompilerSettings):
         cls.kwargs_typedef <<= attach(cls.kwargs_typedef_ref, cls.method("typedef_handle"))
         cls.impl_call <<= attach(cls.impl_call_ref, cls.method("impl_call_handle"))
         cls.basic_lambdef <<= attach(cls.basic_lambdef_ref, cls.method("basic_lambdef_handle"))
-        cls.basic_lambdef_no_cond <<= attach(cls.basic_lambdef_no_cond_ref, cls.method("basic_lambdef_handle"))
         cls.protocol_intersect_expr <<= attach(cls.protocol_intersect_expr_ref, cls.method("protocol_intersect_expr_handle"))
 
         # these handlers just do strict/target checking

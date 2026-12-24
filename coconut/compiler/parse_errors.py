@@ -3953,7 +3953,10 @@ def misread_syntax_message(original, endpoint):
     if backwards_match:
         return ("use '<=' instead of '=<'", backwards_match.start(), ("=<", "<="))
     #  (or as '=>', which makes a lambda)
-    if stripped_after.startswith("=>") and re.search(r"(?<![\w.])if[ \t]+[^\W\d][\w.]*\Z", stripped_before, re.U):
+    if stripped_after.startswith("=>") and re.search(
+        r"(?<![\w.])(?:if|elif|while|assert)\b(?:(?!\b(?:then|else|for|def)\b|[=-]>)[^\n,;:])*\Z",
+        top_level_text(stripped_before[code_start if open_index is None else open_index + 1:]), re.U,
+    ):
         return ("'=>' makes a lambda, which can't be a condition here (to check whether something is greater than or equal to something else, use '>=')", after_loc)
     # Haskell's 'f $ g $ x'
     spaced_partial_match = re.compile(r"[\w)\]}][ \t]+(\$)[ \t]+[^\s)\]},]", re.U).search(original, code_start, code_start + len(code))
@@ -5332,7 +5335,7 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
     is_assert = re.match(r"assert\b", line_before) and unclosed_bracket(original, endpoint) is None and not stripped_after.startswith("=>")
     if (
         (block_keyword_of(full_line) in ("if", "elif", "while") or is_assert)
-        and re.match(r"=(?!=)", stripped_after)
+        and re.match(r"=(?![=>])", stripped_after)
         and not re.search(r"[=!<>:+\-*/%&|^@~.]\Z", stripped_before)
     ):
         if is_assert:

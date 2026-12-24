@@ -1595,7 +1595,6 @@ class Grammar(object):
         expr = Forward()
         star_expr = Forward()
         dubstar_expr = Forward()
-        test_no_cond = Forward()
         infix_op = Forward()
         namedexpr_test = Forward()
         # for namedexpr locations that need parentheses below Python 3.10
@@ -2698,18 +2697,11 @@ class Grammar(object):
 
         basic_lambdef = Forward()
         basic_lambdef_ref = lambdef_base + test
-        basic_lambdef_no_cond = Forward()
-        basic_lambdef_no_cond_ref = lambdef_base + test_no_cond
 
         # (implicit lambdas, (=> <body>), are handled with their bodies, since type checkers see them differently)
         expr_lambdef_ref = (
             attach(lambda_arrow.suppress() + test, implicit_lambdef_handle)
             | basic_lambdef
-        )
-        lambdef_no_cond = Forward()
-        lambdef_no_cond_ref = (
-            attach(lambda_arrow.suppress() + test_no_cond, implicit_lambdef_handle)
-            | basic_lambdef_no_cond
         )
 
         typedef_callable_arg = Group(
@@ -2816,7 +2808,6 @@ class Grammar(object):
             | addspace(test_item + Optional(keyword("if") + test_item + keyword("else") + test))
             | alt_ternary_expr
         )
-        test_no_cond <<= lambdef_no_cond | test_item
 
         namedexpr = Forward()
         namedexpr_ref = addspace(
@@ -2873,7 +2864,8 @@ class Grammar(object):
         base_comp_for_ref = keyword("for") + expr_assignlist + keyword("in") + comp_it_item + Optional(comp_iter)
         async_comp_for_ref = addspace(keyword("async") + base_comp_for)
         comp_for <<= base_comp_for | async_comp_for
-        comp_if = addspace(keyword("if") + test_no_cond + Optional(comp_iter))
+        # (which can't be a lambda, since Python 3.9)
+        comp_if = addspace(keyword("if") + test_item + Optional(comp_iter))
         # pattern-matching for clauses only get used if the target isn't a valid assignment target
         comp_iter <<= any_of(comp_for, comp_if) | match_comp_for
         match_comp_pattern = Forward()
