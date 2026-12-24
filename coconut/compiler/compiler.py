@@ -7508,6 +7508,13 @@ if TYPE_CHECKING:
 
         if not self.target.startswith("3") and self.del_regex.search(func_code):
             deleted_var = Renamer(self, None).get_deleted_closure_var(func_code)
+            while deleted_var is not None:
+                # (super() can do without its class's name; see _coconut_super in the header)
+                get_class_regex = compile_regex(r"(?<=\b_coconut_get_class = lambda: )" + re.escape(deleted_var) + r"\b[\w.]*")
+                func_code, num_replaced = get_class_regex.subn("None", func_code)
+                if not num_replaced:
+                    break
+                deleted_var = Renamer(self, None).get_deleted_closure_var(func_code)
             if deleted_var is not None:
                 raise self.make_err(
                     CoconutTargetError,
