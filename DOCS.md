@@ -291,7 +291,9 @@ which will compile and run `<source>`, passing any additional arguments to the s
 
 `coconut-run` can be used to compile and run directories rather than files, again mimicking how the `python` command works. Specifically, Coconut will compile the directory and then run the `__main__.coco` in that directory, which must exist.
 
-As with `python`, the directory of the file being run (or the directory being run) is put first on `sys.path`, such that a script can import the files next to it no matter which directory it is run from. The same is true of `coconut --run`.
+As with `python`, the directory of the file being run (or the directory being run) is put first on `sys.path`, such that a script can import the files next to it no matter which directory it is run from. Also as with `python`, `sys.argv[0]` is the path that was passed (on Python 3.7+). The same is true of `coconut --run`.
+
+Programs that run themselves again with `sys.executable`, as Django's development server does to reload code that's changed, end up passing that path to `python`, which can't run Coconut files. For those, make the file that you run a Python file that starts with `import coconut.api`, which turns on [automatic compilation](#automatic-compilation) for everything that it imports.
 
 `coconut-run` can be used in a Unix shebang line to create a Coconut script by adding the following line to the start of your script:
 ```bash
@@ -300,7 +302,7 @@ As with `python`, the directory of the file being run (or the directory being ru
 
 `coconut-run` will always enable [automatic compilation](#automatic-compilation), such that Coconut source files can be directly imported from any Coconut files run via `coconut-run`. Additionally, compilation parameters (e.g. `--no-tco`) used in `coconut-run` will be passed along and used for any auto compilation.
 
-On Python 3.4+, `coconut-run` will use a `__coconut_cache__` directory to cache the compiled Python. Note that `__coconut_cache__` will always be removed from `__file__`. On Python 3.7+, `coconut-run` and `coconut --run` also cache the bytecode of the compiled Python they run (in a `__pycache__` directory, as Python does for the modules it imports, unless writing bytecode is disabled, e.g. with `PYTHONDONTWRITEBYTECODE`), so that a file that hasn't changed since it was last run doesn't need to be compiled again at all.
+On Python 3.4+, `coconut-run` will use a `__coconut_cache__` directory to cache the compiled Python (or [your own cache directory](#automatic-compilation) if it can't write there). Note that `__coconut_cache__` will always be removed from `__file__`. On Python 3.7+, `coconut-run` and `coconut --run` also cache the bytecode of the compiled Python they run (in a `__pycache__` directory, as Python does for the modules it imports, unless writing bytecode is disabled, e.g. with `PYTHONDONTWRITEBYTECODE`), so that a file that hasn't changed since it was last run doesn't need to be compiled again at all.
 
 Tracebacks from code that Coconut runs without writing it to a file still show each line of the compiled Python that raised, as they would if the compiled Python had been written to a file. That includes a source file run with `--run --no-write`, code passed with `-c` or piped in, and code entered at the interpreter, whose lines are shown under the filenames `<compiled from <source>>`, `<coconut -c>`, `<stdin>`, and `<coconut-input-N>`, respectively. Unless `--no-line-numbers` is passed, each of those lines ends in a `#N (line in Coconut source)` comment giving the line in the Coconut source that it came from, and, as for all [compiled Coconut code](#tracebacks), that line of the Coconut source is shown under it. As with `python -c`, an uncaught exception in code passed with `-c` or piped in also makes Coconut's exit status 1 (after running the interpreter, if `--interact` is passed).
 
@@ -427,7 +429,7 @@ coconut -m <module> --argv <args>
 ```
 which looks up `<module>` the same way `python -m` would (in the current directory, then the rest of `sys.path`), compiles it along with the rest of the top-level package it's in (in place, exactly as `coconut <package directory>` would, such that the package's relative imports work), and then runs it with `python -m <module> <args>`. If `<module>` isn't in a package, only `<module>` itself is compiled. All the usual compilation options (e.g. `--target`, `--strict`, `--force`, `--mypy`) can be combined with `-m`, but not `--run`, `--interact`, `--watch`, `--no-write`, or a source path, since `-m` determines what to compile and always runs it.
 
-`-m` also works with [`coconut-run`](#coconut-scripts): `coconut-run -m <module> <args>` is equivalent to `coconut --target sys --keep-lines -m <module> --argv <args>`, passing any arguments after the module name to the module, except that it only shows errors and warnings about the code being compiled. Unlike `coconut-run <source>`, `coconut-run -m <module>` doesn't use a `__coconut_cache__` directory for the package that `<module>` is in, since `python -m` has to be able to import the compiled package. As with `coconut-run <source>`, [automatic compilation](#automatic-compilation) is enabled while `<module>` runs, with the same compilation options, so it can import any other Coconut code. (With `coconut -m`, that's only the case if automatic compilation is always enabled, with `coconut --site-install`.)
+`-m` also works with [`coconut-run`](#coconut-scripts): `coconut-run -m <module> <args>` is equivalent to `coconut --target sys --keep-lines -m <module> --argv <args>`, passing any arguments after the module name to the module, except that it only shows errors and warnings about the code being compiled. Unlike `coconut-run <source>`, `coconut-run -m <module>` doesn't use a `__coconut_cache__` directory for the package that `<module>` is in, since `python -m` has to be able to import the compiled package (unless it can't write there, in which case the package is compiled automatically as it's imported). As with `coconut-run <source>`, [automatic compilation](#automatic-compilation) is enabled while `<module>` runs, with the same compilation options, so it can import any other Coconut code. (With `coconut -m`, that's only the case if automatic compilation is always enabled, with `coconut --site-install`.)
 
 #### Naming Source Files
 
@@ -697,7 +699,6 @@ Note that, when [distributing compiled Coconut code](#publishing-a-library), if 
 People who install a library that's written in Coconut don't need to have Coconut: what's published is the Python that it compiles to, along with a `__coconut__.py` in each top-level package that has the built-ins the code uses. So, publishing one works the same way as for any Python library, except that [`coconut.build_meta`](#coconutbuild_meta), which compiles the code and then builds the library with [setuptools](https://setuptools.pypa.io/), is what builds it. For example, for a library with these files (Coconut and Python files can be mixed):
 ```
 pyproject.toml
-MANIFEST.in
 src/my_library/__init__.coco
 src/my_library/shapes.coco
 src/my_library/helpers.py
@@ -719,15 +720,8 @@ requires-python = ">=3.10"
 target = "3.10"  # the oldest Python in requires-python
 use-mypy-types = true  # so that MyPy can check code that uses the library
 
-[tool.setuptools.exclude-package-data]
-"*" = ["*.coco"]  # only include the compiled code in wheels
-
 [tool.pytest.ini_options]
 addopts = "-p coconut.pytest_plugin"
-```
-and the `MANIFEST.in`, which adds the Coconut code to the source distribution, would be:
-```
-global-include *.coco
 ```
 
 To work on the library, install it and what it takes to test it in a virtual environment, then check its types and run its tests (see [type checking](#type-checking), [`pytest`](#pytest-support), and [`coverage`](#coverage-support)):
@@ -737,7 +731,7 @@ coconut src --pyright
 pytest
 ```
 
-To publish it, run `python -m build` (from the [`build`](https://build.pypa.io/) package) or `uv build`, and upload what that puts in `dist` as you would for any other library, such as with [`twine`](https://twine.readthedocs.io/).
+To publish it, run `python -m build` (from the [`build`](https://build.pypa.io/) package) or `uv build`, and upload what that puts in `dist` as you would for any other library, such as with [`twine`](https://twine.readthedocs.io/). The source distribution has the Coconut code as well as the Python that it compiles to, and the wheel only has the Python.
 
 Some things to keep in mind:
 - **The target.** Code compiled for a target only runs on that version of Python and up, so use the oldest version that the library supports. The default [target](#allowable-targets), `universal`, works everywhere, but on targets below `3`, `help()`, `inspect.signature`, and documentation generators can't see type annotations.
@@ -776,7 +770,7 @@ artifacts = ["*.py"]  # include compiled files even if they're in .gitignore
 
 [tool.hatch.build.hooks.custom]
 ```
-to the `pyproject.toml` (instead of the `[tool.setuptools]` configuration and `MANIFEST.in`), and put this in a `hatch_build.py` next to it:
+to the `pyproject.toml`, and put this in a `hatch_build.py` next to it:
 ```coconut_python
 from hatchling.builders.hooks.plugin.interface import BuildHookInterface
 
@@ -843,7 +837,7 @@ If Coconut is used as a kernel, all code in the console or notebook will be sent
 
 Simply installing Coconut should add a `Coconut` kernel to your Jupyter/IPython notebooks. If you are having issues accessing the Coconut kernel, however, the special command `coconut --jupyter install` will re-install the `Coconut` kernel to ensure it is using the current Python as well as add the additional kernels `Coconut (Default Python)`, `Coconut (Default Python 2)`, and `Coconut (Default Python 3)` which will use, respectively, the Python accessible as `python`, `python2`, and `python3` (these kernels are accessible in the console as `coconut_py`, `coconut_py2`, and `coconut_py3`). Coconut also supports `coconut --jupyter install --user` for user installation. Furthermore, the Coconut kernel fully supports [`nb_conda_kernels`](https://github.com/Anaconda-Platform/nb_conda_kernels) to enable accessing the Coconut kernel in one Conda environment from another Conda environment.
 
-The Coconut kernel will always compile using the parameters: `--target sys --line-numbers`, so [annotations are evaluated lazily](#enhanced-type-annotation), as they are in compiled code. Errors, tracebacks, and `<function>??` show the Coconut code in your cells rather than the Python that it was compiled to. `%run` can also run Coconut files.
+The Coconut kernel will always compile using the parameters: `--target sys --line-numbers`, so [annotations are evaluated lazily](#enhanced-type-annotation), as they are in compiled code. Errors, tracebacks, and `<object>??` show the Coconut code in your cells, and in any Coconut files that they import, rather than the Python that it was compiled to (for imported files, tracebacks and `<object>??` also do that in Python notebooks that use [`%load_ext coconut`](#extension)). `%run` can also run Coconut files, and `%autoreload` also reloads the Coconut files that you import when they change.
 
 Coconut also provides the following commands:
 
@@ -7122,7 +7116,11 @@ If automatic compilation is enabled whenever Python starts (by running `coconut 
 
 Coconut code that's installed as part of a package that also includes the Python it was compiled to (see [publishing a library](#publishing-a-library)) isn't compiled again. Importing it just imports that Python.
 
-Automatic compilation always compiles with `--target sys --line-numbers --keep-lines` by default. On Python 3.4+, automatic compilation will use a `__coconut_cache__` directory to cache the compiled Python. Note that `__coconut_cache__` will always be removed from `__file__`, and, as with Python's `__pycache__`, nothing in it can be imported once its source is gone. As with [`coconut-run`](#coconut-scripts), warnings about a module's code show up on stderr when it's compiled, but not when it's imported again without having changed.
+Automatic compilation always compiles with `--target sys --line-numbers --keep-lines` by default. On Python 3.4+, automatic compilation will use a `__coconut_cache__` directory to cache the compiled Python. Note that `__coconut_cache__` will always be removed from `__file__`, and, as with Python's `__pycache__`, nothing in it can be imported once its source is gone. A file that doesn't compile isn't compiled again until it (or the compilation options) changes. As with [`coconut-run`](#coconut-scripts), warnings about a module's code show up on stderr when it's compiled, but not when it's imported again without having changed.
+
+If Coconut can't write to the directory that the source is in (e.g. since it's installed somewhere that's read-only), it will put the compiled Python in your own cache directory instead: `~/.cache/coconut/compiled` (or `$XDG_CACHE_HOME/coconut/compiled`) on Linux, `~/Library/Caches/coconut/compiled` on macOS, and `%LOCALAPPDATA%\coconut\compiled` on Windows. `__file__` is still the path next to the source. You can delete that directory at any time. Since Python runs the code in it, Coconut makes sure that only you can write to it, and for the same reason Coconut also uses it for code in a directory where anyone can create files, such as `/tmp`, if there's already a `__coconut_cache__` there that somebody else could have written to.
+
+Processes that `multiprocessing` starts, with any start method, also use automatic compilation (with the same compilation options) if the process that starts them does.
 
 Automatic compilation is always available in the Coconut interpreter or when using [`coconut-run`](#coconut-scripts). When using auto compilation through the Coconut interpreter, any compilation options passed in will also be used for auto compilation. Additionally, the interpreter always allows importing from the current working directory, letting you easily compile and play around with a `.coco` file simply by running the Coconut interpreter and importing it.
 
@@ -7291,7 +7289,7 @@ Turns [automatic compilation](#automatic-compilation) on or off. This function i
 
 If _args_ is passed, it will set the Coconut command-line arguments to use for automatic compilation. Arguments will be processed the same way as with [`coconut-run`](#coconut-scripts) such that `--target sys --keep-lines` will be set by default, and only errors and warnings about the code being compiled will be shown (or just errors with `--quiet`). On Python 2 and PyPy below 3.10, where it could wait forever for the import that started it, `--jobs` is ignored.
 
-If _use\_cache\_dir_ is passed, it will turn on or off the usage of a `__coconut_cache__` directory to put compile files in rather than compiling them in-place. Note that `__coconut_cache__` will always be removed from `__file__`.
+If _use\_cache\_dir_ is passed, it will turn on or off the usage of a `__coconut_cache__` directory (or [your own cache directory](#automatic-compilation) if it can't write there) to put compile files in rather than compiling them in-place. Note that `__coconut_cache__` will always be removed from `__file__`.
 
 #### `use_coconut_breakpoint`
 
@@ -7381,7 +7379,7 @@ Then building the project (as `pip install .` and `python -m build` do) first co
 - **What it warns about** is compiled code whose Coconut source doesn't exist anymore (which would otherwise still be published after its source was renamed or deleted), not finding any Coconut code to compile in a project that has some, and a `target` that's newer than the oldest Python that the project's `requires-python` allows.
 - **What the built package needs.** Since packages are compiled in [package mode](#usage), each one gets its own `__coconut__.py` header, so the built package doesn't need Coconut to be installed to run (though, as with any compiled Coconut code, it does need any [backports](#backports) it uses).
 
-Source distributions include the compiled code, so building a wheel from one doesn't compile anything, but not the Coconut source; to include that too, add `global-include *.coco` to your project's [`MANIFEST.in`](https://setuptools.pypa.io/en/latest/userguide/miscellaneous.html) (which also adds it to wheels, unless you [exclude it from them](#publishing-a-library)). Editable installs (`pip install -e .`) compile the code when they're installed, so after editing it, recompile it (e.g. with `coconut src/my_package`, or `coconut src/my_package --watch` to recompile it whenever it changes) to see the changes.
+Source distributions include both the compiled code and all of the project's Coconut code (including tests, but not what's in hidden folders or virtual environments, or what running your code leaves in `__coconut_cache__`), and building a wheel from one only compiles it again if that's done with a different version of Coconut. Wheels only include the compiled code. To change either, use your project's [`MANIFEST.in`](https://setuptools.pypa.io/en/latest/userguide/miscellaneous.html), as with any other files: `global-exclude *.coco` leaves the Coconut code out of source distributions too, and `global-include *.coco` adds it to wheels too. Editable installs (`pip install -e .`) compile the code when they're installed, so after editing it, recompile it (e.g. with `coconut src/my_package`, or `coconut src/my_package --watch` to recompile it whenever it changes) to see the changes.
 
 
 ### `coconut.builtins`

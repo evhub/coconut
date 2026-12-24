@@ -66,11 +66,17 @@ def default_base_dir():
         cache = os.path.join(home, "Library", "Caches")
     else:
         cache = os.environ.get("XDG_CACHE_HOME") or os.path.join(home, ".cache")
-    path = os.path.join(cache, "coconut-language-server", "mirror")
+    parent = os.path.join(cache, "coconut-language-server")
+    path = os.path.join(parent, "mirror")
     try:
-        os.makedirs(path, mode=0o700, exist_ok=True)
-        if _private_dir_ok(path) and _private_dir_ok(os.path.dirname(path)):
-            return path
+        if os.path.isabs(path):  # (it isn't if there's no home directory)
+            # (the mode only applies to the last directory, and without it, the usual umask of some systems makes the parent writable by the group)
+            os.makedirs(parent, mode=0o700, exist_ok=True)
+            if hasattr(os, "getuid") and not os.path.islink(parent) and os.stat(parent).st_uid == os.getuid():
+                os.chmod(parent, 0o700)
+            os.makedirs(path, mode=0o700, exist_ok=True)
+            if _private_dir_ok(path) and _private_dir_ok(parent):
+                return path
     except OSError:
         pass
     return tempfile.mkdtemp(prefix="coconut-ls-")

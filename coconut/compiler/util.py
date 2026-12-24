@@ -4215,8 +4215,9 @@ def final_indentation_level(code):
     return level
 
 
-def strip_comments_and_join_lines(code, join_lines=True):
-    """Remove comments and line breaks outside of strings from the given expression.
+def strip_comments_and_join_lines(code, join_lines=True, comments=None):
+    """Remove comments and line breaks outside of strings from the given expression. If comments is a list, adds the text of the
+    comments (without the #) to it.
 
     Inside f-string replacement fields (as inside brackets), line breaks and comments
     are insignificant (PEP 701), so this gives an equivalent single-line expression.
@@ -4228,8 +4229,11 @@ def strip_comments_and_join_lines(code, join_lines=True):
         c = code[i]
         if quote is None:
             if c == "#":
+                comment_start = i + 1
                 while i < len(code) and code[i] != "\n":
                     i += 1
+                if comments is not None:
+                    comments.append(code[comment_start:i].rstrip())
             elif join_lines and c == "\\" and code[i + 1:i + 2] == "\n":
                 out.append(" ")
                 i += 2
@@ -4649,6 +4653,19 @@ def find_first_comp_iterable(own_clauses, code):
             # the first iterable goes from the first own 'in' to the next own clause
             return loc + len(kwd), next((end for kwd, _, end in clauses if kwd != "in"), len(code))
     return None
+
+
+def comp_target_end(original, loc):
+    """Get the index of the 'in' after the target (or pattern) of the for clause of a comprehension that starts at loc."""
+    depth = 0
+    for match in re.compile(r"[(\[{)\]}]|\bin\b", re.U).finditer(original, loc):
+        if match.group() in open_chars:
+            depth += 1
+        elif match.group() in close_chars:
+            depth -= 1
+        elif depth == 0:
+            return match.start()
+    return loc
 
 
 def split_comp_targets(comp):

@@ -168,6 +168,8 @@ _class_header_regex = re.compile(
     r"\b(?:class|data|union)[ \t]+\\?\w+[ \t]*(?:[(\[:\\]|from\b).*?(?::[ \t]*(?:#[^\n]*)?$|\Z)|^[ \t]*\w+[ \t]*=[ \t]*[\w.]+[ \t]*(?:[\[#]|$)",
     re.M | re.S | re.U,
 )
+# (another name for a class, and what it's another name for)
+_class_alias_regex = re.compile(r"^[ \t]*(\w+)[ \t]*=[ \t]*(?:\w+\.)*(\w+)[ \t]*(?:[\[#]|$)", re.M | re.U)
 
 
 def read_text(path):
@@ -1057,8 +1059,14 @@ class Resolver(object):
             current = queue.pop(0)
             key = self.variable(Found(current.path, current.binding))
             names = OrderedDict()  # path -> what the class can be called there
-            for path, name in self.importing_files(current.binding.name, current.path):
-                names.setdefault(path, {current.binding.name}).add(name)
+            aliases = [(current.path, current.binding.name)]  # the global variables that can be the class, starting with itself
+            for source, source_name in aliases:
+                for path, name in self.importing_files(source_name, source):
+                    names.setdefault(path, set()).update((source_name, name))
+                    # (this doesn't have to be right, since it's only for which files to look in)
+                    for match in _class_alias_regex.finditer(self.files.text(path) or ""):
+                        if match.group(2) == name and (path, match.group(1)) not in aliases:
+                            aliases.append((path, match.group(1)))
             for path in names:
                 # (going through everything in every file that uses a class would take a long time)
                 if path != current.path and not any(

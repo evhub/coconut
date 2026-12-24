@@ -1663,6 +1663,9 @@ def test_implementations_in_other_files(tmp_path):
         "c.coco": "def make():\n    from all_names import Sq\n    data C(x) from Sq:\n        def area(self) = 3\n    C(1)\n",
         "d.coco": "if True: from shapes import Shape as D0\nclass D(D0[int], metaclass=type):\n    x = 1\n",
         "e.coco": "from shapes import operator ++, Shape as Sh\n\nclass E(Sh)\n",
+        "aliases.coco": "import names as n\nAlias = n.Shape  # another name\nAlias2 = Alias\n",
+        "f.coco": "from aliases import Alias2 as F0\nclass F(F0): pass\n",
+        "g.coco": "import aliases\ndata G(x) from aliases.Alias\n",
     }
     files.update(("uses_{i}.coco".format(i=i), uses) for i in range(3))
     write_files(tmp_path, files)
@@ -1672,12 +1675,12 @@ def test_implementations_in_other_files(tmp_path):
         locations = analyzer.implementations(line, files["shapes.coco"].split("\n")[line].index(name))
         return sorted((os.path.basename(loc[0]), loc[1]) for loc in locations)
 
-    assert found(0, "Shape") == [("a.coco", 2), ("b.coco", 2), ("c.coco", 2), ("d.coco", 1), ("e.coco", 2), ("shapes.coco", 2)]
+    assert found(0, "Shape") == [("a.coco", 2), ("b.coco", 2), ("c.coco", 2), ("d.coco", 1), ("e.coco", 2), ("f.coco", 1), ("g.coco", 1), ("shapes.coco", 2)]
     assert found(1, "area") == [("b.coco", 5), ("c.coco", 3), ("shapes.coco", 3)]
     # (going through everything in all of the files that only use a class would take a long time in a big project)
     assert not any(os.path.basename(path).startswith("uses_") for path in analyzer.files.scopes)
     references = analyzer.references(0, len("class "), everywhere=True)
-    assert set(os.path.basename(loc[0]) for loc in references) == set(files) - {"c.coco", "all_names.coco"}
+    assert set(os.path.basename(loc[0]) for loc in references) == set(files) - {"c.coco", "all_names.coco", "f.coco", "g.coco"}
 
 
 def test_goto_attributes_in_patterns(tmp_path):
@@ -1954,6 +1957,7 @@ def test_attribute_completion(client, project):
     ]
     places = list(re.finditer(r"¦\w+", ATTRIBUTE_COMPLETION))
     assert len(places) == len(expected)
+    tuples_checked = 0
     for version, (place, (included, excluded)) in enumerate(zip(places, expected), 2):
         before = ATTRIBUTE_COMPLETION[:place.start()].replace("¦", "")
         client.change(uri, before + ATTRIBUTE_COMPLETION[place.end():].replace("¦", ""), version)
@@ -1961,6 +1965,12 @@ def test_attribute_completion(client, project):
         result = client.request("textDocument/completion", {"textDocument": td(uri), "position": {"line": line, "character": character}})
         labels = [item["label"] for item in result["items"]]
         assert included <= set(labels) and not excluded & set(labels) and len(set(labels)) == len(labels), (before.split("\n")[-1], labels)
+        if {"total", "count"} <= set(labels):
+            # (a data type's own fields and methods come before the ones it only has since it's a tuple, which jedi gives)
+            tuples_checked += 1
+            shown = [item["label"] for item in sorted(result["items"], key=lambda item: item["sortText"])]
+            assert max(shown.index(name) for name in ("x", "total")) < min(shown.index(name) for name in ("count", "index")), shown
+    assert tuples_checked or not jedi_available()
     # (including attributes of what's in the files that it imports from)
     text = "from main import Point\nmove = (.x"
     client.change(uri, text, len(places) + 2)
@@ -2188,6 +2198,32 @@ def test_cross_module_intelligence(client, project):
     result = client.request("textDocument/definition", {"textDocument": td(uri), "position": {"line": 3, "character": 2}})
     assert result and result[0]["uri"].endswith("helpers.coco")
     assert result[0]["range"]["start"] == {"line": 0, "character": 4}
+
+
+@pytest.mark.skipif(not hasattr(os, "getuid"), reason="needs POSIX permissions")
+def test_overlay_dir(tmp_path, monkeypatch):
+    from coconut.lsp import overlay
+    monkeypatch.setattr(overlay.sys, "platform", "linux")
+    monkeypatch.setattr(overlay.tempfile, "mkdtemp", lambda prefix: "temporary")
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "caches"))
+    mirror = tmp_path / "caches" / "coconut-language-server" / "mirror"
+    old_umask = os.umask(0o002)
+    try:
+        # the same directory every time, even if new directories can be written to by the user's group
+        for _ in range(2):
+            assert overlay.default_base_dir() == str(mirror)
+            assert not mirror.stat().st_mode & 0o077 and not mirror.parent.stat().st_mode & 0o077
+        mirror.parent.chmod(0o775)
+        assert overlay.default_base_dir() == str(mirror)
+        # but never one that others could have put something in
+        mirror.chmod(0o777)
+        assert overlay.default_base_dir() == "temporary"
+        monkeypatch.setenv("XDG_CACHE_HOME", "relative")
+        monkeypatch.chdir(tmp_path)
+        assert overlay.default_base_dir() == "temporary"
+        assert not (tmp_path / "relative").exists()
+    finally:
+        os.umask(old_umask)
 
 
 def test_mypy_type_checking(project):

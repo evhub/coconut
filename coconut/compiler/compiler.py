@@ -185,6 +185,7 @@ from coconut.util import (
     univ_open,
     staledict,
     ensure_dir,
+    get_cache_dir,
     checksum,
     lazy_regex,
     OperatorImportFinder,
@@ -415,6 +416,7 @@ from coconut.compiler.util import (
     split_comp_targets,
     comp_target_names,
     find_comp_clauses,
+    comp_target_end,
     find_first_comp_iterable,
     free_names_in_expr,
     stored_exprs,
@@ -517,6 +519,7 @@ from coconut.compiler.case_checks import (
     SignatureSeparator,
 )
 from coconut.compiler.header import (
+    make_py_str,
     minify_header,
     getheader,
     get_future_imports,
@@ -944,11 +947,21 @@ def get_source_path_from(codepath, destpath):
     return source_path.replace(os.sep, "/")
 
 
+def get_shown_compiled_path(codepath, destpath):
+    """Get what the compiled code's __file__ should be if destpath is in a __coconut_cache__ that isn't next to the Coconut source
+    codepath (see coconut.util.get_cache_dir), which is where it would be if it were next to it, or None if it isn't, in which
+    case the header can work it out."""
+    if codepath is None or destpath is None or coconut_cache_dir not in os.path.dirname(destpath).split(os.sep):
+        return None
+    shown_path = os.path.splitext(os.path.abspath(codepath))[0] + os.path.splitext(destpath)[1]
+    return None if os.path.normpath(os.path.abspath(destpath).replace(os.sep + coconut_cache_dir + os.sep, os.sep)) == shown_path else shown_path
+
+
 def get_cache_path(codepath):
     """Get the cache filename to use for the given codepath."""
     code_dir, code_fname = os.path.split(codepath)
 
-    cache_dir = os.path.join(code_dir, coconut_cache_dir)
+    cache_dir = get_cache_dir(code_dir)
     ensure_dir(cache_dir, logger=logger)
 
     pickle_fname = code_fname + ".pkl"
@@ -1100,6 +1113,7 @@ class Compiler(Grammar, CompilerSettings):
         """
         self.filename = filename
         self.header_source_path = None
+        self.shown_compiled_path = None
         self.compiling_whole_file = False
         self.parsing_xonsh = False
         # whether to compile type parameters to type variables even on a target that has type parameters (see has_type_param_defaults)
@@ -1111,6 +1125,8 @@ class Compiler(Grammar, CompilerSettings):
         BracketRegions.by_text.clear()
         # which expression of which f-string is being compiled, if any (since locations in it are relative to its start)
         self.f_str_expr_key = None
+        # the text of the comments in the replacement fields of f-strings that that's in
+        self.f_str_expr_comments = []
         self.err_lines_cache = None
         self.indchar = None
         self.comments = defaultdict(dictset)
@@ -1241,7 +1257,7 @@ class Compiler(Grammar, CompilerSettings):
         # the locations of the star imports that could replace built-ins, the names of the star importable modules (see
         #  star_importable_modules) that there are star imports from, and the names in global statements and in passthroughs,
         #  for known_import_targets
-        self.shadowing_star_import_locs = set()
+        self.shadowing_star_import_locs = {}
         self.known_star_imports = set()
         self.global_names = set()
         self.passthrough_names = set()
@@ -1329,6 +1345,7 @@ class Compiler(Grammar, CompilerSettings):
         outer_scope = self.current_parsing_context("scope")
         parsing_context = self.parsing_context
         old_f_str_expr_key = self.f_str_expr_key
+        f_str_expr_comments = self.f_str_expr_comments
         if f_str_expr_key is None:
             self.parsing_context = defaultdict(list)
             # (assignment expressions in f-strings also assign to the variables of where statements and of the scopes they're in)
@@ -1364,6 +1381,7 @@ class Compiler(Grammar, CompilerSettings):
             self.annotation_subscript_locs = annotation_subscript_locs
             self.parsing_context = parsing_context
             self.f_str_expr_key = old_f_str_expr_key
+            self.f_str_expr_comments = f_str_expr_comments
 
     @contextmanager
     def disable_checks(self):
@@ -2175,7 +2193,7 @@ class Compiler(Grammar, CompilerSettings):
             #  directly in the line (including after any brackets that loc is in, which is where comments in them are)
             line_end = original.find("\n", loc)
             comment_markers = self.comment_marker_regex.findall(original[original.rfind("\n", 0, loc) + 1:len(original) if line_end == -1 else line_end])
-        return self.reformat(" ".join(comment_markers), ignore_errors=True)
+        return " ".join([self.reformat(" ".join(comment_markers), ignore_errors=True)] + ["#" + comment for comment in self.f_str_expr_comments])
 
     def has_noqa_comment(self, original, loc):
         """Check if the given location has a NOQA comment."""
@@ -2728,7 +2746,7 @@ class Compiler(Grammar, CompilerSettings):
             logger.log_tag("before post-processing", result, multiline=True)
         return self.apply_procs(self.postprocs, result, **kwargs)
 
-    def getheader(self, which, use_hash=None, polish=True, redefined_builtins=()):
+    def getheader(self, which, use_hash=None, polish=True, **kwargs):
         """Get a formatted header."""
         header = getheader(
             which,
@@ -2737,7 +2755,7 @@ class Compiler(Grammar, CompilerSettings):
             no_tco=self.no_tco,
             strict=self.strict,
             no_wrap=self.no_wrap,
-            redefined_builtins=redefined_builtins,
+            **kwargs  # no comma for py2
         )
         if polish:
             header = self.polish(header)
@@ -3091,8 +3109,16 @@ class Compiler(Grammar, CompilerSettings):
         Returns (the expression after pre-processing, the compiled expression before post-processing, whether it uses anything
         whose code gets added before the statement that uses it)."""
         # (line breaks and comments are allowed in replacement fields (PEP 701))
+        comments = []
         if "\n" in co_expr or "#" in co_expr:
-            co_expr = strip_comments_and_join_lines(co_expr)
+            co_expr = strip_comments_and_join_lines(co_expr, comments=comments)
+        # (as in brackets, comments for other tools go on the line of compiled code that the f-string is on, except for what would be
+        #  a type comment for the whole statement there)
+        outer_original, outer_loc = outer_text(original, loc)
+        outer_comments = self.comments[self.adjust(lineno(outer_loc, outer_original))]
+        for comment in comments:
+            if statement_comment_regex.search(comment) and (not type_comment_start_regex.match("#" + comment) or self.type_ignore_regex.search(comment)):
+                outer_comments.add(self.wrap_comment(comment))
         # (as are yield expressions that aren't in parentheses)
         if self.yield_start_regex.match(co_expr):
             co_expr = "(" + co_expr + ")"
@@ -3102,6 +3128,7 @@ class Compiler(Grammar, CompilerSettings):
             ln=self.source_ln(original, loc) if self.outer_ln is None else self.outer_ln,
             f_str_expr_key=(self.loc_in_context(loc), expr_ind),
         ):
+            self.f_str_expr_comments = self.f_str_expr_comments + comments
             self.streamline(parser, co_expr, inner=True)
             pre_procd = self.pre(co_expr, strip=True)
             inner_original = ComputationNode.override_original = InnerText(pre_procd, original, loc)
@@ -3302,6 +3329,21 @@ class Compiler(Grammar, CompilerSettings):
             if not any(loc < first_loc or uses_same_line and same_line(original, first_loc, loc) for loc in info["referenced"]):
                 redefined.append(name)
         return redefined
+
+    def get_redefining_modules(self, original):
+        """Get the modules that there's a star import from that could redefine built-ins that the header imports, the last one first,
+        if MyPy will see this (see import_star_from in the header)."""
+        if not self.use_mypy_types or not self.shadowing_star_import_locs:
+            return []
+        first_use = min([len(original)] + [
+            loc for name in type_checked_builtins if name in self.name_info and name not in ("TYPE_CHECKING", "MYPY")
+            for loc in self.name_info[name]["referenced"]
+        ])
+        # (only the ones that always run, before any of the built-ins are used)
+        return [
+            module for loc, module in sorted(self.shadowing_star_import_locs.items(), reverse=True)
+            if module not in (None, "*") and loc < first_use and enclosing_header(original, loc) is None
+        ]
 
     def is_reassigned_import(self, original, name):
         """Whether name, which is imported, is also assigned to by something other than an import (or by one that escapes it,
@@ -4279,6 +4321,7 @@ class Compiler(Grammar, CompilerSettings):
             self.compiling_whole_file = preargs.get("nl_at_eof_check", False) and "# %%" not in inputstring
             self.parsing_xonsh = parser is self.xonsh_parser or parser is self.xonsh_exec_parser
             self.header_source_path = get_source_path_from(codepath, destpath)
+            self.shown_compiled_path = get_shown_compiled_path(codepath, destpath)
             self.source_reserved_names = frozenset(
                 part
                 for found in reserved_name_regex.findall(inputstring)
@@ -4318,7 +4361,7 @@ class Compiler(Grammar, CompilerSettings):
                                 parsed = parse(parser, pre_procd, inner=False)
                             # (before the scope's callbacks run, which are for checks that need every name to be known)
                             self.done_parsing = True
-                        out = self.post(parsed, keep_state=keep_state, redefined_builtins=self.get_redefined_builtins(pre_procd), **postargs)
+                        out = self.post(parsed, keep_state=keep_state, redefined_builtins=self.get_redefined_builtins(pre_procd), redefining_modules=self.get_redefining_modules(pre_procd), **postargs)
                     except ParseBaseException as err:
                         raise self.make_parse_err(err)
                     except CoconutDeferredSyntaxError as err:
@@ -7500,6 +7543,13 @@ if TYPE_CHECKING:
 
         if not self.target.startswith("3") and self.del_regex.search(func_code):
             deleted_var = Renamer(self, None).get_deleted_closure_var(func_code)
+            while deleted_var is not None:
+                # (super() can do without its class's name; see _coconut_super in the header)
+                get_class_regex = compile_regex(r"(?<=\b_coconut_get_class = lambda: )" + re.escape(deleted_var) + r"\b[\w.]*")
+                func_code, num_replaced = get_class_regex.subn("None", func_code)
+                if not num_replaced:
+                    break
+                deleted_var = Renamer(self, None).get_deleted_closure_var(func_code)
             if deleted_var is not None:
                 raise self.make_err(
                     CoconutTargetError,
@@ -7629,7 +7679,7 @@ if TYPE_CHECKING:
 
         return "".join(out)
 
-    def header_proc(self, inputstring, header="file", initial="initial", use_hash=None, redefined_builtins=(), **kwargs):
+    def header_proc(self, inputstring, header="file", initial="initial", use_hash=None, redefined_builtins=(), redefining_modules=(), **kwargs):
         """Add the header."""
         pre_header = self.getheader(initial, use_hash=use_hash, polish=False)
         source = self.header_source_path or self.filename
@@ -7639,9 +7689,12 @@ if TYPE_CHECKING:
                 generated_file_from_source_comment.format(source=source),
                 1,
             )
-        main_header = self.getheader(header, polish=False, redefined_builtins=redefined_builtins)
+        main_header = self.getheader(header, polish=False, redefined_builtins=redefined_builtins, redefining_modules=redefining_modules)
         if self.minify:
             main_header = minify_header(main_header)
+        if self.shown_compiled_path is not None:
+            header_code, section_comment, rest = main_header.rpartition("\n# Compiled Coconut:")
+            main_header = header_code + "\n__file__ = " + make_py_str(self.shown_compiled_path, self.target, after_py_str_defined=True) + "\n" + section_comment + rest
         # (the classes type checkers see anonymous namedtuples as, and the globals that they see tail-recursive methods store
         #  themselves in, are only needed for type checking whole files)
         if header != "none":
@@ -13206,7 +13259,7 @@ else:
             if imp_from in star_importable_modules:
                 self.known_star_imports.add(imp_from)
             else:
-                self.shadowing_star_import_locs.add(loc)
+                self.shadowing_star_import_locs[loc] = imp_from
             if lazy:
                 raise self.make_err(CoconutSyntaxError, "cannot lazy import *", original, loc)
             if not self.has_noqa_comment(original, loc):
@@ -16175,9 +16228,16 @@ if TYPE_CHECKING:
         #  in the pattern (e.g. the 'Pair' in 'Pair(a, b)') might have been spuriously recorded
         #  as comprehension variables by trying to parse the pattern as a normal for target
         expr_setnames_context = self.current_parsing_context("expr_setnames")
+        other_names = set(iter_identifiers(matches)) - set(bound_names)
         if expr_setnames_context is not None:
-            expr_setnames_context["new_names"] -= set(iter_identifiers(matches)) - set(bound_names)
+            expr_setnames_context["new_names"] -= other_names
             expr_setnames_context["new_names"] |= set(bound_names)
+        # (the whole pattern is before the iterable, and what's in an f-string is all at the same loc)
+        if outer_text(original, loc)[0] is original:
+            pattern_end = comp_target_end(original, loc)
+            for name in other_names:
+                expr_assigned = self.name_info[name]["expr_assigned"]
+                expr_assigned -= set(name_loc for name_loc in expr_assigned if loc <= name_loc < pattern_end)
 
         if bound_names:
             bound_tuple = tuple_str_of(bound_names)

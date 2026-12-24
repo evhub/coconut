@@ -94,6 +94,7 @@ from coconut.constants import (
     create_package_retries,
     default_use_cache_dir,
     coconut_cache_dir,
+    recorded_err_ext,
     auto_compilation_env_var,
     auto_compilation_site_dir,
     coconut_sys_kwargs,
@@ -117,6 +118,12 @@ from coconut.util import (
     get_clock_time,
     ensure_dir,
     get_file_size,
+    can_write_to,
+    is_private_dir,
+    can_use_cache_in,
+    get_cache_dir,
+    without_cache_dir,
+    user_cache_sources,
     write_atomically,
     first_import_time,
     native_filename,
@@ -224,6 +231,7 @@ class Command(object):
     pyright = False  # corresponds to --pyright flag
     pyright_threads = None  # corresponds to --pyright-threads flag
     argv_args = None  # corresponds to --argv flag
+    source_arg = ""  # the source file or directory that was passed, which is sys.argv[0] in what --run runs, as in Python
     stack_size = 0  # corresponds to --stack-size flag
     use_cache = USE_CACHE  # corresponds to --no-cache flag
     use_pyright_cache = True  # same as use_cache, but for --pyright, whose cache doesn't depend on which parser is used
@@ -271,8 +279,9 @@ class Command(object):
                 args.append("--run")
             dest = None
             if source is not None:
-                source = fixpath(source)
+                # (not fixpath(source), since the program should see the path that it was run with)
                 args.append(source)
+                source = fixpath(source)
                 if default_use_cache_dir:
                     if os.path.isfile(source):
                         dest = os.path.join(os.path.dirname(source), coconut_cache_dir)
@@ -573,6 +582,7 @@ class Command(object):
 
             # apply the project's [tool.coconut] configuration, if any
             if args.source is not None:
+                self.source_arg = args.source
                 self.apply_project_config(args)
 
             # process general compiler args
@@ -610,6 +620,14 @@ class Command(object):
                         or args.profile
                     ),
                 )
+
+            # (automatic compilation is on in the process that coconut-run runs the module in, so it can do all of the compiling there if
+            #  the module's package can't be compiled in place)
+            if args.module is not None and args.source is not None and self.compiles_to_run and not self.can_compile_to_run(
+                fixpath(args.source), True, package=not args.standalone and (args.package or self.type_checking or os.path.isdir(args.source)),
+            ):
+                logger.log("Not compiling " + repr(args.source) + " in place, since we can't write there.")
+                args.source = None
 
             # process mypy + pyright args and print timing info (must come after compiler setup)
             if args.mypy is not None:
@@ -751,7 +769,14 @@ class Command(object):
         else:
             # auto-decide package
             if os.path.isfile(processed_source):
-                package = False
+                # (when a file in a package is run, and imports something from that package, automatic compilation compiles the
+                #  package to the same place, which would otherwise change what's running, and have both compiled again every time)
+                package = (
+                    self.compiles_to_run
+                    and not args.no_write
+                    and os.path.isfile(os.path.join(os.path.dirname(processed_source), "__init__" + code_exts[0]))
+                    and self.get_package_level(processed_source, in_package=False) == 0
+                )
             elif os.path.isdir(processed_source):
                 package = True
             else:
@@ -769,8 +794,14 @@ class Command(object):
                 if not in_place:
                     rel_source = os.path.relpath(processed_source, compiled_dir)
                     processed_dest = os.path.join(self.compiled_dirs[compiled_dir, in_place], rel_source if os.path.isdir(processed_source) else os.path.dirname(rel_source))
-            elif os.path.isdir(processed_source):
-                self.compiled_dirs[processed_source, in_place] = processed_dest
+            else:
+                if not in_place and os.path.basename(processed_dest) == coconut_cache_dir:
+                    processed_dest = os.path.abspath(processed_dest)
+                    if not self.can_compile_to_run(processed_source, processed_dest, package):
+                        processed_dest = get_cache_dir(os.path.dirname(processed_dest))
+                        logger.log("Compiling " + repr(processed_source) + " to " + repr(processed_dest) + ", since " + repr(dest) + " can't be used.")
+                if os.path.isdir(processed_source):
+                    self.compiled_dirs[processed_source, in_place] = processed_dest
 
         # as in Python, a file that doesn't compile in a directory that's being compiled to run something in it only matters if it's
         #  imported, which compiles it on its own (except with -m/--module, since python -m doesn't compile anything)
@@ -824,6 +855,22 @@ class Command(object):
                 return None
             directory = parent
         return directory
+
+    def can_compile_to_run(self, source, dest, package):
+        """Whether the given Coconut file or folder can be compiled to dest (True for in-place) in order to run it: either we can write there,
+        or everything is already compiled there, by someone who could have changed the source too."""
+        source_dir = source if os.path.isdir(source) else os.path.dirname(source)
+        if can_write_to(source_dir) if dest is True else can_use_cache_in(os.path.dirname(dest)):
+            return True
+        if dest is not True and not is_private_dir(dest, other_owners=(0, os.stat(os.path.dirname(dest)).st_uid)):
+            return False
+        for path in self.coconut_files_in(source):
+            destdir = True if dest is True else os.path.join(dest, os.path.relpath(os.path.dirname(path), source_dir))
+            package_level = self.get_package_level(path, source_dir=source_dir) if package else -1
+            code, destpath = self.read_source(path), self.get_destpath(path, destdir)
+            if not self.has_hash_of(destpath, code, package_level) and self.get_recorded_err(destpath, code, package_level) is None:
+                return False
+        return True
 
     def compile_path(self, source, dest=True, package=True, **kwargs):
         """Compile a path and return paths to compiled files."""
@@ -988,8 +1035,9 @@ class Command(object):
                     sys.stdout.write(formatted)
                 sys.stdout.flush()
 
-    def compile_file(self, filepath, write=True, package=False, force=False, **kwargs):
-        """Compile a file and return the compiled file's path."""
+    @staticmethod
+    def get_destpath(filepath, write):
+        """Get the path to compile the given file to for the given destination (a file, a directory, True for in-place, or False for none)."""
         set_ext = False
         if write is False:
             destpath = None
@@ -1008,6 +1056,11 @@ class Command(object):
             if not ext:
                 ext = comp_ext
             destpath = fixpath(base + ext)
+        return destpath
+
+    def compile_file(self, filepath, write=True, package=False, force=False, **kwargs):
+        """Compile a file and return the compiled file's path."""
+        destpath = self.get_destpath(filepath, write)
         if filepath == destpath:
             raise CoconutException("cannot compile " + showpath(filepath) + " to itself", extra="incorrect file extension")
         if destpath is not None:
@@ -1078,18 +1131,32 @@ class Command(object):
             if self.display:
                 logger.print(foundhash)
             if run:
-                self.execute_file(destpath, argv_source_path=codepath)
+                self.execute_file(destpath)
             if callback is not None:
                 callback(destpath)
 
         else:
+            # (what doesn't compile is only compiled again once it's changed)
+            recorded_err = None if force or not self.use_cache else self.get_recorded_err(destpath, code, package_level)
+            if recorded_err is not None:
+                if handling_exceptions_kwargs.get("skip_errors"):
+                    logger.log("Skipped " + repr(codepath) + ", since it hasn't changed since it didn't compile.")
+                    return
+                if self.raise_errors:
+                    recorded_err.filename = os.path.abspath(codepath)
+                    raise recorded_err
+
             logger.show_tabulated("Compiling", showpath(codepath), "...")
+
+            def syntax_err_callback(err):
+                self.record_err(err, codepath, destpath, code, package_level)
 
             def inner_callback(compiled):
                 if destpath is None:
                     logger.show_tabulated("Compiled", showpath(codepath), "without writing to file.")
                 else:
                     write_atomically(destpath, compiled)
+                    self.remove_recorded_err(destpath)
                     logger.show_tabulated("Compiled to", showpath(destpath), ".")
                 if self.display:
                     logger.print(compiled)
@@ -1099,7 +1166,7 @@ class Command(object):
                         #  just as they would if the compiled file had been written
                         self.execute(compiled, path=codepath, allow_show=False, filename="<compiled from " + os.path.abspath(codepath) + ">", source_path=os.path.abspath(codepath))
                     else:
-                        self.execute_file(destpath, argv_source_path=codepath)
+                        self.execute_file(destpath)
                 if callback is not None:
                     callback(destpath)
 
@@ -1109,9 +1176,9 @@ class Command(object):
                 use_cache=self.use_cache,
             )
             if package is True:
-                self.submit_comp_job(codepath, inner_callback, handling_exceptions_kwargs, "parse_package", code, package_level=package_level, **parse_kwargs)
+                self.submit_comp_job(codepath, inner_callback, syntax_err_callback, handling_exceptions_kwargs, "parse_package", code, package_level=package_level, **parse_kwargs)
             elif package is False:
-                self.submit_comp_job(codepath, inner_callback, handling_exceptions_kwargs, "parse_file", code, **parse_kwargs)
+                self.submit_comp_job(codepath, inner_callback, syntax_err_callback, handling_exceptions_kwargs, "parse_file", code, **parse_kwargs)
             else:
                 raise CoconutInternalException("invalid value for package", package)
 
@@ -1165,7 +1232,7 @@ class Command(object):
                 time.sleep(random.random() / 10)
                 self.create_package(dirpath, retries_left - 1)
 
-    def submit_comp_job(self, path, callback, handling_exceptions_kwargs, method, *args, **kwargs):
+    def submit_comp_job(self, path, callback, syntax_err_callback, handling_exceptions_kwargs, method, *args, **kwargs):
         """Submits a job on self.comp to be run in parallel."""
         if self.executor is None:
             with self.handling_exceptions(**handling_exceptions_kwargs):
@@ -1175,6 +1242,7 @@ class Command(object):
                     with logger.collect_warnings() if handling_exceptions_kwargs.get("skip_errors") else noop_ctx() as collected_warnings:
                         compiled = getattr(self.comp, method)(*args, **kwargs)
                 except CoconutSyntaxError as err:
+                    syntax_err_callback(err)
                     if not self.raise_errors:
                         raise
                     syntax_err = err.python_syntax_err(os.path.abspath(path), args[0])
@@ -1198,7 +1266,11 @@ class Command(object):
                         return
                     with logger.in_path(path):  # handle errors in the path context
                         with self.handling_exceptions(**handling_exceptions_kwargs):
-                            result = completed_future.result()
+                            try:
+                                result = completed_future.result()
+                            except CoconutSyntaxError as err:
+                                syntax_err_callback(err)
+                                raise
                             callback(result)
                     self.unfinished_jobs.remove(path)
                 future.add_done_callback(callback_wrapper)
@@ -1382,6 +1454,63 @@ class Command(object):
                 logger.log("old __coconut_hash__", hashash, "!= new __coconut_hash__", newhash)
         return False
 
+    @staticmethod
+    def get_err_path(destpath):
+        """Get the path to record the error in what would be compiled to destpath at (see record_err), or None if it shouldn't be recorded,
+        which it only is in __coconut_cache__."""
+        if destpath is None or coconut_cache_dir not in os.path.dirname(destpath).split(os.path.sep):
+            return None
+        return destpath + recorded_err_ext
+
+    def get_err_hash(self, code, package_level):
+        """Get a hash of what the errors in the given code depend on."""
+        # (including the version of Python, which can have errors of its own for what the code compiles to)
+        return self.settings.genhash(code, package_level) + " " + ver_tuple_to_str(sys.version_info[:3])
+
+    def record_err(self, err, codepath, destpath, code, package_level):
+        """Record the given CoconutSyntaxError in the given code, so that no other process that imports the package that it's in has to
+        parse it again to find that it's still there."""
+        err_path = self.get_err_path(destpath)
+        # (an error in Coconut itself could be from anything)
+        if err_path is None or isinstance(err, CoconutInternalException):
+            return
+        python_err = err.python_syntax_err(os.path.abspath(codepath), code)
+        try:
+            write_atomically(err_path, json.dumps({
+                "hash": self.get_err_hash(code, package_level),
+                "err": {attr: getattr(python_err, attr, None) for attr in err.python_syntax_err_attrs},
+            }))
+        except (OSError, IOError):
+            logger.log_exc()
+
+    def remove_recorded_err(self, destpath):
+        """Delete what record_err recorded for what's now been compiled to destpath, if anything."""
+        err_path = self.get_err_path(destpath)
+        if err_path is not None and os.path.isfile(err_path):
+            try:
+                os.remove(err_path)
+            except OSError:
+                logger.log_exc()
+
+    def get_recorded_err(self, destpath, code, package_level):
+        """Get the SyntaxError (without its filename) that record_err recorded for the given code, or None if there isn't one."""
+        err_path = self.get_err_path(destpath)
+        if err_path is None or not os.path.isfile(err_path):
+            return None
+        try:
+            with univ_open(err_path, "r") as opened:
+                recorded = json.loads(opened.read())
+            if recorded["hash"] != self.get_err_hash(code, package_level):
+                return None
+            err = SyntaxError(recorded["err"]["msg"])
+            for attr, val in recorded["err"].items():
+                if val is not None:
+                    setattr(err, attr, val)
+            return err
+        except Exception:
+            logger.log_exc()
+            return None
+
     def get_input(self, more=False):
         """Prompt for code input."""
         received = None
@@ -1554,7 +1683,7 @@ class Command(object):
         If register_errors, an error in the code (that doesn't exit) still makes Coconut's exit code 1.
         The Coconut source the code was compiled from (or the path to it), if given with a filename,
         lets tracebacks show the Coconut source that each line of the code came from."""
-        self.check_runner()
+        self.check_runner(argv_source_path="" if path is None else self.source_arg)
         if compiled is not None:
 
             if filename is not None and (source is not None or source_path is not None):
@@ -1600,19 +1729,27 @@ class Command(object):
             env[py_str("PYTHONPATH")] = os.pathsep.join([native_filename(auto_compilation_site_dir)] + ([env["PYTHONPATH"]] if env.get("PYTHONPATH") else []))
         # if automatic compilation is on there (which it also is with --site-install), it should compile whatever else the module
         #  imports the same way, and shouldn't compile what's just been compiled again
-        env[py_str(auto_compilation_env_var)] = py_str(json.dumps({
-            "args": self.settings.get_cli_args() + (["--quiet"] if logger.quiet is True else []) + [
-                "--silence-warnings=" + regex.pattern for regex in logger.silenced_warnings
-            ],
-            "compiled_source": None if source is None else fixpath(source),
-        }))
+        env[py_str(auto_compilation_env_var)] = py_str(json.dumps(self.get_auto_compilation_info(
+            self.settings.get_cli_args(),
+            {} if source is None else {(fixpath(source), True): True},
+        )))
         self.register_exit_code(run_cmd(run_args, raise_errs=False, env=env))
 
-    def execute_file(self, destpath, **kwargs):
+    @staticmethod
+    def get_auto_compilation_info(args, compiled_dirs):
+        """Get what another process needs to know (as something that JSON can have) for automatic compilation to compile with the given
+        command-line arguments there and not compile the given compiled_dirs again."""
+        return {
+            "args": args + (["--quiet"] if logger.quiet is True else []) + ["--silence-warnings=" + regex.pattern for regex in logger.silenced_warnings],
+            "compiled_dirs": [[source, in_place, dest] for (source, in_place), dest in compiled_dirs.items()],
+            "user_cache_sources": user_cache_sources,
+        }
+
+    def execute_file(self, destpath):
         """Execute compiled file."""
-        self.check_runner(**kwargs)
+        self.check_runner(argv_source_path=self.source_arg)
         self.set_script_dir(destpath)
-        self.runner.run_file(destpath)
+        self.runner.run_file(destpath, argv0=self.source_arg)
 
     def check_runner(self, set_sys_vars=True, argv_source_path=""):
         """Make sure there is a runner."""
@@ -1643,7 +1780,7 @@ class Command(object):
         what's next to it from any directory."""
         script_dir = os.path.dirname(os.path.abspath(path))
         if os.path.basename(script_dir) == coconut_cache_dir:
-            script_dir = os.path.dirname(script_dir)
+            script_dir = without_cache_dir(script_dir)
         if sys.path[:1] != [native_filename(script_dir)]:
             sys.path.insert(0, native_filename(script_dir))
 

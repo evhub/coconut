@@ -5603,6 +5603,11 @@ print("<success>")
 
     def test_code(self):
         call(["coconut", "-s", "-c", coconut_snip], assert_output=True)
+        # (as in Python, code that isn't from a file doesn't have a __file__, and having one that's None would make inspect raise errors)
+        call(
+            ["coconut", "-c", "import inspect\n('__file__' in globals(), inspect.getmodule(compile('1', 'x', 'exec'))) |> print"],
+            assert_output="(False, None)",
+        )
 
     def test_code_path_order(self):
         # as in Python, the current directory comes first when running code that isn't in a file, but not when running a script
@@ -7226,6 +7231,41 @@ print('{"generalDiagnostics": ["no threads"]}')
                         assert error_lines == expected_error_lines, (target_args, checker_args, error_lines, expected_error_lines, output)
             finally:
                 shutil.rmtree(case_def_keywords_dir)
+
+        def test_star_imported_builtins_type_check(self):
+            # Coconut can't know which built-ins a star import redefines, but type checkers do
+            with using_temp_files({
+                "star_pkg/__init__.coco": "",
+                "star_pkg/own_names.coco": "def \\flatten(xs: list[int]) -> int = sum(xs)\ndef \\scan(x: int) -> int = x + 1\nclass \\multiset:\n    size: int = 1\n",
+                "star_pkg/user.coco": """
+from .own_names import *
+total: int = flatten([1, 2])
+two: int = scan(1)
+size: int = multiset().size
+three: int = reduce((+), [1, 2])
+assert (total, two, size, three) == (3, 2, 1, 3)
+""",
+                "star_pkg/python_user.coco": """
+import typing
+from itertools import *
+counts: typing.Iterator[int] = count()
+assert next(counts) == 0 == next(counts) - 1
+""",
+                "star_pkg/late.coco": """
+three: int = reduce((+), [1, 2])
+from .missing import *
+""",
+            }) as temp_dir:
+                for target in "3.9", "sys":
+                    for checker_args in (["--pyright"], ["--mypy", "--cache-dir", os.path.join(temp_dir, ".mypy_cache")]):
+                        stdout, stderr, retcode = call_output(
+                            ["coconut", "star_pkg", "--force", "--no-cache", "--target", target] + checker_args,
+                            cwd=temp_dir,
+                            color=False,
+                        )
+                        output = "".join(stdout + stderr)
+                        assert retcode == 1 and output.count(": error:") == 1 and "missing" in output.partition(": error:")[-1], (target, checker_args, output)
+                call_python(["-c", "import star_pkg.user, star_pkg.python_user; print('<success>')"], cwd=temp_dir, assert_output=True)
 
         def test_redefined_builtins_type_check(self):
             redefined_dir = tempfile.mkdtemp()
@@ -9309,6 +9349,156 @@ if __name__ == "__main__":
             assert "".join(stdout).splitlines()[:1] == ["2"], (stdout, stderr)
             assert "broken.coco" in "".join(stderr) and "Coconut exiting" not in "".join(stdout), (stdout, stderr)
 
+    if sys.version_info >= (3, 4):
+        def test_import_hook_recorded_errors(self):
+            # a file that doesn't compile is only parsed again (even in another process) once it or how it's compiled changes
+            with using_temp_files({
+                "recorded_pkg/__init__.coco": "x = 1\n",
+                "recorded_pkg/broken.coco": "# comment\nx = 5 5  # π\n",
+                "try_import.py": """
+import sys
+import coconut.api
+from coconut.compiler import Compiler
+parse_package, parsed = Compiler.parse_package, []
+def noting_parse_package(self, code, **kwargs):
+    parsed.append(kwargs["codepath"].rpartition("recorded_pkg")[-1][1:])
+    return parse_package(self, code, **kwargs)
+Compiler.parse_package = noting_parse_package
+coconut.api.auto_compilation(args=sys.argv[1:])
+import recorded_pkg
+try:
+    import recorded_pkg.broken as broken
+except SyntaxError as err:
+    print(ascii((err.msg, err.lineno, err.offset, err.text, err.args)) + " " + str("bytes" in err.filename))
+else:
+    print("imported " + str(broken.x))
+print(" ".join(sorted(parsed)))
+""",
+            }) as temp_dir:
+                def try_import(*args):
+                    stdout, stderr, retcode = call_output([sys.executable, "try_import.py"] + list(args), cwd=temp_dir, color=False)
+                    assert retcode == 0, (stdout, stderr)
+                    return "".join(stdout).splitlines()
+                first_err, first_parsed = try_import()
+                assert "expected ',' or an operator" in first_err and "\\u03c0" in first_err and first_parsed == "__init__.coco broken.coco", (first_err, first_parsed)
+                assert try_import() == [first_err, ""]
+                assert try_import("--strict") == [first_err, "__init__.coco broken.coco"]
+                assert try_import("--strict", "--no-cache") == [first_err, "broken.coco broken.coco"]
+                with univ_open(os.path.join(temp_dir, "recorded_pkg", "broken.coco"), "w") as broken_file:
+                    broken_file.write("x = 5\n")
+                assert try_import("--strict") == ["imported 5", "broken.coco"]
+                assert try_import("--strict") == ["imported 5", ""]
+                assert not any(name.endswith(".err") for name in os.listdir(os.path.join(temp_dir, "recorded_pkg", "__coconut_cache__")))
+
+    if sys.version_info >= (3, 7) and not WINDOWS:
+        def test_unwritable_cache(self):
+            # where __coconut_cache__ can't be used, what's compiled goes in a directory that only the user can write to instead
+            with using_temp_files({
+                "app/main.coco": """
+import os.path
+import sys
+import app_mod
+import app_pkg
+import app_pkg.sub.mod as sub_mod
+from importlib.resources import read_text
+for mod in app_mod, app_pkg, sub_mod:
+    assert os.path.isfile(os.path.splitext(mod.__file__)[0] + ".coco"), mod.__file__
+print(sub_mod.data, read_text("app_pkg.sub", "data.txt"), app_mod.x, os.path.relpath(__file__), sys.argv)
+""",
+                "app/app_mod.coco": "x = 1 |> (.+1)\n",
+                "app/app_pkg/__init__.coco": "x = 1\n",
+                "app/app_pkg/__main__.coco": "import os.path\nfrom app_pkg.sub.mod import data\nprint(data, os.path.relpath(__file__))\n",
+                "app/app_pkg/sub/__init__.coco": "x = 1\n",
+                "app/app_pkg/sub/mod.coco": "import os.path\nwith open(os.path.join(os.path.dirname(__file__), 'data.txt')) as f:\n    data = f.read()\n",
+                "app/app_pkg/sub/data.txt": "data",
+                "home/file.txt": "",
+            }) as temp_dir:
+                app_dir = os.path.join(temp_dir, "app")
+                home_dir = os.path.join(temp_dir, "home")
+                caches_dir = os.path.join(home_dir, *(["Library", "Caches"] if sys.platform == "darwin" else [".cache"]))
+                user_cache = os.path.join(caches_dir, "coconut", "compiled")
+                env = os.environ.copy()
+                env.pop("XDG_CACHE_HOME", None)
+                env["HOME"] = home_dir
+
+                def compiled_in(directory):
+                    return dict(
+                        (path, os.stat(path).st_mtime_ns)
+                        for dirpath, _, filenames in os.walk(directory)
+                        for path in (os.path.join(dirpath, name) for name in filenames)
+                        if path.endswith(".py")
+                    )
+
+                def run(expected="data data 2 main.py ['main.coco', '1']", args=("main.coco", "1")):
+                    stdout, stderr, retcode = call_output(["coconut-run"] + list(args), cwd=app_dir, env=env, color=False)
+                    assert retcode == 0 and "".join(stdout).strip() == expected, (stdout, stderr)
+
+                # in a directory like /tmp, anyone could have made __coconut_cache__, so it's only used if it's ours
+                pkg_dir = os.path.join(app_dir, "app_pkg")
+                for directory in (app_dir, pkg_dir):
+                    os.chmod(directory, 0o1777)
+                run()
+                assert len(compiled_in(app_dir)) == 7 and not os.path.exists(user_cache), compiled_in(app_dir)
+                for directory in (app_dir, pkg_dir):
+                    cache_dir = os.path.join(directory, "__coconut_cache__")
+                    os.chmod(cache_dir, 0o777)
+                    self.break_compiled(compiled_in(cache_dir))
+                old_umask = os.umask(0o002)  # (which makes directories that the user's group can write to)
+                try:
+                    run()
+                finally:
+                    os.umask(old_umask)
+                compiled = compiled_in(user_cache)
+                assert len(compiled) == 7, compiled
+                for directory in (user_cache, os.path.dirname(user_cache)):
+                    assert os.stat(directory).st_mode & 0o777 == 0o700, directory
+                run()
+                run("data " + os.path.join("app_pkg", "__main__.py"), ["app_pkg"])
+                assert compiled_in(user_cache) == compiled
+                # if anyone else could have written to that, it isn't used either
+                os.chmod(user_cache, 0o777)
+                self.break_compiled(compiled)
+                run()
+                os.chmod(user_cache, 0o700)
+                shutil.rmtree(user_cache)
+
+                # what can't be written to is only used if everything's already compiled there (and an administrator can write anywhere)
+                if os.getuid() == 0:
+                    return
+                for directory in (app_dir, pkg_dir):
+                    shutil.rmtree(os.path.join(directory, "__coconut_cache__"))
+
+                def set_mode(mode):
+                    for dirpath, _, _ in os.walk(app_dir, topdown=False):
+                        os.chmod(dirpath, mode)
+                try:
+                    set_mode(0o555)
+                    run()
+                    run("data " + os.path.join("app_pkg", "__main__.py"), ["-m", "app_pkg"])
+                    call(
+                        [sys.executable, "-m", "coconut.debugger", "-c", "c", "-c", "q", "-m", "app_pkg"],
+                        cwd=app_dir,
+                        env=env,
+                        assert_output="data " + os.path.join("app_pkg", "__main__.py"),
+                        assert_output_only_at_end=False,
+                    )
+                    assert not compiled_in(app_dir) and len(compiled_in(user_cache)) == 7
+                    shutil.rmtree(user_cache)
+                    set_mode(0o755)
+                    run()
+                    set_mode(0o555)
+                    run()
+                    assert not compiled_in(user_cache)
+                finally:
+                    set_mode(0o755)
+
+        @staticmethod
+        def break_compiled(paths):
+            """Add code that raises an error to the given compiled files, which Coconut doesn't notice."""
+            for path in paths:
+                with open(path, "a") as compiled_file:
+                    compiled_file.write("\nraise RuntimeError('this could be from anyone')\n")
+
     def test_unreadable_and_unwritable_files(self):
         # problems with the files themselves aren't bugs in Coconut, so they shouldn't look like it
         with using_temp_files({"mod.coco": "x = 1\n", "mod.py/file.txt": "", "encoded_pkg/__init__.coco": "x = 1 |> (.+1)\n"}) as temp_dir:
@@ -9457,6 +9647,97 @@ print(sorted(name for _, name, _ in pkgutil.iter_modules(stale_pkg.__path__)))
                 os.rename(os.path.join(pkg_dir, "__coconut_cache__", "kept.py"), os.path.join(pkg_dir, "in_place.py"))
                 names = ["in_place"]
                 assert try_import()[0] == "in_place"
+
+    if sys.version_info >= (3, 4):
+        def test_run_multiprocessing(self):
+            # processes that are started without forking run the program's main module again, which has to work for Coconut files too
+            program = """
+import multiprocessing
+import sys
+from {helper} import double
+
+data Point(x)
+
+def work(Point(x), nested, queue):
+    assert __name__ == "__mp_main__"
+    if nested:
+        sys.exit(start("spawn", Point(x), False, queue))
+    queue.put(Point(double(x)))
+
+def start(method, point, nested, queue):
+    process = multiprocessing.get_context(method).Process(target=work, args=(point, nested, queue))
+    process.start()
+    process.join()
+    return process.exitcode
+
+if __name__ == "__main__":
+    for method in multiprocessing.get_all_start_methods() |> filter$(.!="fork"):
+        for nested in False, True:
+            queue = multiprocessing.get_context(method).SimpleQueue()
+            assert start(method, Point(2), nested, queue) == 0, (method, nested)
+            assert queue.get() == Point(4)
+    print("<success>")
+"""
+            with using_temp_files({
+                "main_file.coco": program.format(helper="helper"),
+                "helper.coco": "def double(x) = x * 2\n",
+                "main_dir/__main__.coco": program.format(helper="other_helper"),
+                "main_dir/other_helper.coco": "def double(x) = x * 2\n",
+                "main_pkg/__init__.coco": "",
+                "main_pkg/main_module.coco": program.format(helper="helper"),
+                "from_python.py": (
+                    "import coconut.api, multiprocessing, sys\n"
+                    "if __name__ == '__main__':\n"
+                    "    from helper import double\n"
+                    "    process = multiprocessing.get_context('spawn').Process(target=double, args=(1,))\n"
+                    "    process.start()\n"
+                    "    process.join()\n"
+                    "    assert process.exitcode == 0\n"
+                    "    print('<success>')\n"
+                ),
+            }) as temp_dir:
+                for cmd in [
+                    ["coconut-run", "main_file.coco"],
+                    ["coconut-run", "main_dir"],
+                    ["coconut-run", "-m", "main_file"],
+                    ["coconut-run", "-m", "main_pkg.main_module"],
+                    ["coconut", "--quiet", "--run", "main_file.coco"],
+                    [sys.executable, "from_python.py"],
+                ]:
+                    stdout, stderr, retcode = call_output(cmd, cwd=temp_dir, color=False)
+                    assert retcode == 0 and "".join(stdout).strip() == "<success>", (cmd, stdout, stderr)
+
+    if sys.version_info >= (3, 7):
+        def test_run_argv(self):
+            # as with python, sys.argv[0] is what was run
+            script = "import argparse, sys\nprint(sys.argv, argparse.ArgumentParser().prog)\n"
+            with using_temp_files({"script.coco": script, "script_dir/__main__.coco": "import sys\nprint(sys.argv)\n"}) as temp_dir:
+                path = os.path.join(temp_dir, "script.coco")
+                for args, expected in [
+                    (["coconut-run", "script.coco", "-x"], "['script.coco', '-x'] script.coco"),
+                    (["coconut-run", path], repr([path]) + " script.coco"),
+                    (["coconut-run", "--no-write", "script.coco", "1"], "['script.coco', '1'] script.coco"),
+                    (["coconut-run", "script_dir", "1"], "['script_dir', '1']"),
+                    (["coconut", "--quiet", "--run", "script.coco", "--argv", "1"], "['script.coco', '1'] script.coco"),
+                ]:
+                    stdout, stderr, retcode = call_output(args, cwd=temp_dir, color=False)
+                    assert retcode == 0 and "".join(stdout).strip() == expected, (args, stdout, stderr)
+
+        def test_run_file_in_package(self):
+            # what a file imports from the package that it's in shouldn't change what the file was compiled to while it's running
+            with using_temp_files({
+                "app_pkg/__init__.coco": "from .helper import double  # NOQA\n",
+                "app_pkg/helper.coco": "def double(x) = x |> (.*2)\n",
+                "app_pkg/cli.coco": "import app_pkg\ndef main(x) =\n    print(app_pkg.double(x))\n    x / 0  # fails\nmain(21)\n",
+            }) as temp_dir:
+                compiled_path = os.path.join(temp_dir, "app_pkg", "__coconut_cache__", "cli.py")
+                times = []
+                for _ in range(2):
+                    stdout, stderr, retcode = call_output(["coconut-run", os.path.join("app_pkg", "cli.coco")], cwd=temp_dir, color=False)
+                    assert retcode == 1 and "".join(stdout).strip() == "42", (stdout, stderr)
+                    assert "      x / 0  # fails\nZeroDivisionError: " in "".join(stderr), stderr
+                    times.append(os.stat(compiled_path).st_mtime_ns)
+                assert times[0] == times[1], times
 
     def test_run_from_another_dir(self):
         # a script should be able to import what's next to it from any directory, as with python
@@ -9655,8 +9936,11 @@ print(sorted(name for _, name, _ in pkgutil.iter_modules(stale_pkg.__path__)))
             sdist_name, = [name for name in os.listdir(out_dir) if name.endswith(".tar.gz")]
             with tarfile.open(os.path.join(out_dir, sdist_name)) as sdist:
                 sdist_files = sdist.getnames()
-            for compiled in compiled_files:
-                assert any(name.endswith("/src/" + compiled.replace(os.sep, "/")) for name in sdist_files), (compiled, sdist_files)
+            # (with the Coconut code too)
+            source_files = [path.replace(os.sep, "/") for path in files if path.endswith(".coco") and not path.startswith(".")]
+            for path in ["src/" + compiled.replace(os.sep, "/") for compiled in compiled_files] + source_files:
+                assert any(name.endswith("/" + path) for name in sdist_files), (path, sdist_files)
+            assert not any(".hidden_pkg" in name for name in sdist_files), sdist_files
 
             # setuptools may not be able to build wheels here at all (e.g. without the wheel package), so only check
             #  ours if it can build one of a Python project
@@ -9675,7 +9959,9 @@ print(sorted(name for _, name, _ in pkgutil.iter_modules(stale_pkg.__path__)))
             wheel_name, = [name for name in os.listdir(out_dir) if name.startswith("bm_pkg-") and name.endswith(".whl")]
             install_dir = os.path.join(proj_dir, "installed")
             with zipfile.ZipFile(os.path.join(out_dir, wheel_name)) as wheel:
-                assert set(compiled.replace(os.sep, "/") for compiled in compiled_files) <= set(wheel.namelist()), wheel.namelist()
+                wheel_files = wheel.namelist()
+                assert set(compiled.replace(os.sep, "/") for compiled in compiled_files) <= set(wheel_files), wheel_files
+                assert not any(name.endswith(".coco") for name in wheel_files), wheel_files
                 wheel.extractall(install_dir)
             # the installed package runs without Coconut
             call_python(
@@ -9685,6 +9971,74 @@ print(sorted(name for _, name, _ in pkgutil.iter_modules(stale_pkg.__path__)))
             )
         finally:
             shutil.rmtree(proj_dir)
+
+    def test_build_meta_leaves_out_cache(self):
+        # what running the project's code left in __coconut_cache__ shouldn't be published (setuptools would find namespace packages there)
+        try:
+            from setuptools.discovery import PEP420PackageFinder  # NOQA
+            try:
+                from setuptools.command import bdist_wheel  # NOQA
+            except ImportError:
+                import wheel  # NOQA
+        except ImportError:
+            return  # setuptools is too old to find packages on its own, or can't build wheels
+        cached_files = ["src/__coconut_cache__/old_mod.py", "src/run_pkg/__coconut_cache__/old.py", "src/run_pkg/sub/__coconut_cache__/__init__.py"]
+        build_all = (
+            "import coconut.build_meta, sys, tarfile, zipfile\n"
+            "coconut.build_meta.prepare_metadata_for_build_wheel('dist')\n"
+            "with open('dist/run_pkg-0.1.0.dist-info/top_level.txt') as top_level:\n"
+            "    print('modules: ' + ' '.join(top_level.read().split()))\n"
+            "with tarfile.open('dist/' + coconut.build_meta.build_sdist('dist')) as sdist:\n"
+            "    print('sdist: ' + ' '.join(sorted(name.partition('/')[-1] for name in sdist.getnames() if name.endswith('.py'))))\n"
+            "with zipfile.ZipFile('dist/' + coconut.build_meta.build_wheel('dist')) as wheel:\n"
+            "    print('wheel: ' + ' '.join(sorted(name for name in wheel.namelist() if '.dist-info/' not in name)))\n"
+        )
+        expected_files = ["run_pkg/__coconut__.py", "run_pkg/__init__.py", "run_pkg/sub/mod.py"]
+        with using_temp_files(dict(
+            [(path, "x = 1\n") for path in cached_files],
+            **{
+                "pyproject.toml": '[project]\nname = "run-pkg"\nversion = "0.1.0"\n',
+                "MANIFEST.in": "graft src\n",
+                "src/run_pkg/__init__.coco": "x = 1\n",
+                "src/run_pkg/sub/mod.coco": "x = 1\n",
+                "dist/README": "",
+            }  # no comma for py2
+        )) as proj_dir:
+            stdout, stderr, retcode = call_output([sys.executable, "-c", build_all], cwd=proj_dir)
+            assert retcode == 0, (stdout, stderr)
+            lines = "".join(stdout).splitlines()
+            assert "modules: run_pkg" in lines, (stdout, stderr)
+            assert "sdist: " + " ".join("src/" + path for path in expected_files) in lines, (stdout, stderr)
+            # (MANIFEST.in has the Coconut files too)
+            assert "wheel: " + " ".join(sorted(expected_files + ["run_pkg/__init__.coco", "run_pkg/sub/mod.coco"])) in lines, (stdout, stderr)
+
+    def test_build_meta_manifest(self):
+        try:
+            import setuptools.build_meta  # NOQA
+        except ImportError:
+            return
+        # (setup.cfg rather than pyproject.toml so that older versions of setuptools can read it too)
+        files = {
+            "setup.cfg": "[metadata]\nname = man-pkg\nversion = 0.1.0\n[options]\npackages = man_pkg\ninclude_package_data = True\n",
+            "man_pkg/__init__.coco": "x = 1\n",
+            "tests/test_man.coco": "from man_pkg import x\nassert x == 1\n",
+            "venv/pyvenv.cfg": "",
+            "venv/other.coco": "",
+        }
+        list_sdist = (
+            "import coconut.build_meta, sys, tarfile\n"
+            "with tarfile.open('dist/' + coconut.build_meta.build_sdist('dist')) as sdist:\n"
+            "    print('files: ' + ' '.join(sorted(name.partition('/')[-1] for name in sdist.getnames() if name.endswith('.coco'))))"
+        )
+        for manifest, expected_files in [
+            (None, "man_pkg/__init__.coco tests/test_man.coco"),
+            ("recursive-exclude tests *.coco\n", "man_pkg/__init__.coco"),
+            ("global-exclude *.coco\n", ""),
+        ]:
+            with using_temp_files(dict(files, **({} if manifest is None else {"MANIFEST.in": manifest}))) as proj_dir:
+                stdout, stderr, retcode = call_output([sys.executable, "-c", list_sdist], cwd=proj_dir)
+                assert retcode == 0, (stdout, stderr)
+                assert "files: " + expected_files in "".join(stdout).splitlines(), (manifest, stdout, stderr)
 
     def test_runnable(self):
         run_runnable()
@@ -9842,6 +10196,116 @@ run("%coconut x")
             assert "\n7\n" in stdout and "not run" not in stdout, (stdout, stderr)
             # (Coconut's built-ins don't replace the user's variables)
             assert "\nmy count\n" in stdout, (stdout, stderr)
+
+        def test_ipython_tracebacks(self):
+            # IPython's tracebacks should show the Coconut source of imported Coconut modules, in the Coconut kernel and with the
+            #  extension, and the names that pattern-matching functions have for their parameters shouldn't be shown
+            for make_shell in (
+                "from coconut.icoconut.root import CoconutShell\nshell = CoconutShell.instance(colors='NoColor')",
+                "from IPython.core.interactiveshell import InteractiveShell\nshell = InteractiveShell.instance(colors='NoColor')\nshell.run_cell('%load_ext coconut')",
+            ):
+                with using_temp_files({
+                    "tb_mod.coco": """
+def fail(x) =
+    xs = [x] |> map$(.+1) |> list
+    xs[0] / 0  # not a line number: #100
+
+case def match_fail:
+    case(0) = 0
+    case(x) = 1 + fail(x)
+
+def recurse(n) =
+    1 + recurse(n + 1)
+""".lstrip(),
+                    "run_shell.py": make_shell + """
+shell._showtraceback = lambda err_type, err, tb_lines: print(shell.InteractiveTB.stb2text(tb_lines))
+for code in ("import tb_mod", "tb_mod.match_fail(1)", "%xmode Verbose", "tb_mod.match_fail(1)", "%xmode Plain", "tb_mod.match_fail(1)", "%xmode Context", "tb_mod.recurse(0)"):
+    shell.run_cell(code)
+""",
+                }) as temp_dir:
+                    stdout, stderr, _ = call_output([sys.executable, "run_shell.py"], cwd=temp_dir, color=False)
+                context_tb, verbose_tb, plain_tb, recursion_tb = re.findall(r"Traceback \(most.*?\n\w*Error: ", stdout, re.S)
+                for tb in (context_tb, verbose_tb):
+                    assert re.search(r"\n +5 case def match_fail:\n +6     case\(0\) = 0\n-+> 7     case\(x\) = 1 \+ fail\(x\)\n", tb), (tb, stderr)
+                    assert re.search(r"\n +2     xs = .*\n-+> 3     xs\[0\] / 0  # not a line number: #100\n", tb), (tb, stderr)
+                assert "match_fail(*args, **kwargs)" in context_tb, (context_tb, stderr)
+                assert "match_fail(*args=(1,), **kwargs={})" in verbose_tb, (verbose_tb, stderr)
+                assert "    case(x) = 1 + fail(x)\n" in plain_tb and "    xs[0] / 0  # not a line number: #100\n" in plain_tb, (plain_tb, stderr)
+                assert "-> 10     1 + recurse(n + 1)\n" in recursion_tb, (recursion_tb, stderr)
+                for tb in (context_tb, verbose_tb, plain_tb, recursion_tb):
+                    assert "tb_mod.coco" in tb and "_coconut" not in tb and "line in Coconut source" not in tb, (tb, stderr)
+                    assert "at line" not in tb or "recurse at line 10 (" in tb, (tb, stderr)
+
+        def test_ipython_help(self):
+            # <object>?? should show the Coconut source of what's from Coconut code, whether it's in a cell or in an imported module
+            parts = [
+                ("P", "data P(x):\n    \"\"\"A point.\"\"\"\n    def double(self) =\n        self.x * 2\n"),
+                ("U", "union U:\n    data V(x)\n    data W(y)\n"),
+                ("f", "def f(0) = 0\naddpattern def f(x) = x\n"),
+                ("g", "@(def g -> g)\ncase def g:\n    case(0) = 0\n    case(x) = (\nx\n)\n"),
+            ]
+            code = "\n# (a comment)\n".join(source for _, source in parts)
+            parts += [("P.double", "    def double(self) =\n        self.x * 2\n"), ("W", "    data W(y)\n")]
+            with using_temp_files({
+                "help_mod.coco": code,
+                "py_mod.py": "def py_func(): return 1\n",
+                "run_shell.py": """
+import json
+from coconut.icoconut.root import CoconutShell
+shell = CoconutShell.instance(colors="NoColor")
+def get_sources(names):
+    return {name: shell.object_inspect(name, detail_level=1)["source"] for name in names}
+shell.run_cell("import help_mod, py_mod")
+sources = [get_sources(["help_mod." + name for name in """ + repr([str(name) for name, _ in parts]) + """] + ["help_mod", "py_mod.py_func"])]
+shell.run_cell(open("help_mod.coco").read())
+sources.append(get_sources(""" + repr([str(name) for name, _ in parts]) + """))
+print("<sources>" + json.dumps(sources))
+""",
+            }) as temp_dir:
+                stdout, stderr, _ = call_output([sys.executable, "run_shell.py"], cwd=temp_dir, color=False)
+            # (IPython strips what's after the source)
+            mod_sources, cell_sources = json.loads(stdout.rpartition("<sources>")[-1])
+            assert mod_sources.pop("help_mod") == code.rstrip(), (mod_sources, stderr)
+            assert mod_sources.pop("py_mod.py_func") == "def py_func(): return 1", (mod_sources, stderr)
+            for name, source in parts:
+                source = source.rstrip()
+                assert mod_sources["help_mod." + name] == source, (name, mod_sources, stderr)
+                assert cell_sources[name] == source, (name, cell_sources, stderr)
+
+        def test_ipython_autoreload(self):
+            # %autoreload should reload an imported Coconut module when its source changes, and update what's already been imported from it
+            mod_source = "data P(x):\n    def add(self) = {n} |> (.+self.x)\ndef val() = {n} |> (.+0)\n"
+            with using_temp_files({
+                "reload_mod.coco": mod_source.format(n=1),
+                "run_shell.py": """
+import os
+from coconut.icoconut.root import CoconutShell
+shell = CoconutShell.instance(colors="NoColor")
+def change_to(n):
+    old_time = os.stat("reload_mod.coco").st_mtime
+    with open("reload_mod.coco", "w") as mod_file:
+        mod_file.write(""" + repr(str(mod_source)) + """.format(n=n))
+    os.utime("reload_mod.coco", (old_time + 10, old_time + 10))
+for cell in [
+    "%load_ext autoreload\\n%autoreload 2",
+    "import reload_mod\\nfrom reload_mod import val, P\\np = P(10)",
+    "vals = [(reload_mod.val(), val(), p.add())]",
+    "change_to(20)",
+    "vals.append((reload_mod.val(), val(), p.add()))",
+    "change_to('(')",
+    "vals.append((reload_mod.val(), val(), p.add()))",
+    "change_to(300)",
+    "vals.append((reload_mod.val(), val(), p.add()))",
+]:
+    shell.user_ns["change_to"] = change_to
+    shell.run_cell(cell)
+print("<vals>" + repr(shell.user_ns["vals"]))
+""",
+            }) as temp_dir:
+                stdout, stderr, _ = call_output([sys.executable, "run_shell.py"], cwd=temp_dir, color=False)
+            vals = stdout.rpartition("<vals>")[-1].strip()
+            # (each change is a different length because Python's bytecode cache can miss changes of the same length in the same second)
+            assert vals == "[(1, 1, 11), (20, 20, 30), (20, 20, 30), (300, 300, 310)]", (stdout, stderr)
 
         def test_embed_variables(self):
             # Coconut's built-ins shouldn't replace the variables of what it's embedded in, or be added to them

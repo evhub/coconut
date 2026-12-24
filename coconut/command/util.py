@@ -473,8 +473,22 @@ def compile_file_cached(path):
     return compile_cached(source, path, cache_path, dont_inherit=True)
 
 
-def run_file(path):
-    """Run a module from a path and return its variables."""
+running_path = None  # the path to the file that's being run as __main__, if any (since __file__ leaves out __coconut_cache__)
+
+
+@contextmanager
+def setting_running_path(path):
+    """Set running_path while running the given file."""
+    global running_path
+    old_running_path, running_path = running_path, path
+    try:
+        yield
+    finally:
+        running_path = old_running_path
+
+
+def run_file(path, argv0=None):
+    """Run a module from a path and return its variables. On Python 3.7+, sys.argv[0] is argv0, if given, rather than path."""
     if PY26:
         dirpath, name, _ = splitname(path)
         found = imp.find_module(name, [dirpath])
@@ -495,7 +509,7 @@ def run_file(path):
         old_argv0 = sys.argv[0] if sys.argv else None
         sys.modules["__main__"] = module
         if sys.argv:
-            sys.argv[0] = path
+            sys.argv[0] = path if argv0 is None else argv0
         try:
             exec(code, module.__dict__)
         finally:
@@ -1211,8 +1225,10 @@ class Runner(object):
             "__name__": py_str("__main__"),
             "__package__": None,
             "reload": reload,
-            "__file__": None if path is None else fixpath(path)
         }
+        # (code that isn't from a file doesn't have a __file__ in Python, and inspect can't handle one that's None)
+        if path is not None:
+            init_vars["__file__"] = fixpath(path)
         if init:
             # put reserved_vars in for auto-completion purposes only at the very beginning
             for var in reserved_vars:
@@ -1333,12 +1349,13 @@ class Runner(object):
         logger.log("\tFinished in {took_time} secs.".format(took_time=get_clock_time() - start_time))
         return result
 
-    def run_file(self, path, all_errors_exit=True):
+    def run_file(self, path, all_errors_exit=True, argv0=None):
         """Execute a Python file."""
         path = fixpath(path)
         logger.log("Running " + repr(path) + "...")
         with self.handling_errors(all_errors_exit):
-            module_vars = run_file(path)
+            with setting_running_path(path):
+                module_vars = run_file(path, argv0)
             if self.header_comp is None:
                 self.vars.update(module_vars)
             else:

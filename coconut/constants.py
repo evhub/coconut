@@ -1240,6 +1240,9 @@ more_prompt = "    "
 
 default_use_cache_dir = get_bool_env_var("COCONUT_USE_CACHE_DIR", PY34)
 coconut_cache_dir = "__coconut_cache__"
+recorded_err_ext = ".err"  # added to the name of what a file in there would be compiled to for the error in it, if it has one
+# where, in the folder that the operating system has for each user's caches, the compiled code that can't go next to its source goes
+user_cache_subdirs = ("coconut", "compiled")
 
 # how -m/--module, which runs the module in another process, tells automatic compilation there, if it's on, what it compiled
 auto_compilation_env_var = "COCONUT_AUTO_COMPILATION"
@@ -1401,6 +1404,7 @@ interpreter_uses_incremental = get_bool_env_var("COCONUT_INTERPRETER_USE_INCREME
 command_resources_dir = os.path.join(base_dir, "command", "resources")
 coconut_pth_file = os.path.join(command_resources_dir, "zcoconut.pth")
 auto_compilation_site_dir = os.path.join(base_dir, "command", "auto_compilation_site")
+spawned_main_script = os.path.join(base_dir, "command", "spawned_main.py")
 
 interpreter_compiler_var = "__coconut_compiler__"
 # the names the bytecode of the headers that the interpreter runs its code under and that coconut.__coconut__ runs

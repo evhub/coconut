@@ -31,13 +31,14 @@ except ImportError:
     utf_8 = None
 
 from coconut.root import _coconut_exec
-from coconut.util import override
+from coconut.util import override, without_cache_dir, user_cache_sources
 from coconut.integrations import embed
 from coconut.tracebacks import use_coconut_tracebacks, get_compiled_file_source, read_header_lines  # NOQA
 from coconut.terminal import logger
 from coconut.exceptions import CoconutException
 from coconut.command.command import Command
 from coconut.command.cli import cli_version
+from coconut.command import util as command_util
 from coconut.command.util import proc_run_args, compile_exec_and_eval
 # (the compiler is only imported once it's needed, so that running compiled code doesn't have to import it)
 from coconut.constants import (
@@ -50,6 +51,7 @@ from coconut.constants import (
     default_use_cache_dir,
     coconut_cache_dir,
     auto_compilation_env_var,
+    spawned_main_script,
 )
 from coconut.project_config import project_config_boundaries, find_project_config
 
@@ -272,11 +274,6 @@ use_coconut_tracebacks()
 registered_iter_modules = False
 
 
-def without_cache_dir(path):
-    """Get where something in __coconut_cache__ would be if it weren't in there (as compiled code does for __file__)."""
-    return os.path.sep.join(component for component in path.split(os.path.sep) if component != coconut_cache_dir)
-
-
 def stale_cached_paths(path):
     """Get the paths of what's still in __coconut_cache__ for the module or package with the given path in there (without an
     extension) even though the Coconut code that it was compiled from is gone."""
@@ -467,6 +464,8 @@ class CoconutImporter(object):
 
     def find_spec(self, fullname, path=None, target=None):
         """Get a modulespec for a Coconut module if it exists."""
+        if fullname == "multiprocessing.spawn":
+            return get_spawn_spec(fullname, path)
         try:
             return self.get_spec(fullname, path)
         except SyntaxError as err:
@@ -476,12 +475,78 @@ class CoconutImporter(object):
 
 coconut_importer = CoconutImporter()
 
+
+def set_auto_compilation_info(info):
+    """Have automatic compilation compile the same way as in the process that the given info is from (see Command.get_auto_compilation_info)."""
+    coconut_importer.args = info["args"]
+    for source, in_place, dest in info["compiled_dirs"]:
+        Command.compiled_dirs[source, in_place] = dest
+    user_cache_sources.update(info["user_cache_sources"])
+
+
 # (when this is running in a process that -m/--module started)
 if os.getenv(auto_compilation_env_var):
-    compiled_info = json.loads(os.getenv(auto_compilation_env_var))
-    coconut_importer.args = compiled_info["args"]
-    if compiled_info["compiled_source"] is not None:
-        Command.compiled_dirs[compiled_info["compiled_source"], True] = True
+    set_auto_compilation_info(json.loads(os.getenv(auto_compilation_env_var)))
+
+
+class SpawnedMain(str):
+    """The path or name of a program's main module (or "" if it doesn't have one) for a process that multiprocessing starts without forking,
+    where getting it from what this one sends (either pickled or as its repr) first turns on automatic compilation (see spawned_main.py)."""
+
+    def __new__(cls, main, main_file, running_path, sys_path):
+        self = super(SpawnedMain, cls).__new__(cls, main)
+        self.info = {
+            "main": main,
+            "main_file": main_file,
+            "running_path": running_path,
+            "sys_path": sys_path,
+            "auto_compilation": Command.get_auto_compilation_info(coconut_importer.args, Command.compiled_dirs),
+        }
+        return self
+
+    def __repr__(self):
+        return "__import__('runpy').run_path({script!r}, {{'info': {info!r}}})['main']".format(script=spawned_main_script, info=self.info)
+
+    def __reduce__(self):
+        return (eval, (repr(self),))
+
+
+def use_auto_compilation_when_spawning(spawn):
+    """Have the processes that multiprocessing starts without forking use automatic compilation if it's on in this one, given the
+    multiprocessing.spawn module. Python runs the program's main module there too, so if it's a Coconut file, they need to know that
+    what it was compiled to is what to run, rather than its __file__, which leaves out __coconut_cache__."""
+    get_preparation_data = spawn.get_preparation_data
+    if getattr(get_preparation_data, "coconut_wraps", None) is not None:
+        return
+
+    def get_coconut_preparation_data(*args, **kwargs):
+        """Get what the process needs to know about this one (as a dictionary that Python ignores any other keys in)."""
+        data = get_preparation_data(*args, **kwargs)
+        if coconut_importer in sys.meta_path:
+            key, main = "coconut_main", ""
+            for main_key in ("init_main_from_name", "init_main_from_path"):
+                if main_key in data:
+                    key, main = main_key, data[main_key]
+            running_path = command_util.running_path
+            is_running = key == "init_main_from_path" and running_path is not None and without_cache_dir(running_path) == main
+            data[key] = SpawnedMain(running_path if is_running else main, main, running_path, data["sys_path"])
+        return data
+    get_coconut_preparation_data.coconut_wraps = get_preparation_data
+    spawn.get_preparation_data = get_coconut_preparation_data
+
+
+def get_spawn_spec(fullname, path):
+    """Get the modulespec for multiprocessing.spawn, such that use_auto_compilation_when_spawning is called on it once it's loaded."""
+    spec = PathFinder.find_spec(fullname, path)
+    if spec is not None and spec.loader is not None:
+        exec_module = spec.loader.exec_module
+
+        def exec_spawn_module(module):
+            exec_module(module)
+            if module.__name__ == fullname:
+                use_auto_compilation_when_spawning(module)
+        spec.loader.exec_module = exec_spawn_module
+    return spec
 
 
 def auto_compilation(on=True, args=None, use_cache_dir=None):
@@ -493,6 +558,8 @@ def auto_compilation(on=True, args=None, use_cache_dir=None):
     if on:
         if coconut_importer not in sys.meta_path:
             sys.meta_path.insert(0, coconut_importer)
+        if PY34 and "multiprocessing.spawn" in sys.modules:
+            use_auto_compilation_when_spawning(sys.modules["multiprocessing.spawn"])
     else:
         try:
             sys.meta_path.remove(coconut_importer)

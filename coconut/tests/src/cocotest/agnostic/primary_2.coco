@@ -2190,6 +2190,15 @@ def early_super_test() -> bool:
     if sys.version_info >= (3,):
         assert same_base().label() == "second second base"
 
+    class Deleted(HasLabel):
+        def label(self) = "deleted " + super().label()
+    data DeletedData(x: int):
+        def total(self) = self.x + super().__len__()
+    deleted, deleted_data = Deleted(), DeletedData(1)
+    del Deleted, DeletedData
+    assert deleted.label() == "deleted base"
+    assert deleted_data.total() == 2
+
     class Named(HasLabel):
         def cls_name(self) = __class__.__name__
         def is_cls(self, cls) = [__class__ is cls for _ in range(1)] == [True]

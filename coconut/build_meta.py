@@ -19,7 +19,7 @@ To use it, put this in your pyproject.toml:
 Then building the project (e.g. with pip install . or python -m build) first compiles, in place, the Coconut code in the
 packages and modules that setuptools looks for (see coconut_sources), using the project's [tool.coconut] configuration
 (with the universal target if it doesn't set one), and then builds the project with setuptools.build_meta, which finds
-the compiled packages and modules like any others.
+the compiled packages and modules like any others. Source distributions also get the project's Coconut code.
 """
 
 # -----------------------------------------------------------------------------------------------------------------------
@@ -32,12 +32,13 @@ from coconut.root import *  # NOQA
 
 import os
 import re
+from contextlib import contextmanager
 from fnmatch import fnmatchcase
 
 from setuptools import build_meta as _setuptools_build_meta
 from setuptools.build_meta import *  # NOQA
 
-from coconut.constants import code_exts, comp_ext
+from coconut.constants import code_exts, comp_ext, coconut_cache_dir
 from coconut.terminal import logger
 from coconut.util import get_target_info
 from coconut.project_config import project_config_file
@@ -194,6 +195,53 @@ def compile_coconut_sources(project_dir="."):
     return sources
 
 
+def is_cached(path, sep="/"):
+    """Whether the given path (or package name, if sep is a dot) is in a __coconut_cache__."""
+    return coconut_cache_dir in path.replace(os.sep, sep).split(sep)
+
+
+@contextmanager
+def configuring_setuptools(include_coconut_files=False):
+    """Have setuptools' list of the project's files, which source distributions have all of and wheels have the ones in the project's packages
+    of, start with the project's Coconut files if include_coconut_files, or else without them (even if the list from building a source
+    distribution, which setuptools adds to, has them). Either way, the project's MANIFEST.in can then add them or leave them out.
+
+    Also have setuptools leave out what's in __coconut_cache__, which it otherwise finds packages in, since that's only from running the
+    project's code, and can have what's since been deleted in it."""
+    from setuptools.command.egg_info import egg_info, manifest_maker
+    old_add_defaults = manifest_maker.add_defaults
+    old_prune_file_list = manifest_maker.prune_file_list
+    old_finalize_options = egg_info.finalize_options
+
+    def add_defaults(self):
+        """Add the files that are in the list by default to it (which comes before reading MANIFEST.in)."""
+        old_add_defaults(self)
+        self.filelist.files[:] = [path for path in self.filelist.files if os.path.splitext(path)[1] not in code_exts]
+        if include_coconut_files:
+            self.filelist.extend([os.path.normpath(path) for path in coconut_files_in(".")])
+
+    def prune_file_list(self):
+        """Remove the files that are never in the list from it (which comes after reading MANIFEST.in)."""
+        old_prune_file_list(self)
+        self.filelist.files[:] = [path for path in self.filelist.files if not is_cached(path)]
+
+    def finalize_options(self):
+        """Set up egg_info, which everything that gets built needs, and runs first (but after setuptools finds the project's packages)."""
+        if self.distribution.packages:
+            self.distribution.packages = [package for package in self.distribution.packages if not is_cached(package, sep=".")]
+        old_finalize_options(self)
+
+    manifest_maker.add_defaults = add_defaults
+    manifest_maker.prune_file_list = prune_file_list
+    egg_info.finalize_options = finalize_options
+    try:
+        yield
+    finally:
+        manifest_maker.add_defaults = old_add_defaults
+        manifest_maker.prune_file_list = old_prune_file_list
+        egg_info.finalize_options = old_finalize_options
+
+
 # -----------------------------------------------------------------------------------------------------------------------
 # HOOKS:
 # -----------------------------------------------------------------------------------------------------------------------
@@ -216,20 +264,23 @@ def get_requires_for_build_sdist(config_settings=None):
 def prepare_metadata_for_build_wheel(metadata_directory, config_settings=None):
     """Compile the project's Coconut code, then run setuptools' prepare_metadata_for_build_wheel."""
     compile_coconut_sources()
-    return _setuptools_build_meta.prepare_metadata_for_build_wheel(metadata_directory, config_settings)
+    with configuring_setuptools():
+        return _setuptools_build_meta.prepare_metadata_for_build_wheel(metadata_directory, config_settings)
 
 
 def build_wheel(wheel_directory, config_settings=None, metadata_directory=None):
     """Compile the project's Coconut code, then run setuptools' build_wheel."""
     compile_coconut_sources()
-    return _setuptools_build_meta.build_wheel(wheel_directory, config_settings, metadata_directory)
+    with configuring_setuptools():
+        return _setuptools_build_meta.build_wheel(wheel_directory, config_settings, metadata_directory)
 
 
 def build_sdist(sdist_directory, config_settings=None):
     """Compile the project's Coconut code, then run setuptools' build_sdist, so that the source distribution includes
-    the compiled code (which then doesn't have to be compiled again when a wheel is built from it)."""
+    the compiled code (which then usually doesn't have to be compiled again when a wheel is built from it) as well as the Coconut code."""
     compile_coconut_sources()
-    return _setuptools_build_meta.build_sdist(sdist_directory, config_settings)
+    with configuring_setuptools(include_coconut_files=True):
+        return _setuptools_build_meta.build_sdist(sdist_directory, config_settings)
 
 
 # (editable installs, from PEP 660, are only in newer versions of setuptools)
@@ -243,9 +294,11 @@ if hasattr(_setuptools_build_meta, "build_editable"):
     def prepare_metadata_for_build_editable(metadata_directory, config_settings=None):
         """Compile the project's Coconut code, then run setuptools' prepare_metadata_for_build_editable."""
         compile_coconut_sources()
-        return _setuptools_build_meta.prepare_metadata_for_build_editable(metadata_directory, config_settings)
+        with configuring_setuptools():
+            return _setuptools_build_meta.prepare_metadata_for_build_editable(metadata_directory, config_settings)
 
     def build_editable(wheel_directory, config_settings=None, metadata_directory=None):
         """Compile the project's Coconut code, then run setuptools' build_editable."""
         compile_coconut_sources()
-        return _setuptools_build_meta.build_editable(wheel_directory, config_settings, metadata_directory)
+        with configuring_setuptools():
+            return _setuptools_build_meta.build_editable(wheel_directory, config_settings, metadata_directory)
