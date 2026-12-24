@@ -110,6 +110,7 @@ from coconut.api import (
     auto_compilation,
     setup,
 )
+from coconut.tests.run_without_packages import get_external_modules
 
 
 # -----------------------------------------------------------------------------------------------------------------------
@@ -388,6 +389,40 @@ assert process_map(pickle_main_sq, range(3)) |> list == [0, 1, 4]
 print("<success>")
 """
 target_3_snip = "assert super is py_super; print('<success>')"
+# (has things that need external packages, but doesn't do anything with them that does)
+unneeded_packages_snip = """
+data Point(x: int, y: int = 0)
+
+def handle(exc):
+    try:
+        raise exc
+    except ValueError:
+        return "value error"
+    except ExceptionGroup:
+        return "group"
+
+def handle_star(exc):
+    handled = "nothing"
+    try:
+        if exc is not None:
+            raise exc
+    except* ValueError:
+        handled = "value error"
+    return handled
+
+def total(xs: int[], f: int -> int = ident) -> (int; str)? =
+    (xs |> map$(f) |> sum, "total")
+
+def template(name) = t"Hello, {name}!"
+
+def main():
+    assert Point(1) == Point(1, 0)
+    assert handle(ValueError()) == "value error"
+    assert handle_star(None) == "nothing"
+    assert total([1, 2]) == (3, "total")
+    assert [1, 2 ;; 3, 4] == [[1, 2], [3, 4]]
+    print("<success>")
+"""
 
 always_err_strs = (
     "CoconutInternalException",
@@ -4989,6 +5024,11 @@ def run_src(**kwargs):
     call_python([os.path.join(dest, "runner.py")], assert_output=True, **kwargs)
 
 
+def run_src_without_packages():
+    """Runs runner.py as if none of the external packages that it can need were installed (see run_without_packages.py)."""
+    call_python([os.path.join(tests_dir, "run_without_packages.py"), os.path.join(dest, "runner.py")], assert_output=True)
+
+
 def run_extras(**kwargs):
     """Runs extras.py."""
     call_python([os.path.join(dest, "extras.py")], assert_output=True, check_errors=False, stderr_first=True, **kwargs)
@@ -5003,12 +5043,15 @@ def run(
     always_sys=False,
     manage_cache=True,
     api_extras=False,
+    without_packages=False,
     **kwargs  # no comma for compat
 ):
     """Compiles and runs tests.
 
     extras' tests of Coconut's own API take most of the time it takes to run, but don't depend on how
-    it was compiled, so they only run with api_extras, for the ways of running it that can affect them."""
+    it was compiled, so they only run with api_extras, for the ways of running it that can affect them.
+
+    If without_packages, what's compiled is also run without the external packages that it can need."""
     assert use_run_arg + run_directory < 2
 
     if manage_cache and "--no-cache" not in args:
@@ -5062,6 +5105,8 @@ def run(
                 else:
                     comp_runner(agnostic_args, **kwargs)
                     run_src(convert_to_import=convert_to_import)  # **kwargs are for comp, not run
+                    if without_packages:
+                        run_src_without_packages()
 
                 with using_env_vars({"COCONUT_TEST_SKIP_API_EXTRAS": "TRUE"}) if not api_extras else noop_ctx():
                     if use_run_arg:
@@ -6993,6 +7038,30 @@ print("<success>")
         finally:
             shutil.rmtree(no_site_dir)
 
+    def test_unneeded_packages(self):
+        # what's in external_packages should only get imported once it's needed, even if it's installed
+        unneeded_dir = tempfile.mkdtemp()
+        try:
+            with open(os.path.join(unneeded_dir, "unneeded_packages.coco"), "w") as unneeded_file:
+                unneeded_file.write(unneeded_packages_snip)
+            for args in ([], ["--package"]):
+                call_coconut([os.path.join(unneeded_dir, "unneeded_packages.coco"), "--force"] + args)
+                call_python(["-c", """
+import sys
+sys.path.insert(0, sys.argv[1])
+before = set(sys.modules)
+import unneeded_packages
+unneeded_packages.main()
+imported = [name for name in sys.argv[2:] if name in sys.modules and name not in before]
+assert not imported, imported
+                """.strip(), unneeded_dir] + [
+                    module for module in get_external_modules()
+                    # (below Python 3.8, every program needs typing_extensions for the Protocols of Coconut's operators)
+                    if module != "typing_extensions" or sys.version_info >= (3, 8)
+                ], assert_output=True, convert_to_import=False)
+        finally:
+            shutil.rmtree(unneeded_dir)
+
     if sys.version_info >= (3, 5):
         def test_zipapp(self):
             zipapp_dir = tempfile.mkdtemp()
@@ -8716,7 +8785,7 @@ class TestCompilation(unittest.TestCase):
             run_runnable(["-n", "--target", "psf"])
 
     def test_normal(self):
-        run(api_extras=True)
+        run(api_extras=True, without_packages=True)
 
     # (Pyright can't parse some of the newest Python's syntax, e.g. Python 3.15's unpacking in comprehensions)
     if PYRIGHT and sys.version_info[:2] < newest_python:

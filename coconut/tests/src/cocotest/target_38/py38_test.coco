@@ -31,6 +31,12 @@ class Picture:
 # (&: also works with type aliases for protocols)
 type HasBoth = HasArea &: HasLabel
 type JustHolds = Holds[int]
+# (operator protocols and other protocols can inherit from different versions of Protocol)
+type HasAreaThenAdd = HasArea &: (+)
+type HasAddThenArea = (+) &: HasArea
+class AddableArea:
+    area = 1.0
+    def __add__(self, other) = other
 def describe_held(shape: HasBoth &: JustHolds) -> str = f"{shape.label} {shape.area} {shape.held}"
 @runtime_checkable
 class Gallery(Protocol):
@@ -109,6 +115,14 @@ def intersections_in_classes_test() -> bool:
     return True
 
 
+def operator_intersections_test() -> bool:
+    for alias in (HasAreaThenAdd, HasAddThenArea):
+        has_both = runtime_checkable(getattr(alias, "__value__"))
+        assert isinstance(AddableArea(), has_both), has_both.__mro__
+        assert not isinstance(Picture(), has_both) and not isinstance(1, has_both), has_both.__mro__
+    return True
+
+
 def py38_test() -> bool:
     """Performs Python-3.8-specific tests."""
     # assignment expressions in the places that need parentheses around them below Python 3.10
@@ -163,6 +177,7 @@ def py38_test() -> bool:
         assert hints["a"] is hints["b"] is where_type_hints[0]["a"]
     assert where_type_hints[0]["T"] is int
     assert intersections_in_classes_test() is True
+    assert operator_intersections_test() is True
     # (nor do the cases of a case def share the variables of assignment expressions or f-strings)
     def make_case_scopes(n, last):
         case def case_scopes:

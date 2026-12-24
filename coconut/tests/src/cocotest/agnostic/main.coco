@@ -1,6 +1,6 @@
 import sys
 
-from .util import assert_raises
+from .util import assert_raises, assert_needs_package, hidden_modules
 from .primary_1 import primary_test_1
 from .primary_2 import primary_test_2
 
@@ -87,7 +87,9 @@ def run_main(outer_MatchError, test_easter_eggs=False) -> bool:
         assert py37_spec_test() is True
     if sys.version_info >= (3, 8):
         assert py38_spec_test() is True
-    if sys.version_info >= (3, 10):
+    if "tstr" in hidden_modules:
+        assert_needs_package(py310_spec_test, "tstr", "template strings")
+    elif sys.version_info >= (3, 10):
         assert py310_spec_test() is True
     if sys.version_info >= (3, 14):
         assert py314_spec_test() is True
@@ -112,8 +114,13 @@ def run_main(outer_MatchError, test_easter_eggs=False) -> bool:
         from .py3_test import py3_test
         assert py3_test() is True
         if sys.version_info >= (3, 5):
-            from .py35_test import py35_test
-            assert py35_test() is True
+            def test_py35() -> bool:
+                from .py35_test import py35_test
+                return py35_test()
+            if "async_generator" in hidden_modules:
+                assert_needs_package(test_py35, "async_generator")
+            else:
+                assert test_py35() is True
         if sys.version_info >= (3, 6):
             from .py36_test import py36_test
             assert py36_test() is True
@@ -131,7 +138,9 @@ def run_main(outer_MatchError, test_easter_eggs=False) -> bool:
 
     print_dot()  # ........
     from .target_sys_test import TEST_ASYNCIO, target_sys_test
-    if TEST_ASYNCIO:
+    if "trollius" in hidden_modules:
+        assert_needs_package(test_asyncio, "trollius")
+    elif TEST_ASYNCIO:
         assert test_asyncio() is True
     assert target_sys_test() is True
     if sys.version_info >= (3,):

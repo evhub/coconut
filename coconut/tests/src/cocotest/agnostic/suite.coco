@@ -2093,7 +2093,8 @@ def data_protocols_test() -> bool:
     assert SeenUntyped._field_defaults == {"b": 1} and SeenCircle._field_defaults == {"r": 1.0}
     # a class's annotations
     assert SeenPoint.__annotations__ == {"x": int, "y": int, "label": typing.Any}, SeenPoint.__annotations__
-    assert SeenPath.__annotations__ == {"name": str, "points": typing.Tuple[SeenPoint, ...]}, SeenPath.__annotations__
+    if sys.version_info >= (3, 5) or "typing_extensions" not in hidden_modules:  # (which has everything that's in typing there)
+        assert SeenPath.__annotations__ == {"name": str, "points": typing.Tuple[SeenPoint, ...]}, SeenPath.__annotations__
     assert SeenCircle.__annotations__ == {"r": float} and SeenHolder.InnerInt.__annotations__ == {"x": int}
     assert "__annotations__" not in vars(SeenUntyped)
     # (annotations that are just strings stay strings, as in Python)

@@ -6,6 +6,8 @@ import typing
 if TYPE_CHECKING or sys.version_info >= (3, 5):
     from typing import Any, Dict, cast
 
+from .util import hidden_modules
+
 
 def any_of(x: Any) -> Any = x
 
@@ -44,7 +46,10 @@ def scope_test() -> bool:
     assert values_of(Outer().stmt_lambda_types(int)) == [int, Outer.Inner]
     assert values_of([Outer().lambda_inner_type()] + Outer.comprehension_inner_types) == [Outer.Inner] * 3
     assert Outer.comprehension_types |> map$(values_of) |> list == [[int, Outer], [str, Outer]]
-    for both_type in (value_of(Outer().lambda_both_type()), value_of(Outer.comprehension_both_types[0]).__args__[1]):
+    both_types: Any = [value_of(Outer().lambda_both_type())]
+    if sys.version_info >= (3, 5) or "typing_extensions" not in hidden_modules:  # (which has everything that's in typing there)
+        both_types.append(value_of(Outer.comprehension_both_types[0]).__args__[1])
+    for both_type in both_types:
         both_type_bases = [base.__name__ for base in both_type.__bases__[:2]]
         assert both_type_bases == ["_coconut_SupportsAdd", "_coconut_SupportsMinus"], both_type_bases
 

@@ -5,6 +5,8 @@ import platform
 if TYPE_CHECKING or sys.version_info >= (3, 5):
     from typing import Any
 
+from .util import assert_needs_package, hidden_modules
+
 # Constants
 TEST_ASYNCIO = (
     platform.python_implementation() != "PyPy"
@@ -228,7 +230,9 @@ def asyncio_test() -> bool:
 
 def target_sys_test() -> bool:
     """Performs --target sys tests."""
-    if TEST_ASYNCIO:
+    if "trollius" in hidden_modules:
+        assert_needs_package(asyncio_test, "trollius")
+    elif TEST_ASYNCIO:
         assert asyncio_test() is True
     else:
         assert platform.python_implementation() == "PyPy"

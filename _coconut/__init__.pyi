@@ -96,6 +96,11 @@ else:
     # (which has everything that typing does, and what the header backports to typing, such as Unpack)
     import typing_extensions as _typing_extensions
     typing = _typing_extensions
+# (what the data types whose fields have types use, which at runtime is always from typing)
+if sys.version_info >= (3, 11):
+    from typing import NamedTuple as NamedTuple
+else:
+    from typing_extensions import NamedTuple as NamedTuple
 collections = _collections
 copy = _copy
 functools = _functools
@@ -127,6 +132,22 @@ if sys.version_info >= (2, 7):
     OrderedDict = collections.OrderedDict
 else:
     OrderedDict = dict
+
+# (what the names of the built-in exception groups are compiled to for targets below 3.11)
+if sys.version_info >= (3, 11):
+    from builtins import BaseExceptionGroup as BaseExceptionGroup
+    from builtins import ExceptionGroup as ExceptionGroup
+else:
+    from exceptiongroup import BaseExceptionGroup as BaseExceptionGroup  # type: ignore[import, unused-ignore]
+    from exceptiongroup import ExceptionGroup as ExceptionGroup  # type: ignore[import, unused-ignore]
+
+external_packages: _t.Dict[str, _t.Any] = ...
+def missing_package(
+    err: _t.Optional[_builtins.BaseException],
+    mod_name: _t.Optional[str] = None,
+    needed_by: _t.Optional[str] = None,
+    unneeded_ver: _t.Optional[_t.Tuple[int, ...]] = None,
+) -> _builtins.BaseException: ...
 
 abc = _abc
 abc.Sequence.register(collections.deque)

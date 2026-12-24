@@ -38,6 +38,7 @@ from coconut.constants import (
     justify_len,
     report_this_text,
     numpy_modules,
+    external_packages,
     pandas_modules,
     jax_numpy_modules,
     xarray_modules,
@@ -632,6 +633,10 @@ def process_header_args(which, target, no_tco, strict, no_wrap):
         xarray_modules=tuple_str_of(xarray_modules, add_quotes=True),
         pandas_modules=tuple_str_of(pandas_modules, add_quotes=True),
         jax_numpy_modules=tuple_str_of(jax_numpy_modules, add_quotes=True),
+        external_packages="{" + ", ".join(
+            repr(module) + ": (" + repr(package) + ", " + repr(needed_by) + ", " + repr(available_vers) + ", " + repr(unneeded_ver) + ")"
+            for module, (package, needed_by, available_vers, unneeded_ver) in sorted(external_packages.items())
+        ) + "}",
         coconut_source_exts=tuple_str_of(code_exts, add_quotes=True),
         self_match_types=tuple_str_of(self_match_types),
         update_op_funcs="{" + ", ".join(
@@ -1103,98 +1108,95 @@ def __anext__(self):
     #  (extra_format_dict is to keep indentation levels matching)
     extra_format_dict = dict(
         # when anything is added to this list it must also be added to *both* __coconut__ stub files
-        underscore_imports="{tco_comma}{call_set_names_comma}{async_gen_comma}{handle_cls_args_comma}{unpack_comma}{def_params_comma}{except_star_comma}_namedtuple_of, _coconut, _coconut_Expected, _coconut_MatchError, _coconut_SupportsAdd, _coconut_SupportsMinus, _coconut_SupportsMul, _coconut_SupportsPow, _coconut_SupportsTruediv, _coconut_SupportsFloordiv, _coconut_SupportsMod, _coconut_SupportsAnd, _coconut_SupportsXor, _coconut_SupportsOr, _coconut_SupportsLshift, _coconut_SupportsRshift, _coconut_SupportsMatmul, _coconut_SupportsInv, _coconut_SupportsLt, _coconut_SupportsLe, _coconut_SupportsGt, _coconut_SupportsGe, _coconut_iter_getitem, _coconut_base_compose, _coconut_forward_compose, _coconut_back_compose, _coconut_forward_star_compose, _coconut_back_star_compose, _coconut_forward_dubstar_compose, _coconut_back_dubstar_compose, _coconut_pipe, _coconut_star_pipe, _coconut_dubstar_pipe, _coconut_back_pipe, _coconut_back_star_pipe, _coconut_back_dubstar_pipe, _coconut_none_pipe, _coconut_none_star_pipe, _coconut_none_dubstar_pipe, _coconut_bool_and, _coconut_bool_or, _coconut_none_coalesce, _coconut_minus, _coconut_map, _coconut_partial, _coconut_lambda_partial, _coconut_builtin_partial, _coconut_left_section, _coconut_complex_partial, _coconut_get_function_match_error, _coconut_pattern_calls, _coconut_base_pattern_func, _coconut_addpattern, _coconut_sentinel, _coconut_assert, _coconut_raise, _coconut_mark_as_match, _coconut_mark_new_as_match, _coconut_match_params, _coconut_new_match_params, _coconut_gen_return, _coconut_returning_gen, _coconut_reiterable, _coconut_self_match_types, _coconut_self_match, _coconut_caught, _coconut_except_if, _coconut_is_data_type, _coconut_match_fields, _coconut_match_data_fields, _coconut_matched_fields, _coconut_tuple_getitem, _coconut_tuple_len, _coconut_all_fields, _coconut_dict_merge, _coconut_exec, _coconut_comma_op, _coconut_chain_op, _coconut_data_reduce, _coconut_arr_concat_op, _coconut_mk_anon_namedtuple, _coconut_mk_dict, _coconut_matmul, _coconut_py_str, _coconut_flatten, _coconut_multiset, _coconut_frozendict, _coconut_back_none_pipe, _coconut_back_none_star_pipe, _coconut_back_none_dubstar_pipe, _coconut_forward_none_compose, _coconut_back_none_compose, _coconut_forward_none_star_compose, _coconut_back_none_star_compose, _coconut_forward_none_dubstar_compose, _coconut_back_none_dubstar_compose, _coconut_call_or_coefficient, _coconut_in, _coconut_not_in, _coconut_attritemgetter, _coconut_if_op, _coconut_CoconutWarning, _coconut_lazy_module, _coconut_lazy_get, _coconut_type, _coconut_assert_msg, _coconut_eager_thunk, _coconut_update, _coconut_updater, _coconut_update_target, _coconut_match_signature, _coconut_implicit_lambda, _coconut_lazy_annotate_def, _coconut_lazy_annotate_namespace, _coconut_type_alias".format(**format_dict),
+        underscore_imports="{tco_comma}{call_set_names_comma}{async_gen_comma}{handle_cls_args_comma}{unpack_comma}{def_params_comma}{except_star_comma}_namedtuple_of, _coconut, _coconut_Expected, _coconut_MatchError, _coconut_SupportsAdd, _coconut_SupportsMinus, _coconut_SupportsMul, _coconut_SupportsPow, _coconut_SupportsTruediv, _coconut_SupportsFloordiv, _coconut_SupportsMod, _coconut_SupportsAnd, _coconut_SupportsXor, _coconut_SupportsOr, _coconut_SupportsLshift, _coconut_SupportsRshift, _coconut_SupportsMatmul, _coconut_SupportsInv, _coconut_SupportsLt, _coconut_SupportsLe, _coconut_SupportsGt, _coconut_SupportsGe, _coconut_StdlibProtocol, _coconut_iter_getitem, _coconut_base_compose, _coconut_forward_compose, _coconut_back_compose, _coconut_forward_star_compose, _coconut_back_star_compose, _coconut_forward_dubstar_compose, _coconut_back_dubstar_compose, _coconut_pipe, _coconut_star_pipe, _coconut_dubstar_pipe, _coconut_back_pipe, _coconut_back_star_pipe, _coconut_back_dubstar_pipe, _coconut_none_pipe, _coconut_none_star_pipe, _coconut_none_dubstar_pipe, _coconut_bool_and, _coconut_bool_or, _coconut_none_coalesce, _coconut_minus, _coconut_map, _coconut_partial, _coconut_lambda_partial, _coconut_builtin_partial, _coconut_left_section, _coconut_complex_partial, _coconut_get_function_match_error, _coconut_pattern_calls, _coconut_base_pattern_func, _coconut_addpattern, _coconut_sentinel, _coconut_assert, _coconut_raise, _coconut_mark_as_match, _coconut_mark_new_as_match, _coconut_match_params, _coconut_new_match_params, _coconut_gen_return, _coconut_returning_gen, _coconut_reiterable, _coconut_self_match_types, _coconut_self_match, _coconut_caught, _coconut_except_if, _coconut_is_data_type, _coconut_match_fields, _coconut_match_data_fields, _coconut_matched_fields, _coconut_tuple_getitem, _coconut_tuple_len, _coconut_all_fields, _coconut_dict_merge, _coconut_exec, _coconut_comma_op, _coconut_chain_op, _coconut_data_reduce, _coconut_arr_concat_op, _coconut_mk_anon_namedtuple, _coconut_mk_dict, _coconut_matmul, _coconut_py_str, _coconut_flatten, _coconut_multiset, _coconut_frozendict, _coconut_back_none_pipe, _coconut_back_none_star_pipe, _coconut_back_none_dubstar_pipe, _coconut_forward_none_compose, _coconut_back_none_compose, _coconut_forward_none_star_compose, _coconut_back_none_star_compose, _coconut_forward_none_dubstar_compose, _coconut_back_none_dubstar_compose, _coconut_call_or_coefficient, _coconut_in, _coconut_not_in, _coconut_attritemgetter, _coconut_if_op, _coconut_CoconutWarning, _coconut_lazy_module, _coconut_lazy_get, _coconut_type, _coconut_assert_msg, _coconut_eager_thunk, _coconut_update, _coconut_updater, _coconut_update_target, _coconut_match_signature, _coconut_implicit_lambda, _coconut_lazy_annotate_def, _coconut_lazy_annotate_namespace, _coconut_type_alias".format(**format_dict),
+        # (these go in the function in the header that makes _coconut.typing)
         import_typing=pycondition(
             (3, 5),
             if_ge='''
-import typing as _typing
-for _name in dir(_typing):
-    if not hasattr(typing, _name):
-        setattr(typing, _name, getattr(_typing, _name))
+import typing as real_typing
+for name in _coconut.dir(real_typing):
+    if not _coconut.hasattr(typing, name):
+        _coconut.setattr(typing, name, _coconut.getattr(real_typing, name))
             ''',
             if_lt='''
-if not hasattr(typing, "TYPE_CHECKING"):
+if not _coconut.hasattr(typing, "TYPE_CHECKING"):
     typing.TYPE_CHECKING = False
-if not hasattr(typing, "Any"):
-    typing.Any = Ellipsis
-if not hasattr(typing, "cast"):
+if not _coconut.hasattr(typing, "Any"):
+    typing.Any = _coconut.Ellipsis
+if not _coconut.hasattr(typing, "cast"):
     def cast(t, x):
         """typing.cast[T](t: Type[T], x: Any) -> T = x"""
         return x
     typing.cast = cast
-    cast = staticmethod(cast)
-if not hasattr(typing, "TypeVar"):
+if not _coconut.hasattr(typing, "TypeVar"):
     def TypeVar(name, *args, **kwargs):
         """Runtime mock of typing.TypeVar for Python 3.4 and earlier."""
         return name
     typing.TypeVar = TypeVar
-    TypeVar = staticmethod(TypeVar)
-if not hasattr(typing, "Generic"):
-    class Generic_meta(_coconut_type(abc.Sequence)):
+if not _coconut.hasattr(typing, "Generic"):
+    class Generic_meta(_coconut_type(_coconut.abc.Sequence)):
         """Metaclass of the runtime mock of typing.Generic for Python 3.4 and earlier, which makes it and generic classes subscriptable
         (and, as in Python 3.5 and 3.6, is an abc.ABCMeta, so that generic classes can also be abstract base classes)."""
         def __getitem__(cls, params):
             return cls
-    typing.Generic = Generic_meta(_coconut_py_str("Generic"), (object,), _coconut_py_dict(__slots__=(), __doc__="Runtime mock of typing.Generic for Python 3.4 and earlier."))
-            '''.format(**format_dict),
-            indent=1,
+    typing.Generic = Generic_meta(_coconut_py_str("Generic"), (_coconut.object,), _coconut_py_dict(__slots__=(), __doc__="Runtime mock of typing.Generic for Python 3.4 and earlier."))
+            ''',
+            indent=2,
         ),
         # all typing_extensions imports must be added to the _coconut stub file
         import_typing_36=pycondition(
             (3, 6),
             if_lt='''
-if not hasattr(typing, "NamedTuple"):
+if not _coconut.hasattr(typing, "NamedTuple"):
     def NamedTuple(name, fields):
         return _coconut.collections.namedtuple(name, [x for x, t in fields])
     typing.NamedTuple = NamedTuple
-    NamedTuple = staticmethod(NamedTuple)
             ''',
-            indent=1,
+            indent=2,
             newline=True,
         ),
         import_typing_38=pycondition(
             (3, 8),
             if_lt='''
-if not hasattr(typing, "Protocol"):
-    class YouNeedToInstallTypingExtensions{object}:
+if not _coconut.hasattr(typing, "Protocol"):
+    class Protocol(_coconut.object):
+        """Runtime mock of typing.Protocol for Python 3.7 and earlier (which doesn't stop protocols from being instantiated)."""
         __slots__ = ()
-        def __init__(self):
-            raise _coconut.TypeError('Protocols cannot be instantiated')
-    typing.Protocol = YouNeedToInstallTypingExtensions
-            '''.format(**format_dict),
-            indent=1,
+        @_coconut.classmethod
+        def __class_getitem__(cls, params):
+            return typing.Generic[params] if cls is Protocol else _coconut.super(Protocol, cls).__class_getitem__(params)
+    typing.Protocol = Protocol
+            ''',
+            indent=2,
             newline=True,
         ),
         import_typing_310=pycondition(
             (3, 10),
             if_lt='''
-if not hasattr(typing, "ParamSpec"):
+if not _coconut.hasattr(typing, "ParamSpec"):
     def ParamSpec(name, *args, **kwargs):
         """Runtime mock of typing.ParamSpec for Python 3.9 and earlier."""
-        return _coconut.typing.TypeVar(name)
+        return typing.TypeVar(name)
     typing.ParamSpec = ParamSpec
-if not hasattr(typing, "TypeAlias") or not hasattr(typing, "Concatenate"):
-    class you_need_to_install_typing_extensions{object}:
-        __slots__ = ()
-    typing.TypeAlias = typing.Concatenate = you_need_to_install_typing_extensions()
-            '''.format(**format_dict),
-            indent=1,
+for name in ("TypeAlias", "Concatenate"):
+    if not _coconut.hasattr(typing, name):
+        _coconut.setattr(typing, name, needs_typing_extensions(name, (3, 10)))
+            ''',
+            indent=2,
             newline=True,
         ),
         import_typing_311=pycondition(
             (3, 11),
             if_lt='''
-if not hasattr(typing, "TypeVarTuple"):
+if not _coconut.hasattr(typing, "TypeVarTuple"):
     def TypeVarTuple(name, *args, **kwargs):
         """Runtime mock of typing.TypeVarTuple for Python 3.10 and earlier."""
-        return _coconut.typing.TypeVar(name)
+        return typing.TypeVar(name)
     typing.TypeVarTuple = TypeVarTuple
-if not hasattr(typing, "Unpack"):
-    class you_need_to_install_typing_extensions{object}:
-        __slots__ = ()
-    typing.Unpack = you_need_to_install_typing_extensions()
-            '''.format(**format_dict),
-            indent=1,
+if not _coconut.hasattr(typing, "Unpack"):
+    typing.Unpack = needs_typing_extensions("Unpack", (3, 11))
+            ''',
+            indent=2,
             newline=True,
         ),
         import_typing_312=pycondition(
@@ -1202,17 +1204,16 @@ if not hasattr(typing, "Unpack"):
             if_lt='''
 try:
     typing.TypeVar("_coconut_T", infer_variance=True)
-except TypeError:
-    def _coconut_drop_infer_variance(func):
+except _coconut.TypeError:
+    def drop_infer_variance(func):
         """Make TypeVar(..., infer_variance=True) work when the installed typing_extensions doesn't support it."""
         def without_infer_variance(name, *args, **kwargs):
             kwargs.pop("infer_variance", None)
             return func(name, *args, **kwargs)
         return without_infer_variance
-    typing.TypeVar = _coconut_drop_infer_variance(typing.TypeVar)
-    _coconut_drop_infer_variance = staticmethod(_coconut_drop_infer_variance)
+    typing.TypeVar = drop_infer_variance(typing.TypeVar)
             ''',
-            indent=1,
+            indent=2,
             newline=True,
         ),
         import_typing_313=pycondition(
@@ -1220,43 +1221,99 @@ except TypeError:
             if_lt='''
 try:
     typing.TypeVar("_coconut_T", default=None)
-except TypeError:
-    def _coconut_drop_type_param_default(func):
+except _coconut.TypeError:
+    def drop_type_param_default(func):
         """Make type parameter defaults (PEP 696) work when the installed typing_extensions doesn't support them."""
         def without_default(name, *args, **kwargs):
             kwargs.pop("default", None)
             return func(name, *args, **kwargs)
         return without_default
-    for _name in ("TypeVar", "ParamSpec", "TypeVarTuple"):
-        if hasattr(typing, _name):
-            setattr(typing, _name, _coconut_drop_type_param_default(getattr(typing, _name)))
-    _coconut_drop_type_param_default = staticmethod(_coconut_drop_type_param_default)
+    for name in ("TypeVar", "ParamSpec", "TypeVarTuple"):
+        if _coconut.hasattr(typing, name):
+            _coconut.setattr(typing, name, drop_type_param_default(_coconut.getattr(typing, name)))
+            ''',
+            indent=2,
+            newline=True,
+        ),
+        # (for the data types and anonymous namedtuples whose fields have types, so that they don't need typing_extensions)
+        def_NamedTuple=pycondition(
+            (3, 6),
+            if_ge="from typing import NamedTuple",
+            if_lt='''
+@staticmethod
+def NamedTuple(name, fields):
+    return _coconut.typing.NamedTuple(name, fields)
             ''',
             indent=1,
-            newline=True,
+        ),
+        # (for the protocols below, which every program defines, so that they don't need typing_extensions either)
+        def_Protocol=pycondition(
+            (3, 8),
+            if_ge="from typing import Protocol as _coconut_Protocol",
+            if_lt="_coconut_Protocol = _coconut.typing.Protocol",
+        ),
+        def_exc_groups=pycondition(
+            (3, 11),
+            if_ge="BaseExceptionGroup, ExceptionGroup = BaseExceptionGroup, ExceptionGroup",
+            # (what the names of the built-in exception groups in compiled code get compiled to; see exc_group_proc)
+            if_lt='''
+@staticmethod
+def import_exc_groups():
+    """Get (BaseExceptionGroup, ExceptionGroup) from the exceptiongroup package, or, if it isn't installed, exception classes that take their place, which nothing is an instance of (so that except clauses and isinstance checks for them just don't match) and which say what's missing if they're instantiated."""
+    err = None
+    if _coconut_sys.version_info >= (3, 7):
+        try:
+            import exceptiongroup
+        except _coconut.ImportError as import_err:
+            err = _coconut.missing_package(import_err, "exceptiongroup")
+            if err is import_err:
+                raise
+            err = import_err
+        else:
+            return exceptiongroup.BaseExceptionGroup, exceptiongroup.ExceptionGroup
+    class BaseExceptionGroup(_coconut.BaseException):
+        """Takes the place of BaseExceptionGroup when the exceptiongroup package isn't installed."""
+        def __new__(cls, *args, **kwargs):
+            raise _coconut.missing_package(err, "exceptiongroup")
+        @_coconut.classmethod
+        def __class_getitem__(cls, params):
+            return cls
+    class ExceptionGroup(BaseExceptionGroup, _coconut.Exception):
+        """Takes the place of ExceptionGroup when the exceptiongroup package isn't installed."""
+    return BaseExceptionGroup, ExceptionGroup
+@_coconut_lazy_import
+def BaseExceptionGroup():
+    _coconut.BaseExceptionGroup, _coconut.ExceptionGroup = _coconut.import_exc_groups()
+    return _coconut.BaseExceptionGroup
+@_coconut_lazy_import
+def ExceptionGroup():
+    return _coconut.BaseExceptionGroup and _coconut.ExceptionGroup
+            ''',
+            indent=1,
         ),
         import_tstr=pycondition(
             (3, 14),
-            if_lt='tstr = _coconut_lazy_module("tstr")',
+            if_lt='tstr = _coconut_lazy_module("tstr", external=())',
             if_ge='tstr = _coconut_lazy_module("string.templatelib")',
             indent=1,
         ),
         import_asyncio=pycondition(
             (3, 4),
             if_lt='''
-asyncio = _coconut_lazy_module("trollius")
+asyncio = _coconut_lazy_module("trollius", external=())
 def _coconut_trollius_coroutine(func):
     try:
         import trollius
-        return trollius.coroutine(func)
-    except _coconut.ImportError as err:
+    except _coconut.ImportError as import_err:
+        err = import_err
         def raise_import_error(*args, **kwargs):
-            raise err
+            raise _coconut.missing_package(err, "trollius")
         return raise_import_error
+    return trollius.coroutine(func)
 types.ModuleType.__setattr__(asyncio, "coroutine", _coconut_trollius_coroutine)
-asyncio_Return = _coconut_lazy_module("trollius", attr="Return")
+asyncio_Return = _coconut_lazy_module("trollius", attr="Return", external=())
 # (staticmethods, so that Python 2 doesn't make them unbound methods of _coconut)
-asyncio_From = staticmethod(_coconut_lazy_module("trollius", attr="From"))
+asyncio_From = staticmethod(_coconut_lazy_module("trollius", attr="From", external=()))
 asyncio_coroutine = staticmethod(_coconut_trollius_coroutine)
             ''',
             if_ge='''
@@ -1273,7 +1330,7 @@ def asyncio():
 if _coconut_sys.version_info >= (3, 4):
     import asyncio
     asyncio_Return = StopIteration
-    asyncio_From = _coconut_lazy_module("trollius", attr="From")
+    asyncio_From = _coconut_lazy_module("trollius", attr="From", external=())
     asyncio_coroutine = asyncio.coroutine
             ''',
             # (even targets 3.5 and above, which compile async functions to native ones, need these, since code compiled
@@ -1318,22 +1375,11 @@ if _coconut.isinstance(obj, _coconut.bytes):
             indent=1,
             newline=True,
         ),
-        set_exc_group=pycondition(
-            (3, 11),
-            # (not even the name is there on Python 2, and there's something in its place where the package that has it isn't installed)
-            if_lt='''
-try:
-    _coconut_exc_group = BaseExceptionGroup if _coconut.isinstance(BaseExceptionGroup, _coconut_type) else None
-except _coconut.NameError:
-    _coconut_exc_group = None
-            ''',
-            if_ge="_coconut_exc_group = BaseExceptionGroup",
-        ),
         maybe_bind_lru_cache=pycondition(
             (3, 2),
             if_lt='''
-functools.lru_cache = _coconut_lazy_module("backports.functools_lru_cache", attr="lru_cache")
-            '''.format(**format_dict),
+functools.lru_cache = _coconut_lazy_module("backports.functools_lru_cache", attr="lru_cache", external=())
+            ''',
             if_ge=None,
             indent=1,
             newline=True,
@@ -1546,7 +1592,10 @@ sentinel = sentinel{COMMENT.so_that_importing_it_from_coconut_builtins_works}
             async_def='''
 async def async_map(async_func, *iters, strict=False):
     """Map async_func over iters asynchronously using anyio."""
-    import anyio
+    try:
+        import anyio
+    except _coconut.ImportError as err:
+        raise _coconut.missing_package(err, "anyio")
     results = []
     async def store_func_in_of(i, args):
         got = await async_func(*args)
@@ -1612,6 +1661,33 @@ def get_future_imports(target, no_wrap):
         return "from __future__ import generator_stop\n"
     else:
         return ""
+
+
+def get_exc_groups_header(target, lazy=False):
+    """Get the code that binds the names of the built-in exception groups, which compiled code usually doesn't need, since it gets
+    them from _coconut wherever it uses them (see exc_group_proc in the compiler). If lazy, which is for __coconut__.py, that's
+    where Python 3.7+ lets a module do so without importing them (from the exceptiongroup package) until something uses them."""
+    return base_pycondition(
+        target,
+        (3, 11),
+        if_lt="BaseExceptionGroup, ExceptionGroup = _coconut.BaseExceptionGroup, _coconut.ExceptionGroup" if not lazy else base_pycondition(
+            target,
+            (3, 7),
+            # (which aren't imported from anywhere there, since no version of exceptiongroup is available)
+            if_lt="BaseExceptionGroup, ExceptionGroup = _coconut.BaseExceptionGroup, _coconut.ExceptionGroup",
+            if_ge='''
+def __getattr__(name):
+    if name in ("BaseExceptionGroup", "ExceptionGroup"):
+        return _coconut.getattr(_coconut, name)
+    # (from __coconut__ import * looks this up before getting all the names that the module has, which, for Python code, have to
+    #  include these, but which compiled code, whose header defines _coconut_header_info, doesn't need them in)
+    if name == "__all__" and "_coconut_header_info" not in _coconut_sys._getframe(1).f_globals:
+        _coconut.globals().update(BaseExceptionGroup=_coconut.BaseExceptionGroup, ExceptionGroup=_coconut.ExceptionGroup)
+    raise _coconut.AttributeError("module '" + __name__ + "' has no attribute '" + name + "'")
+            ''',
+        ),
+        newline=True,
+    )
 
 
 def get_builtins_header(target, format_dict):
@@ -1818,7 +1894,7 @@ _coconut_cached__coconut__ = _coconut_sys.modules.get({_coconut_cached__coconut_
     ).format(**format_dict) + get_builtins_header(target, format_dict)
 
     if which != "file":
-        return header + builtins_header
+        return header + builtins_header + get_exc_groups_header(target, lazy=which == "__coconut__")
 
     # type checkers can't understand most of what defines the built-ins, so they see a standalone file as importing them,
     #  as a file with a package header does, which gets them from the type stubs

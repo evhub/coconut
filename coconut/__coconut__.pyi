@@ -18,6 +18,7 @@ from __coconut__ import (
     _coconut as _coconut,
     _coconut_Expected as _coconut_Expected,
     _coconut_MatchError as _coconut_MatchError,
+    _coconut_StdlibProtocol as _coconut_StdlibProtocol,
     _coconut_SupportsAdd as _coconut_SupportsAdd,
     _coconut_SupportsMinus as _coconut_SupportsMinus,
     _coconut_SupportsMul as _coconut_SupportsMul,

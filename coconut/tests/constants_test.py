@@ -72,6 +72,25 @@ def is_importable(name):
         return True
 
 
+def marks_hold(marks, ver):
+    """Determine if the env markers of a requirement (see all_reqs) hold on the given version of Python (on CPython)."""
+    for mark in marks.split(";"):
+        for prefix, holds in (
+            ("py==", lambda mark_ver: ver == mark_ver),
+            ("py<", lambda mark_ver: ver < mark_ver),
+            ("py>=", lambda mark_ver: ver >= mark_ver),
+            ("py", lambda mark_ver: ver >= mark_ver),
+        ):
+            if mark.startswith(prefix):
+                mark_ver = mark[len(prefix):]
+                if not holds((int(mark_ver[0]),) + ((int(mark_ver[1:]),) if mark_ver[1:] else ())):
+                    return False
+                break
+        else:
+            assert mark in ("cpy", "notwasm"), mark
+    return True
+
+
 # -----------------------------------------------------------------------------------------------------------------------
 # TESTS:
 # -----------------------------------------------------------------------------------------------------------------------
@@ -110,6 +129,8 @@ class TestConstants(unittest.TestCase):
                 or PYPY and old_imp in ("trollius", "aenum")
                 # don't test typing_extensions, async_generator
                 or old_imp.startswith(("typing_extensions", "async_generator"))
+                # don't test tstr, exceptiongroup on Pythons that they're not available for
+                or old_imp in ("tstr", "exceptiongroup") and sys.version_info < constants.external_packages[old_imp][2][0]
                 # don't test _dummy_thread on Py3.9
                 or PY39 and new_imp == "_dummy_thread"
                 # don't test tix on Python 3.13+
@@ -126,6 +147,19 @@ class TestConstants(unittest.TestCase):
         assert set(constants.max_versions) <= set(constants.pinned_min_versions) | set(("cPyparsing",)), "found unlisted constrained but unpinned requirements"
         for maxed_ver in constants.max_versions:
             assert isinstance(maxed_ver, tuple) or maxed_ver in ("pyparsing", "cPyparsing"), "maxed versions must be tagged to a specific Python version"
+
+    def test_external_packages(self):
+        # installing Coconut should install every package that compiled code can need on each Python that needs it (other
+        #  than numpy, which only code that already uses it needs)
+        for module, (package, _, (first_ver, end_ver), unneeded_ver) in constants.external_packages.items():
+            if module == "numpy":
+                continue
+            for ver in constants.supported_py2_vers + constants.supported_py3_vers:
+                if ver >= first_ver and not any(max_ver is not None and ver >= max_ver for max_ver in (end_ver, unneeded_ver)):
+                    assert any(
+                        req == package or isinstance(req, tuple) and req[0] == package and marks_hold(req[1], ver)
+                        for req in constants.all_reqs["main"]
+                    ), "{package} isn't installed on Python {ver}, where compiled code can need {module}".format(package=package, ver=ver, module=module)
 
     def test_run_args(self):
         assert "--run" not in constants.coconut_base_run_args

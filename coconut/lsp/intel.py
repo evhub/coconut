@@ -794,13 +794,13 @@ def describe_uses(uses, limit=3):
 
 
 _HEADER_IMPORT = "\nfrom coconut.__coconut__ import *"  # (followed by a pyright: ignore comment in newer versions)
-_TYPED_DATA_RE = re.compile(r'_coconut\.typing\.NamedTuple\("(\w+)", \[(.*)\]\)\)')
+_TYPED_DATA_RE = re.compile(r'_coconut\.NamedTuple\("(\w+)", \[(.*)\]\)\)')
 
 
 def jedi_friendly(code):
     """Rewrite compiled code (without changing its line structure) so jedi understands it better:
     jedi can infer fields of collections.namedtuple classes, but not through Coconut's '_coconut'
-    alias or the functional typing.NamedTuple form used for 'data' types."""
+    alias or the functional NamedTuple form used for 'data' types."""
     if _HEADER_IMPORT not in code:
         return code
     code = code.replace(_HEADER_IMPORT, _HEADER_IMPORT + "; import collections as _coconut_ls_collections", 1)
