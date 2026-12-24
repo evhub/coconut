@@ -127,18 +127,28 @@ _CLOSERS = {"(": ")", "[": "]", "{": "}"}
 
 class Token(object):
     """A token, or a pair of brackets and what's in it (its items)."""
-    __slots__ = ("kind", "text", "line", "col", "items", "escaped")
+    __slots__ = ("kind", "text", "line", "col", "items", "escaped", "end")
 
-    def __init__(self, kind, text, line, col, items=None, escaped=False):
+    def __init__(self, kind, text, line, col, items=None, escaped=False, end=None):
         self.kind = kind
         self.text = text
         self.line = line
         self.col = col
         self.items = items
         self.escaped = escaped  # (whether there's a backslash before it, so that it's never a keyword)
+        self.end = end  # for brackets (and f-strings), the (line, column) of where they end
 
     def __repr__(self):
         return "Token({t!r}, {i!r})".format(t=self.text, i=self.items) if self.items is not None else repr(self.text)
+
+    def end_position(self):
+        """The (line, column) of the end of the token."""
+        if self.end is not None:
+            return self.end
+        newlines = self.text.count("\n")
+        if newlines:
+            return self.line + newlines, len(self.text) - self.text.rfind("\n") - 1
+        return self.line, self.col + len(self.text)
 
     def is_name(self, *texts):
         return self.kind == NAME and not self.escaped and self.text in texts
@@ -173,6 +183,8 @@ class Reader(object):
         self.field_open = False  # whether the last field of an f-string that was read ended before its closing bracket
         self.custom_ops = set()
         self.token_regex = _plain_token_regex
+        self.top = None  # the Statement with everything that's been read in it
+        self.comments = []  # the (line, column, text) of each comment
 
     def newlines(self, start, end):
         """Keep track of the line number when moving from start to end."""
@@ -183,7 +195,9 @@ class Reader(object):
 
     def statements(self):
         """Get the top-level Statements."""
-        top = Statement(-1, [])
+        if self.top is not None:
+            return self.top.children
+        self.top = top = Statement(-1, [])
         stack = [top]
         size = len(self.text)
         while self.pos < size:
@@ -238,6 +252,8 @@ class Reader(object):
                     m, kind = op, "op"
             self.pos = m.end()
             if kind == "comment":
+                if text[start] == "#":
+                    self.comments.append((self.line, start - self.line_start, text[start:self.pos]))
                 self.newlines(start, self.pos)
                 continue
             if kind == "newline":
@@ -270,6 +286,7 @@ class Reader(object):
                     items.append(Token(CUSTOM_OP, token_text, line, col))
             elif token_text in _CLOSERS:
                 items.append(Token(GROUP, token_text, line, col, self.read_items(_CLOSERS[token_text])))
+                items[-1].end = (self.line, self.pos - self.line_start)
                 if self.unclosed:
                     return items
             elif token_text in ")]}":
@@ -320,14 +337,15 @@ class Reader(object):
                     break
             else:
                 self.pos += 1
-        return Token(GROUP, "f", line, col, items)
+        return Token(GROUP, "f", line, col, items, end=(self.line, self.pos - self.line_start))
 
     def read_field(self, items):
         """Read a {field} of an f-string into items, as brackets."""
         line, col = self.line, self.pos - self.line_start
         self.pos += 1
         field_items = self.read_items("}", field=True)
-        items.append(Token(GROUP, "{f", line, col, field_items))
+        field = Token(GROUP, "{f", line, col, field_items, end=(self.line, self.pos - self.line_start))
+        items.append(field)
         field_open, self.field_open = self.field_open, False
         if self.unclosed or not field_open:
             return
@@ -347,6 +365,7 @@ class Reader(object):
                 return
             self.pos += 1
             if c == "}":
+                field.end = (self.line, self.pos - self.line_start)
                 return
 
 
@@ -431,7 +450,7 @@ class Binding(object):
     __slots__ = (
         "name", "kind", "line", "col", "scope", "suite", "inner", "module", "imported", "bases", "annotation", "value",
         "adds", "is_overload", "is_accessor", "is_async", "is_first_param", "decorators", "params", "case_params", "pattern_class", "field_of", "bound_at",
-        "index", "iterates", "is_context", "function", "stars", "declared",
+        "index", "iterates", "is_context", "function", "stars", "declared", "has_patterns", "signatures", "header_end",
     )
 
     def __init__(self, name, kind, line, col, scope, suite):
@@ -465,6 +484,9 @@ class Binding(object):
         self.function = None  # for attributes, the name of the method that they're assigned to in
         self.stars = ""  # for parameters, the * or ** before it
         self.declared = ()  # for parameters of a case def's cases, (items, scope) of the type that each type line gives them
+        self.has_patterns = False  # for data types, whether what's in its parentheses are patterns (as in match data)
+        self.signatures = 0  # for case defs, how many type lines there are
+        self.header_end = None  # for functions, the (line, col) of the end of what comes before the : or =
 
     def __repr__(self):
         return "Binding({n!r}, {k!r}, {l}, {c})".format(n=self.name, k=self.kind, l=self.line, c=self.col)
@@ -553,14 +575,16 @@ def header_end(items, start, texts=(":",)):
 class FileScopes(object):
     """The names in a Coconut (or Python) file, and what they refer to."""
 
-    def __init__(self, text):
+    def __init__(self, text, reader=None):
         self.uses = {}  # line -> [Use]
         self.module = Scope("module")
         self.classes = []  # the Bindings of all of the classes in the file
         self.class_members = None  # (made by members)
         self.all_strings = []  # the strings in __all__
         self.custom_ops = set()
-        reader = Reader(text)
+        self.is_checking = False  # whether what's being gone through is a pattern that checks attributes rather than assigning to them
+        if reader is None:
+            reader = Reader(text)
         self.custom_ops = reader.custom_ops
         self.suite = self.module.suite
         self.block(reader.statements(), self.module, self.module)
@@ -856,7 +880,7 @@ class FileScopes(object):
             self.expr(value, scope)
             outer_suite = self.suite
             self.suite = Suite(outer_suite)
-            for binding in self.pattern(pattern_items, bind, scope):
+            for binding in self.checking_pattern(pattern_items, bind, scope):
                 binding.value = (value, scope)
             self.expr(guard, scope)
             if items[end + 1:]:
@@ -896,7 +920,7 @@ class FileScopes(object):
                     end = len(items)
                 outer_suite = self.suite
                 self.suite = Suite(outer_suite, group)
-                for binding in self.pattern(items[1:end], bind, scope, guard=True):
+                for binding in self.checking_pattern(items[1:end], bind, scope, guard=True):
                     binding.value = (value, scope)
                 guard_index = find_name(items[1:end], ("if",))
                 self.suite.narrowed.update(narrowing(value + [Token(NAME, "matches", 0, 0)] + items[1:end][:guard_index], scope))
@@ -1215,6 +1239,7 @@ class FileScopes(object):
         binding.decorators = tuple(decorators)
         binding.adds = "addpattern" in modifiers
         binding.is_async = "async" in modifiers
+        binding.header_end = items[end - 1].end_position()
         for decorator in decorators:
             last = decorator[-1] if decorator else None
             if decorator and decorator[0].is_name("addpattern"):
@@ -1288,6 +1313,7 @@ class FileScopes(object):
             is_type = items[0].is_name("type")
             params = self.params(items[1].items, case_scope, type_scope, is_method=is_method, patterns=not is_type, declared=declared)
             if is_type:
+                binding.signatures += 1
                 for i, part in enumerate(self.positional_params(items[1].items)):
                     if i == len(declared):
                         declared.append([])
@@ -1361,7 +1387,11 @@ class FileScopes(object):
                 pass
             else:
                 patterns = True
-                bound = self.pattern(before, scope, scope, kind=bind_kind, visible=visible)
+                bound = self.checking_pattern(before, scope, scope, kind=bind_kind, visible=visible)
+                if positional:
+                    for binding in bound:
+                        if binding.pattern_class is None and binding.field_of is None:
+                            binding.declared = next((types for types, param in zip(declared, positional) if param[0] is before[0]), ())
             found += bound
             if default:
                 self.expr(default, earlier if patterns else outer)
@@ -1426,8 +1456,19 @@ class FileScopes(object):
                 outer_suite = self.suite
                 self.suite = inner.suite
                 binding.params = self.params(items[i].items, inner, type_scope, patterns=class_index == 1, bind_kind=FIELD, visible=False)
+                binding.has_patterns = items[0].is_name("match") or any(
+                    len(part) > 1 and not part[1].is_op(":", "=") or part[0].kind != NAME
+                    for part in (skip_final(part[1:] if part[0].is_op("*") else part) for part in self.split_params(items[i].items) if part) if part
+                )
                 self.suite = outer_suite
-                for field in binding.params:
+                fields = binding.params
+                if binding.has_patterns:
+                    # (everything that its patterns bind is a field)
+                    fields = [
+                        use.info for line in range(items[i].line, items[i].end_position()[0] + 1) for use in self.uses.get(line, ())
+                        if use.kind == BIND and use.info.kind == FIELD and use.info.scope is inner
+                    ]
+                for field in fields:
                     inner.bindings.setdefault(field.name, []).insert(0, field)
             else:
                 self.arguments(items[i], [name], type_scope)
@@ -1514,6 +1555,13 @@ class FileScopes(object):
             self.expr(guard_items, scope)
         return whole
 
+    def checking_pattern(self, *args, **kwargs):
+        """Go through a pattern that isn't what's on the left of an = (so that attributes in it are values to check for)."""
+        was_checking, self.is_checking = self.is_checking, True
+        found = self.pattern(*args, **kwargs)
+        self.is_checking = was_checking
+        return found
+
     def pattern_part(self, items, bind, scope, kind, visible):
         """Go through a pattern without any commas (outside of brackets)."""
         whole = []
@@ -1521,8 +1569,12 @@ class FileScopes(object):
         i = 0
         size = len(items)
         last_class = None
+        viewed = None  # how much of whole there was before a view pattern (which matches with the result of a function)
         while i < size:
             item = items[i]
+            if viewed is not None and item.is_name("and", "or"):
+                del whole[viewed:]
+                viewed = None
             # <function> -> <pattern>
             arrow = None
             for j in range(i, size):
@@ -1535,6 +1587,7 @@ class FileScopes(object):
                 self.expr(items[i:arrow], scope)
                 i = arrow + 1
                 last_class = None
+                viewed = len(whole)
                 continue
             if item.kind == OP:
                 if item.text in ("==", "\u2261") or item.text == "`":
@@ -1547,7 +1600,7 @@ class FileScopes(object):
                     while end < size and not (items[end].is_name("and", "or", "as", "if") or items[end].is_op("|", "`")):
                         end += 1
                     self.expr(items[start:end], scope)
-                    if item.text == "`" and whole and start - 2 > i and items[start - 2].is_name("isinstance"):
+                    if item.text == "`" and whole and start - 2 > i > 0 and items[start - 2].is_name("isinstance") and items[i - 1].kind == NAME:
                         whole[-1].pattern_class = (items[start:end], scope)
                     i = max(end, i + 1)
                     continue
@@ -1613,7 +1666,10 @@ class FileScopes(object):
                         if not parts_of_split or find_op(items, ("`",)) is not None:
                             whole.append(binding)
                 elif item.kind == GROUP:
-                    whole += self.pattern_group(item, bind, scope, kind, visible)
+                    bound = self.pattern_group(item, bind, scope, kind, visible)
+                    # (in [a, b] + rest, a is still the first item)
+                    if not parts_of_split or not i or find_op(items, ("`",)) is not None:
+                        whole += bound
             elif items[end - 1].is_group("("):
                 # <class>(<patterns>)
                 self.expr(items[i:end - 1], scope)
@@ -1634,7 +1690,7 @@ class FileScopes(object):
                     base = items[i:end - 2]
                     binding = Binding(attribute.text, VARIABLE, attribute.line, attribute.col, scope, self.suite)
                     use = self.use(attribute, ATTR, scope, base)
-                    if len(base) == 1 and self.is_owner(base[0].text, scope):
+                    if len(base) == 1 and not self.is_checking and self.is_owner(base[0].text, scope):
                         use.kind = BIND
                         use.info = binding
                         self.assign_attribute(base, binding, scope)
@@ -1645,6 +1701,8 @@ class FileScopes(object):
                 # <object>[<index>]
                 self.expr(items[i:end], scope)
             i = end
+        if viewed is not None:
+            del whole[viewed:]
         return whole
 
     def is_owner(self, name, scope):
@@ -1669,7 +1727,11 @@ class FileScopes(object):
         elif group.text == "(" and any(len(part) > 1 and part[0].kind == NAME and part[1].is_op("=") for part in split_at(group.items, ",")):
             self.class_pattern(group, None, bind, scope, kind, visible)
         elif group.text in "([":
-            self.pattern(group.items, bind, scope, kind=kind, visible=visible)
+            bound = self.pattern(group.items, bind, scope, kind=kind, visible=visible)
+            if group.text == "[" and find_op(group.items, (",",)) is None:
+                for binding in bound:
+                    binding.index = (0,) + binding.index
+            return bound
         else:
             self.expr([group], scope)
         return []
@@ -2111,6 +2173,14 @@ def narrowing(condition, scope):
     return found
 
 
+def last_line(statement):
+    """The last line that a statement, or anything under it, is on."""
+    while statement.children:
+        statement = statement.children[-1]
+    line, col = max(item.end_position() for item in statement.items)
+    return line - 1 if col == 0 else line
+
+
 def last_position(items):
     """The position of the last thing in items."""
     while items and items[-1].items:
@@ -2123,6 +2193,8 @@ def offset_tokens(tokens, line, col):
     for token in tokens:
         token.line += line
         token.col += col
+        if token.end is not None:
+            token.end = (token.end[0] + line, token.end[1] + col)
         if token.items:
             offset_tokens(token.items, line, col)
 

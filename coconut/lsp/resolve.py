@@ -150,6 +150,13 @@ _KEYWORD_ARG = r"[(,](?:\s|\\|\#[^\n]*\n)*{name}\s*=(?![=>])"
 
 _star_import_regex = re.compile(r"\bimport\s*\(?\s*\*")
 _alias_regex = re.compile(r"(?<=\s)as\s+(\w+)", re.U)
+# imports at the start of a line
+_import_regex = re.compile(
+    r"^(?:from[ \t]+(?P<module>\.*[ \t]*[\w.]*)[ \t]+import[ \t]*(?:\((?P<group>[^)]*)\)|(?P<names>[^\n(]*))|import[ \t]+(?P<modules>[^\n]*))",
+    re.M | re.U,
+)
+_imported_regex = re.compile(r"([\w.]+)(?:\s+as\s+(\w+))?\s*\Z", re.U)
+_comment_regex = re.compile(r"#[^\n]*")
 _word_regex = re.compile(r"\w+", re.U)
 _from_package_regex = re.compile(r"\b(?:from|import)\s+\.+\s*(?:import|as)\b")
 
@@ -161,6 +168,19 @@ def read_text(path):
             return f.read()
     except (OSError, IOError, UnicodeDecodeError):
         return None
+
+
+def imports_in(text):
+    """What's imported at the start of a line in some code, as (module, name, alias)s."""
+    found = []
+    for m in _import_regex.finditer(text):
+        names = m.group("group") or m.group("names") or m.group("modules") or ""
+        for part in _comment_regex.sub("", names).split(";")[0].split(","):
+            imported = _imported_regex.match(part.strip())
+            if imported is not None:
+                name, alias = imported.groups()
+                found.append((name, None, alias) if m.group("module") is None else (m.group("module").replace(" ", ""), name, alias))
+    return found
 
 
 # -----------------------------------------------------------------------------------------------------------------------
@@ -186,6 +206,8 @@ class Files(object):
         self.has_all = True  # whether that's all of them, rather than only MAX_FILES
         self.compiled = {}  # path -> (stamp, whether it's Python that was compiled by Coconut)
         self.aliases = {}  # path -> (text, the pairs of names in it that have an as between them)
+        self.imports = {}  # path -> (text, what it imports)
+        self.last_read = None  # the Reader of the last open document that was read
         self.lock = threading.RLock()
 
     @staticmethod
@@ -242,11 +264,23 @@ class Files(object):
             text = self.text(path)
             if text is None:
                 return None
-            cached = (stamp, FileScopes(text))
+            cached = (stamp, FileScopes(text, self.reader(text) if opened is not None else None))
         self.scopes[path] = cached
         while len(self.scopes) > MAX_CACHED_FILES:
             self.scopes.popitem(last=False)
         return cached[1]
+
+    def reader(self, text):
+        """A Reader of the text of an open document."""
+        with self.lock:
+            if self.last_read is None or self.last_read.text != text:
+                self.last_read = Reader(text)
+            return self.last_read
+
+    def statements(self, path):
+        """The Statements in an open document."""
+        with self.lock:
+            return self.reader(self.text(path) or "").statements()
 
     def with_text(self, path, text):
         """The same files, but with the file at path having the given text."""
@@ -267,6 +301,14 @@ class Files(object):
                 if before and before[-1] != m.group(1):
                     pairs.add((before[-1], m.group(1)))
             cached = self.aliases[path] = (text, sorted(pairs))
+        return cached[1]
+
+    def imports_in(self, path):
+        """What a file imports at the start of a line, as (module, name, alias)s."""
+        text = self.text(path)
+        cached = self.imports.get(path)
+        if cached is None or cached[0] is not text:
+            cached = self.imports[path] = (text, imports_in(text or ""))
         return cached[1]
 
     def is_compiled(self, path):
@@ -632,12 +674,12 @@ class Resolver(object):
             if binding.imported is None:
                 return self.module(binding.module, path) or [found]
             source = self.modules.find(binding.module, path)
-            separator = "" if binding.module.endswith(".") else "."
-            submodule = self.modules.find(binding.module + separator + binding.imported, path)
             if source is not None:
                 results = self.exported(source, binding.imported)
                 if results:
                     return results
+            separator = "" if binding.module.endswith(".") else "."
+            submodule = self.modules.find(binding.module + separator + binding.imported, path)
             if submodule is not None:
                 return [Found(submodule, None)]
             if source is None and not binding.module.startswith("."):
@@ -1764,6 +1806,11 @@ _python_builtins = frozenset(name for name in dir(_builtins) if not name.startsw
 
 # where the built-ins that Coconut backports come from on Pythons that don't have them
 _BACKPORTED_BUILTINS = {"ExceptionGroup": "exceptiongroup", "BaseExceptionGroup": "exceptiongroup"}
+
+
+def is_builtin_type(name):
+    """Whether a name is that of one of Python's built-in types."""
+    return isinstance(getattr(_builtins, name, None), type)
 
 
 def is_property(decorator):

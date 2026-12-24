@@ -36,6 +36,7 @@ if sys.version_info < (3, 8):
 import importlib.machinery  # noqa: E402
 import importlib.util  # noqa: E402
 import queue  # noqa: E402
+from pathlib import Path  # noqa: E402
 
 from coconut.lsp import docs  # noqa: E402
 from coconut.lsp.cli import Engine  # noqa: E402
@@ -63,7 +64,8 @@ else:
 
 class LspClient(object):
 
-    def __init__(self, root, init_options=None, cmd=None, cwd=None, env=None):
+    def __init__(self, root, init_options=None, cmd=None, cwd=None, env=None, capabilities=None):
+        self.requested = queue.Queue()  # the methods of the requests that the server has made
         self.proc = subprocess.Popen(
             cmd or SERVER_CMD,
             cwd=cwd,
@@ -88,7 +90,7 @@ class LspClient(object):
             "processId": os.getpid(),
             "rootUri": self.uri(root),
             "workspaceFolders": [{"uri": self.uri(root), "name": "root"}],
-            "capabilities": {},
+            "capabilities": capabilities or {},
             "initializationOptions": init_options or {},
         })
         self.notify("initialized", {})
@@ -124,6 +126,7 @@ class LspClient(object):
             elif "id" in msg:
                 # server -> client request: answer with null
                 self._send({"jsonrpc": "2.0", "id": msg["id"], "result": None})
+                self.requested.put(msg["method"])
             else:
                 self.notifications.put(msg)
 
@@ -329,6 +332,426 @@ def test_lint_diagnostics(client, project):
             "textDocument": td(uri), "range": noqa[0]["range"], "context": {"diagnostics": [noqa[0]]},
         })
         assert any(a["title"] == "Suppress with # NOQA" for a in actions)
+
+
+def text_edits(edits):
+    """(start line, start column, end line, end column, new text)s as LSP edits."""
+    return [{"range": rng(*edit[:4]), "newText": edit[4]} for edit in edits]
+
+
+SHAPES = """from dataclasses import dataclass
+from enum import Enum
+
+union Shape:
+    data Circle(radius: float)
+    data Rect(width: float, height: float)
+    data Poly(*points)
+
+match data Pair([a, b], int(c))
+
+union Tree[T]:
+    data Leaf(value: T)
+    data Node(left: Tree[T], right: Tree[T])
+    data Empty()
+
+class Color(Enum):
+    RED = 1
+    GREEN = 2
+
+type Token = Leaf[int] | Pair | None
+"""
+
+# (code after SHAPES, what each action is called, and what the cases that they add are, each going at the ¦ in the code)
+MISSING_CASES = (
+    # match statements, whose new cases are like the others
+    ("""def area(shape: Shape) -> float:
+    match shape:
+        case Circle(r):
+            return 3 * r
+        case Rect(0, _):
+            return 0
+¦    return 1
+""", "Add the missing cases Rect(width, height) and Poly(*points)", """        case Rect(width, height):
+            raise NotImplementedError
+        case Poly(*points):
+            raise NotImplementedError
+"""),
+    ("""def name(tree):
+    match tree:
+        case Leaf(_): return "leaf"
+
+        case Node(_, _): return "node"
+            # (with a comment)
+¦
+
+x = 1
+""", "Add the missing case Empty()", """
+        case Empty(): raise NotImplementedError
+"""),
+    # match expressions
+    ("""def name(tree: Tree[int]) = match tree:
+    case Leaf(0) = "zero"
+    case Node(Leaf(_), right) = "node"
+    case Empty() = "empty"
+¦""", "Add the missing cases Leaf(value), Node(Node(left, right), right2) and Node(Empty(), right)", """    case Leaf(value) = (raise)(NotImplementedError())
+    case Node(Node(left, right), right2) = (raise)(NotImplementedError())
+    case Node(Empty(), right) = (raise)(NotImplementedError())
+"""),
+    # case defs (which need a \\ to use the names of built-ins)
+    ("""case def push:
+    type(\\open: Tree[int], id: int) -> int
+    case(Leaf(\\input), _) = \\input
+¦""", "Add the missing case(Node(left, right), \\id) and case(Empty(), \\id)", """    case(Node(left, right), \\id) = (raise)(NotImplementedError())
+    case(Empty(), \\id) = (raise)(NotImplementedError())
+"""),
+    ("""case def scale:
+    type(shape: Shape, by: float) -> Shape
+    case(Circle(r), by) = Circle(r * by)
+    case(Rect(w, h), by) =
+        Rect(w * by, h * by)
+¦
+x = 1
+""", "Add the missing case(Poly(*points), by)", """    case(Poly(*points), by) =
+        (raise)(NotImplementedError())
+"""),
+    ("""class Painter:
+    async case def name:
+        type(self, shape: Shape) -> str
+        case(self, Circle(_)) = "circle"
+        case(self, Rect(_, _)) = "rect"
+¦
+    async def color(self, color: Color) -> str = match color:
+        case Color.RED = "red"
+        case Color.GREEN =
+            "green"
+""", "Add the missing case(self, Poly(*points))", """        case(self, Poly(*points)) = (raise)(NotImplementedError())
+"""),
+    ("""class Painter:
+    async def color(self, color: Color) -> str = match color:
+        case Color.RED =
+            red = "red"
+            red
+¦""", "Add the missing case Color.GREEN", """        case Color.GREEN =
+            (raise)(NotImplementedError())
+"""),
+    ("""class Painter:
+    case def paint:
+        type(self, color: Color, shape: Shape?) -> None
+
+        case(self, Color.RED, Circle(r)):
+            print(r)
+
+        case(self, Color.GREEN, _):
+            pass
+¦""", "Add the missing case(self, Color.RED, Rect(width, height)), case(self, Color.RED, Poly(*points)) and case(self, Color.RED, None)", """
+        case(self, Color.RED, Rect(width, height)):
+            raise NotImplementedError
+
+        case(self, Color.RED, Poly(*points)):
+            raise NotImplementedError
+
+        case(self, Color.RED, None):
+            raise NotImplementedError
+"""),
+    # (without a type, only what the cases have in common says what it is)
+    ("""case def is_red:
+    case(Color.RED) = True
+¦""", "Add the missing case(Color.GREEN)", """    case(Color.GREEN) = (raise)(NotImplementedError())
+"""),
+    # type aliases, and data types with patterns
+    ("""def describe(token: Token):
+    match token:
+        case Leaf(n): print(n)
+¦""", "Add the missing cases Pair(a, b, c) and None", """        case Pair(a, b, c): raise NotImplementedError
+        case None: raise NotImplementedError
+"""),
+    # several things at once, and a last case that's only there for type checkers
+    ("""from typing import Literal, assert_never
+
+def both(left: Literal["a", "b"], right: bool):
+    match left, right:
+        case 'a', True:
+            print(1)
+        case 'b', _:
+            print(2)
+¦        case unreachable:
+            assert_never(unreachable)
+""", "Add the missing case 'a', False", """        case 'a', False:
+            raise NotImplementedError
+"""),
+    # names that something else uses aren't bound
+    ("""def area(shape: Shape, width: int):
+    match shape:
+        case Circle(_) | Poly(*_):
+            pass
+¦    print(width)
+""", "Add the missing case Rect(width2, height)", """        case Rect(width2, height):
+            raise NotImplementedError
+"""),
+    # nothing is missing, or it can't be known
+    ("""def area(shape: Shape):
+    match shape:
+        case Circle(_) | Poly(*_):
+            pass
+        case Rect(_, _):
+            pass
+""", None, None),
+    ("""def area(shape: Shape):
+    match shape:
+        case Circle(_):
+            pass
+        case other if other:
+            pass
+        case _:
+            pass
+""", None, None),
+    ("""def area(shape):
+    match shape:
+        case Circle(_):
+            pass
+    else:
+        pass
+""", None, None),
+    ("""def area(shape: Shape):
+    if shape `isinstance` Circle:
+        return 1
+    match shape:
+        case Rect(_, _):
+            return 2
+        case Poly(_, *_) | Poly():
+            return 3
+""", None, None),
+    ("""def first(xs):
+    match xs:
+        case [x, *_]:
+            return x
+""", None, None),
+    ("""def first(value: Shape | list[int], unknown: Missing):
+    match value:
+        case Circle(_) | Poly(*_) | Rect(_, _) | list():
+            return value
+    match unknown:
+        case 1:
+            return value
+""", None, None),
+)
+
+
+@pytest.mark.parametrize("code,title,added", MISSING_CASES)
+def test_missing_cases(tmp_path, code, title, added):
+    path = str(tmp_path / "shapes.coco")
+    text = SHAPES + "\n" + code.replace("¦", "")
+    found = Analyzer(path, text, workspace_roots=[str(tmp_path)]).missing_cases()
+    if title is None:
+        assert found == []
+        return
+    (found_title, _, edits), = found
+    assert found_title == title
+    fixed = apply_edits(text, text_edits(edits))
+    assert fixed == SHAPES + "\n" + code.replace("¦", added)
+    # the result compiles, and nothing's missing from it
+    assert compile_coconut(fixed)["compiled"] is not None
+    assert Analyzer(path, fixed, workspace_roots=[str(tmp_path)]).missing_cases() == []
+
+
+def test_missing_case_actions(client, project):
+    write_files(Path(project), {
+        "geometry/__init__.coco": "", "geometry/shapes.coco": SHAPES, "geometry/colors.coco": "from geometry.shapes import Color as Colour\n",
+    })
+    text = """from geometry.shapes import Circle, Shape
+from geometry.colors import Colour
+import geometry.shapes as shapes
+
+def area(😀: Shape) -> float:
+    match 😀:
+        case Circle(r):
+            return 3 * r
+
+case def is_red:
+    type(color: Colour) -> bool
+    case(Colour.RED) = True
+
+def size(tree: shapes.Tree) = match tree:
+    case shapes.Leaf(_) = 1
+    case shapes.Node(l, r) = size(l) + size(r)""".replace("😀", "shape")
+    uri = client.open(os.path.join(project, "imported_shapes.coco"), text)
+
+    def actions(line, diagnostics=(), **context):
+        found = client.request("textDocument/codeAction", {
+            "textDocument": td(uri), "range": rng(line, 4, line, 4), "context": dict(context, diagnostics=list(diagnostics)),
+        })
+        return [action for action in found if action["title"].startswith("Add the missing")]
+
+    assert "refactor.rewrite" in client.init_result["capabilities"]["codeActionProvider"]["codeActionKinds"]
+    # (from the first line of the block or of one of its cases, but not from what's in them, and importing what isn't yet)
+    for line in (5, 6):
+        action, = actions(line)
+        assert action["title"] == "Add the missing cases Rect(width, height) and Poly(*points)" and action["kind"] == "refactor.rewrite"
+        assert apply_edits(text, action["edit"]["changes"][uri]) == text.replace("import Circle, Shape", "import Circle, Poly, Rect, Shape").replace("return 3 * r\n", """return 3 * r
+        case Rect(width, height):
+            raise NotImplementedError
+        case Poly(*points):
+            raise NotImplementedError
+""")
+    assert actions(4) == actions(7) == []
+    action, = actions(10)
+    assert apply_edits(text, action["edit"]["changes"][uri]) == text.replace("= True\n", "= True\n    case(Colour.GREEN) = (raise)(NotImplementedError())\n")
+    # (at the end of a file, without a newline)
+    action, = actions(13)
+    assert apply_edits(text, action["edit"]["changes"][uri]) == text + "\n    case shapes.Empty() = (raise)(NotImplementedError())"
+    # it's a quick fix if a type checker says that they're missing
+    diagnostic = {"range": rng(5, 4, 5, 9), "severity": 1, "source": "pyright", "message": "not every union variant is handled (unhandled: Poly | Rect)"}
+    action, = actions(5, [diagnostic])
+    assert action["kind"] == "quickfix" and action["diagnostics"] == [diagnostic]
+    assert actions(5, only=["source.organizeImports"]) == actions(5, only=["quickfix"]) == []
+    assert len(actions(5, only=["refactor"])) == len(actions(5, [diagnostic], only=["quickfix"])) == 1
+
+
+IMPORTABLE = {
+    "app/__init__.coco": "",
+    "app/models/__init__.coco": "from app.models.users import User\n",
+    "app/models/users.coco": "import typing as T\n\ndata User(name: str)\n\ndef load_user(name: T.Any) = User(name)\n\ndef _hidden() = 1\n\nx = 1\n\nMAX_USERS = 10\n",
+    "app/views.coco": "import typing as T\nfrom app.models import User\nimport app.config as cfg\n\ndef view(user: User) -> T.Any = cfg.NAME\n",
+    "app/config.py": "import typing as T\n\nNAME: T.Any = 'app'\n",
+    "app/tests/test_users.coco": "from app.models.users import User as TestUser\n\ndef load_users() = [TestUser('a')]\n",
+    "tools.coco": "def helper() = 1\n",
+}
+
+# (code, where in it something isn't defined, and what's offered for it)
+IMPORTS_FOUND = (
+    ("x = json.dumps(1)\n", "json", ["import json"]),
+    ("x = json.no_such_function(1)\n", "json", []),
+    ("x = os.path.join('a', 'b')\n", "os", ["import os"]),
+    ("x = xml.etree.ElementTree.parse('a')\n", "xml", ["import xml.etree.ElementTree"]),
+    ("x = concurrent.futures.wait([])\n", "concurrent", ["import concurrent.futures"]),
+    ("x = json\n", "json", []),
+    ("x = this.that\n", "this", []),
+    ("x = Path('a')\n", "Path", ["from pathlib import Path"]),
+    ("x: OrderedDict = dict()\n", "OrderedDict", ["from collections import OrderedDict"]),
+    # (from the workspace, the same way that its other files do it, or else from where it's defined)
+    ("def f(x: T.Any) = x\n", "T", ["import typing as T"]),
+    ("x = User('a')\n", "User", ["from app.models import User", "from app.models.users import User"]),
+    ("x = load_user('a')\n", "load_user", ["from app.models.users import load_user"]),
+    ("x = MAX_USERS\n", "MAX_USERS", ["from app.models.users import MAX_USERS"]),
+    ("x = cfg.NAME\n", "cfg", ["import app.config as cfg"]),
+    ("x = tools.helper()\n", "tools", ["import tools"]),
+    ("x = tools.no_such_function()\n", "tools", []),
+    ("x = users.load_user('a')\n", "users", ["from app.models import users"]),
+    # (but not things that are private, only in tests, or variables that something else probably just has the same name as)
+    ("y = x + 1\n", "x", []),
+    ("y = _hidden()\n", "_hidden", []),
+    ("y = load_users()\n", "load_users", []),
+    ("y = no_such_name()\n", "no_such_name", []),
+)
+
+
+def import_code(edits):
+    """What a single edit that adds an import to a file without any adds."""
+    (_, _, _, _, code), = edits
+    return code.strip()
+
+
+def test_missing_cases_command(tmp_path, monkeypatch, capsys):
+    monkeypatch.chdir(tmp_path)
+    write_files(tmp_path, {"shapes.coco": SHAPES, "area.coco": """from shapes import *
+
+def area(shape: Shape) -> float:
+    match shape:
+        case Circle(r):
+            return 3 * r
+        case Poly(*_):
+            return 0
+"""})
+    code = "        case Rect(width, height):\n            raise NotImplementedError\n"
+    expected = "area.coco:4:5: missing case Rect(width, height) (to add before line 9)\n" + code
+    from coconut.lsp.cli import main
+    from coconut.lsp.mcp import McpServer
+    assert main(["missing-cases", "."]) == 0
+    assert capsys.readouterr().out == os.path.join(".", expected)
+    assert main(["missing-cases", "area.coco", "--json"]) == 0
+    assert json.loads(capsys.readouterr().out) == [
+        {"file": "area.coco", "line": 4, "column": 5, "message": "missing case Rect(width, height)", "edits": [{"line": 9, "column": 1, "text": code}]},
+    ]
+    server = McpServer()
+    assert server.call_tool("coconut_missing_cases", {"path": str(tmp_path)}) == {"content": [{"type": "text", "text": expected}], "isError": False}
+    assert "shapes.coco: " not in server.call_tool("coconut_missing_cases", {"path": str(tmp_path / "shapes.coco")})["content"][0]["text"]
+
+
+def test_find_imports(tmp_path):
+    write_files(tmp_path, IMPORTABLE)
+    for code, name, expected in IMPORTS_FOUND:
+        path = str(tmp_path / "main.coco")
+        found = Analyzer(path, code, workspace_roots=[str(tmp_path)]).imports_for(0, code.index(name), name)
+        assert [import_code(edits) for _, edits in found] == expected, (code, found)
+    # inside of a package that uses relative imports, so do the new ones
+    code = "from .models import users\nfrom . import config\n\nx = load_user('a')\ny = User('a')\n"
+    analyzer = Analyzer(str(tmp_path / "app" / "main.coco"), code, workspace_roots=[str(tmp_path)])
+    (title, edits), = analyzer.imports_for(3, 4, "load_user")
+    assert title == "Import 'load_user' from '.models.users'"
+    assert apply_edits(code, text_edits(edits)) == code.replace("import config\n", "import config\nfrom .models.users import load_user\n")
+    (title, edits), _ = analyzer.imports_for(4, 4, "User")
+    assert title == "Import 'User' from '.models'"
+    assert apply_edits(code, text_edits(edits)) == code.replace("import users\n", "import users, User\n")
+
+
+# (code, what to import, and the code after importing it)
+IMPORTS_ADDED = (
+    ("x = 1\n", ("json", None, None), "import json\n\nx = 1\n"),
+    ("", ("json", None, None), "import json\n"),
+    # after what has to come first
+    ("#!/usr/bin/env coconut-run\n# -*- coding: utf-8 -*-\nx = 1\n", ("json", None, None), "#!/usr/bin/env coconut-run\n# -*- coding: utf-8 -*-\n\nimport json\n\nx = 1\n"),
+    ("# what x is\nx = 1\n", ("json", None, None), "import json\n\n# what x is\nx = 1\n"),
+    ('"""\nDocs.\n"""\n\nx = 1\n', ("json", None, None), '"""\nDocs.\n"""\n\nimport json\n\nx = 1\n'),
+    ('"""Docs."""\nx = 1\n', ("json", None, None), '"""Docs."""\n\nimport json\n\nx = 1\n'),
+    ("from __future__ import annotations\n\nx = 1\n", ("json", None, None), "from __future__ import annotations\n\nimport json\n\nx = 1\n"),
+    # with the others like it, in the same order
+    ("import abc\nimport sys\n\nx = 1\n", ("json", None, None), "import abc\nimport json\nimport sys\n\nx = 1\n"),
+    ("import sys\nimport abc\n\nx = 1\n", ("json", None, None), "import sys\nimport abc\nimport json\n\nx = 1\n"),
+    ("import os\nfrom abc import ABC\n\nx = 1\n", ("json", None, None), "import json\nimport os\nfrom abc import ABC\n\nx = 1\n"),
+    ("import requests\n\nfrom app.models import User\n", ("json", None, None), "import json\n\nimport requests\n\nfrom app.models import User\n"),
+    ("import json\n\nimport requests\n", ("app.config", None, "cfg"), "import json\n\nimport requests\n\nimport app.config as cfg\n"),
+    ("import os  # for paths\n\ntry:\n    import fast\nexcept ImportError:\n    fast = None\n\nimport sys\n\nx = 1\nimport abc\n", ("typing", None, "T"),
+     "import os  # for paths\n\ntry:\n    import fast\nexcept ImportError:\n    fast = None\n\nimport sys\nimport typing as T\n\nx = 1\nimport abc\n"),
+    # to the same import if there's one
+    ("from os import getcwd, remove\n", ("os", "listdir", None), "from os import getcwd, listdir, remove\n"),
+    ("from os import remove, getcwd  # both\n", ("os", "listdir", None), "from os import remove, getcwd, listdir  # both\n"),
+    ("from os import remove\n", ("os", "listdir", "ls"), "from os import remove, listdir as ls\n"),
+    ("from os import listdir\n", ("os", "listdir", None), None),
+    ("from os import *\n", ("os", "listdir", None), "from os import *\nfrom os import listdir\n"),
+    ("from os import (\n    getcwd,\n    remove,\n)\n", ("os", "listdir", None), "from os import (\n    getcwd,\n    listdir,\n    remove,\n)\n"),
+    ("from os import (\n    getcwd,\n    remove,  # (a file)\n)\n", ("os", "stat", None), "from os import (\n    getcwd,\n    remove,  # (a file)\n    stat,\n)\n"),
+    ("from os import (\n    getcwd,\n    remove\n)\n", ("os", "stat", None), "from os import (\n    getcwd,\n    remove,\n    stat\n)\n"),
+    ("from ops import operator <+>, x\n", ("ops", "y", None), "from ops import operator <+>, x, y\n"),
+)
+
+
+def test_add_imports(tmp_path):
+    write_files(tmp_path, IMPORTABLE)
+    from coconut.lsp.imports import ImportFinder
+    for code, item, expected in IMPORTS_ADDED:
+        path = str(tmp_path / "main.coco")
+        edits = ImportFinder(Analyzer(path, code, workspace_roots=[str(tmp_path)]).resolver(), path).adder().add(*item)
+        assert (apply_edits(code, text_edits(edits)) if edits is not None else None) == expected
+
+
+def test_import_actions(client, project):
+    text = "import sys  # NOQA\n\nemoji, x = '😀', json.dumps(1)\ndouble_it = double\n"
+    uri = client.open(os.path.join(project, "undefined.coco"), text)
+    diags = [diag for diag in client.diagnostics(uri) if "undefined name" in diag["message"]]
+    for name, title, expected in (
+        ("json", "Import 'json'", "import json\n" + text),
+        ("double", "Import 'double' from 'helpers'", text.replace("# NOQA\n", "# NOQA\n\nfrom helpers import double\n")),
+    ):
+        diag = [diag for diag in diags if "'" + name + "'" in diag["message"]][0]
+        actions = client.request("textDocument/codeAction", {"textDocument": td(uri), "range": diag["range"], "context": {"diagnostics": [diag]}})
+        action, = [action for action in actions if action["title"].startswith("Import")]
+        assert action["title"] == title and action["kind"] == "quickfix" and action["isPreferred"]
+        assert apply_edits(text, action["edit"]["changes"][uri]) == expected
+    # (and for what type checkers say)
+    for message in ('"json" is not defined', 'Name "json" is not defined'):
+        diag = {"range": rng(2, 17, 2, 21), "severity": 1, "message": message}
+        actions = client.request("textDocument/codeAction", {"textDocument": td(uri), "range": diag["range"], "context": {"diagnostics": [diag]}})
+        assert [action["title"] for action in actions] == ["Import 'json'"]
 
 
 def test_suggested_fix_code_actions(client, project):
@@ -1174,6 +1597,26 @@ def test_references_stop_when_cancelled(goto_project):
             getattr(analyzer(path), find)(line, start, cancelled=lambda: True, **kwargs)
 
 
+def test_goto_attributes_in_patterns(tmp_path):
+    # (which are checked for, unless they're on the left of an =)
+    text = """class Color:
+    RED = 1
+    def __init__(self, xs):
+        self.first, self.rest = xs
+
+def is_red(color) = match color:
+    case Color.RED = True
+    case _ = False
+
+case def is_red2:
+    case(Color.RED) = True
+"""
+    analyzer = Analyzer(str(tmp_path / "colors.coco"), text, workspace_roots=[str(tmp_path)])
+    for line in (6, 10):
+        assert [loc[1:] for loc in analyzer.definitions(line, text.split("\n")[line].index("RED"))] == [(1, 4, 7)]
+    assert [loc[1:] for loc in analyzer.definitions(3, 13)] == [(3, 13, 18)]
+
+
 def test_goto_unknown_types(tmp_path):
     # attributes (and keyword arguments) of what isn't known go to the only things that have them
     text = textwrap.dedent('''\
@@ -1907,6 +2350,421 @@ def test_no_diagnostics_after_close(client, project):
         assert not (msg["method"] == "textDocument/publishDiagnostics" and msg["params"]["uri"] == uri), msg
 
 
+# (each name with its type after it, where = is a declaration, ! is readonly, ~ is async, and * is one of the default library's)
+HIGHLIGHTED = """
+import os‹namespace›.path‹namespace› as osp‹namespace›, abc‹namespace›
+from collections‹namespace› import OrderedDict‹class›
+from enum‹namespace› import Enum‹class›
+from helpers‹namespace› import double‹function›, no_such_name
+
+type‹keyword+› Num‹type=› = int‹type*› | float‹type*›
+
+union‹keyword+› Shape‹enum=›[T‹typeParameter=›]:
+    data‹keyword+› Circle‹enumMember=›(radius‹property=›: T‹typeParameter›)
+    data‹keyword+› Rect‹enumMember=›(w‹property=›, h‹property=›)
+
+match‹modifier› data‹keyword+› Pair‹struct=›(left‹property=›, right‹property=› if left‹property› matches‹operator› int‹type*›()) from ValueError‹type*›
+
+class Color‹enum=›(Enum‹class›):
+    RED‹enumMember=!› = 1
+
+class Counter‹class=›:
+    start‹property=› = 0
+
+    def __init__‹method=›(self):
+        self.count‹property=› = 0
+
+    @property‹type*›
+    def twice‹property=›(self) = double‹function›(self.count‹property›)
+
+    async def tick‹method=~›(self):
+        self.tick‹method~›()
+
+data‹variable=› = 1
+type‹variable=› = data‹variable›.real‹property›
+match‹variable=› = [data‹variable›, type‹variable›]
+MAX_SIZE‹variable=!› = len‹function*›(match‹variable›)
+
+final‹modifier› is_typed‹variable=› = TYPE_CHECKING or Pair‹struct›
+
+operator‹keyword› <+>‹operator›
+def a‹parameter=› <+>‹operator› b‹parameter=› = a‹parameter› + b‹parameter›
+
+def area‹function=›(shape‹parameter=›: Shape‹enum›[Num‹type›], *, scale‹parameter=›=1) = match‹keyword› shape‹parameter›:
+    case‹keyword› Circle‹enumMember›(r‹variable=›) = 3 <+>‹operator› r‹variable›
+    case‹keyword› Rect‹enumMember›(_, h‹property›=_) = fmap‹function*›(double‹function›, [scale‹parameter›])
+
+case‹modifier› def size‹function=›:
+    type‹modifier›(color‹parameter=›: Color‹enum›) -> int‹type*›
+    case‹keyword+›(Color‹enum›.RED‹enumMember!›) = where‹variable› where‹keyword›:
+        where‹variable=› = area‹function›(Circle‹enumMember›(1), scale‹parameter›=2)
+
+addpattern‹modifier› match‹modifier› def shadowing‹function=›(len‹parameter=›, range‹parameter=›) = f"{len‹parameter›} {range‹parameter›} {osp‹namespace›.join‹function›('a')}" + "".join‹method›([])
+"""
+
+highlighted_regex = re.compile("(\\w+|<\\+>)\u2039([^\u203a]*)\u203a", re.U)
+
+
+def show_tokens(text, data, legend):
+    """Mark the semantic tokens in some code, like in HIGHLIGHTED."""
+    lines = [line.encode("utf-16-le") for line in text.split("\n")]
+    marks = {}
+    line = col = 0
+    for i in range(0, len(data), 5):
+        line_delta, col_delta, length, kind, modifiers = data[i:i + 5]
+        assert line_delta or col_delta or not i
+        line, col = line + line_delta, col_delta if line_delta else col + col_delta
+        names = [name for j, name in enumerate(legend["tokenModifiers"]) if modifiers & 1 << j]
+        mark = "\u2039" + legend["tokenTypes"][kind] + "".join({"declaration": "=", "readonly": "!", "async": "~", "defaultLibrary": "*", "declaring": "+"}[name] for name in names) + "\u203a"
+        marks.setdefault(line, []).append((2 * (col + length), mark))
+    for line, found in marks.items():
+        for end, mark in reversed(found):
+            lines[line] = lines[line][:end] + mark.encode("utf-16-le") + lines[line][end:]
+    return "\n".join(line.decode("utf-16-le") for line in lines)
+
+
+def test_semantic_tokens(project):
+    client = LspClient(project, capabilities={"workspace": {"semanticTokens": {"refreshSupport": True}}})
+    try:
+        provider = client.init_result["capabilities"]["semanticTokensProvider"]
+        assert provider["full"] == {"delta": True}
+
+        def tokens(uri, text, method="full", **params):
+            result = client.request("textDocument/semanticTokens/" + method, dict(textDocument=td(uri), **params))
+            if "edits" in result:
+                for edit in result["edits"]:
+                    data[edit["start"]:edit["start"] + edit["deleteCount"]] = edit["data"]
+            else:
+                data[:] = result["data"]
+            return show_tokens(text, data, provider["legend"]), result["resultId"]
+
+        data = []
+        text = highlighted_regex.sub(r"\1", HIGHLIGHTED)
+        uri = client.open(os.path.join(project, "highlighted.coco"), text)
+        assert [diag for diag in client.diagnostics(uri) if diag["severity"] == 1] == []
+        shown, result_id = tokens(uri, text)
+        assert shown == HIGHLIGHTED
+        # nothing else changes while something halfway written makes the rest of the file look like something else
+        for version, broken in enumerate((
+            text.replace("MAX_SIZE = len", "MAX_SIZE = (len"), text.replace("type = data.real", 'type = """data.real'), text.replace("from helpers import", "from helpers impor"),
+        ), 2):
+            client.change(uri, broken, version)
+            shown, result_id = tokens(uri, broken, "full/delta", previousResultId=result_id)
+            changed = [line for line, old in zip(shown.split("\n"), HIGHLIGHTED.split("\n")) if line != old]
+            assert len(changed) == 1
+            assert any(diag["severity"] == 1 for diag in client.diagnostics(uri, version))
+        # but once it compiles, the client is told to ask for what isn't the same anymore
+        fixed = text.replace("class Color(Enum):", "class Color:")
+        while not client.requested.empty():
+            client.requested.get()
+        client.change(uri, fixed, 5)
+        shown, result_id = tokens(uri, fixed, "full/delta", previousResultId=result_id)
+        client.diagnostics(uri, 5)
+        assert client.requested.get(timeout=30) == "workspace/semanticTokens/refresh"
+        shown, _ = tokens(uri, fixed, "full/delta", previousResultId=result_id)
+        assert shown == HIGHLIGHTED.replace("(Enum\u2039class\u203a)", "").replace("Color\u2039enum", "Color\u2039class").replace("RED\u2039enumMember=!", "RED\u2039property=").replace("RED\u2039enumMember!", "RED\u2039property")
+        # (columns are in UTF-16)
+        text = "emoji, x = '\U0001f600', 1\ny = '\U0001f600', x\n"
+        uri = client.open(os.path.join(project, "highlighted_emoji.coco"), text)
+        shown, _ = tokens(uri, text)
+        assert shown == "emoji\u2039variable=\u203a, x\u2039variable=\u203a = '\U0001f600', 1\ny\u2039variable=\u203a = '\U0001f600', x\u2039variable\u203a\n"
+    finally:
+        client.close()
+
+
+def test_semantic_tokens_in_tests():
+    """Every token is a name, operator, or keyword, and none of them overlap, in code that has everything in it."""
+    from coconut.lsp.semantic import TOKEN_TYPES, Highlighter
+    directory = os.path.join(os.path.dirname(os.path.abspath(__file__)), "src")
+    count = 0
+    for dirpath, _, names in os.walk(directory):
+        for name in names:
+            if name.endswith(".coco"):
+                text = Path(dirpath, name).read_text(encoding="utf-8")
+                lines = text.split("\n")
+                end = (0, 0)
+                for line, col, length, kind, _ in Highlighter(Analyzer(os.path.join(dirpath, name), text, workspace_roots=[directory]).resolver(), os.path.join(dirpath, name)).tokens():
+                    assert (line, col) >= end, (name, line, col)
+                    end = line, col + length
+                    text = lines[line][col:col + length]
+                    assert text.isidentifier() or TOKEN_TYPES[kind] == "operator", (name, line, col, text)
+                    count += 1
+    assert count > 50000
+
+
+# (each inlay hint is in angle quotes)
+HINTED = """
+from typing import Any, Callable, Dict, List, Literal, Optional, Tuple, TypeVar
+from hinted_types import Shape, Circle, Rect, Poly, Pair, Leaf, load, make
+
+K = TypeVar("K")
+
+def area(shape: Shape) -> float = match shape:
+    case Circle(center«: Point», r«: float») = 3 * r * r
+    case Rect(_, corner=(x«: int», y«: int»)) = x * y
+    case Poly(first«: Point», *rest) as poly = 0
+
+# (what's obvious, or isn't known)
+one = 1
+circle = Circle(None, 1)
+unknown = undefined(1)
+leaf = Leaf(1)
+for i in range(10):
+    print(i)
+
+found«: Shape?» = load("a")
+size«: float» = load("a") |> area
+part = area$(circle)
+name«: str», sizes«: int[]» = make(1)
+total«: int» = sizes[0]
+some«: int[]» = sizes[1:]
+squares = [n * n for n«: int» in sizes]
+
+def get(key: str, table: Dict[str, List[float]], maybe: Optional[int], shape: Shape):
+    row«: List[float]» = table[key]
+    center = shape.center
+    if maybe is not None:
+        known = maybe
+    if (cell«: float» := row[0]) > 1:
+        print(cell)
+    match shape:
+        case Circle() as other:
+            again = other
+    return row[0]
+
+def longest(xs: str[])« -> str» = pick(xs)
+def pick(xs: str[]) -> str = max(xs, key=len)
+def both(x) = x, x
+def boxed(x)« -> Circle» = Circle(x, 1)
+
+# (type parameters only mean something where they are)
+def first[T](xs: T[]) -> T = xs[0]
+def swap[A, B](pair: (A; B)) -> (B; A) = match pair:
+    case (a«: A», b«: B») = (b, a)
+def of_pair(pair) = match pair:
+    case Pair(a, count«: int») = a
+item = first([1])
+def old_first(xs: List[K]) -> K = xs[0]
+old = old_first([1])
+
+case def scaled:
+    type(shape: Shape, by: int) -> float
+    case(Circle(_, r«: float»), by) = r * by
+    case(_, by) = 0.0
+bigger«: float» = scaled(circle, 2)
+case def viewed:
+    type(xs: List[int], pair: (str; int)) -> int
+    case([n«: int»], (_, m«: int»)) = n + m
+    case(sum -> total, (name«: str», _)) = total
+    case([first«: int»] + rest, _) = first
+
+case def either:
+    type(x: int) -> int
+    type(x: str) -> str
+    case(x) = x
+chosen = either(1)
+
+async def fetch(url: str) -> bytes = b""
+async def main():
+    body«: bytes» = await fetch("a")
+    waiting = fetch("b")
+    again = await waiting
+
+def wrapped(function: Callable[..., Any]) -> Callable[..., Any] = function
+@wrapped
+def decorated() -> int = 1
+result = decorated()
+
+class Settings:
+    mode: Literal["a", "b"] = "a"
+    @property
+    def depth(self) -> int = 3
+    def with_mode(self, mode: str) -> Settings = self
+    def save(self):
+        mode«: Literal["a", "b"]» = self.mode
+        depth«: int» = self.depth
+        copy«: Settings» = self.with_mode("b").with_mode("a")
+        self.previous«: Settings» = copy
+"""
+
+HINTED_TYPES = """
+data Point(x: int, y: int)
+union Shape:
+    data Circle(center: Point, radius: "float")
+    data Rect(color: str, corner: (int; int))
+    data Poly(first: Point, *rest: Point)
+data Pair[T](item: T, count: int)
+data Leaf[T](value: T)
+def load(name: str) -> Shape? = None
+def make(count: int) -> (str; int[]) = ("", [])
+"""
+
+hint_regex = re.compile("\u00ab.*?\u00bb", re.U)
+
+
+def show_hints(text, hints):
+    """Put inlay hints in some code, like in HINTED."""
+    lines = text.split("\n")
+    for line, col, hint in sorted(hints, reverse=True):
+        lines[line] = lines[line][:col] + "\u00ab" + hint + "\u00bb" + lines[line][col:]
+    return "\n".join(lines)
+
+
+def test_inlay_hints(project):
+    client = LspClient(project, capabilities={"workspace": {"inlayHint": {"refreshSupport": True}}})
+    try:
+        assert client.init_result["capabilities"]["inlayHintProvider"]
+
+        def hints(uri, first=0, last=10**6):
+            found = client.request("textDocument/inlayHint", {"textDocument": td(uri), "range": rng(first, 0, last, 0)})
+            assert all(hint["kind"] == 1 for hint in found)
+            return [(hint["position"]["line"], hint["position"]["character"], hint["label"]) for hint in found]
+
+        Path(project, "hinted_types.coco").write_text(HINTED_TYPES, encoding="utf-8")
+        text = hint_regex.sub("", HINTED)
+        uri = client.open(os.path.join(project, "hinted.coco"), text)
+        assert [diag for diag in client.diagnostics(uri) if diag["severity"] == 1] == []
+        found = hints(uri)
+        assert show_hints(text, found) == HINTED
+        # (only for the lines that are asked for)
+        assert hints(uri, 7, 8) == [hint for hint in found if 7 <= hint[0] <= 8] != []
+        # they stay where they are while something's halfway written
+        broken = text.replace("one = 1", "one = (1\ntwo = 2")
+        client.change(uri, broken, 2)
+        line = text.split("\n").index("one = 1")
+        assert hints(uri) == [hint if hint[0] < line else (hint[0] + 1,) + hint[1:] for hint in found]
+        client.diagnostics(uri, 2)
+        assert client.requested.empty()
+        # but once it compiles, the client is told to ask for what isn't the same anymore
+        client.change(uri, text.replace("-> str = max", "-> bytes = max"), 3)
+        hints(uri)
+        client.diagnostics(uri, 3)
+        while client.requested.get(timeout=30) != "workspace/inlayHint/refresh":
+            pass
+        assert show_hints(text, hints(uri)) == HINTED.replace("\u00ab -> str\u00bb = pick", "\u00ab -> bytes\u00bb = pick")
+    finally:
+        client.close()
+
+
+# (the comments say what can be folded there: what kind of thing up to which line)
+FOLDED = """\"\"\"A docstring  # comment to 2
+that goes on.\"\"\"
+
+# a comment  # comment to 6
+#
+# that goes on
+
+import os  # imports to 12
+import sys
+from collections import (  # None to 12
+    OrderedDict,
+    defaultdict)
+
+# region Shapes  # region to 39
+union Shape:  # None to 21
+    data Circle(r: float)
+    data Rect(w: float, h: float):  # None to 21
+        def area(self) =  # None to 19
+            self.w * self.h
+
+        square = False
+
+case def area:  # None to 27
+    type(shape: Shape) -> float
+    case(Circle(r)) = 3 * r ** 2
+    case(Rect(w, h)):  # None to 27
+        return w * h
+
+def perimeter(  # None to 31
+    shape,
+    scale=1,
+):  # None to 37
+    # not a block of comments
+    return match shape:  # None to 37
+        case Circle(r) = 6 * r
+        case _ = \"\"\"  # None to 37
+        text\"\"\"
+
+# endregion
+
+if sys.argv:  # None to 42
+    print(os)
+else:  # None to 47
+    x = [  # None to 46
+        1,
+        2,
+    ]
+"""
+
+
+def test_folding_ranges(project):
+    client = LspClient(project)
+    try:
+        assert client.init_result["capabilities"]["foldingRangeProvider"]
+
+        def folds(uri):
+            return [(fold["startLine"] + 1, fold.get("kind"), fold["endLine"] + 1) for fold in client.request("textDocument/foldingRange", {"textDocument": td(uri)})]
+
+        expected = []
+        lines = FOLDED.split("\n")
+        for i, line in enumerate(lines):
+            m = re.search(r"  # (\w+) to (\d+)$", line)
+            if m is not None:
+                expected.append((i + 1, m.group(1) if m.group(1) != "None" else None, int(m.group(2))))
+                lines[i] = line[:m.start()]
+        uri = client.open(os.path.join(project, "folded.coco"), "\n".join(lines))
+        assert [diag for diag in client.diagnostics(uri) if diag["severity"] == 1] == []
+        assert folds(uri) == expected
+        # what's folded stays that way while something's halfway written
+        broken = lines[:22] + ["", "x = '''", ""] + lines[22:]
+        client.change(uri, "\n".join(broken), 2)
+        assert folds(uri) == [(first + 3 * (first > 22), kind, last + 3 * (last > 22)) for first, kind, last in expected]
+        assert any(diag["severity"] == 1 for diag in client.diagnostics(uri, 2))
+    finally:
+        client.close()
+
+
+# (what expanding the selection from the | selects)
+SELECTIONS = [
+    ("total = scale * area(sh|ape, by=2) + 1", ["shape", "shape, by=2", "(shape, by=2)", "area(shape, by=2)", "scale * area(shape, by=2)", "scale * area(shape, by=2) + 1"]),
+    ("xs |> map$(f|n) |> list", ["fn", "(fn)", "map$(fn)"]),
+    ("return [x.na|me for x in xs if x]", ["name", "x.name", "x.name for x in xs if x", "[x.name for x in xs if x]"]),
+    ("print('it is | big', y)", ["it is  big", "'it is  big'", "'it is  big', y", "('it is  big', y)"]),
+    ("x = 1  # so|me words", ["some", "some words", "# some words"]),
+    ("case def f:\n    type(x: int) -> int\n    case(0|) = 1\n    case(x) = x", ["0", "(0)", "case(0)", "case(0) = 1", "type(x: int) -> int\n    case(0) = 1\n    case(x) = x"]),
+    ("@wraps(g)\ndef f(x, y) = (x + y|)", ["y", "x + y", "(x + y)", "def f(x, y) = (x + y)", "@wraps(g)\ndef f(x, y) = (x + y)"]),
+    ("if a:\n    b\nelse:\n    c|c()", ["cc", "cc()", "else:\n    cc()", "if a:\n    b\nelse:\n    cc()"]),
+    ("f\"{na|me!r} is\"", ["name", "{name!r}", "f\"{name!r} is\""]),
+    ("s = '\U0001f600', wo|rd", ["word", "'\U0001f600', word"]),
+]
+
+
+def test_selection_ranges(project):
+    client = LspClient(project)
+    try:
+        assert client.init_result["capabilities"]["selectionRangeProvider"]
+        for i, (text, expected) in enumerate(SELECTIONS):
+            before, after = text.split("|", 1) if "xs |>" not in text else ("xs |> map$(f", "n) |> list")
+            text = before + after
+            uri = client.open(os.path.join(project, "selected{i}.coco".format(i=i)), text)
+            lines = before.split("\n")
+            result, = client.request("textDocument/selectionRange", {"textDocument": td(uri), "positions": [
+                {"line": len(lines) - 1, "character": len(lines[-1].encode("utf-16-le")) // 2},
+            ]})
+            found = []
+            while result is not None:
+                (start_line, start), (end_line, end) = [(result["range"][name]["line"], result["range"][name]["character"]) for name in ("start", "end")]
+                selected = [line.encode("utf-16-le") for line in text.split("\n")[start_line:end_line + 1]]
+                selected[-1] = selected[-1][:2 * end]
+                selected[0] = selected[0][2 * start:]
+                found.append("\n".join(line.decode("utf-16-le") for line in selected))
+                result = result.get("parent")
+            assert found[:len(expected)] == expected
+            assert found[-1] == text
+    finally:
+        client.close()
+
+
 UNFORMATTED = "def f( x ) = x+1\nclass A:\n\n    y=[1,2]\nprint(f(1) , A.y)\n"
 FORMATTED = "def f(x) = x + 1\n\n\nclass A:\n    y = [1, 2]\n\n\nprint(f(1), A.y)\n"
 
@@ -2062,7 +2920,7 @@ def tool(mcp, name, **args):
 def test_mcp_tools_list(mcp):
     names = [t["name"] for t in mcp("tools/list")["result"]["tools"]]
     assert names == ["coconut_check", "coconut_compile", "coconut_format", "coconut_docs", "coconut_hover",
-                     "coconut_definition", "coconut_references", "coconut_symbols"]
+                     "coconut_definition", "coconut_references", "coconut_symbols", "coconut_missing_cases"]
 
 
 def test_mcp_format(mcp, tmp_path):

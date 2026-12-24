@@ -31,6 +31,8 @@ from collections import OrderedDict
 
 from coconut.lsp import docs
 from coconut.lsp.compiler import DEFAULT_SETTINGS, SEVERITY_ERROR, coconut_install_info, first_error_line, make_range, project_settings, repair_source
+from coconut.lsp.folding import folding_ranges, merged_folds, selection_range
+from coconut.lsp.hints import HintFinder
 from coconut.lsp.intel import ANALYSIS_LOCK, Analyzer, coconut_source_for, jedi_available
 from coconut.lsp.protocol import (
     INVALID_PARAMS,
@@ -44,6 +46,7 @@ from coconut.lsp.protocol import (
     stdio_connection,
 )
 from coconut.lsp.resolve import Cancelled, Files
+from coconut.lsp.semantic import TOKEN_MODIFIERS, TOKEN_TYPES, Highlighter, encode_tokens, merged_marks, token_edits
 from coconut.lsp.sourcemap import CompiledDocument, LineDiff, word_at
 from coconut.lsp.symbols import WorkspaceIndex, document_symbols, flatten_symbols
 from coconut.lsp.overlay import Overlay
@@ -99,6 +102,9 @@ class Document(object):
         self.compiled_event = threading.Event()
         self.mypy_diagnostics = []
         self.mypy_source = None  # the text mypy_diagnostics were computed for
+        self.good_marks = {}  # for semanticTokens, inlayHint, and foldingRange, the last text that compiled that they were found for, and what they were
+        self.sent_tokens = ("", ())  # the id of the last semantic tokens that were sent, and what they were
+        self.outdated_marks = set()  # which of them would be different if the text compiles
 
 
 class CoconutLanguageServer(object):
@@ -131,6 +137,8 @@ class CoconutLanguageServer(object):
         self.mypy_thread.daemon = True
         self.reported_no_mypy = set()  # the type checkers we've told the user aren't installed
         self.utf32 = False  # whether the client accepted UTF-32 (code point) positions
+        self.refreshes = set()  # which of semanticTokens, inlayHint, and foldingRange the client can be told to ask for again
+        self.token_cache = {}  # what's been found out about other files for semantic tokens
         self.initialized_event = threading.Event()
         self.handlers = {
             "initialize": self.on_initialize,
@@ -160,6 +168,11 @@ class CoconutLanguageServer(object):
             "textDocument/prepareRename": self.on_prepare_rename,
             "textDocument/rename": self.on_rename,
             "textDocument/codeAction": self.on_code_action,
+            "textDocument/foldingRange": self.on_folding_range,
+            "textDocument/selectionRange": self.on_selection_range,
+            "textDocument/inlayHint": self.on_inlay_hint,
+            "textDocument/semanticTokens/full": self.on_semantic_tokens,
+            "textDocument/semanticTokens/full/delta": self.on_semantic_tokens,
             "textDocument/formatting": self.on_formatting,
             "textDocument/rangeFormatting": self.on_range_formatting,
             "textDocument/rangesFormatting": self.on_ranges_formatting,
@@ -258,8 +271,13 @@ class CoconutLanguageServer(object):
                 roots.append(params["rootPath"])
         self.roots = [r for r in roots if r]
         self.update_settings(params.get("initializationOptions"))
-        encodings = ((params.get("capabilities") or {}).get("general") or {}).get("positionEncodings") or []
+        capabilities = params.get("capabilities") or {}
+        encodings = (capabilities.get("general") or {}).get("positionEncodings") or []
         self.utf32 = "utf-32" in encodings
+        self.refreshes = set(
+            name for name in ("semanticTokens", "inlayHint", "foldingRange")
+            if ((capabilities.get("workspace") or {}).get(name) or {}).get("refreshSupport")
+        )
         return {
             "capabilities": {
                 "positionEncoding": "utf-32" if self.utf32 else "utf-16",
@@ -276,7 +294,14 @@ class CoconutLanguageServer(object):
                 "documentSymbolProvider": True,
                 "workspaceSymbolProvider": True,
                 "renameProvider": {"prepareProvider": True},
-                "codeActionProvider": {"codeActionKinds": ["quickfix", "source.fixAll"]},
+                "codeActionProvider": {"codeActionKinds": ["quickfix", "refactor.rewrite", "source.fixAll"]},
+                "foldingRangeProvider": True,
+                "selectionRangeProvider": True,
+                "inlayHintProvider": True,
+                "semanticTokensProvider": {
+                    "legend": {"tokenTypes": list(TOKEN_TYPES), "tokenModifiers": list(TOKEN_MODIFIERS)},
+                    "full": {"delta": True},
+                },
                 "documentFormattingProvider": True,
                 "documentRangeFormattingProvider": {"rangesSupport": True},
                 "workspace": {"workspaceFolders": {"supported": True, "changeNotifications": True}},
@@ -480,6 +505,10 @@ class CoconutLanguageServer(object):
         if current:
             self.publish(doc)
             self.conn.notify("coconut/compiled", {"uri": doc.uri, "version": version, "success": result.get("compiled") is not None})
+            if doc.good_version == version:
+                for name in sorted(self.refreshes & doc.outdated_marks):
+                    self.conn.request("workspace/" + name + "/refresh")
+                doc.outdated_marks = set()
         if jedi_available() and good_compiled is not None:
             try:
                 self.overlay.prepare(doc.path, text, self.roots)
@@ -803,6 +832,68 @@ class CoconutLanguageServer(object):
             results.append(info)
         return results
 
+    def stable_marks(self, doc, name, found, is_partial=False, merge=merged_marks):
+        """What to show on the lines of a document (as tuples that start with their line), given what was found for its current text.
+        If that doesn't compile (or hasn't yet), it's what was there when it last did for the lines that haven't changed since."""
+        marks = found
+        if doc.good is not None and doc.good.source == doc.text:
+            doc.good_marks[name] = doc.text, found
+        elif name in doc.good_marks:
+            marks = merge(doc.good_marks[name][0], doc.good_marks[name][1], doc.text, found)
+        if marks != found or is_partial:
+            doc.outdated_marks.add(name)
+        else:
+            doc.outdated_marks.discard(name)
+        return marks
+
+    def reader(self, doc):
+        """The Reader for a document's current text."""
+        files = self.analyzer(doc, wait=False).files
+        files.statements(doc.path)
+        return files.reader(doc.text)
+
+    def on_folding_range(self, params):
+        doc = self.get_doc(params)
+        folds = self.stable_marks(doc, "foldingRange", folding_ranges(self.reader(doc)), merge=merged_folds)
+        return [
+            dict({"startLine": first, "endLine": last}, **({"kind": kind} if kind is not None else {}))
+            for first, last, kind in folds
+        ]
+
+    def on_selection_range(self, params):
+        doc = self.get_doc(params)
+        reader = self.reader(doc)
+        results = []
+        for position in params["positions"]:
+            result = None
+            for start, end in reversed(selection_range(reader, position["line"], position["character"])):
+                result = dict({"range": make_range(*start + end)}, **({"parent": result} if result is not None else {}))
+            results.append(result)
+        return results
+
+    def on_inlay_hint(self, params):
+        doc = self.get_doc(params)
+        first, last = params["range"]["start"]["line"], params["range"]["end"]["line"]
+        resolver = self.analyzer(doc, wait=False).resolver()
+        hints = self.stable_marks(doc, "inlayHint", HintFinder(resolver, doc.path).hints(), resolver.out_of_time())
+        return [
+            {"position": {"line": line, "character": col}, "label": text, "kind": 1}
+            for line, col, text in hints if first <= line <= last
+        ]
+
+    def on_semantic_tokens(self, params):
+        doc = self.get_doc(params)
+        analyzer = self.analyzer(doc, wait=False)
+        highlighter = Highlighter(analyzer.resolver(), doc.path, self.token_cache)
+        tokens = self.stable_marks(doc, "semanticTokens", highlighter.tokens(), highlighter.is_partial)
+        data = encode_tokens(tokens, doc.text, not self.utf32)
+        last_id, last_data = doc.sent_tokens
+        result_id = str(int(last_id or 0) + 1)
+        doc.sent_tokens = result_id, data
+        if last_id and params.get("previousResultId") == last_id:
+            return {"resultId": result_id, "edits": token_edits(last_data, data)}
+        return {"resultId": result_id, "data": data}
+
     def check_rename_safe(self, doc):
         """Raise an error if the document's current text hasn't compiled, after giving it a moment to if it's still compiling."""
         stop_time = time.time() + FIRST_COMPILE_WAIT
@@ -859,9 +950,12 @@ class CoconutLanguageServer(object):
             action = self.fix_all_action(doc, explicit=only is not None)
             if action is not None:
                 actions.append(action)
+        diagnostics = context.get("diagnostics", [])
+        actions += self.missing_case_actions(doc, params, diagnostics, only)
         if only is not None and "quickfix" not in only:
             return actions
-        for diag in context.get("diagnostics", []):
+        actions += self.import_actions(doc, diagnostics)
+        for diag in diagnostics:
             line = diag["range"]["start"]["line"]
             text = lines[line] if 0 <= line < len(lines) else ""
             message = diag.get("message", "")
@@ -903,6 +997,59 @@ class CoconutLanguageServer(object):
                         "diagnostics": [diag],
                         "edit": {"changes": {doc.uri: [{"range": make_range(line, end, line, end), "newText": "  # NOQA"}]}},
                     })
+        return actions
+
+    def missing_case_actions(self, doc, params, diagnostics, only=None):
+        """Actions that add the cases that are missing from what the request's range is on (which are quick fixes if a type checker
+        has said that they're missing)."""
+        is_wanted = dict((kind, only is None or any(kind == other or kind.startswith(other + ".") for other in only)) for kind in ("quickfix", "refactor.rewrite"))
+        if not any(is_wanted.values()) or "case" not in doc.text:
+            return []
+        first, last = params["range"]["start"]["line"], params["range"]["end"]["line"]
+        actions = []
+        try:
+            found = self.analyzer(doc, wait=False).missing_cases(first, last)
+        except Exception:
+            log("finding missing cases failed:", traceback.format_exc())
+            return []
+        for title, lines, edits in found:
+            reported = [
+                diag for diag in diagnostics
+                if missing_case_regex.search(diag.get("message", "")) and any(start <= diag["range"]["start"]["line"] <= end for start, end in lines)
+            ]
+            kind = "quickfix" if reported else "refactor.rewrite"
+            if is_wanted[kind]:
+                action = {"title": title, "kind": kind, "edit": {"changes": {doc.uri: to_text_edits(edits)}}}
+                if reported:
+                    action.update(diagnostics=reported, isPreferred=True)
+                actions.append(action)
+        return actions
+
+    def import_actions(self, doc, diagnostics):
+        """Actions that import the names that diagnostics say aren't defined."""
+        lines = doc.text.split("\n")
+        actions = []
+        names = set()
+        for diag in diagnostics:
+            undefined = undefined_name_regex.search(diag.get("message", ""))
+            name = next((group for group in undefined.groups() if group), None) if undefined is not None else None
+            if name is None or name in names:
+                continue
+            names.add(name)
+            start = self.decode_range(diag["range"], lines)["start"]
+            try:
+                found = self.analyzer(doc, wait=False).imports_for(start["line"], start["character"], name)
+            except Exception:
+                log("finding what to import failed:", traceback.format_exc())
+                continue
+            for title, edits in found:
+                actions.append({
+                    "title": title,
+                    "kind": "quickfix",
+                    "diagnostics": [diag],
+                    "isPreferred": len(found) == 1,
+                    "edit": {"changes": {doc.uri: to_text_edits(edits)}},
+                })
         return actions
 
     def fix_all_action(self, doc, explicit=False):
@@ -1017,6 +1164,11 @@ def apply_edit(text, rng, new_text):
     return text[:start] + new_text + text[end:]
 
 
+def to_text_edits(edits):
+    """Convert (start line, start column, end line, end column, new text)s to LSP edits."""
+    return [{"range": make_range(*edit[:4]), "newText": edit[4]} for edit in edits]
+
+
 def range_lines(rng):
     """The (first, last) line numbers (counting from 1) of the lines an LSP range is on (not counting the line a range
     that ends at the start of a line ends on, as when whole lines are selected)."""
@@ -1061,6 +1213,14 @@ def utf16_to_index(line, char):
         units += 2 if ord(ch) > 0xFFFF else 1
         idx += 1
     return idx
+
+
+# what diagnostics about names that aren't defined say (Coconut's and pyflakes's, Pyright's, and MyPy's)
+undefined_name_regex = re.compile(r"undefined name '(\w+)'|^[\"'](\w+)[\"'] is not defined|^Name \"(\w+)\" is not defined", re.U)
+
+
+# what type checkers say (see typecheck_messages.py) when there are missing cases
+missing_case_regex = re.compile(r"\bnot every (?:union variant|case data variant|possible value) is handled\b")
 
 
 # a whole line of just a from __future__ import (and maybe a comment)
