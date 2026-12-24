@@ -10192,6 +10192,10 @@ def test_line_numbers() -> bool:
         ("sys", "@(def (y: int) => y + 1)\n@(def (z: int) => z + 2)\ndef f(x=(def (x: int) => x + 3)) = 4\n", {
             "return y": 1, "return z": 2, "return x": 3, "def f": 3, "return 4": 3,
         }),
+        # (including where nothing is added after them to backport lazy annotations)
+        ("3.14", "@(def (y: int) => y + 1)\n@(def (z: int) => z + 2)\ndef f(x=(def (x: int) => x + 3)) = 4\n", {
+            "return y": 1, "return z": 2, "return x": 3, "def f": 3, "return 4": 3,
+        }),
         # the variables that decorators which aren't just a name or a call of one are put in below 3.9
         ("3.8", "x = 1\n@a(1)\n@b[1]\n@c\n@d(\n    1,\n).e\n@f(1)\ndef g() = 1\n", {
             "_coconut_decorator_0 = ": 2, "_coconut_decorator_1 = ": 3, "_coconut_decorator_2 = ": 5, "@_coconut_decorator_0": 2, "@_coconut_decorator_1": 3, "@c": 4, "@_coconut_decorator_2": 5, "@f": 8,

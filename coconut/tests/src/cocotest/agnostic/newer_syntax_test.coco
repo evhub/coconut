@@ -590,7 +590,7 @@ def exec_attr_test() -> bool:
 
 def decorators_test() -> bool:
     """Decorators that aren't just a name or a call of one, which have to be put in variables below 3.9."""
-    log: str[] = []
+    log: list[str] = []
 
     def logs[T](name: str) -> T -> T:
         log.append("make " + name)

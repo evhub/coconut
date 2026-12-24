@@ -7115,6 +7115,11 @@ if TYPE_CHECKING:
             raw_funcdef = self.deferred_code_proc(tempsep + funcdef, **kwargs)
 
         pre_funcdef, post_funcdef = raw_funcdef.split(tempsep)
+        # (what's added before the function goes before its decorators, but the function's first line, which it's for, only gets its line
+        #  number from being the one after the last line of its decorators)
+        decorator_lns = self.ln_number_regex.findall(decorators)
+        if decorator_lns and not self.ln_number_regex.search(pre_funcdef):
+            pre_funcdef = self.mark_start_with_ln(pre_funcdef, int(decorator_lns[-1]) + 1)
         func_indent, func_code, func_dedent = split_leading_trailing_indent(post_funcdef, symmetric=True)
 
         # (the code of where statements is only hidden so that it doesn't get processed again, but proc_funcdef needs
