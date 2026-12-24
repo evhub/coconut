@@ -279,6 +279,7 @@ from coconut.compiler.parse_errors import (
     data_field_method,
     semicolon_ended_lambda,
     enclosing_method_self,
+    in_try_for_name_error,
     placeholder_lambda_arg,
     piped_placeholder,
     misread_names_message,
@@ -3207,9 +3208,18 @@ class Compiler(Grammar, CompilerSettings):
                     names.add(text)
         return names
 
-    def is_same_from_import(self, original, first_loc, second_loc):
+    def is_same_import(self, original, first_loc, second_loc, name):
         """Whether the lines of first_loc and second_loc both import from the same module without 'as',
-        as in 'from typing import TYPE_CHECKING' twice, so that the second just imports the same thing again."""
+        as in 'from typing import TYPE_CHECKING' twice, or import the same module as name, as in 'import numpy as np'
+        twice, so that the second just imports the same thing again."""
+        modules = []
+        for loc in (first_loc, second_loc):
+            line_start, line_end = line_bounds(original, loc)
+            line = strip_line(original[line_start:line_end])
+            module_match = compile_regex(r"import\b(?:[^\n]*,)?[ \t]*([\w.]+)[ \t]+as[ \t]+" + re.escape(name) + r"(?!\w)", re.U).match(line)
+            modules.append(None if module_match is None else module_match.group(1))
+        if modules[0] is not None and modules[0] == modules[1]:
+            return True
         first_match = self.from_import_line_regex.match(original, original.rfind("\n", 0, first_loc) + 1)
         if first_match is None:
             return False
@@ -3646,6 +3656,9 @@ class Compiler(Grammar, CompilerSettings):
                 suggestion=(old, new) if "\n" not in old and non_syntactic_newline not in original[loc:endpoint] else None,
             )
 
+    # a del statement with the given name in it
+    del_name_regex_template = r"(?:^|[\n;:" + openindent + closeindent + r"])[ \t]*del\b[^\n;]*(?<![\w.]){name}(?!\w)(?![ \t]*[.\[(])"
+
     def run_final_checks(self, original, keep_state=False):
         """Run post-parsing checks to raise any necessary errors/warnings."""
         self.check_other_language_operators(original)
@@ -3669,11 +3682,19 @@ class Compiler(Grammar, CompilerSettings):
                         string_annotation_names = self.get_string_annotation_names(original)
                     if name in string_annotation_names:
                         continue
+                    # (and so are ones that are deleted, as in 'import zlib; del zlib' to check whether it can be imported)
+                    if compile_regex(self.del_name_regex_template.format(name=re.escape(name)), re.U).search(original):
+                        continue
+                    fallback_locs = info["stmt_assigned"] - self.get_import_name_locs(original, name)
                     # always pass an endpoint, since otherwise it'll be the end of the file, since we've finished parsing
                     for loc in info["imported"]:
                         # (a NOQA comment on the first line of the import also counts, and imports like
                         #  'from a import b as b' are explicit re-exports)
                         if self.has_noqa_comment(original, loc) or loc in info["reexported"]:
+                            continue
+                        # (an import with something else to use if it fails, as in 'try: from x import y' / 'except ImportError:
+                        #  y = None', is there for whatever imports the name from here)
+                        if any(self.in_separate_blocks(original, loc, fallback_loc) for fallback_loc in fallback_locs):
                             continue
                         name_loc, name_endpoint = self.find_imported_name(original, loc, name)
                         if name in self.operators:
@@ -20954,7 +20975,7 @@ else:
                 imp_loc < outer_loc
                 and not same_line(outer_original, outer_loc, imp_loc)
                 and not self.in_separate_blocks(outer_original, imp_loc, outer_loc)
-                and not self.is_same_from_import(outer_original, imp_loc, outer_loc)
+                and not self.is_same_import(outer_original, imp_loc, outer_loc, name)
                 for imp_loc in name_info["imported_not_as_module" if is_module else "imported"]
             ):
                 err = self.strict_err_or_warn(
@@ -21206,8 +21227,8 @@ else:
 
     def is_undefined_name(self, original, loc, name, scope, expr_setnames_context, handled_early=False):
         """Determine whether name, at loc, is undefined in the scope chain, once everything that could define it has been parsed."""
-        # names might have been defined by modifying globals()
-        if self.globals_modified:
+        # names might have been defined by modifying globals(), or by a star import after them
+        if self.globals_modified or self.star_import:
             return False
         # (or by the interpreter's earlier input)
         if self.is_interpreter_name(name):
@@ -21221,6 +21242,9 @@ else:
         current_scope = scope
         while current_scope is not None:
             if current_scope["all_vars"] is None or name in current_scope["all_vars"]:
+                return False
+            # (Python itself defines these in the body of a class, and this in the methods of one)
+            if current_scope.get("is_class") and name in (("__module__", "__qualname__") if current_scope is scope else ("__class__",)):
                 return False
             current_scope = current_scope["parent"]
         if self.is_matches_var(name, scope) and self.is_bound_by_matches_pattern_around(original, loc, name):
@@ -21251,6 +21275,9 @@ else:
         # keywords that can be used as names (e.g. where) might have been speculatively
         #  parsed as names when they're actually being used as keywords (e.g. x = where:)
         if name in reserved_vars and original[loc + len(name):].lstrip(" \t").startswith(":"):
+            return False
+        # code that handles the NameError is there to find out whether the name is defined, as in 'try: unicode'
+        if in_try_for_name_error(*outer_text(original, loc)):
             return False
         return True
 

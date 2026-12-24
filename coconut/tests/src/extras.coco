@@ -3105,6 +3105,60 @@ line 6''')
         import json
     fmt = "json"
     """, "block"), CoconutStyleError, err_has="unused import 'json'")
+    # imports that are only there to see whether they work, or for other modules, aren't unused
+    assert parse(d"""
+    try:
+        import zlib, bz2
+        del zlib, bz2
+    except ImportError:
+        pass
+    try: from json import loads
+    except ImportError: loads = None
+    try:
+        from json import dumps
+    except ImportError:
+        def dumps(x) = str(x)
+    """, "block")
+    assert_raises(-> parse("import zlib\nxs = {}\ndel xs[1]\ndel xs.zlib", "block"), CoconutStyleError, err_has="unused import 'zlib'")
+    # code that handles NameErrors can use names that might not be defined
+    assert parse(d"""
+    try:
+        unicode
+    except NameError:
+        unicode = str
+    try: long
+    except (NameError, KeyError): pass
+    def f():
+        try:
+            for x in (1, 2):
+                if x:
+                    return get_ipython()
+        except ValueError:
+            return x
+        except:
+            return None
+    """, "block")
+    # the names that Python defines in classes and methods are only defined there
+    assert parse(d"""
+    class A:
+        x = __module__ + __qualname__
+        def f(self) = __class__
+        def g(self):
+            def h() = [__class__ for _ in range(1)]
+            return h
+    """, "block")
+    assert_raises(-> parse("x = __class__", "block"), CoconutStyleError, err_has="found undefined name '__class__'")
+    assert_raises(-> parse("class A:\n    x = __class__", "block"), CoconutStyleError, err_has="found undefined name '__class__'")
+    assert_raises(-> parse("class A:\n    def f(self) = __qualname__", "block"), CoconutStyleError, err_has="found undefined name '__qualname__'")
+    for undefined_code in (
+        "try:\n    abc\nexcept KeyError: pass",
+        "try: pass\nexcept NameError: abc",
+        "try: pass\nexcept NameError: pass\nelse: abc",
+        "try:\n    f = -> abc()\nexcept KeyError:\n    try: pass\n    except NameError: pass",
+        "try:\n    def f() = abc\nexcept NameError: pass",
+        "try:\n    abc\nfinally:\n    try: pass\n    except NameError: pass",
+    ):
+        assert_raises(-> parse(undefined_code, "block"), CoconutStyleError, err_has="found undefined name 'abc'")
     try:
         parse(d"""
         1
@@ -3426,6 +3480,20 @@ found undefined name 'न\u094dx' (use explicit '\\न\u094dx' syntax to bypass)
         for shadowing_code in ("import xml.sax\n", "if xml:\n    import xml.sax\n"):
             assert_raises(-> parse(shadowed_import + "\n" + shadowing_code), CoconutStyleError, err_has="assignment shadows imported 'xml'")
         assert_raises(-> parse("import xml.sax\nif xml:\n    " + shadowed_import + "\n"), CoconutStyleError, err_has="assignment shadows imported 'xml'")
+    #  (and importing the same module under the same name again doesn't shadow anything)
+    assert parse(d"""
+    import os.path as p
+    def f():
+        import sys, os.path as p
+        return p, sys
+    def g() = p
+    """)
+    assert_raises(-> parse(d"""
+    import os.path as p
+    def f():
+        import os as p
+        return p
+    """), CoconutStyleError, err_has="assignment shadows imported 'p'")
     # class attribute shadowing should be allowed (not module-level shadowing)
     # (use NOQA to suppress unused import warning since we're intentionally shadowing)
     assert parse(d"""
