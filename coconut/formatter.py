@@ -240,9 +240,7 @@ starts_with_space_regex = re.compile(r"\w*(?:\"{3}|'{3}|[\"'])(?:\s|\\n)")
 # the parts of the compiler's warnings that depend on the code they're about
 varying_message_regex = re.compile(r"'.*'|\d+", re.S)
 any_whitespace_regex = re.compile(r"\s+", re.U)
-parens_regex = re.compile(r"[()]+")
-# (which can have comments between it and the bracket)
-trailing_comma_regex = re.compile(r",(?=\s*(?:#[^\n]*\n\s*)*(?:\|\)|[)\]}]))")
+parens_or_commas_regex = re.compile(r"[(),]+")
 
 # -----------------------------------------------------------------------------------------------------------------------
 # TOKENIZATION:
@@ -3433,9 +3431,11 @@ class Verifier(object):
     def same(self, original, formatted, added_parens=False):
         """Whether formatted code does the same thing as the original code
         (which, if added_parens, can differ by parentheses and trailing commas as well as whitespace)."""
+        # (this only checks that the code itself is the same: any other commas or parentheses that are missing or added
+        #  change what it compiles to, or the strings or comments in it)
         def stripped(text):
             if added_parens:
-                text = parens_regex.sub("", trailing_comma_regex.sub("", text))
+                text = parens_or_commas_regex.sub("", text)
             return any_whitespace_regex.sub("", text)
         if stripped(original) != stripped(formatted):
             return False

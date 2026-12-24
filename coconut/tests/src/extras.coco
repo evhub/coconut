@@ -10800,6 +10800,7 @@ def test_formatter() -> bool:
         ("x = [\n    first_item, call(argument_one, argument_two),\n]\n", "x = [\n    first_item,\n    call(argument_one, argument_two),\n]\n"),
         ("xs = some_function(\n    first_argument_value + second_argument_value\n)\n", "xs = some_function(\n    first_argument_value\n    + second_argument_value\n)\n"),
         ("y = f(\n    first_argument_value, second_argument_val  # x\n)\n", "y = f(\n    first_argument_value,\n    second_argument_val,  # x\n)\n"),
+        ("x = [\n    'first,  # not a comment', 'second_item',\n]\n", "x = [\n    'first,  # not a comment',\n    'second_item',\n]\n"),
         # (the items of a tuple type and the rows of an array each go on their own line)
         ("def f(x: List[int], y: str) -> (int; str) = x\n", "def f(\n    x: List[int],\n    y: str,\n) -> (int; str) = x\n"),
         ("def f(x) -> (List[int]; Dict[str, int]) = x\n", "def f(\n    x,\n) -> (List[int]; Dict[str, int]) = x\n"),
