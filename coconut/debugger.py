@@ -61,6 +61,7 @@ from coconut.tracebacks import (
     get_compiled_file_source,
     get_coconut_source_path,
     get_compiled_line_map,
+    join_param_lines,
     has_code_without_line_numbers,
     compile_coconut_source,
     coconut_source_lines_for,
@@ -555,7 +556,9 @@ class MappedCode(object):
 
         # (the blank lines keep the line numbers the same as in the compiled file)
         tree = self.compile("\n" * header.count("\n") + code, self.header_filename, ast.PyCF_ONLY_AST)
-        line_map = get_compiled_line_map(compiled_code)
+        # (so that stepping doesn't go through the parameters of a function, but an error is still on the line of the one that it's for,
+        #  other than on Python 2, where no line number can be less than the ones before it)
+        line_map = join_param_lines(compiled_code, get_compiled_line_map(compiled_code), join_errors=PY2)
         self.has_line_numbers = not has_code_without_line_numbers(compiled_code, line_map)
         if self.has_line_numbers:
             self.code = self.compile_mapped(tree, compiled_code, line_map)

@@ -105,6 +105,7 @@ from coconut.constants import (
     data_tuple_ops,
     funcwrapper,
     non_syntactic_newline,
+    max_shown_pattern_len,
     lazy_get_func,
     anon_namedtuple_typevar_prefix,
     reserved_vars,
@@ -164,7 +165,6 @@ from coconut.util import (
     disabled_gc,
     clip,
     literal_lines,
-    clean,
     get_target_info,
     get_clock_time,
     get_name,
@@ -296,6 +296,8 @@ from coconut.compiler.util import (
     get_vers_for_target,
     extract_line_num_from_comment,
     getline,
+    on_one_line,
+    ln_marker_pattern,
     addskip,
     count_end,
     paren_change,
@@ -323,6 +325,7 @@ from coconut.compiler.util import (
     is_blank,
     max_indentation,
     rem_comment,
+    get_comment,
     split_comment,
     attach,
     split_leading_indent,
@@ -336,6 +339,7 @@ from coconut.compiler.util import (
     cached_does_parse,
     cached_match_in,
     match_in,
+    parse_where,
     get_target_info_smart,
     none_aware_temp_var,
     has_assignment_expr,
@@ -475,15 +479,18 @@ from coconut.compiler.case_checks import (
     unknown_cond,
     unchecked_body,
     type_ignore_pyright,
+    any_if_misfit_code,
     case_checks_code,
     checks_other_names,
     own_flow_regex,
+    own_scope_regex,
     may_check_for_all,
     pattern_use_regex,
     unpacked_args_regex,
     bind_case_args,
     make_case_code,
     case_code_blocks,
+    group_cases,
     SignatureSeparator,
 )
 from coconut.compiler.header import (
@@ -499,8 +506,9 @@ from coconut.compiler.header import (
 
 
 # the name a custom operator is replaced with before parsing (with the backticks around it, if any), as in
-#  '`_coconut_op_U2295`' for '\u2295', with the hex code points of its characters as group 2
-custom_op_name_re = lazy_regex(r"(?<!\w)(`)?" + custom_op_var + r"((?:_U[0-9a-f]+)+)(?(1)`)(?!\w)")
+#  '`_coconut_op_U2295`' for '\u2295', with the hex code points of its characters as group 1 if it has backticks and
+#  group 2 if it doesn't
+custom_op_name_re = lazy_regex(r"`{name}`|(?<!\w){name}(?!\w)".format(name=custom_op_var + r"((?:_U[0-9a-f]+)+)"))
 
 
 # a condition that's always true, but has an await in it, which (as with any await in it) is what makes a comprehension
@@ -538,7 +546,7 @@ statement_comment_regex = lazy_regex(
 #  of the cases, so any that it gets as what comes next shouldn't apply to it)
 case_checks_placeholder = reserved_prefix + "_case_checks_for_"
 case_checks_placeholder_regex = lazy_regex(
-    "(" + case_checks_placeholder + "[0-9]+)(" + re.escape(closeindent) + "*)(?:" + re.escape(lnwrapper) + "[0-9]+" + re.escape(unwrapper) + ")*",
+    "(" + case_checks_placeholder + "[0-9]+)(" + re.escape(closeindent) + "*)(?:" + ln_marker_pattern + ")*",
 )
 # the '...' default of a parameter in compiled parameters, as in a case def's type(...) signatures (see Compiler.case_def_type_default)
 ellipsis_default_regex = lazy_regex(r"=\.\.\.(?=\s*[,)])")
@@ -1148,6 +1156,15 @@ class Compiler(Grammar, CompilerSettings):
         # names of all the fields of the data types defined so far, by data type name, with a * before a starred one (or None if
         #  we don't know them), which pattern-matching uses to tell type checkers how the data types will be matched
         self.data_type_fields = {}
+        # the same, but with their types (in the form that get_type_text gives), and the names of the variants of the unions (and
+        #  of only those that have type parameters), and the types that the type aliases are for, defined so far, which say what
+        #  the cases of a typed case def handle
+        self.data_type_field_types = {}
+        self.union_variant_names = {}
+        self.generic_unions = {}
+        self.type_alias_types = {}
+        # (and what the type parameters of any of those that have them are called in their types)
+        self.generic_type_params = {}
         # names of the data types defined so far with a starred field, whose data patterns type checkers can't follow
         self.starred_data_type_names = set()
         # names of the classes defined so far (including data types and the base classes of unions) whose instances are known
@@ -1874,9 +1891,10 @@ class Compiler(Grammar, CompilerSettings):
             return code
 
         def unmangle(match):
-            if custom_op_var + match.group(2) not in self.operators:
+            code_points = match.group(1) or match.group(2)
+            if custom_op_var + code_points not in self.operators:
                 return match.group()
-            return "".join(chr(int(code_point, 16)) for code_point in match.group(2).split("_U")[1:])
+            return "".join(chr(int(code_point, 16)) for code_point in code_points.split("_U")[1:])
         return custom_op_name_re.sub(unmangle, code)
 
     def as_written(self, text):
@@ -2508,9 +2526,10 @@ class Compiler(Grammar, CompilerSettings):
             added += (" " if added else "") + comment
         return line + added
 
-    def wrap_line_number(self, ln):
-        """Wrap a line number."""
-        return lnwrapper + str(ln) + unwrapper
+    def wrap_line_number(self, ln, line_span=None):
+        """Wrap a line number (and, if line_span is given, the indices of the first and last of the lines that the statement on that
+        line continues onto that the code came from; see ln_marker_pattern)."""
+        return lnwrapper + str(ln) + ("" if line_span is None else ".{first}.{last}".format(first=line_span[0], last=line_span[1])) + unwrapper
 
     def wrap_loc(self, original, loc):
         """Wrap a location."""
@@ -2522,12 +2541,21 @@ class Compiler(Grammar, CompilerSettings):
 
         Otherwise, generated lines after the last line of a statement get the next line's number,
         and thus that line's comments (e.g. type: ignore) and error locations."""
-        marker = self.wrap_line_number(ln)
-        return "\n".join(
+        return self.mark_lines(code, self.wrap_line_number(ln))
+
+    line_span_marker_regex = lazy_compile_regex(re.escape(lnwrapper) + r"[0-9]+\.")
+
+    def mark_lines(self, code, marker):
+        """Give every line of the given generated code the given line number marker, other than those that already have one that
+        says which of the lines of their statement they came from."""
+        has_line_spans = self.line_span_marker_regex.search(code) is not None
+
+        def needs_marker(line):
+            """Determine whether to add the marker to the given line."""
+            line = line.lstrip(openindent + closeindent + " \t")
             # (deferred function definitions are expanded later, so they can't be marked)
-            line + marker if line.strip(openindent + closeindent + " \t") and not line.lstrip(openindent + closeindent + " \t").startswith(funcwrapper) else line
-            for line in code.split("\n")
-        )
+            return line and not line.startswith(funcwrapper) and not (has_line_spans and self.line_span_marker_regex.search(line))
+        return "\n".join(line + marker if needs_marker(line) else line for line in code.split("\n"))
 
     def last_ln_in(self, code, start_ln, code_lines_only=False):
         """Get the last line number in the given compiled code that starts at start_ln (including inside of deferred functions)
@@ -2646,11 +2674,12 @@ class Compiler(Grammar, CompilerSettings):
             self.err_lines_cache = (original, lines, starts)
         return self.err_lines_cache[1:]
 
-    def make_err(self, errtype, message, original, loc=0, ln=None, extra=None, reformat=True, endpoint=None, include_causes=False, use_startpoint=False, suggestion=None, **kwargs):
+    def make_err(self, errtype, message, original, loc=0, ln=None, extra=None, reformat=True, endpoint=None, include_causes=False, use_startpoint=False, suggestion=None, keeps_meaning=False, **kwargs):
         """Generate an error of the specified type.
 
         suggestion, if given, is (old, new), a replacement of the text old at or near the error with new that fixes it
-        (offered by editors as a quick fix)."""
+        (offered by editors as a quick fix), or a function that gets that (or None) for the source that the error is about.
+        keeps_meaning is for when making it can't change what the code does, so that the formatter makes it."""
         logger.log_loc("raw_loc", original, loc)
         logger.log_loc("raw_endpoint", original, endpoint)
         raw_loc = loc
@@ -2795,9 +2824,11 @@ class Compiler(Grammar, CompilerSettings):
             message = self.as_written(message)
         if extra is not None:
             kwargs["extra"] = self.as_written(extra)
-        if suggestion is not None:
-            suggestion = tuple(self.as_written(text) for text in suggestion)
         location = self.get_err_location(snippet, loc_in_snip, endpt_in_snip, ln)
+        if callable(suggestion):
+            suggestion = None if location is None else suggestion(self.get_source_between(*location))
+        elif suggestion is not None:
+            suggestion = tuple(self.as_written(text) for text in suggestion)
         # (ln is the line that loc's logical line starts on, but the error can be on a later line of it, if it's in
         #  brackets that span lines, and the error message shows the line the error starts on)
         if ln_is_loc_line and location is not None:
@@ -2817,7 +2848,15 @@ class Compiler(Grammar, CompilerSettings):
         err.location = location
         if suggestion is not None and suggestion[0] and suggestion[0] != suggestion[1]:
             err.suggestion = tuple(suggestion)
+            err.keeps_meaning = keeps_meaning
         return err
+
+    def get_source_between(self, line, col, end_line, end_col):
+        """Get the original source between the given 0-based lines and columns (see get_err_location)."""
+        lines = list(self.original_lines[line:end_line + 1])
+        lines[-1] = lines[-1][:end_col]
+        lines[0] = lines[0][col:]
+        return "\n".join(lines)
 
     def get_err_location(self, snippet, loc_in_snip, endpt_in_snip, ln):
         """Get the 0-based (line, col, end_line, end_col) of an error in the original source.
@@ -4822,6 +4861,7 @@ class Compiler(Grammar, CompilerSettings):
         """Add end of line comments."""
         # first, figure out which source line each line came from
         lines_with_src_lns = []  # (line, source line number or None, whether the line had a line number)
+        line_spans = {}  # index of the line -> the line_span of its line number (see wrap_line_number), if it has one
         ln = 1  # line number in pre-processed original
         for line in literal_lines(inputstring):
             add_one_to_ln = False
@@ -4836,11 +4876,14 @@ class Compiler(Grammar, CompilerSettings):
                     line = lnwrapper_split.pop(0).rstrip()
                     for ln_str in lnwrapper_split:
                         internal_assert(ln_str.endswith(unwrapper), "invalid wrapped line number in", line)
-                        new_ln = int(ln_str[:-1])
+                        ln_str, _, line_span = ln_str[:-1].partition(".")
+                        new_ln = int(ln_str)
                         # note that it is possible for this to decrease the line number,
                         #  since there are circumstances where the compiler will reorder lines
                         ln = new_ln
                         add_one_to_ln = True
+                    if line_span:
+                        line_spans[len(lines_with_src_lns)] = tuple(int(line_ind) for line_ind in line_span.split("."))
 
                 src_ln = self.adjust(ln)
 
@@ -4860,7 +4903,7 @@ class Compiler(Grammar, CompilerSettings):
         out_lines = []
         split_lines = {}
         if self.line_numbers and not reformatting and self.continued_lines:
-            split_lines = self.split_by_source_line(lines_with_src_lns)
+            split_lines = self.split_by_source_line(lines_with_src_lns, line_spans)
         for i, (line, src_ln, has_wrapped_ln) in enumerate(lines_with_src_lns):
             if i in split_lines:
                 out_lines += split_lines[i]
@@ -4881,26 +4924,31 @@ class Compiler(Grammar, CompilerSettings):
             out_lines.append(line)
         return "\n".join(out_lines)
 
-    def split_by_source_line(self, lines_with_src_lns):
+    def split_by_source_line(self, lines_with_src_lns, line_spans):
         """Split the lines of compiled code of each statement that spans several lines of source, inside of their brackets, such
         that each part is on a line of its own with the number of the line of source that it came from (see expression_lines).
+        line_spans has the indices of the first and last of the lines of source that lines came from, for those that say so.
         Returns {index of the line: [line, ...]} (with their comments) for the lines that that changes."""
         line_inds_of = defaultdict(list)
         for i, (line, src_ln, _) in enumerate(lines_with_src_lns):
             if src_ln in self.continued_lines and line.strip():
-                line_inds_of[src_ln].append(i)
+                line_inds_of[src_ln, line_spans.get(i)].append(i)
         out = {}
-        for first_ln, line_inds in line_inds_of.items():
+        for (first_ln, line_span), line_inds in line_inds_of.items():
             # (comments on the statement that say something about the line that they're on, like type: ignore, have to stay on
             #  the same line as all of it)
             comment_markers = ["#" + index + unwrapper for comment in self.comments[first_ln] for index in comment_marker_regex.findall(comment)]
             if any(statement_comment_regex.search(self.get_ref("comment", marker[1:-1])) for marker in comment_markers):
                 continue
             src_lns, src_lines = zip(*self.continued_lines[first_ln])
+            if line_span is not None:
+                start, end = line_span
+                src_lns, src_lines = src_lns[start:end + 1], src_lines[start:end + 1]
+                comment_markers = [marker for marker in comment_markers if any(marker in src_line for src_line in src_lines)]
             code_lines = [lines_with_src_lns[i][0] for i in line_inds]
             split_lines = SourceStatement(src_lines, self.string_origins, self.inline_f_str_exprs).split_lines(code_lines)
             for i, line, parts in zip(line_inds, code_lines, split_lines):
-                if len(parts) > 1 or parts[0][1] != 0:
+                if len(parts) > 1 or parts[0][1] != 0 or line_span is not None:
                     out[i] = self.join_split_line(line, parts, src_lns, src_lines, comment_markers)
         return out
 
@@ -7733,14 +7781,23 @@ if TYPE_CHECKING:
                 tokens[j] for j in (i - 1, i + 1)
                 if 0 <= j < len(tokens) and isinstance(tokens[j], str) and not isinstance(tokens[j], NoneCoalesceResult)
             ]
-            self.strict_err_or_warn(
-                "unparenthesized None-coalescing operator '??' next to '{op}' will group differently in Coconut v4, which, like Python 3.16, gives '??' a lower precedence than 'or' (wrap the '??' expression in parentheses to keep its current meaning)".format(
-                    op=neighbor_ops[0].strip() if neighbor_ops else "an operator",
-                ),
-                original,
-                tok.loc,
-                noqa_able=True,
-            )
+            self.warn_none_coalesce_operand(original, tok.loc, neighbor_ops[0].strip() if neighbor_ops else None)
+
+    def warn_none_coalesce_operand(self, original, loc, op):
+        """Warn about the unparenthesized ?? expression at loc, which is an operand of op (or of an operator that isn't known, if
+        None), suggesting parentheses around it."""
+        _, stop = parse_where(StartOfStrGrammar(self.none_coalesce_expr), original[loc:])
+        self.strict_err_or_warn(
+            "unparenthesized None-coalescing operator '??' next to '{op}' will group differently in Coconut v4, which, like Python 3.16, gives '??' a lower precedence than 'or' (wrap the '??' expression in parentheses to keep its current meaning, which 'coconut --format' does for you)".format(
+                op=op or "an operator",
+            ),
+            original,
+            loc,
+            noqa_able=True,
+            endpoint=None if stop is None else loc + stop,
+            suggestion=None if stop is None else lambda source: (source, "(" + source + ")") if "??" in source else None,
+            keeps_meaning=True,
+        )
 
     def check_pipe_into_call(self, loc, func, composed=False):
         """Note a pipe into a call of a built-in with too few arguments, like xs |> map(f) (where xs |> map$(f) is meant),
@@ -9435,6 +9492,7 @@ if TYPE_CHECKING:
                     endpoint=object_endpoint,
                     noqa_able=True,
                     suggestion=suggestion,
+                    keeps_meaning=True,
                 )
 
             # the base classes of a union's class variant go around its own (except for any that it already has,
@@ -9557,7 +9615,10 @@ if TYPE_CHECKING:
 
         check_var = self.get_temp_var("match_check", loc)
         matcher = self.get_matcher(original, loc, check_var, name_list=[])
-        matcher.match_function_toks(matches)
+        # (the data line, rather than the first decorator's line)
+        data_loc = self.get_data_loc(original, loc, decorators)
+        ln_markers, matcher.guard_ln_marker = self.get_param_ln_markers(original, data_loc, cond is not None)
+        matcher.match_function_toks(matches, ln_markers=ln_markers)
         unsure_checks = self.unsure_name_checks(original, loc, matcher)
         if cond is not None:
             matcher.add_guard(cond)
@@ -9566,26 +9627,20 @@ if TYPE_CHECKING:
             # (every name that the patterns bind is a field)
             self.check_unsure_own_names(original, unsure_checks, matcher.name_list)
 
-        matching = matcher.out()
-        # (the error shows the data line, rather than the first decorator's line)
-        pattern_error = self.match_func_error(original, self.get_data_loc(original, loc, decorators), check_var, matcher)
+        matching = matcher.out(raise_stmt=self.match_func_error(original, data_loc, None, matcher))
         # (if the patterns use the name cls, it can't also be the usual name for __new__'s first argument)
         new_cls = "_coconut_cls" if "cls" in self.get_code_names(matching) else "cls"
         new_def = handle_indentation(
             '''
 def __new__({new_cls}, {match_func_paramdef}):
-    {check_var} = False
     {matching}
-    {pattern_error}
     return _coconut.tuple.__new__({new_cls}, {arg_tuple})
             ''',
             add_newline=True,
         ).format(
             new_cls=new_cls,
             match_func_paramdef=self.get_match_func_paramdef(),
-            check_var=check_var,
             matching=matching,
-            pattern_error=pattern_error,
             arg_tuple=tuple_str_of(matcher.name_list),
         )
         replace_def = self.match_data_replace_def(loc, matches, matcher.name_list)
@@ -9775,6 +9830,7 @@ if not TYPE_CHECKING:
         """Keep track of the names of the fields of the data type with the given name and arguments (see datadef_handle)."""
         fields = tuple(("*" if "star" in arg or "type star" in arg else "") + arg[0] for arg in args)
         self.data_type_fields[name] = fields
+        self.data_type_field_types[name] = tuple(self.get_type_text(arg[1]) if len(arg) > 1 and ("type" in arg or "type default" in arg) else None for arg in args)
         self.data_type_required_fields[name] = tuple(
             field for field, arg in zip(fields, args)
             if "default" not in arg and "type default" not in arg and not field.startswith("*")
@@ -9931,6 +9987,7 @@ if not TYPE_CHECKING:
         base_name = union_base_prefix + name
         endline = self.wrap_loc(original, data_loc) + "\n"
         out = []
+        self.union_variant_names[name] = tuple(self.union_leaf_variant_names(info))
 
         # since the base class has to come before the variants, statements get reordered,
         #  so make sure the first line of each piece has the right line number
@@ -9967,6 +10024,9 @@ if not TYPE_CHECKING:
             params = outer["params"]
             outer_shared_code = outer["shared_code"]
         params_subscript = params["subscript"]
+        if params["args"]:
+            self.generic_unions[name] = self.union_variant_names[name]
+            self.generic_type_params[name] = params["args"]
 
         # (inside a class body, the union and its variants, as forward references, have to be qualified by the classes they're in)
         cls_context = self.current_parsing_context("class")
@@ -10580,6 +10640,7 @@ def __new__({new_cls}, {all_args}){new_sig_end}
 
         if generic_args is None:
             generic_args = self.get_type_param_args(paramdefs)
+        self.generic_type_params[name] = generic_args
         new_return_type = self.data_new_return_type(name, paramdefs, generic_args, types)
         new_sig_end = self.data_new_sig_end(new_return_type)
 
@@ -12791,10 +12852,101 @@ if TYPE_CHECKING:
         unpack_comp = comp + " for " + map_var + " in (" + item + ",) for " + key_var + " in " + map_var + ".keys()"
         return self.normal_dict_comp_handle(original, loc, [key_var, map_var + "[" + key_var + "]", unpack_comp])
 
-    def pattern_error(self, original, loc, value_var, check_var, match_error_class='_coconut_MatchError', ln_marker=""):
+    # what can end a pattern, or the header of a definition or statement with one, other than what's in brackets
+    pattern_end_regex = lazy_compile_regex(r"(?P<bracket>[()\[\]{}])|(?P<other>==|[<>!:]=|::)|(?P<arrow>->|\u2192)|=>|\u21d2|=|:|\bin\b", re.U)
+    lambda_start_regex = lazy_compile_regex(r"def\s*\(")
+
+    def find_pattern_end(self, original, loc, endpoint):
+        """Find where the pattern, or the header of the definition or statement with a pattern, that starts at loc ends, before
+        endpoint."""
+        # (for destructuring assignments that start with :match)
+        loc += original.startswith(":", loc)
+        # (in a function definition, an arrow comes before the type it returns, but in a lambda, it can come before the body)
+        ends_at_arrow = self.lambda_start_regex.match(original, loc) or not original.startswith("def", loc)
+        depth = 0
+        for end_match in self.pattern_end_regex.finditer(original, loc, endpoint):
+            if end_match.lastgroup == "bracket":
+                depth += 1 if end_match.group() in open_chars else -1
+                if depth < 0:
+                    return end_match.start()
+            elif depth == 0 and end_match.lastgroup != "other" and (end_match.lastgroup != "arrow" or ends_at_arrow):
+                return end_match.start()
+        return endpoint
+
+    def get_shown_pattern(self, original, loc, is_match_expr=False):
+        """Get the source of the pattern at loc, or of the header of the definition or statement at loc with the pattern (or, if
+        is_match_expr, of a match expression), to show in an error: the line that it's on, as it would be if it were on one line."""
+        pattern_start = max(original.rfind("\n", 0, loc), original.rfind(non_syntactic_newline, 0, loc)) + 1
+        # (the comments on all of the lines that a line continues onto are at the end of the last one)
+        line_end = original.find("\n", loc)
+        line, comments = split_comment(original[pattern_start:] if line_end == -1 else original[pattern_start:line_end])
+        line_end = pattern_start + len(line)
+        pattern_end = line_end if is_match_expr else self.find_pattern_end(original, loc, line_end)
+        shown = original[pattern_start:pattern_end]
+        rest, _, continued = original[pattern_end:line_end].partition(non_syntactic_newline)
+        if not continued:
+            if non_syntactic_newline in shown:
+                continued_lines = self.continued_lines.get(self.adjust(lineno(loc, original)))
+                comments = get_comment(continued_lines[-1][1]) if continued_lines else ""
+            rest += comments
+        shown = self.reformat(on_one_line(shown) + rest, ignore_errors=True, for_display=True).strip()
+        return shown if len(shown) <= max_shown_pattern_len else shown[:max_shown_pattern_len] + "..."
+
+    # what comes before the parameters of a definition, other than the name of an operator and any type parameters
+    before_param_brackets_regex = lazy_compile_regex(r"[^()\[\]{}:=\n]*?\b(?:def|data)\b\s*(?P<name>\\?\w+)?\s*", re.U)
+    if_or_else_regex = lazy_compile_regex(r"[()\[\]{}]|\b(?:if|else)\b", re.U)
+
+    def get_param_ln_markers(self, original, loc, has_guard):
+        """Get (line number markers that say which lines each of the parameters, other than separators, of the definition at loc is on,
+        one for its guard if has_guard), or ([], None) if they're all on one line or can't be found."""
+        before_brackets = None if isinstance(original, InnerText) else self.before_param_brackets_regex.match(original, loc)
+        if before_brackets is None:
+            return [], None
+        params_start = before_brackets.end()
+        for open_char in ("[",) if before_brackets.group("name") else ("(", "["):
+            if original.startswith(open_char, params_start):
+                params_start = move_loc_to_non_whitespace(original, self.bracket_end(original, params_start))
+        params_end = self.bracket_end(original, params_start)
+        if params_end is None or original.find(non_syntactic_newline, params_start, params_end) == -1:
+            return [], None
+
+        ln = lineno(loc, original)
+        line_start = original.rfind("\n", 0, loc) + 1
+
+        def get_marker(start, code):
+            """Get the marker for the given part of the parameters."""
+            stripped = code.strip()
+            first = original.count(non_syntactic_newline, line_start, start + code.index(stripped))
+            return self.wrap_line_number(ln, (first, first + stripped.count(non_syntactic_newline)))
+
+        markers = []
+        guard_marker = None
+        start = params_start + 1
+        params, _ = split_at_top_level(original, ",", start, stop_at=")")
+        # (there can be a comma after the last one, which the guard comes after)
+        guard_ind = max(i for i, param in enumerate(params) if param.strip()) if has_guard else None
+        for i, param in enumerate(params):
+            next_start = start + len(param) + 1
+            if i == guard_ind:
+                # (the guard's if is the only one without an else)
+                ifs = []
+                for match in find_at_top_level(self.if_or_else_regex, param) or ():
+                    if match.group() == "if":
+                        ifs.append(match.start())
+                    elif ifs:
+                        ifs.pop()
+                if len(ifs) != 1:
+                    return [], None
+                guard_marker = get_marker(start + ifs[0], param[ifs[0]:])
+                param = param[:ifs[0]]
+            if param.strip() not in ("", "*", "/"):
+                markers.append(get_marker(start, param))
+            start = next_start
+        return markers, guard_marker
+
+    def pattern_error(self, original, loc, value_var, check_var, match_error_class='_coconut_MatchError', ln_marker="", is_match_expr=False):
         """Construct a pattern-matching error message (raised unconditionally if check_var is None)."""
-        base_line = clean(self.reformat(getline(loc, original), ignore_errors=True, for_display=True)).strip()
-        line_wrap = self.wrap_str_of(base_line)
+        line_wrap = self.wrap_str_of(self.get_shown_pattern(original, loc, is_match_expr))
         raise_stmt = "raise {match_error_class}({line_wrap}, {value_var}){ln_marker}\n".format(
             value_var=value_var,
             match_error_class=match_error_class,
@@ -13104,7 +13256,8 @@ if TYPE_CHECKING:
         check_var = self.get_temp_var("match_check", loc)
         first_arg = self.match_func_first_arg(original)
         matcher = self.get_matcher(original, loc, check_var)
-        matcher.match_function_toks(matches, first_arg=first_arg)
+        ln_markers, matcher.guard_ln_marker = self.get_param_ln_markers(original, loc, cond is not None) if mark_ln else ([], None)
+        matcher.match_function_toks(matches, first_arg=first_arg, ln_markers=ln_markers)
         unsure_checks = self.unsure_name_checks(original, loc, matcher)
         if cond is not None:
             matcher.add_guard(cond)
@@ -13127,10 +13280,7 @@ if TYPE_CHECKING:
         ]) + before_colon
         after_docstring = (
             openindent
-            + check_var + " = False\n"
-            + matcher.out()
-            + self.match_func_error(original, loc, check_var, matcher)
-            + matcher.guards_for_type_checkers()
+            + matcher.out(raise_stmt=self.match_func_error(original, loc, None, matcher))
             # closeindent because the suite will have its own openindent/closeindent
             + closeindent
         )
@@ -13286,7 +13436,7 @@ if TYPE_CHECKING:
         return [" ".join(sorted(all_vars)) if USE_COMPUTATION_GRAPH and all_vars is not None else None] + list(tokens)
 
     code_name_regex = lazy_compile_regex(
-        re.escape(lnwrapper) + "[0-9]+" + re.escape(unwrapper)
+        ln_marker_pattern
         + "|" + re.escape(funcwrapper) + "([0-9]+)"
         + "|([0-9]+)" + re.escape(unwrapper)
         + r"|(?<![\w.])([^\W\d]\w*)",
@@ -14090,32 +14240,45 @@ if TYPE_CHECKING:
         - (the line, the guard, the body, the matcher's data_patterns_to_check, what SignatureSeparator.get_plain_names gives for
           it if it could be for more than one signature, otherwise None, and whether it takes any of the calls of more than one
           of them) for each case, and
-        - (the names of its parameters, those of the type parameters that it doesn't use, (the index of each case that it can reach, and that case's own_names,
-          names, aliases, and what case_code_blocks gives for it, and the statements that check that it's for the signature, or
-          None if it isn't)) for each type signature (see CaseCode), or None for one that nothing can be checked with."""
+        - (the names of its parameters, those of the type parameters that it doesn't use, (the index of each case that it can
+          reach, and that case's own_names, names, aliases, and what case_code_blocks gives for it, and the statements that check
+          that it's for the signature, or None if it isn't, or False if its guard isn't either), the indices of the cases in each
+          of the groups that group_cases gives) for each type signature (see CaseCode), or None for one that nothing can be
+          checked with."""
         sig_codes = []
         sig_types = []
+        sig_groups = []
         for (typed_params, _), signature in zip(all_type_toks, signatures):
             sig_codes.append(OrderedDict())
+            sig_groups.append(())
             sig_types.append(self.case_def_param_types(typed_params))
             if signature is None:
                 continue
-            _, sig_star_param, _, sig_dubstar_param = signature
+            sig_pos_params, sig_star_param, sig_kwd_params, sig_dubstar_param = signature
             unpacked = any(
                 name is not None and unpacked_args_regex.search(sig_types[-1][name][1] or "") is not None
                 for name in (sig_star_param, sig_dubstar_param)
             )
-            for i, (matcher, matches) in enumerate(zip(matchers, all_matches)):
+            all_bound_args = OrderedDict()
+            for i, matches in enumerate(all_matches):
                 bound_args = bind_case_args(signature, split_args_list(matches, loc), unpacked, self.wrap_str_of)
                 if bound_args is not None:
-                    sig_codes[-1][i] = make_case_code(
-                        matcher,
-                        *bound_args,
-                        guard=cases[i][1],
-                        body=cases[i][2],
-                        param_types=sig_types[-1],
-                        earlier=list(sig_codes[-1].values())
-                    )
+                    all_bound_args[i] = bound_args
+            optional_params = [param[0] for param in list(sig_pos_params) + list(sig_kwd_params) if param[1]]
+            groups = group_cases(OrderedDict((i, needs_passed) for i, (_, _, needs_passed, _) in all_bound_args.items()), optional_params)
+            sig_groups[-1] = (tuple(all_bound_args),) if groups is None else groups
+            for i, (bound_args, takes_all, needs_passed, defaults) in all_bound_args.items():
+                sig_codes[-1][i] = make_case_code(
+                    matchers[i],
+                    bound_args,
+                    takes_all and (groups is not None or not any(name in needs_passed for name in optional_params)),
+                    needs_passed,
+                    defaults,
+                    guard=cases[i][1],
+                    body=cases[i][2],
+                    param_types=sig_types[-1],
+                    earlier=list(sig_codes[-1].values()),
+                )
 
         # with several signatures, work out which of the cases are for which of them
         reach_checks = {}
@@ -14133,7 +14296,7 @@ if TYPE_CHECKING:
         ]
 
         all_sig_checks = []
-        for j, (case_codes, param_types, (typed_params, typed_ret)) in enumerate(zip(sig_codes, sig_types, all_type_toks)):
+        for j, (case_codes, param_types, groups, (typed_params, typed_ret)) in enumerate(zip(sig_codes, sig_types, sig_groups, all_type_toks)):
             sig_words = self.word_regex.findall(self.case_def_text(typed_params + typed_ret)) if type_param_names else ()
             unused_type_params = tuple(name for name in type_param_names if name not in sig_words)
             clauses = []
@@ -14145,8 +14308,8 @@ if TYPE_CHECKING:
                     pre, tuple(headers), before, checks,
                 ))
             # (the data patterns are only checked with the first one)
-            has_checks = any(clause[-1] is not None for clause in clauses) or j == 0 and any(data_patterns for _, _, _, data_patterns, _, _ in checked_cases)
-            all_sig_checks.append((tuple(param_types), unused_type_params, tuple(clauses)) if has_checks else None)
+            has_checks = any(clause[-1] not in (None, False) for clause in clauses) or j == 0 and any(data_patterns for _, _, _, data_patterns, _, _ in checked_cases)
+            all_sig_checks.append((tuple(param_types), unused_type_params, tuple(clauses), groups) if has_checks else None)
         return tuple(checked_cases), tuple(all_sig_checks)
 
     case_def_param_regex = lazy_compile_regex(
@@ -14161,10 +14324,18 @@ if TYPE_CHECKING:
         added (see add_code_before_marker_with_replacement) with those type comments."""
         return self.word_regex.sub(lambda m: str(self.add_code_before_replacements.get(m.group(0), m.group(0))), params)
 
+    def without_type_replacements(self, code):
+        """Get the given code for one or more types on one line and with the final code for what needs code before it."""
+        return self.put_in_type_comments(code).replace(non_syntactic_newline, " ").strip()
+
+    def get_type_text(self, typedef):
+        """Get the text of the given code for a type (see case_def_param_types)."""
+        return self.case_def_text(self.without_type_replacements(typedef))
+
     def case_def_param_types(self, typed_params):
         """Get {name: (the code for the type that it's given, the text of that)} for each of the given parameters of a type
         signature of a case def, where both are None for one without a type."""
-        params = self.put_in_type_comments(typed_params).replace(non_syntactic_newline, " ").strip()
+        params = self.without_type_replacements(typed_params)
         types = OrderedDict()
         name = None
         for param in split_at_top_level(params[1:-1], ",")[0]:
@@ -14226,6 +14397,7 @@ if TYPE_CHECKING:
         # work out how to tell type checkers which signatures the cases aren't for (see case_checks_code)
         type_ignore = self.wrap_comment(" type: ignore[name-defined, valid-type, type-arg, misc, unused-ignore]" if self.use_mypy_types else type_ignore_pyright)
         check_vars = {}
+        any_if_misfit = set()
         unsure_guards = set()
         for i in clauses:
             check_vars[i] = None
@@ -14234,6 +14406,8 @@ if TYPE_CHECKING:
                 if self.target_info >= (3, 10):
                     if own_flow_regex.search(guard_code[i] + (case_code[i] or "")):
                         check_vars[i] = self.get_temp_var("case_misfit")
+                        if own_scope_regex.search(case_code[i] or ""):
+                            any_if_misfit.add(i)
                 elif case_code[i] is not None and own_flow_regex.search(guard_code[i] + case_code[i]):
                     case_code[i] = None
                 if own_flow_regex.search(guard_code[i]):
@@ -14271,8 +14445,9 @@ if TYPE_CHECKING:
             shared_names = set(name for _, clause in case_clauses for name in clause[2] if name not in clause[1])
             new_names = dict(
                 (name, self.get_temp_var(("case", name)))
-                for name in sorted((assigned | pattern_names[i]) & other_names)
-                if name in assigned or name in shared_names
+                for name in sorted(assigned | pattern_names[i])
+                # (names that any_if_misfit_code assigns to can't be ones that are already declared to be of some type)
+                if name in other_names and (name in assigned or name in shared_names) or i in any_if_misfit and name in pattern_names[i]
             )
             bound_names.update(name for name in pattern_names[i] | set(renamer.root.bound) if name not in new_names)
             # (what the code for the patterns uses is from outside of the case, even if the case gives it another value after that)
@@ -14288,13 +14463,14 @@ if TYPE_CHECKING:
                 for name in sorted(assigned & pattern_names[i]):
                     first_lines[new_names.get(name, name) + " = " + any_value] = None
             all_aliases = []
-            for _, (_, own_names, _, aliases, pre, headers, before, checks) in case_clauses:
+            for _, (_, own_names, names, aliases, pre, headers, before, checks) in case_clauses:
                 binds = [(name, param_prefix + name) for name in own_names if name in new_names] + list(aliases)
                 all_aliases.append(dict(binds))
                 tok_lists += [renamer.add_code(code) for code in (
                     pre,
                     case_checks_code(checks or (), check_vars[i], type_ignore) + before + "".join(name + " = " + item + "\n" for name, item in binds if name not in guard_names),
-                    "".join(name + " = " + item + "\n" for name, item in binds if name in guard_names),
+                    "".join(name + " = " + item + "\n" for name, item in binds if name in guard_names)
+                    + (any_if_misfit_code(names, check_vars[i]) if checks and i in any_if_misfit else ""),
                 ) + headers]
             renamed = iter(renamer.rename(new_names, guard_names, tok_lists))
             guard, code = next(renamed), next(renamed)
@@ -14323,9 +14499,9 @@ if TYPE_CHECKING:
                 clause_guard = guard
                 for name, guard_name in guard_names.items():
                     clause_guard = clause_guard.replace(guard_name, aliases.get(name, new_names.get(name, name)))
-                if case_code[i] is None or clause[-1] is None or unused_type_params.intersection(all_sig_checks[j][1]):
+                if case_code[i] is None or clause[-1] in (None, False) or unused_type_params.intersection(all_sig_checks[j][1]):
                     code_for_clause = None
-                    if i in unsure_guards and (clause[-1] is None or check_vars[i] is None):
+                    if clause[-1] is False or i in unsure_guards and (clause[-1] is None or check_vars[i] is None):
                         clause_guard = self.mark_lines_with_ln("if " + unknown_cond + ":", checked_cases[i][0]) + "\n"
                         before = ""
                     # (only the guard could still need these)
@@ -14357,8 +14533,13 @@ if TYPE_CHECKING:
         for j, sig_checks in enumerate(all_sig_checks):
             code = data_checks if j == 0 else ""
             has_checks = bool(code)
-            for clause in sig_checks[2] if sig_checks is not None else ():
-                i = clause[0]
+            groups = sig_checks[3] if sig_checks is not None else ()
+            sig_clauses = dict((clause[0], clause) for clause in sig_checks[2]) if sig_checks is not None else {}
+            for i in [i for group in groups for i in group]:
+                clause = sig_clauses[i]
+                # (what handles all of the calls that one group of cases is for doesn't do anything for those that the others are)
+                if len(groups) > 1 and any(group[0] == i for group in groups[:-1]):
+                    code += self.mark_lines_with_ln("if " + unknown_cond + ":", def_ln) + "\n" + openindent
                 ln = checked_cases[i][0]
                 pre, headers, before, guard, code_for_clause = clause_code[i, j]
                 # (a case that uses something with the name of a parameter would get the parameter instead)
@@ -14378,7 +14559,7 @@ if TYPE_CHECKING:
                 else:
                     has_checks = True
                     code += self.mark_lines_with_ln(code_for_clause[0], ln) + code_for_clause[1]
-                code += closeindent * (len(headers) + (1 if guard else 0))
+                code += closeindent * (len(headers) + (1 if guard else 0) + (1 if any(group[-1] == i for group in groups[:-1]) else 0))
             if not has_checks:
                 out.append(None)
                 continue
@@ -14418,6 +14599,7 @@ if TYPE_CHECKING:
             case_params,
             self.pure,
             self.data_type_fields,
+            self.generic_unions,
             self.get_temp_var,
             self.wrap_loc(original, loc),
         )
@@ -15903,7 +16085,7 @@ __annotations__["{name}"] = {annotation}
             lambda case_code, i: self.mark_lines_with_ln(case_code if rename_in_case is None else rename_in_case(case_code, i), lns[i]),
             same_subject=same_subject,
         )
-        ln_markers = "(?:" + re.escape(lnwrapper) + "[0-9]+" + re.escape(unwrapper) + ")*"
+        ln_markers = "(?:" + ln_marker_pattern + ")*"
         placeholder_line = re.escape(placeholder) + ln_markers + "\n"
         if not declarations:
             # (if the placeholder is all that's in its if TYPE_CHECKING block, the block goes too)
@@ -16599,7 +16781,7 @@ __annotations__["{name}"] = {annotation}
         else:
             # (the error comes after the match expression, but should point to its first line)
             default = "raise"
-            default_code = self.pattern_error(original, loc, match_var, None if returns else check_var, ln_marker=self.wrap_loc(original, loc))
+            default_code = self.pattern_error(original, loc, match_var, None if returns else check_var, ln_marker=self.wrap_loc(original, loc), is_match_expr=True)
         out = first_line + self.match_cases_code(
             original, loc, item, match_var, check_var, cases, exhaustiveness_code,
             default, default_code,
@@ -18353,6 +18535,8 @@ else:
         if not paramdefs:
             self.note_protocol_alias(name, typedef)
         typedef = self.place_protocols(typedef)
+        self.type_alias_types[name] = self.get_type_text(typedef)
+        self.generic_type_params[name] = self.get_type_param_args(paramdefs)
 
         # paramdefs are type params on >= 3.12 and type var assignments on < 3.12
         if self.native_type_params:
@@ -20155,6 +20339,7 @@ else:
             noqa_able=True,
             endpoint=loc + len(name) if original.startswith(name, loc) else False,
             suggestion=suggestion,
+            keeps_meaning=name in deprecated_builtin_aliases and suggestion == (name, deprecated_builtin_replacements[name]),
         )
 
     def previous_def_line(self, original, loc, name):
@@ -20353,7 +20538,7 @@ else:
 # CHECKING HANDLERS:
 # -----------------------------------------------------------------------------------------------------------------------
 
-    def check_strict(self, name, original, loc, tokens=(None,), only_warn=False, always_warn=False, noqa_able=True, suggestion=None, endpoint=None):
+    def check_strict(self, name, original, loc, tokens=(None,), only_warn=False, always_warn=False, noqa_able=True, suggestion=None, keeps_meaning=False, endpoint=None):
         """Check that syntax meets --strict requirements (pointing at original[loc:endpoint], if endpoint is given)."""
         self.internal_assert(len(tokens) == 1, original, loc, "invalid " + name + " tokens", tokens)
         if noqa_able and self.has_noqa_comment(original, loc):
@@ -20361,7 +20546,7 @@ else:
         message = "found " + name
         if noqa_able:
             message += " (add '# NOQA' to suppress)"
-        kwargs = {"suggestion": suggestion}
+        kwargs = {"suggestion": suggestion, "keeps_meaning": keeps_meaning}
         if endpoint is not None:
             kwargs["endpoint"] = endpoint
         if self.strict:
@@ -20381,7 +20566,39 @@ else:
 
     def lambdef_check(self, original, loc, tokens):
         """Check for Python-style lambdas."""
-        return self.check_strict("Python-style lambda", original, loc, tokens, noqa_able=False)
+        # (pointing at just its parameters, and fixed by replacing them, unless a default is another lambda with its own colon)
+        endpoint = None
+        depth = 0
+        for match in self.lambda_params_regex.finditer(original, loc + len("lambda")) if original.startswith("lambda", loc) else ():
+            if match.group(0) in ("(", "[", "{"):
+                depth += 1
+            elif match.group(0) in (")", "]", "}"):
+                depth -= 1
+            elif depth == 0:
+                if match.group(0) == ":":
+                    endpoint = match.end()
+                break
+        return self.check_strict(
+            "Python-style lambda",
+            original,
+            loc,
+            tokens,
+            noqa_able=False,
+            endpoint=endpoint,
+            suggestion=None if endpoint is None else self.arrow_lambda_suggestion,
+            keeps_meaning=True,
+        )
+
+    # what can come before the end of a lambda's parameters or in brackets in them
+    lambda_params_regex = lazy_compile_regex(r"\blambda\b|[:()\[\]{}]")
+
+    @staticmethod
+    def arrow_lambda_suggestion(source):
+        """Get the suggestion for a Python-style lambda with the given source up to and including its colon."""
+        if not (source.startswith("lambda") and source.endswith(":")):
+            return None
+        params = source[len("lambda"):-1].strip()
+        return source, (params if re.match(r"[^\W\d]\w*\Z", params, re.U) else "(" + params + ")") + " =>"
 
     def endline_semicolon_check(self, original, loc, tokens):
         """Check for semicolons at the end of lines."""
@@ -20397,6 +20614,7 @@ else:
             tokens,
             only_warn=True,
             suggestion=(original[spaces_start:loc] + ";", ""),
+            keeps_meaning=True,
             endpoint=loc + 1,
         )
 
@@ -20410,6 +20628,7 @@ else:
             always_warn=True,
             # (fixed by removing the u)
             suggestion=(original[loc], ""),
+            keeps_meaning=True,
             endpoint=loc + 1,
         )
 
@@ -20431,7 +20650,9 @@ else:
                 "found Python-3.10-style dotted name in pattern-matching (Coconut style is to use '=={name}' not '{name}') (add '# NOQA' to suppress)".format(name=name),
                 original,
                 name.loc,
-                suggestion=(name, "==" + name),
+                # (as in Point(x= ==y.z), since === isn't an operator)
+                suggestion=(name, (" ==" if original[:name.loc].endswith("=") else "==") + name),
+                keeps_meaning=not original[:name.loc].endswith("="),
                 endpoint=name.loc + len(name),
             )
 
@@ -20504,6 +20725,9 @@ else:
         if op is not None:
             self.warn_implicit_partial_operand(original, loc, arg.display, op, is_left=is_left, is_comparison=is_comparison, in_section=True)
 
+    # the operator functions of the operators other than comparisons that bind less tightly than ?? (but won't in Coconut v4)
+    looser_than_none_coalesce_regex = lazy_compile_regex(r"_coconut_(?:bool_(?:and|or)|(?:\w+_)?pipe|(?:forward|back)_(?:\w+_)?compose)\Z")
+
     def check_partial_op_precedence(self, original, loc, tok_grp):
         """Check for operator function implicit partials whose operand binds less tightly than their
         operator, such as (.%2==0), which is x => x % (2==0) rather than x => x % 2 == 0."""
@@ -20511,9 +20735,9 @@ else:
         if self.checking_partial_op_precedence:
             return
         if "right partial" in tok_grp:
-            op_start, _, arg_start, _, arg_end = tok_grp
+            op_start, op_func, arg_start, arg, arg_end = tok_grp
         elif "left partial" in tok_grp:
-            arg_start, _, arg_end, _, op_end = tok_grp
+            arg_start, arg, arg_end, op_func, op_end = tok_grp
         else:
             raise CoconutInternalException("invalid operator function implicit partial token group", tok_grp)
         arg_start, arg_end = int(arg_start), int(arg_end)
@@ -20554,6 +20778,11 @@ else:
         if means_code is None:
             return
         if means_code == self.compile_section_check_expr(original, loc, reads_as):
+            # (which it will be for a ?? next to an operator that it won't bind more tightly than anymore)
+            if isinstance(arg, NoneCoalesceResult) and (
+                op_func in self.partial_op_comparison_funcs or self.looser_than_none_coalesce_regex.match(op_func)
+            ):
+                self.warn_none_coalesce_operand(original, arg_start, raw_op.strip())
             return
         self.strict_err_or_warn(
             "ambiguous operator partial '{partial}', which means 'x => {means}', not 'x => {reads_as}', since its operand extends to the closing parenthesis (this will be a syntax error in Coconut v4); write '{explicit}' to keep the current meaning, or use a lambda or function composition instead".format(

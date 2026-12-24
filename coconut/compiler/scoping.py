@@ -37,7 +37,6 @@ from coconut.constants import (
     openindent,
     closeindent,
     strwrapper,
-    lnwrapper,
     unwrapper,
     reserved_prefix,
     wildcard,
@@ -45,6 +44,7 @@ from coconut.constants import (
 )
 from coconut.compiler.util import (
     lazy_regex,
+    ln_marker_pattern,
 )
 
 # -----------------------------------------------------------------------------------------------------------------------
@@ -77,7 +77,7 @@ token_regex = lazy_regex(
     r"|" + strwrapper + r"(?P<str>[0-9]+)" + unwrapper
     + r"|#(?P<comment>[0-9]+)" + unwrapper
     + r"|\\\\?(?P<passthrough>[0-9]+)" + unwrapper
-    + r"|(?P<ln>" + lnwrapper + r"[0-9]+" + unwrapper + r")"
+    + r"|(?P<ln>" + ln_marker_pattern + r")"
     r"|(?P<raw_comment>\#[^\n]*)"
     r"|(?P<raw_str>'''(?:[^\\]|\\.)*?'''|\"\"\"(?:[^\\]|\\.)*?\"\"\"|'(?:[^'\\\n]|\\.)*'|\"(?:[^\"\\\n]|\\.)*\")"
     r"|(?P<op>:=|[=!<>]=|->|\.\.\.|(?:\*\*|//|>>|<<|[-+*/%@&|^])=?|.)",

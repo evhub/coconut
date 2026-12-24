@@ -214,6 +214,17 @@ print(scale(x=3))
 print(scale(3, by=4))
 '''
 
+multi_line_params_code = '''match def area(
+    int(width),
+    int(height) = 2,
+) =
+    result = width * height
+    result
+
+print(area(3))
+print(area(3, "4"))
+'''
+
 # (with short names, since pdb cuts return values short at 20 characters on Python 2)
 tail_calls_code = '''def g(0) = 0
 addpattern def g(n) = call(g, n - 1)
@@ -305,6 +316,7 @@ all_code = {
     "set_trace.coco": set_trace_code,
     "multi_line.coco": multi_line_code,
     "patterns.coco": patterns_code,
+    "multi_line_params.coco": multi_line_params_code,
     "except_guards.coco": except_guard_code,
     "tail_calls.coco": tail_calls_code,
     "replaces_import.coco": replaces_import_code,
@@ -514,6 +526,19 @@ def test_arguments_of_pattern_matching_functions(code_dir):
         ("tbreak 3", "patterns.coco:3"),
         ("continue", "patterns.coco(3)scale()\n-> result"),
         ("p result", "12"),
+        ("quit", ""),
+    ])
+
+
+def test_multi_line_parameters(code_dir):
+    debug(["multi_line_params.coco"], code_dir, [
+        ("break area", "multi_line_params.coco:1"),
+        ("continue", "multi_line_params.coco(1)area()\n-> match def area("),
+        # (the lines that the parameters are on aren't lines to step through)
+        ("next", "multi_line_params.coco(5)area()\n-> result = width * height"),
+        ("continue", "multi_line_params.coco(1)area()\n-> match def area("),
+        # (but the line of the one that didn't match is where the error is, as long as line numbers can go down again after it)
+        ("continue", "multi_line_params.coco(3)area()\n-> int(height) = 2," if not PY2 else "multi_line_params.coco(1)area()\n-> match def area("),
         ("quit", ""),
     ])
 

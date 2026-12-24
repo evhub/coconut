@@ -56,7 +56,6 @@ from coconut.constants import (
 )
 from coconut.util import (
     noop_ctx,
-    clean,
     lazy_regex,
 )
 from coconut.compiler.grammar import split_args_list
@@ -72,7 +71,6 @@ from coconut.compiler.util import (
     handle_indentation,
     add_int_and_strs,
     tuple_str_of,
-    getline,
     lazy_compile_regex,
     is_literal_code,
     dont_reuse_failures_over,
@@ -388,6 +386,8 @@ dotted_name_regex = lazy_regex(r"[^\W\d]\w*(\.[^\W\d]\w*)*\Z", re.U)
 # how many blocks deep a matcher can get before what has to come after everything before it goes in a child group instead
 #  (Python only allows 100)
 max_match_levels = 30
+# matches a check of whether another one that's just of a name fails, as in 'not (not x)' or 'not (x is not y)'
+double_not_regex = lazy_compile_regex(r"\Anot \((?:not (\w+)|(\w+ is) not( \w+))\)\Z", re.U)
 
 
 class CaseFact(object):
@@ -718,6 +718,10 @@ class Matcher(object):
         "can_be_retried",
         "subject_check",
         "hides_guards",
+        "param",
+        "params",
+        "param_ln_markers",
+        "guard_ln_marker",
     )
     matchers = {
         "dict": lambda self: self.match_dict,
@@ -868,6 +872,12 @@ class Matcher(object):
         self.all_used_code = []
         self.assigned_names = {}
         self.names_being_bound = ()
+        # (for the top-level matcher of a pattern-matching function, the index of the parameter that's being matched, {check or def:
+        #  the index of the parameter that it's for}, and the line number markers, if any, for each parameter and the guard)
+        self.param = None
+        self.params = {}
+        self.param_ln_markers = []
+        self.guard_ln_marker = None
         self.increment()
 
     def add_fact_root(self, item):
@@ -1034,18 +1044,32 @@ class Matcher(object):
     def add_check(self, check_item):
         """Adds a check universally."""
         self.checks.append(check_item)
+        self.add_param(check_item)
 
     def add_def(self, def_item):
         """Adds a def universally."""
         self.defs.append(def_item)
+        self.add_param(def_item)
 
     def insert_check(self, index, check_item):
         """Inserts a check universally."""
         self.checks.insert(index, check_item)
+        self.add_param(check_item)
 
     def insert_def(self, index, def_item):
         """Inserts a def universally."""
         self.defs.insert(index, def_item)
+        self.add_param(def_item)
+
+    def add_param(self, code):
+        """Remember that the given check or def is for the parameter that's being matched."""
+        if self.param is not None:
+            self.params.setdefault(code, self.param)
+
+    def mark_param_lines(self, code, param):
+        """Mark the given code, which is for the given parameter, or None if it isn't for just one, with the lines that that's on."""
+        ln_marker = None if param is None else self.param_ln_markers[param]
+        return code if ln_marker is None else self.comp.mark_lines(code, ln_marker)
 
     @property
     def using_python_rules(self):
@@ -1127,13 +1151,12 @@ class Matcher(object):
 
     def old_rules_warning(self):
         """Get code to issue a deprecation warning for a match that only succeeded due to Coconut's old sequence matching rules."""
-        base_line = clean(self.comp.reformat(getline(self.loc, self.original), ignore_errors=True, for_display=True)).strip()
         message = (
             "found deprecated non-Python pattern-matching behavior in '{line}':"
             " a string was matched by a sequence pattern or a non-sequence iterable was matched by a star or tuple pattern,"
             " which will no longer match in Coconut v4 for consistency with Python pattern-matching"
             " (use a lazy list pattern like '(| x, *xs |)' to match any iterable or a string pattern like 'a + \",\" + b' to match strings)"
-        ).format(line=base_line)
+        ).format(line=self.comp.get_shown_pattern(self.original, self.loc))
         return "_coconut.warnings.warn(" + self.comp.wrap_str_of(message) + ", _coconut_CoconutWarning)"
 
     def set_position(self, position):
@@ -1260,8 +1283,9 @@ if not TYPE_CHECKING and {assign_to} is _coconut_sentinel:
 
     def make_child_match(self, do_match):
         """Get what match_in_children needs to match something again: (do_match, all the names that are bound so far,
-        names_being_bound)."""
-        return do_match, self.get_top_matcher().all_names(), self.names_being_bound
+        names_being_bound, the parameter that it's for)."""
+        top_matcher = self.get_top_matcher()
+        return do_match, top_matcher.all_names(), self.names_being_bound, top_matcher.param
 
     def match_in_children(self, names, matches, do_match):
         """If any of the given names, which have to be the ones that something in the given matches or their defaults needs, are
@@ -1289,7 +1313,7 @@ if not TYPE_CHECKING and {assign_to} is _coconut_sentinel:
             group_code_names = self.comp.names_used_by([
                 code for child in group_children for used_code, _ in child.used_code for code in used_code
             ])
-            _, names_before, _ = self.child_group_matches[i][1][0]
+            _, names_before, _, _ = self.child_group_matches[i][1][0]
             if (
                 binds_names(self.child_groups[i])
                 # (what gets moved into the first one assigns names earlier than before, so any code in between that uses what
@@ -1308,7 +1332,7 @@ if not TYPE_CHECKING and {assign_to} is _coconut_sentinel:
         # match them in the first one
         bound_names = self.get_top_matcher().all_names()
         for child in get_group_children(self.child_groups[first_ind]):
-            for do_child_match, names_before, names_being_bound in child_matches:
+            for do_child_match, names_before, names_being_bound, _ in child_matches:
                 # (code that came before a name still can't use it)
                 orig_names_being_bound = child.names_being_bound
                 child.names_being_bound = names_being_bound + tuple(name for name in bound_names if name not in names_before)
@@ -1609,8 +1633,8 @@ if not TYPE_CHECKING and {assign_to} is _coconut_sentinel:
             self.add_check(check)
         return check
 
-    def match_function_toks(self, match_arg_toks, include_setup=True, first_arg=match_first_arg_var):
-        """Match pattern-matching function tokens."""
+    def match_function_toks(self, match_arg_toks, include_setup=True, first_arg=match_first_arg_var, ln_markers=()):
+        """Match pattern-matching function tokens. See match_function for ln_markers."""
         pos_only_args, req_args, default_args, star_arg, kwd_only_args, dubstar_arg = split_args_list(match_arg_toks, self.loc)
         self.match_function(
             first_arg=first_arg,
@@ -1620,6 +1644,7 @@ if not TYPE_CHECKING and {assign_to} is _coconut_sentinel:
             kwd_only_match_args=kwd_only_args,
             dubstar_arg=dubstar_arg,
             include_setup=include_setup,
+            ln_markers=ln_markers,
         )
 
     def match_function(
@@ -1633,10 +1658,17 @@ if not TYPE_CHECKING and {assign_to} is _coconut_sentinel:
         kwd_only_match_args=(),
         dubstar_arg=None,
         include_setup=True,
+        ln_markers=(),
     ):
-        """Matches a pattern-matching function."""
+        """Matches a pattern-matching function. If its parameters are on several lines, ln_markers says which of them each is on."""
         self.names_are_new = True
         self.set_whole_pattern(list(pos_only_match_args) + list(match_args) + [star_arg] + list(kwd_only_match_args) + [dubstar_arg])
+
+        num_pos = len(pos_only_match_args) + len(match_args)
+        num_star = int(star_arg is not None)
+        num_params = num_pos + num_star + len(kwd_only_match_args) + int(dubstar_arg is not None)
+        # (if they don't match up, there's something in them, like a lambda, that get_param_ln_markers can't split them around)
+        self.param_ln_markers = ln_markers if len(ln_markers) == num_params else [None] * num_params
 
         if include_setup:
             self.add_def(match_funcdef_setup_code(
@@ -1652,9 +1684,10 @@ if not TYPE_CHECKING and {assign_to} is _coconut_sentinel:
             self.match_in_args_kwargs(pos_only_match_args, match_args, args, kwargs, allow_star_args=star_arg is not None, kwd_only_names=kwd_only_names)
 
             if star_arg is not None:
-                self.match(star_arg, args + "[" + str(len(pos_only_match_args) + len(match_args)) + ":]")
+                self.param = num_pos
+                self.match(star_arg, args + "[" + str(num_pos) + ":]")
 
-            self.match_in_kwargs(kwd_only_match_args, kwargs, allow_others=dubstar_arg is not None)
+            self.match_in_kwargs(kwd_only_match_args, kwargs, allow_others=dubstar_arg is not None, first_param=num_pos + num_star)
 
             # go down to end to ensure that all popping from kwargs has been done
             with self.down_to_end():
@@ -1663,7 +1696,9 @@ if not TYPE_CHECKING and {assign_to} is _coconut_sentinel:
                 else:
                     # (what the pattern binds kwargs to can be changed by a guard)
                     self.kwargs_bound = True
+                    self.param = num_params - 1
                     self.match(dubstar_arg, kwargs)
+                    self.param = None
 
         # (without the setup, whoever does the setup has to get the length too; see Compiler.case_funcdef_handle)
         if include_setup and self.args_len_used:
@@ -1696,6 +1731,7 @@ if not TYPE_CHECKING and {assign_to} is _coconut_sentinel:
                 else:
                     match, default = arg, None
                 names = all_names[i]
+                self.param = i
                 if default is None:
                     if i < req_len:
                         if names:
@@ -1739,6 +1775,7 @@ if not TYPE_CHECKING and {assign_to} is _coconut_sentinel:
                         self.match_with_default(match, tempvar, default)
 
         # checking which arguments were passed and how
+        self.param = None
         num_args = len(pos_only_match_args) + len(match_args)
         max_len = None if allow_star_args else num_args
         check = check_len = len_check(req_len, max_len, args_len()) if req_len or max_len is not None else None
@@ -1774,10 +1811,12 @@ if not TYPE_CHECKING and {assign_to} is _coconut_sentinel:
             with self.down_a_level():
                 self.match_with_default(match, child_item, default)
 
-    def match_in_kwargs(self, match_args, kwargs, allow_others=False):
-        """Matches against kwargs, where allow_others is whether there can be any left over."""
+    def match_in_kwargs(self, match_args, kwargs, allow_others=False, first_param=0):
+        """Matches against kwargs, where allow_others is whether there can be any left over, and first_param is the index of the
+        parameter that the first of match_args is."""
         used_names = set()
-        for match, default in match_args:
+        for i, (match, default) in enumerate(match_args):
+            self.param = first_param + i
             match_names = get_match_names(match)
             if not match_names:
                 raise CoconutDeferredSyntaxError("keyword-only pattern-matching function arguments must be named", self.loc)
@@ -1804,6 +1843,7 @@ if not TYPE_CHECKING and {assign_to} is _coconut_sentinel:
                     self.match(match, tempvar)
             else:
                 self.match_with_default(match, tempvar, default)
+        self.param = None
 
     def match_dict(self, tokens, item):
         """Matches a dictionary."""
@@ -3588,8 +3628,39 @@ except _coconut.Exception as _coconut_view_func_exc:
         self.type_checking_shadow_names = bound
         return "".join(match_stmts), bound
 
-    def out(self, old_rules_flag=None, body=None):
+    def raising_checks(self, raise_stmt):
+        """Get the code of this matcher's own checks and defs if raise_stmt is what to do if any of the checks fails."""
+        out = []
+        # [(the parameter that the checks are for, [check, ...]), ...] for the checks since the last def
+        param_checks = []
+
+        def end_checks():
+            """Finish param_checks."""
+            for param, checks in param_checks:
+                failed = "not (" + paren_join(checks, "and") + ")"
+                failed = double_not_regex.sub(lambda match: "".join(group or "" for group in match.groups()), failed)
+                out.append(self.mark_param_lines("if " + failed + ":\n" + openindent + raise_stmt + closeindent, param))
+            del param_checks[:]
+
+        for checks, defs in self.checkdefs:
+            for check in checks:
+                param = self.params.get(check)
+                # (this doesn't depend on whether they're on the same line, so that what's compiled doesn't depend on that)
+                if not param_checks or param_checks[-1][0] != param:
+                    param_checks.append((param, []))
+                param_checks[-1][1].append(check)
+            if defs:
+                end_checks()
+                out += [self.mark_param_lines(def_item + "\n", self.params.get(def_item)) for def_item in defs]
+        end_checks()
+        return "".join(out)
+
+    def out(self, old_rules_flag=None, body=None, raise_stmt=None):
         """Return pattern-matching code assuming check_var starts False.
+
+        If raise_stmt is passed, it's what to do if anything doesn't match, which is done right there, in which case check_var
+        is only used for or patterns and searches. (That's faster, makes the error show the line of the parameter that didn't
+        match, and lets type checkers see that everything after this has matched.)
 
         If body is passed, it's put where it runs once everything has matched, in the same block as what binds the names, which
         is faster than putting it in one after this, but type checkers then only know what the names are in it.
@@ -3636,7 +3707,7 @@ if not TYPE_CHECKING:
         #  around it are ones like '(TYPE_CHECKING or <condition>)')
         type_checkers_skip = False
         conditional_defs = []
-        for checks, defs in self.checkdefs:
+        for checks, defs in self.checkdefs if raise_stmt is None else ():
             if checks:
                 out.append("if " + paren_join(checks, "and") + ":\n" + openindent)
                 closes += 1
@@ -3646,37 +3717,34 @@ if not TYPE_CHECKING:
                 out.append("\n".join(defs) + "\n")
                 if type_checkers_skip:
                     conditional_defs.extend(defs)
-        out.append(self.check_var + " = True\n" + closeindent * closes)
+        out.append(self.check_var + " = True\n" + closeindent * closes if raise_stmt is None else self.raising_checks(raise_stmt))
         after_checks_ind = len(out)
         hidden_child_outs = []
 
         # handle children
-        for children in self.child_groups:
+        for children, (_, child_matches) in zip(self.child_groups, self.child_group_matches):
             internal_assert(children, "got child group with no children", self.child_groups)
 
             # handle parameterized child groups
             if isinstance(children[0], str):
                 parameterization, child = children
                 child_flag = self.init_child_old_rules_flag(child, out, old_rule_conds)
-                out.append(
-                    handle_indentation(
-                        """
-if {check_var}:
-    {check_var} = False
-    {parameterization}:
-        {child_checks}
-        if {check_var}:
-            break
-                        """ + ("""
-    if not {check_var}:
+                match_children = handle_indentation(
+                    """
+{check_var} = False
+{parameterization}:
+    {child_checks}
+    if {check_var}:
         break
-                        """ if child.ends_outer_search else ""),
-                        add_newline=True,
-                    ).format(
-                        check_var=self.check_var,
-                        parameterization=parameterization,
-                        child_checks=child.out(child_flag).rstrip(),
-                    )
+                    """ + ("""
+if not {check_var}:
+    break
+                    """ if child.ends_outer_search else ""),
+                    add_newline=True,
+                ).format(
+                    check_var=self.check_var,
+                    parameterization=parameterization,
+                    child_checks=child.out(child_flag).rstrip(),
                 )
 
             # handle normal child groups
@@ -3701,19 +3769,17 @@ if not {check_var}{hide_from_type_checkers}:
                         child_out=child_out,
                     ) for child, child_out in zip(children, child_outs)
                 )
-                out.append(
-                    handle_indentation(
-                        """
-if {check_var}:
-    {check_var} = False
-    {children_checks}
-                        """,
-                        add_newline=True,
-                    ).format(
-                        check_var=self.check_var,
-                        children_checks=children_checks,
-                    )
-                )
+                match_children = self.check_var + " = False\n" + children_checks
+
+            if raise_stmt is None:
+                out.append("if " + self.check_var + ":\n" + openindent + match_children + closeindent)
+            else:
+                # (more than one parameter can be matched by the same children; see match_in_children)
+                params = set(param for _, _, _, param in child_matches)
+                out.append(self.mark_param_lines(
+                    match_children + "if " + self.check_var + " is False:\n" + openindent + raise_stmt + closeindent,
+                    params.pop() if len(params) == 1 else None,
+                ))
 
         # restore names that got assigned if this fails (names that didn't exist before stay assigned in code that has to work on
         #  Python 2, where it's a syntax error to delete a name that's used by a function inside of the one that it's in)
@@ -3735,7 +3801,9 @@ if not {check_var} and not TYPE_CHECKING and {old_var} is not _coconut_sentinel:
 
         # commit variable definitions (once this has matched, all of them have been set)
         name_set_code = [name + " = " + self.get_set_name_var(name) + "\n" for name in self.names]
-        if name_set_code or body is not None:
+        if raise_stmt is not None:
+            out += name_set_code
+        elif name_set_code or body is not None:
             out.append("if " + self.check_var + ":\n" + openindent + "".join(name_set_code) + (closeindent if body is None else ""))
 
         # show type checkers more precise types for the names bound at the top level
@@ -3750,7 +3818,10 @@ if not {check_var} and not TYPE_CHECKING and {old_var} is not _coconut_sentinel:
                 "TYPE_CHECKING and _coconut.bool() or not TYPE_CHECKING and " if self.comp.use_mypy_types
                 else "_coconut.bool() if TYPE_CHECKING else "
             ) + ("(" + guards + ")" if len(self.guards) == 1 else guards)
-        if self.guards and body is not None:
+        if self.guards and raise_stmt is not None:
+            raise_if_failed = "if not (" + guards + "):\n" + openindent + raise_stmt + closeindent
+            out.append(raise_if_failed if self.guard_ln_marker is None else self.comp.mark_lines(raise_if_failed, self.guard_ln_marker))
+        elif self.guards and body is not None:
             out.append("if " + guards + ":\n" + openindent)
         elif self.guards:
             out.append(
@@ -3795,12 +3866,12 @@ if {check_var} and not ({guards}):
             out.append(
                 handle_indentation(
                     """
-if {check_var} and not TYPE_CHECKING and ({old_rule_conds}):
+if {matched}not TYPE_CHECKING and ({old_rule_conds}):
     {on_old_rules}
                     """,
                     add_newline=True,
                 ).format(
-                    check_var=self.check_var,
+                    matched=self.check_var + " and " if raise_stmt is None else "",
                     old_rule_conds=" or ".join(old_rule_conds),
                     on_old_rules=(
                         self.old_rules_warning() if old_rules_flag is None

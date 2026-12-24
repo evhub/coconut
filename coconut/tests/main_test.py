@@ -82,6 +82,7 @@ from coconut.constants import (
     incremental_parsing_env_var,
     home_env_var,
     pyright_config_file,
+    pyright_cache_dir,
     extra_pyright_args,
     reverse_any_of_env_var,
     supported_py2_vers,
@@ -361,6 +362,16 @@ def scale(xs, by):
             |> list
         )
     return xs
+
+match def join(
+    str(x),
+    {"y": str(y)} or str(y),
+    sep="-",
+    *,
+    end=""
+    if sep
+) =
+    x + sep + y + end
 """
 
 pickle_main_snip = """
@@ -3090,6 +3101,268 @@ case def left_after_length_err:
     type(x: Union[List[int], int]) -> int
     case([n, *_]) = n
     case(x) = x + 1  # ERR
+data Triple(a: int, b: str, c: int)
+case def always_matches:
+    type(x: int, y: Union[(int; str), int]) -> int
+    case(int() as x, (v, _)) = v
+    case(x, y) = y
+case def always_matches_err:
+    type(x: int, y: Union[(int; str), int]) -> str
+    case(int() as x, (v, _)) = v  # ERR
+    case(x, str()) = "a"
+    case(x, y) = x  # ERR
+case def handled_by_several:
+    type(x: Optional[int], y: Optional[int]) -> int
+    case(None, None) = 0
+    case(None, int(y)) = y
+    case(x, y) = x + 1
+case def handled_by_several_err:
+    type(x: Optional[int], y: Union[int, str, None]) -> int
+    case(None, None) = 0
+    case(None, int(y)) = y
+    case(x, y) = x + 1  # ERR
+case def handled_in_rest:
+    type(x: int, *rest: Union[Leaf, (int; str)]) -> int
+    case(x) = x
+    case(x, (y, _)) = x + y
+    case(x, y) = x + y.n
+    case(x, *rest) = x + len(rest)
+case def handled_in_rest_err:
+    type(x: int, *rest: Union[Leaf, (int; str)]) -> int
+    case(x, (y, _) if y > x) = x + y
+    case(x, y) = x + y.n  # ERR
+    case(x, *rest) = x + rest  # ERR
+case def handled_around:
+    type(x: Union[Wrap[Leaf], (Union[Leaf, None]; int)], y: int) -> int
+    case(Wrap(_), int(y)) = y
+    case((leaf, y), _) = 0 if leaf is None else leaf.n
+    case(x, y) = x[1]
+case def by_position:
+    type(x: Union[Leaf, int], y: int) -> int
+    case(Leaf(_) as y, n) = y.n + n
+    case(y, n) = y + n
+case def by_position_err:
+    type(x: Union[Leaf, int], y: int) -> int
+    case(Leaf(_) as y, n) = y  # ERR
+    case(y, n) = y.n + n  # ERR
+case def by_optional:
+    type(x: Optional[int], y: int = ...) -> int
+    case(x, y) = y
+    case(None) = 0
+    case(x) = x + 1
+case def by_optional_err:
+    type(x: Optional[int], y: int = ...) -> int
+    case(None, y) = y
+    case(x, y) = x + y
+    case(x) = x + 1  # ERR
+case def optional_only_err:
+    type(x: int = ...) -> int
+    case(x) = x
+    case() = "a"  # ERR
+case def by_items_of_one:
+    type(x: Union[Node, (int; str), List[Optional[Leaf]], None]) -> int
+    case([None, *rest]) = len([leaf.n for leaf in rest if leaf is not None])
+    case((n, str(_)) as pair) = n + pair[0]
+    case(_) = 0
+case def by_num_fields:
+    type(x: Union[(int; str), Triple]) -> int
+    case((n, _)) = n
+    case(x) = x.c
+case def by_num_fields_as:
+    type(x: Union[(int; str), Triple]) -> str
+    case((n, _) as pair) = pair[1].upper() + str(n + 1)
+    case(_) = ""
+case def by_num_fields_err:
+    type(x: Union[(int; str), Triple]) -> int
+    case(Triple(a, b, _)) = b  # ERR
+    case((n, _)) = n
+case def by_literal:
+    type(x: Union[Leaf, int, None]) -> int
+    case((0 | 1) as x) = x + 1
+    case(2 as x) = x + 1
+    case(Leaf(_) as x) = x.n
+    case(x) = x or 0
+case def by_literal_err:
+    type(x: Union[Leaf, int]) -> int
+    case((0 | 1) as x) = "a"  # ERR
+    case(x) = x.n  # ERR
+case def by_mapping_value:
+    type(x: Union[str, int, Dict[str, int]]) -> int
+    case({"a": n, **_}) = n + 1
+    case(_) = 0
+case def by_guard_as:
+    type(x: Shape, y: int) -> int
+    case((_ as x) and shape, _ if isinstance(shape, Circle)) = x.r
+    case(_, y) = y
+case def by_guard_as_err:
+    type(x: Shape, y: int) -> int
+    case(shape, _ if isinstance(shape, Circle)) = shape.s  # ERR
+    case(_, y) = y
+case def by_whole_generic_union:
+    type(x: Union[Opt[int], str]) -> int
+    case(Opt()) = 1
+    case(str(x)) = len(x)
+case def by_what_isnt:
+    type(x: Optional[int], y: Union[Leaf, str]) -> int
+    case(None, Leaf(_)) = 0
+    case(_, y if not isinstance(y, Leaf)) = len(y)
+    case(x, y) = x + y.n
+case def by_what_isnt_err:
+    type(x: Optional[int], y: Optional[str]) -> int
+    case(x, y if x is not None and y is not None) = x + len(y)
+    case(_, y if y is not None) = len(y)
+    case(x, y) = x + 1  # ERR
+case def item_that_isnt:
+    type(x: Union[List[Optional[int]], Leaf]) -> int
+    case([n] if n is not None) = n
+    case(xs) = xs[0] or 1
+case def item_that_isnt_err:
+    type(x: Union[List[Optional[int]], Leaf]) -> int
+    case([n, *_] if n is not None) = n
+    case(Leaf(_)) = 0
+    case(xs) = xs + 1  # ERR
+case def by_item_types:
+    type(x: Union[(int; str), (str; int)]) -> int
+    case((a, b) if isinstance(a, int)) = a + len(b)
+    case((a, b) if not isinstance(a, int)) = len(a) + b
+    case(_) = 0
+case def by_item_types_err:
+    type(x: (int; str)) -> int
+    case((a, b) if isinstance(a, int)) = a + b  # ERR
+    case(_) = 0
+case def any_sequence:
+    type(x: Any, y: Wrap[Any]) -> int
+    case([n, *_] as xs, Wrap([_, *_] as ys)):
+        xs.append(n)
+        ys.append(n)
+        return 1
+    case(_, _) = 0
+case def of_type_args:
+    type(x: Union[Wrap[Optional[int]], Leaf], y: Union[int, str]) -> int
+    case(Wrap(None), int(y)) = y
+    case(Wrap(None), y) = len(y)
+    case(Wrap(n), _) = n + 1
+    case(_, _) = 0
+case def by_name_or_position:
+    type(x: Leaf, y: List[int] = ...) -> int
+    case(Leaf(_)) = 1
+    case(Leaf(_), [n, *_] as x):
+        x.append(n)
+        return x[0]
+    case(_, _) = 0
+case def by_name_or_position_err:
+    type(x: Leaf, y: List[int] = ...) -> str
+    case(Leaf(_)) = "a"
+    case(Leaf(_), [_, *_] as x) = x[0]  # ERR
+    case(_, _) = "b"
+case def after_view:
+    type(x: Shape, y: int = ...) -> int
+    case(ident -> Square(_)) = 1
+    case(x) = x.r
+    case(_, y) = y
+case def rest_that_isnt:
+    type(x: Optional[int], *rest: Optional[str]) -> int
+    case(x, y if y is None) = 0 if x is None else x
+    case(_, y) = len(y)
+    case(x if x is None) = 0
+    case(x) = x + 1
+    case(*rest) = len(rest)
+case def by_string_item:
+    type(x: Union[(int; str), List[Optional[int]]]) -> int
+    case((n, "a" + s)) = n + len(s)
+    case(_) = 0
+case def not_by_other_class:
+    type(x: Union[Dict[str, int], Leaf, Box], y: int) -> int
+    case({"a": _, **_} or Leaf(_), y) = y
+    case(Box(val=_), y) = y
+    case(x, _) = x["b"]
+case def not_by_other_class_err:
+    type(x: Union[Leaf, Box], y: int) -> int
+    case(Leaf(0), _) = 0
+    case(Box(val=_), _) = 1
+    case(x, _) = x.val  # ERR
+data Named(name: Optional[str], n: int)
+case def by_named_field:
+    type(x: Named) -> int
+    case(x if x.name is None) = x.n
+    case(Named(name, n)) = len(name) + n
+case def by_field_err:
+    type(x: Named) -> int
+    case(x if x.n > 3) = x.n
+    case(Named(name, n)) = len(name) + n  # ERR
+case def by_field_that_isnt:
+    type(x: Named, y: Optional[int]) -> int
+    case(x, None if x.name is not None) = len(x.name)
+    case(Named(None, _), _) = 0
+    case(_, y) = y
+case def from_the_end:
+    type(x: List[Optional[int]], y: List[int]) -> int
+    case([*_, None], _) = 0
+    case([n], _) = n
+    case([_, n, *_], [m]) = m if n is None else n + m
+    case([n, _], _) = 0 if n is None else n
+    case(_, _) = 1
+case def from_the_end_err:
+    type(x: List[Optional[int]]) -> int
+    case([*_, None]) = 0
+    case([n, _]) = n  # ERR
+    case(_) = 1
+case def by_string:
+    type(x: Optional[str]) -> int
+    case(("a" + _) as x) = len(x)
+    case(_) = 0
+case def after_empty:
+    type(x: Union[List[int], Leaf]) -> int
+    case(Leaf(_)) = 1
+    case([]) = 0
+    case(xs) = xs.copy()[0]
+case def after_empty_err:
+    type(x: Union[List[int], int]) -> int
+    case([]) = 0
+    case(xs) = xs[0]  # ERR
+case def matched_node:
+    type(x: Node) -> Tree
+    case((Leaf(_), _) as x) = x.l
+    case((_, _) as x) = x.r
+case def all_of_union:
+    type(x: Optional[Shape], y: int) -> int
+    case((Shape() as shape) and x, _) = 0 if x is shape else 1
+    case(x, y) = 0 if x is None else x.missing
+case def all_of_union_err:
+    type(x: Union[Shape, int], y: int) -> int
+    case((Shape() as shape) and x, _) = x  # ERR
+    case(x, y) = x
+case def with_default:
+    type(x: Optional[int], y: int = ...) -> int
+    case(None, y=0) = y
+    case(x) = x + 1
+    case(x, _) = x + 1
+case def with_default_err:
+    type(x: Optional[int], y: int = ...) -> int
+    case(None, 0 as y = 0) = y
+    case(x) = x + 1
+    case(x, _) = x + 1  # ERR
+case def with_default_in_rest:
+    type(x: Optional[int], *rest: int) -> int
+    case(None, y=0) = y
+    case(x) = x + 1
+    case(x, _) = x + 1
+    case(*rest) = len(rest)
+case def either_pair:
+    type(x: (int; str) | int) -> (int; str)
+    case(((_, "a") or (0, _)) as x) = x
+    case((_, y)) = (0, y)
+    case(n) = (n, "")
+def id_(x: Any) -> Any = x
+case def by_view_name:
+    type(x: Optional[int], y: Leaf) -> int
+    case(id_ -> v, Leaf(n) if v is None) = n
+    case(x, _) = x + 1
+case def rest_after_pair:
+    type(x: Union[(int; str), List[int]]) -> int
+    case((_, _)) = 0
+    case([_] + rest) = rest[0] + 1
+    case(_) = 1
 
 # kinds of functions
 case def gen:
@@ -3275,6 +3548,89 @@ case def by_sequence_err:
     case([x, _]) = x  # ERR
     case([*_]) = b"a"  # ERR
     case(int(_)) = "b"  # ERR
+case def by_fitting:
+    type(x: Optional[int], *rest: Leaf) -> str
+    type(x: str, y: int) -> int
+    case(x, int(y)) = len(x) + y
+    case(x, *rest) = str(x) + str(len(rest))
+case def by_fitting_err:
+    type(x: Optional[int], *rest: Leaf) -> str
+    type(x: str, y: int) -> int
+    case(x, int(y)) = x  # ERR
+    case(x, *rest) = len(rest)  # ERR
+case def by_whats_left:
+    type(x: Leaf, y: int = ...) -> str
+    type(x: Dict[str, int]) -> str
+    case(Leaf(_)) = "a"
+    case(x if sum(x.values()) > 2) = "b"
+    case(x) = "c".join(x)
+    case(x, y) = "d" * (x.n + y)
+case def by_whats_left_err:
+    type(x: Union[Leaf, int], y: int = ...) -> str
+    type(x: Dict[str, int]) -> str
+    case(Leaf(_)) = "a"
+    case(x if sum(x.values()) > 2) = "b"  # ERR
+    case(x, y) = y  # ERR
+    case(_) = "c"
+def are_ints(xs: object) -> bool = isinstance(xs, list) and all(isinstance(x, int) for x in xs)
+case def by_view_func:
+    type(xs: List[int]) -> int
+    type(xs: List[str]) -> str
+    type(xs: float) -> float
+    case(are_ints -> True) = 1
+    case(list(_)) = "a"
+    case(x) = x
+case def by_guard_func:
+    type(xs: List[int]) -> int
+    type(xs: List[str]) -> str
+    case(xs if are_ints(xs)) = 1
+    case([_, *_]) = "a"
+    case(xs) = "b"
+case def by_view_err:
+    type(xs: List[int]) -> int
+    type(xs: str) -> str
+    case(are_ints -> True) = 1
+    case(str(x)) = len(x)  # ERR
+    case(xs) = len(xs)
+case def by_type_in_rest:
+    type(x: str, *rest: (int; str)) -> str
+    type(x: int, y: Union[(int; str), Box]) -> int
+    case(_, Box() as y) = len([y])
+    case(x) = x
+    case(x, _) = x
+    case(x, _, _, *_) = x
+# (Pyright checks functions even in what the signature never gets to)
+case def in_function:
+    type(x: int) -> List[int]
+    type(x: List[int], y: Optional[str]) -> List[int]
+    case(int(x)):
+        func = -> [y + x for y in range(x)]
+        return func()
+    case(x, "a" as y):
+        def func() -> List[int]:
+            z: Literal["a"] = y
+            first = [c for c in z][0]
+            return [n + len(first) for n in x]
+        return func()
+    case(x, y):
+        def func() -> List[int] = [*x, *x] if y is None else [len(c) for c in y]
+        return func()
+case def in_function_err:
+    type(x: int) -> List[int]
+    type(x: List[int], y: Optional[str]) -> List[int]
+    case(int(x)):
+        func = -> [y for y in x]  # ERR
+        return func()
+    case(x, y):
+        def func() -> List[int] = [len(c) for c in y]  # ERR
+        return func()
+class InMethod:
+    xs: List[int]
+    case def get:
+        type(self, x: int) -> int
+        type(self, x: str) -> str
+        case(self, int(x)) = (-> [y + x for y in self.xs])()[0]
+        case(self, str(x)) = (-> [x for _ in self.xs])()[0]
 case def for_all_err:
     type(x: int) -> int
     type(x: str) -> str
@@ -5184,19 +5540,20 @@ print("<success>")
                 assert retcode == 0, report
                 assert "never.coco " in report and "funcs.py" not in report, report
                 # (branch coverage counts the branches of the Coconut source, so the only partial branch here is the if that
-                #  only ever ran its body, not the code Coconut generates for pattern-matching, tail recursion elimination,
-                #  data types, or destructuring assignments)
+                #  only ever ran its body, not the code Coconut generates for pattern-matching (even for parameters that are on
+                #  lines of their own), tail recursion elimination, data types, or destructuring assignments)
                 with univ_open(os.path.join(temp_dir, ".coveragerc"), "w") as opened:
                     opened.write("[run]\nplugins = coconut.coverage_plugin\nsource = coverage_test_pkg\nbranch = True\n")
                 with univ_open(os.path.join(temp_dir, "run_branch_coverage_test.py"), "w") as opened:
                     opened.write(
-                        "from coverage_test_pkg.branches import clamp, describe, total, Point, get_x, scale\n"
+                        "from coverage_test_pkg.branches import clamp, describe, total, Point, get_x, scale, join\n"
                         + "assert clamp(20) == 10\n"
                         + "assert [describe(p) for p in ((0, 0), (1, 0), (1, 1))] == ['origin', 'x-axis', 'other']\n"
                         + "assert total(3) == 6\n"
                         + "assert Point(1, 2).y == 2\n"
                         + "assert get_x({'x': 1}) == 1\n"
                         + "assert [scale([1, 2], 3), scale([], 3)] == [[3, 6], []]\n"
+                        + "assert join('a', 'b', end='!') == 'a-b!'\n"
                     )
                 stdout, stderr, retcode = call_output([sys.executable, "-m", "coverage", "run", "run_branch_coverage_test.py"], cwd=temp_dir, color=False)
                 assert retcode == 0, "".join(stdout + stderr)
@@ -5205,7 +5562,7 @@ print("<success>")
                 assert retcode == 0, report
                 branch_rows = [line.split() for line in report.splitlines() if "branches.coco " in line]
                 # (columns: name, statements, missed, branches, partial branches, cover, missing)
-                assert len(branch_rows) == 1 and branch_rows[0][2] == "0" and branch_rows[0][4] == "1" and branch_rows[0][6:] == ["3->5"], report
+                assert len(branch_rows) == 1 and branch_rows[0][1:3] == ["26", "0"] and branch_rows[0][4] == "1" and branch_rows[0][6:] == ["3->5"], report
             finally:
                 shutil.rmtree(temp_dir)
 
@@ -5821,6 +6178,92 @@ print("<success>")
                 assert retcode == 1 and "missing __init__" not in "".join(stdout + stderr), (stdout, stderr)
             finally:
                 shutil.rmtree(pyright_dir)
+
+        def test_pyright_cache(self):
+            cache_test_dir = tempfile.mkdtemp()
+            try:
+                src_dir = os.path.join(cache_test_dir, "src")
+                dest_dir = os.path.join(cache_test_dir, "dest")
+                # (with a Coconut home of its own, so that nothing is in the cache yet)
+                home = os.path.join(cache_test_dir, "home")
+                env = dict(os.environ)
+                env[home_env_var] = home
+
+                # (with a folder that looks like where packages get installed)
+                site_dir = os.path.join(cache_test_dir, "site-packages")
+                env["PYTHONPATH"] = site_dir + (os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")
+
+                def write(folder, name, contents):
+                    path = os.path.join(folder, name)
+                    if not os.path.isdir(os.path.dirname(path)):
+                        os.makedirs(os.path.dirname(path))
+                    with open(path, "w") as opened:
+                        opened.write(contents)
+                    return path
+
+                def check(expected_errors, expected_checked, *args):
+                    """Check that the right errors are shown, and that Pyright was run on the right number of files."""
+                    stdout, stderr, retcode = call_output(
+                        ["coconut", src_dir, dest_dir, "--target", "sys", "--pyright", "--verbose"] + list(args),
+                        env=env,
+                        color=False,
+                    )
+                    output = "".join(stdout + stderr)
+                    errors = re.findall(r"(\w+\.coco:[0-9]+): error:", output)
+                    checked = [int(num) for num in re.findall("Running Pyright on ([0-9]+) of ", output)]
+                    assert errors == expected_errors, (errors, expected_errors, output)
+                    assert checked == expected_checked, (checked, expected_checked, output)
+                    assert retcode == (1 if errors else 0), (retcode, output)
+
+                write(src_dir, "cache_test_pkg/__init__.coco", "")
+                write(src_dir, "cache_test_pkg/base.coco", "def f(x: int) -> int = x\n")
+                write(src_dir, "cache_test_pkg/middle.coco", "from cache_test_pkg.base import f\ndef g(x: int) = f(x)\n")
+                write(src_dir, "cache_test_pkg/uses.coco", "from cache_test_pkg.middle import g\n\ny: str = g(1)\n")
+                other = write(src_dir, "cache_test_pkg/other.coco", "z: int = 'a'\n")
+                write(site_dir, "cache_test_installed.py", "from cache_test_low import v\n")
+                write(site_dir, "cache_test_low.py", "v = 1\n")
+                write(src_dir, "cache_test_pkg/installed.coco", "from cache_test_installed import v\nw: int = v\n")
+                check(["other.coco:1", "uses.coco:3"], [6])
+                # errors in files that don't have to be checked again are still shown
+                write(src_dir, "cache_test_pkg/other.coco", "\nz: int = 'a'\n")
+                check(["other.coco:2", "uses.coco:3"], [1])
+                # other files don't depend on the comments and the line numbers in what they import
+                write(src_dir, "cache_test_pkg/base.coco", "# a comment\n\ndef f(x: int) -> int = x  # another comment\n")
+                check(["other.coco:2", "uses.coco:3"], [1])
+                # what a file imports can change its errors, even through a file that hasn't changed
+                write(src_dir, "cache_test_pkg/base.coco", "def f(x: int) -> str = str(x)\n")
+                check(["other.coco:2"], [3])
+                # and so can a new stub file, or removing one (without anything that was compiled changing)
+                stub = write(dest_dir, "cache_test_pkg/base.pyi", "def f(x: int) -> int: ...\n")
+                check(["other.coco:2", "uses.coco:3"], [2])
+                os.remove(stub)
+                check(["other.coco:2"], [2])
+                # something new can be found instead of what an installed file imports
+                shadowing = write(dest_dir, "cache_test_low.py", "v = 's'\n")
+                check(["installed.coco:2", "other.coco:2"], [1])
+                os.remove(shadowing)
+                check(["other.coco:2"], [1])
+                # and an installed file can change
+                write(site_dir, "cache_test_low.py", "v = b''\n")
+                check(["installed.coco:2", "other.coco:2"], [1])
+                write(site_dir, "cache_test_low.py", "v = 1\n")
+                # --force and --no-cache check every file
+                check(["other.coco:2"], [6], "--force")
+                check(["other.coco:2"], [], "--no-cache")
+                # a damaged cache is ignored
+                cache_folder = os.path.join(home, os.path.basename(pyright_cache_dir))
+                cache_files = os.listdir(cache_folder)
+                assert len(cache_files) == 1, cache_files
+                with open(os.path.join(cache_folder, cache_files[0]), "r+b") as cache_file:
+                    cache_file.seek(-100, os.SEEK_END)
+                    cache_file.truncate()
+                check(["other.coco:2"], [6])
+                # files that aren't there anymore don't get their errors shown
+                os.remove(other)
+                os.remove(os.path.join(dest_dir, "cache_test_pkg", "other.py"))
+                check([], [0])
+            finally:
+                shutil.rmtree(cache_test_dir)
 
         def test_type_checker_messages(self):
             messages_dir = tempfile.mkdtemp()
@@ -7583,6 +8026,13 @@ print("<success>")
             assert os.path.exists(os.path.join(dest_dir, "messy.py"))
             call_coconut([format_dir, "--format-check", "--no-write"])
             call_python(["-m", "coconut.formatter", "--check", messy_file, clean_file, format_dir])
+            # (including some that --strict wouldn't allow otherwise)
+            old_style_file = os.path.join(format_dir, "old_style.coco")
+            with univ_open(old_style_file, "w") as f:
+                f.write("class A(object):\n    f = lambda self, x: \\\n        x ?? 1 == 1;\ny = 1\n")
+            call_coconut([old_style_file, "--strict", "--format", "--force"])
+            with univ_open(old_style_file, "r") as f:
+                assert f.read() == "class A:\n    f = (\n        (self, x) =>\n        (x ?? 1) == 1\n    )\n\n\ny = 1\n"
             # files that don't compile can't be formatted
             broken_file = os.path.join(format_dir, "broken.coco")
             with univ_open(broken_file, "w") as f:
