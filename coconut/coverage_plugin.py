@@ -58,6 +58,7 @@ from coconut.tracebacks import (
     same_path,
     get_coconut_source_path,
     get_compiled_line_map,
+    join_param_lines,
     has_code_without_line_numbers,
     compile_coconut_source,
 )
@@ -101,6 +102,11 @@ def get_config_option(config, option_name, default=None):
     except Exception:  # (coverage.py raises ConfigError for options it doesn't have)
         return default
     return default if value is None else value
+
+
+def get_coverage_line_map(compiled_code):
+    """Map the lines of the given compiled Coconut code to the lines of its Coconut source that they count as."""
+    return join_param_lines(compiled_code, get_compiled_line_map(compiled_code))
 
 
 def get_package_dirs(package):
@@ -480,7 +486,7 @@ class CoconutFileTracer(coverage.FileTracer):
         line_map = self.line_map
         if line_map is None:
             try:
-                line_map = get_compiled_line_map(read_text(self.compiled_path))
+                line_map = get_coverage_line_map(read_text(self.compiled_path))
             except (IOError, OSError):
                 line_map = {}
             self.line_map = line_map
@@ -515,7 +521,7 @@ class CoconutFileReporter(coverage.FileReporter):
         translations = {}
         self._first_lines = defaultdict(set)
         if compiled_code is not None:
-            line_map = get_compiled_line_map(compiled_code)
+            line_map = get_coverage_line_map(compiled_code)
             parser = PythonParser(text=without_header(compiled_code), exclude=self.plugin.exclude_regex)
             parser.parse_source()
             self._compiled = (compiled_code, line_map, parser)
@@ -698,7 +704,7 @@ class CoconutCoveragePlugin(coverage.CoveragePlugin):
             compiled_code = read_text(filename)
         except (IOError, OSError):
             return None
-        line_map = get_compiled_line_map(compiled_code)
+        line_map = get_coverage_line_map(compiled_code)
         # (files compiled with --no-line-numbers don't say what lines of their Coconut source each line came from, so they're
         #  measured as Python instead)
         if has_code_without_line_numbers(compiled_code, line_map):

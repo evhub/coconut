@@ -97,6 +97,7 @@ from coconut.constants import (
     reserved_command_symbols,
 )
 from coconut.compiler.util import (
+    ln_marker_pattern,
     combine,
     has_assignment_expr,
     has_none_aware_temp_var,
@@ -942,7 +943,7 @@ def tco_return_handle(tokens):
     return "return _coconut_tail_call_of(" + tokens[0] + ")(" + ", ".join(tokens[1:]) + ")"
 
 
-ln_number_regex = lazy_compile_regex(re.escape(lnwrapper) + r"([0-9]+)" + re.escape(unwrapper))
+ln_number_regex = lazy_compile_regex(r"(?=" + re.escape(lnwrapper) + r"([0-9]+))" + ln_marker_pattern)
 
 
 def join_match_funcdef(tokens):
@@ -4311,7 +4312,7 @@ class Grammar(object):
         #  reference to its type signatures and exhaustiveness checks
         case_def_prefix_regex = lazy_compile_regex(r"((?:(?:copyclosure|recursive)[ ])*)case[ ]([0-9]+)" + re.escape(unwrapper))
         assert_never_call_regex = lazy_compile_regex(r"^(?:[\w.]+\.)?assert_never\(.*\)$")
-        ln_marker_regex = lazy_compile_regex(re.escape(lnwrapper) + r"[0-9]+" + re.escape(unwrapper))
+        ln_marker_regex = lazy_compile_regex(ln_marker_pattern)
         ln_number_regex = ln_number_regex
 
         # --pure mode checks

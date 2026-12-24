@@ -4334,6 +4334,11 @@ def move_endpt_to_non_whitespace(original, loc, backwards=False):
     )
 
 
+# matches a marker of the line number that code came from, which, for code that only came from some of the lines that the
+#  statement on that line continues onto, is followed by the indices of the first and last of those (see Compiler.wrap_line_number)
+ln_marker_pattern = re.escape(lnwrapper) + r"[0-9]+(?:\.[0-9]+\.[0-9]+)?" + re.escape(unwrapper)
+
+
 def move_endpt_before_comments(original, endpoint):
     """Move the given endpoint (which comes after the last character of the text it ends)
     back past any whitespace, indentation, and comments right before it."""
@@ -4344,7 +4349,7 @@ def move_endpt_before_comments(original, endpoint):
         elif original[endpoint - 1] == unwrapper:
             # comments are replaced with #N followed by unwrapper, and line numbers are marked with lnwrapper, N, unwrapper
             marker_start = endpoint - 1
-            while marker_start > 0 and original[marker_start - 1].isdigit():
+            while marker_start > 0 and (original[marker_start - 1].isdigit() or original[marker_start - 1] == "."):
                 marker_start -= 1
             if marker_start == endpoint - 1 or marker_start == 0 or original[marker_start - 1] not in ("#", lnwrapper):
                 break

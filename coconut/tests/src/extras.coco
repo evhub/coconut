@@ -9242,10 +9242,11 @@ def test_shown_patterns() -> bool:
         # (nothing here is about the names that these use)
         with collect_warnings():
             compiled = parse(code, "lenient")
-        return [
+        # (each of the errors that something with a pattern can raise shows the same thing)
+        return list <| dict.fromkeys(
             ast.literal_eval(shown)
             for shown in re.findall(r"raise _coconut_\w*MatchError\(('(?:[^'\\]|\\.)*'|\"(?:[^\"\\]|\\.)*\"), ", compiled)
-        ]
+        )
     # MatchErrors show patterns that are on several lines, and the headers of definitions with them, as they'd be on one line
     for code, shown in (
         ("match def f(\n    int(x),\n    y,\n) = x + y", "match def f(int(x), y) = x + y"),
@@ -9735,6 +9736,24 @@ z = f(x) + (
     # errors come from the right line (below Python 3.8, calls are on the line that their arguments end on)
     if CPYTHON and PY38:
         setup(line_numbers=True, target="sys")
+        params_source = """match def f(
+    int(x),  # one
+
+    # two
+    [
+        y
+    ], ("a" as z) or (
+        "b" as z
+    ), int() as a = 1,
+    *,
+    int(w),
+    **{
+        "u": u,
+        **_
+    }
+    if u < 5
+    and x) = x
+"""
         for ln, source in (
             (3, "x = [\n    int('1'),\n    int('a'),\n    int('2'),\n]"),
             (4, "(\n    ['1', 'a']\n    |> map$(int)\n    |> list\n    |> print\n)"),
@@ -9747,6 +9766,27 @@ z = f(x) + (
             (5, "def f(x) = (\n    x\n    if x > 1 else\n    -x if x < 0 else\n    -int('a' * x)\n)\nf(1)"),
             (6, "def f(x) = (\n    x\n)\nx = print(\n    '',\n    end=f(1) + '',\n)"),
             (3, "x = (\n    f'{1}'\n    f'{1 / 0}'\n    f'{2}'\n)"),
+            # (when a pattern-matching function's arguments don't match, that's the line of the parameter that one doesn't match)
+            (2, params_source + "f('1', [2], 'b', w=4, u=1)"),
+            (5, params_source + "f(1, [2, 3], 'b', w=4, u=1)"),
+            (7, params_source + "f(1, [2], 'c', w=4, u=1)"),
+            (9, params_source + "f(1, [2], 'b', '3', w=4, u=1)"),
+            (11, params_source + "f(1, [2], 'b')"),
+            (11, params_source + "f(1, [2], 'b', w='4')"),
+            (12, params_source + "f(1, [2], 'b', w=4, v=5)"),
+            (16, params_source + "f(1, [2], 'b', w=4, u=5)"),
+            (3, "match def f(\n    x,\n    (int -> y),\n) = x\nf(1, 'a')"),
+            #  (or the first line of the function if it's not about just one of them)
+            (1, params_source + "f(1)"),
+            (1, "match def f(\n    x,\n    int(y),\n) = x\nf(1, 2, 3)"),
+            (1, "match def f(\n    x,\n    int(y),\n) = x\nf(1, y=2, z=3)"),
+            (1, "match def f(\n    [x, *_] or x,\n    y,\n    ==x,\n) = x\nf([1], 2, 3)"),
+            (3, "match def f(\n    x,\n    int(y), ) = x\nf(1, '2')"),
+            (4, "@ident\nmatch def f(x,\n            y=(def (a, b) -> a), *,\n            int(z)) = x\nf(1, z='2')"),
+            (3, "operator +++\nmatch def (+++)(x,\n               int(y)) = x\n1 +++ '2'"),
+            (4, "class A:\n    match def (*)(\n        self,\n        int(y),\n    ) = y\nA() * '2'"),
+            (3, "match data A(\n    int(x),\n    int(y),\n)\nA(1, '2')"),
+            (4, "match data A(\n    int(x),\n    int(y)\n    if x < y\n) from object: pass\nA(2, 1)"),
         ) + (
             # (below 3.10, attributes are on the line that what they're of starts on)
             (3, "(\n    '1'\n    |> .a\n    |> print\n)"),

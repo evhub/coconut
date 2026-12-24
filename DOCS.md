@@ -328,6 +328,8 @@ then the first frame would be the `|> list`, since going through the `starmap` i
     compiled from "/path/to/demo.coco", line 8:
       |> list
 ```
+Likewise, when a call to a [pattern-matching function](#pattern-matching-functions) whose parameters are on several lines raises a [`MatchError`](#matcherror) because one of them didn't match its pattern (or because of the function's `if <cond>` guard), the error points to the line of that parameter (or of the guard).
+
 The exceptions are statements with a comment on them that says something about all of the line that it's on, like `# type: ignore`, `# noqa`, or `# pragma: no cover`, which are always compiled to one line, so that the comment still applies to all of the statement. Below Python 3.8, Python doesn't keep track of what line each part of an expression is on as precisely, so an error can point to another line of the same statement instead.
 
 Warnings issued by compiled Coconut code show where in the Coconut source they came from the same way, e.g.:
