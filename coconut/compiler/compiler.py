@@ -185,6 +185,7 @@ from coconut.util import (
     univ_open,
     staledict,
     ensure_dir,
+    get_cache_dir,
     checksum,
     lazy_regex,
     OperatorImportFinder,
@@ -513,6 +514,7 @@ from coconut.compiler.case_checks import (
     SignatureSeparator,
 )
 from coconut.compiler.header import (
+    make_py_str,
     minify_header,
     getheader,
     get_future_imports,
@@ -940,11 +942,21 @@ def get_source_path_from(codepath, destpath):
     return source_path.replace(os.sep, "/")
 
 
+def get_shown_compiled_path(codepath, destpath):
+    """Get what the compiled code's __file__ should be if destpath is in a __coconut_cache__ that isn't next to the Coconut source
+    codepath (see coconut.util.get_cache_dir), which is where it would be if it were next to it, or None if it isn't, in which
+    case the header can work it out."""
+    if codepath is None or destpath is None or coconut_cache_dir not in os.path.dirname(destpath).split(os.sep):
+        return None
+    shown_path = os.path.splitext(os.path.abspath(codepath))[0] + os.path.splitext(destpath)[1]
+    return None if os.path.normpath(os.path.abspath(destpath).replace(os.sep + coconut_cache_dir + os.sep, os.sep)) == shown_path else shown_path
+
+
 def get_cache_path(codepath):
     """Get the cache filename to use for the given codepath."""
     code_dir, code_fname = os.path.split(codepath)
 
-    cache_dir = os.path.join(code_dir, coconut_cache_dir)
+    cache_dir = get_cache_dir(code_dir)
     ensure_dir(cache_dir, logger=logger)
 
     pickle_fname = code_fname + ".pkl"
@@ -1096,6 +1108,7 @@ class Compiler(Grammar, CompilerSettings):
         """
         self.filename = filename
         self.header_source_path = None
+        self.shown_compiled_path = None
         self.compiling_whole_file = False
         self.parsing_xonsh = False
         # whether to compile type parameters to type variables even on a target that has type parameters (see has_type_param_defaults)
@@ -4272,6 +4285,7 @@ class Compiler(Grammar, CompilerSettings):
             self.compiling_whole_file = preargs.get("nl_at_eof_check", False) and "# %%" not in inputstring
             self.parsing_xonsh = parser is self.xonsh_parser or parser is self.xonsh_exec_parser
             self.header_source_path = get_source_path_from(codepath, destpath)
+            self.shown_compiled_path = get_shown_compiled_path(codepath, destpath)
             self.source_reserved_names = frozenset(
                 part
                 for found in reserved_name_regex.findall(inputstring)
@@ -7637,6 +7651,9 @@ if TYPE_CHECKING:
         main_header = self.getheader(header, polish=False, redefined_builtins=redefined_builtins)
         if self.minify:
             main_header = minify_header(main_header)
+        if self.shown_compiled_path is not None:
+            header_code, section_comment, rest = main_header.rpartition("\n# Compiled Coconut:")
+            main_header = header_code + "\n__file__ = " + make_py_str(self.shown_compiled_path, self.target, after_py_str_defined=True) + "\n" + section_comment + rest
         # (the classes type checkers see anonymous namedtuples as, and the globals that they see tail-recursive methods store
         #  themselves in, are only needed for type checking whole files)
         if header != "none":

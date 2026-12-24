@@ -117,6 +117,11 @@ from coconut.util import (
     python_module_argv,
     get_clock_time,
     ensure_dir,
+    can_write_to,
+    is_private_dir,
+    can_use_cache_in,
+    get_cache_dir,
+    without_cache_dir,
     write_atomically,
     first_import_time,
     native_filename,
@@ -608,6 +613,14 @@ class Command(object):
                     ),
                 )
 
+            # (automatic compilation is on in the process that coconut-run runs the module in, so it can do all of the compiling there if
+            #  the module's package can't be compiled in place)
+            if args.module is not None and args.source is not None and self.compiles_to_run and not self.can_compile_to_run(
+                fixpath(args.source), True, package=not args.standalone and (args.package or self.type_checking or os.path.isdir(args.source)),
+            ):
+                logger.log("Not compiling " + repr(args.source) + " in place, since we can't write there.")
+                args.source = None
+
             # process mypy + pyright args and print timing info (must come after compiler setup)
             if args.mypy is not None:
                 self.set_mypy_args(args.mypy)
@@ -764,8 +777,14 @@ class Command(object):
                 if not in_place:
                     rel_source = os.path.relpath(processed_source, compiled_dir)
                     processed_dest = os.path.join(self.compiled_dirs[compiled_dir, in_place], rel_source if os.path.isdir(processed_source) else os.path.dirname(rel_source))
-            elif os.path.isdir(processed_source):
-                self.compiled_dirs[processed_source, in_place] = processed_dest
+            else:
+                if not in_place and os.path.basename(processed_dest) == coconut_cache_dir:
+                    processed_dest = os.path.abspath(processed_dest)
+                    if not self.can_compile_to_run(processed_source, processed_dest, package):
+                        processed_dest = get_cache_dir(os.path.dirname(processed_dest))
+                        logger.log("Compiling " + repr(processed_source) + " to " + repr(processed_dest) + ", since " + repr(dest) + " can't be used.")
+                if os.path.isdir(processed_source):
+                    self.compiled_dirs[processed_source, in_place] = processed_dest
 
         # as in Python, a file that doesn't compile in a directory that's being compiled to run something in it only matters if it's
         #  imported, which compiles it on its own (except with -m/--module, since python -m doesn't compile anything)
@@ -819,6 +838,22 @@ class Command(object):
                 return None
             directory = parent
         return directory
+
+    def can_compile_to_run(self, source, dest, package):
+        """Whether the given Coconut file or folder can be compiled to dest (True for in-place) in order to run it: either we can write there,
+        or everything is already compiled there, by someone who could have changed the source too."""
+        source_dir = source if os.path.isdir(source) else os.path.dirname(source)
+        if can_write_to(source_dir) if dest is True else can_use_cache_in(os.path.dirname(dest)):
+            return True
+        if dest is not True and not is_private_dir(dest, other_owners=(0, os.stat(os.path.dirname(dest)).st_uid)):
+            return False
+        for path in self.coconut_files_in(source):
+            destdir = True if dest is True else os.path.join(dest, os.path.relpath(os.path.dirname(path), source_dir))
+            package_level = self.get_package_level(path, source_dir=source_dir) if package else -1
+            code, destpath = self.read_source(path), self.get_destpath(path, destdir)
+            if not self.has_hash_of(destpath, code, package_level):
+                return False
+        return True
 
     def compile_path(self, source, dest=True, package=True, **kwargs):
         """Compile a path and return paths to compiled files."""
@@ -975,8 +1010,9 @@ class Command(object):
                     sys.stdout.write(formatted)
                 sys.stdout.flush()
 
-    def compile_file(self, filepath, write=True, package=False, force=False, **kwargs):
-        """Compile a file and return the compiled file's path."""
+    @staticmethod
+    def get_destpath(filepath, write):
+        """Get the path to compile the given file to for the given destination (a file, a directory, True for in-place, or False for none)."""
         set_ext = False
         if write is False:
             destpath = None
@@ -995,6 +1031,11 @@ class Command(object):
             if not ext:
                 ext = comp_ext
             destpath = fixpath(base + ext)
+        return destpath
+
+    def compile_file(self, filepath, write=True, package=False, force=False, **kwargs):
+        """Compile a file and return the compiled file's path."""
+        destpath = self.get_destpath(filepath, write)
         if filepath == destpath:
             raise CoconutException("cannot compile " + showpath(filepath) + " to itself", extra="incorrect file extension")
         if destpath is not None:
@@ -1624,7 +1665,7 @@ class Command(object):
         what's next to it from any directory."""
         script_dir = os.path.dirname(os.path.abspath(path))
         if os.path.basename(script_dir) == coconut_cache_dir:
-            script_dir = os.path.dirname(script_dir)
+            script_dir = without_cache_dir(script_dir)
         if sys.path[:1] != [native_filename(script_dir)]:
             sys.path.insert(0, native_filename(script_dir))
 

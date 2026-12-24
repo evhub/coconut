@@ -25,6 +25,7 @@ import re
 import errno
 import codecs
 import shutil
+import stat
 import json
 import traceback
 import time
@@ -65,6 +66,8 @@ from coconut.constants import (
     ai_docs_file,
     ai_docs_newest_python_marker,
     newest_py3_ver_str,
+    coconut_cache_dir,
+    user_cache_subdirs,
 )
 
 
@@ -557,6 +560,125 @@ def ensure_dir(dirpath, logger=None, required=False):
                 logger.log_exc()
             return False
     return True
+
+
+def can_write_to(dirpath):
+    """Whether we can write files to the given directory, which doesn't have to exist yet."""
+    while not os.path.isdir(dirpath):
+        parent = os.path.dirname(dirpath)
+        if parent == dirpath or os.path.lexists(dirpath):
+            return False
+        dirpath = parent
+    if not os.access(dirpath, os.W_OK):
+        return False
+    if WINDOWS:
+        # (where os.access doesn't know about permissions)
+        import tempfile
+        try:
+            with tempfile.TemporaryFile(dir=dirpath):
+                pass
+        except (OSError, IOError):
+            return False
+    return True
+
+
+def is_private_dir(dirpath, other_owners=()):
+    """Whether the given path is a directory, rather than a link to one, that only we (or other_owners, as user IDs) can write to."""
+    try:
+        dir_stat = os.lstat(dirpath)
+    except OSError:
+        return False
+    if not stat.S_ISDIR(dir_stat.st_mode):
+        return False
+    # (on Windows, what's in a user's own folders is private to begin with)
+    return not hasattr(os, "getuid") or (dir_stat.st_uid == os.getuid() or dir_stat.st_uid in other_owners) and not dir_stat.st_mode & 0o022
+
+
+def remove_dir_at_exit(dirpath):
+    """Delete the given directory when this process (rather than one forked from it) exits."""
+    import atexit
+    pid = os.getpid()
+
+    def remove_dir():
+        if os.getpid() == pid:
+            shutil.rmtree(dirpath, ignore_errors=True)
+    atexit.register(remove_dir)
+
+
+user_cache_dir = None  # (see get_user_cache_dir)
+
+
+def get_user_cache_dir():
+    """Get the directory for the compiled code that can't go next to its source, which nobody else can write to, since we run
+    what's in it. If there can't be one that lasts, it's a temporary one for just this process."""
+    global user_cache_dir
+    if user_cache_dir is None:
+        home = os.path.expanduser("~")
+        if WINDOWS:
+            caches_dir = os.getenv("LOCALAPPDATA") or os.path.join(home, "AppData", "Local")
+        elif sys.platform == "darwin":
+            caches_dir = os.path.join(home, "Library", "Caches")
+        else:
+            caches_dir = os.getenv("XDG_CACHE_HOME") or os.path.join(home, ".cache")
+        dirpath = os.path.join(caches_dir, *user_cache_subdirs)
+        is_private = False
+        # (it isn't if there's no home directory)
+        if os.path.isabs(dirpath):
+            try:
+                for subdir in (os.path.dirname(dirpath), dirpath):
+                    if not os.path.isdir(subdir):
+                        os.makedirs(subdir, 0o700)
+            except OSError:
+                # (another process could have made it at the same time)
+                pass
+            is_private = is_private_dir(dirpath) and is_private_dir(os.path.dirname(dirpath)) and can_write_to(dirpath)
+        if not is_private:
+            import tempfile
+            dirpath = tempfile.mkdtemp(prefix="coconut-")
+            remove_dir_at_exit(dirpath)
+        user_cache_dir = fixpath(dirpath)
+    return user_cache_dir
+
+
+# maps the directories that are used in place of ones that we can't write to to those (see get_cache_dir)
+user_cache_sources = {}
+
+
+def can_use_cache_in(source_dir):
+    """Whether __coconut_cache__ in the given directory can be used to put compiled code in."""
+    cache_dir = os.path.join(source_dir, coconut_cache_dir)
+    if not can_write_to(cache_dir):
+        return False
+    # (in directories like /tmp, others can't change our code, but they could have made this)
+    is_shared = os.path.isdir(source_dir) and os.stat(source_dir).st_mode & stat.S_ISVTX
+    return not is_shared or not os.path.lexists(cache_dir) or is_private_dir(cache_dir)
+
+
+def get_cache_dir(source_dir):
+    """Get the directory to put compiled code from the given directory in, which is __coconut_cache__ in it if that can be used
+    (see can_use_cache_in), or else __coconut_cache__ in a directory for it in the user's cache (see get_user_cache_dir)."""
+    source_dir = fixpath(source_dir)
+    if can_use_cache_in(source_dir):
+        return os.path.join(source_dir, coconut_cache_dir)
+    import hashlib
+    path_hash = hashlib.sha256(native_filename(source_dir) if PY2 else os.fsencode(source_dir)).hexdigest()[:32]
+    try:
+        cache_parent = get_user_cache_dir()
+    except (OSError, IOError):
+        # (if there's nowhere that we can write to, whatever needs to can give the error for it)
+        return os.path.join(source_dir, coconut_cache_dir)
+    stand_in_dir = os.path.join(cache_parent, os.path.basename(source_dir)[:50] + "-" + path_hash)
+    user_cache_sources[stand_in_dir] = source_dir
+    return os.path.join(stand_in_dir, coconut_cache_dir)
+
+
+def without_cache_dir(path):
+    """Get where something in __coconut_cache__ would be if it weren't in there (as compiled code does for __file__)."""
+    path = os.path.sep.join(component for component in path.split(os.path.sep) if component != coconut_cache_dir)
+    for stand_in_dir, source_dir in user_cache_sources.items():
+        if path == stand_in_dir or path.startswith(stand_in_dir + os.path.sep):
+            return os.path.normpath(source_dir + path[len(stand_in_dir):])
+    return path
 
 
 def write_atomically(path, contents):

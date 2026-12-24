@@ -9261,6 +9261,108 @@ if __name__ == "__main__":
             assert "".join(stdout).splitlines()[:1] == ["2"], (stdout, stderr)
             assert "broken.coco" in "".join(stderr) and "Coconut exiting" not in "".join(stdout), (stdout, stderr)
 
+    if sys.version_info >= (3, 7) and not WINDOWS:
+        def test_unwritable_cache(self):
+            # where __coconut_cache__ can't be used, what's compiled goes in a directory that only the user can write to instead
+            with using_temp_files({
+                "app/main.coco": """
+import os.path
+import sys
+import app_mod
+import app_pkg
+import app_pkg.sub.mod as sub_mod
+from importlib.resources import read_text
+for mod in app_mod, app_pkg, sub_mod:
+    assert os.path.isfile(os.path.splitext(mod.__file__)[0] + ".coco"), mod.__file__
+print(sub_mod.data, read_text("app_pkg.sub", "data.txt"), app_mod.x, os.path.relpath(__file__), sys.argv[1:])
+""",
+                "app/app_mod.coco": "x = 1 |> (.+1)\n",
+                "app/app_pkg/__init__.coco": "x = 1\n",
+                "app/app_pkg/__main__.coco": "import os.path\nfrom app_pkg.sub.mod import data\nprint(data, os.path.relpath(__file__))\n",
+                "app/app_pkg/sub/__init__.coco": "x = 1\n",
+                "app/app_pkg/sub/mod.coco": "import os.path\nwith open(os.path.join(os.path.dirname(__file__), 'data.txt')) as f:\n    data = f.read()\n",
+                "app/app_pkg/sub/data.txt": "data",
+                "home/file.txt": "",
+            }) as temp_dir:
+                app_dir = os.path.join(temp_dir, "app")
+                home_dir = os.path.join(temp_dir, "home")
+                caches_dir = os.path.join(home_dir, *(["Library", "Caches"] if sys.platform == "darwin" else [".cache"]))
+                user_cache = os.path.join(caches_dir, "coconut", "compiled")
+                env = os.environ.copy()
+                env.pop("XDG_CACHE_HOME", None)
+                env["HOME"] = home_dir
+
+                def compiled_in(directory):
+                    return dict(
+                        (path, os.stat(path).st_mtime_ns)
+                        for dirpath, _, filenames in os.walk(directory)
+                        for path in (os.path.join(dirpath, name) for name in filenames)
+                        if path.endswith(".py")
+                    )
+
+                def run(expected="data data 2 main.py ['1']", args=("main.coco", "1")):
+                    stdout, stderr, retcode = call_output(["coconut-run"] + list(args), cwd=app_dir, env=env, color=False)
+                    assert retcode == 0 and "".join(stdout).strip() == expected, (stdout, stderr)
+
+                # in a directory like /tmp, anyone could have made __coconut_cache__, so it's only used if it's ours
+                pkg_dir = os.path.join(app_dir, "app_pkg")
+                for directory in (app_dir, pkg_dir):
+                    os.chmod(directory, 0o1777)
+                run()
+                assert len(compiled_in(app_dir)) == 7 and not os.path.exists(user_cache), compiled_in(app_dir)
+                for directory in (app_dir, pkg_dir):
+                    cache_dir = os.path.join(directory, "__coconut_cache__")
+                    os.chmod(cache_dir, 0o777)
+                    self.break_compiled(compiled_in(cache_dir))
+                old_umask = os.umask(0o002)  # (which makes directories that the user's group can write to)
+                try:
+                    run()
+                finally:
+                    os.umask(old_umask)
+                compiled = compiled_in(user_cache)
+                assert len(compiled) == 7, compiled
+                for directory in (user_cache, os.path.dirname(user_cache)):
+                    assert os.stat(directory).st_mode & 0o777 == 0o700, directory
+                run()
+                run("data " + os.path.join("app_pkg", "__main__.py"), ["app_pkg"])
+                assert compiled_in(user_cache) == compiled
+                # if anyone else could have written to that, it isn't used either
+                os.chmod(user_cache, 0o777)
+                self.break_compiled(compiled)
+                run()
+                os.chmod(user_cache, 0o700)
+                shutil.rmtree(user_cache)
+
+                # what can't be written to is only used if everything's already compiled there (and an administrator can write anywhere)
+                if os.getuid() == 0:
+                    return
+                for directory in (app_dir, pkg_dir):
+                    shutil.rmtree(os.path.join(directory, "__coconut_cache__"))
+
+                def set_mode(mode):
+                    for dirpath, _, _ in os.walk(app_dir, topdown=False):
+                        os.chmod(dirpath, mode)
+                try:
+                    set_mode(0o555)
+                    run()
+                    run("data " + os.path.join("app_pkg", "__main__.py"), ["-m", "app_pkg"])
+                    assert not compiled_in(app_dir) and len(compiled_in(user_cache)) == 7
+                    shutil.rmtree(user_cache)
+                    set_mode(0o755)
+                    run()
+                    set_mode(0o555)
+                    run()
+                    assert not compiled_in(user_cache)
+                finally:
+                    set_mode(0o755)
+
+        @staticmethod
+        def break_compiled(paths):
+            """Add code that raises an error to the given compiled files, which Coconut doesn't notice."""
+            for path in paths:
+                with open(path, "a") as compiled_file:
+                    compiled_file.write("\nraise RuntimeError('this could be from anyone')\n")
+
     def test_unreadable_and_unwritable_files(self):
         # problems with the files themselves aren't bugs in Coconut, so they shouldn't look like it
         with using_temp_files({"mod.coco": "x = 1\n", "mod.py/file.txt": "", "encoded_pkg/__init__.coco": "x = 1 |> (.+1)\n"}) as temp_dir:

@@ -31,7 +31,7 @@ except ImportError:
     utf_8 = None
 
 from coconut.root import _coconut_exec
-from coconut.util import override
+from coconut.util import override, without_cache_dir
 from coconut.integrations import embed
 from coconut.tracebacks import use_coconut_tracebacks, get_compiled_file_source, read_header_lines  # NOQA
 from coconut.terminal import logger
@@ -270,11 +270,6 @@ use_coconut_tracebacks()
 
 
 registered_iter_modules = False
-
-
-def without_cache_dir(path):
-    """Get where something in __coconut_cache__ would be if it weren't in there (as compiled code does for __file__)."""
-    return os.path.sep.join(component for component in path.split(os.path.sep) if component != coconut_cache_dir)
 
 
 def stale_cached_paths(path):
