@@ -104,6 +104,7 @@ from coconut.constants import (
     data_tuple_ops,
     funcwrapper,
     non_syntactic_newline,
+    max_shown_pattern_len,
     lazy_get_func,
     anon_namedtuple_typevar_prefix,
     reserved_vars,
@@ -163,7 +164,6 @@ from coconut.util import (
     disabled_gc,
     clip,
     literal_lines,
-    clean,
     get_target_info,
     get_clock_time,
     get_name,
@@ -294,6 +294,7 @@ from coconut.compiler.util import (
     get_vers_for_target,
     extract_line_num_from_comment,
     getline,
+    on_one_line,
     addskip,
     count_end,
     paren_change,
@@ -321,6 +322,7 @@ from coconut.compiler.util import (
     is_blank,
     max_indentation,
     rem_comment,
+    get_comment,
     split_comment,
     attach,
     split_leading_indent,
@@ -12326,10 +12328,49 @@ raise {raise_from_var}
         unpack_comp = comp + " for " + map_var + " in (" + item + ",) for " + key_var + " in " + map_var + ".keys()"
         return self.normal_dict_comp_handle(original, loc, [key_var, map_var + "[" + key_var + "]", unpack_comp])
 
-    def pattern_error(self, original, loc, value_var, check_var, match_error_class='_coconut_MatchError', ln_marker=""):
+    # what can end a pattern, or the header of a definition or statement with one, other than what's in brackets
+    pattern_end_regex = lazy_compile_regex(r"(?P<bracket>[()\[\]{}])|(?P<other>==|[<>!:]=|::)|(?P<arrow>->|\u2192)|=>|\u21d2|=|:|\bin\b", re.U)
+    lambda_start_regex = lazy_compile_regex(r"def\s*\(")
+
+    def find_pattern_end(self, original, loc, endpoint):
+        """Find where the pattern, or the header of the definition or statement with a pattern, that starts at loc ends, before
+        endpoint."""
+        # (for destructuring assignments that start with :match)
+        loc += original.startswith(":", loc)
+        # (in a function definition, an arrow comes before the type it returns, but in a lambda, it can come before the body)
+        ends_at_arrow = self.lambda_start_regex.match(original, loc) or not original.startswith("def", loc)
+        depth = 0
+        for end_match in self.pattern_end_regex.finditer(original, loc, endpoint):
+            if end_match.lastgroup == "bracket":
+                depth += 1 if end_match.group() in open_chars else -1
+                if depth < 0:
+                    return end_match.start()
+            elif depth == 0 and end_match.lastgroup != "other" and (end_match.lastgroup != "arrow" or ends_at_arrow):
+                return end_match.start()
+        return endpoint
+
+    def get_shown_pattern(self, original, loc, is_match_expr=False):
+        """Get the source of the pattern at loc, or of the header of the definition or statement at loc with the pattern (or, if
+        is_match_expr, of a match expression), to show in an error: the line that it's on, as it would be if it were on one line."""
+        pattern_start = max(original.rfind("\n", 0, loc), original.rfind(non_syntactic_newline, 0, loc)) + 1
+        # (the comments on all of the lines that a line continues onto are at the end of the last one)
+        line_end = original.find("\n", loc)
+        line, comments = split_comment(original[pattern_start:] if line_end == -1 else original[pattern_start:line_end])
+        line_end = pattern_start + len(line)
+        pattern_end = line_end if is_match_expr else self.find_pattern_end(original, loc, line_end)
+        shown = original[pattern_start:pattern_end]
+        rest, _, continued = original[pattern_end:line_end].partition(non_syntactic_newline)
+        if not continued:
+            if non_syntactic_newline in shown:
+                continued_lines = self.continued_lines.get(self.adjust(lineno(loc, original)))
+                comments = get_comment(continued_lines[-1][1]) if continued_lines else ""
+            rest += comments
+        shown = self.reformat(on_one_line(shown) + rest, ignore_errors=True, for_display=True).strip()
+        return shown if len(shown) <= max_shown_pattern_len else shown[:max_shown_pattern_len] + "..."
+
+    def pattern_error(self, original, loc, value_var, check_var, match_error_class='_coconut_MatchError', ln_marker="", is_match_expr=False):
         """Construct a pattern-matching error message (raised unconditionally if check_var is None)."""
-        base_line = clean(self.reformat(getline(loc, original), ignore_errors=True, for_display=True)).strip()
-        line_wrap = self.wrap_str_of(base_line)
+        line_wrap = self.wrap_str_of(self.get_shown_pattern(original, loc, is_match_expr))
         raise_stmt = "raise {match_error_class}({line_wrap}, {value_var}){ln_marker}\n".format(
             value_var=value_var,
             match_error_class=match_error_class,
@@ -16112,7 +16153,7 @@ __annotations__["{name}"] = {annotation}
         else:
             # (the error comes after the match expression, but should point to its first line)
             default = "raise"
-            default_code = self.pattern_error(original, loc, match_var, None if returns else check_var, ln_marker=self.wrap_loc(original, loc))
+            default_code = self.pattern_error(original, loc, match_var, None if returns else check_var, ln_marker=self.wrap_loc(original, loc), is_match_expr=True)
         out = first_line + self.match_cases_code(
             original, loc, item, match_var, check_var, cases, exhaustiveness_code,
             default, default_code,
