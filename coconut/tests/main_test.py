@@ -2787,6 +2787,19 @@ data Odd[T](cls: T, count: int, index: str)
 union Tree[A]:
     data Leaf(value: A)
     data Node(left: Tree[A], right: Tree[A])
+    with:
+        def first(self) -> A:
+            match self:
+                case Leaf(value):
+                    return value
+                case Node(left, _):
+                    return left.first()
+        def depth(self, /, start: int = 0, *, step: int = 1) -> int:
+            match self:
+                case Leaf(_):
+                    return start
+                case Node(left, _):
+                    return left.depth(start + step, step=step)
 def tree_sum(t: Tree[int]) -> int:
     match t:
         case Leaf(v):
@@ -2846,6 +2859,9 @@ odd_cls: typing.List[int] = odd.cls
 odd_count: int = odd.count
 odd_index: str = odd.index
 tr: Tree[int] = Node(Leaf(1), Node(Leaf(2), Leaf(3)))
+first: int = tr.first()
+depth: int = tr.depth(1, step=2)
+bad_first: str = tr.first()  # ERR
 total: int = tree_sum(tr) + maybe_get(m1) + maybe_get(m2) + left_or(e1, 0) + left_or(e2, 5)
 bad1: Maybe[int] = Just("a")  # ERR
 bad2: Num[int] = Some("a", "b")  # ERR

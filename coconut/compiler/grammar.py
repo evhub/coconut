@@ -4528,6 +4528,8 @@ class Grammar(object):
             - unsafe_dotted_name
             - Optional(brackets).suppress()
             - lparen.suppress()
+            # (see annotate_union_self_param)
+            - type_comment
             - parameters_tokens
             - rparen.suppress()
         )

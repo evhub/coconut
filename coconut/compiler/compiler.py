@@ -6011,10 +6011,16 @@ else:
             saw_star = saw_star or stars == "*"
         return False
 
+    leading_comment_regex = lazy_compile_regex(r"\s*#[0-9]+" + re.escape(unwrapper) + r"\s*")
+
     def split_params_of(self, def_line):
         """Split the first line of a function definition into everything before its parameters, its parameters, and everything after them."""
         _, params_start = split_at_top_level(def_line, (), stop_at="(")
         params_start += 1
+        # (see annotate_union_self_param)
+        comment_match = self.leading_comment_regex.match(def_line, params_start)
+        if comment_match:
+            params_start = comment_match.end()
         _, params_end = split_at_top_level(def_line, (), start=params_start, stop_at=")")
         internal_assert(params_end < len(def_line), "invalid function definition line", def_line)
         return def_line[:params_start], def_line[params_start:params_end], def_line[params_end:]
@@ -10426,12 +10432,7 @@ if not TYPE_CHECKING:
                 func_data = self.get_ref("func", func_ref_match.group(1))
                 decorators, funcdef = func_data[2:4]
                 new_funcdef = funcdef
-                if (
-                    not self.method_kind_decorator_regex.search(decorators)
-                    # (MyPy reports the annotation where the parameter is, which below 3 is on a line with its type
-                    #  comment, after which MyPy doesn't see an ignore comment)
-                    and (self.target.startswith("3") or not self.use_mypy_types)
-                ):
+                if not self.method_kind_decorator_regex.search(decorators):
                     case_def_match = self.case_def_prefix_regex.match(funcdef)
                     if case_def_match:
                         # the definition of a typed case def takes anything, and type checkers see its self parameter
@@ -10472,8 +10473,8 @@ if not TYPE_CHECKING:
         if not param_match:
             return funcdef
         # (type checkers report annotating self with a type that isn't a supertype of the class it's in,
-        #  which a union isn't for them, since they see it as the Union of the variants, where the
-        #  parameter is, but still use the annotation)
+        #  which a union isn't for them, since they see it as the Union of the variants, but still use the
+        #  annotation; Pyright reports it where the parameter is, and MyPy where the def is)
         param_start, param_end = param_match.span(2)
         if self.target.startswith("3"):
             # (with --no-wrap-types, the annotation still can't be evaluated eagerly, since self_type isn't defined until after
@@ -10491,6 +10492,7 @@ if not TYPE_CHECKING:
             param_end = comma_match.end()
         return (
             funcdef[:param_start]
+            + (" " + self.wrap_comment(" type: ignore[misc]") if self.use_mypy_types else "")
             + non_syntactic_newline
             + funcdef[param_start:param_end]
             + self.wrap_comment(" type: " + self_type + "  # pyright: ignore[reportGeneralTypeIssues]")
