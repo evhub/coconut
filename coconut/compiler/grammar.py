@@ -3362,11 +3362,18 @@ class Grammar(object):
             )
         )
         except_star_clause = Forward()
-        except_star_clause_ref = attach(except_star_kwd + except_item, except_handle)
+        except_star_clause_ref = (
+            except_star_kwd.suppress()
+            + except_types
+            + Optional(keyword("as").suppress() - setname, default="")
+            - (colon.suppress() + nocolon_suite)
+        )
         except_star_guard_clause = invalid_syntax(
             except_star_kwd + except_item + keyword("if"),
             "'except*' clauses can't have guards, since they handle groups of exceptions (put the check inside of the clause instead)",
         )
+        except_star_clauses = Forward()
+        except_star_clauses_ref = OneOrMore(except_star_guard_clause | except_star_clause)
         finally_clause = Forward()
         finally_clause_ref = keyword("finally") - suite
         try_stmt = condense(
@@ -3375,7 +3382,7 @@ class Grammar(object):
                 | (
                     OneOrMore(any_except_clause) - Optional(keyword("except") - suite)
                     | keyword("except") - suite
-                    | OneOrMore(except_star_guard_clause | except_star_clause - suite)
+                    | except_star_clauses
                 ) - Optional(else_stmt) - Optional(finally_clause)
             )
         )

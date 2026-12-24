@@ -599,6 +599,7 @@ def process_header_args(which, target, no_tco, strict, no_wrap):
     target_info = get_target_info(target)
     pycondition = partial(base_pycondition, target)
     async_def = partial(base_async_def, target)
+    has_except_star = target_info < (3, 11) and not target.startswith("2")
 
     format_dict = dict(
         COMMENT=COMMENT,
@@ -1077,6 +1078,7 @@ def __call__(self, *args, **kwargs):
         async_gen_comma="_coconut_async_yield_from, _coconut_async_gen_return, _coconut_returning_async_gen, " if target_info >= (3, 6) else "",
         handle_cls_args_comma="_coconut_handle_cls_stargs, " if not target.startswith("3") else "",
         def_params_comma="_coconut_def_params, " if target_info < (3, 8) else "",
+        except_star_comma="_coconut_except_star, " if has_except_star else "",
         unpack_comma="_coconut_unpack, " if not target.startswith("3") else "",
         async_def_anext=async_def(
             "__anext__",
@@ -1101,7 +1103,7 @@ def __anext__(self):
     #  (extra_format_dict is to keep indentation levels matching)
     extra_format_dict = dict(
         # when anything is added to this list it must also be added to *both* __coconut__ stub files
-        underscore_imports="{tco_comma}{call_set_names_comma}{async_gen_comma}{handle_cls_args_comma}{unpack_comma}{def_params_comma}_namedtuple_of, _coconut, _coconut_Expected, _coconut_MatchError, _coconut_SupportsAdd, _coconut_SupportsMinus, _coconut_SupportsMul, _coconut_SupportsPow, _coconut_SupportsTruediv, _coconut_SupportsFloordiv, _coconut_SupportsMod, _coconut_SupportsAnd, _coconut_SupportsXor, _coconut_SupportsOr, _coconut_SupportsLshift, _coconut_SupportsRshift, _coconut_SupportsMatmul, _coconut_SupportsInv, _coconut_SupportsLt, _coconut_SupportsLe, _coconut_SupportsGt, _coconut_SupportsGe, _coconut_iter_getitem, _coconut_base_compose, _coconut_forward_compose, _coconut_back_compose, _coconut_forward_star_compose, _coconut_back_star_compose, _coconut_forward_dubstar_compose, _coconut_back_dubstar_compose, _coconut_pipe, _coconut_star_pipe, _coconut_dubstar_pipe, _coconut_back_pipe, _coconut_back_star_pipe, _coconut_back_dubstar_pipe, _coconut_none_pipe, _coconut_none_star_pipe, _coconut_none_dubstar_pipe, _coconut_bool_and, _coconut_bool_or, _coconut_none_coalesce, _coconut_minus, _coconut_map, _coconut_partial, _coconut_lambda_partial, _coconut_builtin_partial, _coconut_left_section, _coconut_complex_partial, _coconut_get_function_match_error, _coconut_pattern_calls, _coconut_base_pattern_func, _coconut_addpattern, _coconut_sentinel, _coconut_assert, _coconut_raise, _coconut_mark_as_match, _coconut_mark_new_as_match, _coconut_match_params, _coconut_new_match_params, _coconut_gen_return, _coconut_returning_gen, _coconut_reiterable, _coconut_self_match_types, _coconut_self_match, _coconut_caught, _coconut_except_if, _coconut_is_data_type, _coconut_match_fields, _coconut_match_data_fields, _coconut_matched_fields, _coconut_tuple_getitem, _coconut_tuple_len, _coconut_all_fields, _coconut_dict_merge, _coconut_exec, _coconut_comma_op, _coconut_chain_op, _coconut_data_reduce, _coconut_arr_concat_op, _coconut_mk_anon_namedtuple, _coconut_mk_dict, _coconut_matmul, _coconut_py_str, _coconut_flatten, _coconut_multiset, _coconut_frozendict, _coconut_back_none_pipe, _coconut_back_none_star_pipe, _coconut_back_none_dubstar_pipe, _coconut_forward_none_compose, _coconut_back_none_compose, _coconut_forward_none_star_compose, _coconut_back_none_star_compose, _coconut_forward_none_dubstar_compose, _coconut_back_none_dubstar_compose, _coconut_call_or_coefficient, _coconut_in, _coconut_not_in, _coconut_attritemgetter, _coconut_if_op, _coconut_CoconutWarning, _coconut_lazy_module, _coconut_lazy_get, _coconut_type, _coconut_assert_msg, _coconut_eager_thunk, _coconut_update, _coconut_updater, _coconut_update_target, _coconut_match_signature, _coconut_implicit_lambda, _coconut_lazy_annotate_def, _coconut_lazy_annotate_namespace, _coconut_type_alias".format(**format_dict),
+        underscore_imports="{tco_comma}{call_set_names_comma}{async_gen_comma}{handle_cls_args_comma}{unpack_comma}{def_params_comma}{except_star_comma}_namedtuple_of, _coconut, _coconut_Expected, _coconut_MatchError, _coconut_SupportsAdd, _coconut_SupportsMinus, _coconut_SupportsMul, _coconut_SupportsPow, _coconut_SupportsTruediv, _coconut_SupportsFloordiv, _coconut_SupportsMod, _coconut_SupportsAnd, _coconut_SupportsXor, _coconut_SupportsOr, _coconut_SupportsLshift, _coconut_SupportsRshift, _coconut_SupportsMatmul, _coconut_SupportsInv, _coconut_SupportsLt, _coconut_SupportsLe, _coconut_SupportsGt, _coconut_SupportsGe, _coconut_iter_getitem, _coconut_base_compose, _coconut_forward_compose, _coconut_back_compose, _coconut_forward_star_compose, _coconut_back_star_compose, _coconut_forward_dubstar_compose, _coconut_back_dubstar_compose, _coconut_pipe, _coconut_star_pipe, _coconut_dubstar_pipe, _coconut_back_pipe, _coconut_back_star_pipe, _coconut_back_dubstar_pipe, _coconut_none_pipe, _coconut_none_star_pipe, _coconut_none_dubstar_pipe, _coconut_bool_and, _coconut_bool_or, _coconut_none_coalesce, _coconut_minus, _coconut_map, _coconut_partial, _coconut_lambda_partial, _coconut_builtin_partial, _coconut_left_section, _coconut_complex_partial, _coconut_get_function_match_error, _coconut_pattern_calls, _coconut_base_pattern_func, _coconut_addpattern, _coconut_sentinel, _coconut_assert, _coconut_raise, _coconut_mark_as_match, _coconut_mark_new_as_match, _coconut_match_params, _coconut_new_match_params, _coconut_gen_return, _coconut_returning_gen, _coconut_reiterable, _coconut_self_match_types, _coconut_self_match, _coconut_caught, _coconut_except_if, _coconut_is_data_type, _coconut_match_fields, _coconut_match_data_fields, _coconut_matched_fields, _coconut_tuple_getitem, _coconut_tuple_len, _coconut_all_fields, _coconut_dict_merge, _coconut_exec, _coconut_comma_op, _coconut_chain_op, _coconut_data_reduce, _coconut_arr_concat_op, _coconut_mk_anon_namedtuple, _coconut_mk_dict, _coconut_matmul, _coconut_py_str, _coconut_flatten, _coconut_multiset, _coconut_frozendict, _coconut_back_none_pipe, _coconut_back_none_star_pipe, _coconut_back_none_dubstar_pipe, _coconut_forward_none_compose, _coconut_back_none_compose, _coconut_forward_none_star_compose, _coconut_back_none_star_compose, _coconut_forward_none_dubstar_compose, _coconut_back_none_dubstar_compose, _coconut_call_or_coefficient, _coconut_in, _coconut_not_in, _coconut_attritemgetter, _coconut_if_op, _coconut_CoconutWarning, _coconut_lazy_module, _coconut_lazy_get, _coconut_type, _coconut_assert_msg, _coconut_eager_thunk, _coconut_update, _coconut_updater, _coconut_update_target, _coconut_match_signature, _coconut_implicit_lambda, _coconut_lazy_annotate_def, _coconut_lazy_annotate_namespace, _coconut_type_alias".format(**format_dict),
         import_typing=pycondition(
             (3, 5),
             if_ge='''
@@ -1316,6 +1318,110 @@ if _coconut.isinstance(obj, _coconut.bytes):
             indent=1,
             newline=True,
         ),
+        # (what except* compiles to below 3.11; see Compiler.except_star_clauses_handle)
+        def_except_star="" if not has_except_star else prepare(
+            '''
+try:
+    _coconut_exc_group = BaseExceptionGroup if _coconut.isinstance(BaseExceptionGroup, _coconut_type) else None
+except _coconut.NameError:
+    _coconut_exc_group = None
+class _coconut_except_star{object}:
+    """Goes through the num_clauses except* clauses that handle the given exception, as a context manager for each clause that collects any
+    exception raised in it.
+
+    clause(i) is whether it's the turn of clause i, which raises matched, the part of the exception that has the types it gives to split (if
+    there is one), and catches it with group, so that it's the exception being handled in the clause, and done() then goes on to the next one.
+    What's left to raise after all of them is result, or, if unhandled, the original exception, which can just be reraised."""
+    exc = _coconut.BaseException
+    def __init__(self, exc, num_clauses):
+        self.orig = self.rest = exc
+        self.is_group = _coconut_exc_group is not None and _coconut.isinstance(exc, _coconut_exc_group)
+        self.num_clauses = num_clauses
+        self.clause_num = 0
+        self.raised = []
+        self.matched = self.result = None
+        self.in_clause = self.unhandled = False
+    @staticmethod
+    def get_info(exc):
+        """What raising an exception changes (and what the parts of an exception group get from it)."""
+        return _coconut.getattr(exc, "__traceback__", None), _coconut.getattr(exc, "__context__", None), _coconut.getattr(exc, "__cause__", None)
+    def clause(self, num):
+        return self.clause_num == num
+    def split(self, types):
+        exc_clses = types if _coconut.isinstance(types, _coconut.tuple) else (types,)
+        if not _coconut.all(_coconut.isinstance(cls, _coconut_type) and _coconut.issubclass(cls, _coconut.BaseException) for cls in exc_clses):
+            raise _coconut.TypeError("catching classes that do not inherit from BaseException is not allowed")
+        if _coconut_exc_group is not None and _coconut.any(_coconut.issubclass(cls, _coconut_exc_group) for cls in exc_clses):
+            raise _coconut.TypeError("catching ExceptionGroup with except* is not allowed. Use except instead.")
+        self.matched = None
+        if self.rest is not None:
+            if _coconut.any(_coconut_type.__subclasscheck__(cls, _coconut_type(self.rest)) for cls in exc_clses):
+                self.matched, self.rest = self.rest, None
+                if not self.is_group:
+                    if _coconut_exc_group is None:
+                        raise _coconut.ImportError("an except* clause that handles an exception needs ExceptionGroup, which " + ("needs the exceptiongroup package below Python 3.11 (run 'pip install exceptiongroup' to fix)" if _coconut_sys.version_info >= (3, 7) else "isn't available below Python 3.7"))
+                    self.matched = _coconut_exc_group("", (self.matched,))
+            elif self.is_group:
+                self.matched, self.rest = self.rest.split(types)
+        self.matched_info = self.get_info(self.matched)
+    @property
+    def group(self):
+        """The class of the group that was just raised for a clause, after undoing what raising it changed."""
+        exc = _coconut_sys.exc_info()[1]
+        if exc is not self.matched:
+            return ()
+        self.in_clause = True
+        self.caught_traceback = exc.__traceback__
+        exc.__context__ = self.matched_info[1]
+        if self.is_group:
+            exc.__traceback__ = self.matched_info[0]
+        return _coconut_type(exc)
+    @group.setter
+    def group(self, group):
+        pass{COMMENT.only_type_checkers_need_what_split_returns}
+    def __enter__(self):
+        return self
+    def __exit__(self, exc_type, exc, exc_tb):
+        if self.in_clause:
+            if exc is not None:
+                if exc is self.matched and self.is_group and exc.__traceback__ is self.caught_traceback:{COMMENT.it_was_reraised_with_just_raise}
+                    exc.__traceback__ = self.matched_info[0]
+                self.raised.append(exc)
+            return True
+        if exc is not None and exc is self.result and not self.unhandled:
+            exc.__traceback__, exc.__context__ = self.result_info[:2]
+        return False
+    def done(self):
+        self.in_clause = False
+        self.clause_num += 1
+        if self.clause_num < self.num_clauses:
+            return False
+        excs = self.raised + ([self.rest] if self.rest is not None else [])
+        if self.is_group and excs:
+            raised, reraised, orig_info = [], _coconut.set(), self.get_info(self.orig)
+            for exc in excs:
+                if _coconut.all(info is orig for info, orig in _coconut.zip(self.get_info(exc), orig_info)):
+                    self.add_leaves(exc, reraised)
+                else:
+                    raised.append(exc)
+            if reraised:
+                raised.append(self.orig if self.rest is self.orig else self.orig.split(lambda exc: _coconut.id(exc) in reraised)[0])
+            self.result = raised[0] if _coconut.len(raised) == 1 else _coconut_exc_group("", raised)
+        elif excs:
+            self.result = excs[0]
+        self.unhandled = self.result is not None and self.result is self.orig
+        self.result_info = self.get_info(self.result)
+        return self.result is None
+    def add_leaves(self, exc, leaves):
+        """Add the ids of all the exceptions in the given exception that aren't groups to leaves."""
+        if _coconut.isinstance(exc, _coconut_exc_group):
+            for sub_exc in exc.exceptions:
+                self.add_leaves(sub_exc, leaves)
+        else:
+            leaves.add(_coconut.id(exc))
+            ''',
+            newline=True,
+        ).format(**format_dict),
         maybe_bind_lru_cache=pycondition(
             (3, 2),
             if_lt='''
