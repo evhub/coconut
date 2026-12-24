@@ -3,6 +3,7 @@ lazy import collections
 lazy import \collections.abc
 lazy from collections import OrderedDict
 import array
+import platform
 import weakref
 import sys
 import time
@@ -1540,7 +1541,7 @@ def iter_getitem_fast_paths_test() -> bool:
         for bad_index in (4, -5):
             assert_raises(-> seq$[bad_index], IndexError, err_has="index out of range")
         for not_index in ("a", None, 1.5):
-            assert_raises(-> seq$[not_index], TypeError, err_has="indices must be integers")  # type: ignore
+            assert_raises(-> seq$[not_index], TypeError, err_has=["must be", "integer"])  # type: ignore  # (PyPy 2 says "index must be an integer")
         assert_raises(-> seq$["a":], TypeError)
         assert_raises(-> seq$[:1.5], TypeError)
         assert_raises(-> seq$[::0], ValueError)
@@ -1651,12 +1652,17 @@ def partial_attrs_test() -> bool:
     """Test everything about a partial other than calling it."""
     from copy import copy, deepcopy
     def got(*args, **kwargs) = (args, kwargs)
-    # partials of partials keep the partial that they were made from
     add_1: Any = max$(1)
     nested: Any = add_1$(2)
-    assert nested.func is add_1 and nested.args == (2,) and nested(0) == 2
-    assert repr(nested) == "functools.partial(" + repr(add_1) + ", 2)"
-    assert nested != max$(1, 2) and nested == max$(1)$(2)
+    assert nested(0) == 2 and nested == max$(1)$(2)
+    if platform.python_implementation() == "CPython" or nested.func is add_1:
+        # partials of partials keep the partial that they were made from
+        assert nested.func is add_1 and nested.args == (2,)
+        assert repr(nested) == "functools.partial(" + repr(add_1) + ", 2)"
+        assert nested != max$(1, 2)
+    else:  # (other Pythons, such as GraalPy, can merge them into one)
+        assert nested.func is max and nested.args == (1, 2)
+        assert nested == max$(1, 2)
     keyword: Any = max$(1, key=abs)
     for made in (add_1, nested, keyword):
         assert made.__name__ == "max"
@@ -1669,8 +1675,10 @@ def partial_attrs_test() -> bool:
     assert unnamed.__name__ is None or unnamed.__name__ `isinstance` str
     add_1.__name__ = "named"
     assert add_1.__name__ == "named" and nested.__name__ == "max"
-    # any keyword argument can be partially applied
-    assert got$(1, cls=2, func=3, args=4, kwargs=5)(6) == ((1, 6), {"cls": 2, "func": 3, "args": 4, "kwargs": 5})
+    # any keyword argument can be partially applied (though PyPy's functools.partial might have one named func itself)
+    assert got$(1, cls=2, args=4, kwargs=5)(6) == ((1, 6), {"cls": 2, "args": 4, "kwargs": 5})
+    if platform.python_implementation() != "PyPy":
+        assert got$(1, func=3)(6, cls=2) == ((1, 6), {"func": 3, "cls": 2})
     not_callable: Any = 5
     assert_raises(-> not_callable$(1), TypeError)
     class HasPartial:
