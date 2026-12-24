@@ -7387,7 +7387,9 @@ print(blocking_pkg.x, blocking_pkg.mod.x)
                     assert stdout.splitlines()[-1] == output, (cmd, stdout, stderr)
                     assert re.findall(r"undefined name '(\w+)'", stderr) == warnings, (cmd, warnings, stdout, stderr)
                     if "--no-tco" in cmd:
-                        with univ_open(os.path.join(temp_dir, "__coconut_cache__", "module_arg_helper.py"), "r") as compiled_file:
+                        # (there's no __coconut_cache__ on Python 2)
+                        cache_dir = os.path.join(temp_dir, "__coconut_cache__") if PY34 else temp_dir
+                        with univ_open(os.path.join(cache_dir, "module_arg_helper.py"), "r") as compiled_file:
                             assert "@_coconut_tco" not in compiled_file.read()
             assert not os.path.exists(os.path.join(temp_dir, "module_arg_pkg", "__coconut_cache__", "mod.py"))
 
@@ -7416,6 +7418,8 @@ elif "exit" in sys.argv:
                 process = subprocess.Popen(cmd, cwd=temp_dir, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
                 stdout, stderr = process.communicate(b"input")
                 return stdout.decode("utf-8"), stderr.decode("utf-8"), process.returncode
+            # (python -m needs an __init__.py on Python 2)
+            call(["coconut", "--quiet", "run_module_pkg"], cwd=temp_dir)
             for python_path in (
                 [os.path.join(temp_dir, "site_dir")] + ([os.environ["PYTHONPATH"]] if os.environ.get("PYTHONPATH") else []),
                 [os.environ["PYTHONPATH"]] if os.environ.get("PYTHONPATH") else [],
@@ -9147,7 +9151,7 @@ import mixed_pkg
 from mixed_pkg import plain
 assert mixed_pkg.x == 2 and plain.helper(2) == 4 and plain.helper_mod is sys.modules["mixed_pkg.helper"]
 package_dir = os.path.join(os.path.realpath(os.getcwd()), "mixed_pkg")
-assert mixed_pkg.__file__ == os.path.join(package_dir, "__init__.py"), mixed_pkg.__file__
+assert mixed_pkg.__file__.replace(".pyc", ".py") == os.path.join(package_dir, "__init__.py"), mixed_pkg.__file__  # (Python 2 gives the .pyc the second time)
 assert os.path.realpath(mixed_pkg.__path__[0]) == package_dir, mixed_pkg.__path__
 import mixed_pkg.python_only.mod
 assert mixed_pkg.python_only.mod.z == 12

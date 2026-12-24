@@ -1735,8 +1735,16 @@ class Target(object):
         if PY2:
             import imp
             package, _, module_name = name.rpartition(".")
-            search_path = import_module(py_str(package)).__path__ if package else None
-            opened, path, (_, _, module_type) = imp.find_module(module_name, search_path)
+            try:
+                search_path = import_module(py_str(package)).__path__ if package else None
+                opened, path, (_, _, module_type) = imp.find_module(module_name, search_path)
+            except ImportError:
+                # (if it's there but doesn't compile, importing it raises the SyntaxError)
+                try:
+                    import_module(py_str(name))
+                except ImportError:
+                    pass
+                raise CoconutException("could not find module " + repr(name) + " to run")
             if opened is not None:
                 opened.close()
             if module_type == imp.PKG_DIRECTORY:

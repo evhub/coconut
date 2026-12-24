@@ -442,10 +442,10 @@ class Logger(object):
 
     def get_error(self, err=None, show_tb=None):
         """Properly formats the current error."""
-        if err is None:
-            exc_info = sys.exc_info()
-        else:
-            exc_info = type(err), err, err.__traceback__
+        exc_info = sys.exc_info()
+        if err is not None and err is not exc_info[1]:
+            # (errors don't keep their tracebacks on Python 2)
+            exc_info = type(err), err, getattr(err, "__traceback__", None)
 
         if exc_info[0] is None:
             return None
