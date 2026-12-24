@@ -7270,6 +7270,46 @@ print("<success>")
                             assert "@_coconut_tco" not in compiled_file.read()
             assert not os.path.exists(os.path.join(temp_dir, "module_arg_pkg", "__coconut_cache__", "mod.py"))
 
+    def test_run_module_arg_turns_on_auto_compilation(self):
+        # coconut-run -m always turns on automatic compilation in the process that runs the module, and nothing else there is
+        #  different from python -m
+        with using_temp_files({
+            "site_dir/sitecustomize.py": "import sys\nsys.site_was_customized = True\n",
+            "run_module_pkg/__init__.coco": "",
+            "run_module_pkg/__main__.py": """from __future__ import print_function
+import sys, os
+print(__name__, __package__, __file__, sys.argv, sys.path)
+print(sys.modules["__main__"].__dict__ is globals(), sys.stdin.read(), sys.flags)
+print(os.environ.get("PYTHONPATH"), getattr(sys, "site_was_customized", False), "sitecustomize" in sys.modules)
+if "import" in sys.argv:
+    import run_module_helper
+    print(run_module_helper.f(1))
+elif "raise" in sys.argv:
+    raise ValueError("raised")
+elif "exit" in sys.argv:
+    sys.exit(5)
+""",
+            "run_module_helper.coco": "def f(x) = x |> (.+1)\n",
+        }) as temp_dir:
+            def run(*cmd):
+                process = subprocess.Popen(cmd, cwd=temp_dir, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                stdout, stderr = process.communicate(b"input")
+                return stdout.decode("utf-8"), stderr.decode("utf-8"), process.returncode
+            for python_path in (
+                [os.path.join(temp_dir, "site_dir")] + ([os.environ["PYTHONPATH"]] if os.environ.get("PYTHONPATH") else []),
+                [os.environ["PYTHONPATH"]] if os.environ.get("PYTHONPATH") else [],
+            ):
+                with using_env_vars({"PYTHONPATH": os.pathsep.join(python_path)} if python_path else {}):
+                    for arg, retcode in ("nothing", 0), ("raise", 1), ("exit", 5):
+                        expected = run(sys.executable, "-m", "run_module_pkg", arg)
+                        assert expected[2] == retcode, expected
+                        assert run("coconut-run", "-m", "run_module_pkg", arg) == expected
+                    stdout, stderr, retcode = run("coconut-run", "-m", "run_module_pkg", "import")
+                    assert retcode == 0 and stdout.splitlines()[-1] == "2", (stdout, stderr)
+            # (which coconut -m doesn't do)
+            stdout, stderr, retcode = run("coconut", "--quiet", "-m", "run_module_pkg", "--argv", "import")
+            assert retcode == 1 and "run_module_helper" in stderr.splitlines()[-1], (stdout, stderr)
+
     def test_cached_parse_errors(self):
         err_dir = tempfile.mkdtemp()
         try:

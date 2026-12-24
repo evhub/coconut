@@ -1387,6 +1387,7 @@ interpreter_uses_incremental = get_bool_env_var("COCONUT_INTERPRETER_USE_INCREME
 
 command_resources_dir = os.path.join(base_dir, "command", "resources")
 coconut_pth_file = os.path.join(command_resources_dir, "zcoconut.pth")
+auto_compilation_site_dir = os.path.join(base_dir, "command", "auto_compilation_site")
 
 interpreter_compiler_var = "__coconut_compiler__"
 # the names the bytecode of the headers that the interpreter runs its code under and that coconut.__coconut__ runs

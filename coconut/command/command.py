@@ -98,6 +98,7 @@ from coconut.constants import (
     default_use_cache_dir,
     coconut_cache_dir,
     auto_compilation_env_var,
+    auto_compilation_site_dir,
     coconut_sys_kwargs,
     interpreter_uses_incremental,
     pyright_config_file,
@@ -1540,9 +1541,12 @@ class Command(object):
         sys.stdout.flush()
         sys.stderr.flush()
         run_args = [sys.executable, "-m", module] + (self.argv_args or [])
-        # if automatic compilation is on there (as with --site-install), it should compile whatever else the module imports the same
-        #  way, and shouldn't compile what's just been compiled again
         env = os.environ.copy()
+        # coconut-run turns on automatic compilation there (see the sitecustomize module in auto_compilation_site_dir)
+        if self.compiles_to_run:
+            env[py_str("PYTHONPATH")] = os.pathsep.join([native_filename(auto_compilation_site_dir)] + ([env["PYTHONPATH"]] if env.get("PYTHONPATH") else []))
+        # if automatic compilation is on there (which it also is with --site-install), it should compile whatever else the module
+        #  imports the same way, and shouldn't compile what's just been compiled again
         env[py_str(auto_compilation_env_var)] = py_str(json.dumps({
             "args": self.settings.get_cli_args() + (["--quiet"] if logger.quiet is True else []) + [
                 "--silence-warnings=" + regex.pattern for regex in logger.silenced_warnings
