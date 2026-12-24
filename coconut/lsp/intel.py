@@ -88,7 +88,9 @@ COMPLETION_KINDS = {
 KIND_SNIPPET = 15
 KIND_KEYWORD = 14
 KIND_METHOD = 2
+KIND_FUNCTION = 3
 KIND_FIELD = 5
+KIND_VARIABLE = 6
 KIND_CLASS = 7
 KIND_PROPERTY = 10
 
@@ -245,7 +247,13 @@ class Analyzer(object):
                 root = os.path.dirname(os.path.abspath(self.path))
             added = []
             if self.overlay is not None:
-                added.append(self.overlay.mirror_root(self.overlay.root_for(self.path, self.workspace_roots)))
+                mirror_root = self.overlay.mirror_root(self.overlay.root_for(self.path, self.workspace_roots))
+                # (if this didn't exist yet the first time that jedi looks for something in it, Python wouldn't ever look there again)
+                try:
+                    os.makedirs(mirror_root, exist_ok=True)
+                except OSError:
+                    pass
+                added.append(mirror_root)
             try:
                 self._project = jedi.Project(root, added_sys_path=added, smart_sys_path=True, load_unsafe_extensions=False)
                 env_paths = self.environment_paths()
@@ -811,12 +819,17 @@ class Analyzer(object):
         if use is None or use.kind != ATTR:
             return True, {}, {}, ()
 
+        def kind(binding):
+            if binding.kind in CLASS_KINDS:
+                return KIND_CLASS
+            if binding.scope.kind == "module":
+                return KIND_FUNCTION if binding.kind == DEF else KIND_VARIABLE
+            if binding.kind != DEF:
+                return KIND_FIELD
+            return KIND_PROPERTY if any(is_property(decorator) for decorator in binding.decorators) else KIND_METHOD
+
         def kinds(bindings):
-            return dict(
-                (name, KIND_CLASS if binding.kind in CLASS_KINDS else KIND_FIELD if binding.kind != DEF
-                    else KIND_PROPERTY if any(is_property(decorator) for decorator in binding.decorators) else KIND_METHOD)
-                for name, binding in bindings
-            )
+            return dict((name, kind(binding)) for name, binding in bindings)
 
         resolver = self.resolver(files=files)
         # (most attributes are of something in the same file, or one that it imports from)

@@ -762,11 +762,33 @@ class Resolver(object):
                         for binding in [base.binding] + variants:
                             for name, bindings in binding.inner.bindings.items():
                                 found.setdefault(name.lstrip("."), bindings[0])
+            elif isinstance(value, Module):
+                for name, binding in self.module_attributes(value.path).items():
+                    found.setdefault(name, binding)
             elif isinstance(value, External):
                 externals.append(value)
             elif isinstance(value, (Function, Callable)):
                 externals.append(_FUNCTION)
         return found, externals
+
+    def module_attributes(self, path, seen=()):
+        """The names that the module at path defines (or, for a package, also imports, since that's how packages have what's in their
+        modules), as name -> Binding."""
+        found = OrderedDict()
+        scopes = self.files.get(path)
+        if scopes is None or path in seen:
+            return found
+        for name, bindings in scopes.module.bindings.items():
+            for binding in bindings:
+                if (binding.kind != IMPORT or is_init(path)) and re.match(r"\w+$", name, re.U):
+                    found.setdefault(name, binding)
+        for module in scopes.module.stars if is_init(path) else ():
+            source = self.modules.find(module, path)
+            if source is not None:
+                for name, binding in self.module_attributes(source, seen + (path,)).items():
+                    if not name.startswith("_"):
+                        found.setdefault(name, binding)
+        return found
 
     def class_member(self, value, name, seen=None):
         """Find an attribute of a class, or an instance of one, as pairs of a Found or External and the types of the type

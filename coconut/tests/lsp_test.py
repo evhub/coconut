@@ -2200,6 +2200,42 @@ def test_cross_module_intelligence(client, project):
     assert result[0]["range"]["start"] == {"line": 0, "character": 4}
 
 
+def test_completion_before_imports_are_compiled(tmp_path):
+    pytest.importorskip("jedi")
+    from coconut.lsp.overlay import Overlay
+    write_files(tmp_path, {"proj/helpers.coco": HELPERS})
+    path, text = str(tmp_path / "proj" / "main.coco"), "import helpers\nhelpers.tr\n"
+    overlay = Overlay(lambda text: "def triple(x):\n    return x * 3\n", str(tmp_path / "mirror"))
+
+    def completions():
+        analyzer = Analyzer(path, text, workspace_roots=[str(tmp_path / "proj")], overlay=overlay)
+        return [item["label"] for item in analyzer.completions(1, len("helpers.tr"))]
+
+    # (this is what the server does when something's completed as soon as a new project is opened)
+    completions()
+    overlay.prepare(path, text, [str(tmp_path / "proj")])
+    assert completions() == ["triple"]
+
+
+def test_module_completion(tmp_path):
+    write_files(tmp_path, {
+        "shapes/__init__.coco": "from .round import Circle as Round\nfrom .flat import *\nimport os\nunit = 1\n",
+        "shapes/round.coco": "import sys\ndata Circle(r)\n",
+        "shapes/flat.coco": "from .round import Circle\n\ndef square(x) = x\ndef _hidden() = 1\nclass Flat\noperator ++\ndef (x) ++ (y) = x\n",
+    })
+
+    def completions(text):
+        analyzer = Analyzer(str(tmp_path / "main.coco"), text, workspace_roots=[str(tmp_path)])
+        return dict((item["label"], item["kind"]) for item in analyzer.completions(text.count("\n"), len(text.split("\n")[-1])))
+
+    # (these files haven't been compiled, so only their source has them)
+    assert completions("import shapes.flat as flat\nflat.") == {"square": 3, "_hidden": 3, "Flat": 7}
+    assert completions("from shapes import flat\nprint(flat.s") == {"square": 3}
+    # a package also has what it imports
+    found = completions("import shapes\nshapes.")
+    assert {"Round": 6, "square": 3, "Flat": 7, "unit": 6}.items() <= found.items() and "_hidden" not in found and "Circle" not in found, found
+
+
 @pytest.mark.skipif(not hasattr(os, "getuid"), reason="needs POSIX permissions")
 def test_overlay_dir(tmp_path, monkeypatch):
     from coconut.lsp import overlay
