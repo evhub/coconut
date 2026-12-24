@@ -296,6 +296,23 @@ def scan_folder(folder):
     return "\0".join(sorted(name for name in names if name.endswith(module_exts + ("/",))))
 
 
+def get_modules(name):
+    """Get the lowercase names of the modules that something with the given name (from scan_folder) could be."""
+    # (lowercase since some file systems, and Pyright's check for native modules, ignore case)
+    base, ext = os.path.splitext(name)
+    if name.endswith("/"):
+        modules = [name[:-1]]
+        if name.endswith(stub_package_suffix + "/"):
+            modules.append(name[:-len(stub_package_suffix + "/")])
+    elif ext in source_exts:
+        modules = [base]
+    elif ext in other_module_exts:
+        modules = [name.split(".")[0]]
+    else:
+        modules = []
+    return [module.lower() for module in modules]
+
+
 def get_folder_info(folder):
     """Get the signature of each file in the given folder, and the names of the other folders in it."""
     paths = [os.path.join(folder, name) for name in sorted(os.listdir(folder)) if name != "__pycache__"]
@@ -371,6 +388,10 @@ class ImportGraph(object):
         self.signatures = {}
         self.scanned = {}
         self.py_typed = {}
+        # which of the names in those folders this depends on: all of them in some, and in the rest, such as the ones that all
+        #  imports are looked for in, only the modules with these names
+        self.listed = set()
+        self.looked_up = {"__init__"}
         self.listings = {}
         self.folder_facts = {}
         self.merged_folders = {}
@@ -386,11 +407,12 @@ class ImportGraph(object):
         # maps the name of each top-level package that typeshed has third-party stubs for to where they are
         self.third_party_stubs = {}
         stubs_dir = os.path.join(typeshed_dir, "stubs")
-        for distributions in self.get_listing(stubs_dir).values():
+        for distributions in self.list_folder(stubs_dir).values():
             for distribution, _ in distributions:
-                for name in self.get_listing(distribution):
+                for name in self.list_folder(distribution):
                     self.third_party_stubs.setdefault(name, []).append(distribution)
-        # the names of the packages in the roots that have separate stub packages, which Pyright can merge the package with
+        # the names of the packages in the roots that have separate stub packages, which Pyright can merge the package with (and
+        #  which get_used_names always counts)
         self.stub_packages = set(
             name[:-len(stub_package_suffix)]
             for root in roots
@@ -416,21 +438,33 @@ class ImportGraph(object):
             self.py_typed[folder] = read_py_typed(folder)
         return self.py_typed[folder]
 
+    def get_used_names(self, folder, names):
+        """Get the part of what scan_folder says about the given folder that this depends on."""
+        if folder in self.listed:
+            return names
+        return "\0".join(
+            name for name in names.split("\0")
+            if name.lower().endswith(stub_package_suffix + "/") or any(module in self.looked_up for module in get_modules(name))
+        )
+
     def get_state(self):
         """Get what use_old_keys needs to be able to use the keys of installed files again."""
-        return [self.settings, self.scanned, self.py_typed, self.installed_keys]
+        used_names = dict((folder, self.get_used_names(folder, names)) for folder, names in self.scanned.items())
+        return [self.settings, sorted(self.listed), sorted(self.looked_up), used_names, self.py_typed, self.installed_keys]
 
     def use_old_keys(self, old_state):
         """Use the keys of installed files from the last time, if everything that the graph that they're from looked at to get them
         is still the same. That's much faster than getting them again, since every file imports builtins, typing, and so on, which
         import most of what's installed."""
-        settings, scanned, py_typed, installed_keys = old_state
+        settings, listed, looked_up, used_names, py_typed, installed_keys = old_state
+        self.listed.update(listed)
+        self.looked_up.update(looked_up)
         if (
             settings == self.settings
             # (the installed files that any of these depend on all have keys too)
             and all(self.is_old_signature(path) for path in installed_keys)
             # (these include all of the folders that something could be in that would be imported instead of what was)
-            and all(self.get_scanned(folder) == names for folder, names in scanned.items())
+            and all(self.get_used_names(folder, self.get_scanned(folder)) == names for folder, names in used_names.items())
             and all(self.get_py_typed(folder) == contents for folder, contents in py_typed.items())
         ):
             self.installed_keys.update(installed_keys)
@@ -438,6 +472,7 @@ class ImportGraph(object):
         else:
             # (so that get_state doesn't keep what doesn't matter anymore)
             self.signatures, self.scanned, self.py_typed = {}, {}, {}
+            self.listed, self.looked_up = set(), {"__init__"}
 
     def is_old_signature(self, path):
         """Get whether the given installed file is the same as when its information was stored."""
@@ -446,9 +481,13 @@ class ImportGraph(object):
 
     def get_changed(self):
         """Get all of the files and folders that have changed since this looked at them, including files that something wrote the
-        same contents to again, since they could have had something else in them in between."""
+        same contents to again, since they could have had something else in them in between. This can't tell if a new file was
+        added and then removed again in between."""
         changed = set(path for path, signature in self.signatures.items() if get_signature(path) != signature)
-        changed.update(folder for folder, names in self.scanned.items() if scan_folder(folder) != names)
+        for folder, names in self.scanned.items():
+            new_names = scan_folder(folder)
+            if new_names != names and self.get_used_names(folder, new_names) != self.get_used_names(folder, names):
+                changed.add(folder)
         changed.update(folder for folder, contents in self.py_typed.items() if read_py_typed(folder) != contents)
         for path, (signature, contents_hash, _, _) in self.file_infos.items():
             # (as in read_file_info, the signature isn't enough for these)
@@ -458,37 +497,35 @@ class ImportGraph(object):
 
     def get_listing(self, folder):
         """Get a dictionary from the lowercase name of each module that could be in the given folder to the (path, whether it's a
-        folder) of everything that could be it."""
-        # (lowercase since some file systems, and Pyright's check for native modules, ignore case)
+        folder) of everything that could be it. Whatever uses this has to add to self.listed or self.looked_up."""
         listing = self.listings.get(folder)
         if listing is None:
             listing = self.listings[folder] = {}
             prefix = os.path.join(folder, "")
             for name in self.get_scanned(folder).split("\0"):
-                is_folder = name.endswith("/")
-                base, ext = os.path.splitext(name)
-                if is_folder:
-                    name = name[:-1]
-                    modules = [name]
-                    if name.endswith(stub_package_suffix):
-                        modules.append(name[:-len(stub_package_suffix)])
-                elif ext in source_exts:
-                    modules = [base]
-                elif ext in other_module_exts:
-                    modules = [name.split(".")[0]]
-                else:
-                    continue
-                for module in modules:
-                    listing.setdefault(module.lower(), []).append((prefix + name, is_folder))
+                for module in get_modules(name):
+                    listing.setdefault(module, []).append((prefix + name.rstrip("/"), name.endswith("/")))
         return listing
+
+    def list_folder(self, folder):
+        """Get what get_listing says, for something that depends on everything in the given folder."""
+        self.listed.add(folder)
+        return self.get_listing(folder)
+
+    def look_up(self, folder, module):
+        """Get what get_listing says for just the module with the given name."""
+        module = module.lower()
+        if module not in self.looked_up:
+            self.listed.add(folder)
+        return self.get_listing(folder).get(module, ())
 
     def get_folder_facts(self, folder):
         """Get everything that Pyright's choice of what to import depends on about a folder that could be a package."""
         facts = self.folder_facts.get(folder)
         if facts is None:
-            listing = self.get_listing(folder)
+            listing = self.list_folder(folder)
             has_modules = "__init__" in listing or any(
-                not is_folder or "__init__" in self.get_listing(path)
+                not is_folder or self.look_up(path, "__init__")
                 for entries in listing.values()
                 for path, is_folder in entries
             )
@@ -500,7 +537,7 @@ class ImportGraph(object):
         to facts."""
         files = []
         folders = []
-        for path, is_folder in self.get_listing(folder).get(name.lower(), ()):
+        for path, is_folder in self.look_up(folder, name):
             if is_folder:
                 folders.append(path)
                 facts.add(self.get_folder_facts(path))
@@ -533,7 +570,7 @@ class ImportGraph(object):
             if names is None or i == len(parts) - 1:
                 deps.update(files)
         for package in folders if names is not None else ():
-            for name in self.get_listing(package) if names == ["*"] else names:
+            for name in self.list_folder(package) if names == ["*"] else names:
                 files, subfolders = self.find(package, name, facts)
                 deps.update(files)
                 for subfolder in subfolders:
@@ -546,8 +583,9 @@ class ImportGraph(object):
         parts = module.split(".")
         deps = set()
         facts = set()
+        self.looked_up.add(parts[0].lower())
         for folder in folders:
-            if parts[0].lower() in self.get_listing(folder):
+            if self.look_up(folder, parts[0]):
                 new_deps, new_facts = self.resolve(folder, parts, names.split(",") if colon else None)
                 deps |= new_deps
                 facts |= new_facts
@@ -573,8 +611,9 @@ class ImportGraph(object):
                     if package.endswith(stub_package_suffix):
                         package = package[:-len(stub_package_suffix)]
                     if package.lower() in self.stub_packages:
+                        self.looked_up.add(package.lower())
                         for other_root in self.roots:
-                            for path, is_folder in self.get_listing(other_root).get(package.lower(), ()):
+                            for path, is_folder in self.look_up(other_root, package):
                                 if is_folder:
                                     facts.add(self.get_folder_facts(path))
                                     folders.append(os.path.join(path, *parts[1:]))
@@ -583,7 +622,8 @@ class ImportGraph(object):
 
     def get_parents(self, folder):
         """Get (the given folder and the folders that it's in, other than the roots, along with everything that they could be merged
-        with, the names of the modules that could be in them, what else that depends on)."""
+        with, the names of the modules that could be in them, which have to be in self.looked_up to use them, what else that depends
+        on)."""
         if folder not in self.parents:
             parent = os.path.dirname(folder)
             parents, names, facts = ([], set(), set()) if parent == folder else self.get_parents(parent)
@@ -665,7 +705,8 @@ class ImportGraph(object):
                 resolved = [self.resolve_relative(folder, imported)]
             else:
                 resolved = [self.resolve_in_roots(imported)]
-                # (Pyright tries the folders that the file is in when it can't find an import in the roots)
+                # (Pyright tries the folders that the file is in when it can't find an import in the roots; resolve_all already
+                #  added this to self.looked_up)
                 if imported.partition(":")[0].split(".")[0].lower() in parent_names:
                     resolved += [self.resolve_all(parents, imported), (set(), parent_facts)]
             for new_deps, new_facts in resolved:
