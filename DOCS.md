@@ -151,8 +151,8 @@ coconut [-h] [--and source [dest ...]] [-v] [-t version] [-i] [-p] [-a] [-l]
         [--no-line-numbers] [-k] [-w] [-r] [-m module] [-n] [-d] [-q] [-s]
         [--silence-warnings regex] [--pure] [--no-tco]
         [--no-wrap-types] [--use-mypy-types] [-c code] [-j processes] [-f] [--minify] [--jupyter ...]
-        [--mypy ...] [--pyright] [--argv ...] [--tutorial] [--docs] [--lsp] [--mcp] [--format] [--format-check]
-        [--line-length N] [--ai-docs]
+        [--mypy ...] [--pyright] [--pyright-threads N] [--argv ...] [--tutorial] [--docs] [--lsp] [--mcp]
+        [--format] [--format-check] [--line-length N] [--ai-docs]
         [--style name] [--vi-mode]
         [--recursion-limit limit] [--stack-size kbs] [--fail-fast] [--no-cache]
         [--site-install] [--site-uninstall] [--verbose] [--trace] [--profile]
@@ -225,6 +225,8 @@ dest                destination directory for compiled files (defaults to
 --mypy ...            run MyPy on compiled Python (remaining args passed to MyPy) (implies
                       --package --line-numbers)
 --pyright             run Pyright on compiled Python (implies --package)
+--pyright-threads N   with --pyright, have Pyright check files in N processes at once, which is
+                      faster for large projects but takes a lot more memory (defaults to 1)
 --argv, --args ...    set sys.argv to source plus remaining args for use in the Coconut script
                       being run
 --tutorial            open Coconut's tutorial in the default web browser
@@ -890,6 +892,8 @@ Whichever target you use, type checkers check your code as the newest Python ver
 Simply pass `--pyright` to `coconut` to automatically run Pyright on all compiled code. Pyright errors are reported with the file name and line number of the original Coconut source (along with the offending line of Coconut code) rather than the compiled Python. To adjust Pyright options, rather than pass them at the command-line, add your settings to the file `~/.coconut_pyrightconfig.json` (automatically generated the first time `coconut --pyright` is run). As with MyPy, the root of the package each compiled file is in (or its directory, if it isn't in a package) is added to Pyright's import search path, so packages can import their own modules. Since Pyright doesn't support Python 2, `--pyright` is skipped (with a warning) when compiling for a Python 2 target.
 
 Coconut remembers what Pyright said about each file (in `~/.coconut_pyright_cache`), so that running `coconut --pyright` again only checks the files whose errors could be different now, which are the ones that have changed and the ones that import something that has (other than in its comments), directly or not, including any stub files and installed packages (or every file, if Pyright itself or its configuration has changed). The errors in the rest of the files are still shown. To have Pyright check every file anyway, pass `--force`, or pass `--no-cache` to also not use or save any results. Some Pyright options that change where it looks for imports (`extends`, `executionEnvironments`, `stubPath`, `typeshedPath`, `venv`, and `venvPath`) turn this off, so that every file is always checked.
+
+If checking a large project from scratch takes too long, try `--pyright-threads 2`, which has Pyright check files in two processes at once. On a project with about 1,800 files, that took about half as long, but up to 12 GB of memory rather than 7 GB. More threads than that help less, and take more memory still. This uses Pyright's own `--threads`, which is still experimental, and doesn't change what Pyright finds, except where that depends on the order that it checks files in (see below).
 
 With `--watch`, each file that you save is checked right after it's compiled, and then so are the rest of the files being watched whose errors could be different now, such as those that import the one you saved. For those, only errors that weren't there before are shown. If you save something else while they're being checked, it's compiled and checked first. If the results of checking each file aren't being remembered (such as with `--no-cache`), only the files that you save are checked (and with `--mypy`, only those and what they import).
 

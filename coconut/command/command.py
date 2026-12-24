@@ -220,6 +220,7 @@ class Command(object):
     jobs = 0  # corresponds to --jobs flag
     mypy_args = None  # corresponds to --mypy flag
     pyright = False  # corresponds to --pyright flag
+    pyright_threads = 1  # corresponds to --pyright-threads flag
     argv_args = None  # corresponds to --argv flag
     stack_size = 0  # corresponds to --stack-size flag
     use_cache = USE_CACHE  # corresponds to --no-cache flag
@@ -612,7 +613,9 @@ class Command(object):
             if args.mypy is not None:
                 self.set_mypy_args(args.mypy)
             if args.pyright:
-                self.enable_pyright()
+                self.enable_pyright(args.pyright_threads)
+            elif args.pyright_threads is not None:
+                logger.warn("extraneous --pyright-threads argument passed; --pyright-threads only applies with --pyright")
             if logger.verbose:
                 logger.log_compiler_stats(self.comp)
 
@@ -1702,10 +1705,11 @@ class Command(object):
             logger.log("MyPy args:", self.mypy_args)
             self.mypy_errs = []
 
-    def enable_pyright(self):
-        """Enable the use of Pyright for type-checking."""
+    def enable_pyright(self, threads=None):
+        """Enable the use of Pyright for type-checking, with the given number of threads."""
         update_pyright_config()
         self.pyright = True
+        self.pyright_threads = 1 if threads is None else threads
         # maps each compiled file to its diagnostics the last time that they were shown, if it had any (see show_pyright_diagnostics),
         #  and, if the PyrightCache was used, to the key for them (see check_dependents)
         self.pyright_msgs = {}
@@ -1957,7 +1961,12 @@ class Command(object):
         try:
             with os.fdopen(fd, "w") as project:
                 json.dump(config, project, indent=tabideal)
-            args = ["--project", project_file, "--pythonversion", self.type_checking_version, "--outputjson"] + list(paths)
+            args = ["--project", project_file, "--pythonversion", self.type_checking_version, "--outputjson"]
+            # (each of Pyright's threads is a process, which could keep going if Pyright were stopped)
+            if should_stop is None and min(self.pyright_threads, len(paths)) > 1:
+                args += ["--threads", str(min(self.pyright_threads, len(paths)))]
+            args += list(paths)
+            logger.log("Pyright args:", args)
             result = self.run_pyright(args, should_stop)
         finally:
             os.remove(project_file)

@@ -6506,6 +6506,13 @@ print(blocking_pkg.x, blocking_pkg.mod.x)
                 # (and --strict doesn't want a file on its own to be in a package just because type checking it needs package mode)
                 stdout, stderr, retcode = call_output(["coconut", pyright_coco, "--pyright", "--strict"], color=False)
                 assert retcode == 1 and "missing __init__" not in "".join(stdout + stderr), (stdout, stderr)
+                # (--pyright-threads doesn't change what's found, or have more threads than files)
+                for threads, expected_threads in (("2", ["2"]), ("5", ["2"]), ("1", [])):
+                    stdout, stderr, retcode = call_output(["coconut", pyright_dir, "--pyright", "--force", "--verbose", "--pyright-threads", threads], color=False)
+                    output = "".join(stdout + stderr)
+                    assert re.findall(r"(\w+\.coco:[0-9]+): error:", output) == ["pyright_string_test.coco:2", "pyright_string_test.coco:5", "pyright_test.coco:3"], output
+                    assert re.findall(r"--threads'?,? '?([0-9]+)", output) == expected_threads and retcode == 1, (threads, output)
+                call(["coconut", pyright_coco, "--pyright-threads", "2"], assert_output="extraneous --pyright-threads", assert_output_only_at_end=False)
             finally:
                 shutil.rmtree(pyright_dir)
 

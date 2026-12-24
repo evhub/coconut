@@ -280,6 +280,13 @@ arguments.add_argument(
 )
 
 arguments.add_argument(
+    "--pyright-threads",
+    metavar="N",
+    type=positive_int,
+    help="with --pyright, have Pyright check files in N processes at once, which is faster for large projects but takes a lot more memory (defaults to 1)",
+)
+
+arguments.add_argument(
     "--argv", "--args",
     type=str,
     nargs=argparse.REMAINDER,
