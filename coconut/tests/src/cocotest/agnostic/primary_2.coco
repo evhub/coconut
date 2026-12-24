@@ -1341,6 +1341,103 @@ def one_arg_partials_test() -> bool:
     return True
 
 
+def mapped_sections_test() -> bool:
+    """Test the built-ins that call the functions inside of right sections and compositions directly."""
+    calls: list = []
+    def noted(x, name):
+        calls.append((name, x))
+        return x
+    # every item goes through all the functions before the next one is needed
+    noted_all = noted$(?, "a") ..> (.+1) ..> noted$(?, "b") ..> (.*2)
+    source = iter([1, 2, 3])
+    noted_iter = iter(map(noted_all, source))
+    assert calls == []
+    assert next(noted_iter) == 4
+    assert calls == [("a", 1), ("b", 2)]
+    assert next(source) == 2
+    assert list(noted_iter) == [8]
+    assert calls == [("a", 1), ("b", 2), ("a", 3), ("b", 4)]
+    # maps are reiterable, and keep showing the function that they were given
+    noted_map = map(noted_all, [1, 2])
+    assert list(noted_map) == [4, 6] == list(noted_map)
+    assert noted_map.func is noted_all and repr(noted_all) in repr(noted_map)
+    assert repr(map((.+1), [1])) == "map(" + repr((.+1)) + ", [1])"
+    assert pickle_round_trip(map((.+1) ..> (.*2), [1, 2])) |> list == [4, 6]
+    # errors are raised for the item that causes them, after which the next item can be used
+    def divide_into(x, y) = y / x
+    for into_6 in (
+        divide_into$(?, 6),
+        divide_into$(?, 12) ..> (./2),
+        (.*2) ..> divide_into$(?, 24) ..> (./2),
+    ):
+        into_6_iter = iter(map(into_6, [1, 0, 3, 6]))
+        assert next(into_6_iter) == 6
+        assert_raises(-> next(into_6_iter), ZeroDivisionError)
+        assert list(into_6_iter) == [2, 1]
+    # and a StopIteration from any function ends the iteration
+    def stop_at(x, end):
+        if x == end:
+            raise StopIteration
+        return x
+    for stopping in (
+        stop_at$(?, 2),
+        stop_at$(?, 2) ..> (.+0),
+        (.+1) ..> stop_at$(?, 3) ..> (.-1),
+    ):
+        stopping_iter = iter(map(stopping, [1, 2, 3]))
+        assert list(stopping_iter) == [1]
+        assert list(stopping_iter) == [3]
+    # anything other than a plain section or composition with one iterable still works
+    assert map(max$(?, 2), [1, 5], [3, 4]) |> list == [3, 5]
+    assert map(max$(?, 2) ..> (.+1), [1, 5], [3, 4]) |> list == [4, 6]
+    assert map(max$(?, 2, key=(-)), [1, 5]) |> list == [1, 2]
+    assert map((.+1), []) |> list == [] == map((.+1) ..> (.+1), []) |> list
+    assert map((.is None), [1, None]) |> list == [False, True]
+    assert map((,) ..*> (+), [1, 2], [3, 4]) |> list == [4, 6]
+    assert map(.get("a") ..?> (.+1), [{"a": 1}, {}]) |> list == [2, None]
+    assert_raises(-> list(map((.+1), 1)), TypeError)
+    assert_raises(-> list(map((.+1), ["a"])), TypeError)
+    # including compositions of many functions
+    for n_funcs in (15, 16, 17, 18, 100):
+        add_n = reduce((..), [(.+1)] * n_funcs)
+        assert add_n(0) == n_funcs
+        assert map(add_n, range(3)) |> list == [n_funcs, n_funcs + 1, n_funcs + 2]
+        assert map(noted$(?, "c") ..> add_n, [1]) |> list == [n_funcs + 1]
+    # compositions can be called with sections in any position any number of times
+    sections = (.+1) ..> (.*2) ..> (.-3)
+    plain = len ..> (.*2)
+    for _ in range(3):
+        assert sections(4) == 7
+        assert plain("ab") == 4
+        assert (sections ..> sections)(4) == 13
+        assert ((.+1) ..?> (.*2))(4) == 10
+    assert pickle_round_trip(sections)(4) == 7
+    assert pickle_round_trip(sections) == sections == (.+1) ..> (.*2) ..> (.-3)
+    assert_raises(-> sections(), TypeError)
+    assert_raises(-> sections("a"), TypeError)
+
+    # the other built-ins that take a function
+    evens = filter((.%2) ..> (.==0), range(5))
+    assert list(evens) == [0, 2, 4] == list(evens)
+    big = filter((.>2), [1, 5, 2, 4])
+    assert list(big) == [5, 4] == list(big)
+    assert repr(big) == "filter(" + repr((.>2)) + ", [1, 5, 2, 4])"
+    assert filter(isinstance$(?, int), [1, "a", 2]) |> list == [1, 2]
+    assert filter(None, [0, 1]) |> list == [1]
+    assert_raises(-> list(filter((.>2), ["a", None, 3j])), TypeError)
+    small = takewhile((.<3), [1, 2, 3, 1])
+    assert list(small) == [1, 2] == list(small)
+    rest = dropwhile((.<3), [1, 2, 3, 1])
+    assert list(rest) == [3, 1] == list(rest)
+    assert iterate((.*2), 1)$[:4] |> list == [1, 2, 4, 8]
+    assert iterate((.*2), 1)$[5] == 32
+    assert iterate((.+1) ..> (.*2), 1)$[:3] |> list == [1, 4, 10]
+    assert collectby((.%2), range(5)) == {0: [0, 2, 4], 1: [1, 3]}
+    assert collectby((.%2), range(5), (.*2)) == {0: [0, 4, 8], 1: [2, 6]}
+    assert collectby((.%2), range(5), reduce_func=(+)) == {0: 6, 1: 4}
+    return True
+
+
 def trailing_comma_params_test() -> bool:
     """Test that parameters can end in a comma after *args and **kwargs, which Python only allows on 3.6+."""
     def args_fn(x, *args,) = (x, args)
@@ -4930,5 +5027,6 @@ line""", g=-1 if x) = (a, b, c, d, e, f, g)
     assert bracketed_ops_test()
     assert trailing_comma_params_test()
     assert one_arg_partials_test()
+    assert mapped_sections_test()
 
     return True

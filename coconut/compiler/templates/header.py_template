@@ -1389,16 +1389,19 @@ class _coconut_base_compose(_coconut_compostion_baseclass):
     __slots__ = ()
     def __init__(self, func, *func_infos):
         self._coconut_set_funcs(func, func_infos)
-        for f, stars, none_aware in self._coconut_func_infos:
+        self._coconut_plain_funcs = None{COMMENT.set_the_first_time_that_this_is_called}
+    def _coconut_is_plain(self):
+        """Whether this composition doesn't use any star or none-aware pipes."""
+        for _, stars, none_aware in self._coconut_func_infos:
             if stars != 0 or none_aware:
-                self._coconut_plain_funcs = None
-                break
-        else:{COMMENT.no_break}
-            self._coconut_plain_funcs = _coconut.tuple([f_info[0] for f_info in self._coconut_func_infos])
+                return False
+        return True
     def __call__(_coconut_self, *args, **kwargs):
         arg = _coconut_self._coconut_func(*args, **kwargs) if kwargs else _coconut_self._coconut_func(*args)
         plain_funcs = _coconut_self._coconut_plain_funcs
-        if plain_funcs is not None:{COMMENT.fast_path_for_compositions_without_star_or_none_aware_pipes}
+        if plain_funcs is None:
+            plain_funcs = _coconut_self._coconut_plain_funcs = _coconut.tuple([_coconut_unary_func(f_info[0]) for f_info in _coconut_self._coconut_func_infos]) if _coconut_self._coconut_is_plain() else ()
+        if plain_funcs:{COMMENT.fast_path_for_compositions_without_star_or_none_aware_pipes}
             for f in plain_funcs:
                 arg = f(arg)
             return arg
@@ -1423,6 +1426,27 @@ class _coconut_base_compose(_coconut_compostion_baseclass):
         return arg
     def __repr__(self):
         return _coconut.repr(self._coconut_func) + " " + " ".join(".." + "?"*none_aware + "*"*stars + "> " + _coconut.repr(f) for f, stars, none_aware in self._coconut_func_infos)
+def _coconut_unary_func(func):
+    """Get a function that does what calling func with one argument does, which is much faster than func if it's a right section like (.+1)."""
+    if _coconut_type(func) is _coconut_complex_partial and func._right_arg is not _coconut_sentinel and not func.keywords:
+        section_func, right_arg = func.func, func._right_arg
+        return lambda arg: section_func(arg, right_arg)
+    return func
+def _coconut_map_iter(func, *iters):
+    """Python's map(func, *iters), but if func is a right section or a composition, it calls what func would call itself, which is much faster."""
+    func_type = _coconut_type(func)
+    if func_type is _coconut_complex_partial:
+        if _coconut.len(iters) == 1 and func._right_arg is not _coconut_sentinel and not func.keywords:
+            return _coconut.map(func.func, iters[0], _coconut.itertools.repeat(func._right_arg))
+    elif func_type is _coconut_base_compose:
+        func_infos = func._coconut_func_infos
+        if _coconut.len(func_infos) <= 16 and func._coconut_is_plain():{COMMENT.so_that_getting_an_item_doesnt_go_through_too_many_nested_maps}
+            iterator = _coconut_map_iter(func._coconut_func, *iters)
+            for f_info in func_infos:
+                f = f_info[0]
+                iterator = _coconut_map_iter(f, iterator) if _coconut_type(f) is _coconut_complex_partial else _coconut.map(f, iterator)
+            return iterator
+    return _coconut.map(func, *iters)
 class _coconut_async_compose(_coconut_compostion_baseclass):
     __slots__ = ()
 {def_async_compose_call}
@@ -2212,8 +2236,12 @@ class map(_coconut_baseclass, _coconut.map):
     def __copy__(self):
         iters = _coconut_reiterable_attrs(self, "iters")
         return self._coconut_same_kind(self.func, *iters)
-    def __iter__(self):
-        return _coconut.map(self.func, *self.iters)
+    def __iter__(self):{COMMENT.maps_are_often_short_so_this_must_be_fast_too}
+        func = self.func
+        func_type = _coconut_type(func)
+        if func_type is _coconut_complex_partial or func_type is _coconut_base_compose:
+            return _coconut_map_iter(func, *self.iters)
+        return _coconut.map(func, *self.iters)
     def __fmap__(self, func):
         return self._coconut_same_kind(_coconut_forward_compose(self.func, func), *self.iters)
     __contains__ = _coconut_iter_contains
@@ -2632,7 +2660,7 @@ class filter(_coconut_baseclass, _coconut.filter):
     def __copy__(self):
         return self.__class__(self.func, _coconut_reiterable_attr(self, "iter"))
     def __iter__(self):
-        return _coconut.iter(_coconut.filter(self.func, self.iter))
+        return _coconut.iter(_coconut.filter(_coconut_unary_func(self.func), self.iter))
     def __fmap__(self, func):
         return {_coconut_}map(func, self)
     __contains__ = _coconut_iter_contains
@@ -3032,7 +3060,7 @@ class iterate(_coconut_baseclass):
     def __repr__(self):
         return "iterate(%r%s%s)" % (self.func, "" if self.seed is None else ", " + _coconut.repr(self.seed), "" if self.times is None else ", times=%r" % (self.times,))
     def __iter__(self):
-        func = self.func
+        func = _coconut_unary_func(self.func)
         x = self.seed
         if self.times is None:
             while True:
@@ -3072,7 +3100,7 @@ class iterate(_coconut_baseclass):
             index += self.times
         if index < 0 or self.times is not None and index >= self.times:
             raise _coconut.IndexError("iterate index out of range")
-        func = self.func
+        func = _coconut_unary_func(self.func)
         x = self.seed
         for _ in _coconut.itertools.repeat(None, index):
             x = func(x)
@@ -4923,12 +4951,14 @@ def collectby(key_func, iterable, value_func=None, **kwargs):
     if map_using is not None:
         keys_and_values = map_using(_coconut_lifted(False, _coconut_comma_op, (key_func, {_coconut_}ident if value_func is None else value_func), {empty_dict}), iterable)
     elif value_func is None:
+        key_func = _coconut_unary_func(key_func)
         if reduce_func is None:
             for item in iterable:
                 collection[key_func(item)].append(item)
             return collection
         keys_and_values = ((key_func(item), item) for item in iterable)
     else:
+        key_func, value_func = _coconut_unary_func(key_func), _coconut_unary_func(value_func)
         keys_and_values = ((key_func(item), value_func(item)) for item in iterable)
     return _coconut_collect_keys_and_values(collection, reduce_func, reduce_func_init, keys_and_values)
 collectby.using_processes = _coconut_partial(_coconut_parallel_mapreduce, collectby, process_map)
@@ -5221,12 +5251,12 @@ class takewhile(_coconut_base_while):
     __slots__ = ()
     __doc__ = _coconut.getattr(_coconut.itertools.takewhile, "__doc__", "takewhile(predicate, iterable) yields items from iterable as long as predicate(item) is true.")
     def __iter__(self):
-        return _coconut.itertools.takewhile(self.func, self.iter)
+        return _coconut.itertools.takewhile(_coconut_unary_func(self.func), self.iter)
 class dropwhile(_coconut_base_while):
     __slots__ = ()
     __doc__ = _coconut.getattr(_coconut.itertools.dropwhile, "__doc__", "dropwhile(predicate, iterable) skips items from iterable as long as predicate(item) is true, then yields every remaining item.")
     def __iter__(self):
-        return _coconut.itertools.dropwhile(self.func, self.iter)
+        return _coconut.itertools.dropwhile(_coconut_unary_func(self.func), self.iter)
 {def_async_map}
 {def_aliases}
 _coconut_self_match_types = {self_match_types}
