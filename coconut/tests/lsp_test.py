@@ -1663,6 +1663,9 @@ def test_implementations_in_other_files(tmp_path):
         "c.coco": "def make():\n    from all_names import Sq\n    data C(x) from Sq:\n        def area(self) = 3\n    C(1)\n",
         "d.coco": "if True: from shapes import Shape as D0\nclass D(D0[int], metaclass=type):\n    x = 1\n",
         "e.coco": "from shapes import operator ++, Shape as Sh\n\nclass E(Sh)\n",
+        "aliases.coco": "import names as n\nAlias = n.Shape  # another name\nAlias2 = Alias\n",
+        "f.coco": "from aliases import Alias2 as F0\nclass F(F0): pass\n",
+        "g.coco": "import aliases\ndata G(x) from aliases.Alias\n",
     }
     files.update(("uses_{i}.coco".format(i=i), uses) for i in range(3))
     write_files(tmp_path, files)
@@ -1672,12 +1675,12 @@ def test_implementations_in_other_files(tmp_path):
         locations = analyzer.implementations(line, files["shapes.coco"].split("\n")[line].index(name))
         return sorted((os.path.basename(loc[0]), loc[1]) for loc in locations)
 
-    assert found(0, "Shape") == [("a.coco", 2), ("b.coco", 2), ("c.coco", 2), ("d.coco", 1), ("e.coco", 2), ("shapes.coco", 2)]
+    assert found(0, "Shape") == [("a.coco", 2), ("b.coco", 2), ("c.coco", 2), ("d.coco", 1), ("e.coco", 2), ("f.coco", 1), ("g.coco", 1), ("shapes.coco", 2)]
     assert found(1, "area") == [("b.coco", 5), ("c.coco", 3), ("shapes.coco", 3)]
     # (going through everything in all of the files that only use a class would take a long time in a big project)
     assert not any(os.path.basename(path).startswith("uses_") for path in analyzer.files.scopes)
     references = analyzer.references(0, len("class "), everywhere=True)
-    assert set(os.path.basename(loc[0]) for loc in references) == set(files) - {"c.coco", "all_names.coco"}
+    assert set(os.path.basename(loc[0]) for loc in references) == set(files) - {"c.coco", "all_names.coco", "f.coco", "g.coco"}
 
 
 def test_goto_attributes_in_patterns(tmp_path):
