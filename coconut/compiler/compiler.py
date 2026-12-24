@@ -9357,7 +9357,8 @@ if TYPE_CHECKING:
             else:  # [index] or [index, ...] (as in update_section_item)
                 indices = [index for index in step if index != ","]
                 index = indices[0] if len(indices) == 1 and len(step) == 1 else tuple_str_of(indices)
-                if not self.is_lambda_safe_expr(index):
+                # (repeating an index with update sections in it would double their code each time that they're nested)
+                if not self.is_lambda_safe_expr(index) or "_coconut_update" in index:
                     return None
                 if "_coconut.slice(" in index:
                     check_new = False
@@ -9400,11 +9401,38 @@ if TYPE_CHECKING:
         #  argument and result would have no type, whereas _coconut_updater's result has the type of its argument
         if check is None or not self.is_lambda_safe_expr(value):
             return runtime
+        # (since the value has to be repeated, only put the code from this that applies in each, or else the code would double
+        #  in size each time that these are nested)
         return "((lambda _coconut_obj: _coconut_update(_coconut_obj, {update}, _coconut_check={check})) if TYPE_CHECKING else {runtime})".format(
-            update=update_section_item(tokens),
+            update=self.choose_obj_lambdas(update_section_item(tokens), for_type_checkers=True),
             check=check,
-            runtime=runtime,
+            runtime=self.choose_obj_lambdas(runtime, for_type_checkers=False),
         )
+
+    def choose_obj_lambdas(self, code, for_type_checkers):
+        """Replace each '((lambda _coconut_obj: ...) if TYPE_CHECKING else ...)' in the given compiled code (see implicit_partial_handle
+        and update_section_arg_handle) with either just what type checkers see or just what runs."""
+        out = []
+        while True:
+            before, start, rest = code.partition("((lambda _coconut_obj: ")
+            out.append(before)
+            if not start:
+                return "".join(out)
+            code = start + rest
+            # (strings are placeholders, so the parentheses can just be counted)
+            _, lambda_end = split_at_top_level(code, "", start=2, stop_at=")")
+            _, end = split_at_top_level(code, "", start=1, stop_at=")")
+            choice, after = code[lambda_end + 1:end], code[end + 1:]
+            before_runtime = " if TYPE_CHECKING else "
+            if not choice.startswith(before_runtime):
+                # (this already chose what type checkers see, and it's in parentheses)
+                out.append("((")
+                code = code[2:]
+            elif for_type_checkers:
+                out.append("(")
+                code = code[2:lambda_end + 1] + after
+            else:
+                code = choice[len(before_runtime):] + after
 
     # type and then whitespace and parentheses, with just an operator in them if in the op group
     spaced_type_call_regex = lazy_compile_regex(r"type[ \t\f]+\((?:\s*(?P<op>\*\*|//|<<|>>|[-+*/%@&|^~])\s*\))?")

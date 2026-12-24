@@ -3517,6 +3517,11 @@ found undefined name 'न\u094dx' (use explicit '\\न\u094dx' syntax to bypass)
     # (but the parentheses of a call with only the update section count)
     #  (where type checkers see it applied in a lambda, so they can check it against the type of what it updates)
     assert parse("f = map$(.x.y[0] = 1)", "lenient") == 'f = _coconut_lambda_partial(map, ((lambda _coconut_obj: _coconut_update(_coconut_obj, (("x", "y", [0]), "=", 1), _coconut_check=lambda _coconut_upd_obj, _coconut_upd_0: (_coconut_update_target(_coconut_upd_obj.x.y[0])(1),))) if TYPE_CHECKING else _coconut_updater((("x", "y", [0]), "=", 1))))'
+    # (what's repeated in the lambda is only what type checkers see of any others in it, so the code doesn't double in size each time)
+    assert parse("f = g = 1\nf(.x = g((.y.z)))", "lenient").splitlines()[-1] == 'f(((lambda _coconut_obj: _coconut_update(_coconut_obj, (("x",), "=", g(((lambda _coconut_obj: _coconut_obj.y.z)))), _coconut_check=lambda _coconut_upd_obj, _coconut_upd_0: (_coconut_update_target(_coconut_upd_obj.x)(_coconut_upd_0[2]),))) if TYPE_CHECKING else _coconut_updater((("x",), "=", g((_coconut.operator.attrgetter("y.z")))))))'
+    for nested in ("f(.x = {})", "f(.x = (y={}) => y)", "f((.x = 1), a=(.x += g(.y[0] = {})))", "f(.x[{}] = 1)", "f(.x.y) + f(.x = {})"):
+        nested_len = times => len(parse("a = c = f = g = 1\nz = " + ("(a.b if TYPE_CHECKING else c)" |> iterate$(nested.format) |> .$[times]), "lenient"))
+        assert nested_len(4) < 6 * nested_len(1), nested
     assert parse("f = (.[1, 2] += 1)", "lenient") == 'f = (_coconut_updater((([(1, 2)],), "+=", 1)))'
     # and comparisons with implicit partials still compile as written (though they get a warning, or an error with --strict)
     assert parse("f = (.x == 1)  # NOQA", "lenient").startswith('f = (((lambda _coconut_obj: _coconut_obj.x) if TYPE_CHECKING else _coconut.operator.attrgetter("x")) == 1)')
