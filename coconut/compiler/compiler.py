@@ -13731,7 +13731,8 @@ if TYPE_CHECKING:
                 before_indent, body = body.split(openindent, 1)
                 body, after_dedent = body.rsplit(closeindent, 1)
                 internal_assert(not before_indent.strip(), "invalid case def body", case_toks)
-                body = before_indent + body + after_dedent
+                # (a body that starts with comments already has a line for each of them; see block_stmts_handle)
+                body = ("" if body.startswith(lnwrapper) else before_indent) + body + after_dedent
                 case_bodies.append(body)
                 # the code that checks the case's patterns gets the case's line number
                 before_body, after_body = (

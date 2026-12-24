@@ -6533,7 +6533,8 @@ class Color(enum.Enum):
             ("def (x) => y = super(); x + n", False),
             ("def (self) => y = self; y + n", False),
         ):
-            lambda_out = parse(f"class A[T]:\n    class B: pass\n    f = {lambda_code}\n", "lenient")
+            # (without blank lines, one of which is what gives the function outside of the class its line number)
+            lambda_out = re.sub(r"\n\n+", "\n", parse(f"class A[T]:\n    class B: pass\n    f = {lambda_code}\n", "lenient"))
             assert lambda_out.startswith("if TYPE_CHECKING:\n    def _coconut_lambda_0(") == is_outside, (lambda_code, lambda_out)
             assert ("\n    if not TYPE_CHECKING:\n        def _coconut_lambda_0(" in lambda_out) == is_outside, (lambda_code, lambda_out)
         lambda_comp_out = parse("class A(B):\n    fs = [def (x) => y = x; y + n for n in range(3)]", "lenient")
