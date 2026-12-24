@@ -81,7 +81,7 @@ kbd {
   color: #fff;
   background-color: var(--brand-2);
   background-image: linear-gradient(120deg, var(--brand-1), var(--brand-2));
-  padding: 0 1rem 3.5rem;
+  padding: 0 1rem 3rem;
 }
 
 .top-nav {
@@ -98,22 +98,25 @@ kbd {
 .top-nav a:hover { color: #fff; }
 
 .hero-body {
-  display: flex;
+  display: grid;
+  grid-template-columns: 1fr minmax(0, 33rem);
   align-items: center;
   gap: 3rem;
-  max-width: 1100px;
-  margin: 1.5rem auto 0;
+  max-width: 1068px;
+  margin: 0.75rem auto 0;
 }
 
+.hero-title { display: flex; align-items: center; gap: 1.25rem; }
+
 .logo {
-  width: 180px;
+  width: 110px;
   height: auto;
   flex: none;
   filter: drop-shadow(0 8px 20px rgba(0, 0, 0, 0.25));
 }
 
 .hero h1 { font-size: 3.5rem; line-height: 1.1; margin: 0; letter-spacing: -0.02em; }
-.tagline { font-size: 1.5rem; margin: 0.4rem 0 1rem; opacity: 0.9; }
+.tagline { font-size: 1.5rem; line-height: 1.4; margin: 1.25rem 0 1.5rem; opacity: 0.9; }
 .intro { max-width: 46rem; margin: 0 0 1.5rem; opacity: 0.95; }
 .intro strong { color: #fff; }
 
@@ -378,12 +381,14 @@ pre.output {
 
 /* features */
 
-.features {
+.features, .comparisons {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(460px, 1fr));
   gap: 1.25rem;
   margin-top: 1.5rem;
 }
+
+.comparisons { grid-template-columns: minmax(0, 1fr); }
 
 .feature {
   display: flex;
@@ -392,17 +397,25 @@ pre.output {
   padding: 1.25rem;
   border: 1px solid var(--border);
   border-radius: var(--radius);
+  color: var(--text);
   background: var(--bg);
   box-shadow: var(--shadow);
   min-width: 0;
 }
 
+.hero .feature { padding: 0.75rem; border: none; }
+
 .feature h3 { margin: 0; font-size: 1.15rem; }
+.feature h4 { margin: 0; font-size: 1rem; line-height: 1.84rem; }
 .feature p { margin: 0; color: var(--muted); font-size: 0.95rem; }
 .feature pre.code { flex: 1; font-size: 0.85rem; }
 
 .feature-footer { display: flex; align-items: flex-start; gap: 0.75rem; }
 .feature-footer pre.output { flex: 1; font-size: 0.82rem; }
+
+.comparisons .feature { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1.25rem; }
+.feature-coconut, .feature-python { display: flex; flex-direction: column; gap: 0.6rem; }
+.feature-coconut pre.code { flex: none; }
 
 .try-it {
   flex: none;
@@ -483,14 +496,17 @@ pre.output {
 
 @media (max-width: 800px) {
   body { font-size: 16px; }
-  .hero-body { flex-direction: column; text-align: center; gap: 1.5rem; }
+  .hero-body, .comparisons .feature { grid-template-columns: minmax(0, 1fr); }
+  .hero-body { gap: 1.5rem; }
+  .hero-text { text-align: center; }
+  .hero-title { justify-content: center; }
   .hero-buttons, .install { justify-content: center; }
   /* (two rows of two rather than three and one) */
   .hero-buttons { display: grid; grid-template-columns: 1fr 1fr; max-width: 22rem; margin-left: auto; margin-right: auto; }
   .hero-buttons .btn { text-align: center; }
-  .logo { width: 120px; }
+  .logo { width: 80px; }
   .hero h1 { font-size: 2.6rem; }
-  .tagline { font-size: 1.2rem; }
+  .tagline { font-size: 1.2rem; margin: 0.75rem 0 1.25rem; }
   .top-nav { justify-content: center; }
   .playground-panes, .two-col { grid-template-columns: 1fr; }
   .editor { border-right: none; border-bottom: 1px solid var(--border); }

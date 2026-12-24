@@ -7,9 +7,11 @@ License: Apache 2.0
 Description: Builds index.html from index.template.html and the examples in examples/.
 
 Every example is compiled with --strict and run with the installed Coconut, and its output is
-shown under it on the page, so the examples on the website always work. The page also gets the
-tables of Coconut's Pygments lexer, which scripts/highlight.js uses to highlight the playground's
-editor like the examples. Run with: python3 build.py
+shown under it on the page, so the examples on the website always work. The Python that some of
+them are compared with is run too, and has to give the same output. The page also gets the tables
+of Coconut's Pygments lexer, which scripts/highlight.js uses to highlight the playground's editor
+like the examples. Run with: python3 build.py (on Python 3.12+, which the Python in the examples
+is written for)
 """
 
 import html
@@ -23,6 +25,7 @@ import tempfile
 from pygments import highlight, unistring as uni
 from pygments.formatters import HtmlFormatter
 from pygments.formatters.html import _get_ttype_class
+from pygments.lexers import PythonLexer
 from pygments.token import _TokenType
 
 from coconut.highlighter import CoconutLexer
@@ -30,6 +33,7 @@ from coconut.highlighter import CoconutLexer
 ROOT = os.path.dirname(os.path.abspath(__file__))
 EXAMPLES_DIR = os.path.join(ROOT, "examples")
 HEADER_RE = re.compile(r"^# (title|blurb): (.*)$")
+PYTHON_LINE = "# python:"
 
 # the same light/dark Pygments styles as the docs
 LIGHT_STYLE = "friendly"
@@ -37,7 +41,8 @@ DARK_STYLE = "github-dark"
 
 
 def load_examples():
-    """Load the examples, which start with '# title: ...' and '# blurb: ...' lines."""
+    """Load the examples, which start with '# title: ...' and '# blurb: ...' lines. The first is the one at the top of the
+    page, and those with a '# python:' line, followed by the same program in Python, are shown next to it."""
     examples = []
     for name in sorted(os.listdir(EXAMPLES_DIR)):
         if not name.endswith(".coco"):
@@ -48,28 +53,43 @@ def load_examples():
         while lines and HEADER_RE.match(lines[0]):
             key, value = HEADER_RE.match(lines.pop(0)).groups()
             info[key] = value
+        if PYTHON_LINE in lines:
+            split = lines.index(PYTHON_LINE)
+            info["python"] = "\n".join(lines[split + 1:]).strip("\n") + "\n"
+            lines = lines[:split]
         info["code"] = "\n".join(lines).strip("\n") + "\n"
         examples.append(info)
     return examples
 
 
-def run_example(example):
-    """Compile (with --strict) and run an example, returning its output."""
+def run_code(filename, code, args):
+    """Run Python with the given arguments in a directory with the given code in a file, returning its output."""
     with tempfile.TemporaryDirectory() as tmp:
-        path = os.path.join(tmp, example["name"] + ".coco")
-        with open(path, "w", encoding="utf-8") as f:
-            f.write(example["code"])
+        with open(os.path.join(tmp, filename), "w", encoding="utf-8") as f:
+            f.write(code)
         result = subprocess.run(
-            [sys.executable, "-m", "coconut", path, "--strict", "--target", "sys", "--quiet", "--force", "--run"],
+            [sys.executable] + args,
             stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True, cwd=tmp,
         )
     if result.returncode != 0 or result.stderr.strip():
-        raise RuntimeError("example {name} failed:\n{out}\n{err}".format(name=example["name"], out=result.stdout, err=result.stderr))
+        raise RuntimeError("{filename} failed:\n{out}\n{err}".format(filename=filename, out=result.stdout, err=result.stderr))
     return result.stdout
 
 
-def highlight_coconut(code):
-    return highlight(code, CoconutLexer(), HtmlFormatter(nowrap=True))
+def run_example(example):
+    """Compile (with --strict) and run an example, returning its output, which the Python it's compared with also has to give."""
+    filename = example["name"] + ".coco"
+    output = run_code(filename, example["code"], ["-m", "coconut", filename, "--strict", "--target", "sys", "--quiet", "--force", "--run"])
+    if "python" in example:
+        python_filename = example["name"] + ".py"
+        python_output = run_code(python_filename, example["python"], [python_filename])
+        if python_output != output:
+            raise RuntimeError("{filename} gives {output!r}, but its Python gives {python_output!r}".format(filename=filename, output=output, python_output=python_output))
+    return output
+
+
+def code_html(code, lexer):
+    return '<pre class="highlight code">{code}</pre>'.format(code=highlight(code, lexer, HtmlFormatter(nowrap=True)).rstrip("\n"))
 
 
 def pygments_css():
@@ -201,17 +221,33 @@ def lexer_tables():
     return {"patterns": patterns, "states": states}
 
 
+def example_html(example):
+    """The code of an example, its output, and a button that runs it in the playground."""
+    return "\n".join([
+        code_html(example["code"], CoconutLexer()),
+        '<div class="feature-footer">',
+        '<pre class="output" role="group" aria-label="Output">{output}</pre>'.format(output=html.escape(example["output"].rstrip("\n"))),
+        '<button class="try-it" data-example="{name}" type="button" aria-label="Try it: {title}">Try it &#9656;</button>'.format(name=example["name"], title=html.escape(example["title"])),
+        "</div>",
+    ])
+
+
 def feature_html(example):
-    out = ['<article class="feature" id="{name}">'.format(name=example["name"])]
-    out.append("<h3>{title}</h3>".format(title=html.escape(example["title"])))
-    out.append("<p>{blurb}</p>".format(blurb=example["blurb"]))
-    out.append('<pre class="highlight code">{code}</pre>'.format(code=highlight_coconut(example["code"]).rstrip("\n")))
-    out.append('<div class="feature-footer">')
-    out.append('<pre class="output" aria-label="output">{output}</pre>'.format(output=html.escape(example["output"].rstrip("\n"))))
-    out.append('<button class="try-it" data-example="{name}" type="button">Try it &#9656;</button>'.format(name=example["name"]))
-    out.append("</div>")
-    out.append("</article>")
-    return "\n".join(out)
+    """An example in a box with its title and what it shows, and next to it, if it has any, the same in Python."""
+    out = [
+        "<h3>{title}</h3>".format(title=html.escape(example["title"])),
+        "<p>{blurb}</p>".format(blurb=example["blurb"]),
+        example_html(example),
+    ]
+    if "python" in example:
+        out = ['<div class="feature-coconut">'] + out + [
+            "</div>",
+            '<div class="feature-python">',
+            "<h4>The same in Python</h4>",
+            code_html(example["python"], PythonLexer()),
+            "</div>",
+        ]
+    return "\n".join(['<article class="feature" id="{name}">'.format(name=example["name"])] + out + ["</article>"])
 
 
 def build():
@@ -222,16 +258,13 @@ def build():
 
     with open(os.path.join(ROOT, "index.template.html"), encoding="utf-8") as f:
         page = f.read()
-    page = page.replace("<!-- FEATURES -->", "\n".join(feature_html(example) for example in examples))
+    page = page.replace("<!-- WELCOME -->", '<div class="feature" id="{name}">\n{code}\n</div>'.format(name=examples[0]["name"], code=example_html(examples[0])))
+    page = page.replace("<!-- COMPARISONS -->", "\n".join(feature_html(example) for example in examples[1:] if "python" in example))
+    page = page.replace("<!-- FEATURES -->", "\n".join(feature_html(example) for example in examples[1:] if "python" not in example))
     playground_examples = {example["name"]: {"title": example["title"], "code": example["code"]} for example in examples}
     # (</ can't appear inside a script tag)
     page = page.replace("/* EXAMPLES */null", json.dumps(playground_examples, indent=1).replace("</", "<\\/"))
     page = page.replace("/* HIGHLIGHT */null", json.dumps(lexer_tables(), separators=(",", ":")).replace("</", "<\\/"))
-
-    def highlight_snippet(m):
-        return '<pre class="highlight code">{code}</pre>'.format(code=highlight_coconut(html.unescape(m.group(1).strip("\n")) + "\n").rstrip("\n"))
-
-    page = re.sub(r'<pre class="coconut">(.*?)</pre>', highlight_snippet, page, flags=re.S)
 
     with open(os.path.join(ROOT, "index.html"), "w", encoding="utf-8") as f:
         f.write(page)

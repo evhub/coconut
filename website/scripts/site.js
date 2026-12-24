@@ -62,7 +62,7 @@
   // the visitor's own code: once they edit an example, it becomes a new item in the menu, so that looking at another
   // example doesn't lose it (it's also kept in the tab's storage, for when they come back from e.g. reading the docs)
   var ownCode = [];
-  var defaultCode = editor.value.replace(/^\n/, "");
+  var firstExample = Object.keys(examples)[0];
 
   function addOption(value, title) {
     var option = document.createElement("option");
@@ -91,7 +91,7 @@
 
   function loadExample(name) {
     stopRunning();
-    editor.value = !name ? defaultCode : (getOwnCode(name) || examples[name]).code;
+    editor.value = (getOwnCode(name) || examples[name]).code;
     updateHighlight();
     editor.scrollTop = editor.scrollLeft = 0;
     select.value = name;
@@ -472,7 +472,6 @@
 
   // ---------------------------------------------------------------- loading
 
-  addOption("", "Welcome");
   Object.keys(examples).forEach(function (name) { addOption(name, examples[name].title); });
 
   var saved = null;
@@ -482,7 +481,7 @@
   if (saved) {
     saved.ownCode.forEach(function (own) { addOwnCode(own.title, own.code); });
   }
-  loadExample(saved && getOwnCode(saved.selected) ? saved.selected : "");
+  loadExample(saved && getOwnCode(saved.selected) ? saved.selected : firstExample);
   loadSharedCode();
   window.addEventListener("hashchange", loadSharedCode);
   if (highlighter) {

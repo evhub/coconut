@@ -1,0 +1,11 @@
+# title: Welcome
+union Shape:
+    data Circle(r: float)
+    data Rect(w: float, h: float)
+
+case def area:
+    type(shape: Shape) -> float
+    case(Circle(r)) = 3.14 * r**2
+    case(Rect(w, h)) = w * h
+
+[Circle(1), Rect(2, 5)] |> map$(area) |> sum |> print

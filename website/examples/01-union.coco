@@ -1,0 +1,46 @@
+# title: Data types and pattern matching
+# blurb: A <code>union</code> is exactly one of its variants, which are immutable and compare by value. <code>case def</code> defines a function case by case, and type checkers can check that it handles every variant.
+union Expr:
+    data Num(value: int)
+    data Add(left: Expr, right: Expr)
+    data Mul(left: Expr, right: Expr)
+
+case def evaluate:
+    type(expr: Expr) -> int
+    case(Num(n)) = n
+    case(Add(a, b)) = evaluate(a) + evaluate(b)
+    case(Mul(a, b)) = evaluate(a) * evaluate(b)
+
+# 2 + 3 * 4
+Add(Num(2), Mul(Num(3), Num(4))) |> evaluate |> print
+
+# python:
+from dataclasses import dataclass
+
+@dataclass(frozen=True, slots=True)
+class Num:
+    value: int
+
+@dataclass(frozen=True, slots=True)
+class Add:
+    left: "Expr"
+    right: "Expr"
+
+@dataclass(frozen=True, slots=True)
+class Mul:
+    left: "Expr"
+    right: "Expr"
+
+type Expr = Num | Add | Mul
+
+def evaluate(expr: Expr) -> int:
+    match expr:
+        case Num(n):
+            return n
+        case Add(a, b):
+            return evaluate(a) + evaluate(b)
+        case Mul(a, b):
+            return evaluate(a) * evaluate(b)
+
+# 2 + 3 * 4
+print(evaluate(Add(Num(2), Mul(Num(3), Num(4)))))

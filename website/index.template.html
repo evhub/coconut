@@ -35,9 +35,11 @@
     <a href="https://github.com/evhub/coconut">GitHub</a>
   </nav>
   <div class="hero-body">
-    <img class="logo" src="coconut.png" alt="Coconut logo" width="181" height="177">
     <div class="hero-text">
-      <h1>Coconut</h1>
+      <div class="hero-title">
+        <img class="logo" src="coconut.png" alt="Coconut logo" width="181" height="177">
+        <h1>Coconut</h1>
+      </div>
       <p class="tagline">Simple, elegant, Pythonic functional programming.</p>
       <div class="hero-buttons">
         <a class="btn" href="#playground">Try It</a>
@@ -46,6 +48,7 @@
         <a class="btn" href="https://github.com/evhub/coconut">GitHub</a>
       </div>
     </div>
+<!-- WELCOME -->
   </div>
 </header>
 
@@ -71,6 +74,14 @@
       </div>
       <p>Then run <code>coconut</code> for an interactive interpreter, or <code>coconut-run my_script.coco</code> to compile and run a file.</p>
     </div>
+  </div>
+</section>
+
+<section id="comparison" class="section">
+  <h2>Coconut next to Python</h2>
+  <p class="section-intro">The same programs in Coconut and in Python (3.12 or later), which print the same output.</p>
+  <div class="comparisons">
+<!-- COMPARISONS -->
   </div>
 </section>
 
@@ -106,22 +117,7 @@
       <div class="editor">
         <pre class="highlight editor-highlight" aria-hidden="true"><code id="editor-highlight"></code></pre>
         <pre class="editor-lines" aria-hidden="true"><code id="editor-lines"></code></pre>
-        <textarea id="editor" wrap="off" spellcheck="false" autocapitalize="off" autocomplete="off" aria-label="Coconut code" aria-description="Tab indents. Press Escape first to use it to move on.">
-# Edit me, then press Run (or Ctrl+Enter)!
-union Shape:
-    data Circle(radius: float)
-    data Rect(width: float, height: float)
-
-case def area:
-    type(shape: Shape) -> float
-    case(Circle(r)) = 3.14159 * r ** 2
-    case(Rect(w, h)) = w * h
-
-shapes = [Circle(1), Rect(2, 3), Circle(0.5)]
-shapes |> map$(area) |> sorted |> print
-
-"hello, world!" |> .title() |> print
-</textarea>
+        <textarea id="editor" wrap="off" spellcheck="false" autocapitalize="off" autocomplete="off" aria-label="Coconut code" aria-description="Tab indents. Press Escape first to use it to move on."></textarea>
       </div>
       <div id="results" class="playground-results">
         <pre id="output" class="playground-output" aria-live="polite" aria-label="Output"></pre>
