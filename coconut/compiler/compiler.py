@@ -1753,6 +1753,10 @@ class Compiler(Grammar, CompilerSettings):
         cls.augassign_stmt <<= attach(cls.augassign_stmt_ref, cls.method("augassign_stmt_handle"))
         cls.kwd_augassign <<= attach(cls.kwd_augassign_ref, cls.method("kwd_augassign_handle"))
         cls.destructuring_stmt <<= attach(cls.destructuring_stmt_ref, cls.method("destructuring_stmt_handle"))
+        cls.block_stmts <<= attach(cls.block_stmts_ref, cls.method("block_stmts_handle"))
+        cls.block_where_stmts <<= attach(cls.block_where_stmts_ref, cls.method("block_stmts_handle"), ignore_no_tokens=True)
+        cls.match_expr_block_stmts <<= attach(cls.match_expr_block_stmts_ref, cls.method("block_stmts_handle"), ignore_no_tokens=True)
+        cls.math_funcdef_stmts <<= attach(cls.math_funcdef_stmts_ref, cls.method("block_stmts_handle"), ignore_no_tokens=True)
         cls.full_match <<= attach(cls.full_match_ref, cls.method("full_match_handle"))
         cls.name_match_funcdef <<= attach(cls.name_match_funcdef_ref, cls.method("name_match_funcdef_handle"))
         # (both parameters of an infix pattern-matching function are matched together, as one whole pattern)
@@ -12990,6 +12994,20 @@ if TYPE_CHECKING:
         if not last_matcher.kwargs_bound:
             value += ", " + match_to_kwargs_var
         return self.pattern_error(original, loc, value, check_var, function_match_error_var, is_def=True)
+
+    def block_stmts_handle(self, original, loc, tokens):
+        """Put back the lines with just comments or nothing on them that an indented block starts with, since they go with the
+        newline after its header, which the grammar leaves out (so that they keep their comments, and what comes after them
+        its line number)."""
+        ln = first_ln = lineno(loc, original)
+        line_start = original.rfind("\n", 0, loc) + 1
+        while line_start:
+            prev_line_start = original.rfind("\n", 0, line_start - 1) + 1
+            if original[prev_line_start:line_start].strip().partition("#")[0]:
+                break
+            line_start = prev_line_start
+            first_ln -= 1
+        return "".join([self.wrap_line_number(blank_ln) + "\n" for blank_ln in range(first_ln, ln)] + list(tokens))
 
     def full_match_handle(self, original, loc, tokens):
         """Process match blocks (or destructuring statements, whose stmts are None)."""
