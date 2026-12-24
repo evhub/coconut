@@ -2351,11 +2351,13 @@ from collections‹namespace› import OrderedDict‹class›
 from enum‹namespace› import Enum‹class›
 from helpers‹namespace› import double‹function›, no_such_name
 
-type‹keyword› Num‹type=› = int‹class*› | float‹class*›
+type‹keyword+› Num‹type=› = int‹type*› | float‹type*›
 
-union‹keyword› Shape‹enum=›[T‹typeParameter=›]:
-    data‹keyword› Circle‹struct=›(radius‹property=›: T‹typeParameter›)
-    data‹keyword› Rect‹struct=›(w‹property=›, h‹property=›)
+union‹keyword+› Shape‹enum=›[T‹typeParameter=›]:
+    data‹keyword+› Circle‹enumMember=›(radius‹property=›: T‹typeParameter›)
+    data‹keyword+› Rect‹enumMember=›(w‹property=›, h‹property=›)
+
+match‹modifier› data‹keyword+› Pair‹struct=›(left‹property=›, right‹property=› if left‹property› matches‹operator› int‹type*›()) from ValueError‹type*›
 
 class Color‹enum=›(Enum‹class›):
     RED‹enumMember=!› = 1
@@ -2366,7 +2368,7 @@ class Counter‹class=›:
     def __init__‹method=›(self):
         self.count‹property=› = 0
 
-    @property‹class*›
+    @property‹type*›
     def twice‹property=›(self) = double‹function›(self.count‹property›)
 
     async def tick‹method=~›(self):
@@ -2377,19 +2379,21 @@ type‹variable=› = data‹variable›.real‹property›
 match‹variable=› = [data‹variable›, type‹variable›]
 MAX_SIZE‹variable=!› = len‹function*›(match‹variable›)
 
+final‹modifier› is_typed‹variable=› = TYPE_CHECKING or Pair‹struct›
+
 operator‹keyword› <+>‹operator›
 def a‹parameter=› <+>‹operator› b‹parameter=› = a‹parameter› + b‹parameter›
 
 def area‹function=›(shape‹parameter=›: Shape‹enum›[Num‹type›], *, scale‹parameter=›=1) = match‹keyword› shape‹parameter›:
-    case‹keyword› Circle‹struct›(r‹variable=›) = 3 <+>‹operator› r‹variable›
-    case‹keyword› Rect‹struct›(_, h‹property›=_) = fmap‹function*›(double‹function›, [scale‹parameter›])
+    case‹keyword› Circle‹enumMember›(r‹variable=›) = 3 <+>‹operator› r‹variable›
+    case‹keyword› Rect‹enumMember›(_, h‹property›=_) = fmap‹function*›(double‹function›, [scale‹parameter›])
 
-case‹keyword› def size‹function=›:
-    type‹keyword›(color‹parameter=›: Color‹enum›) -> int‹class*›
-    case‹keyword›(Color‹enum›.RED‹enumMember!›) = where‹variable› where‹keyword›:
-        where‹variable=› = area‹function›(Circle‹struct›(1), scale‹parameter›=2)
+case‹modifier› def size‹function=›:
+    type‹modifier›(color‹parameter=›: Color‹enum›) -> int‹type*›
+    case‹keyword+›(Color‹enum›.RED‹enumMember!›) = where‹variable› where‹keyword›:
+        where‹variable=› = area‹function›(Circle‹enumMember›(1), scale‹parameter›=2)
 
-def shadowing‹function=›(len‹parameter=›, range‹parameter=›) = f"{len‹parameter›} {range‹parameter›} {osp‹namespace›.join‹function›('a')}" + "".join‹method›([])
+addpattern‹modifier› match‹modifier› def shadowing‹function=›(len‹parameter=›, range‹parameter=›) = f"{len‹parameter›} {range‹parameter›} {osp‹namespace›.join‹function›('a')}" + "".join‹method›([])
 """
 
 highlighted_regex = re.compile("(\\w+|<\\+>)\u2039([^\u203a]*)\u203a", re.U)
@@ -2405,7 +2409,7 @@ def show_tokens(text, data, legend):
         assert line_delta or col_delta or not i
         line, col = line + line_delta, col_delta if line_delta else col + col_delta
         names = [name for j, name in enumerate(legend["tokenModifiers"]) if modifiers & 1 << j]
-        mark = "\u2039" + legend["tokenTypes"][kind] + "".join({"declaration": "=", "readonly": "!", "async": "~", "defaultLibrary": "*"}[name] for name in names) + "\u203a"
+        mark = "\u2039" + legend["tokenTypes"][kind] + "".join({"declaration": "=", "readonly": "!", "async": "~", "defaultLibrary": "*", "declaring": "+"}[name] for name in names) + "\u203a"
         marks.setdefault(line, []).append((2 * (col + length), mark))
     for line, found in marks.items():
         for end, mark in reversed(found):

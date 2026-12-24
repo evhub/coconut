@@ -40,6 +40,7 @@ from coconut.lsp.scopes import (
     CUSTOM_OP,
     DATA,
     DEF,
+    DEF_MODIFIERS,
     FIELD,
     IMPORT,
     IMPORTED,
@@ -52,6 +53,7 @@ from coconut.lsp.scopes import (
     TYPE_PARAM,
     UNION,
     VARIABLE,
+    Binding,
 )
 
 # -----------------------------------------------------------------------------------------------------------------------
@@ -60,14 +62,16 @@ from coconut.lsp.scopes import (
 
 TOKEN_TYPES = (
     "namespace", "type", "class", "enum", "struct", "typeParameter", "parameter", "variable", "property", "enumMember", "function", "method", "keyword",
-    "operator",
+    "modifier", "operator",
 )
-TOKEN_MODIFIERS = ("declaration", "readonly", "async", "defaultLibrary")
+# (declaring, which is for keywords that start a definition, such as data, isn't in LSP; themes color those keywords differently,
+#  so editors have to be told how to)
+TOKEN_MODIFIERS = ("declaration", "readonly", "async", "defaultLibrary", "declaring")
 
 _TYPE_NUMBERS = dict((name, i) for i, name in enumerate(TOKEN_TYPES))
 _MODIFIER_BITS = dict((name, 1 << i) for i, name in enumerate(TOKEN_MODIFIERS))
 
-DECLARATION, READONLY, ASYNC, DEFAULT_LIBRARY = (_MODIFIER_BITS[name] for name in TOKEN_MODIFIERS)
+DECLARATION, READONLY, ASYNC, DEFAULT_LIBRARY, DECLARING = (_MODIFIER_BITS[name] for name in TOKEN_MODIFIERS)
 
 # words that are only sometimes keywords (the rest always are, so they don't need to be found)
 SOFT_KEYWORDS = frozenset(reserved_vars)
@@ -142,6 +146,8 @@ class Highlighter(object):
                     return "enumMember", READONLY
                 return "property", 0
             return "variable", READONLY if _constant_regex.match(binding.name) else 0
+        if kind in (CLASS, DATA) and any(isinstance(base, Binding) for base in binding.bases):
+            return "enumMember", 0  # (a variant of a union)
         if kind == CLASS:
             return "enum" if self.is_enum(binding, path or self.path) else "class", 0
         if kind == IMPORT:
@@ -188,7 +194,8 @@ class Highlighter(object):
         return self.cache[key]
 
     def builtin_kind(self, name):
-        """What a built-in (of Coconut's or Python's) is."""
+        """What a built-in (of Coconut's or Python's) is, which for a class is a type (as themes color built-in types that way) and for
+        a constant is None (as those are left to what already colors None and True)."""
         if name not in all_builtins and (name.startswith("_") or not hasattr(builtins, name)):
             return None
         if name not in self.cache:
@@ -196,19 +203,19 @@ class Highlighter(object):
             stub = self.resolver.builtins_path
             for found in self.resolver.exported(stub, name) if stub is not None else ():
                 if isinstance(found, Found) and found.binding is not None and found.binding.kind in (DEF, CLASS):
-                    kind = "function" if found.binding.kind == DEF else "class"
+                    kind = "function" if found.binding.kind == DEF else "type"
                     break
             else:
                 value = getattr(builtins, name, None)
                 if inspect.isclass(value):
-                    kind = "class"
+                    kind = "type"
                 elif callable(value):
                     kind = "function"
-                elif value is None and not name.startswith("__") and not name.isupper():
-                    kind = "class" if name[:1].isupper() else "function"
-                else:
+                elif name.startswith("__"):
                     kind = "variable"
-            self.cache[name] = kind, DEFAULT_LIBRARY
+                elif value is None and not name.isupper():
+                    kind = "type" if name[:1].isupper() else "function"
+            self.cache[name] = (kind, DEFAULT_LIBRARY) if kind is not None else None
         return self.cache[name]
 
     # ------------------------------------------------------------------ uses
@@ -307,32 +314,73 @@ class Highlighter(object):
                     continue
                 kind = self.use_kind(use)
                 found[position] = len(use.name), kind
-        for token in self.other_names(self.resolver.files.statements(self.path)):
-            position = token.line, token.col
-            if token.kind == CUSTOM_OP:
-                found[position] = len(token.text), ("operator", 0)
-            elif position not in found:
-                found[position] = len(token.text), ("keyword", 0)
+        for token, kind in self.other_names(self.resolver.files.statements(self.path)):
+            if token.kind == CUSTOM_OP or (token.line, token.col) not in found:
+                found[token.line, token.col] = len(token.text), kind
         return [
             (line, col, length, _TYPE_NUMBERS[kind[0]], kind[1])
             for (line, col), (length, kind) in sorted(found.items()) if kind is not None
         ]
 
     def other_names(self, statements):
-        """The custom operators, and the words that could be keywords."""
-        todo = [statement.items for statement in statements]
-        children = [statement.children for statement in statements if statement.children]
-        while children:
-            for statement in children.pop():
-                todo.append(statement.items)
+        """The custom operators and the words that could be keywords, with the token type and modifiers of each."""
+        definitions = set((binding.line, binding.col) for binding in self.scopes.classes)
+        blocks = [(statements, False)]
+        while blocks:
+            block, in_case_def = blocks.pop()
+            for statement in block:
                 if statement.children:
-                    children.append(statement.children)
-        while todo:
-            for token in todo.pop():
-                if token.items is not None:
-                    todo.append(token.items)
-                elif token.kind == NAME and token.text in SOFT_KEYWORDS and not token.escaped or token.kind == CUSTOM_OP:
-                    yield token
+                    blocks.append((statement.children, is_case_def(statement.items)))
+                todo = [statement.items]
+                while todo:
+                    items = todo.pop()
+                    for i, token in enumerate(items):
+                        if token.items is not None:
+                            todo.append(token.items)
+                        elif token.kind == CUSTOM_OP:
+                            yield token, ("operator", 0)
+                        elif token.kind == NAME and token.text in SOFT_KEYWORDS and not token.escaped:
+                            if in_case_def and token is statement.items[0] and token.text == "case":
+                                yield token, ("keyword", DECLARING)
+                            elif in_case_def and token is statement.items[0] and token.text == "type":
+                                yield token, ("modifier", 0)
+                            else:
+                                yield token, keyword_kind(items, i, definitions)
+
+
+def is_case_def(items):
+    """Whether these are the items of the first line of a case def."""
+    def_index = after_modifiers(items, 0)
+    return def_index < len(items) and items[def_index].is_name("def") and any(item.text == "case" for item in items[:def_index])
+
+
+def after_modifiers(items, i):
+    """The index of what's after the words from i on that can come before def."""
+    while i < len(items) and items[i].is_name(*DEF_MODIFIERS):
+        i += 1
+    return i
+
+
+def keyword_kind(items, i, definitions):
+    """The token type and modifiers of the word at i, if it's a keyword, given where the names of the classes in the file are. They're
+    what gets themes to color it like similar keywords: data and union like class, those that go before def like async, matches like
+    in, and the rest like if."""
+    text = items[i].text
+    if text in ("data", "union", "type", "\u03bb"):
+        return "keyword", DECLARING
+    if text == "matches":
+        return "operator", 0
+    if text == "final":
+        return "modifier", 0
+    if text in DEF_MODIFIERS:
+        end = after_modifiers(items, i)
+        if end < len(items) and items[end].is_name("def"):
+            return "modifier", 0
+        if end < len(items) and items[end].is_name("data", "class", "union"):
+            name = end + 2 if end + 2 < len(items) and items[end + 1].is_name("final") and items[end + 2].kind == NAME else end + 1
+            if name < len(items) and (items[name].line, items[name].col) in definitions:
+                return "modifier", 0
+    return "keyword", 0
 
 
 # -----------------------------------------------------------------------------------------------------------------------
