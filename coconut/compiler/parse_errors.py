@@ -4201,6 +4201,20 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
     if message is not None:
         return message
 
+    # a type like 'int[]?' outside of a type annotation, where 'int[]' is an implicit partial, as in
+    #  'TypedDict("A", {"x": int[]?})' (one like 'int?' does parse there, so for that, see item_handle)
+    stripped_before = original[:endpoint].rstrip(" \t\x0c")
+    if (
+        re.match(r"[ \t\x0c]*\?(?![ \t\x0c]*[?(\[.$])", original[endpoint:])
+        and re.search(r"[\w)\]" + unwrapper + r"]\$?\[[ \t\x0c]*\]\Z", stripped_before, re.U)
+    ):
+        message = "a type outside of a type annotation needs 'type' before it"
+        type_match = re.search(r"(?<![\w.)\]])[^\W\d][\w.]*(?:\$?\[(?:[^\[\]\n]|\[[^\[\]\n]*\])*\])+\Z", stripped_before, re.U)
+        if type_match is None or any(c in type_match.group(0) for c in "\x0c" + strwrapper + unwrapper):
+            return (message + ", as in 'type int[]?'", endpoint)
+        type_code = original[type_match.start():original.index("?", endpoint) + 1]
+        return (message + " ('type " + type_code + "')", endpoint, (type_code, "type " + type_code))
+
     # a '?' placeholder in a normal call, as in 'f(?, 1)', rather than in partial application
     if re.match(r"\?[ \t\x0c]*[,)]", original[endpoint:]):
         open_index = unclosed_bracket(original, endpoint)

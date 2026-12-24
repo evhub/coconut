@@ -1646,6 +1646,23 @@ def test_unneeded_ignore_reports():
     shown = sorted((d["range"]["start"]["line"], d["message"]) for d in parse_mypy_output(output, target, source, compiled))
     assert shown == [(1, 'Unused "type: ignore" comment'), (3, 'Unused "type: ignore" comment')], shown
 
+    # (the copies in code that's only for when not TYPE_CHECKING don't count, since type checkers never report those)
+    source = "x = 1  # type: ignore\n"
+    comments = "  # type: ignore  #1 (line in Coconut source)\n"
+    for compiled, unneeded_lines, is_shown in (
+        ("x = 1{c}if not TYPE_CHECKING: f(x){c}", (1,), True),
+        ("x = 1{c}if not TYPE_CHECKING:{c}    if y:{c}        f(x){c}\n    f(y){c}g(x){c}", (1, 2, 7), True),
+        ("x = 1{c}if not TYPE_CHECKING:{c}    if y:{c}        f(x){c}\n    f(y){c}g(x){c}", (1, 2), False),
+        ("if TYPE_CHECKING:{c}    x = 1{c}    if y:{c}        f(x){c}    else:{c}        g(x){c}else:{c}    x = 2{c}", (1, 2, 3, 4, 5, 6, 7), True),
+        ("if TYPE_CHECKING:{c}    x = 1{c}    if y:{c}        f(x){c}    else:{c}        g(x){c}else:{c}    x = 2{c}", (1, 2, 3, 4, 5, 7), False),
+        ("if TYPE_CHECKING: x = 1{c}else: x = 2{c}if y:{c}    f(x){c}else: g(x){c}", (1, 3, 4, 5), True),
+        ("if TYPE_CHECKING: x = 1{c}else: x = 2{c}if y:{c}    f(x){c}else: g(x){c}", (1, 3, 4), False),
+    ):
+        compiled = compiled.format(c=comments)
+        output = "\n".join(target + ":" + str(line) + ':1: error: Unused "type: ignore" comment  [unused-ignore]' for line in unneeded_lines)
+        shown = [(d["range"]["start"]["line"], d["message"]) for d in parse_mypy_output(output, target, source, compiled)]
+        assert shown == ([(0, 'Unused "type: ignore" comment')] if is_shown else []), (compiled, unneeded_lines, shown)
+
 
 def test_stubs_parse_as_python_3_7():
     # jedi before 0.18, which the language server uses below Python 3.9, parses stubs as Python 3.7, without positional-only

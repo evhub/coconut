@@ -36,7 +36,7 @@ from coconut.constants import (
     stub_dir_names,
 )
 from coconut.util import python_module_argv
-from coconut.typecheck_messages import CopiedErrors, clean_message, is_internal_note, mentions_internals, unused_ignore_comment_regex
+from coconut.typecheck_messages import CopiedErrors, clean_message, get_unchecked_lines, is_internal_note, mentions_internals, unused_ignore_comment_regex
 from coconut.lsp.compiler import SEVERITY_ERROR, SEVERITY_WARNING, SEVERITY_INFORMATION, make_range
 from coconut.lsp.environment import find_environment, environment_python
 from coconut.lsp.sourcemap import CompiledDocument
@@ -227,9 +227,9 @@ def unneeded_ignore_reports_to_skip(doc, reports):
     """Get the type checkers' reports of unneeded type: ignore and pyright: ignore comments that aren't worth showing.
 
     Coconut puts the comments on a line of Coconut code on every line that that line compiles to, so such a
-    comment is only unneeded if every one of those copies is, in which case it's shown once. Coconut's generated
-    code also has such comments of its own, which aren't always needed, so reports of comments that aren't on
-    the line of Coconut code aren't shown. Takes (compiled line index, message, report) triples."""
+    comment is only unneeded if every one of those copies that type checkers look at is, in which case it's shown
+    once. Coconut's generated code also has such comments of its own, which aren't always needed, so reports of
+    comments that aren't on the line of Coconut code aren't shown. Takes (compiled line index, message, report) triples."""
     skip = set()
     reports_for_group = {}
     for cline, message, report in reports:
@@ -239,8 +239,9 @@ def unneeded_ignore_reports_to_skip(doc, reports):
             skip.add(id(report))
             continue
         reports_for_group.setdefault((sline, comment_regex.pattern), (comment_regex, []))[1].append(report)
+    unchecked_lines = get_unchecked_lines(doc.compiled_lines) if reports_for_group else ()
     for (sline, _), (comment_regex, group_reports) in reports_for_group.items():
-        num_comments = sum(1 for ci in doc.src_to_compiled.get(sline, []) if comment_regex.search(doc.compiled_lines[ci]))
+        num_comments = sum(1 for ci in doc.src_to_compiled.get(sline, []) if comment_regex.search(doc.compiled_lines[ci]) and ci not in unchecked_lines)
         skip.update(id(report) for report in group_reports[1:])
         if len(group_reports) < num_comments:
             skip.add(id(group_reports[0]))

@@ -409,6 +409,7 @@ from coconut.compiler.util import (
     split_named_def_annotations,
     get_annotation_names,
     is_private_name,
+    mangled_private_attrs,
     replace_names,
     add_stmt_to_end_of_block,
     is_atomic_source,
@@ -1770,7 +1771,7 @@ class Compiler(Grammar, CompilerSettings):
         cls.destructuring_stmt <<= attach(cls.destructuring_stmt_ref, cls.method("destructuring_stmt_handle"))
         cls.block_stmts <<= attach(cls.block_stmts_ref, cls.method("block_stmts_handle"))
         cls.block_where_stmts <<= attach(cls.block_where_stmts_ref, cls.method("block_stmts_handle"), ignore_no_tokens=True)
-        cls.match_expr_block_stmts <<= attach(cls.match_expr_block_stmts_ref, cls.method("block_stmts_handle"), ignore_no_tokens=True)
+        cls.match_expr_block_stmts <<= attach(cls.match_expr_block_stmts_ref, cls.method("block_stmts_handle"))
         cls.math_funcdef_stmts <<= attach(cls.math_funcdef_stmts_ref, cls.method("block_stmts_handle"), ignore_no_tokens=True)
         cls.full_match <<= attach(cls.full_match_ref, cls.method("full_match_handle"))
         cls.name_match_funcdef <<= attach(cls.name_match_funcdef_ref, cls.method("name_match_funcdef_handle"))
@@ -2455,8 +2456,7 @@ class Compiler(Grammar, CompilerSettings):
         # (a function definition with type comments for its parameters is split into multiple lines
         #  at each non_syntactic_newline, so the comment goes before the first one to be on the first line)
         if non_syntactic_newline in first_line:
-            first_part, nsn, rest_of_line = first_line.partition(non_syntactic_newline)
-            return first_part + " " + self.wrap_comment(text) + nsn + rest_of_line + newline + rest
+            first_line, newline, rest = code.partition(non_syntactic_newline)
         # (comments have to come before any line number marker)
         code_part, sep, ln_part = first_line.partition(lnwrapper)
         return code_part + " " + self.wrap_comment(text) + sep + ln_part + newline + rest
@@ -5689,9 +5689,9 @@ else:
 
     def compiled_annotation_source(self, annotation):
         """Get the Python source of the given compiled annotation (which might have been wrapped in a string)."""
-        # (without any code that has to go before it, e.g. for &:)
-        source, _, _ = self.reformat_without_adding_code_before(annotation.strip(), ignore_errors=True)
-        source = source.strip()
+        # (without making any of the code that has to go before it, e.g. for &:, or for statement lambdas, whose own annotations'
+        #  sources would then each be found twice as many times at every level that they're nested)
+        source = self.reformat(annotation.strip(), ignore_errors=True, ignore_names=tuple(self.add_code_before)).strip()
         # below 3.7 (where there's no from __future__ import annotations) we wrap all function annotations in strings
         if self.target_info < (3, 7) and not self.no_wrap:
             try:
@@ -6039,10 +6039,16 @@ else:
             saw_star = saw_star or stars == "*"
         return False
 
+    leading_comment_regex = lazy_compile_regex(r"\s*#[0-9]+" + re.escape(unwrapper) + r"\s*")
+
     def split_params_of(self, def_line):
         """Split the first line of a function definition into everything before its parameters, its parameters, and everything after them."""
         _, params_start = split_at_top_level(def_line, (), stop_at="(")
         params_start += 1
+        # (see annotate_union_self_param)
+        comment_match = self.leading_comment_regex.match(def_line, params_start)
+        if comment_match:
+            params_start = comment_match.end()
         _, params_end = split_at_top_level(def_line, (), start=params_start, stop_at=")")
         internal_assert(params_end < len(def_line), "invalid function definition line", def_line)
         return def_line[:params_start], def_line[params_start:params_end], def_line[params_end:]
@@ -6196,6 +6202,29 @@ else:
 
     # (whether a function is a static method doesn't change anything other than what type checkers see)
     staticmethod_decorator_regex = lazy_compile_regex(r"@[ \t]*(?:\w+\.)*staticmethod\b", re.U)
+
+    # (the comment that typedef_handle puts a return type in, any other comments, and a docstring)
+    stub_body_regex = lazy_compile_regex(
+        r"(\s*#([0-9]+){marker_end}{markers}(?:{str_start}[0-9]+{marker_end}{markers})?)(_coconut\.Ellipsis)([^\n]*)(\n{markers})\Z".format(
+            marker_end=re.escape(unwrapper),
+            markers=r"(?:[^\w" + strwrapper + lnwrapper + r"]|" + ln_marker_pattern + r"|(?<=#)[0-9]+" + re.escape(unwrapper) + r")*",
+            str_start=re.escape(strwrapper),
+        ),
+    )
+    return_comment_regex = lazy_compile_regex(r" type: \(\.\.\.\) -> (?!None\Z)")
+
+    def stub_for_type_checkers(self, raw_lines):
+        """If the given lines after the first one of a function definition with a return type are a body of just ..., then on
+        targets where that has to be _coconut.Ellipsis, which isn't the body of a stub (such as a method of a Protocol) for type
+        checkers, so they'd say that it doesn't return anything, have them see one that never returns instead."""
+        if self.target.startswith("3"):
+            return raw_lines
+        stub_match = self.stub_body_regex.match("".join(raw_lines))
+        if not stub_match or not self.return_comment_regex.match(self.get_ref("comment", stub_match.group(2))):
+            return raw_lines
+        before_body, _, ellipsis, line_end, after_body = stub_match.groups()
+        type_checking_body = "if TYPE_CHECKING: raise _coconut.NotImplementedError()" + "".join(self.ln_marker_regex.findall(line_end)) + "\nelse: "
+        return list(literal_lines(before_body + type_checking_body + ellipsis + line_end + after_body, True))
 
     def proc_funcdef(self, original, loc, decorators, funcdef, is_async, in_method, is_stmt_lambda, annotation_scope=(False, False), func_scope=None, ignore_override=False):
         """Determines if TCO or TRE can be done and if so does it,
@@ -6569,7 +6598,7 @@ else:
             func_code, tco, tre, gen_returns_value, self_refs = self.transform_returns(
                 original,
                 loc,
-                raw_lines,
+                self.stub_for_type_checkers(raw_lines),
                 tre_return_grammar,
                 is_gen=is_gen,
                 self_ref_regex=self_ref_regex,
@@ -9776,7 +9805,7 @@ if TYPE_CHECKING:
         matching = matcher.out(raise_stmt=self.match_func_error(original, data_loc, None, matcher))
         # (if the patterns use the name cls, it can't also be the usual name for __new__'s first argument)
         new_cls = "_coconut_cls" if "cls" in self.get_code_names(matching) else "cls"
-        new_def = handle_indentation(
+        new_def = self.ignore_untyped_def(handle_indentation(
             '''
 def __new__({new_cls}, {match_func_paramdef}):
     {matching}
@@ -9788,7 +9817,7 @@ def __new__({new_cls}, {match_func_paramdef}):
             match_func_paramdef=self.get_match_func_paramdef(),
             matching=matching,
             arg_tuple=tuple_str_of(matcher.name_list),
-        )
+        ))
         replace_def = self.match_data_replace_def(loc, matches, matcher.name_list)
         field_types = self.match_data_field_types(loc, matches, matcher.name_list)
         namedtuple_call = self.make_namedtuple_call(name, matcher.name_list, types=field_types)
@@ -10056,7 +10085,12 @@ if not TYPE_CHECKING:
                 body_loc = int(stmts_loc)
                 self.check_union_attrs_not_defined(original, body_loc, self.with_raw_funcdefs("".join(stmts)), "its 'with:' block")
                 # (the with: block goes before the variants, so its first line needs its line number)
-                shared_stmts.append(self.mark_start_with_ln("".join(stmts), lineno(body_loc, original)))
+                with_ln, body_ln = lineno(item_loc, original), lineno(body_loc, original)
+                if "#" in getline(item_loc, original) and with_ln != body_ln:
+                    # (nothing else has the comments on the line of the with: itself)
+                    shared_stmts.append(self.wrap_line_number(with_ln) + "\n")
+                start_comments = self.block_start_comments(original, item_loc)
+                shared_stmts.append(start_comments + "".join(stmts) if start_comments else self.mark_start_with_ln("".join(stmts), body_ln))
             elif "case" in item:
                 raise CoconutDeferredSyntaxError(
                     "the variants of a union are written as 'data <name>(<fields>)', not 'case <name>(<fields>)'",
@@ -10132,6 +10166,8 @@ if not TYPE_CHECKING:
         data_loc = info["data_loc"]
         base_name = union_base_prefix + name
         endline = self.wrap_loc(original, data_loc) + "\n"
+        # (which are before the union's docstring, or, if it doesn't have one, its first variant)
+        start_comments = self.block_start_comments(original, data_loc)
         out = []
         self.union_variant_names[name] = tuple(self.union_leaf_variant_names(info))
 
@@ -10277,7 +10313,7 @@ if not TYPE_CHECKING:
         out += [
             "class ", base_name, params["native_params"], "(", ", ".join(base_bases), "):", endline,
             openindent,
-            info["docstring"],
+            start_comments + info["docstring"] if info["docstring"] else "",
             "__slots__ = ()", endline,
             "if TYPE_CHECKING:", endline,
             openindent, variants_decl, endline, union_decl, endline, closeindent,
@@ -10308,6 +10344,9 @@ if not TYPE_CHECKING:
         runtime_def = [name, " = ", base_name, endline]
         if self.no_wrap:
             out += ["if not TYPE_CHECKING:", endline, openindent] + runtime_def + [closeindent]
+        # (the names of the variants of the outermost union, including the unions in it, that don't exist yet)
+        undefined_names = set(self.union_leaf_variant_names(info, include_unions=True)) if outer is None else outer["undefined_names"]
+        undefined_names.discard(name)
 
         # variants, which inherit from the base class, which comes first in their bases, such that the with: block in it replaces
         #  the methods that data variants would otherwise get from their fields' tuple class and generate themselves (which they
@@ -10336,6 +10375,8 @@ if not TYPE_CHECKING:
         self.note_if_no_dict(base_name, base_bases, own_shared_code)
         self.note_if_plain_data(base_name, base_bases, own_shared_code, decorators)
         variant_names = []
+        if not info["docstring"]:
+            out.append(start_comments)
         for variant_kind, variant_loc, variant in info["variants"]:
             if variant_kind in ("data", "match data"):
                 if variant_kind == "data":
@@ -10348,7 +10389,7 @@ if not TYPE_CHECKING:
                 first_bases, last_bases = add_from_bases(variant_bases, variant_loc, variant_decorators, variant_name)
                 variant_inherit = ", ".join(first_bases + last_bases)
                 variant_paramdefs = params["paramdefs"] if self.native_type_params else ()
-                variant_of = (base, shared_code, info["kind"] + " variant", union_class["variant_classes"][variant_name])
+                variant_of = (base, shared_code, info["kind"] + " variant", union_class["variant_classes"][variant_name], undefined_names)
                 if variant_kind == "data":
                     variant_def = self.make_datadef(original, variant_loc, [
                         variant_decorators,
@@ -10360,6 +10401,7 @@ if not TYPE_CHECKING:
                     ], generic_args=params["args"], variant_of=variant_of)
                 else:
                     variant_def = self.make_match_data_variant(original, variant_loc, variant, variant_paramdefs, variant_inherit, variant_of)
+                undefined_names.discard(variant_name)
             elif variant_kind == "class":
                 variant_decorators, variant_name, _, classlist_toks, body = variant
                 variant_names.append(variant_name)
@@ -10373,6 +10415,7 @@ if not TYPE_CHECKING:
                     body,
                     variant_of=(base, from_bases, partial(add_from_bases, variant_loc=variant_loc, variant_decorators=variant_decorators, variant_name=variant_name)),
                 )
+                undefined_names.discard(variant_name)
             else:
                 internal_assert(variant_kind == "union", "invalid union variant kind", variant_kind)
                 # (every line before the body of a union's base class already has its line number)
@@ -10384,6 +10427,7 @@ if not TYPE_CHECKING:
                     "name": name,
                     "from_bases": from_bases,
                     "shared_code": shared_code,
+                    "undefined_names": undefined_names,
                 })
                 variant_names += nested_variant_names
             # (with decorators, every line before the variant's body already has its line number)
@@ -10478,12 +10522,15 @@ if not TYPE_CHECKING:
             defaults_def += ops_base_def
         return self.assemble_data(original, loc, decorators, name, namedtuple_call, inherit, extra_stmts, stmts, fields, paramdefs, fields_def=defaults_def, variant_of=variant_of, field_types=field_types)
 
-    def union_leaf_variant_names(self, info):
-        """Get the names of the variants of the union that info describes that aren't unions, including those of the unions in it."""
+    def union_leaf_variant_names(self, info, include_unions=False):
+        """Get the names of the variants of the union that info describes that aren't unions, including those of the unions in it
+        (and, with include_unions, the names of those unions)."""
         out = []
         for variant_kind, _, variant in info["variants"]:
             if variant_kind == "union":
-                out += self.union_leaf_variant_names(variant)
+                if include_unions:
+                    out.append(variant["name"])
+                out += self.union_leaf_variant_names(variant, include_unions)
             else:
                 out.append(variant[1])
         return out
@@ -10510,12 +10557,7 @@ if not TYPE_CHECKING:
                 func_data = self.get_ref("func", func_ref_match.group(1))
                 decorators, funcdef = func_data[2:4]
                 new_funcdef = funcdef
-                if (
-                    not self.method_kind_decorator_regex.search(decorators)
-                    # (MyPy reports the annotation where the parameter is, which below 3 is on a line with its type
-                    #  comment, after which MyPy doesn't see an ignore comment)
-                    and (self.target.startswith("3") or not self.use_mypy_types)
-                ):
+                if not self.method_kind_decorator_regex.search(decorators):
                     case_def_match = self.case_def_prefix_regex.match(funcdef)
                     if case_def_match:
                         # the definition of a typed case def takes anything, and type checkers see its self parameter
@@ -10556,8 +10598,8 @@ if not TYPE_CHECKING:
         if not param_match:
             return funcdef
         # (type checkers report annotating self with a type that isn't a supertype of the class it's in,
-        #  which a union isn't for them, since they see it as the Union of the variants, where the
-        #  parameter is, but still use the annotation)
+        #  which a union isn't for them, since they see it as the Union of the variants, but still use the
+        #  annotation; Pyright reports it where the parameter is, and MyPy where the def is)
         param_start, param_end = param_match.span(2)
         if self.target.startswith("3"):
             # (with --no-wrap-types, the annotation still can't be evaluated eagerly, since self_type isn't defined until after
@@ -10575,6 +10617,7 @@ if not TYPE_CHECKING:
             param_end = comma_match.end()
         return (
             funcdef[:param_start]
+            + (" " + self.wrap_comment(" type: ignore[misc]") if self.use_mypy_types else "")
             + non_syntactic_newline
             + funcdef[param_start:param_end]
             + self.wrap_comment(" type: " + self_type + "  # pyright: ignore[reportGeneralTypeIssues]")
@@ -10657,7 +10700,8 @@ if not TYPE_CHECKING:
         (by default, those of its own type parameters), which its fields' types can refer to.
 
         variant_of is, for a union variant (which is made in the handler for its union), (the base class of the variants, the
-        code of the union's with: block, what kind of variant it is for messages, its class parsing context)."""
+        code of the union's with: block, what kind of variant it is for messages, its class parsing context, the names of the
+        variants of the outermost union that don't exist yet)."""
         if len(tokens) == 5:
             decorators, name, paramdefs, original_args, stmts = tokens
             inherit = None
@@ -10673,11 +10717,15 @@ if not TYPE_CHECKING:
         base_args = []  # names of all the non-starred args
         req_args = 0  # number of required arguments
         starred_arg = None  # starred arg if there is one else None
-        starred_typedef = None  # typedef for the starred arg in the bodies of our classes if there is one else None
+        starred_typedefs = (None, None)  # typedef for the starred arg in the headers and bodies of our classes if there is one else None
         types = {}  # arg position to typedef for arg
         body_types = {}  # arg position to typedef for arg in the bodies of our classes (see type_in_data_body)
+        runtime_types = {}  # (and in code that type checkers don't see)
         # what's before the names of the class body that the data type is directly in, if any
         name_prefix = (self.current_parsing_context("class") if variant_of is None else variant_of[3])["name_prefix"]
+        # (the names that types can use even with --no-wrap, though what they're for doesn't exist yet: this data type and, for a
+        #  union variant, those after it)
+        undefined_names = {name} | (variant_of[4] if variant_of is not None else set())
         arg_defaults = {}  # arg position to default for arg
         default_exprs = {}  # arg position to code of default for arg
         for i, arg in enumerate(original_args):
@@ -10731,17 +10779,14 @@ if not TYPE_CHECKING:
                     req_args += 1
                 base_args.append(argname)
             if typedef:
-                typedef = self.place_protocols(typedef, part="fields")
-                types[i] = "_coconut.typing.Tuple[" + typedef + ", ...]" if star else typedef
-                is_recursive = name in self.type_name_regex.findall(typedef)
-                typedef = self.type_in_data_body(typedef, name_prefix)
-                body_types[i] = self.type_in_data_body(types[i], name_prefix)
-                # (in the header, types are in strings, which typing.get_type_hints also looks up the names in later on, but
-                #  Pyright rejects a data type whose header refers to it as anything other than its name)
-                if not self.no_wrap and not is_recursive:
-                    types[i] = body_types[i]
+                elem_typedef = self.place_protocols(typedef, part="fields")
+                field_typedef = "_coconut.typing.Tuple[" + elem_typedef + ", ...]" if star else elem_typedef
+                types[i] = self.wrap_typedef_using(field_typedef, undefined_names)
+                runtime_types[i] = self.type_in_data_body(original, field_typedef, name_prefix, undefined_names, for_runtime=True)
+                body_types[i] = self.type_in_data_body(original, field_typedef, name_prefix, undefined_names)
+                typedef = self.type_in_data_body(original, elem_typedef, name_prefix, undefined_names)
                 if star:
-                    starred_typedef = typedef
+                    starred_typedefs = (self.wrap_typedef_using(elem_typedef, undefined_names), typedef)
             all_args.append((("*" if star else "") + argname, typedef))
 
         self.note_data_fields(name, original_args)
@@ -10770,7 +10815,7 @@ if not TYPE_CHECKING:
 
         def make_new_def(base_args_code):
             """Get the definition of our __new__."""
-            new_def = handle_indentation(
+            new_def = self.ignore_untyped_def(handle_indentation(
                 '''
 def __new__({new_cls}, {all_args}){new_sig_end}
     return _coconut.tuple.__new__({new_cls}, {base_args_code})
@@ -10781,7 +10826,7 @@ def __new__({new_cls}, {all_args}){new_sig_end}
                 all_args=self.join_data_new_args(all_args, data_ln),
                 new_sig_end=new_sig_end,
                 base_args_code=base_args_code,
-            )
+            ), new_return_type)
             return self.hide_replaced_new(new_def, body_code, shared_code)
 
         if generic_args is None:
@@ -10840,7 +10885,7 @@ def _replace(_self, **kwds):
                 )
             else:
                 if keep_new:
-                    extra_stmts += handle_indentation(
+                    extra_stmts += self.ignore_untyped_def(handle_indentation(
                         '''
 def __new__({new_cls}, {all_args}){new_sig_end}
     return _coconut.tuple.__new__({new_cls}, {arg})
@@ -10851,7 +10896,7 @@ def __new__({new_cls}, {all_args}){new_sig_end}
                         all_args=self.join_data_new_args(all_args, data_ln),
                         new_sig_end=new_sig_end,
                         arg=starred_arg,
-                    )
+                    ), new_return_type)
                 extra_stmts += self.data_star_methods(
                     shared_overrides,
                     starred_arg,
@@ -10926,7 +10971,7 @@ if not TYPE_CHECKING:
             #  type parameters, since a functional NamedTuple can't be generic (the type parameters have no meaning in
             #  its field types), such that e.g. Box[int]().x is an int, and when there's a starred field, since the data
             #  type is then the tuple of its other fields followed by the starred field's elements, which no NamedTuple is
-            fields_def, namedtuple_call = self.make_data_fields_base(name, namedtuple_args, types, body_types, paramdefs, generic_args, data_ln, starred_arg, starred_typedef, new_return_type, data_ops)
+            fields_def, namedtuple_call = self.make_data_fields_base(name, namedtuple_args, types, body_types, paramdefs, generic_args, data_ln, starred_arg, starred_typedefs, new_return_type, data_ops)
         else:
             namedtuple_call = self.make_namedtuple_call(name, namedtuple_args, types)
             if data_ops:
@@ -10947,41 +10992,97 @@ if not TYPE_CHECKING:
             fields_def=defaults_def + fields_def,
             variant_of=variant_of,
             field_names=namedtuple_args,
-            field_types=tuple(body_types.get(i) for i in range(len(namedtuple_args))),
+            field_types=tuple(runtime_types.get(i) for i in range(len(namedtuple_args))),
         )
 
     # the names in a type, other than those of attributes and keyword arguments
     type_name_regex = lazy_compile_regex(r"(?<![\w.])[^\W\d]\w*\b(?!\s*=(?!=))", re.U)
 
-    def type_in_data_body(self, typedef, name_prefix):
+    # a line that defines, assigns, or imports something that could be a type, and one that defines a union (whose variants are
+    #  defined along with it)
+    type_def_regex = lazy_compile_regex(
+        r"(?:(?:case|match)[ \t]+)?(?:class|data|union|case|type)[ \t]+\\?(?P<defined>[^\W\d]\w*)"
+        + r"|(?P<assigned>(?:\\?[^\W\d]\w*[ \t]*=(?!=)[ \t]*)+)|\\?(?P<annotated>[^\W\d]\w*)[ \t]*:[^:=]+=(?!=)"
+        + r"|(?:from\b.*[ \t.])?import\b[ \t(]*(?P<imported>.+)",
+        re.U,
+    )
+    imported_name_regex = lazy_compile_regex(r"(?:[\w.]+\s+as\s+)?(?P<name>[^\W\d]\w*)", re.U)
+    union_def_regex = lazy_compile_regex(r"(?:case[ \t]+data|union)\b")
+
+    def possible_types_in_class(self, original, cls_context):
+        """Get the names of what could be a type that the body of the class with the given parsing context directly defines,
+        including after what's being parsed, which is judged from the source, since nothing after that has been handled yet."""
+        if "possible_types" not in cls_context:
+            names = cls_context["possible_types"] = set()
+            depth = 0
+            # (how deep what's in the body of the class, and of the unions in that, is)
+            body_depths = [1]
+            for raw_line in original[cls_context["loc"]:].split("\n"):
+                bef_ind, line, aft_ind = split_leading_trailing_indent(raw_line)
+                was_in_body = depth >= 1
+                depth += ind_change(bef_ind)
+                if was_in_body and depth < 1:
+                    break
+                if line and not line.startswith("#"):
+                    body_depths = [body_depth for body_depth in body_depths if body_depth <= max(depth, 1)]
+                    if depth in body_depths:
+                        type_def_match = self.type_def_regex.match(line)
+                        if type_def_match:
+                            defined, assigned, annotated, imported = type_def_match.group("defined", "assigned", "annotated", "imported")
+                            if assigned:
+                                names.update(name_regex.findall(assigned))
+                            elif imported:
+                                names.update(
+                                    name_match.group("name")
+                                    for name_match in map(self.imported_name_regex.match, (item.strip() for item in imported.split(",")))
+                                    if name_match
+                                )
+                            else:
+                                names.add(defined or annotated)
+                            if self.union_def_regex.match(line):
+                                body_depths.append(depth + 1)
+                depth += ind_change(aft_ind)
+        return cls_context["possible_types"]
+
+    def wrap_typedef_using(self, typedef, undefined_names):
+        """If --no-wrap would evaluate the given type right away, but it uses any of the given names, for which that's before what
+        they're for exists, wrap it in a string, as Python 3.13 and earlier would need it to be."""
+        if not self.no_wrap or undefined_names.isdisjoint(self.type_name_regex.findall(typedef)):
+            return typedef
+        # (any code that it needs goes before the data type)
+        reformatted_typedef, _, _ = self.reformat_without_adding_code_before(typedef, ignore_errors=False)
+        return self.wrap_annotation_str(reformatted_typedef)
+
+    def type_in_data_body(self, original, typedef, name_prefix, undefined_names, for_runtime=False):
         """Get what the given type of a field of the data type that's being defined is in the bodies of the classes that we make
         for it, rather than in its header.
 
         In the body of another class, whose name and those of any classes that it's in are in name_prefix, the header can use
-        the names that the body has defined, but no body of a class in that body can, so they're looked up in that class
-        instead, which has to be in a string wherever the type is evaluated right away, when that class doesn't exist yet."""
+        the names that the body defines (including, since types are only evaluated once they're needed, after the data type),
+        but no body of a class in that body can, so they're looked up in that class instead, which has to be in a string
+        wherever the type is evaluated right away, when that class doesn't exist yet.
+
+        undefined_names is as for wrap_typedef_using, and for_runtime is for code that type checkers don't see, which needs the names that Python mangles private names to."""
         if not name_prefix or is_private_name(name_prefix.split(".", 1)[0]):
-            return typedef
+            return self.wrap_typedef_using(typedef, undefined_names)
         class_scope = self.current_parsing_context("scope")["parent"]
         type_params = self.current_parsing_context("typevars")["own_type_params"]
 
         def in_data_body(match):
             """Get what the matched name is in the body of a class."""
             name = match.group(0)
-            if is_private_name(name) or name in type_params or not (
+            if name in type_params or not (
                 name in class_scope["bindings"]
+                # (what's evaluated right away can't use anything that isn't defined yet)
+                or not self.no_wrap and name in self.possible_types_in_class(original, self.parsing_context["class"][-2])
                 # (see class_typevar_defs for where the classes that &: needs go)
                 or name in self.protocol_intersections and not self.can_hoist_typevar_defs_out_of(class_scope, self.protocol_intersections[name]["used_names"])
             ):
                 return name
-            return name_prefix + name
+            return mangled_private_attrs(name_prefix + name) if for_runtime else name_prefix + name
 
         body_typedef = self.type_name_regex.sub(in_data_body, typedef)
-        if body_typedef != typedef and self.no_wrap:
-            # (any code that it needs goes before the header)
-            reformatted_typedef, _, _ = self.reformat_without_adding_code_before(body_typedef, ignore_errors=False)
-            body_typedef = self.wrap_annotation_str(reformatted_typedef)
-        return body_typedef
+        return self.wrap_typedef_using(body_typedef, undefined_names if body_typedef == typedef else {name_prefix.split(".", 1)[0]})
 
     def data_in_class_body(self):
         """Determine whether the data type that's being defined is directly in the body of another class."""
@@ -11118,9 +11219,10 @@ if not TYPE_CHECKING:
             param_args.append(param_name.lstrip("*") if param_name.startswith("**") else param_name)
         return param_args
 
-    def make_data_fields_base(self, name, namedtuple_args, types, body_types, paramdefs, generic_args, data_ln, starred_arg=None, starred_typedef=None, new_return_type=None, data_ops=False):
+    def make_data_fields_base(self, name, namedtuple_args, types, body_types, paramdefs, generic_args, data_ln, starred_arg=None, starred_typedefs=(None, None), new_return_type=None, data_ops=False):
         """Define a class with the given fields for a data type that is generic or has a starred field to inherit from,
-        where body_types are their types in the body of a class (see type_in_data_body), data_ln is the line number
+        where body_types are their types in the body of a class (see type_in_data_body), starred_typedefs is as for
+        make_data_fields_class, data_ln is the line number
         that the data type's generated code goes with, new_return_type is what type checkers should see the data
         type's constructor return (see data_new_return_type), and data_ops is whether type checkers should see it
         get its operators from _coconut.data_ops first (see make_datadef).
@@ -11161,7 +11263,8 @@ if not TYPE_CHECKING:
             set_name_stmt += base_name + ".__annotations__ = _coconut.dict.fromkeys(" + base_name + "._fields, _coconut.typing.Any)\n"
 
         def get_type_checking_def(for_mypy=False):
-            return self.make_data_fields_class(class_name, generic, namedtuple_args, field_types, data_ln, starred_arg, starred_typedef, new_return_type, data_ops, for_mypy)
+            header_types = [types.get(i, "_coconut.typing.Any") for i in range(len(namedtuple_args))]
+            return self.make_data_fields_class(class_name, generic, namedtuple_args, header_types, field_types, data_ln, starred_arg, starred_typedefs, new_return_type, data_ops, for_mypy)
         type_checking_def = get_type_checking_def()
         if self.use_mypy_types:
             if starred_arg is None and self.target_info >= (3, 6):
@@ -11251,13 +11354,16 @@ if not TYPE_CHECKING:
         which, as for a NamedTuple made by calling it, shouldn't see a field that replaces one of tuple's methods as an error."""
         return " " + self.type_ignore_comment() if argname in ("count", "index") else ""
 
-    def make_data_fields_class(self, class_name, generic, namedtuple_args, field_types, data_ln, starred_arg=None, starred_typedef=None, new_return_type=None, data_ops=False, for_mypy=False):
+    def make_data_fields_class(self, class_name, generic, namedtuple_args, header_types, field_types, data_ln, starred_arg=None, starred_typedefs=(None, None), new_return_type=None, data_ops=False, for_mypy=False):
         """Define the class that type checkers (or just MyPy, if for_mypy) see the fields of a data type as coming from where
         they can't be shown a NamedTuple: a tuple of the fields' types whose constructor and attributes are the fields
         (everything else that a NamedTuple has comes from _coconut.data_fields, which only exists for type checkers), which
         gets its operators from _coconut.data_ops first if data_ops (see make_datadef).
 
         A starred field, which is always the last one, is the tuple of all the elements after the other fields.
+
+        header_types are the types of the fields in the header of a class, and field_types what they are in its body (see
+        type_in_data_body), as are the first and second of starred_typedefs for the type of the elements of the starred field.
 
         Only for code that only type checkers see, so the fields' types are always wrapped in strings (as they have
         to be in the base class to refer to anything defined later, including the data type itself)."""
@@ -11269,13 +11375,13 @@ if not TYPE_CHECKING:
         use_annotations = self.target.startswith("3")
         if starred_arg is None:
             num_base_args = len(namedtuple_args)
-            tuple_types = [always_wrap(field_type, duplicate=False) for field_type in field_types]
+            tuple_types = [always_wrap(field_type, duplicate=False) for field_type in header_types]
             new_arg_types = field_types
         else:
             num_base_args = len(namedtuple_args) - 1
-            starred_typedef = starred_typedef or "_coconut.typing.Any"
-            tuple_types = [always_wrap(field_type, duplicate=False) for field_type in field_types[:-1]]
-            starred_type = always_wrap(starred_typedef, duplicate=False)
+            starred_header_typedef, starred_typedef = (typedef or "_coconut.typing.Any" for typedef in starred_typedefs)
+            tuple_types = [always_wrap(field_type, duplicate=False) for field_type in header_types[:-1]]
+            starred_type = always_wrap(starred_header_typedef, duplicate=False)
             if not tuple_types:
                 tuple_types = [starred_type, "..."]
             elif for_mypy:
@@ -11290,6 +11396,9 @@ if not TYPE_CHECKING:
             new_args = ", ".join(argname + ": " + always_wrap(arg_type) for argname, arg_type in zip(new_arg_names, new_arg_types))
         else:
             new_args = self.join_data_new_args(list(zip(new_arg_names, new_arg_types)), data_ln, duplicate=True)
+        new_def_line = "def __new__(" + new_cls + ", " + new_args + ")" + self.data_new_sig_end(new_return_type)
+        if for_mypy:
+            new_def_line = self.ignore_untyped_def(new_def_line, new_return_type)
         out = [
             "class ", class_name, "(", ("_coconut.data_ops, " if data_ops else ""), "_coconut.typing.Tuple[", ", ".join(tuple_types), "], _coconut.data_fields", (", " + generic if generic else ""), "):\n",
             openindent,
@@ -11299,7 +11408,7 @@ if not TYPE_CHECKING:
             #  when they get the type of a field wrong, as some do for recursive types that another module uses first,
             #  nor when the constructor returns the data type, which is a subclass that type checkers don't let
             #  this class's instances be)
-            "def __new__(", new_cls, ", ", new_args, ")", self.data_new_sig_end(new_return_type), "\n",
+            new_def_line, "\n",
             openindent,
             "return _coconut.tuple.__new__(" + new_cls + ")" if new_return_type is None else "raise _coconut.NotImplementedError()",
             "\n", closeindent,
@@ -11933,6 +12042,16 @@ if not TYPE_CHECKING:
                 endpoint=warn_endpoint,
             )
 
+    def ignore_untyped_def(self, method_def, return_type=None):
+        """Have MyPy ignore that the given definition of one of a data type's methods doesn't say what it returns (unless it does,
+        in which case that's return_type), which its --strict would report.
+
+        The methods are untyped since type checkers would hold uses of them, and overrides, to any types they had, and, for a
+        __new__, so that calling a subclass of the data type returns the subclass."""
+        if return_type is None and self.use_mypy_types and method_def.startswith("def "):
+            return self.add_comment_to_first_line(method_def, " type: ignore[no-untyped-def, unused-ignore]")
+        return method_def
+
     def data_star_methods(self, shared_overrides, starred_arg, repr_def, *runtime_defs):
         """Get the template for the methods of a data type with a starred field, leaving out those that
         the with: block of its union replaces (according to shared_overrides).
@@ -11940,7 +12059,7 @@ if not TYPE_CHECKING:
         runtime_defs are (name, definition) for the methods that are only for runtime."""
         out = '_coconut_data_star_field = "' + starred_arg + '"\n'
         if not shared_overrides("__repr__"):
-            out += handle_indentation(repr_def, add_newline=True)
+            out += self.ignore_untyped_def(handle_indentation(repr_def, add_newline=True))
         runtime_code = "\n".join(method_def for method_name, method_def in runtime_defs if not shared_overrides(method_name))
         if runtime_code:
             out += "if not TYPE_CHECKING:\n" + handle_indentation(runtime_code, add_newline=True, extra_indent=1)
@@ -11964,6 +12083,7 @@ if not TYPE_CHECKING:
         if field_names is None:
             field_names = match_args
         data_name = name
+        cls_context = self.current_parsing_context("class") if variant_of is None else variant_of[3]
 
         # a data type is the tuple of its fields, so one whose body (or whose union's with: block) defines some of
         #  tuple's methods but not the others that go with them warns, since the others still use its fields (as for an
@@ -12017,6 +12137,14 @@ if not TYPE_CHECKING:
         # (the class that a data type gets its fields from has their types too, but only the class that a type annotation is in has
         #  it in its __annotations__, which is where other libraries look for it)
         own_methods = self.data_field_annotations(field_names, field_types)
+        # (inside of a function or class, though, that class has them in strings with names that nothing outside of it can see)
+        if (self.parsing_context["func"] or cls_context["name_prefix"]) and any(
+            strwrapper in field_type if self.no_wrap else not all_builtins.issuperset(
+                name for name in self.type_name_regex.findall(field_type) if name != "_coconut"
+            )
+            for field_type in field_types if field_type
+        ):
+            own_methods.append("_coconut_data_hide_base_types = _coconut.data_hide_base_types()")
         # (namedtuple's _make, _replace, and _asdict go through its __len__ and __iter__, which it can define, as does its
         #  __repr__ on PyPy 2, so it gets ones that use the tuple of its fields, as everything else that's about its fields
         #  does; data types with a starred field already have their own)
@@ -12122,7 +12250,7 @@ __slots__ = ()
             ("__hash__", "def __hash__(self):\n    return _coconut.tuple.__hash__(self) ^ _coconut.hash(self.__class__)"),
         ]:
             if not self.data_body_overrides(body_code, shared_code, method_name):
-                all_extra_stmts += handle_indentation(method_def, add_newline=True)
+                all_extra_stmts += self.ignore_untyped_def(handle_indentation(method_def, add_newline=True))
             elif method_name == "__hash__" and self.shared_stmts_override(body_code, shared_code, "__hash__") and not self.shared_stmts_override(body_code, shared_code, "__eq__"):
                 # (a class with an __eq__ but no __hash__ of its own is unhashable, so a variant with an __eq__ (ours or its
                 #  body's) needs a __hash__ that gets the one that the with: block defines, as if its body had it)
@@ -12144,7 +12272,7 @@ __slots__ = ()
             )
         # backport Python 3.14's lazy annotations (as in lazy_annotate_class_body)
         lazy_annotate_call = self.lazy_annotate_class_call(
-            self.current_parsing_context("class") if variant_of is None else variant_of[3],
+            cls_context,
             always=any(field_types),
             closure_names=self.annotation_closure_names(typedef for typedef in field_types if typedef) if self.parsing_context["func"] else (),
             data_fields=field_names,
@@ -12157,20 +12285,21 @@ __slots__ = ()
 
         # manage docstring
         rest = None
+        start_comments = self.block_start_comments(original, self.get_data_loc(original, loc, decorators))
         if "simple" in stmts and len(stmts) == 1:
             out += [all_extra_stmts]
             rest = stmts[0]
         elif "docstring" in stmts and len(stmts) == 1:
             # (the generated statements go back to the data line, so the docstring's last line comes after them again)
-            out += [stmts[0], all_extra_stmts, self.wrap_line_number(self.last_ln_in(stmts[0], data_ln)), "\n"]
+            out += [start_comments, stmts[0], all_extra_stmts, self.wrap_line_number(self.last_ln_in(stmts[0], data_ln)), "\n"]
         elif "complex" in stmts and len(stmts) == 2:
             stmts_loc, body = stmts
             out += [all_extra_stmts]
-            # the newline before the body is suppressed, so its first line needs its line number
-            rest = self.mark_start_with_ln("".join(body), lineno(int(stmts_loc), original))
+            # the newline before the body is suppressed, so its first line needs its line number (which any comments before it give it)
+            rest = start_comments + "".join(body) if start_comments else self.mark_start_with_ln("".join(body), lineno(int(stmts_loc), original))
         elif "complex" in stmts and len(stmts) == 3:
             docstring, stmts_loc, body = stmts
-            out += [docstring, all_extra_stmts]
+            out += [start_comments, docstring, all_extra_stmts]
             rest = self.mark_start_with_ln("".join(body), lineno(int(stmts_loc), original))
         elif "empty" in stmts and len(stmts) == 1:
             out += [all_extra_stmts.rstrip(), stmts[0]]
@@ -13228,19 +13357,34 @@ if TYPE_CHECKING:
             value += ", " + match_to_kwargs_var
         return self.pattern_error(original, loc, value, check_var, function_match_error_var, is_def=True)
 
-    def block_stmts_handle(self, original, loc, tokens):
-        """Put back the lines with just comments or nothing on them that an indented block starts with, since they go with the
-        newline after its header, which the grammar leaves out (so that they keep their comments, and what comes after them
-        its line number)."""
+    def blank_lines_before(self, original, loc, need_comment=False):
+        """Get the lines, with their line numbers, with just comments or nothing on them that come right before the line at loc
+        (with need_comment, only if there's a comment on any of them)."""
         ln = first_ln = lineno(loc, original)
-        line_start = original.rfind("\n", 0, loc) + 1
+        end = line_start = original.rfind("\n", 0, loc) + 1
         while line_start:
             prev_line_start = original.rfind("\n", 0, line_start - 1) + 1
             if original[prev_line_start:line_start].strip().partition("#")[0]:
                 break
             line_start = prev_line_start
             first_ln -= 1
-        return "".join([self.wrap_line_number(blank_ln) + "\n" for blank_ln in range(first_ln, ln)] + list(tokens))
+        if need_comment and "#" not in original[line_start:end]:
+            return ""
+        return "".join(self.wrap_line_number(blank_ln) + "\n" for blank_ln in range(first_ln, ln))
+
+    block_start_regex = lazy_compile_regex(r"(?:[^\S\n]*(?:#[^\n]*)?\n)+" + openindent)
+
+    def block_start_comments(self, original, header_loc):
+        """Get the lines that the indented block after the line at header_loc (if there is one) starts with before its first
+        line of code, if any of them are comments (see block_stmts_handle)."""
+        start_match = self.block_start_regex.match(original, original.find("\n", header_loc) + 1)
+        return self.blank_lines_before(original, start_match.end(), need_comment=True) if start_match else ""
+
+    def block_stmts_handle(self, original, loc, tokens):
+        """Put back the lines with just comments or nothing on them that an indented block starts with, since they go with the
+        newline after its header, which the grammar leaves out (so that they keep their comments, and what comes after them
+        its line number). In a match expression's case, there might not be any statements, just the case's result."""
+        return self.blank_lines_before(original, loc, need_comment=not tokens) + "".join(tokens)
 
     def full_match_handle(self, original, loc, tokens):
         """Process match blocks (or destructuring statements, whose stmts are None)."""
@@ -13921,6 +14065,9 @@ if TYPE_CHECKING:
                     self.mark_lines_with_ln(code, lineno(int(case_loc), original))
                     for code in case_code.split(body_placeholder + "\n")
                 )
+                if not all_case_code:
+                    # (what comes before the later cases goes with the case before them)
+                    before_body = self.blank_lines_before(original, int(case_loc), need_comment=True) + before_body
                 all_case_code.append(before_body + body + after_body)
             elif "type" in case_toks:
                 typed_params, typed_ret = case_toks
@@ -16250,11 +16397,13 @@ if TYPE_CHECKING:
                 #  see the assignment that the type comment needs
                 out = self.type_checking_declaration(name, typedef)
             if evaluated:
+                # (type checkers would see __annotations__ as possibly unbound, or as a member of a Protocol without a type)
                 out += "\n" + handle_indentation(
                     '''
-if "__annotations__" not in _coconut.locals():
-    __annotations__ = {{}}
-__annotations__["{name}"] = {annotation}
+if not TYPE_CHECKING:
+    if "__annotations__" not in _coconut.locals():
+        __annotations__ = {{}}
+    __annotations__["{name}"] = {annotation}
                     ''',
                 ).format(
                     name=name,
@@ -16914,6 +17063,7 @@ __annotations__["{name}"] = {annotation}
             )
         return (
             match_var + " = " + assignable_namedexpr(item) + "\n"
+            + self.block_start_comments(original, kwd_loc)
             + self.match_cases_code(
                 original, loc, item, match_var, check_var, cases, exhaustiveness_code,
                 default, "" if default is None else "if " + check_var + " is False" + default,
@@ -17066,7 +17216,7 @@ __annotations__["{name}"] = {annotation}
             # (the error comes after the match expression, but should point to its first line)
             default = "raise"
             default_code = self.pattern_error(original, loc, match_var, None if returns else check_var, ln_marker=self.wrap_loc(original, loc), is_match_expr=True)
-        out = first_line + self.match_cases_code(
+        out = first_line + self.block_start_comments(original, loc) + self.match_cases_code(
             original, loc, item, match_var, check_var, cases, exhaustiveness_code,
             default, default_code,
             irrefutable_case, bound_names, where_names,

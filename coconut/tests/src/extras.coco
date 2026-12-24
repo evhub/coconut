@@ -1112,6 +1112,13 @@ duplicate data field 'x' (line 1)
         ("x = y ?: 0", "use '??' instead of '?:' (as in 'x ?? default', which is 'default' when 'x' is None, or 'x or default' for when 'x' is falsy)"),
     ):
         assert_raises(-> parse_with_state(bad_code), CoconutSyntaxError, err_has=expected_msg)
+    # (these only parse in a type annotation)
+    for bad_code, expected_msg in (
+        ('A = TypedDict("A", {"x": Req[int[]?], "y": int})', "a type outside of a type annotation needs 'type' before it ('type int[]?')"),
+        ("y = f(x$[]?, 1)", "a type outside of a type annotation needs 'type' before it ('type x$[]?')"),
+        ("y = f(1, ?, x[])", "'?' can only be a placeholder in partial application"),
+    ):
+        assert_raises(-> parse_with_state(bad_code), CoconutParseError, err_has=expected_msg)
     # (a None-aware pipe or composition, or a '?' and a ':' on different lines, isn't a C-style conditional,
     #  and the '?' of a None-aware operator isn't a misplaced '?')
     for bad_code in (
@@ -5381,11 +5388,12 @@ class Pair(_coconut_data_fields_Pair[_coconut_typevar_A_0, _coconut_typevar_B_0]
     assert "def __new__(_cls, cls: '_coconut_typevar_T_0', count: 'int', index: '_coconut.typing.Any'):\n            return _coconut.tuple.__new__(_cls)\n" in py35_odd_data, py35_odd_data
     assert "def count(self) -> 'int':  # type: ignore\n            raise _coconut.NotImplementedError()\n" in py35_odd_data, py35_odd_data
     # the class that only type checkers see always has its types in strings, as it needs them to be to refer to the data type itself
+    #  (as does the one used at runtime, but only for the types that do that)
     setup(line_numbers=False, target="3.5", no_wrap=True)
     no_wrap_rec_data = parse("data Rec[T](x: T, rest: Rec[T] | None)\n", "lenient")
     assert "class _coconut_data_fields_Rec(_coconut.typing.Tuple['_coconut_typevar_T_0', '_coconut.typing.Union[Rec[_coconut_typevar_T_0], None]'], _coconut.data_fields, _coconut.typing.Generic[_coconut_typevar_T_0]):" in no_wrap_rec_data, no_wrap_rec_data
     assert "def rest(self) -> '_coconut.typing.Union[Rec[_coconut_typevar_T_0], None]':" in no_wrap_rec_data, no_wrap_rec_data
-    assert """class _coconut_data_fields_Rec(_coconut.NamedTuple("Rec", [("x", _coconut_typevar_T_0), ("rest", _coconut.typing.Union[Rec[_coconut_typevar_T_0], None])]), _coconut.typing.Generic[_coconut_typevar_T_0]):""" in no_wrap_rec_data, no_wrap_rec_data
+    assert """class _coconut_data_fields_Rec(_coconut.NamedTuple("Rec", [("x", _coconut_typevar_T_0), ("rest", '_coconut.typing.Union[Rec[_coconut_typevar_T_0], None]')]), _coconut.typing.Generic[_coconut_typevar_T_0]):""" in no_wrap_rec_data, no_wrap_rec_data
     # the same goes for every other target, with native type parameters from 3.12, where the class used at runtime
     #  is a NamedTuple class
     setup(line_numbers=False, target="3.8")
@@ -5691,16 +5699,19 @@ match a.b:
     #  (which MyPy still does, so it's told to ignore that, unless there's something else that they could really not match)
     setup(line_numbers=False, target="3.12", use_mypy_types=True)
     ignore_override = "# type: ignore[override, unused-ignore]"
+    #  (nor does it need to say that the methods that the data type gets don't have types, which its --strict would)
+    ignore_untyped = "# type: ignore[no-untyped-def, unused-ignore]"
     data_with_mul = parse("data P(x: int):\n    def __mul__(self, other: P) -> int = 1\n    __rmul__ = __mul__\n    def __sub__(self, other: P) -> int = 1\n    def f(self) =\n        def __add__(x) = x\n        __add__(1)\n", "lenient")
     assert f"    def __mul__(self, other: P) -> int:  {ignore_override}\n" in data_with_mul, data_with_mul
-    assert "    __rmul__ = __mul__  # type: ignore[assignment, unused-ignore]\n" in data_with_mul and data_with_mul.count("type: ignore[") == 2, data_with_mul
+    assert "    __rmul__ = __mul__  # type: ignore[assignment, unused-ignore]\n" in data_with_mul and data_with_mul.count("type: ignore[") - data_with_mul.count(ignore_untyped) == 2, data_with_mul
+    assert f"    def __hash__(self):  {ignore_untyped}\n" in data_with_mul and f"    def __add__(self, other): return _coconut.NotImplemented  {ignore_untyped}\n" in data_with_mul, data_with_mul
     for data_overload_src in ("case def __add__:\n        type(self, x: int) -> int\n        type(self, x: str) -> str\n        case(self, x) = x", "@overload\n    def __add__(self, x: int) -> int: ..."):
         data_with_overload = parse(f"data P(x: int):\n    {data_overload_src}\n", "lenient")
         assert re.search(rf"\n +@\S*overload  {re.escape(ignore_override)}\n +def __add__\(self, x: int\) -> int:  {re.escape(ignore_override)}\n", data_with_overload), data_with_overload
     data_with_shared_mul = parse("union U:\n    data P(x)\n    data Q(x):\n        def __mul__(self, other: U) -> int = 1\n    with:\n        def __mul__(self, other: P) -> int = 1\n", "lenient")
     assert ignore_override not in data_with_shared_mul, data_with_shared_mul
     assert data_with_shared_mul.count("if TYPE_CHECKING: __mul__ = _coconut_union_U.__mul__  # type: ignore[assignment, unused-ignore]\n") == 1, data_with_shared_mul
-    assert "type: ignore[" not in parse("data P(x: int) from Base:\n    def __mul__(self, other: P) -> int = 1\n", "lenient")
+    assert "type: ignore[" not in parse("data P(x: int) from Base:\n    def __mul__(self, other: P) -> int = 1\n", "lenient").replace(ignore_untyped, "")
     #  (a comment that's already there gets merged into that one, since type checkers only read the first one on a line)
     for own_ignore, merged_ignore in (
         ("type: ignore", "type: ignore"),
@@ -5802,7 +5813,7 @@ class U(_coconut_data_fields_U, _coconut.typing.Generic[_coconut_typevar_A_0]):
     if _coconut.MYPY:
         class _coconut_data_fields_G(_coconut.typing.Tuple[_coconut.typing.Union['int', '_coconut_typevar_A_0'], ...], _coconut.data_fields, _coconut.typing.Generic[_coconut_typevar_A_0]):  # pyright: ignore[reportRedeclaration]
             __match_args__ = ('a',)
-            def __new__(cls, a: 'int', *rest: '_coconut_typevar_A_0'):
+            def __new__(cls, a: 'int', *rest: '_coconut_typevar_A_0'):  # type: ignore[no-untyped-def, unused-ignore]
 """ in mypy_starred_data, mypy_starred_data
     setup(line_numbers=False, target="3.8")
     plain_starred_data = parse("data G[A](a: int, *rest: A)", "lenient")
@@ -9467,12 +9478,21 @@ def test_nested_parses() -> bool:
         "f(@ for a in b)",
         "(|@ for a in b|)",
         "f(a, *[(@) for a in b])",
+        "(@ for a in b)",
+        "{@: a for a in b}",
+        "f{@: a for a in b}",
+        "{lambda: @ for a in b}",
+        "(.m(@) for a in b)",
+        "((def (a) -> @) for a in b)",
         # statement lambdas, whose bodies could start with the target or pattern of an assignment
         "f(def (a) => [@ for b in c])",
         "f(def (a) -> (b -> @))",
         "f(def (a) => b = 1; (c => @))",
         "f(def (a) -> [b] = (c -> @); b)",
         "f(def (a) -> int => @)",
+        # statement lambdas in the type annotations of others
+        "(def (a: @) -> a)",
+        "(def (a: (@ for a in b)) -> a)",
         # brackets that aren't comprehensions, but which are in one
         "([(@)])",
         "f(@)",
@@ -10467,6 +10487,8 @@ def test_line_numbers() -> bool:
         ("sys", "case def f:\n    case(1) =\n        # c\n        from a import b, c\n        b\n", {"from a import b": 4, "from a import c": 4, "return b": 5}),
         ("sys", "x = match z:\n    case 1 =\n\n        from a import b, c\n        b\n", {"from a import b": 4, "from a import c": 4}),
         ("sys", "x = z where:\n    # c\n    from a import b, c\ny = 1\n", {"from a import b": 3, "from a import c": 3, "x = ": 1, "y = 1": 4}),
+        ("sys", "data A(x):\n    # c\n    from a import b, c\ny = 1\n", {"class A": 1, "from a import b": 3, "from a import c": 3, "y = 1": 4}),
+        ("sys", "union U:\n    # c\n\n    data A(x)\n    with:\n        # c\n        from a import b, c\ny = 1\n", {"class _coconut_union_U": 1, "from a import b": 7, "from a import c": 7, "class A": 4, "y = 1": 8}),
         # what goes at the end of a class, whose last line can be in a where block
         ("3.13", "class A:\n    y: int = 1\n    def f(self) = x where:\n        x = self.x\n\ndef g() = 1\n", {"return _coconut_where_x": 3, "if not TYPE_CHECKING: _coconut_lazy": 4, "def g": 6}),
         # the parameters of functions with type comments, which are on lines of their own
@@ -10483,6 +10505,37 @@ def test_line_numbers() -> bool:
     setup(target="sys")
     out = parse("def f(x):\n    if x: pass\n    elif x matches (.append(-> 1)) -> None: pass\n    return g(x)\n", "lenient")
     assert "return _coconut_tail_call_of(g)(x)" in out, out
+
+    # the comments that a block starts with are kept, once, each before the same code as in the source
+    for source, code_after in (
+        ("match z:\n    # c1\n    case 1:  # c2\n\n        # c3\n        f()\n", {1: "_coconut_case_match_check_0 = False", 2: "_coconut_case_match_check_0 = False", 3: "f()"}),
+        ("x = match z:\n    # c1\n    case 1 = 2\n    # c2\n    case 2 =\n        # c3\n        5\n", {1: "_coconut_case_match_check_0 = False", 2: "else:", 3: "x = 5"}),
+        ("case def f:\n    # c1\n\n    # c2\n    case(1) = 1\n", {1: "_coconut_match_check_0 = False", 2: "if not _coconut_match_check_0"}),
+        ("case def f:\n    type(x: int) -> int\n    # c1\n    case(1) =\n        # c2\n        1\n", {1: "if not _coconut_match_check_0", 2: "return 1"}),
+        ("data A(x):  # c1\n    # c2\n\n    # c3\n    y = 1  # c4\n", {1: "class A", 2: "y = 1", 3: "y = 1", 4: "y = 1"}),
+        ("data A(x):  # c1\n    # c2\n    pass\n", {2: "pass"}),
+        ("data A(\n    x: int,\n):\n    # c1\n    \"\"\"doc\"\"\"\n    # c2\n\ny = 1", {1: '"""doc"""', 2: "__slots__"}),
+        ("data A(x):\n    # c1\n    \"\"\"doc\"\"\"\n    # c2\n    y = 1\n", {1: '"""doc"""', 2: "__slots__"}),
+        ("data A(x): y = 1\n# c1\nz = 1\n", {1: "z = 1"}),
+        (
+            "union U:  # c1\n    # c2\n    @dec\n    # c3\n    data A(x)  # c4\n    # c5\n    class B:\n        # c6\n        y = 1\n"
+            + "    with:  # c7\n        # c8\n\n        # c9\n        z = 1\n",
+            {1: "class _coconut_union_U", 2: "@dec", 3: "class A", 4: "class A", 5: "class B", 6: "y = 1", 7: "z = 1", 8: "z = 1", 9: "z = 1"},
+        ),
+        ("union U:\n    # c1\n    \"\"\"doc\"\"\"\n    # c2\n    data A\n    with: z = 1  # c3\n", {1: '"""doc"""', 2: "__slots__", 3: "z = 1"}),
+        ("union U:\n    union V:\n        # c1\n        data A(x)\n    data B\n", {1: "class A"}),
+    ):
+        setup(line_numbers=False, target="sys")
+        out = parse(source, "lenient") + "\n"
+        for n, code in code_after.items():
+            comment = "# c{n}".format(n=n)
+            assert out.count(comment + "\n") >= 1, (source, comment, out)
+            before, after = out.split(comment + "\n", 1)
+            comment_line = before.rsplit("\n", 1)[-1]
+            if not comment_line.strip():
+                assert comment + "\n" not in after, (source, comment, out)
+                comment_line = next(line for line in after.splitlines() if line.strip() and not line.strip().startswith("#"))
+            assert comment_line.strip().startswith(code), (source, comment, out)
     return True
 
 
@@ -10645,7 +10698,7 @@ def test_typecheck_messages() -> bool:
     compiled_lines = ["    _coconut_case_match_check_0 = False  # type: _coconut.bool  #1", "    y = 1  # type: int  #2"]
     assert [is_internal_note(unchecked_note, compiled_lines, i) for i in range(3)] == [True, False, False]
     assert not is_internal_note("Incompatible types in assignment", compiled_lines, 0)
-    for own_ignore, is_own in (("misc", True), ("override, unused-ignore", True), ("override", False), ("arg-type, misc", False)):
+    for own_ignore, is_own in (("misc", True), ("override, unused-ignore", True), ("no-untyped-def, unused-ignore", True), ("override", False), ("no-untyped-def", False), ("arg-type, misc", False)):
         ignore_note = f'Error code "arg-type" not covered by "type: ignore[{own_ignore}]" comment'
         for ignore_line, on_method in (("    def f(self: U) -> int:  #1", True), ("    @overload  #1", True), ("    y = f(1)  #1", False)):
             assert is_internal_note(ignore_note, [ignore_line], 0) is (is_own and on_method), (own_ignore, ignore_line)
@@ -11363,6 +11416,95 @@ def make():
             if not in_body_no_wrap:
                 assert LocalA.D.__annotations__["z"] is LocalA.Z, in_body_target
                 assert LocalA.S.__annotations__ == {"z": LocalA.Z, "zs": typing.Tuple[LocalA.Z, ...]}, in_body_target
+        #  (including what it only defines after them, and private names, and also for typing.get_type_hints)
+        for later_target in (None, "3.7", "sys"):
+            setup(line_numbers=False, target=later_target)
+            later_in_body_vars: dict = {"__name__": "later_in_body_mod"}
+            exec(compile(parse("""
+class A:
+    data D(z: Z, d: D, p: __P, q: Q, r: R, s: S, t: T, o: OD, n: int = 0)
+    data __S(z: Z, *ps: __P)
+    union U:
+        data V(z: Z, w: W)
+        union X:
+            data W(v: V)
+    class Z:
+        class Hidden
+    class __P:
+        data In(p: Later, h: Hidden)
+        class Later
+    Q = R = int
+    S: type = str
+    from collections import (
+        deque,  # comment
+        OrderedDict as OD,
+    )
+    type T = int
+    data G[T](z: Z2, t: T, g: G[T])
+    class Z2
+class Hidden
+def make():
+    class Local
+    data D(x: Local, d: D, l: Later)
+    class Later
+    class A:
+        data E(x: Local, e: E, z: Z)
+        class Z
+    return D, A.E, Local, Later, A.Z
+            """, "exec"), "<later_in_body>", "exec", dont_inherit=True), later_in_body_vars)
+            A = later_in_body_vars["A"]
+            P = getattr(A, "_A__P")
+            D, E, Local, Later, LocalZ = later_in_body_vars["make"]()
+            for cls, expected in (
+                (A.D, {"z": A.Z, "d": A.D, "p": P, "q": int, "r": int, "s": str, "t": A.T, "o": A.OD, "n": int}),
+                (getattr(A, "_A__S"), {"z": A.Z, "ps": typing.Tuple[P, ...]}),
+                (A.G, {"z": A.Z2, "t": A.G.__parameters__[0], "g": A.G[A.G.__parameters__[0]]}),
+                (A.V, {"z": A.Z, "w": A.W}),
+                (A.W, {"v": A.V}),
+                (P.In, {"p": P.Later, "h": later_in_body_vars["Hidden"]}),
+                (D, {"x": Local, "d": D, "l": Later}),
+                (E, {"x": Local, "e": E, "z": LocalZ}),
+            ):
+                assert dict(cls.__annotations__) == expected, (later_target, cls, cls.__annotations__)
+                assert typing.get_type_hints(cls) == expected, (later_target, cls, typing.get_type_hints(cls))
+        # with --no-wrap, field types that use the data type that they're in or a later variant of its union, which don't exist yet,
+        #  are strings below Python 3.14, where the other types are evaluated right away
+        for eager_target in (None, "3.7", "3.12", "sys"):
+            if eager_target == "3.12" and sys.version_info < (3, 12):
+                continue
+            setup(line_numbers=False, target=eager_target, no_wrap=True)
+            eager_vars: dict = {"__name__": "eager_mod"}
+            eager_code = parse("""
+data Node(val: int, next: Node?, *nodes: Node)
+data Gen[T](x: T, next: Gen[T]?)
+union Tree:
+    data Leaf(fork: Fork?, up: Tree)
+    union Inner:
+        data Fork(left: Leaf, inner: Inner, last: (Last; int))
+    data Last(*trees: Tree)
+class A:
+    data Nested(val: int, next: Nested?)
+def make():
+    data Local(val: int, next: Local?)
+    return Local
+Local = make()
+            """, "exec")
+            exec(compile(eager_code, "<eager>", "exec", dont_inherit=True), eager_vars)
+            Node, Gen, Tree, Leaf, Inner, Fork, Last, A, Local = [eager_vars[name] for name in "Node Gen Tree Leaf Inner Fork Last A Local".split()]
+            Nested = A.Nested
+            T = Gen.__parameters__[0]
+            hints = typing.get_type_hints$(?, eager_vars)
+            assert hints(Node) == {"val": int, "next": typing.Optional[Node], "nodes": typing.Tuple[Node, ...]}, (eager_target, hints(Node))
+            # (Python 3.12.3 and earlier 3.12s don't look type parameters up in the class)
+            gen_hints = typing.get_type_hints(Gen, eager_vars, {"T": T})
+            assert gen_hints == {"x": T, "next": typing.Optional[Gen[T]]}, (eager_target, gen_hints)
+            assert hints(Leaf) == {"fork": typing.Optional[Fork], "up": Tree}, (eager_target, hints(Leaf))
+            assert hints(Fork) == {"left": Leaf, "inner": Inner, "last": typing.Tuple[Last, int]}, (eager_target, hints(Fork))
+            assert hints(Last) == {"trees": typing.Tuple[Tree, ...]}, (eager_target, hints(Last))
+            assert hints(Nested) == {"val": int, "next": typing.Optional[Nested]}, (eager_target, hints(Nested))
+            assert Leaf.__annotations__["up"] is Tree and Fork.__annotations__["left"] is Leaf, eager_target
+            assert Local.__annotations__["val"] is int, eager_target
+            assert Node(1, Node(2, None)).next.val == 2 == Local(1, Local(2, None)).next.val, eager_target
     # tail calls after a type that's evaluated later aren't turned into a loop, which would change what the type evaluates to
     setup(line_numbers=False, target="3.12")
     for target in ("3.11", "3.12"):

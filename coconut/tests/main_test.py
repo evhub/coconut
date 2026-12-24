@@ -2371,6 +2371,10 @@ shape_name: str = match type(Circle(1.0)).__name__:
     case "Circle" = 1  # ERR
     case other = other
 unused: int = 1  # type: ignore  # ERR
+class UnneededIgnores:
+    field: int = 1  # type: ignore  # ERR
+    def method(self, x: int) -> int = x  # type: ignore  # ERR
+data UnneededIgnore(x: int)  # type: ignore  # ERR
 '''
 # (none of the names that compiled pattern-matching code defines for itself should ever be possibly unbound, which Pyright
 #  reports by default, even though Coconut's own Pyright configuration doesn't, since names in a user's code can be)
@@ -2753,6 +2757,11 @@ class HasAll(Protocol):
         type(self, x: str) -> str
         case(self, int(x)) = str(x)
         case(self, str(x)) = x
+    def stub(self, x: int) -> int: ...
+    @property
+    def stub_prop(self) -> str:
+        """Doc."""
+        ...
 class ImplementsAll:
     is_int: bool
     ints: List[int]
@@ -2771,6 +2780,9 @@ class ImplementsAll:
         type(self, x: int) -> str
         type(self, x: str) -> str
         case(self, x) = str(x)
+    def stub(self, x: int) -> int = x
+    @property
+    def stub_prop(self) -> str = "a"
 class NoTotal(ImplementsAll):
     total: str  # type: ignore
 has_all: HasAll = ImplementsAll()
@@ -2800,6 +2812,36 @@ def f(xs: List[int], it: Iterator[str], ds: List[Dict[str, int]]) -> None:
     assert_type({**d for d in ds}, Dict[str, int])
 """
 
+# (nothing that Coconut generates for a data type is an error for MyPy's --strict)
+strict_data_snip = '''
+data Plain(x: int, y: str = "a")
+data Generic[T](x: T)
+data Starred(x: int, *xs: int)
+data GenericStarred[T](x: T, *xs: T)
+data Untyped(x, y)
+data Empty()
+class Base: pass
+data FromBase(x: int) from Base
+match data Matched(int(x), str(y))
+union Shape:
+    data Circle(r: int)
+    data Shared(r: int, *rs: int):
+        def __add__(self, other: object) -> int = 1
+    match data MatchedVariant(int(z))
+    class ClassVariant
+    with:
+        def total(self) -> int = 1
+        def __hash__(self) -> int = 1
+        def __repr__(self) -> str = "a"
+class Outer:
+    data Inner(x: int, inner: Inner?)
+class SubPlain(Plain): pass
+sub: SubPlain = SubPlain(1)
+x: int = sub.x + Generic(1).x + Starred(1, 2).xs[0] + GenericStarred(1, 2).x + hash(Plain(1))
+same: bool = Plain(1) == Plain(1, "a") and Plain(1) != Plain(2)
+wrong: str = Plain(1).x  # ERR
+'''
+
 generic_data_snip = '''
 import typing
 data Pair[A, B](x: A, y: B)
@@ -2822,6 +2864,19 @@ data Odd[T](cls: T, count: int, index: str)
 union Tree[A]:
     data Leaf(value: A)
     data Node(left: Tree[A], right: Tree[A])
+    with:
+        def first(self) -> A:
+            match self:
+                case Leaf(value):
+                    return value
+                case Node(left, _):
+                    return left.first()
+        def depth(self, /, start: int = 0, *, step: int = 1) -> int:
+            match self:
+                case Leaf(_):
+                    return start
+                case Node(left, _):
+                    return left.depth(start + step, step=step)
 def tree_sum(t: Tree[int]) -> int:
     match t:
         case Leaf(v):
@@ -2881,6 +2936,9 @@ odd_cls: typing.List[int] = odd.cls
 odd_count: int = odd.count
 odd_index: str = odd.index
 tr: Tree[int] = Node(Leaf(1), Node(Leaf(2), Leaf(3)))
+first: int = tr.first()
+depth: int = tr.depth(1, step=2)
+bad_first: str = tr.first()  # ERR
 total: int = tree_sum(tr) + maybe_get(m1) + maybe_get(m2) + left_or(e1, 0) + left_or(e2, 5)
 bad1: Maybe[int] = Just("a")  # ERR
 bad2: Num[int] = Some("a", "b")  # ERR
@@ -6125,7 +6183,7 @@ print("<success>")
 
                 # (Pyright only reports unneeded ignore comments if configured to, so it's configured to here, with
                 #  a Coconut home of its own; Coconut's generated code has such comments of its own, which aren't
-                #  always needed, but only the one in the Coconut code below should be reported)
+                #  always needed, but only the ones in the Coconut code below should be reported)
                 pyright_home = os.path.join(generated_code_dir, "home")
                 os.mkdir(pyright_home)
                 with open(os.path.join(pyright_home, os.path.basename(pyright_config_file)), "w") as pyright_config:
@@ -6145,9 +6203,11 @@ print("<success>")
                     assert not re.search(r"generated_code_test\.py:[0-9]+:[0-9:]* (?:error|warning):", output), (extra_args, output)
                     return set(int(ln) for ln in re.findall(r"generated_code_test\.coco:([0-9]+): (?:error|warning):", output)), output
 
-                # lines marked "# ERR" should get errors (including the type: ignore that isn't needed, which
-                #  should only be reported once, even though it ends up on every line its source line compiles to)
+                # lines marked "# ERR" should get errors (including the type: ignores that aren't needed, which
+                #  should only be reported once each, even though they end up on every line their source line compiles to,
+                #  including ones that type checkers don't look at)
                 expected_errors = set(i + 1 for i, line in enumerate(generated_code_snip.splitlines()) if "# ERR" in line)
+                num_unneeded = generated_code_snip.count("  # type: ignore  # ERR\n")
 
                 # (the universal target compiles annotations to type comments)
                 for target_args in ([], ["--target", "sys"]):
@@ -6158,7 +6218,7 @@ print("<success>")
                         "--cache-dir", os.path.join(generated_code_dir, ".mypy_cache"),
                     ]))
                     assert mypy_error_lines == expected_errors, (target_args, mypy_error_lines, expected_errors, mypy_output)
-                    assert len(re.findall(r'Unused "type: ignore"\s+comment', mypy_output)) == 1, (target_args, mypy_output)
+                    assert len(re.findall(r'Unused "type: ignore"\s+comment', mypy_output)) == num_unneeded, (target_args, mypy_output)
                     # (which are the errors that it says it found)
                     num_errors = len(re.findall(r"\.coco:[0-9]+: error:", mypy_output))
                     assert "\nFound " + str(num_errors) + " errors in 1 file (checked 1 source file)\n" in mypy_output, (target_args, num_errors, mypy_output)
@@ -6183,7 +6243,7 @@ print("<success>")
 
                 pyright_error_lines, pyright_output = get_error_lines("--target", "sys", "--pyright", env=pyright_env)
                 assert pyright_error_lines == expected_errors, (pyright_error_lines, expected_errors, pyright_output)
-                assert len(re.findall(r'Unnecessary "# type: ignore" comment', pyright_output)) == 1, pyright_output
+                assert len(re.findall(r'Unnecessary "# type: ignore" comment', pyright_output)) == num_unneeded, pyright_output
                 assert "Unnecessary \"# pyright: ignore\"" not in pyright_output, pyright_output
             finally:
                 shutil.rmtree(generated_code_dir)
@@ -6740,9 +6800,6 @@ print("<success>")
                 expected_errors = set(i + 1 for i, line in enumerate(protocol_members_snip.splitlines()) if "# ERR" in line)
                 for target_args in ([], ["--target", "sys"]):
                     for checker_args in (["--pyright"], ["--mypy", "--cache-dir", os.path.join(protocols_dir, ".mypy_cache")]):
-                        # (MyPy doesn't accept a type comment as the type of what the body of a Protocol assigns)
-                        if "--mypy" in checker_args and not target_args:
-                            continue
                         stdout, stderr, retcode = call_output(
                             ["coconut", protocols_coco, "--force", "--no-cache"] + target_args + checker_args,
                             color=False,
@@ -6775,6 +6832,25 @@ print("<success>")
                         assert "unused-ignore" not in output, (target, checker_args, output)
             finally:
                 shutil.rmtree(imported_bases_dir)
+
+        def test_data_mypy_strict(self):
+            strict_data_dir = tempfile.mkdtemp()
+            try:
+                strict_data_coco = os.path.join(strict_data_dir, "strict_data_test.coco")
+                with open(strict_data_coco, "w") as strict_data_file:
+                    strict_data_file.write(strict_data_snip)
+                expected_errors = set(i + 1 for i, line in enumerate(strict_data_snip.splitlines()) if "# ERR" in line)
+                for target_args in ([], ["--target", "3.8"], ["--target", "sys"]):
+                    stdout, stderr, retcode = call_output(
+                        ["coconut", strict_data_coco, "--force", "--no-cache"]
+                        + target_args + ["--mypy", "--strict", "--cache-dir", os.path.join(strict_data_dir, ".mypy_cache")],
+                        color=False,
+                    )
+                    output = "".join(stdout + stderr)
+                    error_lines = set(int(ln) for ln in re.findall(r"strict_data_test\.coco:([0-9]+): error:", output))
+                    assert error_lines == expected_errors, (target_args, error_lines, expected_errors, output)
+            finally:
+                shutil.rmtree(strict_data_dir)
 
         def test_generic_data_type_checks(self):
             generic_data_dir = tempfile.mkdtemp()

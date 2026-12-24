@@ -1792,13 +1792,13 @@ class Command(object):
         """Get the type checker reports of unneeded type: ignore and pyright: ignore comments that are worth showing.
 
         Coconut puts the comments on a line of Coconut code on every line that that line compiles to, so such a
-        comment is only unneeded if every one of those copies is, in which case we show it once. Coconut's generated
-        code also has such comments of its own, which aren't always needed, so reports of comments that aren't on
-        the line of Coconut code (including those in the header) aren't shown.
+        comment is only unneeded if every one of those copies that type checkers look at is, in which case we show it
+        once. Coconut's generated code also has such comments of its own, which aren't always needed, so reports of
+        comments that aren't on the line of Coconut code (including those in the header) aren't shown.
         Takes and returns (compiled path, compiled line index, report) triples, where reports are MyPy's output
         lines or Pyright's diagnostics."""
         from coconut.compiler.util import extract_line_num_from_comment
-        from coconut.typecheck_messages import unused_ignore_comment_regex
+        from coconut.typecheck_messages import get_unchecked_lines, unused_ignore_comment_regex
         shown = []
         groups = []
         reports_for_group = {}
@@ -1828,12 +1828,16 @@ class Command(object):
             if group not in reports_for_group:
                 groups.append((group, comment_regex))
             reports_for_group.setdefault(group, []).append(report)
+        unchecked_lines_cache = {}
         for group, comment_regex in groups:
             compiled_path, coconut_ln, _ = group
             group_reports = reports_for_group[group]
+            compiled_lines = compiled_lines_cache.get(compiled_path, ())
+            if compiled_path not in unchecked_lines_cache:
+                unchecked_lines_cache[compiled_path] = get_unchecked_lines(compiled_lines)
             num_comments = sum(
-                1 for line in compiled_lines_cache.get(compiled_path, ())
-                if extract_line_num_from_comment(line) == coconut_ln and comment_regex.search(line)
+                1 for i, line in enumerate(compiled_lines)
+                if extract_line_num_from_comment(line) == coconut_ln and comment_regex.search(line) and i not in unchecked_lines_cache[compiled_path]
             )
             if len(group_reports) >= num_comments:
                 shown.append(group_reports[0])
