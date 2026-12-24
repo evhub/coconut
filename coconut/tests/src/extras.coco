@@ -10867,7 +10867,7 @@ def test_formatter() -> bool:
                 for i in range(64)
             )
         )
-    for broken in ({5}, {63}, {1, 60}, {30, 33}):
+    for broken in ({5}, {63}, {1, 60}, {30, 33}, {1, 21, 22, 50}, {7, 8, 40, 41, 62}):
         splitter = FakeSplitter(broken)
         assert apply_verified(splitter.code, splitter) == splitter.render(set(range(64)) - broken), broken
     # (each split is first checked on its own, including when it uses custom operators or is a case of a case def)
