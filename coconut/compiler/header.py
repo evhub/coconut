@@ -659,7 +659,7 @@ import cPickle as pickle
             if_ge=r'''
 import pickle
             ''',
-            indent=1,
+            indent=2,
         ),
         lazy_module_import=pycondition(
             (2, 7),

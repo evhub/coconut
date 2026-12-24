@@ -8384,9 +8384,19 @@ assert not imported, imported
                         "import sys\n"
                         "assert 'asyncio' not in sys.modules, 'asyncio was imported on startup'\n"
                         "assert 'multiprocessing' not in sys.modules, 'multiprocessing was imported on startup'\n"
+                        "pickle_was_imported = 'pickle' in sys.modules or 'cPickle' in sys.modules\n"
                         "assert thread_map((.+1), range(3)) |> list == [1, 2, 3]\n"
                         "assert 'multiprocessing' in sys.modules\n"
-                        "print('<success>')\n"
+                        + (
+                            "assert not pickle_was_imported, 'pickle was imported on startup'\n"
+                            "@recursive_generator\n"
+                            "def twice(it) = it :: it\n"
+                            "assert twice([1]) |> list == [1, 1]\n"
+                            "assert twice([1]) is twice([1])\n"
+                            "assert 'pickle' in sys.modules or 'cPickle' in sys.modules\n"
+                            if CPYTHON else ""
+                        )
+                        + "print('<success>')\n"
                     )
                 call_coconut([src_file, "--force"])
                 # -S keeps site from importing anything else
