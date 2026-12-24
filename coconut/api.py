@@ -43,9 +43,11 @@ from coconut.constants import (
     version_tag,
     code_exts,
     coconut_kernel_kwargs,
+    comp_ext,
     default_use_cache_dir,
     coconut_cache_dir,
 )
+from coconut.project_config import project_config_boundaries
 
 # -----------------------------------------------------------------------------------------------------------------------
 # COMMAND:
@@ -252,6 +254,33 @@ use_coconut_tracebacks()
 # -----------------------------------------------------------------------------------------------------------------------
 
 
+_cached_file_loader = None
+
+
+def remove_cache_dir(path):
+    """Get the path that the given path in a cache directory would have without one."""
+    return os.sep.join(name for name in path.split(os.sep) if name != coconut_cache_dir)
+
+
+def _get_cached_file_loader():
+    """Get the loader for modules compiled to a cache directory (which is only made once it's needed, since Python 2 doesn't
+    have what it's a subclass of)."""
+    global _cached_file_loader
+    if _cached_file_loader is None:
+        from importlib.machinery import SourceFileLoader
+
+        class CachedFileLoader(SourceFileLoader, object):
+            """Loads a module compiled to a cache directory, finding the data files of a package next to its source."""
+
+            def get_resource_reader(self, *args):
+                return SourceFileLoader(self.name, remove_cache_dir(self.path)).get_resource_reader(*args)
+
+        if not hasattr(SourceFileLoader, "get_resource_reader"):  # below Python 3.7
+            del CachedFileLoader.get_resource_reader
+        _cached_file_loader = CachedFileLoader
+    return _cached_file_loader
+
+
 class CoconutImporter(object):
     """Finder and loader for compiling Coconut files at import time."""
     ext = code_exts[0]
@@ -326,13 +355,20 @@ class CoconutImporter(object):
         path_tail = os.path.join(*fullname.split("."))
         for path_head in basepaths:
             path = os.path.join(path_head, path_tail)
-            filepath = path + self.ext
-            initpath = os.path.join(path, "__init__" + self.ext)
-            if os.path.exists(filepath):
-                return self.compile(filepath, package=False)
-            if os.path.exists(initpath):
-                return self.compile(path, package=True)
+            for filepath, package in (path + self.ext, False), (os.path.join(path, "__init__" + self.ext), True):
+                if os.path.exists(filepath):
+                    if self.is_installed(filepath):
+                        return None
+                    return self.compile(path if package else filepath, package)
         return None
+
+    def is_installed(self, filepath):
+        """Whether the given Coconut file is part of an installed package that includes the code it was compiled to,
+        which is what importing it should run, since that's what was published (and we might not be able to write there)."""
+        return (
+            any(name in project_config_boundaries for name in os.path.abspath(filepath).split(os.sep))
+            and os.path.exists(os.path.splitext(filepath)[0] + comp_ext)
+        )
 
     def find_module(self, fullname, path=None):
         """Get a loader for a Coconut module if it exists."""
@@ -341,8 +377,7 @@ class CoconutImporter(object):
         if destpath is None or not self.cache_dir:
             return None
         else:
-            from importlib.machinery import SourceFileLoader
-            return SourceFileLoader(fullname, destpath)
+            return _get_cached_file_loader()(fullname, destpath)
 
     def get_spec(self, fullname, path=None):
         """Compile a Coconut module and get a modulespec for it if it exists."""
@@ -351,7 +386,11 @@ class CoconutImporter(object):
             return None
         else:
             from importlib.util import spec_from_loader
-            return spec_from_loader(fullname, loader)
+            spec = spec_from_loader(fullname, loader)
+            if spec.submodule_search_locations is not None:
+                # (a package can also have Python modules in it, which are only next to its source)
+                spec.submodule_search_locations.append(os.path.dirname(remove_cache_dir(loader.path)))
+            return spec
 
     def find_spec(self, fullname, path=None, target=None):
         """Get a modulespec for a Coconut module if it exists."""

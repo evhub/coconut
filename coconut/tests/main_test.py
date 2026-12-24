@@ -8833,6 +8833,39 @@ except SyntaxError as err:
             assert "unrecognized arguments: --not-an-arg" in stderr, stderr
             assert "expected" not in stderr, stderr
 
+    def test_import_hook_packages(self):
+        with using_temp_files({
+            # a package with Python modules and data files next to its Coconut modules
+            "mixed_pkg/__init__.coco": "from mixed_pkg.coco_mod import double_plus_one\nfrom mixed_pkg.sub import x\n__all__ = ['double_plus_one', 'x']\n",
+            "mixed_pkg/coco_mod.coco": "from .py_mod import double\ndouble_plus_one = double ..> (.+1)\n",
+            "mixed_pkg/py_mod.py": "def double(x): return x * 2\n",
+            "mixed_pkg/sub/__init__.coco": "from .py_sub_mod import x\n__all__ = ['x']\n",
+            "mixed_pkg/sub/py_sub_mod.py": "x = 5\n",
+            "mixed_pkg/data/data.txt": "data\n",
+            # an installed package, which should run the code it was installed with
+            "site-packages/installed_pkg/__init__.coco": "x = 'recompiled'\n",
+            "site-packages/installed_pkg/__init__.py": "x = 'installed'\n",
+            "site-packages/uncompiled_pkg/__init__.coco": "x = 'compiled'\n",
+            "try_import.py": """
+import os, sys, pkgutil
+import coconut.api
+sys.path.append(os.path.join(os.getcwd(), "site-packages"))
+import mixed_pkg
+assert mixed_pkg.double_plus_one(2) == mixed_pkg.x == 5
+assert os.path.dirname(mixed_pkg.__file__) == os.path.join(os.getcwd(), "mixed_pkg"), mixed_pkg.__file__
+assert pkgutil.get_data("mixed_pkg", "data/data.txt").decode("ascii").strip() == "data"
+if sys.version_info >= (3, 9):
+    import importlib.resources
+    assert importlib.resources.files("mixed_pkg").joinpath("data", "data.txt").read_text() == "data\\n"
+import installed_pkg, uncompiled_pkg
+assert installed_pkg.x == "installed" and uncompiled_pkg.x == "compiled"
+assert not os.path.exists(os.path.join("site-packages", "installed_pkg", "__coconut_cache__"))
+print("<success>")
+""",
+        }) as temp_dir:
+            for _ in range(2):  # (the second time, everything is already compiled)
+                call_python(["try_import.py"], cwd=temp_dir, assert_output=True)
+
     def test_run_from_another_dir(self):
         # a script should be able to import what's next to it from any directory, as with python
         with using_temp_files({
