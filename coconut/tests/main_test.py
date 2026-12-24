@@ -9924,6 +9924,46 @@ if __name__ == "__main__":
         finally:
             shutil.rmtree(proj_dir)
 
+    def test_build_meta_leaves_out_cache(self):
+        # what running the project's code left in __coconut_cache__ shouldn't be published (setuptools would find namespace packages there)
+        try:
+            from setuptools.discovery import PEP420PackageFinder  # NOQA
+            try:
+                from setuptools.command import bdist_wheel  # NOQA
+            except ImportError:
+                import wheel  # NOQA
+        except ImportError:
+            return  # setuptools is too old to find packages on its own, or can't build wheels
+        cached_files = ["src/__coconut_cache__/old_mod.py", "src/run_pkg/__coconut_cache__/old.py", "src/run_pkg/sub/__coconut_cache__/__init__.py"]
+        build_all = (
+            "import coconut.build_meta, sys, tarfile, zipfile\n"
+            "coconut.build_meta.prepare_metadata_for_build_wheel('dist')\n"
+            "with open('dist/run_pkg-0.1.0.dist-info/top_level.txt') as top_level:\n"
+            "    print('modules: ' + ' '.join(top_level.read().split()))\n"
+            "with tarfile.open('dist/' + coconut.build_meta.build_sdist('dist')) as sdist:\n"
+            "    print('sdist: ' + ' '.join(sorted(name.partition('/')[-1] for name in sdist.getnames() if name.endswith('.py'))))\n"
+            "with zipfile.ZipFile('dist/' + coconut.build_meta.build_wheel('dist')) as wheel:\n"
+            "    print('wheel: ' + ' '.join(sorted(name for name in wheel.namelist() if '.dist-info/' not in name)))\n"
+        )
+        expected_files = ["run_pkg/__coconut__.py", "run_pkg/__init__.py", "run_pkg/sub/mod.py"]
+        with using_temp_files(dict(
+            [(path, "x = 1\n") for path in cached_files],
+            **{
+                "pyproject.toml": '[project]\nname = "run-pkg"\nversion = "0.1.0"\n',
+                "MANIFEST.in": "graft src\n",
+                "src/run_pkg/__init__.coco": "x = 1\n",
+                "src/run_pkg/sub/mod.coco": "x = 1\n",
+                "dist/README": "",
+            }  # no comma for py2
+        )) as proj_dir:
+            stdout, stderr, retcode = call_output([sys.executable, "-c", build_all], cwd=proj_dir)
+            assert retcode == 0, (stdout, stderr)
+            lines = "".join(stdout).splitlines()
+            assert "modules: run_pkg" in lines, (stdout, stderr)
+            assert "sdist: " + " ".join("src/" + path for path in expected_files) in lines, (stdout, stderr)
+            # (MANIFEST.in has the Coconut files too)
+            assert "wheel: " + " ".join(sorted(expected_files + ["run_pkg/__init__.coco", "run_pkg/sub/mod.coco"])) in lines, (stdout, stderr)
+
     def test_build_meta_manifest(self):
         try:
             import setuptools.build_meta  # NOQA
