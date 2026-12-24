@@ -10813,7 +10813,16 @@ xs = [_coconut.Annotated['t', _coconut_type_expr_0, t] for t in (int, str)]
                 assert warnings_of(code)[1] == [(full_type, "type " + full_type)], code
                 assert warnings_of(code + "  # NOQA")[0] == [], code
                 assert warnings_of(class_def.format(bases.format("type " + full_type)))[0] == [], code
-    for not_warned in ("class A(list[type dict[str, int[]]])", "class A(list[int[...]])", "class A(list[int[0]])", "class A(type(int[]))", "x = list[int[]]", "class A: x = [int[]]", "class A(list[int]): x = [int[]]", "data A(n) from list[int]: x = [int[]]"):
+    for not_warned in ("class A(list[type dict[str, int[]]])", "class A(list[int[...]])", "class A(list[int[0]])", "class A(type(int[]))", "x = 1\ny = list[x[]]", "x = 1\nclass A: y = [x[]]", "x = 1\nclass A(list[int]): y = [x[]]", "x = 1\ndata A(n) from list[int]: y = [x[]]"):
+        assert warnings_of(not_warned)[0] == [], not_warned
+    # (and those of built-in types anywhere else outside of a type annotation)
+    for bad_seq in ("x = list[int[]]", "IntList = int[]", "from typing import cast\nx = cast(int[] | None, [])", "class A:\n    x = [int[]]", "def f(x: int[]) -> int[] = x is int[]"):
+        assert warnings_of(bad_seq)[0] == [
+            "'int[]' is a partial that indexes 'int' rather than a type here, since it isn't in a type annotation (use a type expression, 'type int[]', for the type of a sequence) (add '# NOQA' to suppress)",
+        ], bad_seq
+        assert warnings_of(bad_seq)[1] == [("int[]", "type int[]")], bad_seq
+        assert warnings_of(bad_seq.replace("int[]", "type int[]") if " -> " not in bad_seq else bad_seq + "  # NOQA")[0] == [], bad_seq
+    for not_warned in ("type A = int[]", "x: dict[str, int[]] = {}", "data A(x: int[])", "f = def (x: int[]) -> int[] => x", "x = type int[]", "x = (\\int)$[]"):
         assert warnings_of(not_warned)[0] == [], not_warned
 
     # the names in a type expression are looked up where it is, including those of comprehensions and lambdas

@@ -9027,6 +9027,7 @@ if TYPE_CHECKING:
                 elif trailer[0] == "$":
                     out = "_coconut_partial(_coconut_partial, " + out + ")"
                 elif trailer[0] == "[]":
+                    self.check_sequence_type(original, loc, out)
                     out = "_coconut_partial(_coconut.operator.getitem, " + out + ")"
                 elif trailer[0] == ".":
                     self.strict_err_or_warn("'obj.' as a shorthand for 'getattr$(obj)' is deprecated (just use the getattr partial)", original, loc, noqa_able=True)
@@ -11517,6 +11518,29 @@ if not TYPE_CHECKING:
         ),
         re.U,
     )
+
+    # a sequence type, and the start of a class, data type, or union (whose base classes class_bases_handle checks)
+    sequence_type_regex = lazy_compile_regex(r"\\?\w+[ \t]*\[\s*\]", re.U)
+    class_line_regex = lazy_compile_regex(r"\W*(?:\w+[ \t]+)*(?:class|data|union)[ \t]", re.U)
+
+    def check_sequence_type(self, original, loc, indexed):
+        """Warn about <indexed>[] if it's a built-in type, and so was probably meant to be the type of a sequence, as in
+        'cast(int[], xs)' or 'IntList = int[]', where it isn't in a type annotation."""
+        if indexed != "object" and indexed not in self_match_types or self.class_line_regex.match(original, original.rfind("\n", 0, loc) + 1):
+            return
+        # (unless something else has that name)
+        info = self.name_info.get(indexed)
+        if info is not None and (info["imported"] or info["assigned"] - info["referenced"]):
+            return
+        sequence_type_match = self.sequence_type_regex.match(original, loc)
+        self.strict_err_or_warn(
+            "'{indexed}[]' is a partial that indexes '{indexed}' rather than a type here, since it isn't in a type annotation (use a type expression, 'type {indexed}[]', for the type of a sequence)".format(indexed=indexed),
+            original,
+            loc,
+            noqa_able=True,
+            endpoint=sequence_type_match.end() if sequence_type_match else True,
+            suggestion=(indexed + "[]", "type " + indexed + "[]"),
+        )
 
     def class_bases_handle(self, original, loc, tokens):
         """Check the base classes of a class or data type for misplaced types."""
