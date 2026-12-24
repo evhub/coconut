@@ -117,7 +117,7 @@ def intersections_in_classes_test() -> bool:
 
 def operator_intersections_test() -> bool:
     for alias in (HasAreaThenAdd, HasAddThenArea):
-        has_both = runtime_checkable(getattr(alias, "__value__"))
+        has_both = runtime_checkable(getattr(alias, "__value__", alias))
         assert isinstance(AddableArea(), has_both), has_both.__mro__
         assert not isinstance(Picture(), has_both) and not isinstance(1, has_both), has_both.__mro__
     return True

@@ -1625,7 +1625,7 @@ if TYPE_CHECKING or sys.version_info >= (3, 5):
     if sys.version_info < (3, 8) and "typing_extensions" in hidden_modules:
         assert_needs_package((def -> from typing import Protocol), "typing_extensions", "typing.Protocol needs")
         # (Coconut's version of typing has something in its place, so that classes that use it still work)
-        Protocol = typing.Protocol
+        \Protocol = typing.Protocol
     else:
         from typing import Protocol
 

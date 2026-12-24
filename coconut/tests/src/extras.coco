@@ -8655,7 +8655,11 @@ def test_external_packages() -> bool:
         if sys.version_info < first_ver:
             fix = f", which is only available for Python {first_ver[0]}.{first_ver[1]} and up"
         assert str(err) == f"{needed_by} the {package} package{below}{fix}", (code, err)
-        assert err.name == name and err.__cause__ `isinstance` ImportError and name in str(err.__cause__), (code, err.__cause__)
+        assert err.name == name, (code, err.name)
+        if package == "exceptiongroup" and sys.version_info < first_ver:
+            assert err.__cause__ is None, (code, err.__cause__)  # (since there's nothing to try to import)
+        else:
+            assert err.__cause__ `isinstance` ImportError and name in str(err.__cause__), (code, err.__cause__)
 
     # there might not be a version of the package for the current Python
     if not PY2:
@@ -8667,11 +8671,12 @@ def test_external_packages() -> bool:
         err = package_error("async_generator", get_needs(async_gen, [], target="3.5"))
         assert str(err) == "async generators compiled with --target 3.5 need the async_generator package (run 'pip install async_generator' to fix)", err
 
-    # typing has whatever the current Python's typing has without it
+    # typing has whatever the current Python's typing has without it (which has to be missing from the start here, since below
+    #  Python 3.8, the header uses typing right away)
     missing_typing = "typing.NotInTyping isn't available on Python %s.%s itself, so looking it up needs the typing_extensions package (run 'pip install typing_extensions' to fix)" % sys.version_info[:2]
-    err = package_error("typing_extensions", get_needs("def needs():\n    import typing\n    return typing.NotInTyping", []))
+    err = package_error("typing_extensions", -> get_needs("def needs():\n    import typing\n    return typing.NotInTyping", [])())
     assert err `isinstance` AttributeError and str(err) == missing_typing, err
-    err = package_error("typing_extensions", get_needs("def needs(): from typing import NotInTyping  # NOQA", []))
+    err = package_error("typing_extensions", -> get_needs("def needs(): from typing import NotInTyping  # NOQA", [])())
     assert err `isinstance` ImportError and str(err) == missing_typing and err.name == "typing_extensions", err
     assert_raises(get_needs("def needs(): from typing import NotInTyping  # NOQA", []), ImportError, err_has="couldn't be looked up in typing_extensions")
 

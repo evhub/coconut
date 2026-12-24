@@ -7056,8 +7056,8 @@ imported = [name for name in sys.argv[2:] if name in sys.modules and name not in
 assert not imported, imported
                 """.strip(), unneeded_dir] + [
                     module for module in get_external_modules()
-                    # (below Python 3.8, every program needs typing_extensions for the Protocols of Coconut's operators)
-                    if module != "typing_extensions" or sys.version_info >= (3, 8)
+                    # (below Python 3.8, every program uses these for the Protocols of Coconut's operators)
+                    if module not in ("typing", "typing_extensions") or sys.version_info >= (3, 8)
                 ], assert_output=True, convert_to_import=False)
         finally:
             shutil.rmtree(unneeded_dir)
