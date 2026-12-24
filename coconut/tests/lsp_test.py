@@ -1396,6 +1396,75 @@ def test_signature_help(client, main_uri, project):
     assert result["activeParameter"] == 1
 
 
+SIGNATURES = textwrap.dedent('''\
+    import helpers
+    def pairs[T](xs: T[], key: T -> int, /, by: (int; int) = (1, 2), *, start=0, **rest) -> (T; int)[] = []
+    case def size:
+        """The size of xs."""
+        type(xs: int[], by: int = ...) -> int
+        case([], by=1) = 0
+        case([_] + xs, by=1) = size(xs, by) + 1
+    case def pick:
+        case(int() as n) = n
+        case(
+            x,  # (the bigger one)
+            y if x > y,
+        ) = y
+    match def fact(0) = 1
+    addpattern def fact(n) = n * fact(n - 1)
+    union Shape:
+        data Circle(radius: float, name: str = "a, b")
+        data Dot
+        with:
+            def scaled(self, by: float) -> Shape = self
+    class Loader:
+        def __init__(self, path: str?):
+            self.path = path
+        @staticmethod
+        def open_all(paths: str[]) = paths
+        def load(self) -> str = self.path or ""
+''')
+
+
+def test_signature_help_shows_source(client, project):
+    # signatures are shown the way they're written in the Coconut source, however something is called
+    uri = client.open(os.path.join(project, "signatures.coco"), SIGNATURES)
+    client.diagnostics(uri)
+    pairs = "pairs[T](xs: T[], key: T -> int, /, by: (int; int) = (1, 2), *, start=0, **rest) -> (T; int)[]"
+    for version, (call, signatures, active) in enumerate([
+        ("pairs(", [pairs], "xs: T[]"),
+        ("pairs([1, 2], x => x, ", [pairs], "by: (int; int) = (1, 2)"),
+        ("pairs([1, 2], x => x, start=", [pairs], "start=0"),
+        ("pairs([1, 2], x => x, other=", [pairs], "by: (int; int) = (1, 2)"),
+        ("xs |> pairs$(?, ", [pairs], "key: T -> int"),
+        ("print(pairs(\n    [(1, 2)],  # (a comment\n    [f(')'), ", [pairs], "key: T -> int"),
+        ("size([1], ", ["size(xs: int[], by: int = ...) -> int"], "by: int = ..."),
+        ("pick(1, ", ["pick(int() as n)", "pick(x, y if x > y)"], "y if x > y"),
+        ("fact(", ["fact(0)", "fact(n)"], "0"),
+        ("Circle(1, ", ['Circle(radius: float, name: str = "a, b")'], 'name: str = "a, b"'),
+        ("Dot(", ["Dot()"], None),
+        ("Dot().scaled(", ["scaled(by: float) -> Shape"], "by: float"),
+        ("Loader(", ["Loader(path: str?)"], "path: str?"),
+        ("Loader(None).open_all(", ["open_all(paths: str[])"], "paths: str[]"),
+        ("Loader(None).load(", ["load() -> str"], None),
+        ("helpers.double(", ["double(x)"], "x"),
+        ("safe_call(int, ", ["safe_call(func, /, *args, **kwargs)"], "*args"),
+        ("def as_hex(x: float) = x.hex(", ["hex() -> str"], None),
+        ("def new(x, ", [], None),
+        ("(1, ", [], None),
+    ], 2):
+        text = SIGNATURES + call
+        client.change(uri, text, version)
+        position = {"line": text.count("\n"), "character": len(text) - text.rfind("\n") - 1}
+        result = client.request("textDocument/signatureHelp", {"textDocument": td(uri), "position": position})
+        labels = [signature["label"] for signature in result["signatures"]] if result else []
+        assert labels == signatures, (call, labels)
+        if active is not None:
+            shown = result["signatures"][result["activeSignature"]]
+            assert shown["parameters"][result["activeParameter"]]["label"] == active, (call, result)
+            assert active in shown["label"]
+
+
 def test_compiled_request(client, main_uri):
     result = client.request("coconut/compiled", {"textDocument": td(main_uri)})
     assert result["upToDate"]
