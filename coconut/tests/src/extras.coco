@@ -9253,7 +9253,7 @@ def test_shown_patterns() -> bool:
         ("def f(int(x),\n      [y,\n       z], *xs) -> dict[\n    int,\n    int,\n] = x", "def f(int(x), [y, z], *xs) -> dict[int, int] = x"),
         ("match def f(\n    x,\n    y if (\n        x > y\n        and y > 0\n    )\n) = x", "match def f(x, y if (x > y and y > 0)) = x"),
         ("match def f(int(x)) \\\n    -> int = x", "match def f(int(x)) -> int = x"),
-        ("match def (\n    int(x)\n) `f` (\n    str(y)\n) = x", "match def (int(x)) `f` (str(y)) = x"),
+        ("match def (\n    int(x),\n) `f` (\n    str(y),\n) = x", "match def (int(x)) `f` (str(y)) = x"),
         ("case def f[\n    T,\n]:\n    type(\n        x: T,\n    ) -> T\n    case(\n        x,\n    ) = x", "case def f[T]:"),
         ("g = def (\n    int(x),\n    y,\n) => (\n    x\n)", "g = def (int(x), y) => ("),
         ("g = print(\n    1,\n    def (\n        int(x),\n    ) -> x,\n)", "def (int(x)) -> x,"),

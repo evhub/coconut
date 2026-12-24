@@ -3198,6 +3198,8 @@ before_call_or_index_regex = lazy_compile_regex(
 )
 # matches code that ends in the name of something that a square bracket after it has the type parameters of
 before_type_params_regex = lazy_compile_regex(r"(?<![\w.])(?:def|class|data|union|type)[ \t]+\w+[ \t]*\Z", re.U)
+# matches what's outside of any brackets in code that ends right before brackets with parameters of a function in them
+before_params_regex = lazy_compile_regex(r"(?<![\w.])def\b(?:(?![-=]>|→|⇒).)*\Z", re.U)
 
 continued_line_regex = lazy_compile_regex("[ \t" + non_syntactic_newline + "]*" + non_syntactic_newline + "[ \t]*")
 
@@ -3206,6 +3208,8 @@ def on_one_line(code):
     """Put preprocessed code (so with its strings and comments replaced) that continues onto several lines on one, as it would
     be written if it fit on one: without what are only trailing commas or whitespace inside of brackets."""
     out = ""
+    # (what of it isn't in brackets)
+    outside = ""
     # [where it is in out, the number of commas in it] for each open bracket
     opens = []
     start = 0
@@ -3216,7 +3220,9 @@ def on_one_line(code):
                 opens.append([len(out) + i, 0])
             elif c in close_chars:
                 opens = opens[:-1]
-            elif c == "," and opens:
+            elif not opens:
+                outside += c
+            elif c == ",":
                 opens[-1][1] += 1
         out += line
         start = match.end()
@@ -3229,6 +3235,7 @@ def on_one_line(code):
                     num_commas > 1
                     or out[open_ind] != ("[" if before_call_or_index_regex.search(before) else "(")
                     or before_type_params_regex.search(before)
+                    or len(opens) == 1 and before_params_regex.search(outside)
                 ):
                     out = out[:-1]
         elif out[-1:] not in open_chars:
