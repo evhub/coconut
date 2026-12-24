@@ -1928,6 +1928,7 @@ class Compiler(Grammar, CompilerSettings):
         cls.subscriptlist <<= attach(cls.subscriptlist_ref, cls.method("subscriptlist_handle"))
         # (not greedy, so that it only warns if the pattern is actually used, rather than, say, in 'match = 1')
         cls.match_check_equals <<= attach(cls.match_check_equals_ref, cls.method("match_check_equals_check"))
+        cls.match_f_string <<= attach(cls.match_f_string_ref, cls.method("match_f_string_check"))
 
     def copy_skips(self):
         """Copy the line skips."""
@@ -9327,6 +9328,7 @@ if TYPE_CHECKING:
         r"\s*(?:[^\W\d]\w*\s*=\s*)?(?:(?P<strs>(?:" + strwrapper + r"\d+" + unwrapper + r"\s*)+)|[-+]?\.?\d[\w.]*(?:[eE][-+]?\d+)?j?|None|True|False)\s*$",
     )
     str_ref_regex = lazy_compile_regex(strwrapper + r"(\d+)" + unwrapper)
+    prefixed_str_regex = lazy_compile_regex(r"([A-Za-z]*)" + strwrapper + r"(\d+)" + unwrapper)
     literal_slice_regex = lazy_compile_regex(r"_coconut\.slice\(([^()]*)\)")
     # names that can't be attributes in some Python version's syntax (exec and print are keywords on Python 2)
     unsafe_attr_names = frozenset(keyword_vars + const_vars + ("exec", "print"))
@@ -21950,6 +21952,64 @@ else:
             endpoint=loc + len(tokens[0]),
         )
         return "" if checked == tokens[0] else checked
+
+    pattern_name_regex = lazy_compile_regex(r"[^\W\d]\w*\Z", re.U)
+
+    def match_f_string_check(self, original, loc, tokens):
+        """Check for f-strings in patterns that aren't ==f"...", which will bind the names in them in Coconut v4."""
+        f_str, = tokens
+        loc = move_loc_to_non_whitespace(original, loc)
+        source = self.implicit_concat_regex.match(original, loc).group(0)
+        endpoint = loc + len(source)
+
+        # find the strings and names in it, as in ['"a"', 'n'] for f"a{n}" (names is None if it has anything other than names in it)
+        items, names = [], []
+        for prefix, ref in self.prefixed_str_regex.findall(source):
+            reftype, ref_data = self.get_ref(None, ref)
+            prefix = "r" if "r" in prefix.lower() else ""
+            strchar, string_parts, exprs = ref_data if reftype == "f_str" else (ref_data[1], [ref_data[0]], [])
+            for i, text in enumerate(string_parts):
+                if i:
+                    name = exprs[i - 1].strip()
+                    if names is not None and text.startswith("}") and self.pattern_name_regex.match(name):
+                        names.append(name)
+                        items.append(name)
+                    else:
+                        names = None
+                    text = text[1:]
+                if i < len(exprs):
+                    text = text[:-1]
+                if text and names is not None:
+                    items.append(prefix + strchar + (text.replace("{{", "{").replace("}}", "}") if reftype == "f_str" else text) + strchar)
+        # without any replacement fields, it's just a string
+        if names == []:
+            return f_str
+
+        # get what binds those names now, if that's possible
+        if (
+            names is None
+            or any(item in names and next_item in names for item, next_item in zip(items, items[1:]))
+            # (if this is only part of a string pattern, there could be something else next to it that binds names)
+            or original[:loc].rstrip().endswith("+")
+            or original[endpoint:].lstrip().startswith("+")
+        ):
+            binding = ""
+        else:
+            binding = ", or '" + " + ".join(items) + "' to bind " + ("'" + names[0] + "'" if len(names) == 1 else "those names")
+
+        eq_f_str = "==" + source
+        self.strict_err_or_warn(
+            "f-string in a pattern, which only checks for equality now, but will bind the names in it in Coconut v4 (use '"
+            + (eq_f_str if "\n" not in self.as_written(source) else '==f"..."')
+            + "' to check for equality" + (binding if "\n" not in binding else "") + ")",
+            original,
+            loc,
+            noqa_able=True,
+            endpoint=endpoint,
+            # (as in Point(x= ==f"..."), since === isn't an operator)
+            suggestion=(source, (" " if original[:loc].endswith("=") else "") + eq_f_str),
+        )
+        return f_str
 
     def partial_op_item_handle(self, original, loc, tokens):
         """Handle operator function implicit partials."""

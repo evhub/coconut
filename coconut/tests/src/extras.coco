@@ -2723,6 +2723,43 @@ line 6''')
         "[z match for (z, (x, x.y)) in []]",
     ):
         assert parse_with_state(dotted_name_code)
+    # f-strings in patterns should be ==f"...", since they'll bind the names in them in Coconut v4
+    for f_str_pattern, eq_pattern, binding in (
+        ('f"{x}@{y}"', '==f"{x}@{y}"', 'x + "@" + y'),
+        ('[f"a{{{x}}}"]', '==f"a{{{x}}}"', '"a{" + x + "}"'),
+        ('rf"\\d{ x }" as z', '==rf"\\d{ x }"', 'r"\\d" + x'),
+        ('1 or f"{x}{y}"', '==f"{x}{y}"', None),
+        ('f"{x.y}"', '==f"{x.y}"', None),
+        ('f"a{x!r}"', '==f"a{x!r}"', None),
+        ('f"a{x:>{y}}"', '==f"a{x:>{y}}"', None),
+        ('f"a{x=}"', '==f"a{x=}"', None),
+        ('f"a{x}" + rest', '==f"a{x}"', None),
+        ('start + f"a{x}"', '==f"a{x}"', None),
+        ('f"""{x}\n"""', '==f"..."', None),
+    ):
+        for f_str_code in (f"match {f_str_pattern} in s: pass", f"s matches ({f_str_pattern})", f"case def f:\n    case({f_str_pattern}) = 1"):
+            assert_raises(
+                -> parse_with_state(f_str_code),
+                CoconutStyleError,
+                err_has=(
+                    f"will bind the names in it in Coconut v4 (use '{eq_pattern}' to check for equality"
+                    + ("" if binding is None else f", or '{binding}' to bind " + ("those names" if "y" in binding else "'x'"))
+                    + ") (add '# NOQA' to suppress)"
+                ),
+            )
+        assert parse_with_state(f"match {f_str_pattern} in s: pass  # NOQA") or "\n" in f_str_pattern
+    for f_str_code in (
+        'match ==f"{x}" in s: pass',
+        'match ==f"{x}" + rest in s: pass',
+        'match a + ==f"{x}" + b + ==f"{y}" in s: pass',
+        's matches Point(x= ==f"{x}")',
+        'match {f"{x}": y} in s: pass',
+        'match s{f"{x}", *_} in s: pass',
+        'match (x -> f"{x}") -> y in s: pass',
+        's matches f"{{x}}"  # NOQA',
+        'match def f(x=f"{y}") = x',
+    ):
+        assert parse_with_state(f_str_code)
     assert "_coconut.frozenset()" in parse_with_state("fs{}") and "_coconut.frozenset()" in parse_with_state("SF{}")
     assert "_coconut_frozendict()" in parse_with_state("fd{}") and "_coconut_frozendict(_coconut_mk_dict(((1, 2),)))" in parse_with_state("f{1: 2}")
     assert parse_with_state("f{1}", "lenient").startswith("_coconut.frozenset(")
@@ -12279,6 +12316,7 @@ def test_formatter() -> bool:
         #  (including in and with pattern-matching functions, whose errors only show their parameters, and with 'matches' and the
         #   cases of match expressions, whose warnings only show their patterns)
         ("def f([x] + xs) = xs |> g |> h\n", "def f([x] + xs) = (\n    xs\n    |> g\n    |> h\n)\n"),
+        ("match x+ ==f'{y}'+z+==f'{y}' in s: pass\n", "match x + ==f'{y}' + z + ==f'{y}' in s: pass\n"),
         ("addpattern def f(int(x)) -> int = x |> g |> h\n", "addpattern def f(int(x)) -> int = (\n    x\n    |> g\n    |> h\n)\n"),
         ("ys = xs |> map$(def ([a]) => a) |> list\n", "ys = (\n    xs\n    |> map$(def ([a]) => a)\n    |> list\n)\n"),
         ("ys = xs |> filter$(x => x matches [_]) |> list\n", "ys = (\n    xs\n    |> filter$(x => x matches [_])\n    |> list\n)\n"),

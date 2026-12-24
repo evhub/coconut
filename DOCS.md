@@ -608,6 +608,7 @@ The style issues which will cause `--strict` to throw an error are:
 - `case`s that can never match because an earlier unguarded `case` has an irrefutable pattern such as `_` or a bare variable (Python makes these a syntax error in its `match` statement)
 - `case`s of a [`case def`](#case-functions) that take a different number of arguments (or different keyword arguments) than any call that its `type(...)` signatures allow, as in `case(0)` under `type(x: int, y: int) -> int`
 - unparenthesized [`??`](#none-coalescing) expressions next to an operator that binds less tightly than `??` does now but more tightly than it will in Coconut v4 (comparisons, pipes, `not`, `and`, and `or`; see [PEP 824](https://peps.python.org/pep-0824/)), which `coconut --format` adds the parentheses to
+- f-strings in patterns without `==` in front of them, as in `case f"{user}@{host}"`, which [will bind the names in them in Coconut v4](#f-strings-in-patterns) (use `==f"{user}@{host}"` to check for equality, or `user + "@" + host` to bind the names)
 - [`case data`](#case-data-deprecated), which will be removed in Coconut v4 (use [`union`](#union) instead, which `coconut --format` rewrites it to)
 - a `:` after a case's pattern in a [`match` expression](#match-expressions) (`case <pattern>: <result>`) and an `else` inside one, [which will be removed in Coconut v4](#old-match-expression-syntax-deprecated) (use `case <pattern> = <result>` and a final `case _ = <result>` instead, which `coconut --format` rewrites them to)
 - binding a [`final`](#final) variable in a loop, as in `for final i in items` or a `final y = ...` in the body of a `for` or `while` loop, which rebinds it on every iteration ([which will be an error in Coconut v4](#loops); bind it outside of the loop, or use a comprehension, recursion, or a built-in like `map`, `reduce`, `scan`, `iterate`, or `unfold` instead of the loop)
@@ -2164,7 +2165,7 @@ base_pattern ::= (
     * Guards are only checked once everything else has matched, as in Python, so if a guard fails, no other places are tried.
   - Head-Last Search Splits (`<list/tuple> + <capture> + <list/tuple> + <capture> + <list/tuple>` or `(<patterns>, *<var>, <patterns>, *<var>, <patterns>)`): the combination of a head-last split and a search split, which searches what's in between the head and the last part.
   - Iterable Splits (`<list/tuple/lazy list> :: <capture> :: <list/tuple/lazy list> :: <capture> :: <list/tuple/lazy list>`): same as other sequence destructuring, but works on any iterable (`collections.abc.Iterable`), including infinite iterators (note that if an iterator is matched against it will be modified unless it is [`reiterable`](#reiterable)). Search splits only go through the iterable until they've found a match, and the last `<capture>` is matched against an iterator over the rest of it, while any others are matched against `list`s. If there's a `<list/tuple/lazy list>` at the end, however, the whole iterable has to be gone through, and every `<capture>` is matched against a `tuple`.
-  - Complex String Matching (`<string> + <capture> + <string> + <capture> + <string>`): string matching supports the same destructuring options as above, including search splits (e.g. `year + "-" + month + "-" + day`) and parenthesized captures (e.g. `(int -> n) + "px"`). F-strings in a string pattern can use names that were bound before the string pattern, but not ones that are bound by it.
+  - Complex String Matching (`<string> + <capture> + <string> + <capture> + <string>`): string matching supports the same destructuring options as above, including search splits (e.g. `year + "-" + month + "-" + day`) and parenthesized captures (e.g. `(int -> n) + "px"`). A string pattern can also have `==f"..."` in place of a `<string>` (e.g. `key + ==f"{sep}" + value`), which can use names that were bound before the string pattern, but not ones that are bound by it. An f-string [has to have `==` in front of it](#f-strings-in-patterns).
 
 The parts of a pattern are matched from left to right, and code in a pattern (a view pattern's function, an infix check, or an equality or identity check for more than just a name) only runs once what's before it has matched. For example, `[int(n), ==(n + 1)]` never tries to add `1` to something that isn't an `int`. Or patterns and search splits, however, can be matched after the parts that come after them, and in a different order than they're written in. For [pattern-matching functions](#pattern-matching-functions), whether there are any unexpected keyword arguments is only checked at the end.
 
@@ -2183,6 +2184,14 @@ Whenever a match succeeds only because of this behavior, Coconut will issue a [`
 - **strings:** string patterns, such as `"prefix" + rest` or `a + "," + b`, or a view pattern that converts the string first, such as `(tuple) -> (a, b)`.
 
 To find every such match in your code, turn these warnings into errors with `warnings.simplefilter("error", CoconutWarning)`. Plain Python unpacking assignment, like `a, *b = "abc"`, is not affected, since [normal assignment takes precedence over destructuring assignment](#destructuring-assignment).
+
+###### F-Strings in Patterns
+
+An f-string in a pattern, as in `case f"{user}@{host}":`, currently checks for equality with the string that it makes from the values that `user` and `host` already have. In Coconut v4, it will instead bind `user` and `host` to what's in their places in the string that's being matched, as `case user + "@" + host:` already does. Until then, Coconut warns about such f-strings (an error with [`--strict`](#strict-mode)), so use:
+- **to check for equality:** `==f"{user}@{host}"`, which also works as part of a string pattern, as in `==f"{user}@" + host` (which only binds `host`); or
+- **to bind the names:** a string pattern, as in `user + "@" + host`.
+
+This doesn't affect f-strings without any replacement fields, or ones in the keys of dictionary patterns or in set patterns, which never bind anything.
 
 When checking whether or not an object can be matched against in a particular fashion, Coconut makes use of Python's abstract base classes. Therefore, to ensure proper matching for a custom object, it's recommended to register it with the proper abstract base classes.
 

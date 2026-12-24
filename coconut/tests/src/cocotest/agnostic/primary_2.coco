@@ -1326,7 +1326,7 @@ def search_split_test() -> bool:
     assert [s matches _ + "," + ("2") for s in ("1,2", "1,1,2", "2,1", "2")] == [True, True, False, False]
     assert [s matches ("1,1") + "," + _ for s in ("1,1,2", "1,2", ",1,1,")] == [True, False, False]
     assert [s matches _ + b"," + (b"2") for s in (b"1,2", b"1,1,2", b"2,1")] == [True, True, False]
-    assert [s matches _ + f"{found_sep}" + ("2") for s in ("1, 2", "1, 1, 2", "2, 1")] == [True, True, False]
+    assert [s matches _ + ==f"{found_sep}" + ("2") for s in ("1, 2", "1, 1, 2", "2, 1")] == [True, True, False]
     assert [s matches "<" + _ + "-" + ("2") + ">" for s in ("<1-2>", "<1-1-2>", "<1-2>>")] == [True, True, False]
     assert [xs matches _ + [0] + ([1]) for xs in ([0, 1], [0, 2, 0, 1], [0, 1, 0])] == [True, True, False]
     assert [xs matches [*_, 0, *([1])] for xs in ([0, 1], [0, 2, 0, 1], [0, 1, 0])] == [True, True, False]
