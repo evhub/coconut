@@ -114,6 +114,8 @@ from coconut.constants import (
     reserved_vars,
     other_language_constants,
     other_language_functions,
+    other_language_module_functions,
+    other_language_optional_types,
     deprecated_builtin_replacements,
     deprecated_builtin_aliases,
     coconut_type_syntax_forms,
@@ -12338,6 +12340,29 @@ if not TYPE_CHECKING:
                 endpoint=line_loc + len(annotation),
             )
 
+    nested_data_regex = lazy_compile_regex(r"(?:match[ \t]+)?(data[ \t]+\\?(\w+))\b(?![ \t]*[=.])", re.U)
+
+    def warn_variants_in_data_body(self, original, body_loc, name):
+        """Warn about a data type with the given name with no fields and no base classes where everything in its body, whose first
+        statement is at body_loc, is another data type, since they're likely meant to be the variants of a union."""
+        variant_matches = [
+            (line_loc, self.nested_data_regex.match(line))
+            for line_loc, line in self.block_lines(original, body_loc)
+            if not line.startswith(strwrapper)  # (a docstring)
+        ]
+        if len(variant_matches) > 1 and all(match for _, match in variant_matches):
+            line_loc, variant_match = variant_matches[0]
+            self.strict_err_or_warn(
+                "data type '{name}' has no fields, just other data types that have nothing to do with it (if '{variant}' should be one kind of '{name}', use 'union {name}:' instead)".format(
+                    name=name,
+                    variant=variant_match.group(2),
+                ),
+                original,
+                line_loc,
+                noqa_able=True,
+                endpoint=line_loc + variant_match.end(1),
+            )
+
     # (the decorators end with the markers for their line numbers, rather than with a newline)
     derive_data_methods_decorator_regex = lazy_compile_regex(r"^[ \t]*@[ \t]*derive_data_methods(?![\w.(\[ \t])", re.MULTILINE)
 
@@ -12537,6 +12562,7 @@ if not TYPE_CHECKING:
             )
         if not field_names and body_loc is not None and all(base == "_coconut.union_variant" for base in own_bases):
             self.warn_fields_in_data_body(original, body_loc, data_name)
+            self.warn_variants_in_data_body(original, body_loc, data_name)
         # (the class that a data type gets its fields from has their types too, but only the class that a type annotation is in has
         #  it in its __annotations__, which is where other libraries look for it)
         own_methods = self.data_field_annotations(field_names, field_types)
@@ -21357,6 +21383,20 @@ else:
         if print_match:
             message = "found undefined name '{name}' (to print, use 'print(...)')".format(name=name)
             suggestion = (print_match.group(0), "print")
+        # functions in modules from other languages, as in 'Math.max(...)'
+        attr_match = re.match(r"\.(\w+)", original[loc + len(name):]) if name in other_language_module_functions and suggestion is None and original.startswith(name, loc) else None
+        module_func = other_language_module_functions[name].get(attr_match.group(1)) if attr_match else None
+        if module_func is not None:
+            module, dot, _ = module_func.rpartition(".")
+            message = "found undefined name '{name}' (did you mean '{func}'{from_module}?)".format(
+                name=name,
+                func=module_func,
+                from_module=", from 'import " + module + "'" if dot else "",
+            )
+            suggestion = (name + attr_match.group(0), module_func)
+        # what other languages wrap optional values in, as in 'Some(x)'
+        if name in other_language_optional_types and suggestion is None and re.match(name + r"[ \t]*\(", original[loc:]):
+            message = "found undefined name '{name}' (Coconut doesn't wrap optional values in anything, so use just the value itself, or 'None' for no value)".format(name=name)
         # 'end' on its own line, as in Ruby or Lua, which ends a block
         if name == "end" and suggestion is None and re.match(r"[ \t" + openindent + closeindent + r"]*end[ \t]*(?:#\d+" + unwrapper + r")?(?:\n|\Z)", original[original.rfind("\n", 0, loc) + 1:]):
             message = "found undefined name 'end' (blocks end where their indentation does, so they don't need an 'end')"
