@@ -5808,6 +5808,8 @@ print("<success>")
                 stdout, stderr, retcode = call_output(["coconut", strict_dir, "--strict"] + extra_args, color=False)
                 output = "".join(stdout + stderr)
                 assert retcode == 1, output
+                # (including from Python itself, when exiting)
+                assert "Traceback" not in output, (extra_args, output)
                 for message in ("found Python-style lambda", "found unused import 'os'", "found Python-2-style unicode string"):
                     assert output.count(message) == 2, (extra_args, output)
         finally:
