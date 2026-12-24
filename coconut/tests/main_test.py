@@ -4898,6 +4898,50 @@ def comp_runnable(args=[]):
 @add_test_func_names
 class TestShell(unittest.TestCase):
 
+    def test_writing_files(self):
+        test_dir = tempfile.mkdtemp()
+        try:
+            src_dir, dest_dir = os.path.join(test_dir, "src"), os.path.join(test_dir, "dest")
+            os.mkdir(src_dir)
+            for name in ("__init__", "a", "b"):
+                with open(os.path.join(src_dir, name + ".coco"), "w") as opened:
+                    opened.write("x = 1\n")
+            header = os.path.join(dest_dir, "__coconut__.py")
+            compiled = os.path.join(dest_dir, "a.py")
+
+            def compile_src(*args):
+                call(["coconut", src_dir, dest_dir] + list(args), assert_output=False)
+                leftovers = [name for name in os.listdir(dest_dir) if not name.endswith(".py") and name != "__pycache__"]
+                assert not leftovers, leftovers
+                with open(header, "rb") as opened:
+                    return opened.read()
+
+            old_contents = compile_src("--target", "3.8")
+            os.utime(header, (0, 0))
+            os.chmod(compiled, 0o600)
+            mode = os.stat(compiled).st_mode
+            # a header that's still the same isn't written again, since something could be importing it
+            assert compile_src("--target", "3.8", "--force") == old_contents
+            assert os.stat(header).st_mtime == 0
+            # files keep their permissions
+            assert os.stat(compiled).st_mode == mode
+            # one that isn't the same is
+            assert compile_src("--target", "3.9") != old_contents
+            assert os.stat(header).st_mtime > 0
+            # links still link to what they did
+            if not WINDOWS:
+                linked = os.path.join(test_dir, "linked.py")
+                shutil.move(compiled, linked)
+                with open(linked) as opened:
+                    old_compiled = opened.read()
+                os.symlink(linked, compiled)
+                compile_src("--target", "3.8")
+                assert os.path.islink(compiled)
+                with open(linked) as opened:
+                    assert opened.read() != old_compiled
+        finally:
+            shutil.rmtree(test_dir)
+
     def test_package_header(self):
         package_dir = tempfile.mkdtemp()
         try:
