@@ -1598,7 +1598,7 @@ class Grammar(object):
         test_no_cond = Forward()
         infix_op = Forward()
         namedexpr_test = Forward()
-        # for namedexpr locations only supported in Python 3.10
+        # for namedexpr locations that need parentheses below Python 3.10
         new_namedexpr_test = Forward()
         comp_for = Forward()
         first_comp_for = Forward()
@@ -2005,7 +2005,7 @@ class Grammar(object):
         list_expr = Forward()
         list_expr_ref = testlist_star_namedexpr_tokens
         set_star_expr = Forward()
-        set_star_expr_ref = testlist_star_namedexpr_tokens
+        set_star_expr_ref = tokenlist(Group(new_namedexpr_test) | star_expr, comma, suppress=False)
         array_literal_item = (
             attach(comprehension_expr, add_bracks_handle)
             | ~only_comp_ahead + (namedexpr_test + ~comma | list_expr)

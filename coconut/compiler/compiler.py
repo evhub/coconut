@@ -14639,6 +14639,8 @@ if TYPE_CHECKING:
         else:
             return "_coconut_flatten(" + make_lazy_list(loc, tokens, self.with_f_str_exprs, eager_names=True) + ")"
 
+    starts_with_namedexpr_regex = lazy_compile_regex(r"\w+\s*:=")
+
     def set_literal_handle(self, tokens):
         """Converts set literals to the right form for the target Python."""
         internal_assert(len(tokens) == 1 and len(tokens[0]) == 1, "invalid set literal tokens", tokens)
@@ -14650,6 +14652,9 @@ if TYPE_CHECKING:
             return "{" + items[1:-1] + "}"
         elif self.target_info < (2, 7) or "testlist_star_expr" in contents:
             return "_coconut.set(" + set_to_iterable(contents) + ")"
+        elif "comp" in contents and (3, 8) <= self.target_info < (3, 10) and self.starts_with_namedexpr_regex.match(contents[0]):
+            # (below 3.10, only list comprehensions can have an assignment expression that isn't in parentheses)
+            return "{*[" + contents[0] + "]}"
         else:
             return "{" + contents[0] + "}"
 
@@ -20991,9 +20996,9 @@ else:
         return self.check_py("38", "assignment expression", original, loc, tokens, syntax_regex=compile_regex(r"\w+\s*:="))
 
     def new_namedexpr_check(self, original, loc, tokens):
-        """Check for Python 3.10 assignment expressions."""
-        self.add_namedexpr_target(tokens[0])
-        return self.check_py("310", "assignment expression in syntactic location only supported for 3.10+", original, loc, tokens, syntax_regex=compile_regex(r"\w+\s*:="))
+        """Check for Python 3.8 assignment expressions where they only don't need parentheses on Python 3.10 and above."""
+        namedexpr = self.namedexpr_check(original, loc, tokens)
+        return "(" + namedexpr + ")" if (3, 8) <= self.target_info < (3, 10) else namedexpr
 
     new_scope_ast_nodes = (ast.FunctionDef, ast.Lambda, ast.ClassDef) + ((ast.AsyncFunctionDef,) if hasattr(ast, "AsyncFunctionDef") else ())
     loop_ast_nodes = (ast.For, ast.While) + ((ast.AsyncFor,) if hasattr(ast, "AsyncFor") else ())

@@ -513,7 +513,7 @@ Finally, while Coconut will try to compile newer Python syntax to an equivalent 
 - `continue` in a `finally` block (requires `--target 3.8`), unless it's for a loop in the same block,
 - `async` and `await` statements (requires a specific target; Coconut will attempt different [backports](#backports) based on the targeted version), and `async for` and `await` in comprehensions (requires `--target 3.6`, except that `await` in a list comprehension also works on `--target 2` and `2.7`; as on Python 3.11 and above, the comprehensions can be nested in ordinary ones),
 - `except*` clauses (which are only an error on Python 2 targets, such as `--target 2` or `--target 2.7`), and
-- `:=` assignment expressions (requires `--target 3.8`).
+- `:=` assignment expressions (requires `--target 3.8`; parentheses are added where they're needed below Python 3.10, as in `xs[i := 1]`).
 
 _Note: Coconut also universalizes many magic methods, including making `__bool__` and [`__set_name__`](https://docs.python.org/3/reference/datamodel.html#object.__set_name__) work on any Python version._
 
