@@ -1,0 +1,606 @@
+"""Tests that the syntax that only newer Python versions have works, and does what it does there, on every target."""
+
+import sys
+import typing
+
+from .util import assert_raises
+
+
+class LoggedIter:
+    """An iterable that logs everything that's done with it."""
+    def __init__(self, log, name, items):
+        self.log = log
+        self.name = name
+        self.items = items
+    def __iter__(self):
+        self.log.append("iter " + self.name)
+        for item in self.items:
+            self.log.append(self.name + " next")
+            yield item
+
+class LoggedTargets:
+    """An object that logs everything that's assigned to it."""
+    log: list
+    def __init__(self, log):
+        self.__dict__["log"] = log
+    def __setattr__(self, name, value):
+        self.log.append((name, value))
+    def __setitem__(self, index, value):
+        self.log.append((index, value))
+
+class LoggedContext:
+    """A context manager that logs when it's entered and exited, and suppresses errors."""
+    def __init__(self, log, value):
+        self.log = log
+        self.value = value
+    def __enter__(self):
+        self.log.append(("enter", self.value))
+        return self.value
+    def __exit__(self, exc_type, *_):
+        self.log.append(("exit", self.value, exc_type))
+        return True
+
+class StarredInClass:
+    rows = [(1, 2, 3), (4, 5)]
+    a, *b = rows[0]
+    for c, *d in rows:
+        pass
+    firsts = [first for first, *_ in rows]
+
+
+def starred_assignment_test() -> bool:
+    # (MyPy doesn't allow unpacking anything that it knows is a string)
+    abc: typing.Any = "abc"
+    one: typing.Any = 1
+    a, *b = abc
+    assert (a, b) == ("a", ["b", "c"])
+    a, *b = abc[0],
+    assert (a, b) == ("a", [])
+    *a, b = range(3)
+    assert (a, b) == ([0, 1], 2)
+    a, *b, c = (one * n for n in range(5))
+    assert (a, b, c) == (0, [1, 2, 3], 4)
+    *a, = (1, 2)
+    assert a == [1, 2]
+    [*a] = {"k": 1}
+    assert a == ["k"]
+    [a, b, *c] = [1, 2]
+    assert (a, b, c) == (1, 2, [])
+
+    # nested
+    (a, (b, *c)), *d, e = (one, abc), 2, 3, 4
+    assert (a, b, c, d, e) == (1, "a", ["b", "c"], [2, 3], 4)
+    (a, *b), c = [1, 2], 3
+    assert (a, b, c) == (1, [2], 3)
+    ((a, *b)), c = [1, 2], 3
+    assert (a, b, c) == (1, [2], 3)
+    *(a, b), c = 1, 2, 3
+    assert (a, b, c) == (1, 2, 3)
+    *[a, *b], c = 1, 2, 3, 4
+    assert (a, b, c) == (1, [2, 3], 4)
+    *(), a = 1,
+    assert a == 1
+
+    # several targets, attributes, and indices
+    a, *b = c = *d, e = [1, 2, 3]
+    assert (a, b, c, d, e) == (1, [2, 3], [1, 2, 3], [1, 2], 3)
+    x: list = [0, 0, 0, 0]
+    x[0], *x[1], (x[2]) = 1, 2, 3, 4
+    assert x == [1, [2, 3], 4, 0]
+    (x[0:2]), *x[(0,)[0]] = [5, 6], 7
+    assert x == [[7], 6, 4, 0]
+
+    # everything happens in the same order as in Python
+    log: list = []
+    o: typing.Any = LoggedTargets(log)
+    o.a, (o.b, *o.c), o[0], *o["d"] = o.e = LoggedIter(log, "outer", [1, LoggedIter(log, "inner", [2, 3]), 4, 5])
+    assert log[:7] == ["iter outer"] + ["outer next"] * 4 + [("a", 1), "iter inner"]
+    assert log[7:-1] == ["inner next"] * 2 + [("b", 2), ("c", [3]), (0, 4), ("d", [5])]
+    assert log[-1][0] == "e"
+
+    def assign_too_few():
+        a, *b, c = abc[:1]
+    assert_raises(assign_too_few, ValueError, err_has="not enough values to unpack (expected at least 2, got 1)")
+    def assign_uniterable():
+        a, *b = 1  # type: ignore
+    assert_raises(assign_uniterable, TypeError)
+    log = []
+    o = LoggedTargets(log)
+    def assign_nested_too_few():
+        o.a, (o.b, *o.c), o.d = 1, abc[:0], 2
+    assert_raises(assign_nested_too_few, ValueError)
+    assert log == [("a", 1)]
+    def assign_nested_too_many():
+        (a, *b), c = [1], 2, 3  # type: ignore
+    assert_raises(assign_nested_too_many, ValueError)
+
+    # in functions, generators, and classes
+    f = def xs -> (first, *rest) = xs; (rest, first)
+    assert f("abc") == (["b", "c"], "a")
+    def gen():
+        a, *b = yield 1
+        yield b, a
+    g = gen()
+    assert next(g) == 1
+    assert g.send("xyz") == (["y", "z"], "x")
+    assert (StarredInClass.a, StarredInClass.b) == (1, [2, 3])
+    assert (StarredInClass.c, StarredInClass.d) == (4, [5])
+    assert StarredInClass.firsts == [1, 4]
+
+    # with match expressions and where statements
+    a, *b = match log:
+        case [_] = (1, 2, 3)
+        case _ = (4, 5)
+    assert (a, b) == (1, [2, 3])
+    a, *b = where:
+        y = 5
+        y, y + 1
+    assert (a, b) == (5, [6])
+    a, *b = z, z where:
+        z = "z"
+    assert (a, b) == ("z", ["z"])
+    return True
+
+
+def starred_loop_test() -> bool:
+    # (MyPy doesn't allow unpacking anything that it knows is a string)
+    xs: typing.Any = ["abc", "de"]
+    got: list = []
+    for a, *b in [(1, 2, 3), xs[0]]:
+        got.append((a, b))
+    else:
+        got.append((None, []))
+    assert got == [(1, [2, 3]), ("a", ["b", "c"]), (None, [])]
+    got = []
+    for i, (*a, b) in enumerate(xs):
+        if i:
+            break
+        got.append((a, b))
+    assert got == [(["a", "b"], "c")]
+    for *a, in xs:
+        pass
+    assert a == ["d", "e"]
+
+    # nothing is taken from the iterable too early
+    it = iter(xs)
+    for a, *b in it:
+        break
+    assert next(it) == "de"
+    def loop_too_few():
+        for a, *b in [[1], []]:
+            got.append((a, b))
+    got = []
+    assert_raises(loop_too_few, ValueError)
+    assert got == [(1, [])]
+
+    assert [(b, a) for a, *b in xs] == [(["b", "c"], "a"), (["e"], "d")]
+    assert [c for a, *b in xs if a == "a" for c in b] == ["b", "c"]
+    assert [c for x in xs for *_, c in [x]] == ["c", "e"]
+    assert {a for *_, a in xs} == {"c", "e"}
+    assert {a: b for (a, *b) in xs} == {"a": ["b", "c"], "d": ["e"]}
+    assert ((a, b) for a, *b in (xs if xs else [])) |> list == [("a", ["b", "c"]), ("d", ["e"])]
+    assert (| b[0] for _, *b in xs |) |> list == ["b", "e"]
+    assert [*b for _, *b in xs] == ["b", "c", "e"]
+    return True
+
+
+def starred_with_test() -> bool:
+    log: list = []
+    with LoggedContext(log, "abc") as (a, *b):
+        log.append((a, b))
+    assert log == [("enter", "abc"), ("a", ["b", "c"]), ("exit", "abc", None)]
+    log = []
+    with (
+        LoggedContext(log, "ab") as x,
+        LoggedContext(log, x * 2) as [*c, d],
+        LoggedContext(log, d) as e,
+    ):
+        log.append((c, d, e))
+    assert log[:4] == [("enter", "ab"), ("enter", "abab"), ("enter", "b"), (["a", "b", "a"], "b", "b")]
+    assert log[4:] == [("exit", "b", None), ("exit", "abab", None), ("exit", "ab", None)]
+    # (an error in unpacking is an error in the body)
+    log = []
+    with LoggedContext(log, "ab"), LoggedContext(log, "") as (a, *b), LoggedContext(log, 1):
+        assert False
+    assert log == [("enter", "ab"), ("enter", ""), ("exit", "", ValueError), ("exit", "ab", None)]
+    return True
+
+
+def all_kinds_of_params(a, b=2, /, c=3, *args, d, e: str = "a,b)", **kwargs):
+    """docstring"""
+    return a, b, c, args, d, e, kwargs
+
+def recursive_params(n: int, acc: int = 0, /, *skipped, step: int = 1, limit: int = 100, **kwargs) -> tuple:
+    if n <= 0:
+        return acc, skipped, step, limit, kwargs
+    if n % 2:
+        return recursive_params(n - 1, acc + step, step=step + 1)
+    return recursive_params(n - 1, acc + step, n, limit=n, n=n)
+
+def recursive_positional_only(n: int, acc: int = 0, /) -> int:
+    if n <= 0:
+        return acc
+    if n % 3:
+        return recursive_positional_only(n - 1)
+    return recursive_positional_only(n - 1, acc + n)
+
+def gen_params(n: int, /, *, start: int):
+    """A generator."""
+    for i in range(n):
+        yield start + i
+
+copyclosure def copyclosure_params(x, /, *, y=1) = (x, y)
+
+class ParamMethods:
+    default = 5
+    def __init__(self, *, x: int = default):
+        self.x = x
+    def __eq__(self, other, /) -> bool =
+        other `isinstance` ParamMethods and self.x == other.x
+    def __hash__(self, /) -> int = hash(self.x)
+    def method(self, y: int = 1, /, *, z: int) -> int = self.x + y + z
+    @staticmethod
+    def static(a, /, *, b) = (a, b)
+    @classmethod
+    def cls_method(cls, a, /, *args, b=2, **kwargs) = (cls.__name__, a, args, b, kwargs)
+    @property
+    def prop(self, /) -> int = self.x
+    lam = (self, *, y=default) => (self.x, y)
+    stmt_lam = def (self, *, y=default) -> (self.x, y)
+    def count_down(self, n: int, /, *, acc: int = 0) -> int:
+        if n <= 0:
+            return acc
+        return self.count_down(n - 1, acc=acc + 1)
+    def private_params(self, n: int, m: int = 1, /, *skipped, a: int = 1, __b: int = 2, __c__: int = 3) -> tuple:
+        # (Python gives __b a different name in a class, which isn't what a keyword argument in a call of it is named)
+        if n <= 0:
+            return m, skipped, a, __b, __c__
+        if n % 2:
+            return self.private_params(n - 1, m, n, a=__b)
+        return self.private_params(n - 1, m + 1, __c__=__b)
+
+class ParamMethodsChild(ParamMethods):
+    def method(self, y: int = 1, /, *, z: int = 10, w: int = 100) -> int =
+        super().method(y, z=z) + w
+
+data ParamData(x: int):
+    def add(self, /, *, y: int) -> int = self.x + y
+
+def params_on_lines[T](
+    a: T,
+    b: int = 1,
+    /,
+    c: int = 2,
+    *,
+    d: T,
+    e: T? = None,
+    **kwargs: str,
+) -> tuple = (a, b, c, d, e, kwargs)
+
+def star_params_on_lines(
+    a,
+    /,
+    *args,
+): return a, args
+
+lam_params_on_lines = (
+    a,
+    /,
+    *,
+    b=2,
+) => (a, b)
+
+
+def params_test() -> bool:
+    assert all_kinds_of_params(1, d=4) == (1, 2, 3, (), 4, "a,b)", {})
+    assert all_kinds_of_params(1, 5, 6, 7, 8, d=4, e="e", z=10) == (1, 5, 6, (7, 8), 4, "e", {"z": 10})
+    # (the names of positional-only and starred parameters can be used for other keyword arguments)
+    assert all_kinds_of_params(1, d=4, a=5, args=6, kwargs=7) == (1, 2, 3, (), 4, "a,b)", {"a": 5, "args": 6, "kwargs": 7})
+    kwargs: typing.Any = {"c": 3, "d": 4}
+    assert all_kinds_of_params(*[1, 2], **kwargs) == (1, 2, 3, (), 4, "a,b)", {})
+    assert all_kinds_of_params$(1, d=4)(5) == (1, 5, 3, (), 4, "a,b)", {})
+    assert all_kinds_of_params.__name__ == "all_kinds_of_params"
+    assert all_kinds_of_params.__doc__ == "docstring"
+
+    # the wrong arguments are a TypeError that says what's wrong with them
+    def kwd_only(x=1, *, y, z=2) = (x, y, z)
+    def pos_only(x, y=1, /, *, z=2) = (x, y, z)
+    wrong_kwd_only: typing.Any = kwd_only
+    wrong_pos_only: typing.Any = pos_only
+    assert kwd_only(y=3) == (1, 3, 2)
+    assert pos_only(3) == (3, 1, 2)
+    assert_raises(-> wrong_kwd_only(), TypeError, err_has=["missing 1 required keyword-only argument", "'y'"])
+    assert_raises(-> wrong_kwd_only(1, 2), TypeError, err_has="positional argument")
+    assert_raises(-> wrong_kwd_only(1, 2, y=3), TypeError, err_has="takes from 0 to 1 positional arguments but 2")
+    assert_raises(-> wrong_kwd_only(1, x=2, y=3), TypeError, err_has=["got multiple values for", "argument 'x'"])
+    assert_raises(-> wrong_kwd_only(y=3, w=4), TypeError, err_has="got an unexpected keyword argument 'w'")
+    assert_raises(-> wrong_pos_only(), TypeError, err_has="missing 1 required positional argument: 'x'")
+    assert_raises(-> wrong_pos_only(x=1), TypeError, err_has="got some positional-only arguments passed as keyword arguments: 'x'")
+    assert_raises(-> wrong_pos_only(1, y=1), TypeError, err_has="'y'")
+    assert_raises(-> wrong_pos_only(1, 2, 3), TypeError, err_has="takes from 1 to 2 positional arguments but 3 were given")
+    # (when a generator is called, rather than when it's first used)
+    wrong_gen_params: typing.Any = gen_params
+    assert_raises(-> wrong_gen_params(1), TypeError, err_has="'start'")
+    assert gen_params(3, start=5) |> list == [5, 6, 7]
+
+    # defaults are evaluated once, in order, when the function is defined
+    log: list = []
+    def logged(x):
+        log.append(x)
+        return x
+    def with_defaults(a=logged(1), /, b=logged(2), *, c, d=logged(3), e=logged([])):
+        e.append(a)
+        return a, b, c, d, e
+    assert log == [1, 2, 3, []]
+    assert with_defaults(c=0) == (1, 2, 0, 3, [1])
+    assert with_defaults(5, c=0, d=6) == (5, 2, 0, 6, [1, 5])
+    assert log == [1, 2, 3, [1, 5]]
+
+    # recursion
+    assert recursive_params(0, step=2, x=1) == (0, (), 2, 100, {"x": 1})
+    assert recursive_params(1) == (1, (), 2, 100, {})
+    assert recursive_params(2) == (2, (), 2, 100, {})
+    assert recursive_params(5001) == (7501, (), 2, 100, {})
+    assert recursive_positional_only(5000) == 0
+    assert recursive_positional_only(0, 5) == 5
+    assert recursive_positional_only(3, 5) == 0
+    assert ParamMethods().count_down(5000) == 5000
+    private_params: typing.Any = ParamMethods().private_params
+    assert private_params(0, _ParamMethods__b=5) == (1, (), 1, 5, 3)
+    assert private_params(1, _ParamMethods__b=5) == (1, (1,), 5, 2, 3)
+    assert private_params(2, 7, _ParamMethods__b=5) == (8, (1,), 2, 2, 3)
+
+    # methods
+    assert ParamMethods().x == 5
+    assert ParamMethods(x=2) == ParamMethods(x=2) != ParamMethods()
+    assert ParamMethods().method(z=3) == 9
+    assert ParamMethods(x=2).method(1, z=3) == 6
+    assert ParamMethodsChild(x=2).method(z=3) == 106
+    assert ParamMethods.static(1, b=2) == (1, 2) == ParamMethods().static(1, b=2)
+    assert ParamMethods.cls_method(1) == ("ParamMethods", 1, (), 2, {})
+    assert ParamMethodsChild().cls_method(1, 3, b=4, a=5) == ("ParamMethodsChild", 1, (3,), 4, {"a": 5})
+    assert ParamMethods().prop == 5
+    assert ParamMethods().lam() == (5, 5)
+    assert ParamMethods().lam(y=6) == (5, 6) == ParamMethods().stmt_lam(y=6)
+    assert ParamData(1).add(y=2) == 3
+    def ParamMethods.dotted(self, a, /, *, b=1) = (self.x, a, b)  # type: ignore
+    assert ParamMethods().dotted(1, b=2) == (5, 1, 2)  # type: ignore
+
+    # closures, copyclosure functions, and functions in functions with the same kinds of parameters
+    funcs = []
+    for i in range(3):
+        def in_loop(x, /, *, i=i):
+            def nested(*, y=x) = (y, i, log)
+            return nested(y=x + 1)
+        funcs.append(in_loop)
+    assert [f(1) for f in funcs] == [(2, i, log) for i in range(3)]
+    assert copyclosure_params(2, y=3) == (2, 3)
+    copyclosure def local_copyclosure(x, /, *args, y) = (x, args, y, funcs)
+    assert local_copyclosure(1, 2, y=3) == (1, (2,), 3, funcs)
+
+    # lambdas
+    f1 = (x, /, *args, y, z=((a, b) => a), **kwargs) => (x, args, y, z(1, 2), kwargs)
+    assert f1(1, 2, y=3, w=4) == (1, (2,), 3, 1, {"w": 4})
+    assert ((*, a=1, **b) => (a, b))(a=2, c=3) == (2, {"c": 3})
+    f2 = (x, *, y) => (x, y)
+    assert f2(1, y=2) == (1, 2)
+    f3 = def (x: int, /, *args: int, y: int = 1) -> int => x + len(args) + y
+    assert f3(1, 2, 3, y=5) == 8
+    assert [def (*, a=i) => a for i in range(3)] |> map$(f -> f()) |> list == [0, 1, 2]
+    assert sorted([3, 1, 2], key=def (x, /) => -x) == [3, 2, 1]
+    assert f"{((*, a) => a)(a=5)}" == "5"
+
+    # with one parameter on each line, and a comma after the last one
+    assert params_on_lines(1, d=2) == (1, 1, 2, 2, None, {})
+    assert params_on_lines(1, 3, c=4, d=2, e=5, a="6") == (1, 3, 4, 2, 5, {"a": "6"})
+    assert star_params_on_lines(1, 2, 3) == (1, (2, 3))
+    assert lam_params_on_lines(1) == (1, 2)
+    return True
+
+
+class Subscripts:
+    """An object whose subscripts are the index they're given."""
+    def __init__(self) -> None:
+        self.log: list = []
+    def __getitem__(self, index: typing.Any) -> typing.Any = index
+    def __setitem__(self, index: typing.Any, value: typing.Any) -> None:
+        self.log.append((index, value))
+    def __delitem__(self, index: typing.Any) -> None:
+        self.log.append(index)
+
+
+def starred_subscript_test() -> bool:
+    s = Subscripts()
+    xs = [1, 2]
+    assert s[*xs] == (1, 2)
+    assert s[0, *xs, 3] == (0, 1, 2, 3)
+    assert s[*xs, 1:2] == (1, 2, slice(1, 2))
+    assert s[::-1, *xs, :, *(x + 1 for x in xs)] == (slice(None, None, -1), 1, 2, slice(None), 2, 3)
+    assert s[*xs, 1:, :2, 1:2:3, {1: 2}, 3 if xs else 4] == (1, 2, slice(1, None), slice(None, 2), slice(1, 2, 3), {1: 2}, 3)
+    s[*xs, 1:len(xs)] = 5
+    del s[1:, *xs]
+    assert s.log == [((1, 2, slice(1, 2)), 5), (slice(1, None), 1, 2)]
+    return True
+
+
+class DefaultBox[T = int, U <: str = str]:
+    def __init__(self, x: T, y: U) -> None:
+        self.x = x
+        self.y = y
+    def get(self) -> T = self.x
+    def with_y[V = None](self, y: V) -> (T; V) = (self.x, y)
+
+
+data DefaultPair[A, B = A](a: A, b: B)
+
+type DefaultList[T = int] = typing.List[T]
+
+
+def type_param_default_test() -> bool:
+    box: DefaultBox = DefaultBox(1, "a")
+    assert box.get() == 1 and box.with_y(2) == (1, 2)
+    assert DefaultPair(1, "a") == DefaultPair(1, "a") != DefaultPair(1, "b")
+    xs: DefaultList = [1]
+    assert xs == [1]
+    return True
+
+
+class MatrixLike:
+    """An object that logs what it's multiplied by."""
+    def __init__(self, log: list) -> None:
+        self.log = log
+    def __matmul__(self, other: typing.Any) -> "MatrixLike" = MatrixLike(self.log + [other])
+
+class InPlaceMatrixLike(MatrixLike):
+    def __imatmul__(self, other: typing.Any) -> "InPlaceMatrixLike":
+        self.log.append(other)
+        return self
+
+
+def assignment_test() -> bool:
+    xs = [1, 2]
+    ys: list = [1]
+    ys += *xs, 3
+    assert ys == [1, 1, 2, 3]
+    ys += *xs,
+    assert ys == [1, 1, 2, 3, 1, 2]
+    zs: tuple = *xs, 3
+    assert zs == (1, 2, 3)
+    pair: tuple = 1, 2
+    assert pair == (1, 2)
+    def typed_yield() -> typing.Iterator[typing.Any]:
+        x: typing.Any = yield 1
+        y: typing.Any = yield x, 2
+        z: list = [x, y]
+        yield z
+    gen: typing.Any = typed_yield()
+    assert (next(gen), gen.send(3), gen.send(4)) == (1, (3, 2), [3, 4])
+
+    m: MatrixLike = MatrixLike([1])
+    old_m = m
+    m @= 2
+    m @= 3, 4
+    assert m.log == [1, 2, (3, 4)] and old_m.log == [1]
+    in_place: MatrixLike = InPlaceMatrixLike([1])
+    old_in_place = in_place
+    in_place @= 2
+    assert in_place is old_in_place and in_place.log == [1, 2]
+    log: list = []
+    def logged[T](x: T) -> T:
+        log.append(x)
+        return x
+    ms: list[MatrixLike] = [MatrixLike([]), old_m]
+    logged(ms)[logged(0)] @= logged(5)
+    assert log == [ms, 0, 5] and ms[0].log == [5]
+    with_attr = Subscripts()
+    with_attr.log = [m]
+    with_attr.log[0] @= 5
+    assert with_attr.log[0].log == [1, 2, (3, 4), 5]
+    return True
+
+
+def call_order_test() -> bool:
+    log: list = []
+    def logged[T](x: T) -> T:
+        log.append(x)
+        return x
+    def get_kwargs(*args: typing.Any, **kwargs: typing.Any) -> (tuple; list) = args, list(kwargs.items())
+    assert get_kwargs(1, **logged({"b": 1}), a=logged(2), **logged({"d": 3}), c=logged(4))[0] == (1,)
+    assert log == [{"b": 1}, 2, {"d": 3}, 4]
+    assert get_kwargs(**{"b": 1}, a=2)[1] |> sorted == [("a", 2), ("b", 1)]
+    if sys.version_info >= (3, 6):
+        assert get_kwargs(z=0, **{"b": 1}, a=2, **{"d": 3}, c=4) == ((), [("z", 0), ("b", 1), ("a", 2), ("d", 3), ("c", 4)])
+    b: dict = {"b": 1}
+    assert_raises(-> get_kwargs(**b, **b), TypeError)
+    assert_raises(-> get_kwargs(**b, **{}, b=2), TypeError)
+    # (more arguments than any call could have before Python 3.7)
+    many_args = get_kwargs(
+        0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9,
+        0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9,
+        0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9,
+        0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9,
+        0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9,
+        0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9,
+        0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9,
+        a=1,
+    )
+    assert many_args == (tuple(range(10)) * 26, [("a", 1)])
+    return True
+
+
+def raise_from_test() -> bool:
+    def raised_by(func: () -> typing.Any) -> typing.Any:
+        try:
+            func()
+        except BaseException as err:
+            return err
+    def raise_from_class():
+        raise ValueError from KeyError
+    def raise_from_none():
+        try:
+            raise KeyError(1)
+        except KeyError:
+            raise ValueError(2) from None
+    not_an_exception: typing.Any = 5
+    def raise_from_non_exception():
+        raise ValueError from not_an_exception
+    def raise_non_exception():
+        raise not_an_exception from None
+    err = raised_by(raise_from_class)
+    assert err `isinstance` ValueError and err.__cause__ `isinstance` KeyError
+    # (it's the instance that gets raised that has a cause, rather than the class)
+    assert getattr(ValueError(), "__cause__", None) is None
+    err = raised_by(raise_from_none)
+    assert err `isinstance` ValueError and err.args == (2,) and err.__cause__ is None
+    if sys.version_info >= (3, 3):
+        assert err.__suppress_context__
+    assert raised_by(raise_from_non_exception) `isinstance` TypeError
+    assert raised_by(raise_non_exception) `isinstance` TypeError
+    return True
+
+
+def raw_string_test(path: str = r"C:\users") -> bool:
+    r"""\users"""
+    backslash = chr(92)
+    assert r"\u0041" == backslash + "u0041" != "\u0041" == "A"
+    assert path == "C:" + backslash + "users"
+    assert r"\Users\"\\\u" == "".join([backslash, "Users", backslash, '"', backslash * 3, "u"])
+    assert r'''\u'\'''' == backslash + "u'" + backslash + "'"
+    assert r"""\u
+\
+""" == "".join([backslash, "u\n", backslash, "\n"])
+    assert (r"\u" + "a", rf"\u{path}\U", R"\u") == (backslash + "ua", backslash + "u" + path + backslash + "U", backslash + "u")
+    assert br"\u" == b"\\u"
+    assert raw_string_test.__doc__ == backslash + "users"
+    return True
+
+
+class HasExec:
+    """An object with a method whose name is a keyword on Python 2, as Qt's applications have."""
+    def __getattr__(self, name: str) -> typing.Any = (*args) => (name, args)
+
+
+def exec_attr_test() -> bool:
+    obj = HasExec()
+    assert obj.exec(1) == ("exec", (1,)) == (obj |> .exec(1)) == (.exec(1))(obj)
+    assert [obj][0].exec() == ("exec", ()) == (obj if obj.exec else None)?.exec()
+    return True
+
+
+def newer_syntax_test() -> bool:
+    assert starred_assignment_test() is True
+    assert starred_loop_test() is True
+    assert starred_with_test() is True
+    assert params_test() is True
+    assert starred_subscript_test() is True
+    assert type_param_default_test() is True
+    assert assignment_test() is True
+    assert call_order_test() is True
+    assert raise_from_test() is True
+    assert raw_string_test() is True
+    assert exec_attr_test() is True
+    return True
+
+
+if __name__ == "__main__":
+    print(newer_syntax_test())
