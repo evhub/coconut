@@ -32,7 +32,7 @@ except ImportError:
 from coconut.root import _coconut_exec
 from coconut.util import override
 from coconut.integrations import embed
-from coconut.tracebacks import use_coconut_tracebacks  # NOQA
+from coconut.tracebacks import use_coconut_tracebacks, get_compiled_file_source, read_header_lines  # NOQA
 from coconut.terminal import logger
 from coconut.exceptions import CoconutException
 from coconut.command.command import Command
@@ -45,10 +45,12 @@ from coconut.constants import (
     version_tag,
     code_exts,
     coconut_kernel_kwargs,
+    comp_ext,
     default_use_cache_dir,
     coconut_cache_dir,
     auto_compilation_env_var,
 )
+from coconut.project_config import project_config_boundaries, find_project_config
 
 # -----------------------------------------------------------------------------------------------------------------------
 # COMMAND:
@@ -297,9 +299,10 @@ if PY34:
     class CoconutLoader(SourceFileLoader, object):
         """Loader for a module that's been compiled to __coconut_cache__."""
 
-        def get_resource_reader(self, module=None):
-            """Get what importlib.resources reads the package's data files with, which are next to its source."""
-            return SourceFileLoader(self.name, without_cache_dir(self.path)).get_resource_reader(self.name)
+        if hasattr(SourceFileLoader, "get_resource_reader"):  # Python 3.7+
+            def get_resource_reader(self, module=None):
+                """Get what importlib.resources reads the package's data files with, which are next to its source."""
+                return SourceFileLoader(self.name, without_cache_dir(self.path)).get_resource_reader(self.name)
 
 
 class CoconutImporter(object):
@@ -377,6 +380,8 @@ class CoconutImporter(object):
                 # (as in Python, whatever comes first is what gets imported, whether it's Coconut or Python)
                 if i > 0 and self.is_python_module(fullname, basepaths[:i]):
                     return None
+                if self.is_installed(initpath if is_package else filepath):
+                    return None
                 return self.compile(path if is_package else filepath, package=is_package)
         return None
 
@@ -389,6 +394,15 @@ class CoconutImporter(object):
             return True
         spec = PathFinder.find_spec(fullname, basepaths)
         return spec is not None and spec.loader is not None
+
+    @staticmethod
+    def is_installed(filepath):
+        """Whether the given Coconut file is part of an installed package that includes the code it was compiled to,
+        which is what importing it should run, since that's what was published (and we might not be able to write there)."""
+        return (
+            any(name in project_config_boundaries for name in os.path.abspath(filepath).split(os.path.sep))
+            and os.path.exists(os.path.splitext(filepath)[0] + comp_ext)
+        )
 
     def find_module(self, fullname, path=None):
         """Get a loader for a Coconut module if it exists."""
@@ -523,13 +537,13 @@ def _get_package_finder(compile_packages=False):
             @override
             @classmethod
             def _looks_like_package(cls, path, _package_name=None):
-                is_coconut_package = any(
-                    os.path.isfile(os.path.join(path, "__init__" + ext))
-                    for ext in code_exts
-                )
-                if is_coconut_package and cls._coconut_compile is not None:
-                    cls._coconut_compile(path)
-                return is_coconut_package
+                if any(os.path.isfile(os.path.join(path, "__init__" + ext)) for ext in code_exts):
+                    if cls._coconut_compile is not None:
+                        cls._coconut_compile(path)
+                    return True
+                # (source distributions have the compiled code, but only have the Coconut code if they've been set up to)
+                init_path = os.path.join(path, "__init__" + comp_ext)
+                return get_compiled_file_source(init_path, read_header_lines(init_path)) is not None
 
         class CoconutPackageCompiler(CoconutPackageFinder):
             _coconut_command = None
@@ -539,7 +553,9 @@ def _get_package_finder(compile_packages=False):
                 """Run the Coconut compiler with the given args."""
                 if cls._coconut_command is None:
                     cls._coconut_command = Command()
-                return cls._coconut_command.cmd_sys([path], interact=False)
+                # (the project's configuration can only set the target if there's no default)
+                kwargs = {"default_target": None} if "target" in find_project_config(path) else {}
+                return cls._coconut_command.cmd_sys([path], interact=False, **kwargs)
 
         _package_finders[False] = CoconutPackageFinder
         _package_finders[True] = CoconutPackageCompiler

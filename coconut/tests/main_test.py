@@ -4734,6 +4734,12 @@ def using_temp_files(files):
         shutil.rmtree(temp_dir)
 
 
+def compiled_target(path):
+    """Get the target that the given compiled file was compiled for."""
+    with univ_open(path, "r") as compiled_file:
+        return re.search(r"_coconut_header_info = \('[^']*', '(\d*)', \w+\)", compiled_file.read()).group(1)
+
+
 @contextmanager
 def using_dest(dest=dest, allow_existing=False):
     """Makes and removes the dest folder."""
@@ -8044,6 +8050,34 @@ assert not imported, imported
         finally:
             shutil.rmtree(src_dir)
 
+    def test_unpickle_in_another_process(self):
+        # what's pickled has to refer to the header by a name that a process that hasn't imported the package can import it by
+        lib_code = "data Point(x, y)\nobjs = [Point(1, 2), Expected(3), pow$(?, 2), multiset('aab'), map(Point$(1), (4, 5))]\n"
+        dump_code = "import importlib, pickle, sys; f = open('objs.pkl', 'wb'); pickle.dump(importlib.import_module(sys.argv[1]).objs, f, 2); f.close()"
+        load_code = (
+            "import pickle, sys; point, expected, square, counts, points = pickle.load(open('objs.pkl', 'rb'));"
+            + " assert type(point).__module__ == sys.argv[1] and (point.x, point.y) == (1, 2);"
+            + " assert type(expected).__module__ == sys.argv[1] + '.__coconut__' and expected.result == 3, type(expected).__module__;"
+            + " assert square(3) == 9 and counts['a'] == 2 and [p.y for p in points] == [4, 5];"
+            # (documentation generators document what says that it's from the module that it's found in, or doesn't say where it's from)
+            + " assert sys.modules[sys.argv[1]].async_map.__module__ == sys.argv[1] + '.__coconut__';"
+            + " print('<success>')"
+        )
+        with using_temp_files({
+            "pickle_lib/__init__.coco": lib_code,
+            "pickle_namespace/__init__.py": "",
+            "pickle_namespace/tools/__init__.coco": lib_code,
+        }) as temp_dir:
+            for package in ["pickle_lib", "pickle_namespace.tools"]:
+                call_coconut([os.path.join(temp_dir, *package.split("."))])
+                call_python(["-c", dump_code, package], cwd=temp_dir)
+                call_python(["-c", load_code, package], cwd=temp_dir, assert_output=True)
+            # (including with automatic compilation, where the code compiled above, which now has another header, isn't what's used)
+            for package in ["pickle_lib", "pickle_namespace.tools"]:
+                call_coconut([os.path.join(temp_dir, *package.split(".")), "--target", "2" if PY2 else "3"])
+                call_python(["-c", "import coconut.api; " + dump_code, package], cwd=temp_dir)
+                call_python(["-c", "import coconut.api; " + load_code, package], cwd=temp_dir, assert_output=True)
+
     def test_separately_compiled_code(self):
         # a library and the code using it are compiled separately, with different options, so that each has its own
         #  copy of Coconut's built-ins, as happens when they're compiled by different versions of Coconut
@@ -8984,6 +9018,40 @@ if __name__ == "__main__":
             assert "".join(stdout).splitlines()[:1] == ["2"], (stdout, stderr)
             assert "broken.coco" in "".join(stderr) and "Coconut exiting" not in "".join(stdout), (stdout, stderr)
 
+    def test_import_hook_packages(self):
+        with using_temp_files({
+            # a package with Python modules and data files next to its Coconut modules
+            "mixed_pkg/__init__.coco": "from mixed_pkg.coco_mod import double_plus_one\nfrom mixed_pkg.sub import x\n__all__ = ['double_plus_one', 'x']\n",
+            "mixed_pkg/coco_mod.coco": "from .py_mod import double\ndouble_plus_one = double ..> (.+1)\n",
+            "mixed_pkg/py_mod.py": "def double(x): return x * 2\n",
+            "mixed_pkg/sub/__init__.coco": "from .py_sub_mod import x\n__all__ = ['x']\n",
+            "mixed_pkg/sub/py_sub_mod.py": "x = 5\n",
+            "mixed_pkg/data/data.txt": "data\n",
+            # an installed package, which should run the code it was installed with
+            "site-packages/installed_pkg/__init__.coco": "x = 'recompiled'\n",
+            "site-packages/installed_pkg/__init__.py": "x = 'installed'\n",
+            "site-packages/uncompiled_pkg/__init__.coco": "x = 'compiled'\n",
+            "try_import.py": """
+import os, sys, pkgutil
+import coconut.api
+sys.path.append(os.path.join(os.getcwd(), "site-packages"))
+import mixed_pkg
+assert mixed_pkg.double_plus_one(2) == mixed_pkg.x == 5
+assert os.path.dirname(mixed_pkg.__file__) == os.path.join(os.getcwd(), "mixed_pkg"), mixed_pkg.__file__
+assert pkgutil.get_data("mixed_pkg", "data/data.txt").decode("ascii").strip() == "data"
+# (on Python 3.9, files() doesn't ask the package's loader where its files are, unlike the rest of importlib.resources)
+if sys.version_info >= (3, 10):
+    import importlib.resources
+    assert importlib.resources.files("mixed_pkg").joinpath("data", "data.txt").read_text() == "data\\n"
+import installed_pkg, uncompiled_pkg
+assert installed_pkg.x == "installed" and uncompiled_pkg.x == "compiled"
+assert not os.path.exists(os.path.join("site-packages", "installed_pkg", "__coconut_cache__"))
+print("<success>")
+""",
+        }) as temp_dir:
+            for _ in range(2):  # (the second time, everything is already compiled)
+                call_python(["try_import.py"], cwd=temp_dir, assert_output=True)
+
     def test_run_from_another_dir(self):
         # a script should be able to import what's next to it from any directory, as with python
         with using_temp_files({
@@ -9017,6 +9085,7 @@ if __name__ == "__main__":
 
             with using_coconut():
                 from coconut.api import find_packages, find_and_compile_packages
+                from coconut.compiler.util import sys_target
                 assert find_packages(proj_dir) == ["pkg", "pkg.sub"], find_packages(proj_dir)
                 assert find_packages(proj_dir, exclude=["pkg.sub"]) == ["pkg"]
                 assert not any(os.path.exists(os.path.join(proj_dir, path)) for path in compiled)
@@ -9025,8 +9094,93 @@ if __name__ == "__main__":
             assert not os.path.exists(os.path.join(proj_dir, "not_pkg", "inner_pkg", "__init__.py"))
 
             call_python(["-c", "import pkg, pkg.sub; assert pkg.double(2) == 4 and pkg.sub.first([1, 2]) == 1"], cwd=proj_dir)
+            assert compiled_target(os.path.join(proj_dir, "pkg", "mod.py")) == sys_target
+
+            # the project's configuration can set the target
+            with univ_open(os.path.join(proj_dir, "pyproject.toml"), "w") as config_file:
+                config_file.write('[tool.coconut]\ntarget = "2"\n')
+            with using_coconut():
+                assert find_and_compile_packages(proj_dir) == ["pkg", "pkg.sub"]
+            assert compiled_target(os.path.join(proj_dir, "pkg", "mod.py")) == "2"
+
+            # source distributions only have the compiled code
+            os.remove(os.path.join(proj_dir, "pkg", "__init__.coco"))
+            os.remove(os.path.join(proj_dir, "pkg", "sub", "__init__.coco"))
+            assert find_packages(proj_dir) == find_and_compile_packages(proj_dir) == ["pkg", "pkg.sub"], find_packages(proj_dir)
         finally:
             shutil.rmtree(proj_dir)
+
+    def test_build_meta_sources(self):
+        # (the paths that are compiled when the project is built, for each way of laying out a project)
+        find_lib = '[tool.setuptools.packages.find]\nwhere = ["lib"]\n'
+        find_acme = '[tool.setuptools.packages.find]\ninclude = ["acme*"]\n'
+        list_acme = '[tool.setuptools]\npackages = ["acme.tools"]\n'
+        lib_dir = '[tool.setuptools.package-dir]\n"" = "lib"\nother = "other_dir"\n'
+        with using_coconut():
+            from coconut.build_meta import coconut_sources, load_project_file, get_excluded_names
+            for config, paths, expected_sources in [
+                ("", ["pkg/__init__.coco", "pkg/sub/mod.coco", "mod.coco"], ["mod.coco", "pkg"]),
+                ("", ["src/pkg/__init__.coco", "src/pkg/sub/mod.coco", "src/mod.coco"], ["src/mod.coco", "src/pkg"]),
+                # Python packages with Coconut modules or packages in them
+                ("", ["pkg/__init__.py", "pkg/mod.coco", "tests/__init__.py", "tests/mod.coco", "py_pkg/__init__.py"], ["pkg"]),
+                ("", ["src/pkg/__init__.py", "src/pkg/sub/__init__.coco", "src/tests/mod.coco", "src/py_pkg/__init__.py"], ["src/pkg", "src/tests"]),
+                # namespace packages
+                ("", ["src/acme/tools/__init__.coco", "src/__coconut_cache__/mod.coco", "src/.hidden/mod.coco"], ["src/acme"]),
+                ("", ["acme/tools/__init__.coco"], []),
+                (find_acme, ["acme/tools/__init__.coco", "other/tools/__init__.coco"], ["acme"]),
+                (list_acme, ["acme/tools/__init__.coco", "other/tools/__init__.coco"], ["acme"]),
+                # packages in other folders
+                (find_lib, ["lib/pkg/__init__.coco", "lib/mod.coco", "lib/__init__.py", "src/pkg2/mod.coco"], ["src/pkg2", "lib/mod.coco", "lib/pkg"]),
+                (lib_dir, ["lib/pkg/__init__.coco", "other_dir/__init__.coco", "other_dir/mod.coco"], ["other_dir", "lib/pkg"]),
+            ]:
+                with using_temp_files(dict([(path, "") for path in paths] + [("pyproject.toml", config)])) as proj_dir:
+                    if config and not load_project_file(proj_dir):
+                        continue  # setuptools is too old to be configured in pyproject.toml
+                    if not get_excluded_names():
+                        expected_sources = sorted(expected_sources + ["tests"] * ("tests/__init__.py" in paths))  # setuptools is too old to leave out any
+                    sources = [os.path.relpath(path, proj_dir).replace(os.sep, "/") for path in coconut_sources(proj_dir)]
+                    assert sources == expected_sources, (config, paths, sources)
+
+    def test_build_meta_warnings(self):
+        with using_coconut():
+            from coconut.build_meta import compile_coconut_sources, load_project_file
+            from coconut.terminal import logger
+            with using_temp_files({"pkg/__init__.coco": "", "pkg/old.coco": "x = 1\n", "other/pkg/__init__.coco": ""}) as proj_dir:
+                with logger.collect_warnings() as warnings:
+                    compile_coconut_sources(proj_dir)
+                assert not warnings, warnings
+                # building it again still includes what a file that's gone was compiled to
+                os.remove(os.path.join(proj_dir, "pkg", "old.coco"))
+                with logger.collect_warnings() as warnings:
+                    compile_coconut_sources(proj_dir)
+                warning, = warnings
+                assert "old.py, which was compiled from old.coco, which doesn't exist" in str(warning), warning
+                # there's nothing to warn about if there's only compiled code, as in a source distribution
+                os.remove(os.path.join(proj_dir, "pkg", "__init__.coco"))
+                with logger.collect_warnings() as warnings:
+                    assert compile_coconut_sources(proj_dir) == []
+                assert not warnings, warnings
+                shutil.rmtree(os.path.join(proj_dir, "pkg"))
+                with logger.collect_warnings() as warnings:
+                    assert compile_coconut_sources(proj_dir) == []
+                warning, = warnings
+                assert "not compiling any Coconut code" in str(warning), warning
+
+            for config, warns in [
+                ('[project]\nrequires-python = ">=3.8, <4"\n[tool.coconut]\ntarget = "3.10"\n', True),
+                ('[project]\nname = "pkg"\n[tool.coconut]\ntarget = "3.10"\n', True),
+                ('[project]\nrequires-python = ">=3.10.1"\n[tool.coconut]\ntarget = "3.10"\n', False),
+                ('[project]\ndynamic = ["requires-python"]\n[tool.coconut]\ntarget = "3.10"\n', False),
+                ('[project]\nrequires-python = ">=3.8"\n', False),
+                ('[tool.coconut]\ntarget = "3.10"\n', False),
+            ]:
+                with using_temp_files({"pkg/__init__.coco": "", "pyproject.toml": config}) as proj_dir:
+                    if not load_project_file(proj_dir):
+                        break  # setuptools is too old to be configured in pyproject.toml
+                    with logger.collect_warnings() as warnings:
+                        compile_coconut_sources(proj_dir)
+                    assert warns == any("compiled for Python 3.10+, but it can be installed on older" in str(warning) for warning in warnings), (config, warnings)
+                    assert len(warnings) == int(warns), warnings
 
     def test_build_meta(self):
         proj_dir = tempfile.mkdtemp()
@@ -9037,12 +9191,14 @@ if __name__ == "__main__":
             files = {
                 "pyproject.toml": (
                     '[build-system]\nrequires = ["setuptools>=61", "coconut"]\nbuild-backend = "coconut.build_meta"\n\n'
-                    + '[project]\nname = "bm-pkg"\nversion = "0.1.0"\n\n'
+                    # (with a version that setuptools gets from the compiled code)
+                    + '[project]\nname = "bm-pkg"\ndynamic = ["version"]\n\n'
+                    + '[tool.setuptools.dynamic]\nversion = {attr = "bm_pkg.__version__"}\n\n'
                     + '[tool.coconut]\nstrict = true\n'
                 ),
                 os.path.join(".hidden_pkg", "__init__.coco"): "x = 1\n",
                 os.path.join("src", "bm_mod.coco"): 'def helper() = "helper"\n',
-                os.path.join("src", "bm_pkg", "__init__.coco"): "from bm_pkg.core import double, first\n__all__ = ['double', 'first']\n",
+                os.path.join("src", "bm_pkg", "__init__.coco"): "from bm_pkg.core import double, first\n__all__ = ['double', 'first']\n__version__ = '0.1.0'\n",
                 os.path.join("src", "bm_pkg", "core.coco"): "def double(x) = x |> (.*2)\nmatch def first([x] + _) = x\n",
             }
             for path, contents in files.items():
@@ -9070,6 +9226,9 @@ if __name__ == "__main__":
             def build(hook):
                 call(build_cmd(hook), cwd=proj_dir, check_errors=False, stderr_first=True, assert_output="built ")
 
+            # (which is the first thing that building a source distribution runs)
+            call([sys.executable, "-c", "import coconut.build_meta; print('requires', coconut.build_meta.get_requires_for_build_sdist())"], cwd=proj_dir, check_errors=False)
+            assert os.path.isfile(os.path.join(pkg_dir, "__init__.py"))
             build("build_sdist")
             compiled_files = ("bm_mod.py", os.path.join("bm_pkg", "__init__.py"), os.path.join("bm_pkg", "core.py"), os.path.join("bm_pkg", "__coconut__.py"))
             for compiled in compiled_files:
