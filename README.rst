@@ -27,6 +27,27 @@ Coconut was first released in 2015 and continues to be maintained over 10 years 
 
 .. _Claude Code: https://claude.ai/code
 
+Here's a small Coconut program, which adds up the areas of some shapes:
+
+.. code-block:: coconut
+
+    union Shape:
+        data Circle(r: float)
+        data Rect(w: float, h: float)
+
+    case def area:
+        type(shape: Shape) -> float
+        case(Circle(r)) = 3.14 * r**2
+        case(Rect(w, h)) = w * h
+
+    [Circle(1), Rect(2, 5)] |> map$(area) |> sum |> print  # prints 13.14
+
+- ``union`` says that a ``Shape`` is either a ``Circle`` or a ``Rect``. Both are immutable, compare by value, and can be matched against, as ``area`` does.
+- ``case def`` defines a function with one case for each kind of argument. If you add a ``Square`` to ``Shape`` and forget to handle it in ``area``, ``coconut --pyright`` tells you so: ``not every union variant is handled (unhandled: Square)``.
+- ``|>`` passes what's on its left to the function on its right, and ``map$(area)`` is ``map`` with its first argument filled in, so the last line reads in the order that things happen in.
+
+If you put this in ``shapes.coco``, ``coconut-run shapes.coco`` runs it, and ``coconut shapes.coco`` compiles it to ``shapes.py``, which runs even where Coconut isn't installed. You can use ``.coco`` and ``.py`` files together in the same project, and import either from the other.
+
 Coconut is developed on GitHub_ and hosted on PyPI_. Installing Coconut is as easy as opening a command prompt and entering::
 
     pip install coconut
@@ -44,14 +65,14 @@ To help you get started, check out these links for more information about Coconu
 - Releases_: Want to know what's been added in recent Coconut versions? Check out the release log for all the new features and fixes.
 
 .. _Python: https://www.python.org/
-.. _PyPI: https://pypi.python.org/pypi/coconut
-.. _Tutorial: http://coconut.readthedocs.io/en/latest/HELP.html
-.. _Documentation: http://coconut.readthedocs.io/en/latest/DOCS.html
+.. _PyPI: https://pypi.org/project/coconut/
+.. _Tutorial: https://coconut.readthedocs.io/en/latest/HELP.html
+.. _Documentation: https://coconut.readthedocs.io/en/latest/DOCS.html
 .. _`Online Interpreter`: https://coconut-lang.org/#playground
-.. _FAQ: http://coconut.readthedocs.io/en/latest/FAQ.html
-.. _`Editor Support`: http://coconut.readthedocs.io/en/latest/DOCS.html#language-server
-.. _`AI Guide`: http://coconut.readthedocs.io/en/latest/llms.txt
-.. _`Claude Code Plugin`: http://coconut.readthedocs.io/en/latest/DOCS.html#ai-coding-assistant-support
+.. _FAQ: https://coconut.readthedocs.io/en/latest/FAQ.html
+.. _`Editor Support`: https://coconut.readthedocs.io/en/latest/DOCS.html#language-server
+.. _`AI Guide`: https://coconut.readthedocs.io/en/latest/llms.txt
+.. _`Claude Code Plugin`: https://coconut.readthedocs.io/en/latest/DOCS.html#ai-coding-assistant-support
 .. _GitHub: https://github.com/evhub/coconut
 .. _Releases: https://github.com/evhub/coconut/releases
 
@@ -67,7 +88,7 @@ This project exists thanks to all the people who contribute! `Become a contribut
     :target: https://github.com/evhub/coconut/graphs/contributors
 
 __ Contributor_
-.. _Contributor: http://coconut.readthedocs.io/en/develop/CONTRIBUTING.html
+.. _Contributor: https://coconut.readthedocs.io/en/develop/CONTRIBUTING.html
 
 Backers
 -------
@@ -85,7 +106,7 @@ Sponsors
 
 Support Coconut by becoming a sponsor. Your logo will show up here with a link to your website. `Become a sponsor`__.
 
-.. image:: https://opencollective.com/XX/sponsor/0/avatar.svg
+.. image:: https://opencollective.com/coconut/sponsor/0/avatar.svg
     :target: https://opencollective.com/coconut/sponsor/0/website
 
 __ Sponsor_
