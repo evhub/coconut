@@ -3091,6 +3091,268 @@ case def left_after_length_err:
     type(x: Union[List[int], int]) -> int
     case([n, *_]) = n
     case(x) = x + 1  # ERR
+data Triple(a: int, b: str, c: int)
+case def always_matches:
+    type(x: int, y: Union[(int; str), int]) -> int
+    case(int() as x, (v, _)) = v
+    case(x, y) = y
+case def always_matches_err:
+    type(x: int, y: Union[(int; str), int]) -> str
+    case(int() as x, (v, _)) = v  # ERR
+    case(x, str()) = "a"
+    case(x, y) = x  # ERR
+case def handled_by_several:
+    type(x: Optional[int], y: Optional[int]) -> int
+    case(None, None) = 0
+    case(None, int(y)) = y
+    case(x, y) = x + 1
+case def handled_by_several_err:
+    type(x: Optional[int], y: Union[int, str, None]) -> int
+    case(None, None) = 0
+    case(None, int(y)) = y
+    case(x, y) = x + 1  # ERR
+case def handled_in_rest:
+    type(x: int, *rest: Union[Leaf, (int; str)]) -> int
+    case(x) = x
+    case(x, (y, _)) = x + y
+    case(x, y) = x + y.n
+    case(x, *rest) = x + len(rest)
+case def handled_in_rest_err:
+    type(x: int, *rest: Union[Leaf, (int; str)]) -> int
+    case(x, (y, _) if y > x) = x + y
+    case(x, y) = x + y.n  # ERR
+    case(x, *rest) = x + rest  # ERR
+case def handled_around:
+    type(x: Union[Wrap[Leaf], (Union[Leaf, None]; int)], y: int) -> int
+    case(Wrap(_), int(y)) = y
+    case((leaf, y), _) = 0 if leaf is None else leaf.n
+    case(x, y) = x[1]
+case def by_position:
+    type(x: Union[Leaf, int], y: int) -> int
+    case(Leaf(_) as y, n) = y.n + n
+    case(y, n) = y + n
+case def by_position_err:
+    type(x: Union[Leaf, int], y: int) -> int
+    case(Leaf(_) as y, n) = y  # ERR
+    case(y, n) = y.n + n  # ERR
+case def by_optional:
+    type(x: Optional[int], y: int = ...) -> int
+    case(x, y) = y
+    case(None) = 0
+    case(x) = x + 1
+case def by_optional_err:
+    type(x: Optional[int], y: int = ...) -> int
+    case(None, y) = y
+    case(x, y) = x + y
+    case(x) = x + 1  # ERR
+case def optional_only_err:
+    type(x: int = ...) -> int
+    case(x) = x
+    case() = "a"  # ERR
+case def by_items_of_one:
+    type(x: Union[Node, (int; str), List[Optional[Leaf]], None]) -> int
+    case([None, *rest]) = len([leaf.n for leaf in rest if leaf is not None])
+    case((n, str(_)) as pair) = n + pair[0]
+    case(_) = 0
+case def by_num_fields:
+    type(x: Union[(int; str), Triple]) -> int
+    case((n, _)) = n
+    case(x) = x.c
+case def by_num_fields_as:
+    type(x: Union[(int; str), Triple]) -> str
+    case((n, _) as pair) = pair[1].upper() + str(n + 1)
+    case(_) = ""
+case def by_num_fields_err:
+    type(x: Union[(int; str), Triple]) -> int
+    case(Triple(a, b, _)) = b  # ERR
+    case((n, _)) = n
+case def by_literal:
+    type(x: Union[Leaf, int, None]) -> int
+    case((0 | 1) as x) = x + 1
+    case(2 as x) = x + 1
+    case(Leaf(_) as x) = x.n
+    case(x) = x or 0
+case def by_literal_err:
+    type(x: Union[Leaf, int]) -> int
+    case((0 | 1) as x) = "a"  # ERR
+    case(x) = x.n  # ERR
+case def by_mapping_value:
+    type(x: Union[str, int, Dict[str, int]]) -> int
+    case({"a": n, **_}) = n + 1
+    case(_) = 0
+case def by_guard_as:
+    type(x: Shape, y: int) -> int
+    case((_ as x) and shape, _ if isinstance(shape, Circle)) = x.r
+    case(_, y) = y
+case def by_guard_as_err:
+    type(x: Shape, y: int) -> int
+    case(shape, _ if isinstance(shape, Circle)) = shape.s  # ERR
+    case(_, y) = y
+case def by_whole_generic_union:
+    type(x: Union[Opt[int], str]) -> int
+    case(Opt()) = 1
+    case(str(x)) = len(x)
+case def by_what_isnt:
+    type(x: Optional[int], y: Union[Leaf, str]) -> int
+    case(None, Leaf(_)) = 0
+    case(_, y if not isinstance(y, Leaf)) = len(y)
+    case(x, y) = x + y.n
+case def by_what_isnt_err:
+    type(x: Optional[int], y: Optional[str]) -> int
+    case(x, y if x is not None and y is not None) = x + len(y)
+    case(_, y if y is not None) = len(y)
+    case(x, y) = x + 1  # ERR
+case def item_that_isnt:
+    type(x: Union[List[Optional[int]], Leaf]) -> int
+    case([n] if n is not None) = n
+    case(xs) = xs[0] or 1
+case def item_that_isnt_err:
+    type(x: Union[List[Optional[int]], Leaf]) -> int
+    case([n, *_] if n is not None) = n
+    case(Leaf(_)) = 0
+    case(xs) = xs + 1  # ERR
+case def by_item_types:
+    type(x: Union[(int; str), (str; int)]) -> int
+    case((a, b) if isinstance(a, int)) = a + len(b)
+    case((a, b) if not isinstance(a, int)) = len(a) + b
+    case(_) = 0
+case def by_item_types_err:
+    type(x: (int; str)) -> int
+    case((a, b) if isinstance(a, int)) = a + b  # ERR
+    case(_) = 0
+case def any_sequence:
+    type(x: Any, y: Wrap[Any]) -> int
+    case([n, *_] as xs, Wrap([_, *_] as ys)):
+        xs.append(n)
+        ys.append(n)
+        return 1
+    case(_, _) = 0
+case def of_type_args:
+    type(x: Union[Wrap[Optional[int]], Leaf], y: Union[int, str]) -> int
+    case(Wrap(None), int(y)) = y
+    case(Wrap(None), y) = len(y)
+    case(Wrap(n), _) = n + 1
+    case(_, _) = 0
+case def by_name_or_position:
+    type(x: Leaf, y: List[int] = ...) -> int
+    case(Leaf(_)) = 1
+    case(Leaf(_), [n, *_] as x):
+        x.append(n)
+        return x[0]
+    case(_, _) = 0
+case def by_name_or_position_err:
+    type(x: Leaf, y: List[int] = ...) -> str
+    case(Leaf(_)) = "a"
+    case(Leaf(_), [_, *_] as x) = x[0]  # ERR
+    case(_, _) = "b"
+case def after_view:
+    type(x: Shape, y: int = ...) -> int
+    case(ident -> Square(_)) = 1
+    case(x) = x.r
+    case(_, y) = y
+case def rest_that_isnt:
+    type(x: Optional[int], *rest: Optional[str]) -> int
+    case(x, y if y is None) = 0 if x is None else x
+    case(_, y) = len(y)
+    case(x if x is None) = 0
+    case(x) = x + 1
+    case(*rest) = len(rest)
+case def by_string_item:
+    type(x: Union[(int; str), List[Optional[int]]]) -> int
+    case((n, "a" + s)) = n + len(s)
+    case(_) = 0
+case def not_by_other_class:
+    type(x: Union[Dict[str, int], Leaf, Box], y: int) -> int
+    case({"a": _, **_} or Leaf(_), y) = y
+    case(Box(val=_), y) = y
+    case(x, _) = x["b"]
+case def not_by_other_class_err:
+    type(x: Union[Leaf, Box], y: int) -> int
+    case(Leaf(0), _) = 0
+    case(Box(val=_), _) = 1
+    case(x, _) = x.val  # ERR
+data Named(name: Optional[str], n: int)
+case def by_named_field:
+    type(x: Named) -> int
+    case(x if x.name is None) = x.n
+    case(Named(name, n)) = len(name) + n
+case def by_field_err:
+    type(x: Named) -> int
+    case(x if x.n > 3) = x.n
+    case(Named(name, n)) = len(name) + n  # ERR
+case def by_field_that_isnt:
+    type(x: Named, y: Optional[int]) -> int
+    case(x, None if x.name is not None) = len(x.name)
+    case(Named(None, _), _) = 0
+    case(_, y) = y
+case def from_the_end:
+    type(x: List[Optional[int]], y: List[int]) -> int
+    case([*_, None], _) = 0
+    case([n], _) = n
+    case([_, n, *_], [m]) = m if n is None else n + m
+    case([n, _], _) = 0 if n is None else n
+    case(_, _) = 1
+case def from_the_end_err:
+    type(x: List[Optional[int]]) -> int
+    case([*_, None]) = 0
+    case([n, _]) = n  # ERR
+    case(_) = 1
+case def by_string:
+    type(x: Optional[str]) -> int
+    case(("a" + _) as x) = len(x)
+    case(_) = 0
+case def after_empty:
+    type(x: Union[List[int], Leaf]) -> int
+    case(Leaf(_)) = 1
+    case([]) = 0
+    case(xs) = xs.copy()[0]
+case def after_empty_err:
+    type(x: Union[List[int], int]) -> int
+    case([]) = 0
+    case(xs) = xs[0]  # ERR
+case def matched_node:
+    type(x: Node) -> Tree
+    case((Leaf(_), _) as x) = x.l
+    case((_, _) as x) = x.r
+case def all_of_union:
+    type(x: Optional[Shape], y: int) -> int
+    case((Shape() as shape) and x, _) = 0 if x is shape else 1
+    case(x, y) = 0 if x is None else x.missing
+case def all_of_union_err:
+    type(x: Union[Shape, int], y: int) -> int
+    case((Shape() as shape) and x, _) = x  # ERR
+    case(x, y) = x
+case def with_default:
+    type(x: Optional[int], y: int = ...) -> int
+    case(None, y=0) = y
+    case(x) = x + 1
+    case(x, _) = x + 1
+case def with_default_err:
+    type(x: Optional[int], y: int = ...) -> int
+    case(None, 0 as y = 0) = y
+    case(x) = x + 1
+    case(x, _) = x + 1  # ERR
+case def with_default_in_rest:
+    type(x: Optional[int], *rest: int) -> int
+    case(None, y=0) = y
+    case(x) = x + 1
+    case(x, _) = x + 1
+    case(*rest) = len(rest)
+case def either_pair:
+    type(x: (int; str) | int) -> (int; str)
+    case(((_, "a") or (0, _)) as x) = x
+    case((_, y)) = (0, y)
+    case(n) = (n, "")
+def id_(x: Any) -> Any = x
+case def by_view_name:
+    type(x: Optional[int], y: Leaf) -> int
+    case(id_ -> v, Leaf(n) if v is None) = n
+    case(x, _) = x + 1
+case def rest_after_pair:
+    type(x: Union[(int; str), List[int]]) -> int
+    case((_, _)) = 0
+    case([_] + rest) = rest[0] + 1
+    case(_) = 1
 
 # kinds of functions
 case def gen:
@@ -3276,6 +3538,89 @@ case def by_sequence_err:
     case([x, _]) = x  # ERR
     case([*_]) = b"a"  # ERR
     case(int(_)) = "b"  # ERR
+case def by_fitting:
+    type(x: Optional[int], *rest: Leaf) -> str
+    type(x: str, y: int) -> int
+    case(x, int(y)) = len(x) + y
+    case(x, *rest) = str(x) + str(len(rest))
+case def by_fitting_err:
+    type(x: Optional[int], *rest: Leaf) -> str
+    type(x: str, y: int) -> int
+    case(x, int(y)) = x  # ERR
+    case(x, *rest) = len(rest)  # ERR
+case def by_whats_left:
+    type(x: Leaf, y: int = ...) -> str
+    type(x: Dict[str, int]) -> str
+    case(Leaf(_)) = "a"
+    case(x if sum(x.values()) > 2) = "b"
+    case(x) = "c".join(x)
+    case(x, y) = "d" * (x.n + y)
+case def by_whats_left_err:
+    type(x: Union[Leaf, int], y: int = ...) -> str
+    type(x: Dict[str, int]) -> str
+    case(Leaf(_)) = "a"
+    case(x if sum(x.values()) > 2) = "b"  # ERR
+    case(x, y) = y  # ERR
+    case(_) = "c"
+def are_ints(xs: object) -> bool = isinstance(xs, list) and all(isinstance(x, int) for x in xs)
+case def by_view_func:
+    type(xs: List[int]) -> int
+    type(xs: List[str]) -> str
+    type(xs: float) -> float
+    case(are_ints -> True) = 1
+    case(list(_)) = "a"
+    case(x) = x
+case def by_guard_func:
+    type(xs: List[int]) -> int
+    type(xs: List[str]) -> str
+    case(xs if are_ints(xs)) = 1
+    case([_, *_]) = "a"
+    case(xs) = "b"
+case def by_view_err:
+    type(xs: List[int]) -> int
+    type(xs: str) -> str
+    case(are_ints -> True) = 1
+    case(str(x)) = len(x)  # ERR
+    case(xs) = len(xs)
+case def by_type_in_rest:
+    type(x: str, *rest: (int; str)) -> str
+    type(x: int, y: Union[(int; str), Box]) -> int
+    case(_, Box() as y) = len([y])
+    case(x) = x
+    case(x, _) = x
+    case(x, _, _, *_) = x
+# (Pyright checks functions even in what the signature never gets to)
+case def in_function:
+    type(x: int) -> List[int]
+    type(x: List[int], y: Optional[str]) -> List[int]
+    case(int(x)):
+        func = -> [y + x for y in range(x)]
+        return func()
+    case(x, "a" as y):
+        def func() -> List[int]:
+            z: Literal["a"] = y
+            first = [c for c in z][0]
+            return [n + len(first) for n in x]
+        return func()
+    case(x, y):
+        def func() -> List[int] = [*x, *x] if y is None else [len(c) for c in y]
+        return func()
+case def in_function_err:
+    type(x: int) -> List[int]
+    type(x: List[int], y: Optional[str]) -> List[int]
+    case(int(x)):
+        func = -> [y for y in x]  # ERR
+        return func()
+    case(x, y):
+        def func() -> List[int] = [len(c) for c in y]  # ERR
+        return func()
+class InMethod:
+    xs: List[int]
+    case def get:
+        type(self, x: int) -> int
+        type(self, x: str) -> str
+        case(self, int(x)) = (-> [y + x for y in self.xs])()[0]
+        case(self, str(x)) = (-> [x for _ in self.xs])()[0]
 case def for_all_err:
     type(x: int) -> int
     type(x: str) -> str

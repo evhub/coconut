@@ -111,6 +111,24 @@ def class_coverage(cls_name, num_pos=None, pos_covs=(), kwd_covs=()):
     return ("class", cls_name, num_pos, tuple(pos_covs), tuple(sorted(kwd_covs)))
 
 
+def expand_unions(cov, union_variants):
+    """Get the given coverage with one of the variants, going by {name: [variant, ...]}, instead of each of those unions, which has
+    to be checked for that way if it has type parameters, since type checkers don't accept those as classes."""
+    if cov[0] in ("or", "tuple"):
+        return (cov[0], tuple(expand_unions(sub_cov, union_variants) for sub_cov in cov[1]))
+    elif cov[0] == "class":
+        _, cls_name, num_pos, pos_covs, kwd_covs = cov
+        if cls_name in union_variants and not pos_covs and not kwd_covs:
+            return ("or", tuple(class_coverage(variant) for variant in union_variants[cls_name]))
+        return class_coverage(
+            cls_name,
+            num_pos,
+            [expand_unions(sub_cov, union_variants) for sub_cov in pos_covs],
+            [(name, expand_unions(sub_cov, union_variants)) for name, sub_cov in kwd_covs],
+        )
+    return cov
+
+
 def handled_class(cls_name, num_pos):
     """The code for the class that a pattern with class_coverage(cls_name, num_pos) handles the instances of."""
     if num_pos is None:
@@ -865,7 +883,7 @@ def case_def_arg_conflict(signature, case):
     return ("untaken", untaken) if untaken else ("required", required)
 
 
-def case_def_exhaustiveness_tree(signature, cases, total, data_type_fields, get_temp_var, ln_marker=""):
+def case_def_exhaustiveness_tree(signature, cases, total, data_type_fields, generic_unions, get_temp_var, ln_marker=""):
     """Get the code checking that the cases of a case def handle every call that the given type signature of it allows
     (just the union variants in them, unless total), or None if no check is needed or none can be done.
 
@@ -875,7 +893,7 @@ def case_def_exhaustiveness_tree(signature, cases, total, data_type_fields, get_
     case, None if it handles nothing (e.g. one with a guard), or (pos_params, star_match, kwd_params, dubstar_match),
     where pos_params and kwd_params are lists of (match, has_default, names) for its positional and keyword-only
     patterns, names being the names it can be passed by as a keyword argument, and star_match and dubstar_match are its
-    *args and **kwargs patterns, if any.
+    *args and **kwargs patterns, if any. generic_unions is {name: [variant, ...]} for the unions that have type parameters.
 
     Each way of calling it (passing some number of positional arguments, some set of its optional keyword-only
     parameters, and, if it has **kwargs, other keyword arguments or not) is checked separately, against the cases
@@ -918,7 +936,7 @@ def case_def_exhaustiveness_tree(signature, cases, total, data_type_fields, get_
                         arg_patterns = bind_case_def_case(case, num_args, kwd_args, extras, num_pos_subjects, sig_kwd_names, data_type_fields)
                         if arg_patterns is not None:
                             rows.append(tuple(
-                                pattern_coverage(arg_patterns[j], data_type_fields) if j in arg_patterns else ANY
+                                expand_unions(pattern_coverage(arg_patterns[j], data_type_fields), generic_unions) if j in arg_patterns else ANY
                                 for j in range(len(subjects))
                             ))
                 except Unanalyzable:
