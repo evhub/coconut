@@ -5555,6 +5555,21 @@ print("<success>")
     def test_code(self):
         call(["coconut", "-s", "-c", coconut_snip], assert_output=True)
 
+    def test_code_path_order(self):
+        # as in Python, the current directory comes first when running code that isn't in a file, but not when running a script
+        try_import = "import colorsys; print('<success>' if colorsys.x else '')"
+        with using_temp_files({
+            # (like the coconut command, unlike python -m coconut, this doesn't put the current directory on sys.path)
+            "bin/coconut_script.py": "from coconut.main import main\nmain()\n",
+            "colorsys.py": "x = True\n",
+            "scripts/script.coco": "import colorsys; print('<success>' if colorsys.rgb_to_hsv else '')\n",
+        }) as temp_dir:
+            script = [sys.executable, os.path.join("bin", "coconut_script.py")]
+            call(script + ["-c", try_import], cwd=temp_dir, assert_output=True)
+            call(script + ["-i"], stdin=(try_import + "\n").encode("utf-8"), cwd=temp_dir, assert_output=True, assert_output_only_at_end=False)
+            call(script + ["--quiet"], stdin=(try_import + "\n").encode("utf-8"), cwd=temp_dir, assert_output=True)
+            call(script + ["--run", os.path.join("scripts", "script.coco")], cwd=temp_dir, assert_output=True)
+
     def test_traceback_lines(self):
         # tracebacks from code that's run without being written to a file should still show its lines (#314)
         traceback_snip = "def f(x) =\n    1 / x\nf(0)"

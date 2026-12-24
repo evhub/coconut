@@ -670,6 +670,7 @@ class Command(object):
 
             # handle extra cli tasks
             if args.code is not None:
+                self.set_current_dir_first()
                 self.execute(self.parse_block(args.code), filename="<coconut -c>", register_errors=True, source=args.code)
             got_stdin = False
             if args.jupyter is not None:
@@ -680,6 +681,7 @@ class Command(object):
                 logger.log("Reading piped input from stdin...")
                 read_stdin = sys.stdin.read()
                 if read_stdin:
+                    self.set_current_dir_first()
                     self.execute(self.parse_block(read_stdin), filename="<stdin>", register_errors=True, source=read_stdin)
                     got_stdin = True
             if args.interact or (
@@ -1311,9 +1313,7 @@ class Command(object):
         """Start running the Runner. When the interpreter's prompt can come up while the compiler and the Runner are
         still being set up (see can_set_up_in_background), they're set up in the background, and whatever needs them
         waits for them (see finish_background_setup)."""
-        # (as in Python's interpreter, the current directory comes before what's installed)
-        if os.getcwd() not in sys.path:
-            sys.path.insert(0, os.getcwd())
+        self.set_current_dir_first()
         if self.background_setup is None and self.can_set_up_in_background():
             self.set_sys_vars()
             # (prompt_toolkit is loaded first, so that bringing up the prompt doesn't have to share the CPU with setting up)
@@ -1540,6 +1540,11 @@ class Command(object):
         # set sys.argv
         if self.argv_args is not None:
             sys.argv = [argv_source_path] + self.argv_args
+
+    def set_current_dir_first(self):
+        """Put the current directory first on sys.path, as Python does for its interpreter, -c, and code from standard input."""
+        if os.getcwd() not in sys.path:
+            sys.path.insert(0, os.getcwd())
 
     def set_script_dir(self, path):
         """Put the directory of the given file first on sys.path, as Python does for the file that it runs, so that it can import

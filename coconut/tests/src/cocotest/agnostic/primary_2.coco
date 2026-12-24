@@ -1568,6 +1568,29 @@ def iter_getitem_fast_paths_test() -> bool:
     return True
 
 
+def pipe_into_starred_partial_test() -> bool:
+    """Test piping into partials that unpack arguments, which below Python 3.5 can't just have what's piped in added at the end."""
+    def got(*args, **kwargs) = (args, kwargs)
+    xs, ys, opts = [1, 2], (3, 4), {"a": 5}
+    assert 0 |> got$(*xs) == ((1, 2, 0), {}) == got$(*xs) <| 0
+    assert 0 |> got$(9, *xs, b=6) == ((9, 1, 2, 0), {"b": 6})
+    assert 0 |> got$(*xs, 9, *ys, **opts) == ((1, 2, 9, 3, 4, 0), {"a": 5})
+    assert 0 |?> got$(*xs) == ((1, 2, 0), {})
+    assert ys |*> got$(*xs) == ((1, 2, 3, 4), {}) == got$(*xs) <*| ys
+    assert ys |*> got$(0, *xs, **opts) == ((0, 1, 2, 3, 4), {"a": 5})
+    assert opts |**> got$(b=6) == ((), {"a": 5, "b": 6}) == got$(b=6) <**| opts
+    assert opts |**> got$(*xs, b=6, **{"c": 7}) == ((1, 2), {"a": 5, "b": 6, "c": 7})
+    assert opts |**> got$(0, **{"c": 7}) == ((0,), {"a": 5, "c": 7})
+    assert 0 |> got$(?, *xs) == ((0, 1, 2), {})
+    assert_raises(-> opts |**> got$(**opts), TypeError)  # type: ignore
+    piped: Any = 0
+    piped |>= got$(*xs)
+    assert piped == ((1, 2, 0), {})
+    def returning(x) = x |> got$(*xs)
+    assert returning(0) == ((1, 2, 0), {})
+    return True
+
+
 def safe_call_test() -> bool:
     """Test that what safe_call returns is just like any other Expected."""
     from copy import copy
@@ -5280,6 +5303,7 @@ line""", g=-1 if x) = (a, b, c, d, e, f, g)
     assert mapped_sections_test()
     assert fmap_types_test()
     assert iter_getitem_fast_paths_test()
+    assert pipe_into_starred_partial_test()
     assert safe_call_test()
     assert single_updates_test()
     assert partial_attrs_test()

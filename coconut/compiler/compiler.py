@@ -8113,18 +8113,24 @@ if TYPE_CHECKING:
                 pos_args = []
             if len(star_args) + len(kwd_args) + len(dubstar_args) > 255:
                 raise self.make_too_many_args_err("arguments", original, loc)
-        # universalize multiple unpackings
-        if self.target_info < (3, 5):
-            if len(star_args) > 1:
-                star_args = ["*_coconut.itertools.chain(" + ", ".join(arg.lstrip("*") for arg in star_args) + ")"]
-            if len(dubstar_args) > 1:
-                dicts = [
-                    ", ".join(arg.lstrip("*") for arg in args) if are_dicts else "_coconut.dict(" + ", ".join(args) + ")"
-                    for are_dicts, args in groupby(dubstar_args, key=lambda arg: arg.startswith("**"))
-                ]
-                dubstar_args = ["**_coconut_dict_merge(" + ", ".join(dicts) + ", for_func=True)"]
+        return (pos_args, self.universalize_star_args(star_args), kwd_args, self.universalize_dubstar_args(dubstar_args))
 
-        return pos_args, star_args, kwd_args, dubstar_args
+    def universalize_star_args(self, star_args):
+        """Combine the given * arguments of a call into one if the target doesn't allow several."""
+        if self.target_info < (3, 5) and len(star_args) > 1:
+            return ["*_coconut.itertools.chain(" + ", ".join(arg.lstrip("*") for arg in star_args) + ")"]
+        return star_args
+
+    def universalize_dubstar_args(self, dubstar_args):
+        """Combine the given ** arguments of a call, and any keyword arguments between them, into one if the target doesn't allow
+        anything after a ** argument."""
+        if self.target_info < (3, 5) and len(dubstar_args) > 1:
+            dicts = [
+                ", ".join(arg.lstrip("*") for arg in args) if are_dicts else "_coconut.dict(" + ", ".join(args) + ")"
+                for are_dicts, args in groupby(dubstar_args, key=lambda arg: arg.startswith("**"))
+            ]
+            return ["**_coconut_dict_merge(" + ", ".join(dicts) + ", for_func=True)"]
+        return dubstar_args
 
     def function_call_handle(self, original, loc, tokens):
         """Enforce properly ordered function parameters."""
@@ -8139,7 +8145,7 @@ if TYPE_CHECKING:
 
         Return (type, split) where split is, for each type:
             - expr: (expr,)
-            - partial: (func, pos_args, kwd_args)
+            - partial: (func, pos_args, star_args, kwd_args, dubstar_args) (see split_function_call)
             - implicit partial: the steps of an attribute access, method call, and/or indexing implicit partial
                 (see implicit_partial_split)
             - right op partial: (op, arg)
@@ -8154,8 +8160,7 @@ if TYPE_CHECKING:
             return "expr", tokens
         elif "partial" in tokens:
             func, args = tokens
-            pos_args, star_args, kwd_args, dubstar_args = self.split_function_call(original, loc, args, keep_order=True)
-            return "partial", (func, join_args(pos_args, star_args), join_args(kwd_args, dubstar_args))
+            return "partial", (func,) + self.split_function_call(original, loc, args, keep_order=True)
         elif "implicit partial" in tokens or "paren implicit partial" in tokens:
             return "implicit partial" if "implicit partial" in tokens else "paren implicit partial", implicit_partial_split(tokens)
         elif "op partial" in tokens:
@@ -8163,7 +8168,7 @@ if TYPE_CHECKING:
             self.check_partial_op_precedence(original, loc, inner_toks)
             if "left partial" in inner_toks:
                 _, arg, _, op, _ = inner_toks
-                return "partial", (op, arg, "")
+                return "partial", (op, [arg], [], [], [])
             elif "right partial" in inner_toks:
                 _, op, _, arg, _ = inner_toks
                 return "right op partial", (op, arg)
@@ -8177,7 +8182,7 @@ if TYPE_CHECKING:
             if "left arr concat partial" in inner_toks:
                 arg, op = inner_toks
                 internal_assert(op.lstrip(";") == "", "invalid arr concat op", op)
-                return "partial", ("_coconut_arr_concat_op", str(len(op)) + ", " + arg, "")
+                return "partial", ("_coconut_arr_concat_op", [str(len(op)), arg], [], [], [])
             elif "right arr concat partial" in inner_toks:
                 op, arg = inner_toks
                 internal_assert(op.lstrip(";") == "", "invalid arr concat op", op)
@@ -8686,12 +8691,15 @@ if TYPE_CHECKING:
                 expr, = split_item
                 return expr
             elif name == "partial":
-                self.internal_assert(len(split_item) == 3, original, loc)
-                func, pos_args, kwd_args = split_item
+                self.internal_assert(len(split_item) == 5, original, loc)
+                func, pos_args, star_args, kwd_args, dubstar_args = split_item
+                args = join_args(*split_item[1:])
                 # (a left operator section, e.g. (1+.), since other partials' functions are never bare operator functions)
-                if not kwd_args and func in left_section_ops:
-                    return left_section_func_for(func, pos_args) + "(" + join_args(split_item) + ")"
-                return partial_func_for(join_args(split_item[1:]), func) + "(" + join_args(split_item) + ")"
+                if not kwd_args and not dubstar_args and func in left_section_ops:
+                    partial_func = left_section_func_for(func, args)
+                else:
+                    partial_func = partial_func_for(args, func)
+                return partial_func + "(" + join_args((func, args)) + ")"
             elif name in ("implicit partial", "paren implicit partial"):
                 return self.implicit_partial_handle(item)
             elif name == "right op partial":
@@ -8796,19 +8804,21 @@ if TYPE_CHECKING:
                         )
                     return "({f})({stars}{x})".format(f=func, stars=star_str, x=subexpr)
                 elif name == "partial":
-                    func, partial_args, partial_kwargs = split_item
+                    func, pos_args, star_args, kwd_args, dubstar_args = split_item
                     # (a left operator section, as in 3 |> (2 ** .), whose operator can go in directly)
-                    left_arg = partial_args.strip()
-                    if (
-                        func in infix_ops_for_funcs
-                        and not stars
-                        and not partial_kwargs
-                        and left_arg
-                        and not left_arg.startswith("*")
-                        and len(split_top_level(left_arg, ",")) == 1
-                    ):
-                        return "(({arg}) {op} ({x}))".format(arg=left_arg, op=infix_ops_for_funcs[func], x=subexpr)
-                    return "({f})({args})".format(f=func, args=join_args((partial_args, star_str + subexpr, partial_kwargs)))
+                    if func in infix_ops_for_funcs and len(pos_args) == 1 and not (stars or star_args or kwd_args or dubstar_args):
+                        return "(({arg}) {op} ({x}))".format(arg=pos_args[0].strip(), op=infix_ops_for_funcs[func], x=subexpr)
+                    # (below Python 3.5, there can't be a positional argument after a * argument, or anything after a ** argument)
+                    if stars == 2:
+                        if self.target_info < (3, 5):
+                            kwd_args, dubstar_args = [], self.universalize_dubstar_args(["**" + subexpr] + kwd_args + dubstar_args)
+                        else:
+                            kwd_args = ["**" + subexpr] + kwd_args
+                    elif stars == 1 or star_args and self.target_info < (3, 5):
+                        star_args = self.universalize_star_args(star_args + ["*" + (subexpr if stars else "(" + subexpr + ",)")])
+                    else:
+                        star_args = star_args + [subexpr]
+                    return "({f})({args})".format(f=func, args=join_args(pos_args, star_args, kwd_args, dubstar_args))
                 elif name == "implicit partial":
                     if stars:
                         kinds = set(step[0] for step in split_item)
