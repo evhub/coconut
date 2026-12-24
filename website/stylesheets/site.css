@@ -232,11 +232,16 @@ pre.output {
 .status { color: var(--muted); flex: 1; min-width: 10rem; }
 .status.error { color: #cf222e; }
 
+.playground-toolbar .btn {
+  color: var(--text);
+  border-color: var(--border);
+  padding: 0.35rem 1rem;
+}
+
 .playground-toolbar .btn.primary {
   color: #fff;
   background: var(--accent);
   border-color: var(--accent);
-  padding: 0.35rem 1rem;
   min-width: 5rem;
 }
 

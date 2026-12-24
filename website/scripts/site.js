@@ -3,16 +3,20 @@
 (function () {
   "use strict";
 
-  // copy buttons
-  document.querySelectorAll("[data-copy]").forEach(function (button) {
+  // makes a button copy what getText returns, showing that it was copied on the button
+  function makeCopyButton(button, getText, copied) {
+    var label = button.textContent;
+    function show(text) {
+      button.textContent = text;
+      setTimeout(function () { button.textContent = label; }, 1500);
+    }
     button.addEventListener("click", function () {
-      var text = document.getElementById(button.dataset.copy).textContent;
-      navigator.clipboard.writeText(text).then(function () {
-        var old = button.textContent;
-        button.textContent = "Copied!";
-        setTimeout(function () { button.textContent = old; }, 1500);
-      });
+      navigator.clipboard.writeText(getText()).then(function () { show(copied); }, function () { show("Couldn't copy"); });
     });
+  }
+
+  document.querySelectorAll("[data-copy]").forEach(function (button) {
+    makeCopyButton(button, function () { return document.getElementById(button.dataset.copy).textContent; }, "Copied!");
   });
 
   var editor = document.getElementById("editor");
@@ -55,6 +59,9 @@
 
   // ---------------------------------------------------------------- examples
 
+  // the visitor's own code: once they edit an example, it becomes a new item in the menu, so that looking at another
+  // example doesn't lose it (it's also kept in the tab's storage, for when they come back from e.g. reading the docs)
+  var ownCode = [];
   var defaultCode = editor.value.replace(/^\n/, "");
 
   function addOption(value, title) {
@@ -64,26 +71,92 @@
     select.appendChild(option);
   }
 
+  // adds code to the menu, returning the name to load it by
+  function addOwnCode(title, code) {
+    var name = "own-" + ownCode.length;
+    ownCode.push({ title: title, code: code });
+    addOption(name, title);
+    return name;
+  }
+
+  function getOwnCode(name) {
+    return name.indexOf("own-") === 0 ? ownCode[name.slice("own-".length)] : null;
+  }
+
+  function saveOwnCode() {
+    try {
+      sessionStorage.setItem("playground", JSON.stringify({ ownCode: ownCode, selected: select.value }));
+    } catch (err) { /* (storage can be full or turned off) */ }
+  }
+
   function loadExample(name) {
     stopRunning();
-    editor.value = name ? examples[name].code : defaultCode;
+    editor.value = !name ? defaultCode : (getOwnCode(name) || examples[name]).code;
     updateHighlight();
     editor.scrollTop = editor.scrollLeft = 0;
     select.value = name;
+    saveOwnCode();
     clearResults();
   }
 
-  editor.addEventListener("input", updateHighlight);
+  editor.addEventListener("input", function () {
+    updateHighlight();
+    clearLink();
+    var own = getOwnCode(select.value);
+    if (own) {
+      own.code = editor.value;
+    } else {
+      select.value = addOwnCode("Your code" + (ownCode.length ? " " + (ownCode.length + 1) : ""), editor.value);
+    }
+    saveOwnCode();
+  });
 
-  select.addEventListener("change", function () { loadExample(select.value); });
+  select.addEventListener("change", function () {
+    clearLink();
+    loadExample(select.value);
+  });
 
   document.querySelectorAll(".try-it").forEach(function (button) {
     button.addEventListener("click", function () {
+      clearLink();
       loadExample(button.dataset.example);
       document.getElementById("playground").scrollIntoView({ behavior: "smooth" });
       run();
     });
   });
+
+  // links to code are to #code= and then the code's UTF-8, in URL-safe base64
+
+  makeCopyButton(document.getElementById("share"), function () {
+    var bytes = Array.from(new TextEncoder().encode(editor.value), function (byte) { return String.fromCharCode(byte); });
+    history.replaceState(null, "", "#code=" + btoa(bytes.join("")).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, ""));
+    return location.href;
+  }, "Link copied!");
+
+  // once the editor has something else in it, reloading the page mustn't bring back what the link was to
+  function clearLink() {
+    if (location.hash.indexOf("#code=") === 0) {
+      history.replaceState(null, "", "#playground");
+    }
+  }
+
+  function loadSharedCode() {
+    if (location.hash.indexOf("#code=") !== 0) {
+      return;
+    }
+    var code;
+    try {
+      var bytes = atob(location.hash.slice("#code=".length).replace(/-/g, "+").replace(/_/g, "/"));
+      code = new TextDecoder().decode(Uint8Array.from(bytes, function (char) { return char.charCodeAt(0); }));
+    } catch (err) {
+      showOutput("error", "The link to this code is broken.");
+      return;
+    }
+    // (reloading the page mustn't add it again)
+    var index = ownCode.findIndex(function (own) { return own.code === code; });
+    loadExample(index === -1 ? addOwnCode("Shared code", code) : "own-" + index);
+    document.getElementById("playground").scrollIntoView();
+  }
 
   // ---------------------------------------------------------------- editor
 
@@ -402,7 +475,16 @@
   addOption("", "Welcome");
   Object.keys(examples).forEach(function (name) { addOption(name, examples[name].title); });
 
-  loadExample("");
+  var saved = null;
+  try {
+    saved = JSON.parse(sessionStorage.getItem("playground"));
+  } catch (err) { /* (storage can be turned off) */ }
+  if (saved) {
+    saved.ownCode.forEach(function (own) { addOwnCode(own.title, own.code); });
+  }
+  loadExample(saved && getOwnCode(saved.selected) ? saved.selected : "");
+  loadSharedCode();
+  window.addEventListener("hashchange", loadSharedCode);
   if (highlighter) {
     editor.parentNode.classList.add("highlighted");
   }

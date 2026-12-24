@@ -1,5 +1,5 @@
 // Checks that the website's playground highlights code like the examples, loads Coconut in the browser, and runs code,
-// showing its output, warnings, and errors, and that its editor works.
+// showing its output, warnings, and errors, and that its editor, menu of examples, and links to code work.
 //
 // Usage: node test_playground.js <url of the built site>
 // (needs Playwright: npm install playwright && npx playwright install chromium)
@@ -13,7 +13,7 @@ const { chromium } = require("playwright");
 (async () => {
   const url = process.argv[2] || "http://localhost:8000/";
   const browser = await chromium.launch();
-  const context = await browser.newContext();
+  const context = await browser.newContext({ permissions: ["clipboard-read", "clipboard-write"] });
 
   const localBase = process.env.PLAYGROUND_LOCAL_BASE;
   if (localBase) {
@@ -150,7 +150,30 @@ const { chromium } = require("playwright");
     await page.keyboard.press("Tab");
     checkEqual("whether the editor has the focus after Escape and Tab", await page.evaluate(() => document.activeElement.id === "editor"), false);
 
+    // what's been typed stays in the menu, including after reloading the page
+    const own = await page.inputValue("#editor");
+    await page.selectOption("#example-select", "");
+    await page.selectOption("#example-select", { label: "Your code" });
+    await checkEditor("going back to your code", own);
+    await page.reload({ waitUntil: "load" });
+    await checkEditor("reloading", own);
+
+    // a link to code opens it, without running it
+    const code = "# \u00e9 \ud83e\udd65\n" + "1 |> print  # ???>>>\n".repeat(3);
+    await page.fill("#editor", code);
+    await page.click("#share");
+    const link = await page.waitForFunction(() => document.getElementById("share").textContent === "Link copied!" && navigator.clipboard.readText());
+    const sharedPage = await context.newPage();
+    await sharedPage.goto(await link.jsonValue(), { waitUntil: "load" });
+    checkEqual("the shared code", await sharedPage.inputValue("#editor"), code);
+    checkEqual("the shared code's name", await sharedPage.evaluate(() => document.getElementById("example-select").selectedOptions[0].textContent), "Shared code");
+    checkEqual("the shared code's output", await sharedPage.textContent("#output"), "");
+    await sharedPage.close();
+    await page.fill("#editor", own);
+    checkEqual("whether the URL still has the code after editing it", page.url().includes("#code="), false);
+
     // code can be run before Python has loaded
+    await page.evaluate(() => sessionStorage.clear());
     await page.reload({ waitUntil: "load" });
     await page.click("#run");
 
