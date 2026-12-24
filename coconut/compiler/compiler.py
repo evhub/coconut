@@ -112,6 +112,7 @@ from coconut.constants import (
     anon_namedtuple_typevar_prefix,
     reserved_vars,
     other_language_constants,
+    other_language_functions,
     deprecated_builtin_replacements,
     deprecated_builtin_aliases,
     coconut_type_syntax_forms,
@@ -275,6 +276,10 @@ from coconut.compiler.parse_errors import (
     semicolon_ended_lambda,
     enclosing_method_self,
     placeholder_lambda_arg,
+    piped_placeholder,
+    misread_names_message,
+    misread_type_message,
+    def_without_return,
     other_language_prints,
     elvis_message,
     with_assign_message,
@@ -408,6 +413,7 @@ from coconut.compiler.util import (
     lambdas_in_name_call,
     is_constant_code,
     inert_expr_kind,
+    computed_value_names,
     split_def_annotations,
     split_named_def_annotations,
     get_annotation_names,
@@ -3702,6 +3708,24 @@ class Compiler(Grammar, CompilerSettings):
                 noqa_able=True,
                 endpoint=unary_section_match.end(),
                 suggestion=(unary_section_match.group(0), "(. " + op + " " + operand + ")"),
+            )
+        for section_match in self.unary_section_arg_regex.finditer(original) if re.search(r"\([ \t]*[+*][ \t]*\d", original) else ():
+            op, operand = section_match.group(1)[0], section_match.group(1)[1:].strip()
+            section = ". " + op + " " + operand
+            # (a section needs its own parentheses if it's not the only argument)
+            if original[section_match.end():].lstrip(" \t").startswith(","):
+                section = "(" + section + ")"
+            self.strict_err_or_warn(
+                "found '{found}' where a function goes, which {does} (for an operator section, use '{section}')".format(
+                    found=section_match.group(1),
+                    does="is just the number " + operand if op == "+" else "unpacks " + operand,
+                    section=section,
+                ),
+                original,
+                section_match.start(1),
+                noqa_able=True,
+                endpoint=section_match.end(1),
+                suggestion=(section_match.group(1), section),
             )
         for dollar_match in self.spaced_partial_regex.finditer(original) if re.search(r"[ \t]\$[ \t]", original) else ():
             func, arg = dollar_match.group(1), dollar_match.group(3)
@@ -9002,7 +9026,7 @@ if TYPE_CHECKING:
         is_type_expr = self.type_expr_only_regex.match(stmt)
         may_be_inert = is_type_expr or self.inert_expr_start_regex.match(original, loc) or self.inert_lambda_regex.match(stmt)
         if not continued and not may_be_inert:
-            return None
+            return self.check_unreturned_value(original, loc, end)
 
         stmts = split_top_level(self.comment_ref_regex.sub("", original[loc:end if end != -1 else len(original)]), ";")
         source = stmts[0].rstrip()
@@ -9047,17 +9071,64 @@ if TYPE_CHECKING:
             msg = "the value of this expression is thrown away"
             hint = ", since the '{op}' that {line} starts with doesn't continue {continues} (put parentheses around the whole expression if it's supposed to)"
         else:
-            return None
+            return self.check_unreturned_value(original, loc, end)
         if continues_prev:
             msg += hint.format(op=source[0], line="it", continues="the line before it")
         elif continued:
             msg += hint.format(op=continued.group("op")[0], line="the next line", continues="it")
+        elif not is_type_expr and def_without_return(original, loc, loc + len(source)) is not None:
+            msg += " (to return it from the function, use 'return')"
         if kind == "name":
             self.root_scope(self.current_parsing_context("scope"))["callbacks"].append(
                 partial(self.check_inert_name_stmt, msg, original, loc, ln=self.outer_ln, endpoint=loc + len(source)),
             )
             return None
         return self.strict_err_or_warn(msg, original, loc, noqa_able=True, endpoint=loc + len(source), raise_err_func=self.deferred_error)
+
+    word_regex = lazy_compile_regex(r"(?<![\w.])[^\W\d]\w*", re.U)
+    quotable_regex = lazy_compile_regex(r"[^" + strwrapper + unwrapper + r"\n\f]+\Z", re.U)
+    computed_value_regex = lazy_compile_regex(r"[^\n]*?(?:[-+*/%<>]|[=!]=|\b(?:in|is|not)\b|[fF][rR]?" + strwrapper + r")", re.U)
+
+    def check_unreturned_value(self, original, loc, end):
+        """Check for a statement at loc, up to end, that just computes something, as in 'x + 1', at the end of a function that doesn't
+        return it, as in 'def f(x): x + 1', where, in many other languages, the function would. Returns an error to return if there
+        is one, otherwise None."""
+        if not self.computed_value_regex.match(original, loc):
+            return None
+        source = self.comment_ref_regex.sub("", original[loc:end if end != -1 else len(original)]).rstrip()
+        names = computed_value_names(self.str_ref_regex.sub("''", source).replace("\n", " ").replace("\f", " "))
+        if names is None:
+            return None
+        # (what's in an f-string isn't in the source)
+        for str_match in self.str_ref_regex.finditer(source):
+            reftype, data = self.get_ref(None, str_match.group(1))
+            if reftype == "f_str":
+                names.update(name for expr in data[2] for name in self.word_regex.findall(expr))
+        if "yield" in names:
+            return None
+        found = def_without_return(original, loc, loc + len(source), names)
+        if found is None:
+            return None
+        def_start, is_case = found
+        # (one warning is enough for all the branches of a function)
+        mistake = ("unreturned", def_start)
+        if mistake in self.explained_mistakes:
+            return None
+        if not self.has_noqa_comment(original, loc):
+            self.explained_mistakes.add(mistake)
+        is_equals = re.match(r"[^\W\d]\w*\.[\w.]+[ \t]*==", source, re.U)
+        return self.strict_err_or_warn(
+            "the value of this expression is thrown away rather than returned from the function (to {assign}return it, use 'return', or '=' instead of ':', as in '{example} = x + 1')".format(
+                assign="assign, use '=' instead of '=='; to " if is_equals else "",
+                example="case(x)" if is_case else "def f(x)",
+            ),
+            original,
+            loc,
+            noqa_able=True,
+            endpoint=loc + len(source),
+            suggestion=None if is_equals or not self.quotable_regex.match(source) else (source, "return " + source),
+            raise_err_func=self.deferred_error,
+        )
 
     def check_inert_name_stmt(self, msg, original, loc, **kwargs):
         """Run a deferred check for the statement at loc that's just a name, which, if the name is undefined, as in 'pas', is what's
@@ -16874,6 +16945,9 @@ if not TYPE_CHECKING:
                 pattern_loc, pattern_endpoint = self.find_case_pattern(original, int(case_loc))
                 if pattern_endpoints is not None:
                     pattern_endpoint = pattern_endpoints[i]
+                # (that one gets a warning about the name, as in 'case int:')
+                if misread_type_message(original, pattern_loc, original[pattern_loc:pattern_endpoint].strip()) is not None:
+                    break
                 self.strict_err_or_warn(
                     "irrefutable pattern makes the remaining {what} unreachable (Python makes this a syntax error)".format(
                         what="else" if is_last else "cases",
@@ -20002,6 +20076,7 @@ else:
         with self.add_to_parsing_context({
             "expr_setnames": {
                 "parent": self.current_parsing_context("expr_setnames"),
+                "is_lambda": is_lambda,
                 "new_names": set((wildcard,) if is_implicit_lambda else ()),
                 "namedexpr_targets": set(),
                 "callbacks": [],
@@ -20633,7 +20708,22 @@ else:
             and not self.in_del_target(original, loc)
         ):
             # (importing TYPE_CHECKING from typing, or setting it to False, as is usual in Python, is fine)
-            if name in all_builtins and name not in unshadow_checked_builtins and not keeps_type_checking_false:
+            misread_type = misread_type_message(original, loc, name)
+            if misread_type is not None and misread_type[2] in self.explained_mistakes:
+                pass
+            elif misread_type is not None:
+                self.explained_mistakes.add(misread_type[2])
+                err = self.strict_err_or_warn(
+                    misread_type[0],
+                    original,
+                    loc,
+                    raise_err_func=local_raise_or_wrap_error,
+                    endpoint=loc + len(name),
+                    suggestion=misread_type[1],
+                )
+                if err is not None:
+                    return err
+            elif name in all_builtins and name not in unshadow_checked_builtins and not keeps_type_checking_false:
                 err = self.strict_err_or_warn(
                     "assignment shadows builtin '{name}' (use explicit '\\{name}' syntax when purposefully assigning to builtin names)".format(name=name),
                     original,
@@ -20689,7 +20779,7 @@ else:
             and scope["all_vars"] is not None
             and name not in all_builtins
             and name not in unshadow_checked_builtins
-            and (name != wildcard or placeholder_lambda_arg(original, loc) is not None)
+            and (name != wildcard or placeholder_lambda_arg(original, loc) is not None or piped_placeholder(original, loc) is not None)
             and (expr_setnames_context is None or (
                 name not in expr_setnames_context["new_names"]
                 and name not in self.get_parent_expr_setnames()
@@ -20996,6 +21086,31 @@ else:
             return except_match
         return None
 
+    def misread_names(self, original, loc, name, scope, expr_setnames_context, handled_early=False):
+        """Get what misread_names_message finds for the given undefined name, at loc."""
+        misread = misread_names_message(
+            original, loc, name,
+            is_undefined=lambda other_name: self.is_undefined_name(original, loc, other_name, scope, expr_setnames_context, handled_early),
+        )
+        if misread is not None and misread[0][0] not in ("comprehension", "variants", "params") and self.may_get_defined_later(scope, expr_setnames_context):
+            return None
+        return misread
+
+    def may_get_defined_later(self, scope, expr_setnames_context):
+        """Determine whether an undefined name in the given scope could be one that the interpreter's later input defines, since it's
+        in a function, lambda, or type alias, which only looks it up later."""
+        if self.interpreter_names is None:
+            return False
+        while expr_setnames_context is not None:
+            if expr_setnames_context["is_lambda"]:
+                return True
+            expr_setnames_context = expr_setnames_context["parent"]
+        while scope["parent"] is not None:
+            if not scope.get("is_class", False):
+                return True
+            scope = scope["parent"]
+        return False
+
     def find_explained_names(self, callbacks):
         """Find what's undefined only because of a mistake in the code that the given callbacks are about that gets a warning that
         explains it, wherever it's used, so that it only gets that one."""
@@ -21003,8 +21118,14 @@ else:
             if not (isinstance(callback, partial) and callback.func == self.check_undefined_name):
                 continue
             original, loc, name, scope = callback.args[:4]
+            misread = self.misread_names(original, loc, name, *callback.args[3:5] + callback.args[6:])
             pattern_end = self.match_list_pattern_end(original, loc, name)
-            if pattern_end is not None:
+            if misread is not None:
+                names = set(misread[4])
+                # (a type statement has a scope of its own, for its type parameters)
+                if misread[0][0].endswith("variants") and scope["parent"] is not None:
+                    scope = scope["parent"]
+            elif pattern_end is not None:
                 names = set(self.pattern_var_regex.findall(original[loc + len(name):pattern_end]))
             elif self.except_comma_match(original, loc, name) or self.is_missing_def(original, loc, name):
                 names = {name}
@@ -21110,8 +21231,9 @@ else:
             )
             suggestion = ("this", method_self)
         # '_' in a partial application's argument, as in Scala's 'map$(_ * 2)', rather than in an implicit lambda
-        placeholder_arg = placeholder_lambda_arg(original, loc) if name == wildcard and suggestion is None else None
+        placeholder_arg = (placeholder_lambda_arg(original, loc) or piped_placeholder(original, loc)) if name == wildcard and suggestion is None else None
         if placeholder_arg is not None:
+            placeholder_arg = self.reformat(placeholder_arg, ignore_errors=True)
             message = "found undefined name '_' (for a function of its argument, use an implicit lambda, as in '=> {arg}')".format(arg=placeholder_arg)
             suggestion = (placeholder_arg, "=> " + placeholder_arg)
         # a range from other languages, as in Scala's '1 to 10' or Kotlin's '0 until n'
@@ -21138,8 +21260,27 @@ else:
         # 'end' on its own line, as in Ruby or Lua, which ends a block
         if name == "end" and suggestion is None and re.match(r"[ \t" + openindent + closeindent + r"]*end[ \t]*(?:#\d+" + unwrapper + r")?(?:\n|\Z)", original[original.rfind("\n", 0, loc) + 1:]):
             message = "found undefined name 'end' (blocks end where their indentation does, so they don't need an 'end')"
+        # code that means something else than it looks like, as in 'class Point(x, y)' or '{a: 1}'
+        misread = self.misread_names(original, loc, name, scope, expr_setnames_context, handled_early) if suggestion is None else None
+        misread_loc = None
+        if misread is not None:
+            mistake, misread_message, suggestion, misread_loc, _ = misread
+            if misread_message is None:
+                return
+            message = "found undefined name '{name}' ({message})".format(name=name, message=misread_message)
+        # functions from other languages, as in 'typeof(x)' or 'xs |> length'
+        if suggestion is None and misread is None and name in other_language_functions and original.startswith(name, loc) and not self.may_get_defined_later(scope, expr_setnames_context) and (
+            re.match(r"[ \t]*[$(]|[ \t]+(?!(?:in|is|if|and|or|not|else|for|then|as)\b)\w|[ \t]*`", original[loc + len(name):], re.U)
+            or re.search(r"(?:>|\.\.|`)[ \t]*\Z", original[:loc])
+        ):
+            func = other_language_functions[name]
+            # (as in JavaScript's 'x instanceof C')
+            if name == "instanceof" and re.search(r"[\w)\]}][ \t]+\Z", original[:loc], re.U) and not original.startswith("(", loc + len(name)):
+                func = "`" + func + "`"
+            message = "found undefined name '{name}' (did you mean '{func}'?)".format(name=name, func=func)
+            suggestion = (name, func)
         # deprecated built-ins, as in 'of' (for 'call'), which aren't defined with --strict
-        if suggestion is None and name in deprecated_builtin_replacements:
+        if suggestion is None and misread is None and name in deprecated_builtin_replacements:
             message = "found deprecated Coconut built-in '{name}'{disabled} (use '{replacement}' instead)".format(
                 name=name,
                 disabled=", which --strict disables" if self.strict else "",
@@ -21184,10 +21325,10 @@ else:
         self.strict_err_or_warn(
             message,
             original,
-            loc,
+            loc if misread_loc is None else misread_loc,
             ln=outer_ln,
             noqa_able=True,
-            endpoint=loc + len(name) if original.startswith(name, loc) else False,
+            endpoint=False if misread_loc is not None else loc + len(name) if original.startswith(name, loc) else False,
             suggestion=suggestion,
             keeps_meaning=name in deprecated_builtin_aliases and suggestion == (name, deprecated_builtin_replacements[name]),
         )

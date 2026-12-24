@@ -9659,6 +9659,38 @@ def test_one_warning_per_mistake() -> bool:
         ("x = 1\nif x matches [a, b]:\n    print(a, b, a)\nif x matches (b, c):\n    print(c, b)", "like this 'a'", "like this 'c'"),
         ("from os import path\n\\path = 1", "found unused import 'path'"),
         ("x = 1\nx", "this statement does nothing"),
+        # code that means something else than it looks like, including what's undefined because of it
+        ("xs = [1]\nz = [x * 2 | x <- xs]", "to loop over 'xs', use 'for x in xs'"),
+        ("type Shape = Circle of float | Square of float\nx = Circle(1)", "use 'union Shape:' with a 'data Variant(fields)' line"),
+        ("type Color = Red | Green | Blue", "use 'union Color:' with a 'data Variant(fields)' line"),
+        ("z = {a: 1, b: 2, 'c': 3}", "for the string 'a' as a key, put quotes around it"),
+        ("z = 1 |> str |> _ + 'a'", "use an implicit lambda"),
+        ("z = [1] |> map$(it + 1)", "use a lambda, as in 'x => x + 1', or an implicit lambda, as in '=> _ + 1'"),
+        ("f = a, b -> a + b", "a lambda with more than one parameter needs parentheses around them, as in '(a, b) -> ...'"),
+        ("z = [1] |> reduce$(a, b, c => a + b * c)", "a lambda with more than one parameter needs parentheses around them, as in '(a, b, c) => ...'"),
+        ("class Point(px, py):\n    def norm(self) = px + py", "for one with fields, use 'data Point(px, py)'"),
+        ("x = 1\nif x is [a, b]:\n    print(a, b)", "to match a pattern, use 'match [a, b] in <value>:', or 'matches' to only test it"),
+        ("x = 1\nif x is int(a): print(a)", "to match a pattern, use 'match int(a) in <value>:', or 'matches' to only test it"),
+        ("z = 1 -- comment", "to start a comment, use '#'"),
+        ("z = `hello`", "for a string, use quotes"),
+        ("def f(x: int): int = x", "to give the type of what a function returns, use '->' instead of ':', as in 'def f(x) -> int = ...'"),
+        ("def f(x: int): Foo = x", "to give the type of what a function returns, use '->' instead of ':', as in 'def f(x) -> Foo = ...'"),
+        ("x = 1\nmatch x:\n    case int: print(1)\n    case _: print(2)", "to match an instance of 'int', use 'int()'"),
+        ("x = 1\nmatch x:\n    case (str, int): print(1)", "to match an instance of 'str', use 'str()'"),
+        ("def f(x): x + 1", "thrown away rather than returned from the function"),
+        ("def f(x):\n    if x > 1:\n        x + 1\n    elif x > 2:\n        print(x)\n    else:\n        x - 1  # c", "thrown away rather than returned from the function"),
+        ("def f(x):\n    y = x + 1\n    y", "to return it from the function, use 'return'"),
+        ("case def f:\n    case(x): x + 1", "use 'return', or '=' instead of ':', as in 'case(x) = x + 1'"),
+        ("class A:\n    def __init__(self, x):\n        self.x == x", "to assign, use '=' instead of '=='"),
+        ("z = [1] |> map$(* 2)", "for an operator section, use '. * 2'"),
+        ("z = map(+1, [1])", "for an operator section, use '(. + 1)'"),
+        ("z = typeof(1)", "did you mean 'type'?"),
+        ("z = [1] |> length", "did you mean 'len'?"),
+        ("z = 1 instanceof int", "did you mean '`isinstance`'?"),
+        # (even if only some of it looks like that)
+        ("a = 1\nz = {a: 1, b: 2}", "for the string 'b' as a key"),
+        ("type Color = Red | int", "found undefined name 'Red' (use explicit"),
+        ("class Point(Base, py): pass", "found undefined name 'Base'", "found undefined name 'py'"),
     ):
         # (--strict makes the same ones errors)
         for strict in (False, True):
@@ -9671,6 +9703,48 @@ def test_one_warning_per_mistake() -> bool:
             assert len(collected) == len(expected), (code, strict, collected)
             for warning, message in zip(collected, expected):
                 assert message in warning.bare_message, (code, strict, collected)
+                # (and what's suggested gets rid of it)
+                old, new = warning.suggestion or ("", "")
+                if len(expected) == 1 and code.count(old) == 1:
+                    with collect_warnings() as fixed_collected:
+                        try:
+                            parse(code.replace(old, new, 1) + "\n", "file")
+                        except CoconutStyleError as err:
+                            fixed_collected.append(err)
+                    assert (warning.bare_message, warning.location) not in [(warn.bare_message, warn.location) for warn in fixed_collected], (code, warning.suggestion)
+    # but not code that does what it looks like
+    for strict in (False, True):
+        setup(target="sys", strict=strict)
+        for code in (
+            "def f(x):\n    x + 1  # NOQA",
+            "def f(x): print(x)",
+            "def f(x): x / 0",
+            "def f(x):\n    x + 1\n    print(x)",
+            "def f(x):\n    try:\n        x + 1\n    except TypeError:\n        print(x)",
+            "def f(x):\n    yield x\n    x + 1",
+            "def f(x): f'{yield x}'",
+            "def f(x):\n    with x:\n        x + 1",
+            "def f(x) =\n    if x:\n        print(x)\n    x + 1",
+            "def f(x): x |> print",
+            "def f(x): x + 1 |> print",
+            "def f(x, y): x >> y",
+            "def f(x): x and print(x)",
+            "def f(x): X = x; return X",
+            "def f(x): x.y = x",
+            "x = 1\nmatch x:\n    case str() | int(): print(1)",
+            "a = b = 1\nz = {a: 1, b: 2}\ny = a - -b",
+            "A = B = int\ntype C = A | B",
+            "_ = str\nz = 'a' |> _",
+            "_ = 1\nz = 1 |> max$(_)",
+            "it = 1\nz = 1 |> max$(it)",
+            "def f(a, b) = (a, b => a + b)",
+            "a = 1\nz = [a, b => a + b]",
+            "z = [1] |> map$(. * 2) |> map$((.*2)) |> max$(+1)",
+            "x = y = 1\nz = x is (y)",
+        ):
+            with collect_warnings() as collected:
+                assert parse(code + "\n", "file"), code
+            assert not collected, (code, collected)
     setup()
     return True
 
@@ -9760,7 +9834,9 @@ def test_interpreter_warnings() -> bool:
             with collect_warnings() as collected:
                 compiled = command.parse_block(code)
             warnings.append([warning.bare_message for warning in collected])
-            command.execute(compiled, allow_show=False)
+            # (what the last one does doesn't matter)
+            if len(warnings) < len(session):
+                command.execute(compiled, allow_show=False)
         return warnings
     # what's a mistake in a file is one at the interpreter too, including when it's only a mistake because of earlier input
     for session, expected in (
@@ -9781,6 +9857,14 @@ def test_interpreter_warnings() -> bool:
         (["f = => recursive"], "found undefined name 'recursive'"),
         (["f = => of"], "found deprecated Coconut built-in 'of' (use 'call' instead)"),
         (["class Io:\n    def __init__(self, f): pass", "ios = [Io(=> x) for x in range(3)]"], "every lambda that this comprehension makes"),
+        (["def f(x):\n    x + 1"], "thrown away rather than returned from the function"),
+        (["{a: 1, b: 2} |> print"], "for the string 'a' as a key, put quotes around it"),
+        (["def f() = 1 |> _ + 1"], "use an implicit lambda, as in '=> _ + 1'"),
+        (["[length([1]) for x in [1]]"], "did you mean 'len'?"),
+        (["x = 1", "if x is [y]:\n    print(y)"], "to match a pattern, use 'match [y] in <value>:'"),
+        (["f = xs => xs |> reduce$(a, b => a + b)"], "a lambda with more than one parameter needs parentheses around them"),
+        (["type Shape = Circle of float | Square of float"], "use 'union Shape:'"),
+        (["match 1:\n    case int: pass"], "to match an instance of 'int', use 'int()'"),
     ):
         warnings = get_warnings(session)
         assert not any(warnings[:-1]), (session, warnings)
@@ -9788,6 +9872,7 @@ def test_interpreter_warnings() -> bool:
     # but it isn't a mistake to use or redefine what earlier input defined, or not to use yet what this one does
     for session in (
         ["import os\nimport functools as ft", "def later(x) = not_defined_yet(x)"],
+        ["type Color = Red | Green", "def f(xs) = {length: length(xs)}", "g = xs => xs |> length", "data Red\ndata Green\nlength = len", "[1] |> f"],
         ["\\map = f => xs => [f(x) for x in xs]", "[1] |> map(str)"],
         ["def f(x) =\n    \\list = => len\n    x |> list()", "[1, 2] |> f"],
         ["\\list = [1, 2]", "f = list[]"],

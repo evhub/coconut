@@ -5439,6 +5439,32 @@ def inert_expr_kind(code):
         return "name" if kind == "Name" else "expression"
 
 
+def computed_value_names(code):
+    """If the given Python expression just computes something from other values, as in 'x + 1', 'x == y', or an f-string, such that
+    there's no use for it if its value is thrown away (other than to see if it raises an error), get the names in it, else None."""
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            node = ast.parse(code, mode="eval").body
+    except Exception:
+        return None
+    # (not the operators that some libraries use as statements, as in 'first_task >> second_task')
+    if not (
+        isinstance(node, ast.BinOp) and isinstance(node.op, (ast.Add, ast.Sub, ast.Mult, ast.Div, ast.FloorDiv, ast.Mod, ast.Pow))
+        or isinstance(node, ast.UnaryOp) and isinstance(node.op, (ast.Not, ast.USub))
+        or isinstance(node, ast.Compare)
+        or type(node).__name__ == "JoinedStr"
+    ):
+        return None
+    # (dividing by zero does something: it raises an error)
+    divisor = node.right if isinstance(node, ast.BinOp) and isinstance(node.op, (ast.Div, ast.FloorDiv, ast.Mod)) else None
+    if (divisor.value if hasattr(divisor, "value") else getattr(divisor, "n", None)) == 0:
+        return None
+    # (looking for something in what isn't one of the function's parameters could do something, as when it's deprecated)
+    used = node.comparators[-1] if isinstance(node, ast.Compare) and isinstance(node.ops[-1], (ast.In, ast.NotIn)) else node
+    return set(child.id for child in ast.walk(used) if isinstance(child, ast.Name))
+
+
 def is_constant_code(code):
     """Determine whether the given Python expression is just an immutable literal, such that it's the same every time it's evaluated."""
     if not is_literal_code(code):
