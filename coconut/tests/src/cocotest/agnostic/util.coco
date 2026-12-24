@@ -1309,6 +1309,14 @@ match def (int() as x) `iadd` (int() as y) =
     """this is a docstring"""
     x + y
 def (int() as x) `iadd_` (int() as y) = x + y
+match def (
+    int() as x,
+) `iadd_comma` (int() as y,) = x + y
+def (
+    x: int,
+) `typed_iadd_comma` (
+    y: int = 1,
+) -> int = x + y
 match def strmul(str() as a, int() as x):
     return a * x
 def strmul_(str() as a, int() as x):
