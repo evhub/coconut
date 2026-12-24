@@ -32,7 +32,7 @@ There are a couple of caveats to this, however: Coconut can't make your third-pa
 
 ### How do I release a Coconut package on PyPI?
 
-The same way as a Python package, with an extra compilation step. If your project has a `pyproject.toml`, use [`coconut.build_meta`](./DOCS.md#coconutbuild_meta) as its build backend, which compiles your Coconut code whenever the package is built. Otherwise, run `coconut` on the source code yourself, and then build and upload the compiled code as you would any other Python. You can mix Python and Coconut code, since the compiler only touches `.coco` files. For an example of a PyPI package written in Coconut, including a [Makefile with the exact compiler commands being used](https://github.com/evhub/bbopt/blob/master/Makefile), check out [bbopt](https://github.com/evhub/bbopt).
+The same way as a Python package, with an extra compilation step. The documentation on [publishing a library](./DOCS.md#publishing-a-library) goes through how, using [`coconut.build_meta`](./DOCS.md#coconutbuild_meta) as the build backend in your `pyproject.toml`, which compiles your Coconut code whenever the package is built. You can also run `coconut` on the source code yourself, and then build and upload the compiled code as you would any other Python. Either way, the people who install your package don't need Coconut. You can mix Python and Coconut code, since the compiler only touches `.coco` files. For an example of a PyPI package written in Coconut, including a [Makefile with the exact compiler commands being used](https://github.com/evhub/bbopt/blob/master/Makefile), check out [bbopt](https://github.com/evhub/bbopt).
 
 ### I saw that Coconut was recently updated. Where is the change log?
 
