@@ -12,6 +12,7 @@ from coconut.constants import (
     CPYTHON,
     IPY,
     NUMPY,
+    PY2,
     PY35,
     PY36,
     PY38,
@@ -19,6 +20,7 @@ from coconut.constants import (
     PYPY,
     coconut_kernel_kwargs,
     get_bool_env_var,
+    specific_targets,
 )
 from coconut.compiler import Compiler
 from coconut._pyparsing import (
@@ -2934,9 +2936,6 @@ found undefined name 'न\u094dx' (use explicit '\\न\u094dx' syntax to bypass)
     assert error_span("y = .m(x=1, 2)\n") == (1, "2")
     assert error_span("if True:\n\tx = 1\n        y = 2\n")[0] == 3
     # (and so do target errors)
-    assert error_span("def f(*, x) = x\n") == (1, "*")
-    assert error_span("def f(x, /) = x\n") == (1, "/")
-    assert error_span("a, *b = [1, 2]\n") == (1, "*b")
     assert error_span("print(y := 1)\n") == (1, "y :=")
     assert error_span("def f():\n    x = 1\n    def g():\n        nonlocal x\n") == (4, "nonlocal")
     assert error_span("async def f(xs):\n    async for x in xs:\n        pass\n") == (2, "async for")
@@ -3998,16 +3997,60 @@ found undefined name 'न\u094dx' (use explicit '\\न\u094dx' syntax to bypass)
     assert "typ=_coconut.typing.cast(_coconut.typing.Any, _coconut.Ellipsis)  # type: type" in ellipsis_default_27, ellipsis_default_27
     assert "a[_coconut.tuple(_coconut.itertools.chain((x,), y))]" in parse("a[x, *y]")
     assert parse("from io import BytesIO", mode="lenient") == "from io import BytesIO"
-    assert_raises(-> parse("def f(*, x=None) = x"), CoconutTargetError, err_has="\n        ^")
-    # (nor can lambdas have keyword-only parameters on a Python 2 target, unless they're pattern-matching ones)
-    for kwd_only_lambda in ("(*args, y=1) => 10", "(x, *args, y) => 10", "lambda *args, y=1: 10", "(*, y) => 10"):
-        assert_raises(-> parse("f = " + kwd_only_lambda), CoconutTargetError, err_has="found Python 3 keyword-only argument")
+    # keyword-only and positional-only parameters are normal ones in the function that runs there, which gets made into one with
+    #  the right parameters, while type checkers see a function whose signature is as close to it as Python 2 allows
+    kwd_only_code = parse("def f(a: int, /, b=1, *, c: str, d=2, **kw) -> int = a", "lenient")
+    assert "    @_coconut_def_params(pos_only=1, kwd_only=2, required=(0,), dubstar_arg=True)\n    def f(a, b=1, c=_coconut_sentinel, d=2, kw=_coconut_sentinel):\n" in kwd_only_code, kwd_only_code
+    assert "    def f(\n        __a,  # type: int\n" in kwd_only_code, kwd_only_code
+    assert "        _coconut_keyword_only=_coconut_sentinel,  # type: _coconut.typing.Never\n" in kwd_only_code, kwd_only_code
+    assert "        c=_coconut_sentinel,  # type: str\n        d=2, **kw):\n# type: (...) -> int\n        a = __a\n" in kwd_only_code, kwd_only_code
+    # (which can't be the same function with a starred parameter)
+    star_arg_code = parse("def f(*args: int, b: str) = args, b", "lenient")
+    assert "    @_coconut_def_params(kwd_only=1, required=(0,), star_arg=True)\n    def f(b=_coconut_sentinel, args=_coconut_sentinel):\n" in star_arg_code, star_arg_code
+    assert '        b = _coconut_kwargs["b"]  # type: str\n' in star_arg_code, star_arg_code
+    # (parameters that aren't valid Python are errors on every target)
+    for bad_params, err_has in (
+        ("*, **kw", "star separator must come before keyword-only arguments"),
+        ("*args, *, a", "star separator at invalid position"),
+        ("a, *args, /", "slash separator at invalid position"),
+        ("/, a", "slash separator must come after arguments"),
+        ("a=1, b", "non-default arguments must come first"),
+        ("**kw, a", "non-default arguments must come first"),
+    ):
+        for params_target in ("2.7", "3.5", "3.13"):
+            setup(line_numbers=False, target=params_target)
+            assert_raises(-> parse("def f(" + bad_params + "): pass"), CoconutSyntaxError, err_has=err_has)
+            assert_raises(-> parse("lambda " + bad_params + ": 1"), CoconutSyntaxError, err_has=err_has)
+    setup(line_numbers=False, target="2.7")
+    # (each version of a function only has the same version of the functions in it)
+    nested_params_code = parse("def f(*, a):\n    def g(*, b):\n        def h(*, c) = c\n", "lenient")
+    assert nested_params_code.count("if TYPE_CHECKING:") == 1 and nested_params_code.count("def h(") == 2, nested_params_code
+    assert parse("f = (*args, y=1) => 10", "lenient") == "f = _coconut_def_params(kwd_only=1, star_arg=True)(lambda y=1, args=_coconut_sentinel: 10)"
     assert "lambda *args, **kwargs: args" in parse("f = (*args, **kwargs) => args")
+    assert parse("f = lambda x, y=2: x", "lenient") == "f = lambda x, y=2: x"
     assert parse("f = match def (*args, y=1) => y")
+    # starred assignment targets get unpacked by a function there, but the ones that aren't valid Python are still errors
+    assert parse("a, *b = c", "lenient") == "a, b = _coconut_unpack(c, 1, 0)"
+    assert parse("for (a, *b), c in d: pass", "lenient") |> .startswith("for (a, b), c in (_coconut_unpack(")
+    assert parse("a, b = c", "lenient") == "a, b = c"
+    assert parse("a[b * c], d = e", "lenient") == "a[b * c], d = e"
+    for bad_target, err_has in (
+        ("a, *b, *c", "multiple starred expressions in assignment"),
+        ("a, (*b, *c)", "multiple starred expressions in assignment"),
+        ("*a", "starred assignment target must be in a list or tuple"),
+        ("(*a), b", "starred assignment target must be in a list or tuple"),
+    ):
+        assert_raises(-> parse(bad_target + " = d"), CoconutSyntaxError, err_has=err_has)
+        assert_raises(-> parse("for " + bad_target + " in d: pass"), CoconutSyntaxError, err_has=err_has)
+        assert_raises(-> parse("[1 for " + bad_target + " in d]"), CoconutSyntaxError, err_has=err_has)
     # (the name of a custom operator's function is the same plain string literal on every target)
     assert '__all__ = ["plus", "_coconut_op_U3c_U2b_U3e"]' in parse('operator <+>\n__all__ = ["plus", (<+>).__name__]\n', "block")
 
     setup(line_numbers=False, target="3")
+    # (only positional-only parameters are newer than this)
+    assert parse("def f(a, *, b) = a", "lenient") == "def f(a, *, b):\n    return a", parse("def f(a, *, b) = a", "lenient")
+    pos_only_code = parse("def f(a, /, *, b: int) = a", "lenient")
+    assert "def f(__a, *, b: 'int'):" in pos_only_code and "def f(a, b: 'int'=_coconut_sentinel):" in pos_only_code, pos_only_code
     assert '__all__ = ["plus", "_coconut_op_U3c_U2b_U3e"]' in parse('operator <+>\n__all__ = ["plus", (<+>).__name__]\n', "block")
     assert parse(d"""
     async def async_map_test() =
@@ -4820,7 +4863,7 @@ found undefined name 'न\u094dx' (use explicit '\\न\u094dx' syntax to bypass)
     assert_raises(-> parse("def f(xs):\n    return (| x for x in (yield xs) |)"), CoconutSyntaxError, err_has="'yield' inside lazy list comprehension")
     #  (nor can they or anything else that's compiled into a function of its own have a yield or await that belongs to the
     #  function they're in, which would silently make a generator out of the wrong function)
-    for lazy_target in ("2.7", "sys"):
+    for lazy_target in ("2.7", "3.4", "sys"):
         setup(line_numbers=False, target=lazy_target)
         for outer_kwd_code, outer_kwd_where in (
             ("(| ({kwd} x), 2 |)", "a lazy list or '::' chain"),
@@ -5553,10 +5596,10 @@ match a.b:
             if sys.version_info >= tuple(int(v) for v in generic_target.split(".")):
                 compile(generic_cls_py, "<generic class>", "exec")
     setup(line_numbers=False, target="3.8")
-    # a[*b] is a[(*b,)] (PEP 646), except with slices
+    # a[*b] is a[(*b,)] (PEP 646), with an explicit slice for any slices
     assert "a[(*b,)]" in parse("a[*b]")
     assert "a[(x, *y)]" in parse("a[x, *y]")
-    assert_raises(-> parse("a[*b, 1:2]"), CoconutTargetError)
+    assert "a[(*b, _coconut.slice(1, 2, None), _coconut.slice(None, None, -1))]" in parse("a[*b, 1:2, ::-1]")
     assert parse("(a := b)")
     assert parse("print(a := 1, b := 2)")
     assert parse("def f(a, /, b) = a, b")
@@ -6560,8 +6603,15 @@ class InheritsDefaults(HasDefaults): pass
     assert "Generic[*Shape]" in parse("class Array(Generic[*Shape]): pass")
 
     setup(line_numbers=False, target="3.12")
-    # 3.12 has type parameter syntax but no PEP 696 defaults
-    assert_raises(-> parse("class Box[T = int]: pass"), CoconutTargetError, err_has="3.13")
+    # 3.12 has type parameter syntax but no PEP 696 defaults, so everything uses type variables if there are any (since type
+    #  checkers don't allow a definition to use both)
+    for has_default in ("[T = int]", "[A, T: (int, str) = int]", "[*T = *tuple[int]]", "[**T = [int]]"):
+        default_code = parse("class Box" + has_default + ":\n    def f[U](self, x: U) = x\ntype Num = int", "lenient")
+        assert "default='" in default_code or "default=_coconut.typing.Unpack['" in default_code, default_code
+        assert "class Box(_coconut.typing.Generic[" in default_code and "def f(self, x: _coconut_typevar_U_0):" in default_code, default_code
+        assert "_coconut_type_alias('Num', 'int', _coconut.globals())" in default_code, default_code
+    assert "class Box[T]():" in parse("class Box[T]: pass\nf(xs[x == 1], xs[y := 2], b=xs[(z=1) => z], *xs[def => z = 1; z])\nxs[f(a=1)] = 2")
+    assert_raises(-> parse("class Box[T = int]: pass\ntype Alias[T] = [T for T in range(3)]"), CoconutTargetError, err_has="--target 3.13")
     assert parse("type Num = int | float", "lenient").strip() == """
 type Num = int | float
 """.strip()
@@ -7252,6 +7302,8 @@ def f[T](x):
         [warn.bare_message for warn in collected if "'finally' block" in warn.bare_message]
     assert finally_warnings("def f():\n    try:\n        pass\n    finally:\n        return 1\n") |> .[0] |> .startswith("'return' in a 'finally' block swallows any exception being raised and overrides any value being returned")
     assert finally_warnings("for x in []:\n    try:\n        pass\n    except ValueError:\n        pass\n    finally:\n        if x:\n            break\n") |> .[0] |> .startswith("'break' in a 'finally' block")
+    #  (continue isn't allowed there at all before Python 3.8)
+    setup(line_numbers=False, target="3.8")
     continue_in_finally = "while True:\n    try:\n        pass\n    finally:\n        for y in []:\n            pass\n        else:\n            continue\n"
     if PY38:
         assert finally_warnings(continue_in_finally) |> .[0] |> .startswith("'continue' in a 'finally' block")
@@ -8361,6 +8413,158 @@ def f[T](x):
     )
 
     setup()
+    return True
+
+
+def test_newer_syntax_targets() -> bool:
+    """Test that, on every target, syntax that only newer Python versions have either gets compiled to something that the
+    target has or, if it can't be, raises an error that says which target it needs, but never gets passed through."""
+    many_ones = ", ".join(["1"] * 256)
+    many_names = ["a" + str(i) for i in range(256)]
+    # each is (the code, a regex for how it's compiled only by the targets that have its syntax, the first target that does, the
+    #  first target that it works on if that isn't all of them)
+    snippets = [
+        ("a, *b = c", r"\*b", "3", ""),
+        ("for a, *b in c: pass", r"\*b", "3", ""),
+        ("with a as (b, *c): pass", r"\*c", "3", ""),
+        ("a = [b for a, *b in c]", r"\*b", "3", ""),
+        ("def f(*, a): pass", r"\(\*,", "3", ""),
+        ("f = lambda *a, b: b", r"lambda \*a, b", "3", ""),
+        ("def f(a, /): pass", "a, /", "38", ""),
+        ("f = lambda a, /: a", "a, /", "38", ""),
+        ("def f(a: b) -> c: pass", "a: b|a: 'b'", "3", ""),
+        ("def f(*a: *b): pass", r"\*a: \*b", "311", ""),
+        ("def f(" + ", ".join(many_names) + "): pass", "a0", "37", "37"),
+        ("f(" + many_ones + ")", r"f\(1", "37", ""),
+        ("f(" + "=1, ".join(many_names) + "=1)", "a0=1", "37", "37"),
+        ("f(*a, b, *c)", r"\*a, b, \*c", "35", ""),
+        ("f(**a, b=1, **c)", r"\*\*a, b=1, \*\*c", "35", ""),
+        ("x = *a, b", r"\*a, b", "35", ""),
+        ("x = [*a, b]", r"\*a, b", "35", ""),
+        ("x += *a, b", r"\+= \*a, b", "39", ""),
+        ("for x in *a, b: pass", r"in \*a, b", "39", ""),
+        ("def f(): return *a, b", r"return \*a, b", "39", ""),
+        ("def f(): yield *a, b", r"yield \*a, b", "39", ""),
+        ("a[*b]", r"\[\*b\]", "311", ""),
+        ("a[*b, 1:2]", r"\[\*b, 1:2\]", "311", ""),
+        ("x = [*a for a in b]", r"\[\*a for", "315", ""),
+        ("x: a = 1", "x: ", "36", ""),
+        ("x: a = 1, 2", "x: .* = 1, 2", "38", ""),
+        ("def f():\n    x: a = yield", "x: .* = yield", "38", ""),
+        ("a @ b", "@", "35", ""),
+        ("a @= b", "@=", "35", ""),
+        ("del ()", r"del \(\)", "38", ""),
+        ("@a[0]\ndef f(): pass", r"@a\[0\]", "39", ""),
+        ("raise a from b", " from b", "3", ""),
+        ("try: pass\nexcept* a: pass", r"except\*", "311", "311"),
+        ("while a:\n    try: pass\n    finally: continue", "continue", "38", "38"),
+        ("f'{x}'", r"f'\{x", "36", ""),
+        ("f'{x['a']}'", r"f'\{x\['a'\]", "312", ""),
+        ("t'{x}'", r"t'\{x", "314", ""),
+        (r"r'\u'", "r'", "3", ""),
+        ("class A(b, c=1): pass", r"A\(b, c=1\)", "3", ""),
+        ("class A(*b): pass", r"A\(\*b\)", "3", ""),
+        ("class A[T]: pass", r"A\[T\]", "312", ""),
+        ("class A[T = int]: pass", r"A\[T", "313", ""),
+        ("def f[*T](): pass", r"f\[\*T\]", "312", ""),
+        ("type A = int", "type A = ", "312", ""),
+        ("def f(): yield from a", "yield from a", "33", ""),
+        ("def f():\n    yield 1\n    return 1", "return 1", "33", ""),
+        ("def f():\n    x = 1\n    def g():\n        nonlocal x", "nonlocal x", "3", "3"),
+        ("def f():\n    x = 1\n    del x\n    return lambda: x", "del x", "3", "3"),
+        ("(x := 1)", ":=", "38", "38"),
+        ("async def f(): await a", "async def f.*\n?.*await a", "35", "2"),
+        ("async def f(): yield 1", "async def f.*\n +yield 1", "36", "35"),
+        ("async def f():\n    async for x in a: pass", "async for", "35", "35"),
+        ("async def f():\n    async with a: pass", "async with", "35", "35"),
+        ("async def f(): return [x async for x in a]", "async for", "36", "36"),
+        ("async def f(): return {await x for x in a}", "await x for", "36", "36"),
+        ("async def f(): return {**await x for x in a}", "await x", "36", "36"),
+        ("async def f(): return [[x async for x in a] for y in b]", r"for y in b\]", "311", "36"),
+        ("lazy import a", "lazy import a", "315", ""),
+        ("exec(a, b)", r"(?<!_)exec\(a, b\)", "3", ""),
+        ("a.exec()", r"a\.exec\(\)", "3", ""),
+        ("a |> .exec()", r"\.exec\(\)", "3", ""),
+        ("a.exec = 1", r"a\.exec", "3", "3"),
+        ("f(exec=1)", "exec=1", "3", "3"),
+        ("f(**a, exec=1)", "exec=1", "3", "3"),
+        ("exec = 1", "exec = 1", "3", "3"),
+        ("import a.exec", "exec", "3", "3"),
+        ("from a import exec", "exec", "3", "3"),
+        ("@a.exec\ndef f(): pass", r"a\.exec", "3", "3"),
+        ("data A(exec)", "exec", "3", "3"),
+    ]
+    targets = ("",) + specific_targets
+    for target_ind, target in enumerate(targets):
+        setup(line_numbers=False, target=target)
+        for code, native_regex, native_since, works_since in snippets:
+            context = target, code
+            try:
+                compiled = parse(code, "lenient")
+            except CoconutTargetError as err:
+                assert target_ind < targets.index(works_since), context
+                needed_target = "--target " + ".".join((works_since[0], works_since[1:])).rstrip(".") + " "
+                assert needed_target in str(err) or not target and "--target sys " in str(err), context + (str(err),)
+                continue
+            assert target_ind >= targets.index(works_since), context + (compiled,)
+            assert (re.search(native_regex, compiled) is not None) is (target_ind >= targets.index(native_since)), context + (compiled,)
+            # (what's compiled for an older version has to be valid on this one too)
+            if sys.version_info >= tuple(int(num) for num in (target[:1], target[1:]) if num):
+                if PY2:
+                    compiled = "from __future__ import print_function, absolute_import, unicode_literals, division\n" + compiled
+                compile(compiled, "<" + code + ">", "exec")
+
+    # an await in a comprehension doesn't work below 3.6, other than in list comprehensions on Python 2, which runs those in the
+    #  function that they're in
+    for target, works in (("2", True), ("2.7", True), ("3", False), ("3.4", False), ("3.5", False), ("3.6", True)):
+        setup(line_numbers=False, target=target)
+        for list_comp in ("[await x for x in a]", "[f'{await x}' for x in a]", "[1 for x in a if await x]", "[[await x for x in y] for y in a]"):
+            list_comp_code = "async def f(a): return " + list_comp
+            if works:
+                assert parse(list_comp_code)
+            else:
+                assert_raises(-> parse(list_comp_code), CoconutTargetError)
+    setup(line_numbers=False, target="2.7")
+    for other_comp in ("([await x for x in y] for y in a)", "{y: [await x for x in y] for y in a}", "[1 for z in {[await x for x in y] for y in a}]"):
+        assert_raises(-> parse("async def f(a): return " + other_comp), CoconutTargetError, err_has="found Python 3.6 await in a comprehension")
+
+    # there's nothing that Python 2 doesn't have in any of these
+    setup(line_numbers=False)
+    for code in (
+        "while a:\n    try: pass\n    finally:\n        for x in a: continue\n        def f():\n            while x: continue",
+        "def f():\n    x = 1\n    y = [x for a in b], lambda x: x\n    del x, a[0]",
+        "def f(x):\n    global y\n    del x[0], y\n    return lambda: x, y",
+        "class A:\n    x = 1\n    y = => x\n    del x\ndel A\nf(=> A)",
+    ):
+        assert parse(code)
+
+    # Python 2 doesn't allow names that aren't ASCII, so they're errors on Python 2 targets, though not on the universal one
+    for code in ("\u03c0 = 1", "a.b\u03c0_1", "f(\u03c0=1)", "def f(\u03c0): pass", "f'{\u03c0}'"):
+        for target in ("2", "2.7"):
+            setup(line_numbers=False, target=target)
+            assert_raises(-> parse(code), CoconutTargetError, err_has="found Python 3 non-ASCII name")
+        # (on Python 2, Coconut has Python check what it compiles for the universal target, which finds that they're invalid)
+        for target in ("", "3") if not PY2 else ("3",):
+            setup(line_numbers=False, target=target)
+            assert "\u03c0" in parse(code)
+    setup(line_numbers=False, target="2.7")
+    for code in (
+        "f = \u03bb x: x \u00d7 2  # \u03c0\ny = '\u03c0', f'\u03c0{1}'",
+        "operator \u2297\noperator \u03c0\n1 \u2297 (2 \u03c0 3)",
+    ):
+        assert parse(code)
+    setup(line_numbers=False)
+
+    # raw strings that Python 2 needs to be written differently are still shown as they were written in errors
+    assert parse(r'x = r"\users"', "lenient") == r'x = "\\users"'
+    assert_raises(-> parse(r'x = [r"\users", (y := 1)]'), CoconutTargetError, err_has=r"""
+  x = [r"\users", (y := 1)]
+                   ^~""")
+
+    # only tuples with starred items of their own need parentheses below 3.9
+    setup(line_numbers=False, target="3.8")
+    assert parse("x += f(a, *b), 2 * 3", "lenient") == "x += f(a, *b), 2 * 3"
+    assert parse("x += b, *a", "lenient") == "x += (b, *a)"
     return True
 
 
@@ -11086,6 +11290,7 @@ def test_extras() -> bool:
         assert test_api() is True  # ....
         assert test_all_strict_errors() is True
         assert test_other_language_errors() is True
+        assert test_newer_syntax_targets() is True
         assert test_annotation_typing_forms() is True
         assert test_type_exprs() is True
     assert test_doctest() is True

@@ -11,6 +11,8 @@ from __coconut__ import (
     _coconut_returning_async_gen as _coconut_returning_async_gen,
     _coconut_handle_cls_kwargs as _coconut_handle_cls_kwargs,
     _coconut_handle_cls_stargs as _coconut_handle_cls_stargs,
+    _coconut_unpack as _coconut_unpack,
+    _coconut_def_params as _coconut_def_params,
     _namedtuple_of as _namedtuple_of,
     _coconut as _coconut,
     _coconut_Expected as _coconut_Expected,

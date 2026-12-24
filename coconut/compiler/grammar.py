@@ -225,15 +225,15 @@ def implicit_partial_pieces(steps):
     return pieces
 
 
-def implicit_partial_apply(obj, steps):
+def implicit_partial_apply(obj, steps, get_attr="{obj}.{attr}".format):
     """Get the code that applies the steps of an implicit partial (see implicit_partial_split) to the object that
     the code obj evaluates to."""
     out = obj
     for step in steps:
         if step[0] == "attr":
-            out += "." + step[1]
+            out = get_attr(obj=out, attr=step[1])
         elif step[0] == "call":
-            out += "." + step[1] + "(" + step[2] + ")"
+            out = get_attr(obj=out, attr=step[1]) + "(" + step[2] + ")"
         elif step[1] == "[":
             out += "[" + step[2] + "]"
         elif step[1] == "$[":
@@ -302,11 +302,13 @@ def arg_span_regex(arg_regex, name=None):
     return r"[(,][ \t\f]*(" + arg_regex + r")(?![\w.])"
 
 
-def split_args_list(tokens, loc):
+def split_args_list(tokens, loc, check_star_sep=False):
     """Splits function definition arguments.
 
     Positional-only arguments with default values are included in pos_only_args
-    as (arg, default) tuples, the same way they're included in default_args."""
+    as (arg, default) tuples, the same way they're included in default_args.
+
+    If check_star_sep, a star separator has to have keyword-only arguments after it, as in Python."""
     pos_only_args = []
     req_args = []
     default_args = []
@@ -315,6 +317,7 @@ def split_args_list(tokens, loc):
     dubstar_arg = None
     pos = 0
     saw_slash = False
+    saw_star_sep = False
     slash_span_regex = arg_span_regex("/")
     for arg in tokens:
         # only the first two components matter; if there's a third it's a typedef
@@ -331,6 +334,7 @@ def split_args_list(tokens, loc):
                         r"\*.*?[(,][ \t\f]*(\*)(?=[ \t\f]*[,)])",
                     )
                 pos = 2
+                saw_star_sep = True
             elif arg[0] == "/":
                 # slash sep (pos = 0, or pos = 1 after positional-only arguments with defaults)
                 if pos > 1:
@@ -392,6 +396,9 @@ def split_args_list(tokens, loc):
                     kwd_only_args.append((arg[0], arg[1]))
                 else:
                     raise CoconutDeferredSyntaxError("invalid default argument in function definition", loc)
+
+    if check_star_sep and saw_star_sep and not kwd_only_args:
+        raise CoconutDeferredSyntaxError("star separator must come before keyword-only arguments in function definition", loc, arg_span_regex(r"\*"))
 
     return pos_only_args, req_args, default_args, star_arg, kwd_only_args, dubstar_arg
 
@@ -1393,11 +1400,13 @@ class Grammar(object):
         unsafe_name = base_name | combine(backslash.suppress() + base_name)
 
         # use unsafe_name for dotted components since name should only be used for base names
-        dotted_refname = condense(refname + ZeroOrMore(dot + unsafe_name))
+        dotted_refname = Forward()
+        dotted_refname_ref = refname + ZeroOrMore(dot + unsafe_name)
         dotted_module_setname = condense(module_setname + ZeroOrMore(dot + unsafe_name))
         dotted_outer_setname = condense(outer_setname + ZeroOrMore(dot + unsafe_name))
         unsafe_dotted_name = condense(unsafe_name + ZeroOrMore(dot + unsafe_name))
-        must_be_dotted_name = condense(refname + OneOrMore(dot + unsafe_name))
+        must_be_dotted_name = Forward()
+        must_be_dotted_name_ref = refname + OneOrMore(dot + unsafe_name)
 
         integer = combine(Word(nums) + ZeroOrMore(underscore.suppress() + Word(nums)))
         binint = combine(Word("01") + ZeroOrMore(underscore.suppress() + Word("01")))
@@ -1821,16 +1830,6 @@ class Grammar(object):
         tfpdef = condense(setname + arg_comma) | typedef
         tfpdef_default = condense(setname + Optional(param_default) + arg_comma) | typedef_default
 
-        star_sep_arg = Forward()
-        star_sep_arg_ref = condense(star + arg_comma)
-        star_sep_setarg = Forward()
-        star_sep_setarg_ref = condense(star + setarg_comma)
-
-        slash_sep_arg = Forward()
-        slash_sep_arg_ref = condense(slash + arg_comma)
-        slash_sep_setarg = Forward()
-        slash_sep_setarg_ref = condense(slash + setarg_comma)
-
         just_star = star + rparen
         just_slash = slash + rparen
         just_op = just_star | just_slash
@@ -1851,26 +1850,24 @@ class Grammar(object):
                         | varargs_typedef
                         | dubstar + condense(setname + arg_comma)
                         | kwargs_typedef
-                        | star_sep_arg
-                        | slash_sep_arg
+                        | star + arg_comma
+                        | slash + arg_comma
                     )
                 )
             )
         )
         parameters = condense(lparen + args_list + rparen)
-        kwd_only_setarg = Forward()
-        kwd_only_setarg_ref = condense(expr_setname + Optional(lambda_param_default) + setarg_comma)
         set_args_list = (
             ~just_op
             + addspace(
                 ZeroOrMore(
-                    # everything here must end with setarg_comma
-                    condense(star + expr_setname + setarg_comma) + Optional(kwd_only_setarg)
-                    | condense(
-                        expr_setname + Optional(lambda_param_default) + setarg_comma
+                    condense(
+                        # everything here must end with setarg_comma
+                        star + expr_setname + setarg_comma
+                        | expr_setname + Optional(lambda_param_default) + setarg_comma
                         | dubstar + expr_setname + setarg_comma
-                        | star_sep_setarg
-                        | slash_sep_setarg
+                        | star + setarg_comma
+                        | slash + setarg_comma
                     )
                 )
             )
@@ -1886,8 +1883,8 @@ class Grammar(object):
             tokenlist(
                 Group(
                     (star | dubstar) + match
-                    | star  # not star_sep because pattern-matching can handle star separators on any Python version
-                    | slash  # not slash_sep as above
+                    | star
+                    | slash
                     | match + Optional(equals.suppress() + match_arg_default)
                 ),
                 comma,
@@ -1942,22 +1939,21 @@ class Grammar(object):
         subscript_star_ref = star
         # (a colon in a slice is always one of the slice's own, as in x[:type(y)] and x[a::await y], even where it could be the colon
         #  that can come before a keyword)
-        slicetest = Optional(~indexing_colon + test_no_chain)
-        sliceop = condense(indexing_colon + slicetest)
+        slicetestgroup = Optional(~indexing_colon + test_no_chain, default="")
+        sliceopgroup = indexing_colon.suppress() + slicetestgroup
         # *Ts in subscripts in type annotations and class bases (compiled to Unpack[Ts] on < 3.11)
         star_subscript_ref = star.suppress() + new_namedexpr_test
-        subscript = condense(
-            slicetest + sliceop + Optional(sliceop)
+        subscript = (
+            # (slices are groups, everything else is a string)
+            Group(slicetestgroup + sliceopgroup + Optional(sliceopgroup))
             | typedef_star_subscript
             | class_star_subscript
-            | Optional(subscript_star) + new_namedexpr_test
+            | condense(Optional(subscript_star) + new_namedexpr_test)
         )
         subscriptlist = Forward()
         subscriptlist_ref = tokenlist(subscript, comma, suppress=False, suppress_trailing=False)
 
         # for .$[]
-        slicetestgroup = Optional(~indexing_colon + test_no_chain, default="")
-        sliceopgroup = indexing_colon.suppress() + slicetestgroup
         subscriptgroup = attach(
             slicetestgroup + sliceopgroup + Optional(sliceopgroup)
             | new_namedexpr_test,
@@ -2234,7 +2230,6 @@ class Grammar(object):
 
         # must be kept in sync with expr_assignlist block below
         assignlist = Forward()
-        star_assign_item = Forward()
         simple_assign = Forward()
         simple_assign_ref = maybeparens(
             target_lparen,
@@ -2254,13 +2249,13 @@ class Grammar(object):
             | target_lbrack + assignlist + rbrack
             | empty_assign_item
         )
-        star_assign_item_ref = condense(star + base_assign_item)
+        # (starred targets are universalized by Compiler.unstar_target)
+        star_assign_item = condense(star + base_assign_item)
         assign_item = base_assign_item | star_assign_item
         assignlist <<= itemlist(assign_item, comma, suppress_trailing=False)
 
         # must be kept in sync with assignlist block above (but with expr_setname)
         expr_assignlist = Forward()
-        expr_star_assign_item = Forward()
         expr_simple_assign = Forward()
         expr_simple_assign_ref = maybeparens(
             lparen,
@@ -2278,7 +2273,7 @@ class Grammar(object):
             | lbrack + expr_assignlist + rbrack
             | empty_assign_item
         )
-        expr_star_assign_item_ref = condense(star + expr_base_assign_item)
+        expr_star_assign_item = condense(star + expr_base_assign_item)
         expr_assign_item = expr_base_assign_item | expr_star_assign_item
         expr_assignlist <<= itemlist(expr_assign_item, comma, suppress_trailing=False)
 
@@ -2297,10 +2292,14 @@ class Grammar(object):
 
         # (for del, so it can have parenthesized and bracketed groups of targets, as in Python)
         simple_assignlist = Forward()
+        empty_del_item = Forward()
+        empty_del_item_ref = condense(lparen + rparen)
         simple_assignlist_item = condense(
             simple_assign
-            | lparen + Optional(simple_assignlist) + rparen
-            | lbrack + Optional(simple_assignlist) + rbrack
+            | lparen + simple_assignlist + rparen
+            | lbrack + simple_assignlist + rbrack
+            | empty_del_item
+            | condense(lbrack + rbrack)
         )
         simple_assignlist <<= itemlist(simple_assignlist_item, comma, suppress_trailing=False)
         typed_assign_stmt = Forward()
@@ -2314,7 +2313,7 @@ class Grammar(object):
         )
         basic_stmt = Forward()
         # (most statements don't assign anything, so check whether there's an = in the line before trying to parse a target)
-        basic_stmt_ref = addspace(ZeroOrMore(FollowedBy(regex_item(r"[^\n]*=")) + assignlist + equals) + test_expr)
+        basic_stmt_ref = ZeroOrMore(FollowedBy(regex_item(r"[^\n]*=")) + assignlist + equals) + test_expr
 
         type_param = Forward()
         type_param_bound_op = lt_colon | colon | le
@@ -2692,15 +2691,20 @@ class Grammar(object):
             + ~NamedTupleAhead()
         )
 
+        basic_lambdef = Forward()
+        basic_lambdef_ref = lambdef_base + test
+        basic_lambdef_no_cond = Forward()
+        basic_lambdef_no_cond_ref = lambdef_base + test_no_cond
+
         # (implicit lambdas, (=> <body>), are handled with their bodies, since type checkers see them differently)
         expr_lambdef_ref = (
             attach(lambda_arrow.suppress() + test, implicit_lambdef_handle)
-            | addspace(lambdef_base + test)
+            | basic_lambdef
         )
         lambdef_no_cond = Forward()
         lambdef_no_cond_ref = (
             attach(lambda_arrow.suppress() + test_no_cond, implicit_lambdef_handle)
-            | addspace(lambdef_base + test_no_cond)
+            | basic_lambdef_no_cond
         )
 
         typedef_callable_arg = Group(
@@ -2860,7 +2864,8 @@ class Grammar(object):
             invalid_syntax(maybeparens(lparen, namedexpr, rparen), "PEP 572 disallows assignment expressions in comprehension iterable expressions")
             | test_item
         )
-        base_comp_for = addspace(keyword("for") + expr_assignlist + keyword("in") + comp_it_item + Optional(comp_iter))
+        base_comp_for = Forward()
+        base_comp_for_ref = keyword("for") + expr_assignlist + keyword("in") + comp_it_item + Optional(comp_iter)
         async_comp_for_ref = addspace(keyword("async") + base_comp_for)
         comp_for <<= base_comp_for | async_comp_for
         comp_if = addspace(keyword("if") + test_no_cond + Optional(comp_iter))
@@ -3297,7 +3302,8 @@ class Grammar(object):
 
         while_stmt = addspace(keyword("while") - condense(while_loop_cond - (colon + while_loop_body) - Optional(else_stmt)))
 
-        for_stmt = addspace(keyword("for") + for_loop_target + keyword("in") - condense(new_testlist_star_expr - (colon + for_loop_body) - Optional(else_stmt)))
+        for_stmt = Forward()
+        for_stmt_ref = keyword("for") + for_loop_target + keyword("in") - new_testlist_star_expr - condense((colon + for_loop_body) - Optional(else_stmt))
 
         suite_with_else_tokens = colon.suppress() + condense(for_loop_body + Optional(else_stmt))
 
@@ -3370,7 +3376,7 @@ class Grammar(object):
             )
         )
 
-        with_item = addspace(test + Optional(keyword("as") + base_assign_item))
+        with_item = Group(test + Optional(keyword("as").suppress() + base_assign_item))
         with_item_list = Group(
             # like Python 3.9+, parse 'with (a, b):' as two context managers rather than a tuple
             lparen.suppress() + tokenlist(with_item, comma) + rparen.suppress() + FollowedBy(colon)
@@ -4496,6 +4502,20 @@ class Grammar(object):
             - lparen.suppress()
             - parameters_tokens
             - rparen.suppress()
+        )
+
+        # (for each parameter, any stars before it, its name, its type, its default (after an equals sign), and its type comment,
+        #  which can come after the comma)
+        split_typed_params = StartOfStrGrammar(
+            Group(ZeroOrMore(Group(
+                FollowedBy(regex_item(r"[*/\w]"))
+                + Optional(dubstar | star | slash, default="")
+                + Optional(unsafe_name, default="")
+                + Optional(colon.suppress() + rest_of_tfpdef, default="")
+                + Group(Optional(equals + rest_of_tfpdef))
+                + Group(Optional(comment_tokens) + Optional(comma.suppress() + Optional(comment_tokens)))
+            )))
+            + end_marker
         )
 
         # (which isn't an f-string, since those have to go on being evaluated where they are)

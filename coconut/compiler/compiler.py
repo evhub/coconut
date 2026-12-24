@@ -38,6 +38,7 @@ import __future__
 import warnings
 from contextlib import contextmanager
 from functools import update_wrapper
+from itertools import chain, groupby
 from collections import OrderedDict, defaultdict
 from threading import Lock
 from copy import copy
@@ -179,6 +180,7 @@ from coconut.util import (
     lazy_regex,
     OperatorImportFinder,
     is_nonword_name_char,
+    is_non_ascii_name_char,
     nonword_name_start_chars,
 )
 from coconut.exceptions import (
@@ -1049,6 +1051,8 @@ class Compiler(Grammar, CompilerSettings):
         self.header_source_path = None
         self.compiling_whole_file = False
         self.parsing_xonsh = False
+        # whether to compile type parameters to type variables even on a target that has type parameters (see has_type_param_defaults)
+        self.backport_type_params = False
         # the locations of the lines that check_expr_stmt has found that look like they were meant to go on with the ones before them
         self.continued_line_locs = set()
         self.outer_ln = None
@@ -1062,8 +1066,8 @@ class Compiler(Grammar, CompilerSettings):
         # the lines of each statement that spans several, by the number of its first one: [(line number, preprocessed line), ...]
         self.continued_lines = {}
         self.wrapped_type_ignore = None
-        # who the code of typed case defs is only made for, if anyone (see typed_case_defs_only_for)
-        self.typed_case_def_reader = None
+        # who the code of the functions that type checkers see differently is only made for, if anyone (see code_only_for)
+        self.code_reader = None
         # every reference added, in order, and each reference by its identifier (see add_ref)
         self.refs = []
         self.refs_by_index = {}
@@ -1683,16 +1687,15 @@ class Compiler(Grammar, CompilerSettings):
         # handle all atom + trailers constructs with item_handle
         cls.trailer_atom <<= attach(cls.trailer_atom_ref, cls.method("item_handle"))
         cls.no_partial_trailer_atom <<= attach(cls.no_partial_trailer_atom_ref, cls.method("item_handle"))
+        cls.empty_del_item <<= attach(cls.empty_del_item_ref, cls.method("empty_del_item_handle"))
         cls.simple_assign <<= attach(cls.simple_assign_ref, cls.method("simple_assign_handle"))
         cls.expr_simple_assign <<= attach(cls.expr_simple_assign_ref, cls.method("simple_assign_handle"))
         cls.unsafe_simple_assign <<= attach(cls.unsafe_simple_assign_ref, cls.method("simple_assign_handle"))
         cls.param_default <<= attach(param_default, cls.method("param_default_handle"))
         cls.lambda_param_default <<= attach(lambda_param_default, cls.method("param_default_handle"))
         cls.basic_stmt <<= attach(cls.basic_stmt_ref, cls.method("basic_stmt_handle"))
-
-        # handle all star assignments with star_assign_item_check
-        cls.star_assign_item <<= attach(cls.star_assign_item_ref, cls.method("star_assign_item_check"))
-        cls.expr_star_assign_item <<= attach(cls.expr_star_assign_item_ref, cls.method("star_assign_item_check"))
+        cls.for_stmt <<= attach(cls.for_stmt_ref, cls.method("for_stmt_handle"))
+        cls.base_comp_for <<= attach(cls.base_comp_for_ref, cls.method("base_comp_for_handle"))
 
         # handle all string atoms with string_atom_handle
         cls.implicit_partial_chain <<= attach(cls.implicit_partial_chain_tokens, cls.method("implicit_partial_handle"))
@@ -1808,6 +1811,8 @@ class Compiler(Grammar, CompilerSettings):
         cls.varargs_typedef <<= attach(cls.varargs_typedef_ref, cls.method("typedef_handle"))
         cls.kwargs_typedef <<= attach(cls.kwargs_typedef_ref, cls.method("typedef_handle"))
         cls.impl_call <<= attach(cls.impl_call_ref, cls.method("impl_call_handle"))
+        cls.basic_lambdef <<= attach(cls.basic_lambdef_ref, cls.method("basic_lambdef_handle"))
+        cls.basic_lambdef_no_cond <<= attach(cls.basic_lambdef_no_cond_ref, cls.method("basic_lambdef_handle"))
         cls.protocol_intersect_expr <<= attach(cls.protocol_intersect_expr_ref, cls.method("protocol_intersect_expr_handle"))
 
         # these handlers just do strict/target checking
@@ -1815,11 +1820,6 @@ class Compiler(Grammar, CompilerSettings):
         cls.global_stmt <<= attach(cls.global_stmt_ref, cls.method("global_check"))
         cls.nonlocal_stmt <<= attach(cls.nonlocal_stmt_ref, cls.method("nonlocal_check"))
         cls.keyword_lambdef <<= attach(cls.keyword_lambdef_ref, cls.method("lambdef_check"))
-        cls.star_sep_arg <<= attach(cls.star_sep_arg_ref, cls.method("star_sep_check"))
-        cls.star_sep_setarg <<= attach(cls.star_sep_setarg_ref, cls.method("star_sep_check"))
-        cls.kwd_only_setarg <<= attach(cls.kwd_only_setarg_ref, cls.method("kwd_only_setarg_check"))
-        cls.slash_sep_arg <<= attach(cls.slash_sep_arg_ref, cls.method("slash_sep_check"))
-        cls.slash_sep_setarg <<= attach(cls.slash_sep_setarg_ref, cls.method("slash_sep_check"))
         cls.endline_semicolon <<= attach(cls.endline_semicolon_ref, cls.method("endline_semicolon_check"))
         cls.async_stmt <<= attach(cls.async_stmt_ref, cls.method("async_stmt_check"))
         cls.async_comp_for <<= attach(cls.async_comp_for_ref, cls.method("async_comp_check"))
@@ -1828,6 +1828,8 @@ class Compiler(Grammar, CompilerSettings):
         cls.simple_assert_stmt <<= attach(cls.simple_assert_stmt_ref, cls.method("simple_assert_stmt_handle"))
         cls.namedexpr <<= attach(cls.namedexpr_ref, cls.method("namedexpr_check"))
         cls.new_namedexpr <<= attach(cls.new_namedexpr_ref, cls.method("new_namedexpr_check"))
+        cls.dotted_refname <<= attach(cls.dotted_refname_ref, cls.method("dotted_refname_handle"))
+        cls.must_be_dotted_name <<= attach(cls.must_be_dotted_name_ref, cls.method("dotted_refname_handle"))
         cls.match_dotted_name_const <<= attach(cls.match_dotted_name_const_ref, cls.method("match_dotted_name_const_handle"))
         cls.except_types <<= attach(cls.except_types_ref, cls.method("except_types_handle"))
         cls.except_guard_clause <<= attach(cls.except_guard_clause_ref, cls.method("except_guard_clause_handle"))
@@ -2336,12 +2338,20 @@ class Compiler(Grammar, CompilerSettings):
                 kind = "f-string"
                 kept = marker.group()
                 text = "{" + "}{".join(exprs) + "}"
+            # (what an await compiles to on some targets; see await_expr_handle)
+            elif ref == "yield from" and self.target_info in ((3, 3), (3, 4)):
+                kind = "passthrough"
+                kept = ""
+                text = "await"
             elif reftype == "passthrough":
                 kind = "f-string" if self.format_arg_regex.search(code[:marker.start()]) else "passthrough"
                 if only_f_strs and kind != "f-string":
                     continue
                 kept = ""
                 text = ref[0] if isinstance(ref, tuple) else ref
+                if only_f_strs:
+                    # (before post-processing, which shows what an await compiles to instead)
+                    text = self.passthrough_exprs.get(index, text)
             else:
                 continue
             text, hidden_in_text = self.unhide_code(text, only_f_strs)
@@ -2360,7 +2370,7 @@ class Compiler(Grammar, CompilerSettings):
     def with_f_str_exprs(self, code):
         """Put back the expressions of any f-strings in the given compiled code, so that it can be checked for what only means
         the same thing in some places (such as yield, await, and :=, which are part of the function that they're in)."""
-        if not self.f_str_exprs and not self.passthrough_exprs:
+        if not self.f_str_exprs and not self.passthrough_exprs and self.target_info not in ((3, 3), (3, 4)):
             return code
         return self.unhide_code(code, only_f_strs=True)[0]
 
@@ -2554,6 +2564,19 @@ class Compiler(Grammar, CompilerSettings):
             return self.wrap_line_number(ln - 1) + "\n" + code
         return first_line + self.wrap_line_number(ln) + sep + rest
 
+    def mark_start_with_ln(self, code, ln):
+        """Give the lines of the given code up to the first one that has a line number, including the lines that one is split into at
+        each non_syntactic_newline, the given line number."""
+        marker = self.wrap_line_number(ln)
+        lines = code.split("\n")
+        for i, line in enumerate(lines):
+            if line.strip(openindent + closeindent + default_whitespace_chars):
+                has_ln = lnwrapper in line
+                lines[i] = line.replace(non_syntactic_newline, marker + non_syntactic_newline) + ("" if has_ln else marker)
+                if has_ln:
+                    break
+        return "\n".join(lines)
+
     def apply_procs(self, procs, inputstring, log=True, **kwargs):
         """Apply processors to inputstring."""
         for get_proc in procs:
@@ -2601,6 +2624,11 @@ class Compiler(Grammar, CompilerSettings):
     def target_info(self):
         """Return information on the current target as a version tuple."""
         return get_target_info(self.target)
+
+    @property
+    def native_type_params(self):
+        """Whether to compile to Python 3.12's type parameters and type statements (rather than to type variables)."""
+        return self.target_info >= (3, 12) and not self.backport_type_params
 
     @property
     def lazy_annotations(self):
@@ -3935,6 +3963,9 @@ class Compiler(Grammar, CompilerSettings):
                 with logger.gather_parsing_stats():
                     try:
                         pre_procd = self.pre(inputstring, keep_state=keep_state, **preargs)
+                        # (type checkers don't allow using both type parameters and type variables in the same definition, so if
+                        #  one definition needs type variables, everything uses them)
+                        self.backport_type_params = (3, 12) <= self.target_info < (3, 13) and self.has_type_param_defaults(pre_procd)
                         # handle module-level scope
                         with self.add_to_parsing_context({
                             # (where the interpreter, which keeps state, knows the names its earlier input defined)
@@ -4494,11 +4525,33 @@ class Compiler(Grammar, CompilerSettings):
         """Replace the characters in names that \\w doesn't match (such as the vowel signs of Hindi and Thai, or a combining
         accent) with letters that aren't used in the source until name_chars_repl, so that \\w matches every character of a
         name. Each is replaced with a single letter, so locations stay the same."""
+        # (the universal target lets names that aren't ASCII through, even though its output then only runs on Python 3; and
+        #  xonsh commands can have any words in them)
+        if self.target.startswith("2") and not self.parsing_xonsh:
+            self.check_ascii_names(inputstring)
         name_chars = "".join(sorted(c for c in set(inputstring) if is_nonword_name_char(c)))
         if not name_chars:
             return inputstring
         name_chars_regex = compile_regex(r"(?:(?<=\w)|(?=[" + nonword_name_start_chars + r"]))[" + name_chars + r"]+")
         return name_chars_regex.sub(lambda match: "".join(self.get_name_char_sub(c) for c in match.group()), inputstring)
+
+    def check_ascii_names(self, inputstring):
+        """Raise an error for the first name in the given code with characters in it that names can't have in them on Python 2."""
+        chars = "".join(sorted(c for c in set(inputstring) if is_non_ascii_name_char(c)))
+        if not chars:
+            return
+        for match in compile_regex(r"\w*[" + chars + r"][\w" + chars + r"]*").finditer(inputstring):
+            # (which is what Coconut also lets lambda be written as)
+            if match.group() != "\u03bb":
+                raise self.make_err(
+                    CoconutTargetError,
+                    "found Python 3 non-ASCII name '" + match.group() + "'",
+                    inputstring,
+                    match.start(),
+                    ln=self.adjust(lineno(match.start(), inputstring)),
+                    target="3",
+                    endpoint=match.end(),
+                )
 
     def restore_name_chars(self, code):
         """Turn what name_chars_proc replaced characters in names with back into those characters."""
@@ -4942,8 +4995,22 @@ class Compiler(Grammar, CompilerSettings):
     #  targets below 3.12), but anything other than a string marker after a strwrapper is an error)
     str_or_comment_marker_regex = lazy_compile_regex(r"#([0-9]+)" + unwrapper + "|" + strwrapper + r"([0-9]*)(" + unwrapper + ")?")
 
-    def str_repl(self, inputstring, reformatting=False, ignore_errors=False, **kwargs):
-        """Add back strings and comments."""
+    unicode_escape_regex = lazy_compile_regex(r"\\[uU]")
+    raw_prefix_regex = lazy_compile_regex(r"(?<!\w)[rR]\Z")
+    escape_seq_regex = lazy_compile_regex(r"\\(.|\n)")
+
+    def escape_raw_str(self, text, strchar):
+        """Get the text of an ordinary string equivalent to a raw string with the given text, for raw strings with \\u in them, which
+        is still an escape sequence in raw unicode strings on Python 2."""
+        def escape(match):
+            char = match.group(1)
+            if char == "\n" and len(strchar) == 1:
+                return "\\\\\\n\\\n"
+            return "\\\\" + ("\\" if char in "\\'\"" else "") + char
+        return self.escape_seq_regex.sub(escape, text)
+
+    def str_repl(self, inputstring, reformatting=False, ignore_errors=False, show_passthroughs=False, **kwargs):
+        """Add back strings and comments (strings as they were written if show_passthroughs)."""
         out = []
         loc = 0
         while True:
@@ -4967,6 +5034,15 @@ class Compiler(Grammar, CompilerSettings):
                     out += ["#", ref]
                 elif string and end:
                     text, strchar = self.get_str_ref(string)
+                    if (
+                        out
+                        and not self.target.startswith("3")
+                        and not show_passthroughs
+                        and self.unicode_escape_regex.search(text)
+                        and self.raw_prefix_regex.search(out[-1])
+                    ):
+                        out[-1] = out[-1][:-1]
+                        text = self.escape_raw_str(text, strchar)
                     out += [strchar, text, strchar]
                 else:
                     loc = marker.end(2)
@@ -5816,6 +5892,197 @@ else:
             scope = scope["parent"]
         return sorted(outer_names)
 
+    def need_def_param_backport(self, funcdef):
+        """Determine whether the target doesn't have all of the kinds of parameters that the given function definition has."""
+        if self.target_info >= (3, 8):
+            return False
+        def_line = funcdef.split("\n", 1)[0]
+        # (most functions don't have any, which is much faster to check for than parsing the parameters)
+        if "*" not in def_line and "/" not in def_line:
+            return False
+        return self.need_params_backport(self.put_in_type_comments(self.split_params_of(def_line)[1]))
+
+    def need_params_backport(self, params):
+        """Determine whether the target doesn't have all of the kinds of parameters that are in the given (compiled) parameters."""
+        # (the first check, which doesn't have to parse the parameters, can have false positives, such as from the parameters of a lambda
+        #  that's a default, but not false negatives)
+        return (
+            self.has_params_to_backport([
+                (param[:len(param) - len(param.lstrip("*/"))], param.lstrip("*/"))
+                for param in (param.strip(default_whitespace_chars) for param in self.comment_ref_regex.sub("", params).split(","))
+            ])
+            and self.has_params_to_backport([(stars, name) for stars, name, _, _, _ in self.parse_params(params)])
+        )
+
+    def has_params_to_backport(self, params):
+        """Determine whether the target doesn't have all of the kinds of parameters in the given [(any stars (or a slash), name), ...]."""
+        saw_star = False
+        for stars, name in params:
+            if stars == "/" and self.target_info < (3, 8):
+                return True
+            if saw_star and name and not stars and self.target_info < (3,):
+                return True
+            saw_star = saw_star or stars == "*"
+        return False
+
+    def split_params_of(self, def_line):
+        """Split the first line of a function definition into everything before its parameters, its parameters, and everything after them."""
+        _, params_start = split_at_top_level(def_line, (), stop_at="(")
+        params_start += 1
+        _, params_end = split_at_top_level(def_line, (), start=params_start, stop_at=")")
+        internal_assert(params_end < len(def_line), "invalid function definition line", def_line)
+        return def_line[:params_start], def_line[params_start:params_end], def_line[params_end:]
+
+    def parse_params(self, params):
+        """Parse the (compiled) parameters of a function into [(any stars (or a slash), name, type, default or None, any type comment), ...]."""
+        out = []
+        for stars, name, typedef, default, comments in self.cached_parse("parse_params", self.split_typed_params, params):
+            default = default[1] if default else None
+            # (a type comment that isn't after a comma ends up as part of the default)
+            if default is not None:
+                default, default_comment = split_comment(default)
+                comments = [default_comment] + list(comments)
+            comment, = [comment for comment in comments if comment] or [""]
+            out.append((stars, name, typedef, default, comment))
+        return out
+
+    def params_at_runtime(self, params):
+        """Get what the given (compiled) parameters are for a function that doesn't have any positional-only, keyword-only, or starred ones,
+        and the decorator that makes the function take the arguments that it would with the given parameters."""
+        pos_params, kwd_params, star_params = [], [], []
+        num_pos_only = 0
+        required = []
+        in_kwds = False
+        for stars, name, typedef, default, _ in self.parse_params(params):
+            if stars == "/":
+                num_pos_only = len(pos_params)
+            elif stars:
+                in_kwds = True
+            if not name:
+                continue
+            if stars or in_kwds and default is None:
+                if not stars:
+                    # (not its name, since Python changes the names of private parameters in classes)
+                    required.append(str(len(kwd_params)))
+                default = "_coconut_sentinel"
+            param = name
+            if typedef:
+                param += ": " + typedef
+            if default is not None:
+                param += "=" + default
+            (star_params if stars else kwd_params if in_kwds else pos_params).append((stars, param))
+        args = []
+        if num_pos_only:
+            args.append("pos_only=" + str(num_pos_only))
+        if kwd_params:
+            args.append("kwd_only=" + str(len(kwd_params)))
+        if required:
+            args.append("required=" + tuple_str_of(required))
+        for stars, _ in star_params:
+            args.append({"*": "star_arg", "**": "dubstar_arg"}[stars] + "=True")
+        # (in the order in which Python stores the values of parameters; see _coconut_def_params in the header)
+        return (
+            ", ".join(param for _, param in pos_params + kwd_params + star_params),
+            "_coconut_def_params(" + ", ".join(args) + ")",
+        )
+
+    def params_for_type_checkers(self, params, first_is_self):
+        """Get the closest thing to the given (compiled) parameters that type checkers can see on the target, and [(name, value), ...] for the
+        ones that then need to be assigned at the start of the function."""
+        parsed_params = self.parse_params(params)
+        kwd_only_start, dubstar_name = None, None
+        num_pos_only = 0
+        for i, (stars, name, _, _, _) in enumerate(parsed_params):
+            if stars == "/":
+                num_pos_only = i
+            elif stars == "*":
+                kwd_only_start = i + 1
+            elif stars == "**":
+                dubstar_name = name
+        num_kwd_only = 0 if kwd_only_start is None else len(parsed_params) - kwd_only_start - (dubstar_name is not None)
+        # (Python 2 can only have keyword-only parameters after *args as part of **kwargs)
+        in_kwargs = self.target_info < (3,) and num_kwd_only and parsed_params[kwd_only_start - 1][1]
+        kwargs_name = dubstar_name or "_coconut_kwargs"
+        any_comment = self.wrap_comment(" type: _coconut.typing.Any")
+
+        new_params = []
+        preamble = []
+        for i, (stars, name, typedef, default, comment) in enumerate(parsed_params):
+            if stars == "/":
+                continue
+            elif i < num_pos_only and not (i == 0 and first_is_self):
+                # (type checkers see parameters whose names start with two underscores as positional-only)
+                if not (name.startswith("__") or name.endswith("__") or name == wildcard):
+                    preamble.append((name, "__" + name))
+                    name = "__" + name
+            elif in_kwargs and i >= kwd_only_start:
+                if not stars:
+                    preamble.append((name, kwargs_name + '["' + name + '"]' + ("  " + comment if comment else "")))
+                continue
+            elif self.target_info < (3,) and kwd_only_start is not None and i >= kwd_only_start - 1:
+                if stars == "*":
+                    if name or not num_kwd_only:
+                        pass
+                    else:
+                        # (nothing can be passed for this, so nothing can be passed positionally for what's after it)
+                        stars, name, default, comment = "", "_coconut_keyword_only", "_coconut_sentinel", self.wrap_comment(" type: _coconut.typing.Never")
+                elif not stars and default is None:
+                    default = "_coconut_sentinel"
+            new_params.append((stars, name, typedef, default, comment))
+        if in_kwargs:
+            new_params.append(("**", kwargs_name, "", None, any_comment))
+
+        params_code = []
+        for i, (stars, name, typedef, default, comment) in enumerate(new_params):
+            params_code += [
+                non_syntactic_newline if comment else "",
+                stars,
+                name,
+                ": " + typedef if typedef else "",
+                "=" + default if default is not None else "",
+                ", " if i < len(new_params) - 1 else "",
+                comment + non_syntactic_newline if comment else "",
+            ]
+        return "".join(params_code), preamble
+
+    def backport_def_params(self, def_line, for_type_checkers, first_is_self):
+        """Get the given first line of a function definition without any kinds of parameters that the target doesn't have, along with
+        the line for the decorator that it then needs at runtime and [(name, value), ...] for the parameters that then need to be
+        assigned at the start of the function for type checkers."""
+        before_params, params, after_params = self.split_params_of(def_line)
+        if for_type_checkers:
+            params, preamble = self.params_for_type_checkers(params, first_is_self)
+            return before_params + params + after_params, "", preamble
+        else:
+            params, decorator = self.params_at_runtime(params)
+            return before_params + params + after_params, "@" + decorator + "\n", []
+
+    def add_to_start_of_def(self, func_code, code_to_add):
+        """Add the given code to the start of the given body of a function definition (but after its docstring)."""
+        comment, rest = split_leading_comments(func_code)
+        indent, body = split_leading_indent(rest, max_indents=1)
+        docstring, body = self.split_docstring(body)
+        return comment + indent + (docstring + "\n" if docstring is not None else "") + code_to_add + body
+
+    def basic_lambdef_handle(self, loc, tokens):
+        """Process lambdas."""
+        params, body = tokens
+        # (most lambdas just have parameters that are names, which there's nothing to check or do about)
+        if "*" in params or "/" in params or "=" in params:
+            internal_assert(params.startswith("lambda") and params.endswith(":"), "invalid lambda parameters", params)
+            params_code = params[len("lambda"):-1]
+            split_args_list([
+                [part for part in (stars, name) if part] + ([default] if default is not None else [])
+                for stars, name, _, default, _ in self.parse_params(params_code)
+            ], loc, check_star_sep=True)
+            if self.need_params_backport(params_code):
+                params_code, decorator = self.params_at_runtime(params_code)
+                return decorator + "(lambda " + params_code + ": " + body + ")"
+        return params + " " + body
+
+    # (whether a function is a static method doesn't change anything other than what type checkers see)
+    staticmethod_decorator_regex = lazy_compile_regex(r"@[ \t]*(?:\w+\.)*staticmethod\b", re.U)
+
     def proc_funcdef(self, original, loc, decorators, funcdef, is_async, in_method, is_stmt_lambda, annotation_scope=(False, False), func_scope=None, ignore_override=False):
         """Determines if TCO or TRE can be done and if so does it,
         handles dotted function names, and universalizes async functions.
@@ -5911,27 +6178,23 @@ else:
         # run target checks if func info extraction succeeded
         if func_name is not None:
             # raises DeferredSyntaxErrors which shouldn't be complained
-            pos_only_args, req_args, default_args, star_arg, kwd_only_args, dubstar_arg = split_args_list(func_arg_tokens, loc)
-            if pos_only_args and self.target_info < (3, 8):
-                raise self.make_err(
-                    CoconutTargetError,
-                    "found Python 3.8 positional-only argument{s} (use 'match def' to produce universal code)".format(
-                        s="s" if len(pos_only_args) > 1 else "",
-                    ),
-                    original,
-                    loc,
-                    target="38",
-                )
-            if kwd_only_args and self.target_info < (3,):
-                raise self.make_err(
-                    CoconutTargetError,
-                    "found Python 3 keyword-only argument{s} (use 'match def' to produce universal code)".format(
-                        s="s" if len(kwd_only_args) > 1 else "",
-                    ),
-                    original,
-                    loc,
-                    target="3",
-                )
+            pos_only_args, req_args, default_args, star_arg, kwd_only_args, dubstar_arg = split_args_list(func_arg_tokens, loc, check_star_sep=True)
+            if self.target_info < (3, 7) and len(func_arg_tokens) > 255:
+                raise self.make_too_many_args_err("parameters", original, loc)
+            backport_params = bool(pos_only_args) and self.target_info < (3, 8) or bool(kwd_only_args) and self.target_info < (3,)
+        else:
+            backport_params = False
+        # (when they need to be, deferred_funcdef_proc has this make the function that type checkers see, which doesn't have to be a loop,
+        #  separately from the one that runs)
+        backport_for_type_checkers = backport_params and self.code_reader == "type checkers"
+        if backport_for_type_checkers:
+            is_recursive = False
+        param_decorator, params_preamble = "", []
+        if backport_params:
+            internal_assert(self.code_reader is not None, "failed to detect that a function's parameters need to be backported", def_stmt)
+            # (what type checkers see doesn't change what the function does, so this can go by the name of the decorator)
+            first_is_self = in_method and not self.staticmethod_decorator_regex.search(decorators)
+            def_stmt, param_decorator, params_preamble = self.backport_def_params(def_stmt, backport_for_type_checkers, first_is_self)
 
         def_name = func_name  # the name used when defining the function
 
@@ -6079,6 +6342,7 @@ if False:
                 and not is_gen
                 and not is_stmt_lambda
                 and not decorators
+                and not backport_for_type_checkers
             )
             # in a method, TRE turns tail calls of the method on its first argument (self.method(...)) into a loop,
             #  as long as self.method is still that method, bound to self; this needs a global to store the method in,
@@ -6232,6 +6496,9 @@ if False:
                     #  (note that we can't put the original defaults in the actual defaults here,
                     #  since we don't know if func_store will be available at mock definition)
                     # (each default is looked up by its index in __defaults__, or its name in __kwdefaults__ if it's keyword-only)
+                    #  (or by its index in what _coconut_def_params stores, which has all of them, if that makes the function)
+                    orig_func = func_store + ("._coconut_tco_func" if tco else "")
+                    defaults_attr = "_coconut_param_defaults" if backport_params else "__defaults__"
                     names_with_defaults = []
                     num_pos_defaults = 0
                     mock_pos_only_args = []
@@ -6239,7 +6506,7 @@ if False:
                         if has_default(arg):
                             name, default = arg
                             mock_pos_only_args.append((name, "_coconut_sentinel"))
-                            names_with_defaults.append((name, "__defaults__[" + str(num_pos_defaults) + "]"))
+                            names_with_defaults.append((name, defaults_attr + "[" + str(num_pos_defaults) + "]"))
                             num_pos_defaults += 1
                         else:
                             mock_pos_only_args.append(arg)
@@ -6249,24 +6516,38 @@ if False:
                         # (the default of a pattern-matching function's first parameter is _coconut_sentinel, which is the
                         #  mock's default already)
                         if not (is_match_func and name in (match_first_arg_var, match_cls_arg_var)):
-                            names_with_defaults.append((name, "__defaults__[" + str(num_pos_defaults) + "]"))
+                            names_with_defaults.append((name, defaults_attr + "[" + str(num_pos_defaults) + "]"))
                         num_pos_defaults += 1
                     mock_kwd_only_args = []
-                    for name, default in kwd_only_args:
+                    for i, (name, default) in enumerate(kwd_only_args):
                         if default is None:
                             mock_kwd_only_args.append((name, None))
                         else:
                             mock_kwd_only_args.append((name, "_coconut_sentinel"))
-                            names_with_defaults.append((name, '__kwdefaults__["' + name + '"]'))
+                            if backport_params:
+                                default_lookup = defaults_attr + "[" + str(num_pos_defaults + i) + "]"
+                            elif is_private_name(name):
+                                # (in a class, the argument has a different name at runtime, which is the one that's in the function's code)
+                                num_pos_args = len(pos_only_args) + len(req_args) + len(default_args)
+                                if tre_self_name is not None and not tre_rebinds_self:
+                                    num_pos_args += 1
+                                default_lookup = "__kwdefaults__[" + orig_func + ".__code__.co_varnames[" + str(num_pos_args + i) + "]]"
+                            else:
+                                default_lookup = '__kwdefaults__["' + name + '"]'
+                            names_with_defaults.append((name, default_lookup))
 
                     # create mock def that uses original function defaults
                     mock_paramdef = reconstitute_paramdef(mock_pos_only_args, req_args, mock_default_args, star_arg, mock_kwd_only_args, dubstar_arg)
+                    mock_decorator = ""
+                    if backport_params:
+                        mock_paramdef, mock_decorator = self.params_at_runtime(mock_paramdef)
+                        mock_decorator = "@" + mock_decorator + "\n"
                     mock_body_lines = []
                     for name, default_lookup in names_with_defaults:
                         mock_body_lines.append(
                             "if {name} is _coconut_sentinel: {name} = {orig_func}.{default_lookup} {type_ignore}".format(
                                 name=name,
-                                orig_func=func_store + ("._coconut_tco_func" if tco else ""),
+                                orig_func=orig_func,
                                 default_lookup=default_lookup,
                                 type_ignore=self.type_ignore_comment(),
                             ),
@@ -6276,11 +6557,12 @@ if False:
                     #  arguments it rebinds, rather than inferring its return type from each call, as Pyright does)
                     mock_def = handle_indentation(
                         """
-def {mock_var}({mock_paramdef}):{return_type_comment}
+{mock_decorator}def {mock_var}({mock_paramdef}):{return_type_comment}
     {mock_body}
                         """,
                         add_newline=True,
                     ).format(
+                        mock_decorator=mock_decorator,
                         mock_var=mock_var,
                         mock_paramdef=mock_paramdef,
                         return_type_comment=self.wrap_comment(" type: (...) -> _coconut.typing.Any"),
@@ -6374,7 +6656,7 @@ def {mock_var}({mock_paramdef}):{return_type_comment}
         type_code = None
         type_checks_code = {}
         type_needed_code = {}
-        if typed_case_def and self.typed_case_def_reader != "runtime":
+        if typed_case_def and self.code_reader != "runtime":
             internal_assert(len(all_type_defs) not in (0, 2), "invalid typed case def all_type_defs", all_type_defs)
             if undotted_name is not None:
                 all_type_defs = [
@@ -6409,6 +6691,12 @@ def {mock_var}({mock_paramdef}):{return_type_comment}
                 type_def = self.case_def_type_def_kind(type_def, is_impl, decl_async, decl_gen, checks)
                 # (what the types need, e.g. for &:, goes before the whole case def, since its annotations use it at runtime too)
                 type_def = self.deferred_code_proc(type_def, put_code_to_add_before_in=type_needed_code)
+                if self.need_def_param_backport(type_def):
+                    type_def_line, newline, type_def_body = type_def.partition("\n")
+                    type_def_line, _, type_def_preamble = self.backport_def_params(type_def_line, True, first_is_self=in_method)
+                    if checks is not None:
+                        type_def_body = self.add_to_start_of_def(type_def_body, "".join(name + " = " + value + "\n" for name, value in type_def_preamble))
+                    type_def = type_def_line + newline + type_def_body
                 # (pyright doesn't report redefining overloads)
                 if redefined_by_addpattern and not is_overload:
                     type_def = self.add_comment_to_first_line(type_def, " pyright: ignore[reportRedeclaration]")
@@ -6442,6 +6730,17 @@ def {mock_var}({mock_paramdef}):{return_type_comment}
                     + self.match_params_args(match_params, def_stmt if annotated else None, annotation_scope)
                     + ")\n"  # binds most tightly
                 )
+
+        # handle keyword-only and positional-only parameters that the target doesn't have (see backport_def_params)
+        def_stmt = param_decorator + def_stmt
+        if params_preamble:
+            # (a body like ... has to be all that there is, for type checkers to not check it against the return type)
+            func_names = self.get_code_names(func_code)
+            params_preamble = "".join(name + " = " + value + "\n" for name, value in params_preamble if name in func_names)
+        if params_preamble:
+            if lnwrapper in def_stmt:
+                params_preamble = self.mark_lines_with_ln(params_preamble, self.last_ln_in(def_stmt, 0))
+            func_code = self.add_to_start_of_def(func_code, params_preamble)
 
         # handle dotted function definition
         dotted_assign_comment = ""
@@ -6571,7 +6870,7 @@ else:
                     loc,
                 ),
             ]
-        elif type_code and self.typed_case_def_reader == "type checkers":
+        elif type_code and self.code_reader == "type checkers":
             out = [self.mark_lines_with_ln(type_code, lineno(loc, original)) + "\n"]
         elif type_code:
             # the type checking code goes with the first line of the function
@@ -6699,6 +6998,63 @@ if TYPE_CHECKING:
             out += [bef_ind, line, aft_ind]
         return "".join(out)
 
+    del_regex = lazy_compile_regex(r"\bdel\b")
+
+    def deferred_funcdef_proc(self, func_id, **kwargs):
+        """Get the code of the deferred function definition with the given reference. The keyword arguments are those of deferred_code_proc."""
+        original, loc, decorators, funcdef, is_async, in_method, is_stmt_lambda, annotation_scope, func_scope, ignore_override = self.get_ref("func", func_id)
+
+        # type checkers see a different definition of a function with parameters that the target doesn't have (each definition only
+        #  has what's for who it's for in it, so that nested functions don't make for twice as much code at every level)
+        if self.code_reader is None and self.need_def_param_backport(funcdef):
+            with self.code_only_for("runtime"):
+                runtime_code = self.deferred_funcdef_proc(func_id, **kwargs)
+            with self.code_only_for("type checkers"):
+                type_checkers_code = self.deferred_funcdef_proc(func_id, **kwargs)
+            # (the definition that runs comes last, so that the lines after it get the right line numbers)
+            ln_marker = self.wrap_loc(original, loc)
+            return "".join([
+                "if TYPE_CHECKING:", ln_marker, "\n",
+                openindent, self.mark_start_with_ln(type_checkers_code, lineno(loc, original)), "\n",
+                closeindent, "else:", ln_marker, "\n",
+                openindent, self.mark_start_with_ln(runtime_code, lineno(loc, original)), "\n",
+                closeindent,
+            ])
+
+        # process inner code (we use tempsep to tell what was newly added before the funcdef)
+        decorators = self.deferred_code_proc(decorators, add_code_at_start=True, **kwargs)
+        # (type checkers don't see the code of a typed case def that runs)
+        with self.code_only_for("runtime") if self.case_def_prefix_regex.match(funcdef) else noop_ctx():
+            raw_funcdef = self.deferred_code_proc(tempsep + funcdef, **kwargs)
+
+        pre_funcdef, post_funcdef = raw_funcdef.split(tempsep)
+        func_indent, func_code, func_dedent = split_leading_trailing_indent(post_funcdef, symmetric=True)
+
+        # (the code of where statements is only hidden so that it doesn't get processed again, but proc_funcdef needs
+        #  to see all of the function's code)
+        func_code = self.base_passthrough_repl(func_code, wrap_char=early_passthrough_wrapper)
+
+        if not self.target.startswith("3") and self.del_regex.search(func_code):
+            deleted_var = Renamer(self, None).get_deleted_closure_var(func_code)
+            if deleted_var is not None:
+                raise self.make_err(
+                    CoconutTargetError,
+                    "found Python-3-only del of variable '" + deleted_var + "' that a nested scope uses",
+                    original,
+                    loc,
+                    target="3",
+                )
+
+        try:
+            func_code = self.proc_funcdef(original, loc, decorators, func_code, is_async, in_method, is_stmt_lambda, annotation_scope, func_scope, ignore_override)
+        except CoconutDeferredSyntaxError as err:
+            if not isinstance(original, InnerText):
+                raise
+            # (its location is one in the f-string's expression that the function is in)
+            raise self.make_syntax_err(err, original, after_parsing=True)
+
+        return pre_funcdef + func_indent + func_code + func_dedent
+
     def deferred_code_proc(self, inputstring, add_code_at_start=False, ignore_names=(), ignore_errors=False, no_replace_names=(), **kwargs):
         """Process all forms of previously deferred code. All such deferred code needs to be handled here so we can properly handle nested deferred code.
 
@@ -6736,35 +7092,9 @@ if TYPE_CHECKING:
             # look for functions
             if line.startswith(funcwrapper):
                 func_id = int(assert_remove_prefix(line, funcwrapper))
-                original, loc, decorators, funcdef, is_async, in_method, is_stmt_lambda, annotation_scope, func_scope, ignore_override = self.get_ref("func", func_id)
-
-                # process inner code (we use tempsep to tell what was newly added before the funcdef)
-                decorators = self.deferred_code_proc(decorators, add_code_at_start=True, ignore_names=ignore_names, no_replace_names=no_replace_names, **kwargs)
-                # (type checkers don't see the code of a typed case def that runs)
-                with self.typed_case_defs_only_for("runtime") if self.case_def_prefix_regex.match(funcdef) else noop_ctx():
-                    raw_funcdef = self.deferred_code_proc(tempsep + funcdef, ignore_names=ignore_names, no_replace_names=no_replace_names, **kwargs)
-
-                pre_funcdef, post_funcdef = raw_funcdef.split(tempsep)
-                func_indent, func_code, func_dedent = split_leading_trailing_indent(post_funcdef, symmetric=True)
-
-                # (the code of where statements is only hidden so that it doesn't get processed again, but proc_funcdef needs
-                #  to see all of the function's code)
-                func_code = self.base_passthrough_repl(func_code, wrap_char=early_passthrough_wrapper)
-
-                try:
-                    func_code = self.proc_funcdef(original, loc, decorators, func_code, is_async, in_method, is_stmt_lambda, annotation_scope, func_scope, ignore_override)
-                except CoconutDeferredSyntaxError as err:
-                    if not isinstance(original, InnerText):
-                        raise
-                    # (its location is one in the f-string's expression that the function is in)
-                    raise self.make_syntax_err(err, original, after_parsing=True)
-
                 out += [
                     bef_ind,
-                    pre_funcdef,
-                    func_indent,
-                    func_code,
-                    func_dedent,
+                    self.deferred_funcdef_proc(func_id, ignore_names=ignore_names, no_replace_names=no_replace_names, **kwargs),
                     aft_ind,
                 ]
 
@@ -7230,19 +7560,21 @@ if TYPE_CHECKING:
             lambda_loc, message = blocks[kwd_names[0]]
             raise CoconutDeferredSyntaxError(message, lambda_loc, r"[^\x0c]*?=>")
 
+    def make_too_many_args_err(self, kind, original, loc):
+        """Make the error for more than the 255 arguments or parameters that Python allowed before Python 3.7."""
+        return self.make_err(CoconutTargetError, "found Python 3.7 use of more than 255 " + kind, original, loc, target="37")
+
     def split_function_call(self, original, loc, tokens, keep_order=False):
         """Split into positional arguments and keyword arguments.
 
-        With keep_order, keyword arguments after double star unpacking stay after it (in dubstar_args) when the target
-        supports that (3.5+), since moving them would change the order they're evaluated in and the order of the **kwargs
-        the function gets (PEP 468)."""
+        With keep_order, keyword arguments after double star unpacking stay after it (in dubstar_args), since moving them
+        would change the order they're evaluated in and the order of the **kwargs the function gets (PEP 468)."""
         pos_args = []
         star_args = []
         kwd_args = []
         dubstar_args = []
-        keep_kwd_order = keep_order and self.target_info >= (3, 5)
         for arg in tokens:
-            kwd_dest = dubstar_args if keep_kwd_order and dubstar_args else kwd_args
+            kwd_dest = dubstar_args if keep_order and dubstar_args else kwd_args
             argstr = "".join(arg)
             if len(arg) == 1:
                 if kwd_args or dubstar_args:
@@ -7293,12 +7625,25 @@ if TYPE_CHECKING:
             else:
                 raise CoconutInternalException("invalid function call argument", arg)
 
+        if not self.target.startswith("3") and any(arg.startswith("exec=") for arg in kwd_args + dubstar_args):
+            raise self.make_exec_err("keyword argument named", original, loc)
+        # (a call could only have 255 arguments before Python 3.7)
+        if self.target_info < (3, 7) and len(tokens) > 255:
+            if pos_args:
+                star_args.insert(0, "*(" + ", ".join(pos_args) + ",)")
+                pos_args = []
+            if len(star_args) + len(kwd_args) + len(dubstar_args) > 255:
+                raise self.make_too_many_args_err("arguments", original, loc)
         # universalize multiple unpackings
         if self.target_info < (3, 5):
             if len(star_args) > 1:
                 star_args = ["*_coconut.itertools.chain(" + ", ".join(arg.lstrip("*") for arg in star_args) + ")"]
             if len(dubstar_args) > 1:
-                dubstar_args = ["**_coconut_dict_merge(" + ", ".join(arg.lstrip("*") for arg in dubstar_args) + ", for_func=True)"]
+                dicts = [
+                    ", ".join(arg.lstrip("*") for arg in args) if are_dicts else "_coconut.dict(" + ", ".join(args) + ")"
+                    for are_dicts, args in groupby(dubstar_args, key=lambda arg: arg.startswith("**"))
+                ]
+                dubstar_args = ["**_coconut_dict_merge(" + ", ".join(dicts) + ", for_func=True)"]
 
         return pos_args, star_args, kwd_args, dubstar_args
 
@@ -7976,7 +8321,7 @@ if TYPE_CHECKING:
                             loc,
                         )
                     # (applied to what's piped in directly, e.g. (x).a[0].b(y), rather than by making a function and calling it)
-                    return implicit_partial_apply("(" + subexpr + ")", split_item)
+                    return implicit_partial_apply("(" + subexpr + ")", split_item, get_attr=self.get_attr_code)
                 elif name == "right op partial":
                     if stars:
                         raise CoconutDeferredSyntaxError("cannot star pipe into operator partial", loc)
@@ -8019,6 +8364,11 @@ if TYPE_CHECKING:
             else:
                 raise CoconutInternalException("invalid pipe operator direction", direction)
 
+    def empty_del_item_handle(self, tokens):
+        """Universalize del (), which wasn't allowed before Python 3.8."""
+        empty_tuple, = tokens
+        return empty_tuple if self.target_info >= (3, 8) else "[]"
+
     def simple_assign_handle(self, original, loc, tokens):
         """Process assignment targets, checking for mutation in --pure mode."""
         for trailer in tokens[1:]:
@@ -8050,6 +8400,8 @@ if TYPE_CHECKING:
                 )
                 if err is not None:
                     return err
+        if tokens[-1] == ".exec" and not self.target.startswith("3"):
+            raise self.make_exec_err("assignment to an attribute named", original, loc)
         return self.item_handle(original, loc, tokens)
 
     def param_default_handle(self, original, loc, tokens):
@@ -8323,7 +8675,7 @@ if TYPE_CHECKING:
     def basic_stmt_handle(self, original, loc, tokens):
         """Process basic statements, checking for ones that are just an expression that does nothing, for those that don't await
         what was likely meant to be awaited, and for in-place mutating method calls in --pure mode."""
-        stmt, = tokens
+        stmt = self.assign_stmt(original, loc, tokens[:-1:2], tokens[-1])
         err = self.check_expr_stmt(original, loc, stmt)
         if err is None:
             err = self.check_await_infix(original, loc)
@@ -8513,6 +8865,18 @@ if TYPE_CHECKING:
             noqa_able=True,
         )
 
+    def get_attr_code(self, obj, attr):
+        """Get the code that gets the given attribute of the given object."""
+        # (exec is a keyword on Python 2)
+        if attr == "exec" and not self.target.startswith("3"):
+            return "_coconut.getattr(" + obj + ', "exec")'
+        return obj + "." + attr
+
+    def make_exec_err(self, kind, original, loc):
+        """Make the error for a use of 'exec' as a name that Python 2, where it's a keyword, doesn't allow."""
+        exec_loc, endpoint = self.find_span(original, loc, r"\bexec\b")
+        return self.make_err(CoconutTargetError, "found Python-3-only " + kind + " 'exec'", original, exec_loc, target="3", endpoint=endpoint)
+
     def item_handle(self, original, loc, tokens):
         """Process trailers."""
         # (subscripted dotted names in type annotations, as in 'typing.Optional[int]', are checked for the forms of typing
@@ -8536,7 +8900,10 @@ if TYPE_CHECKING:
                     and self.target_info < (3, 10)
                 ):
                     self.check_type_union_call(original, loc, out, trailer, tokens[:i])
-                out += trailer
+                if trailer == ".exec":
+                    out = self.get_attr_code(out, "exec")
+                else:
+                    out += trailer
             elif len(trailer) == 1:
                 if trailer[0].startswith("type:"):
                     self.check_empty_tuple_types(original, loc, [out])
@@ -8823,12 +9190,18 @@ while True:
                 ichain_var + " = " + name + "\n"
                 + name + " = _coconut_flatten(" + make_lazy_list(loc, [ichain_var, "(" + item + ")"], self.with_f_str_exprs) + ")"
             )
+        elif op == "@=" and self.target_info < (3, 5):
+            setup, target = self.split_augassign_target(loc, name)
+            return setup + target + " = _coconut.imatmul(" + target + ", (" + item + "))"
         else:
+            # (an unparenthesized tuple with starred items in it is only allowed here since Python 3.9)
+            if "*" in item and self.target_info < (3, 9) and any(part.lstrip().startswith("*") for part in split_at_top_level(item, ",")[0]):
+                item = "(" + item + ")"
             return name + " " + op + " " + item
 
-    def none_coalesce_augassign_code(self, loc, name, item):
-        """Compile name ??= item, which only evaluates item and assigns it if name is None
-        (evaluating name's object, and its index if it's subscripted, only once)."""
+    def split_augassign_target(self, loc, name):
+        """Split the target of an augmented assignment such that it can be used more than once while only evaluating its object,
+        and its index if it's subscripted, once. Returns (code to put before it, what to use instead of it)."""
         setup = []
         target = name
         if not plain_name_regex.match(name):
@@ -8848,11 +9221,13 @@ while True:
                                 obj, index = name[:i], name[i + 1:-1]
                                 if plain_name_regex.match(index) or self.simple_index_regex.match(index):
                                     trailer = "[" + index + "]"
+                                # (a slice or starred index can't be put in a variable)
                                 elif not has_top_level_char(index, ":*"):
-                                    # (not a slice or starred index, so it can be put in a variable)
                                     index_var = self.get_temp_var("none_coalesce_index", loc)
                                     setup.append(index_var + " = " + index)
                                     trailer = "[" + index_var + "]"
+                                else:
+                                    trailer = "[" + index + "]"
                             break
             if trailer is not None:
                 if plain_name_regex.match(obj):
@@ -8861,7 +9236,12 @@ while True:
                     obj_var = self.get_temp_var("none_coalesce_obj", loc)
                     setup.insert(0, obj_var + " = " + obj)
                     target = obj_var + trailer
-        return "".join(line + "\n" for line in setup) + handle_indentation("""
+        return "".join(line + "\n" for line in setup), target
+
+    def none_coalesce_augassign_code(self, loc, name, item):
+        """Compile name ??= item, which only evaluates item and assigns it if name is None."""
+        setup, target = self.split_augassign_target(loc, name)
+        return setup + handle_indentation("""
 if {target} is None:
     {target} = {item}
         """).format(target=target, item=item)
@@ -8942,7 +9322,7 @@ if TYPE_CHECKING:
         """Process class definitions."""
         decorators, name, paramdefs, classlist_toks, body = tokens
         # (type params on >= 3.12 and type var assignments on < 3.12)
-        typevar_defs = self.class_typevar_defs(lineno(loc, original), "" if self.target_info >= (3, 12) else "".join(paramdefs), body)
+        typevar_defs = self.class_typevar_defs(lineno(loc, original), "" if self.native_type_params else "".join(paramdefs), body)
         body = self.lazy_annotate_class_body(original, loc, classlist_toks, body)
         return typevar_defs + self.make_classdef(original, loc, decorators, name, paramdefs, classlist_toks, body)
 
@@ -9018,7 +9398,7 @@ if TYPE_CHECKING:
         class_name = name
 
         # paramdefs are type params on >= 3.12 and type var assignments on < 3.12
-        if self.target_info >= (3, 12):
+        if self.native_type_params:
             if paramdefs:
                 name += "[" + ", ".join(paramdefs) + "]"
 
@@ -9092,7 +9472,7 @@ if TYPE_CHECKING:
                 # Generic goes after the other base classes but before any keyword arguments
                 #  (after star args natively on 3.5+, otherwise chained onto the one star arg allowed there)
                 generic_args = []
-                if paramdefs and self.target_info < (3, 12):
+                if paramdefs and not self.native_type_params:
                     generic = self.get_generic_for_typevars()
                     if star_args and self.target_info < (3, 5):
                         internal_assert(len(star_args) == 1, "star args not universalized", star_args)
@@ -9101,7 +9481,7 @@ if TYPE_CHECKING:
                         generic_args.append(generic)
                 base_classes.append(join_args(pos_args, star_args, generic_args, kwd_args, dubstar_args))
 
-        if paramdefs and self.target_info < (3, 12) and not (classlist_toks and self.target.startswith("3")):
+        if paramdefs and not self.native_type_params and not (classlist_toks and self.target.startswith("3")):
             base_classes.append(self.get_generic_for_typevars())
 
         if not self.target.startswith("3"):
@@ -9566,7 +9946,7 @@ if not TYPE_CHECKING:
             paramdefs = info["paramdefs"]
             native_params = ""
             own_typevar_defs = ""
-            if self.target_info >= (3, 12):
+            if self.native_type_params:
                 if paramdefs:
                     native_params = "[" + ", ".join(paramdefs) + "]"
             else:
@@ -9624,7 +10004,7 @@ if not TYPE_CHECKING:
                 own_from_bases.append(base)
         if outer is None:
             first_base = "_coconut.union_base"
-            last_bases = [self.get_generic_for_typevars()] if params["paramdefs"] and self.target_info < (3, 12) else []
+            last_bases = [self.get_generic_for_typevars()] if params["paramdefs"] and not self.native_type_params else []
         else:
             # (a union in a union is a variant of it, whose own base classes come after it, and before those of the unions
             #  that it's in, as its variants' own come before them; an object at the end of them stays there)
@@ -9763,7 +10143,7 @@ if not TYPE_CHECKING:
                 variant_bases = [variant_base for variant_base in self.split_base_classes(variant_inherit) if variant_base != "object"]
                 first_bases, last_bases = add_from_bases(variant_bases, variant_loc, variant_decorators, variant_name)
                 variant_inherit = ", ".join(first_bases + last_bases)
-                variant_paramdefs = params["paramdefs"] if self.target_info >= (3, 12) else ()
+                variant_paramdefs = params["paramdefs"] if self.native_type_params else ()
                 variant_of = (base, shared_code, info["kind"] + " variant", union_class["variant_classes"][variant_name])
                 if variant_kind == "data":
                     variant_def = self.make_datadef(original, variant_loc, [
@@ -9784,7 +10164,7 @@ if not TYPE_CHECKING:
                     variant_loc,
                     variant_decorators,
                     variant_name,
-                    params["paramdefs"] if self.target_info >= (3, 12) else (),
+                    params["paramdefs"] if self.native_type_params else (),
                     classlist_toks,
                     body,
                     variant_of=(base, from_bases, partial(add_from_bases, variant_loc=variant_loc, variant_decorators=variant_decorators, variant_name=variant_name)),
@@ -9824,7 +10204,7 @@ if not TYPE_CHECKING:
 
         # while the type checker sees the Union of the variants
         union_members = [variant_name + params_subscript for variant_name in variant_names]
-        if params["paramdefs"] and self.target_info >= (3, 12):
+        if params["paramdefs"] and self.native_type_params:
             # (type checkers don't let the value of a type statement in a class body see the names in the class body,
             #  so there the variants are qualified by the classes they're in)
             type_checking_def = "type " + name + params["native_params"] + " = " + " | ".join(name_prefix + member for member in union_members)
@@ -10118,6 +10498,8 @@ if not TYPE_CHECKING:
 
             if argname.startswith("_"):
                 raise CoconutDeferredSyntaxError("data fields cannot start with an underscore", loc, arg_span_regex(r"\*?", argname))
+            if argname == "exec" and not self.target.startswith("3"):
+                raise self.make_exec_err("data field named", original, loc)
             if argname in base_args:
                 # (pointing at the second one)
                 span_regex = arg_span_regex(r"\*?", argname)
@@ -10500,7 +10882,7 @@ if not TYPE_CHECKING:
         of Anys for each type variable tuple, for type annotations that can't refer to type variables, such as ClassVars."""
         if not paramdefs:
             return []
-        if self.target_info < (3, 12):
+        if not self.native_type_params:
             kinds = [TypeVarFunc for TypeVarFunc, _ in self.current_parsing_context("typevars")["new_typevars"]]
         else:
             kinds = [
@@ -10523,7 +10905,7 @@ if not TYPE_CHECKING:
         """Get the arguments to subscript a generic class with for the given type parameter definitions."""
         if not paramdefs:
             return []
-        if self.target_info < (3, 12):
+        if not self.native_type_params:
             return self.get_typevar_args()
         param_args = []
         for paramdef in paramdefs:
@@ -10549,7 +10931,7 @@ if not TYPE_CHECKING:
             class_name = base_name
             generic = ""
             base = base_name
-        elif self.target_info >= (3, 12):
+        elif self.native_type_params:
             # (the type parameters are the data type's, which are only in scope in its own definition)
             class_name = base_name + "[" + ", ".join(paramdefs) + "]"
             generic = ""
@@ -10588,7 +10970,7 @@ if not TYPE_CHECKING:
         if not is_generic:
             # (without type parameters, what the data type inherits from at runtime doesn't need a class of its own)
             runtime_def = base_name + " = " + self.make_namedtuple_call(name, namedtuple_args, types, duplicate=True) + "\n"
-        elif self.target_info >= (3, 12):
+        elif self.native_type_params:
             runtime_def = self.make_namedtuple_class(class_name, generic, namedtuple_args, field_types) + set_name_stmt
         else:
             # the class syntax only supports generic NamedTuples at runtime on 3.11+, so at runtime
@@ -10757,7 +11139,7 @@ if not TYPE_CHECKING:
         field_types = " ".join(types.values())
         # (a ParamSpec or TypeVarTuple can't be Any, so it's left for type checkers to solve as before)
         not_typevars = set()
-        if self.target_info >= (3, 12):
+        if self.native_type_params:
             not_typevars.update(paramdef.split(":", 1)[0].split("=", 1)[0].strip().lstrip("*") for paramdef in paramdefs if paramdef.startswith("*"))
         else:
             typevar_info = self.current_parsing_context("typevars")
@@ -11079,7 +11461,7 @@ if not TYPE_CHECKING:
             is_shadowed = self.is_shadowed_in_bases("object")
             # (on 3.12+, Python adds Generic after all of the base classes itself, so there, object, which every class ends with
             #  anyway, has to be left out)
-            if not is_generic or self.target_info < (3, 12) or is_shadowed:
+            if not is_generic or not self.native_type_params or is_shadowed:
                 last_bases.append("object")
             # (which can't be a base class twice)
             needs_object = needs_object and is_shadowed
@@ -11406,7 +11788,7 @@ if not TYPE_CHECKING:
         data_ln = lineno(self.get_data_loc(original, loc, decorators), original)
         out = []
         # paramdefs are type params on >= 3.12 and type var assignments on < 3.12
-        if self.target_info >= (3, 12):
+        if self.native_type_params:
             own_typevar_defs = ""
             if paramdefs:
                 name += "[" + ", ".join(paramdefs) + "]"
@@ -11430,7 +11812,7 @@ if not TYPE_CHECKING:
             out += [variant_of[0], ", "]
         out += [", ".join([namedtuple_call] + self.add_base_classes(
             own_bases,
-            [self.get_generic_for_typevars()] if paramdefs and self.target_info < (3, 12) else [],
+            [self.get_generic_for_typevars()] if paramdefs and not self.native_type_params else [],
             is_generic=bool(paramdefs),
             needs_object=not self.target.startswith("3"),
         ))]
@@ -11897,6 +12279,8 @@ else:
             return ""
 
         imports = list(imports)
+        if not self.target.startswith("3") and any("exec" in imp.split(".") for imp in chain([imp_from or ""], (imp[0] for imp in imports))):
+            raise self.make_exec_err("import of a module or name named", original, loc)
         imported_names, star_import = get_imported_names(imports)
         self.star_import = self.star_import or star_import
         if star_import:
@@ -12005,28 +12389,109 @@ if TYPE_CHECKING:
             ),
         )
 
-    def complex_raise_stmt_handle(self, loc, tokens):
+    def complex_raise_stmt_handle(self, tokens):
         """Process Python 3 raise from statement."""
         raise_expr, from_expr = tokens
         if self.target.startswith("3"):
             return "raise " + raise_expr + " from " + from_expr
         else:
-            return handle_indentation(
-                '''
-{raise_from_var} = {raise_expr}
-{raise_from_var}.__cause__ = {from_expr}
-raise {raise_from_var}
-                ''',
-            ).format(
-                raise_from_var=self.get_temp_var("raise_from", loc),
-                raise_expr=raise_expr,
-                from_expr=from_expr,
-            )
+            return "raise _coconut.with_cause(" + raise_expr + ", " + from_expr + ")"
+
+    # a star that starts one of the items of an assignment target
+    starred_target_regex = lazy_compile_regex(r"(?:\A|[,(\[])\s*\*")
+
+    def unstar_target(self, original, loc, target, allow_star=False):
+        """Backport starred items of assignment targets below Python 3, by getting the given target without any stars, along with
+        the arguments that _coconut_unpack needs after what's assigned to it, or None if it doesn't need to be called.
+
+        allow_star is whether the target is known to be a list or tuple even if there's only one item in it."""
+        if self.target.startswith("3") or not self.starred_target_regex.search(target):
+            return target, None
+        items, _ = split_at_top_level(target, ",")
+        star_ind = None
+        nested_args = []
+        for i, item in enumerate(items):
+            base_item = item.strip()
+            if base_item.startswith("*"):
+                if star_ind is not None:
+                    raise self.make_err(CoconutSyntaxError, "multiple starred expressions in assignment", original, loc)
+                if len(items) == 1 and not allow_star:
+                    raise self.make_err(CoconutSyntaxError, "starred assignment target must be in a list or tuple", original, loc)
+                star_ind = i
+                item = item.replace("*", "", 1)
+                base_item = item.strip()
+            # (a target that only starts with a bracket is that of an attribute or an index)
+            if base_item[:1] in ("(", "[") and split_at_top_level(base_item, (), start=1, stop_at=")]")[1] == len(base_item) - 1:
+                inner_target, inner_args = self.unstar_target(original, loc, base_item[1:-1], allow_star=base_item.startswith("["))
+                item = item.replace(base_item, base_item[0] + inner_target + base_item[-1])
+                if inner_args is not None:
+                    # (parentheses around just one item without a comma after it don't mean anything)
+                    if len(items) == 1 and not allow_star:
+                        return item, inner_args
+                    nested_args.append(str(i) + ": (" + inner_args + ")")
+            items[i] = item
+        num_items = len(items) - (0 if items[-1].strip() else 1)
+        args = []
+        if star_ind is not None:
+            args += [str(star_ind), str(num_items - star_ind - 1)]
+        if nested_args:
+            args += (["None", "None"] if star_ind is None else []) + ["{" + ", ".join(nested_args) + "}"]
+        return ",".join(items), ", ".join(args) if args else None
+
+    def assign_stmt(self, original, loc, targets, value):
+        """Get the statement that assigns the given value to each of the given targets, backporting any starred ones."""
+        unstarred_targets = [self.unstar_target(original, loc, target) for target in targets]
+        if all(unpack_args is None for _, unpack_args in unstarred_targets):
+            return " = ".join(list(targets) + [value])
+        stmts = []
+        if len(targets) > 1:
+            value_var = self.get_temp_var("assigned", loc)
+            stmts.append(value_var + " = " + value)
+            value = value_var
+        elif has_top_level_char(value, ",") or self.yield_regex.match(value):
+            value = "(" + value + ")"
+        for target, unpack_args in unstarred_targets:
+            stmts.append(target + " = " + (value if unpack_args is None else "_coconut_unpack(" + value + ", " + unpack_args + ")"))
+        return "\n".join(stmts)
+
+    def unstar_for(self, original, loc, target, iterable):
+        """Get the given target and iterable of a for loop or comprehension with any starred targets backported."""
+        target, unpack_args = self.unstar_target(original, loc, target)
+        if unpack_args is not None:
+            item_var = self.get_temp_var("for_item", loc)
+            iterable = "(_coconut_unpack(" + item_var + ", " + unpack_args + ") for " + item_var + " in (" + iterable + "))"
+        return target, iterable
+
+    def for_stmt_handle(self, original, loc, tokens):
+        """Process for loops."""
+        for_kwd, target, in_kwd, iterable, body = tokens
+        target, iterable = self.unstar_for(original, loc, target, iterable)
+        return " ".join((for_kwd, target, in_kwd, iterable + body))
+
+    def base_comp_for_handle(self, original, loc, tokens):
+        """Process the for clauses of comprehensions."""
+        for_kwd, target, in_kwd, iterable = tokens[:4]
+        target, iterable = self.unstar_for(original, loc, target, iterable)
+        return " ".join([for_kwd, target, in_kwd, iterable] + list(tokens[4:]))
 
     def check_await_in_comp(self, original, loc, elem, comp):
         """Check for an await in the scope of the comprehension with the given (compiled) element and clauses (Python 3.6).
         Returns an error to return if there is one, otherwise None."""
-        if self.target_info == (3, 5) and get_comp_async_kind(self.with_f_str_exprs(elem + " " + comp)) == "own":
+        if self.target_info >= (3, 6) or not self.target:
+            return None
+        # (see await_expr_handle)
+        code = self.with_f_str_exprs(elem + " " + comp).replace("yield _coconut.asyncio_From", "await")
+        async_kind = get_comp_async_kind(code)
+        if async_kind is None:
+            return None
+        before_comp = original[:loc].rstrip()
+        # (Python 2 runs list comprehensions in the scope that they're in, so an await in those works, but not in others around them)
+        if not self.target.startswith("3"):
+            is_allowed = before_comp.endswith("[")
+        else:
+            is_allowed = async_kind == "nested"
+        # (lazy lists can't have an await in them on any target, which is an error of its own)
+        if not is_allowed and not before_comp.endswith(("(|", "\u2987")):
             return self.raise_or_wrap_error(
                 CoconutTargetError,
                 "found Python 3.6 await in a comprehension",
@@ -12988,7 +13453,7 @@ raise {raise_from_var}
             name, paramdefs = name_toks
             type_param_names = [self.type_param_name_regex.match(paramdef).group(1) for paramdef in paramdefs]
             # paramdefs are type params on >= 3.12 and type var assignments on < 3.12
-            if self.target_info >= (3, 12):
+            if self.native_type_params:
                 type_params = "[" + ", ".join(paramdefs) + "]"
                 name += type_params
             else:
@@ -13726,19 +14191,21 @@ if TYPE_CHECKING:
         return tuple(checked_cases), tuple(all_sig_checks)
 
     case_def_param_regex = lazy_compile_regex(
-        r"\s*(?:#([0-9]+)" + unwrapper + r")?\s*(?:(\*{0,2})([^\W\d]\w*)\s*(?::(.*?))?\s*(?:#([0-9]+)" + unwrapper + r")?)?\s*\Z",
+        r"\s*(?:#([0-9]+)" + unwrapper + r")?\s*(?:(\*{0,2})([^\W\d]\w*)\s*(?::(.*?))?\s*(?:#([0-9]+)" + unwrapper + r")?|[*/])?\s*\Z",
         re.U,
     )
 
     trailing_comment_regex = lazy_compile_regex(r"#[0-9]+" + unwrapper + r"\s*\Z")
 
+    def put_in_type_comments(self, params):
+        """Replace the names that stand for the type comments of the given (compiled) parameters until the code that the types need gets
+        added (see add_code_before_marker_with_replacement) with those type comments."""
+        return self.word_regex.sub(lambda m: str(self.add_code_before_replacements.get(m.group(0), m.group(0))), params)
+
     def case_def_param_types(self, typed_params):
         """Get {name: (the code for the type that it's given, the text of that)} for each of the given parameters of a type
         signature of a case def, where both are None for one without a type."""
-        params = self.word_regex.sub(
-            lambda m: str(self.add_code_before_replacements.get(m.group(0), m.group(0))),
-            typed_params,
-        ).replace(non_syntactic_newline, " ").strip()
+        params = self.put_in_type_comments(typed_params).replace(non_syntactic_newline, " ").strip()
         types = OrderedDict()
         name = None
         for param in split_at_top_level(params[1:-1], ",")[0]:
@@ -13747,7 +14214,6 @@ if TYPE_CHECKING:
                 default_comment = self.trailing_comment_regex.search(param[assign_ind:])
                 param = param[:assign_ind] + (default_comment.group(0) if default_comment is not None else "")
             param_match = self.case_def_param_regex.match(param)
-            # ('*' and '/')
             if param_match is None:
                 continue
             last_comment, _, new_name, type_code, comment = param_match.groups()
@@ -13789,7 +14255,7 @@ if TYPE_CHECKING:
         # get the code of the cases, in which what's nested in them only has to be there for type checkers
         case_code = {}
         guard_code = {}
-        with self.typed_case_defs_only_for("type checkers"):
+        with self.code_only_for("type checkers"):
             for i in clauses:
                 ln, cond, body, _, plain_names, _ = checked_cases[i]
                 case_code[i] = self.process_deferred_code(body).strip("\n") + "\n"
@@ -13972,13 +14438,14 @@ if TYPE_CHECKING:
         return out
 
     @contextmanager
-    def typed_case_defs_only_for(self, reader):
-        """Only make the code of typed case defs that "type checkers" see, or only the one that's run at "runtime"."""
-        old_reader, self.typed_case_def_reader = self.typed_case_def_reader, reader
+    def code_only_for(self, reader):
+        """Only make the code that "type checkers" see, or only the one that's run at "runtime", of the functions that they see
+        differently (typed case defs, and the ones that need_def_param_backport)."""
+        old_reader, self.code_reader = self.code_reader, reader
         try:
             yield
         finally:
-            self.typed_case_def_reader = old_reader
+            self.code_reader = old_reader
 
     def case_def_exhaustiveness_check(self, original, loc, sig_index, signature, case_params):
         """Get the definition of a function checking that the cases of a case def handle every call that the given type
@@ -14480,6 +14947,9 @@ if TYPE_CHECKING:
             internal_assert(params.startswith("(") and params.endswith(")"), "invalid statement lambda params", params)
             param_str = params[1:-1]
             if not all(self.plain_lambda_param_regex.match(param) for param in split_at_top_level(param_str, ",")[0]):
+                return None
+            # (what type checkers see has to be syntax that the target has too)
+            if self.need_params_backport(param_str):
                 return None
             return "(lambda " + param_str + ": (" + body + "))"
         # pattern-matching statement lambdas: just positional arguments that are names or sequences of names, which a
@@ -15340,6 +15810,9 @@ if TYPE_CHECKING:
         typedef = self.place_protocols(typedef, evaluated=evaluated)
 
         if self.target_info >= (3, 6) and not is_where_var:
+            # (the value has to be in parentheses if it's an unparenthesized tuple or yield before Python 3.8)
+            if value is not None and self.target_info < (3, 8) and (has_top_level_char(value, ",") or self.yield_start_regex.match(value)):
+                value = "(" + value + ")"
             out = name + ": " + self.wrap_typedef(typedef, for_py_typedef=True, evaluated=evaluated) + ("" if value is None else " = " + value)
         else:
             if name.startswith("(") and name.endswith(")"):
@@ -15407,17 +15880,31 @@ __annotations__["{name}"] = {annotation}
             return "function" if cls_context["in_method"] else "class"
         return "function" if self.parsing_context["func"] else "module"
 
-    def with_stmt_handle(self, tokens):
+    def with_stmt_handle(self, original, loc, tokens):
         """Process with statements."""
-        withs, body = tokens
-        if len(withs) == 1 or self.target_info >= (2, 7):
-            return "with " + ", ".join(withs) + body
-        else:
-            return (
-                "".join("with " + expr + ":\n" + openindent for expr in withs[:-1])
-                + "with " + withs[-1] + body
-                + closeindent * (len(withs) - 1)
-            )
+        with_items, body = tokens
+        withs = []
+        out = ""
+        num_indents = 0
+        for i, with_item in enumerate(with_items):
+            is_last = i == len(with_items) - 1
+            unpack_stmt = None
+            if len(with_item) == 2:
+                target, unpack_args = self.unstar_target(original, loc, with_item[1])
+                if unpack_args is not None:
+                    item_var = self.get_temp_var("with_item_" + str(i), loc)
+                    unpack_stmt = target + " = _coconut_unpack(" + item_var + ", " + unpack_args + ")\n"
+                    target = item_var
+                with_item = [with_item[0], target]
+            withs.append(" as ".join(with_item))
+            if is_last:
+                if unpack_stmt is not None:
+                    body = ":\n" + openindent + unpack_stmt + closeindent + assert_remove_prefix(body, ":")
+            elif unpack_stmt is not None or self.target_info < (2, 7):
+                out += "with " + ", ".join(withs) + ":\n" + openindent + (unpack_stmt or "")
+                withs = []
+                num_indents += 1
+        return out + "with " + ", ".join(withs) + body + closeindent * num_indents
 
     def ellipsis_handle(self, tokens=None):
         if self.target.startswith("3"):
@@ -16199,9 +16686,10 @@ __annotations__["{name}"] = {annotation}
             any(where is not None and not names_in_target(self, lhs).isdisjoint(where[0].split()) for where in where_blocks)
             # (type checkers don't let a member of an enum be assigned in more than one place)
             or enum_class_regex.search(self.enclosing_class_header(original))
+            or self.unstar_target(original, loc, lhs)[1] is not None
         ):
             result_var = self.get_temp_var("match_result", loc)
-            lhs, final_stmt = result_var, lhs + " = " + result_var + "\n"
+            lhs, final_stmt = result_var, self.assign_stmt(original, loc, [lhs], result_var) + "\n"
         return self.match_expr_handle(original, loc, lhs + " = ", match_tokens, final_stmt=final_stmt)
 
     def enclosing_class_header(self, original):
@@ -16651,16 +17139,19 @@ __annotations__["{name}"] = {annotation}
         else:
             return "_coconut.typing.Union[" + ", ".join(tokens) + "]"
 
-    def subscriptlist_handle(self, original, loc, tokens):
+    def subscriptlist_handle(self, tokens):
         """Handle subscripts, universalizing Python 3.11 starred expressions in them."""
-        items = tokens[::2]
-        out = add_list_spacing(tokens)
+        items = [item if isinstance(item, str) else ":".join(item) for item in tokens[::2]]
         starred = [item.startswith("*") for item in items]
+        if self.target_info < (3, 11) and any(starred):
+            # x[*a, b:c] is equivalent to x[(*a, slice(b, c, None))] (PEP 646)
+            items = [
+                item if isinstance(tok, str) else "_coconut.slice(" + ", ".join(part or "None" for part in list(tok) + [""] * (3 - len(tok))) + ")"
+                for item, tok in zip(items, tokens[::2])
+            ]
+        out = add_list_spacing([items[i // 2] if i % 2 == 0 else tok for i, tok in enumerate(tokens)])
         if self.target_info >= (3, 11) or not any(starred):
             return out
-        # x[*a, b] is equivalent to x[(*a, b)] (PEP 646), but that doesn't work with slices
-        if any(":" in item for item in items):
-            return self.check_py("311", "starred expression in indexing with slices", original, loc, [out])
         if self.target_info >= (3, 5):
             return "(" + out + ("," if len(tokens) == 1 else "") + ")"
         to_chain = [item[1:] if is_star else "(" + item + ",)" for item, is_star in zip(items, starred)]
@@ -17025,7 +17516,8 @@ async with {iter_item} as {temp_var}:
                     endpoint=strings_match.end() if strings_match else None,
                     noqa_able=True,
                 )
-            has_f_str = any(s.startswith("f") for s in tokens)
+            # (or t-strings, on targets that have them)
+            has_f_str = any(s.startswith(("f", "t")) for s in tokens)
             # (before Python 3.9, what's in any of several f-strings is on the line that the first one is on)
             if any(s.endswith(")") for s in tokens) or has_f_str and self.target_info < (3, 9):  # has .format() calls
                 # parens are necessary for string_atom_handle
@@ -17246,7 +17738,7 @@ if False:
         for name, (source_name, TypeVarFunc, param_def) in type_params.items():
             new_name = self.get_temp_var(("typevar", source_name), (loc, "protocol"))
             # (other than as an attribute or, on 3.12+, where we don't rename type parameters, the name of a keyword argument)
-            name_regex = compile_regex(r"(?<![\w.])" + re.escape(name) + (r"(?!\w|\s*=(?!=))" if self.target_info >= (3, 12) else r"(?!\w)"))
+            name_regex = compile_regex(r"(?<![\w.])" + re.escape(name) + (r"(?!\w|\s*=(?!=))" if self.native_type_params else r"(?!\w)"))
             bases = name_regex.sub(new_name, bases)
             param_defs.append(name_regex.sub(new_name, param_def))
             param_args.append(self.get_typevar_arg(TypeVarFunc, name))
@@ -17254,7 +17746,7 @@ if False:
 
         type_param_defs = protocol_subscript = param_code = ""
         if type_params:
-            if self.target_info >= (3, 12):
+            if self.native_type_params:
                 type_param_defs = "[" + ", ".join(param_defs) + "]"
             else:
                 param_code = "".join(param_defs)
@@ -17282,7 +17774,7 @@ if False:
                     bases=replace_names(code_bases, [(name, name + ".__value__") for name, info in zip(needed_code, needed_infos) if info is not None]),
                     params="[" + ", ".join(protocol_params) + "]" if protocol_params else "",
                 )
-                if self.target_info >= (3, 12):
+                if self.native_type_params:
                     later_def = "type " + protocol_var + type_param_defs + " = " + protocol_call
                 else:
                     # (the names of the intersections in it either already have their type arguments or shouldn't have any)
@@ -17549,6 +18041,20 @@ except _coconut.NameError:
                         for callback in popped_ctx["callbacks"]:
                             callback()
 
+    subscript_start_regex = lazy_compile_regex(r"[\w)`]\s*\[")
+    # the start of a type parameter with a default or something else, which could still have a default after it
+    type_param_start_regex = lazy_compile_regex(r"\s*(?:\*\*?\s*)?\w+\s*(=(?![=>])|:(?!=)|<[:=])")
+    type_param_default_regex = lazy_compile_regex(r"[()\[\]{}]|(?<![=!<>:+\-*/%@&|^?~])=(?![=>])")
+
+    def has_type_param_defaults(self, original):
+        """Whether any type parameters in the given preprocessed code have defaults (nothing else looks like one that does)."""
+        for subscript_match in self.subscript_start_regex.finditer(original):
+            for item in split_at_top_level(original, ",", start=subscript_match.end(), stop_at="]")[0]:
+                match = self.type_param_start_regex.match(item)
+                if match and (match.group(1) == "=" or find_at_top_level(self.type_param_default_regex, item[match.end():])):
+                    return True
+        return False
+
     def funcname_typeparams_handle(self, original, loc, tokens):
         """Handle function names with type parameters."""
         if len(tokens) == 1:
@@ -17557,7 +18063,7 @@ except _coconut.NameError:
         else:
             name, paramdefs = tokens
             # paramdefs are type params on >= 3.12 and type var assignments on < 3.12
-            if self.target_info >= (3, 12):
+            if self.native_type_params:
                 return name + "[" + ", ".join(paramdefs) + "]"
             typevar_defs = "".join(paramdefs)
             if self.hoist_method_typevar_defs(original, loc, typevar_defs):
@@ -17710,7 +18216,7 @@ else:
             self.place_protocols,
             part="header" if scope is not None and scope.get("is_class", False) else "signature" if scope is not None and func_context.get("scope") is scope else None,
             # (below 3.12, the bounds, constraints, and defaults of type variables are in strings that nothing evaluates)
-            evaluated=self.target_info >= (3, 12),
+            evaluated=self.native_type_params,
         )
 
         # PEP 696 defaults come last, after an "=" (or "=unstarred" for a TypeVarTuple default that isn't unpacked)
@@ -17785,13 +18291,11 @@ else:
                     )
 
         # on >= 3.12, return a type param
-        if self.target_info >= (3, 12):
+        if self.native_type_params:
             raw_default = ""
             if default is not None:
                 raw_default = " = " + ("*" if TypeVarFunc == "TypeVarTuple" and starred_default else "") + self.wrap_typedef(default, for_py_typedef=True)
-                # 3.12 has type parameter syntax but not defaults, which we can't mix with the TypeVar backport
-                if self.target_info < (3, 13):
-                    return self.check_py("313", "type parameter default (or use a target below 3.12)", original, loc, [""])
+                internal_assert(self.target_info >= (3, 13), "has_type_param_defaults didn't find default for", name)
             typevar_info = self.current_parsing_context("typevars")
             if typevar_info is not None:
                 typevar_info["own_type_params"].append(name)
@@ -17863,7 +18367,7 @@ else:
 
     def get_typevar_args(self):
         """Get the arguments to subscript a generic class with for the current typevars."""
-        internal_assert(self.target_info < (3, 12), "get_typevar_args should only be used on targets < 3.12")
+        internal_assert(not self.native_type_params, "get_typevar_args should only be used on targets < 3.12")
         typevar_info = self.current_parsing_context("typevars")
         internal_assert(typevar_info is not None, "get_typevar_args called with no typevars")
         return [self.get_typevar_arg(TypeVarFunc, name) for TypeVarFunc, name in typevar_info["new_typevars"]]
@@ -17892,7 +18396,7 @@ else:
         typedef = self.place_protocols(typedef)
 
         # paramdefs are type params on >= 3.12 and type var assignments on < 3.12
-        if self.target_info >= (3, 12):
+        if self.native_type_params:
             if paramdefs:
                 name += "[" + ", ".join(paramdefs) + "]"
             return "type " + name + " = " + self.wrap_typedef(typedef, for_py_typedef=True)
@@ -18058,7 +18562,7 @@ else:
             as_lambda, such that those can be found, which they can't be in the string that _coconut_type_alias gets)."""
             args = list(enclosing_names)
             subscript = ""
-            if as_lambda or enclosing_names or self.target_info < (3, 12) and scope_kind != "class":
+            if as_lambda or enclosing_names or not self.native_type_params and scope_kind != "class":
                 args += type_params
                 # (a function can't see the names in a class body that it's in, so it's given the ones that Coconut put there)
                 params = args + ([needed_name + "=" + needed_name for needed_name in needed_names] if scope_kind == "class" else [])
@@ -18066,7 +18570,7 @@ else:
             # (_coconut_type_alias and type statements can see the names in a class body)
             else:
                 param_defs = [typevar_info["own_type_param_stars"][type_param] + type_param for type_param in type_params]
-                if self.target_info < (3, 12):
+                if not self.native_type_params:
                     type_expr_def = name + " = " + self.type_alias_call(name, typedef, scope_kind)
                 elif not param_defs:
                     type_expr_def = "type " + name + " = " + typedef_code
@@ -18077,7 +18581,7 @@ else:
                 # (Python up to at least 3.15 has a bug where a type statement in a class body can't see a variable of the function
                 #  that the class is in if a comprehension before it has one of the same name, unless the class body uses it too)
                 used_names = get_annotation_names(self.reformat(typedef, ignore_errors=True)) if (
-                    self.target_info >= (3, 12) and scope_kind == "class" and self.parsing_context["func"]
+                    self.native_type_params and scope_kind == "class" and self.parsing_context["func"]
                 ) else []
                 if used_names:
                     type_expr_def += "\n    if TYPE_CHECKING: " + ", ".join(used_names)
@@ -18268,7 +18772,8 @@ else:
     def block_where_stmt_handle(self, original, loc, tokens):
         """Process block where statements (<lhs> = where: <stmts> <result expr>)."""
         lhs_tokens, body_stmts, result = tokens
-        main_stmt = "".join(lhs_tokens) + " = " + result.rstrip("\n")
+        value, comment = split_comment(result.rstrip("\n"))
+        main_stmt = self.assign_stmt(original, loc, ["".join(lhs_tokens)], value) + comment
         return self.where_stmt_handle(original, loc, [main_stmt, body_stmts])
 
     @property
@@ -18910,14 +19415,17 @@ else:
                                     loc,
                                     endpoint=loc + len(name) if original.startswith(name, loc) else None,
                                 )
-                            # type parameters are renamed on targets below 3.12 (the only targets where they're
-                            #  in typevar_info), so they can't be reassigned (e.g. by a comprehension) there
+                            # type parameters are renamed when they're compiled to type variables (which is the only time
+                            #  that they're in typevar_info), so they can't be reassigned (e.g. by a comprehension) then
                             return local_raise_or_wrap_error(
                                 CoconutTargetError,
-                                "found Python 3.12 reassignment of type parameter '{name}'".format(name=name),
+                                (
+                                    "found reassignment of type parameter '{name}' along with Python 3.13 type parameter defaults" if self.backport_type_params
+                                    else "found Python 3.12 reassignment of type parameter '{name}'"
+                                ).format(name=name),
                                 original,
                                 loc,
-                                target="312",
+                                target="313" if self.backport_type_params else "312",
                                 endpoint=loc + len(name) if original.startswith(name, loc) else None,
                             )
                         # note that this is the one case where we return early that isn't an error
@@ -19946,6 +20454,12 @@ else:
             endpoint=loc + 1,
         )
 
+    def dotted_refname_handle(self, original, loc, tokens):
+        """Process a dotted name somewhere that has to be one, such as in a pattern or decorator."""
+        if "exec" in tokens[2:] and not self.target.startswith("3"):
+            raise self.make_exec_err("dotted name with an attribute named", original, loc)
+        return "".join(tokens)
+
     def match_dotted_name_const_handle(self, loc, tokens):
         """Keep track of where the dotted names in patterns are, for match_dotted_name_const_check."""
         name, = tokens
@@ -20172,22 +20686,6 @@ else:
                     self.record_binding(scope, name, loc)
         return self.check_py("3", "nonlocal statement", original, loc, tokens, syntax_regex=compile_regex(r"nonlocal\b"))
 
-    def star_assign_item_check(self, original, loc, tokens):
-        """Check for Python 3 starred assignment."""
-        return self.check_py("3", "starred assignment (prefix the assignment or for loop with 'match' for universal code)", original, loc, tokens, syntax_regex=compile_regex(r"\*\s*\w+(?![\w.(\[])"))
-
-    def star_sep_check(self, original, loc, tokens):
-        """Check for Python 3 keyword-only argument separator."""
-        return self.check_py("3", "keyword-only argument separator (use a pattern-matching function, 'match def', for universal code)", original, loc, tokens, syntax_regex=compile_regex(r"\*"))
-
-    def kwd_only_setarg_check(self, original, loc, tokens):
-        """Check for Python 3 keyword-only arguments after the *args of a lambda (proc_funcdef checks those of other functions)."""
-        return self.check_py("3", "keyword-only argument (use a pattern-matching function, 'match def', for universal code)", original, loc, tokens, syntax_regex=compile_regex(r"\w+", re.U))
-
-    def slash_sep_check(self, original, loc, tokens):
-        """Check for Python 3.8 positional-only arguments."""
-        return self.check_py("38", "positional-only argument separator (use a pattern-matching function, 'match def', for universal code)", original, loc, tokens, syntax_regex=compile_regex(r"/"))
-
     def async_stmt_check(self, original, loc, tokens):
         """Check for Python 3.5 async for/with."""
         return self.check_py("35", "async for/with", original, loc, tokens, syntax_regex=compile_regex(r"async\s+(?:for|with)\b"))
@@ -20230,16 +20728,30 @@ else:
     def finally_clause_check(self, original, loc, tokens):
         """Check for return, break, and continue statements that exit finally blocks (PEP 765)."""
         code = "".join(tokens)
+
+        def find_exiting_stmt(exiting_stmt):
+            """Get the start and end of the given statement's keyword, which is the first one in the block, unless there's a
+            function or class before it, which could have its own, or else of the 'finally'."""
+            stmt_match = compile_regex(r"\b" + exiting_stmt + r"\b").search(original, loc)
+            if stmt_match is not None and not compile_regex(r"\b(?:def|class)\b").search(original, loc, stmt_match.start()):
+                return stmt_match.span()
+            else:
+                return loc, loc + len("finally") if original.startswith("finally", loc) else None
+
+        if self.target_info < (3, 8) and "continue" in code and self.finally_exiting_stmt(code, (ast.Continue,)) is not None:
+            stmt_loc, stmt_endpoint = find_exiting_stmt("continue")
+            return self.raise_or_wrap_error(
+                CoconutTargetError,
+                "found Python 3.8 'continue' in a 'finally' block",
+                original,
+                stmt_loc,
+                target="38",
+                endpoint=stmt_endpoint,
+            )
         exiting_stmt = self.finally_exiting_stmt(code)
         # (a NOQA comment on the 'finally' line or on the statement's line suppresses it)
         if exiting_stmt is not None and not self.has_noqa_comment(original, loc):
-            # (pointing at the statement's keyword, which is the first one in the block, unless there's a function
-            #  or class before it, which could have its own, or else at the 'finally')
-            stmt_match = compile_regex(r"\b" + exiting_stmt + r"\b").search(original, loc)
-            if stmt_match is not None and not compile_regex(r"\b(?:def|class)\b").search(original, loc, stmt_match.start()):
-                stmt_loc, stmt_endpoint = stmt_match.start(), stmt_match.end()
-            else:
-                stmt_loc, stmt_endpoint = loc, loc + len("finally") if original.startswith("finally", loc) else None
+            stmt_loc, stmt_endpoint = find_exiting_stmt(exiting_stmt)
             self.strict_err_or_warn(
                 "'{stmt}' in a 'finally' block swallows any exception being raised{and_return} (Python 3.14 warns about this, per PEP 765); move it out of the 'finally' block".format(
                     stmt=exiting_stmt,
@@ -20252,8 +20764,8 @@ else:
             )
         return code
 
-    def finally_exiting_stmt(self, finally_code):
-        """Find a return, break, or continue statement that would exit the given compiled finally clause, if any."""
+    def finally_exiting_stmt(self, finally_code, stmts=(ast.Return, ast.Break, ast.Continue)):
+        """Find a statement of the given kinds that would exit the given compiled finally clause, if any."""
         try:
             py_code = self.reformat(finally_code, ignore_errors=True)
             finally_body = ast.parse("try:\n    pass\n" + py_code).body[0].finalbody
@@ -20265,10 +20777,8 @@ else:
         def find(node, in_loop):
             if isinstance(node, self.new_scope_ast_nodes):
                 return None
-            if isinstance(node, ast.Return):
-                return "return"
-            if not in_loop and isinstance(node, (ast.Break, ast.Continue)):
-                return "break" if isinstance(node, ast.Break) else "continue"
+            if isinstance(node, stmts) and not (in_loop and isinstance(node, (ast.Break, ast.Continue))):
+                return node.__class__.__name__.lower()
             # (a break or continue in a loop's else clause exits the enclosing loop)
             if isinstance(node, self.loop_ast_nodes):
                 for child in node.body:
