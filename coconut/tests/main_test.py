@@ -8575,6 +8575,17 @@ except SyntaxError as err:
             assert "unrecognized arguments: --not-an-arg" in stderr, stderr
             assert "expected" not in stderr, stderr
 
+    def test_run_from_another_dir(self):
+        # a script should be able to import what's next to it from any directory, as with python
+        with using_temp_files({
+            "scripts/main_script.coco": "from script_helper import double\n21 |> double |> print\n",
+            "scripts/script_helper.coco": "def double(x) = x * 2\n",
+            "elsewhere/script_helper.py": "def double(x): return 'wrong script_helper'\n",
+        }) as temp_dir:
+            script = os.path.join("..", "scripts", "main_script.coco")
+            for args in ["--run"], ["--run", "--no-write"]:
+                call_coconut([script] + args, assert_output="42", cwd=os.path.join(temp_dir, "elsewhere"))
+
     def test_find_packages(self):
         # (a small tree of packages rather than the test suite, which the other tests already compile)
         proj_dir = tempfile.mkdtemp()

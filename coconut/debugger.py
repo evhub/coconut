@@ -53,6 +53,7 @@ from importlib import import_module
 
 from coconut.constants import CPYTHON
 from coconut.exceptions import CoconutException, CoconutWarning
+from coconut.util import native_filename
 from coconut.tracebacks import (
     compiled_code_section_regex,
     read_text,
@@ -442,13 +443,6 @@ def get_future_flags(feature_names):
 
 all_future_flags = get_future_flags(future_module.all_feature_names)
 py2_future_flags = get_future_flags(("print_function", "absolute_import", "unicode_literals", "division"))
-
-
-def native_filename(filename):
-    """Convert the given filename to a native string (bytes on Python 2), as code objects need."""
-    if PY2 and not isinstance(filename, py_bytes):
-        return filename.encode(sys.getfilesystemencoding() or "utf-8")
-    return filename
 
 
 def canonical_path(path):

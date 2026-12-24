@@ -109,6 +109,7 @@ from coconut.util import (
     ensure_dir,
     write_atomically,
     first_import_time,
+    native_filename,
 )
 from coconut.command.util import (
     showpath,
@@ -1377,6 +1378,7 @@ class Command(object):
 
             else:  # header is included
                 compiled = rem_encoding(compiled)
+                self.set_script_dir(path)
 
             self.runner.run(
                 compiled,
@@ -1402,6 +1404,7 @@ class Command(object):
     def execute_file(self, destpath, **kwargs):
         """Execute compiled file."""
         self.check_runner(**kwargs)
+        self.set_script_dir(destpath)
         self.runner.run_file(destpath)
 
     def check_runner(self, set_sys_vars=True, argv_source_path=""):
@@ -1422,6 +1425,15 @@ class Command(object):
         # set sys.argv
         if self.argv_args is not None:
             sys.argv = [argv_source_path] + self.argv_args
+
+    def set_script_dir(self, path):
+        """Put the directory of the given file first on sys.path, as Python does for the file that it runs, so that it can import
+        what's next to it from any directory."""
+        script_dir = os.path.dirname(os.path.abspath(path))
+        if os.path.basename(script_dir) == coconut_cache_dir:
+            script_dir = os.path.dirname(script_dir)
+        if sys.path[:1] != [native_filename(script_dir)]:
+            sys.path.insert(0, native_filename(script_dir))
 
     def ensure_runner(self):
         """Create the runner, if there isn't one yet, and return it."""

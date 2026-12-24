@@ -286,6 +286,8 @@ which will quietly compile and run `<source>`, passing any additional arguments 
 
 `coconut-run` can be used to compile and run directories rather than files, again mimicking how the `python` command works. Specifically, Coconut will compile the directory and then run the `__main__.coco` in that directory, which must exist.
 
+As with `python`, the directory of the file being run (or the directory being run) is put first on `sys.path`, such that a script can import the files next to it no matter which directory it is run from. The same is true of `coconut --run`.
+
 `coconut-run` can be used in a Unix shebang line to create a Coconut script by adding the following line to the start of your script:
 ```bash
 #!/usr/bin/env coconut-run
