@@ -874,8 +874,7 @@ class Command(object):
             for path in self.coconut_files_in(source):
                 with self.handling_exceptions():
                     # (newline="" keeps \r\n line endings, which format_code keeps too)
-                    with univ_open(path, "r", newline="") as opened:
-                        code = opened.read()
+                    code = self.read_source(path, newline="")
                     try:
                         formatted = format_code(code, line_length=line_length if line_length is not None else configured_line_length(path))
                     except CoconutSyntaxError:
@@ -972,17 +971,29 @@ class Command(object):
         self.compile(filepath, destpath, package, force=force, **kwargs)
         return destpath
 
+    def read_source(self, path, **kwargs):
+        """Read the code in the given Coconut file."""
+        with univ_open(path, "r", **kwargs) as opened:
+            try:
+                return opened.read()
+            except UnicodeDecodeError as err:
+                syntax_err = CoconutSyntaxError(
+                    "found a character that isn't encoded in UTF-8 (save the file as UTF-8 to fix)",
+                    ln=err.object.count(b"\n", 0, err.start) + 1,
+                    filename=showpath(path),
+                )
+        raise syntax_err.python_syntax_err(os.path.abspath(path), "") if self.raise_errors else syntax_err
+
     def compile(self, codepath, destpath=None, package=False, run=False, force=False, show_unchanged=True, handling_exceptions_kwargs={}, callback=None, in_package=True, source_dir=None):
         """Compile a source Coconut file to a destination Python file (source_dir is the directory being compiled that it's in, if any)."""
-        with univ_open(codepath, "r") as opened:
-            code = opened.read()
+        code = self.read_source(codepath)
 
         # the package level is needed even when not writing (e.g. with --no-write)
         package_level = self.get_package_level(codepath, in_package, source_dir) if package is True else -1
         if destpath is not None:
             destpath = fixpath(destpath)
             destdir = os.path.dirname(destpath)
-            ensure_dir(destdir, logger=logger)
+            ensure_dir(destdir, logger=logger, required=True)
             if package is True and package_level == 0:
                 self.create_package(destdir)
 
@@ -1173,6 +1184,9 @@ class Command(object):
                 try:
                     if isinstance(err, CoconutException):
                         logger.print_exc()
+                    # (such as not being allowed to read the source or write the compiled code)
+                    elif isinstance(err, EnvironmentError) and getattr(err, "filename", None) is not None:
+                        logger.print_exc(show_tb=logger.verbose)
                     # (when a process dies, every file that hasn't been compiled yet gets the same error, so only show it once)
                     elif not isinstance(err, KeyboardInterrupt) and not (isinstance(err, BrokenProcessPoolException) and self.shown_broken_jobs):
                         logger.print_exc()

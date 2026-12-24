@@ -9018,6 +9018,25 @@ if __name__ == "__main__":
             assert "".join(stdout).splitlines()[:1] == ["2"], (stdout, stderr)
             assert "broken.coco" in "".join(stderr) and "Coconut exiting" not in "".join(stdout), (stdout, stderr)
 
+    def test_unreadable_and_unwritable_files(self):
+        # problems with the files themselves aren't bugs in Coconut, so they shouldn't look like it
+        with using_temp_files({"mod.coco": "x = 1\n", "mod.py/file.txt": "", "encoded_pkg/__init__.coco": "x = 1 |> (.+1)\n"}) as temp_dir:
+            with open(os.path.join(temp_dir, "encoded_pkg", "latin.coco"), "wb") as latin_file:
+                latin_file.write(b"x = 1\ny = '\xe9'\n")
+            for args, expected in [
+                (["mod.coco"], "mod.py'"),
+                (["mod.coco", os.path.join("mod.coco", "dest")], "mod.coco"),
+                (["encoded_pkg"], "encoded in UTF-8 (save the file as UTF-8 to fix) (line 2 in 'encoded_pkg{sep}latin.coco')".format(sep=os.sep)),
+                (["--format-check", "encoded_pkg"], "encoded in UTF-8 (save the file as UTF-8 to fix) (line 2 in 'encoded_pkg{sep}latin.coco')".format(sep=os.sep)),
+            ]:
+                stdout, stderr, retcode = call_output(["coconut"] + args, cwd=temp_dir, color=False)
+                stderr = "".join(stderr)
+                assert retcode == 1 and expected in stderr, (args, stdout, stderr)
+                assert "Traceback" not in stderr and "report this" not in stderr, (args, stdout, stderr)
+            stdout, stderr, retcode = call_output([sys.executable, "-c", "import coconut.api, encoded_pkg; print(encoded_pkg.x); import encoded_pkg.latin"], cwd=temp_dir, color=False)
+            assert retcode == 1 and "".join(stdout).strip() == "2", (stdout, stderr)
+            assert "".join(stderr).strip().splitlines()[-1].startswith("SyntaxError: found a character that isn't encoded in UTF-8"), (stdout, stderr)
+
     def test_import_hook_packages(self):
         with using_temp_files({
             # a package with Python modules and data files next to its Coconut modules

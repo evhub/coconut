@@ -512,12 +512,15 @@ def assert_remove_suffix(inputstr, suffix, allow_no_suffix=False):
 remove_suffix = partial(assert_remove_suffix, allow_no_suffix=True)
 
 
-def ensure_dir(dirpath, logger=None):
-    """Ensure that a directory exists."""
+def ensure_dir(dirpath, logger=None, required=False):
+    """Ensure that a directory exists, raising an error if it can't be made only if it's required."""
     if not os.path.exists(dirpath):
         try:
             os.makedirs(dirpath)
         except OSError:
+            # (another process could have made it at the same time)
+            if required and not os.path.isdir(dirpath):
+                raise
             if logger is not None:
                 logger.log_exc()
             return False
