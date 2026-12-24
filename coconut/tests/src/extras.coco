@@ -19,6 +19,7 @@ from coconut.constants import (
     PY2,
     PY35,
     PY36,
+    PY37,
     PY38,
     PY310,
     PYPY,
@@ -9007,6 +9008,23 @@ def test_kernel() -> bool:
     assert k.do_is_complete("abc")["status"] == "complete"
     assert k.do_is_complete('x = "("')["status"] == "complete"
     assert k.do_is_complete('x = """a')["status"] == "incomplete"
+    # (IPython < 7 only ends a block when IPython's own terminal says that it should)
+    if PY37:
+        for cell, status, indent in (
+            ("5 |> print", "complete", None),
+            ("xs |> map$(", "incomplete", 0),
+            ("def f(xs) = (\n    xs\n    |> map$(g)", "incomplete", 4),
+            ("def f(xs) = (\n    xs\n    |> map$(g))", "complete", None),
+            ("def f(xs) =", "incomplete", 4),
+            ("def f(xs) =\n    if xs is None:", "incomplete", 8),
+            ("case def f:\n    case(0) = 1", "incomplete", 4),
+            ("case def f:\n    case(0) = 1\n    ", "complete", None),
+            ("union S:\n    data A(x)", "incomplete", 4),
+            ("@f$(1)", "incomplete", 0),
+        ):
+            is_complete_result = k.do_is_complete(cell)
+            assert is_complete_result["status"] == status, (cell, is_complete_result)
+            assert is_complete_result.get("indent") == (None if indent is None else " " * indent), (cell, is_complete_result)
 
     inspect_result = k.do_inspect("derp", 4, 0)
     assert inspect_result["status"] == "ok"

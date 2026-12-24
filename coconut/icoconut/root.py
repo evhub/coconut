@@ -50,7 +50,7 @@ from coconut.constants import (
 from coconut.terminal import logger
 from coconut.util import override, memoize_with_exceptions, replace_all
 from coconut.compiler import Compiler
-from coconut.compiler.util import should_indent, paren_change, get_comment
+from coconut.compiler.util import should_indent, paren_change, get_comment, rem_comment
 from coconut.command.util import Runner, ignoring_compile_warnings
 
 try:
@@ -60,6 +60,7 @@ try:
     from ipykernel.ipkernel import IPythonKernel
     from ipykernel.zmqshell import ZMQInteractiveShell
     from ipykernel.kernelapp import IPKernelApp
+    from traitlets import Instance  # NOQA (used in exec'd code)
 except ImportError:
     LOAD_MODULE = False
     if os.getenv(conda_build_env_var):
@@ -74,10 +75,14 @@ else:
     LOAD_MODULE = True
 
 try:
-    from IPython.core.inputsplitter import IPythonInputSplitter
-    from IPython.core.inputtransformer import CoroutineInputTransformer
-except ImportError:
-    IPythonInputSplitter = None
+    from IPython.core.inputtransformer2 import TransformerManager
+except ImportError:  # IPython < 7
+    TransformerManager = None
+    try:
+        from IPython.core.inputsplitter import IPythonInputSplitter
+        from IPython.core.inputtransformer import CoroutineInputTransformer
+    except ImportError:
+        pass
 
 try:
     from IPython.core.async_helpers import _should_be_async
@@ -127,6 +132,36 @@ def should_indent_input(code):
     no_strs_code = COMPILER.remove_strs(code)
     # (the strings can't be removed if there's an unclosed string)
     return no_strs_code is None or should_indent(no_strs_code)
+
+
+def check_complete(code):
+    """Determine whether the given input that uses Coconut syntax is "complete", needs more lines ("incomplete"), or can't be right
+    ("invalid"). Returns (that, how many spaces to indent the next line by if it's incomplete)."""
+    no_strs_code = COMPILER.remove_strs(code)
+    if no_strs_code is None:
+        return "invalid", None
+    level = indent = stmt_indent = 0
+    line = ""
+    for full_line in no_strs_code.expandtabs(4).splitlines():
+        base_line = rem_comment(full_line).strip()
+        if base_line:
+            line, indent = base_line, len(full_line) - len(full_line.lstrip())
+            if level == 0:
+                stmt_indent = indent
+            level += paren_change(line)
+    if level > 0:
+        return "invalid", None
+    elif level < 0:
+        return "incomplete", indent
+    elif line.endswith((":", "=")):
+        return "incomplete", stmt_indent + 4
+    elif line.startswith("@"):
+        return "incomplete", stmt_indent
+    # as in Python, a blank line ends a block
+    elif stmt_indent and not code.rstrip(" \t").endswith("\n"):
+        return "incomplete", stmt_indent
+    else:
+        return "complete", None
 
 
 def syntaxerr_memoized_parse_block(code):
@@ -217,7 +252,19 @@ if LOAD_MODULE:
             with ignoring_compile_warnings(COMPILER.compiled_code_runs_here()):
                 return super(CoconutCompiler, self).__call__(compiled, *args, **kwargs)
 
-    if IPythonInputSplitter is not None:
+    if TransformerManager is not None:
+        class CoconutTransformerManager(TransformerManager, object):
+            """IPython transformer manager for Coconut."""
+
+            @override
+            def check_complete(self, cell):
+                """Version of check_complete that handles Coconut code."""
+                status, indent = super(CoconutTransformerManager, self).check_complete(cell)
+                if status == "invalid":  # as Python
+                    return check_complete(cell)
+                return status, indent
+
+    else:
         class CoconutSplitter(IPythonInputSplitter, object):
             """IPython splitter for Coconut."""
 
@@ -298,9 +345,11 @@ if LOAD_MODULE:
                     line = ''.join(parts)
 
     INTERACTIVE_SHELL_CODE = ('''
+input_transformer_manager = Instance(CoconutTransformerManager, ())
+''' if TransformerManager is not None else '''
 input_splitter = CoconutSplitter(line_input_checker=True)
 input_transformer_manager = CoconutSplitter(line_input_checker=False)
-''' if IPythonInputSplitter is not None else "") + '''
+''') + '''
 @override
 def init_instance_attrs(self):
     """Version of init_instance_attrs that uses CoconutCompiler."""
