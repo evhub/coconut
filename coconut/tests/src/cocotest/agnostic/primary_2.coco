@@ -2186,7 +2186,9 @@ def early_super_test() -> bool:
             which = which_same
             def label(self) = Same.which + super().label()
         same_base = Same
-    assert same_base().label() == "second second base"
+    # (on Python 2, they can't be told apart, since they share both their methods' code and the name that it finds the class by)
+    if sys.version_info >= (3,):
+        assert same_base().label() == "second second base"
 
     class Named(HasLabel):
         def cls_name(self) = __class__.__name__
