@@ -32,10 +32,11 @@ from collections import OrderedDict
 
 from coconut.constants import base_stub_dir, installed_stub_dir
 from coconut.lsp import docs
-from coconut.lsp.resolve import External, Files, Found, Resolver, external_name, likely_attributes
-from coconut.lsp.scopes import ATTR, BIND, KEYWORD_ARG, REF
+from coconut.lsp.resolve import External, Files, Found, Instance, Resolver, external_name, last_name, likely_attributes
+from coconut.lsp.scopes import ATTR, BIND, CLASS_KINDS, DEF, FIELD, KEYWORD_ARG, PARAM, REF, TYPE, TYPE_PARAM, UNION, VARIABLE
 from coconut.lsp.sourcemap import (
     LineDiff,
+    blank_strings_and_comments,
     leading_whitespace,
     parse_line_map,
     word_at,
@@ -542,6 +543,8 @@ class Analyzer(object):
             return docs.format_entry(docs.lookup(kw), max_chars=1800), (line, start, end)
         parts = []
         coconut_builtin = False
+        use = self.use_at(line, col)
+        found = None if use is None else self.resolver().definitions(self.path, use)
         at = self._jedi_at(line, col)
         if at is not None:
             script, jl, jc, inserted_at = at
@@ -550,6 +553,9 @@ class Analyzer(object):
             except Exception:
                 names = []
             for n in names[:1]:
+                # (jedi gives the documentation of a '.', a bracket, or a string for something in it that it doesn't know)
+                if n.name != word and (n.type == "keyword" or use is None):
+                    continue
                 mp = str(n.module_path or "")
                 coconut_builtin = "__coconut__" in mp or n.module_name in ("__coconut__", "coconut.__coconut__", "coconut.builtins")
                 entry = docs.lookup(word) if coconut_builtin else None
@@ -561,13 +567,34 @@ class Analyzer(object):
                         doc = escape_docstring(n.docstring(raw=True).strip())
                     except Exception:
                         doc = ""
-                    parts[-1] += "\n\n" + (doc or docs.format_entry(entry, include_example=False, max_chars=800))
-                    parts[-1] += "\n\n[Coconut documentation](" + entry["url"] + ")"
+                    parts[-1] += "\n\n" + (
+                        doc + "\n\n[Coconut documentation](" + entry["url"] + ")" if doc
+                        else docs.format_entry(entry, include_example=False, max_chars=800)
+                    )
                     return parts[0], (line, start, end)
                 formatted = format_jedi_name(n, script, jl, jc)
                 if "_coconut_match_" in formatted or "_coconut_sentinel" in formatted:
                     formatted = self.pattern_function_hover(n, line, col) or formatted
+                else:
+                    formatted = (self.source_hover(found[0], n) if found else None) or formatted
+                    # (the signatures in the type stub can use names that only make sense there)
+                    if coconut_builtin and "_coconut" in formatted:
+                        continue
                 parts.append(formatted)
+        if use is not None:
+            for find in (
+                lambda: found,
+                # (as with definitions, a Python built-in, or an attribute of something that isn't known)
+                lambda: [External("", word)] if use.kind == REF else [],
+                lambda: self.resolver().guesses(self.path, word) if use.kind == ATTR else [],
+                lambda: likely_attributes(word) if use.kind == ATTR else [],
+            ):
+                if parts:
+                    break
+                for result in find()[:3]:
+                    part = self.source_hover(result) if isinstance(result, Found) else self.external_hover(result)
+                    if part and part not in parts:
+                        parts.append(part)
         entry = docs.lookup(word)
         if entry is not None and (coconut_builtin or not parts):
             parts.append(docs.format_entry(entry, include_example=not parts, max_chars=1500))
@@ -575,6 +602,55 @@ class Analyzer(object):
         if not parts:
             return None
         return "\n\n---\n\n".join(parts), (line, start, end)
+
+    def source_hover(self, found, n=None):
+        """Hover text for something in the workspace, from how it's written there, given jedi's name for it if jedi knows it (or
+        None if what jedi says about it is better)."""
+        if not isinstance(found, Found) or found.binding is None:
+            return None
+        path, binding = found
+        is_coconut = path.endswith(COCONUT_EXTENSIONS)
+        if n is not None and not is_coconut:
+            return None
+        line, col = binding.position()
+        lines = (self.files.text(path) or "").split("\n")
+        if line >= len(lines):
+            return None
+        doc = ""
+        if binding.kind in (PARAM, FIELD, TYPE_PARAM, VARIABLE):
+            text = code_until(lines, line, col, r",|(?<![=!<>])=(?![=>])" if binding.kind == VARIABLE else r",|=>")
+            if binding.kind != FIELD and binding.annotation is None:
+                if n is not None:
+                    return None
+                values = [] if binding.kind == TYPE_PARAM else self.resolver().values(found)
+                types = [
+                    value.binding.name if isinstance(value, Instance) else external_name(value) if value.expr.startswith("_x") else last_name(value)
+                    for value in values if isinstance(value, (Instance, External))
+                ]
+                text = binding.name + (": " + " | ".join(OrderedDict.fromkeys(types)) if types and all(types) else "")
+            text = "(" + {PARAM: "parameter", FIELD: "field", TYPE_PARAM: "type parameter", VARIABLE: "variable"}[binding.kind] + ") " + text
+        elif binding.kind in CLASS_KINDS + (DEF, TYPE):
+            text = definition_code(lines, line, binding.kind)
+            if n is not None and binding.kind != TYPE:
+                try:
+                    doc = escape_docstring(n.docstring(raw=True).strip())
+                except Exception:
+                    pass
+        else:
+            return None
+        return "```" + ("coconut" if is_coconut else "python") + "\n" + (text if is_coconut else without_internal_names(text)) + "\n```" + ("\n\n" + doc if doc else "")
+
+    def external_hover(self, external):
+        """Use jedi to get hover text for something that isn't in the workspace and isn't in the compiled code either."""
+        if jedi is None:
+            return None
+        code = (external.setup + "\n" if external.setup else "") + external.expr
+        lines = code.split("\n")
+        try:
+            names = goto(jedi.Script(code, project=self.project()), len(lines), len(lines[-1]))
+        except Exception:
+            return None
+        return format_jedi_name(names[0]) if names else None
 
     def pattern_function_hover(self, n, line, col):
         """Hover text for a pattern-matching function: its Coconut definitions instead of the
@@ -594,14 +670,8 @@ class Analyzer(object):
         name = n.name
         shown = []
         first = lines[def_line] if def_line < len(lines) else ""
-        if re.match(r"^\s*(?:\w+\s+)*case\s+def\b", first) or re.match(r"^\s*case\s+def\b", first):
-            indent = len(first) - len(first.lstrip())
-            shown.append(first.rstrip())
-            for following in lines[def_line + 1:]:
-                if following.strip() and len(following) - len(following.lstrip()) <= indent:
-                    break
-                if re.match(r"^\s*(case|type)\s*\(", following):
-                    shown.append(following.rstrip())
+        if CASE_DEF_RE.match(first):
+            shown = lines_in_block(lines, def_line, CASE_RE)
         else:
             pattern = re.compile(r"^\s*(?:(?:async|match|addpattern|case|copyclosure|recursive|yield)\s+)*def\s+(?:final\s+)?" + re.escape(name) + r"\b")
             shown = [ln.rstrip() for ln in lines if pattern.match(ln)]
@@ -775,6 +845,67 @@ class Analyzer(object):
         return name, locations
 
 
+CASE_DEF_RE = re.compile(r"\s*(?:\w+\s+)*case\s+def\b")
+CASE_RE = re.compile(r"(?:case|type)\s*\(")
+VARIANT_RE = re.compile(r"(?:match\s+)?(?:data|union|class)\b")
+
+
+def lines_in_block(lines, start, regex):
+    """The line that starts a block and the ones in it (but not in blocks inside of it) that match regex."""
+    shown = [lines[start].rstrip()]
+    indent = leading_whitespace(lines[start])
+    inner_indent = None
+    for i, line in list(enumerate(lines))[start + 1:]:
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        line_indent = leading_whitespace(line)
+        if len(line_indent) <= len(indent):
+            break
+        inner_indent = inner_indent or line_indent
+        if line_indent == inner_indent and regex.match(line.lstrip()):
+            shown += code_until(lines, i, 0, r"\Z").split("\n")
+    return shown
+
+
+def code_until(lines, line, col, ends):
+    """The code from a position to the end of the line or brackets that it's in, or to the first match of ends before that that
+    isn't in any other brackets."""
+    code = []
+    depth = 0
+    token_regex = re.compile(r"[(\[{]|[)\]}]|" + ends)
+    for i in range(line, len(lines)):
+        text = lines[i]
+        start = col if i == line else 0
+        for m in token_regex.finditer(blank_strings_and_comments(text), start):
+            if m.group() in ("(", "[", "{"):
+                depth += 1
+            elif m.group() in (")", "]", "}") and depth:
+                depth -= 1
+            elif not depth:
+                return "\n".join(code + [text[start:m.start()].rstrip()])
+        code.append(text[start:].rstrip())
+        if not depth:
+            break
+    return "\n".join(code)
+
+
+def definition_code(lines, line, kind):
+    """The code that says what something defined on a line is: the header of a function or class (with the cases of a case def, or
+    the variants of a union), or all of a type statement."""
+    if CASE_DEF_RE.match(lines[line]):
+        shown = lines_in_block(lines, line, CASE_RE)
+    elif kind == UNION:
+        shown = lines_in_block(lines, line, VARIANT_RE)
+    else:
+        # (not the ':' or '=' that the body comes after)
+        ends = r"\Z" if kind == TYPE else r":(?!=)|(?<![=!<>])=(?![=>])"
+        shown = code_until(lines, line, 0, ends).split("\n")
+    if len(shown) > 12:
+        shown = shown[:12] + ["..."]
+    dedent = len(leading_whitespace(shown[0]))
+    return "\n".join(text[dedent:] for text in shown)
+
+
 def goto(script, line, col):
     return script.goto(line, col, follow_imports=True, follow_builtin_imports=False)
 
@@ -833,6 +964,11 @@ def escape_docstring(doc):
     return "\n".join(out)
 
 
+def without_internal_names(code):
+    """Leave out of some compiled code, or of Coconut's type stub, the names that things are only under there."""
+    return re.sub(r"\b_coconut_union_|\b_coconut\.(?:typing\.)?|\b_t\.", "", code)
+
+
 def format_jedi_name(n, script=None, line=None, col=None):
     """Markdown hover text for a jedi Name."""
     header = None
@@ -861,6 +997,7 @@ def format_jedi_name(n, script=None, line=None, col=None):
                 header = n.description
     except Exception:
         header = n.name
+    header = without_internal_names(header)
     docstring = ""
     try:
         docstring = n.docstring(raw=True) if n.type != "module" else n.docstring(raw=True).split("\n\n")[0]

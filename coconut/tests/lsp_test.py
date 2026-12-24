@@ -502,6 +502,87 @@ def test_hover_dollar_operators(client, project):
     assert "range" in result["contents"]["value"], result
 
 
+HOVER = textwrap.dedent('''\
+    from helpers import triple
+
+    type Handler = (int) -> str?
+
+    union Shape:
+        data Circle(r: float)
+        data Square(
+            side: float,
+        )
+        with:
+            case def area(self: Shape) = 1
+
+    class Base[T](list):
+        """A base."""
+        count: int = 0
+
+        def total(self, xs: T[], /, *,
+                  key: int = 3) -> int[]:
+            """Get the total."""
+            return [key]
+
+    case def g:
+        """Doc."""
+        type(x: int, shape: Shape) -> int
+        case(0, _) = 1
+        case(n, Circle(r)) =
+            n + r
+        case(_, _) = 2
+
+    def first(shapes: Shape[], \\id: int) = shapes[0]
+
+    def use(base, thing):
+        try:
+            y = f"some {thing.count} words"
+        except ValueError as err:
+            y = err
+        return thing.nothing, triple(3), base.total, first, g, "str".lstrip, y
+''')
+
+
+def test_hover_coconut_source(client, project):
+    uri = client.open(os.path.join(project, "hover_source.coco"), HOVER)
+    client.diagnostics(uri)
+
+    def hover(line_text, word, nth=0):
+        (line, code), = [(i, code) for i, code in enumerate(HOVER.split("\n")) if line_text in code]
+        col = [match.start() for match in re.finditer(r"\b" + word + r"\b", code)][nth]
+        result = client.request("textDocument/hover", {"textDocument": td(uri), "position": {"line": line, "character": col}})
+        return result and result["contents"]["value"]
+
+    # definitions show what's written in the Coconut source, rather than what it compiles to
+    assert hover("type Handler", "Handler") == "```coconut\ntype Handler = (int) -> str?\n```"
+    union_hover = "```coconut\nunion Shape:\n    data Circle(r: float)\n    data Square(\n        side: float,\n    )\n```"
+    assert hover("union Shape", "Shape") == hover("type(x: int", "Shape") == union_hover
+    assert hover("data Circle", "Circle") == hover("case(n, Circle", "Circle") == "```coconut\ndata Circle(r: float)\n```"
+    assert hover("data Square", "Square") == "```coconut\ndata Square(\n    side: float,\n)\n```"
+    assert hover("side: float", "side") == "```coconut\n(field) side: float\n```"
+    assert hover("class Base", "Base") == "```coconut\nclass Base[T](list)\n```\n\nA base."
+    assert hover("class Base", "T") == "```coconut\n(type parameter) T\n```"
+    assert hover("count: int", "count") == "```coconut\n(variable) count: int\n```"
+    assert hover("def total", "total") == "```coconut\ndef total(self, xs: T[], /, *,\n          key: int = 3) -> int[]\n```\n\nGet the total."
+    assert hover("return [key]", "key") == "```coconut\n(parameter) key: int = 3\n```"
+    assert hover("def first", "id") == "```coconut\n(parameter) id: int\n```"
+    case_def_hover = hover("case def g", "g")
+    assert case_def_hover.startswith("```coconut\ncase def g:\n    type(x: int, shape: Shape) -> int\n    case(0, _) = 1\n    case(n, Circle(r)) =\n    case(_, _) = 2\n```"), case_def_hover
+    assert hover("return thing", "g") == case_def_hover
+    # (including what it knows about a name that a pattern binds)
+    assert hover("case(n, Circle", "r") == "```coconut\n(parameter) r: float\n```"
+    # (and in other files)
+    assert hover("return thing", "triple") == "```coconut\ndef triple(x)\n```"
+    # an attribute of something unknown is what it most likely is, as when finding definitions, and never the documentation of '.'
+    assert hover("return thing", "total") == hover("def total", "total").split("\n\n")[0]
+    assert hover("y = f", "count") == "```coconut\n(variable) count: int\n```"
+    assert hover("return thing", "nothing") is None
+    # (nor what's in a string the documentation of str)
+    assert hover("y = f", "words") is None
+    assert "def lstrip" in hover("return thing", "lstrip")
+    assert "_coconut" not in hover("def use", "use")
+
+
 def test_definition_same_file(client, main_uri):
     result = client.request("textDocument/definition", {"textDocument": td(main_uri), "position": pos(MAIN, 12, "Point", 2)})
     assert result[0]["uri"] == main_uri
