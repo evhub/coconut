@@ -2909,7 +2909,7 @@ if not TYPE_CHECKING and {assign_to} is _coconut_sentinel:
     def warn_never_matching_data(self, cls_name, pos_matches, name_matches, star_match, dubstar_match):
         """Warn about a data pattern that leaves out required fields of its data type, which never matches,
         since the fields that a data pattern leaves out have to have their defaults."""
-        required_fields = self.comp.data_type_required_fields.get(cls_name)
+        required_fields = self.comp.get_data_type_required_fields(cls_name)
         if not required_fields or star_match is not None or dubstar_match is not None:
             return
         if not pos_matches and not name_matches:

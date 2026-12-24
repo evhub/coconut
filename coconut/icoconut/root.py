@@ -56,6 +56,7 @@ from coconut.compiler.util import paren_change, get_comment, rem_comment
 from coconut.command.util import Runner, ignoring_compile_warnings
 from coconut.tracebacks import to_text, is_in_coconut_header
 from coconut.debugger import header_module_name, use_source_line_numbers
+from coconut.integrations import compiling_cells_of
 
 try:
     from IPython.core.interactiveshell import InteractiveShell, InteractiveShellABC  # NOQA (InteractiveShell is used in exec'd code)
@@ -104,11 +105,11 @@ COMPILER = Compiler(**dict(coconut_kernel_kwargs, keep_lines=False))
 RUNNER = Runner(COMPILER)
 
 
-def shell_namespace():
-    """Get the namespace of the running IPython shell, or None if there isn't one."""
+def running_shell():
+    """Get the running IPython shell, or None if there isn't one."""
     try:
         if InteractiveShell.initialized():
-            return InteractiveShell.instance().user_ns
+            return InteractiveShell.instance()
     except Exception:
         pass
     return None
@@ -126,14 +127,11 @@ def parse_cell(code, run_next=False):
         compiled, err = compiled_cell[code]
     else:
         compiled = err = None
-        # (so that it can warn about undefined names, other than those that earlier cells defined)
-        COMPILER.interpreter_names = shell_namespace()
         try:
-            compiled = COMPILER.parse_block(code, keep_state=True, python_check=True)
+            with compiling_cells_of(running_shell(), COMPILER):
+                compiled = COMPILER.parse_block(code, keep_state=True, python_check=True)
         except CoconutException as parse_err:
             err = parse_err
-        finally:
-            COMPILER.interpreter_names = None
     compiled_cell.clear()
     if run_next:
         compiled_cell[code] = compiled, err

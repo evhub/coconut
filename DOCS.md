@@ -272,6 +272,8 @@ dest                destination directory for compiled files (defaults to
 
 In the interpreter, as in Python's, `_` is the value of the last expression you entered, and Tab completes the name before the cursor: a variable you've defined, a built-in, a keyword, or an attribute, as in `xs.app` for `xs.append`. Attributes are only completed when finding them doesn't run any of your code, so not for what a function call or a property returns, or for a [lazy import](#lazy-import) that hasn't been used yet. At the start of a line in an indented block, Tab indents instead.
 
+What you enter gets the same warnings as it would in a file (and errors, with `--strict`), taking into account what you've entered before, except for the ones about names that aren't used yet or that you haven't defined yet (since using an undefined name raises a `NameError` anyway) and about redefining things. The same goes for [Jupyter notebooks](#ipythonjupyter-support).
+
 #### Coconut Scripts
 
 To run a Coconut file as a script, Coconut provides the command
@@ -280,9 +282,9 @@ coconut-run <source> <args>
 ```
 as an alias for
 ```
-coconut --quiet --target sys --keep-lines --run <source> --argv <args>
+coconut --target sys --keep-lines --run <source> --argv <args>
 ```
-which will quietly compile and run `<source>`, passing any additional arguments to the script, mimicking how the `python` command works. To instead pass additional compilation arguments to Coconut itself (e.g. `--no-tco`), put them before the `<source>` file.
+which will compile and run `<source>`, passing any additional arguments to the script, mimicking how the `python` command works. Unless `--verbose` is passed, it only shows what `python` would: errors and, when `<source>` has to be compiled because it's changed since it was last run, warnings about its code, on stderr (pass `--quiet` to hide the warnings, too). To instead pass additional compilation arguments to Coconut itself (e.g. `--no-tco`), put them before the `<source>` file.
 
 `coconut-run` can be used to compile and run directories rather than files, again mimicking how the `python` command works. Specifically, Coconut will compile the directory and then run the `__main__.coco` in that directory, which must exist.
 
@@ -441,7 +443,7 @@ By default, if the `source` argument to the command-line utility is a file, it w
 When Coconut code that was compiled separately is used in the same program (for example, a library that was compiled before it was published and the program that imports it), there can be more than one copy of the header, and so more than one copy of each of Coconut's built-ins:
 
 - Packages compiled in package mode by the same version of Coconut, with the same `--target` and the same `--strict` setting, all use the `__coconut__.py` of whichever of them is imported first, and so share all of their built-ins. (Coconut's output is always the same for the same version and options, so their `__coconut__.py` files are identical anyway.)
-- Packages compiled by different versions of Coconut, or with a different `--target` or `--strict` setting, each use their own `__coconut__.py`, since compiled code depends on the internals of the header it was compiled with. Every file compiled in standalone mode also has its own copy (which includes files run by [`coconut-run`](#coconut-scripts) or `coconut --run` and single files compiled by [automatic compilation](#automatic-compilation)), as does code run in the interpreter (whose built-ins are those in `coconut.__coconut__`).
+- Packages compiled by different versions of Coconut, or with a different `--target` or `--strict` setting, each use their own `__coconut__.py`, since compiled code depends on the internals of the header it was compiled with. Every file compiled in standalone mode also has its own copy (which includes files run by [`coconut-run`](#coconut-scripts) or `coconut --run` and modules that aren't in a package that are compiled by [automatic compilation](#automatic-compilation)), as does code run in the interpreter (whose built-ins are those in `coconut.__coconut__`).
 
 Coconut makes the built-in types that are passed between such pieces of code work with every copy of the header:
 
@@ -603,6 +605,7 @@ The style issues which will cause `--strict` to throw an error are:
 - lambdas stored by a comprehension that use one of its variables, as in `[(() => x) for x in xs]`, since a lambda only looks up its variables when it's called, so they all get the last `x` (use a [statement lambda](#statement-lambdas), as in `[(def () => x) for x in xs]`, or [partial application](#partial-application), as in `[f$(x) for x in xs]`, which capture its current value), including ones that are only arguments of a class that the comprehension makes instances of (or of what looks like one by its name), as in `[Thread(target=(=> f(x))) for x in xs]`
 - using a variable that only some of the alternatives of an or pattern bind, as in `match def f(A() or B() as x) = x` or a `case A() or B() as x:` with `return x` in it, which is an error when another alternative matches (use `(A() or B()) as x`, or bind the variable in every alternative). This checks [pattern-matching functions](#pattern-matching-functions), [`case def`s](#case-functions), pattern-matching lambdas, [`match` statements](#match) and [expressions](#match-expressions), [`match for`](#match-for) loops and [comprehensions](#match-comprehensions), and [`match data`](#match-data). Only uses that don't depend on anything else count, in the guard if there is one and otherwise in the body, and, in a statement, only if nothing could have given the variable a value before (as `x = None` above the `match` or anything else in a loop that it's in could have)
 - statements that are just an expression that does nothing, such as `[x]`, whose value is thrown away: a literal (other than a string, `None`, or `...`), a name, a lambda, a list, tuple, set, or dict of just those, or a `+`, `-`, `*`, or `~` of literals. This is usually a missing `return`, or an expression that was supposed to go on in the next line, as in `[x]` with `+ f(x)` below it, which needs parentheses around it (so any other expression that has a line starting with a `+` or `-` and a space below it is reported too, as is such a line itself if it's below an assignment, `return`, etc., as in `x = y` with `+ z` below it). Statements outside of any function whose value something might use, such as in the interpreter or a notebook, and those in a `try` or `with` block aren't
+- an expression at the end of a function that just computes something from the function's parameters, such as `x + 1`, `x == 1`, or an `f`-string, as in `def f(x): x + 1`, whose value is thrown away, rather than returned as it would be in many other languages (use `return`, or an [assignment function](#assignment-functions), as in `def f(x) = x + 1`). This includes the end of each branch of an `if` or `match` that the function ends with, and of each case of a [`case def`](#case-functions), but not what's in a `try` or `with` block, which could be there to see whether it raises an error
 - statements that are just a [backtick call](#infix-functions) or [custom operator](#custom-operators) with an unparenthesized `await` as its left operand, as in ``await a `f` b``, which is ``(await a) `f` b`` and throws away what `f` returns (use ``await (a `f` b)`` to await that, or put parentheses around the `await` if it's right as it is)
 
 Note that many of the above style issues will still show a warning if `--strict` is not present, and that [`coconut --format`](#formatting) fixes many of them for you, wherever the fix is clear and can't change what the code does.
@@ -1113,7 +1116,7 @@ Coconut includes a [`pytest`](https://docs.pytest.org/) plugin that lets you wri
 ```coconut_python
 pytest_plugins = ["coconut.pytest_plugin"]
 ```
-to your top-level `conftest.py`. With the plugin enabled, `pytest` will collect Coconut test files matching its normal [`python_files`](https://docs.pytest.org/en/stable/reference/reference.html#confval-python_files) patterns (e.g. `test_*.coco` and `*_test.coco`), and any Coconut modules imported during the test session will be compiled automatically. Coconut test files (and any Coconut modules they import) are compiled in-place, such that `pytest` (including its assertion introspection) works on them exactly as it does on Python files, including for running only some of the tests, as in `pytest test_example.coco::test_name`. Failures show the Coconut source and its line numbers rather than the compiled Python, without any of Coconut's own functions, unless you pass `--full-trace` (or `--tb=native`, which shows both). `pytest`'s [`--doctest-modules`](https://docs.pytest.org/en/stable/how-to/doctest.html) option also runs the doctests in Coconut files, with their examples in Coconut (see [`coconut.doctest`](#coconut-doctest)). The plugin requires `pytest` 7 or later.
+to your top-level `conftest.py`. With the plugin enabled, `pytest` will collect Coconut test files matching its normal [`python_files`](https://docs.pytest.org/en/stable/reference/reference.html#confval-python_files) patterns (e.g. `test_*.coco` and `*_test.coco`), and any Coconut modules imported during the test session will be compiled automatically. Coconut test files (and any Coconut modules they import) are compiled in-place, such that `pytest` (including its assertion introspection) works on them exactly as it does on Python files, including for running only some of the tests, as in `pytest test_example.coco::test_name`. Failures show the Coconut source and its line numbers rather than the compiled Python, without any of Coconut's own functions, unless you pass `--full-trace` (or `--tb=native`, which shows both). `pytest`'s [`--doctest-modules`](https://docs.pytest.org/en/stable/how-to/doctest.html) option also runs the doctests in Coconut files, with their examples in Coconut (see [`coconut.doctest`](#coconut-doctest)). Coconut's warnings about files that have to be compiled are in `pytest`'s warnings summary. The plugin requires `pytest` 7 or later.
 
 #### `coverage` Support
 
@@ -6969,7 +6972,7 @@ Once automatic compilation is enabled, Coconut will check each of your imports t
 
 If automatic compilation is enabled whenever Python starts (by running `coconut --site-install`), it also applies to `python -m`, such that `python -m my_package.my_module` will compile and run `my_package/my_module.coco`, along with anything it imports from `my_package` (including through relative imports). That makes it the recommended way to [run Coconut modules](#running-modules).
 
-Automatic compilation always compiles with `--target sys --line-numbers --keep-lines` by default. On Python 3.4+, automatic compilation will use a `__coconut_cache__` directory to cache the compiled Python. Note that `__coconut_cache__` will always be removed from `__file__`.
+Automatic compilation always compiles with `--target sys --line-numbers --keep-lines` by default. On Python 3.4+, automatic compilation will use a `__coconut_cache__` directory to cache the compiled Python. Note that `__coconut_cache__` will always be removed from `__file__`. As with [`coconut-run`](#coconut-scripts), warnings about a module's code show up on stderr when it's compiled, but not when it's imported again without having changed.
 
 Automatic compilation is always available in the Coconut interpreter or when using [`coconut-run`](#coconut-scripts). When using auto compilation through the Coconut interpreter, any compilation options passed in will also be used for auto compilation. Additionally, the interpreter always allows importing from the current working directory, letting you easily compile and play around with a `.coco` file simply by running the Coconut interpreter and importing it.
 
@@ -7136,7 +7139,7 @@ Version of [`eval`](https://docs.python.org/3/library/functions.html#eval) which
 
 Turns [automatic compilation](#automatic-compilation) on or off. This function is called automatically when `coconut.api` is imported.
 
-If _args_ is passed, it will set the Coconut command-line arguments to use for automatic compilation. Arguments will be processed the same way as with [`coconut-run`](#coconut-scripts) such that `--quiet --target sys --keep-lines` will all be set by default.
+If _args_ is passed, it will set the Coconut command-line arguments to use for automatic compilation. Arguments will be processed the same way as with [`coconut-run`](#coconut-scripts) such that `--target sys --keep-lines` will be set by default, and only errors and warnings about the code being compiled will be shown (or just errors with `--quiet`).
 
 If _use\_cache\_dir_ is passed, it will turn on or off the usage of a `__coconut_cache__` directory to put compile files in rather than compiling them in-place. Note that `__coconut_cache__` will always be removed from `__file__`.
 

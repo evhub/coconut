@@ -22,6 +22,7 @@ from coconut.root import *  # NOQA
 import sys
 import os
 import re
+import errno
 import traceback
 import logging
 from contextlib import contextmanager
@@ -43,6 +44,7 @@ from coconut._pyparsing import (
 from coconut.root import _indent
 from coconut.integrations import embed
 from coconut.constants import (
+    WINDOWS,
     info_tabulation,
     main_sig,
     taberrfmt,
@@ -66,6 +68,7 @@ from coconut.util import (
 )
 from coconut.exceptions import (
     CoconutWarning,
+    CoconutSyntaxWarning,
     CoconutException,
     CoconutStyleError,
     CoconutInternalException,
@@ -86,6 +89,23 @@ def isatty(stream, default=None):
     except Exception:
         logger.log_exc()
     return default
+
+
+@contextmanager
+def writing_output():
+    """Mark errors from writing our output in the block that mean that what was reading it has gone away, as when 'head' in
+    'coconut ... | head' has read enough, for is_closed_output_error to tell apart from any other error with a pipe."""
+    try:
+        yield
+    except EnvironmentError as err:
+        if err.errno == errno.EPIPE or WINDOWS and err.errno == errno.EINVAL:
+            err.is_closed_output_error = True
+        raise
+
+
+def is_closed_output_error(err):
+    """Determine whether err means that what was reading our output has gone away (see writing_output)."""
+    return getattr(err, "is_closed_output_error", False)
 
 
 def format_error(err_value, err_type=None, err_trace=None):
@@ -216,6 +236,7 @@ class Logger(object):
     colors_enabled = False
 
     verbose = force_verbose
+    # whether to only show errors (if True), or errors and the warnings about the code that's compiled (if "info")
     quiet = False
     path = None
     name = None
@@ -330,8 +351,20 @@ class Logger(object):
         full_message = "".join(components)
 
         if full_message:
-            # we use end="" to ensure atomic printing (and so we add the end in earlier)
-            print(full_message, file=file, end="", flush=flush, **kwargs)
+            with writing_output():
+                # we use end="" to ensure atomic printing (and so we add the end in earlier)
+                print(full_message, file=file, end="", flush=flush, **kwargs)
+
+    def discard_output(self):
+        """Discard anything else that gets written to standard output or standard error, for when what was reading them has gone
+        away (or else Python would complain about what's left to write when it exits)."""
+        devnull = os.open(os.devnull, os.O_WRONLY)
+        for stream in (sys.stdout, sys.stderr):
+            try:
+                os.dup2(devnull, stream.fileno())
+            except (AttributeError, EnvironmentError, ValueError):  # it isn't a file
+                pass
+        os.close(devnull)
 
     def print(self, *messages, **kwargs):
         """Print messages to stdout."""
@@ -346,17 +379,17 @@ class Logger(object):
         self.display(messages, level="logging", **kwargs)
 
     def show(self, *messages, **kwargs):
-        """Prints messages if not --quiet."""
+        """Prints messages if not quiet."""
         if not self.quiet:
             self.display(messages, **kwargs)
 
     def show_sig(self, *messages, **kwargs):
-        """Prints messages with main signature if not --quiet."""
+        """Prints messages with main signature if not quiet."""
         if not self.quiet:
             self.display(messages, main_sig, **kwargs)
 
     def show_error(self, *messages, **kwargs):
-        """Prints error messages with main signature if not --quiet."""
+        """Prints error messages with main signature if not quiet."""
         if not self.quiet:
             self.display(messages, main_sig, level="error", **kwargs)
 
@@ -471,7 +504,7 @@ class Logger(object):
             return
         if self.collected_warnings is not None:
             self.collected_warnings.append(warning)
-        elif not self.quiet or force:
+        elif force or not self.quiet or self.quiet == "info" and isinstance(warning, CoconutSyntaxWarning):
             try:
                 raise warning
             except Exception:

@@ -28,4 +28,6 @@ class Command:
     should_indent: Callable[[str], bool]
     may_be_complete: Callable[[str], bool]
     execute: Callable[..., None]
+    check_runner: Callable[..., None]
     comp: Any
+    runner: Any

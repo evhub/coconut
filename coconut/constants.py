@@ -700,6 +700,24 @@ other_language_constants = {
     "undefined": "None",
 }
 
+# functions from other languages, and what to use instead, when they're used as functions
+other_language_functions = {
+    "typeof": "type",
+    "instanceof": "isinstance",
+    "length": "len",
+    "strlen": "len",
+    "parseInt": "int",
+    "parseFloat": "float",
+    "toString": "str",
+    "foldl": "reduce",
+    "zipWith": "map",
+    "takeWhile": "takewhile",
+    "dropWhile": "dropwhile",
+    "putStrLn": "print",
+    "printf": "print",
+    "printfn": "print",
+}
+
 # deprecated Coconut built-ins (which --strict disables) and what to use instead
 # methods that change their object in place and return None, with what returns a changed copy instead
 in_place_method_alternatives = {

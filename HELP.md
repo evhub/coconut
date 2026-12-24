@@ -151,7 +151,7 @@ CoconutParseError: expected an expression after '+' (line 1 in 'average.coco')
   def average(xs) = sum(xs) +
                             ~^
 ```
-When you compile a file with `coconut` (`coconut-run` doesn't show warnings), Coconut also warns you about code that's probably a mistake, often along with what to write instead:
+When it compiles your code (which `coconut-run` only does if you've changed it since you last ran it), Coconut also warns you about code that's probably a mistake, often along with what to write instead:
 ```
 CoconutSyntaxWarning: found undefined name 'avrage' (use explicit '\avrage' syntax to bypass) (add '# NOQA' to suppress) (line 3 in 'average.coco')
   [1, 2, 3] |> avrage |> print
