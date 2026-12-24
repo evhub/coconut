@@ -60,6 +60,7 @@ from coconut.constants import (
     deprecated_builtin_replacements,
 )
 from coconut.util import (
+    exiting_on_closed_output,
     OperatorImportFinder,
     is_nonword_name_char,
     nonword_name_start_chars,
@@ -3864,7 +3865,8 @@ def main(args=None):
         help="the path of the file that the code on standard input comes from, which sets the pyproject.toml that"
         + " applies to it (default: the current directory's)",
     )
-    parsed_args = parser.parse_args(args)
+    with exiting_on_closed_output():
+        parsed_args = parser.parse_args(args)
     from_stdin = "-" in parsed_args.paths
     if from_stdin and len(parsed_args.paths) > 1:
         parser.error("'-' (format standard input) can't be given along with other paths")

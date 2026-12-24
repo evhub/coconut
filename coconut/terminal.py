@@ -22,7 +22,6 @@ from coconut.root import *  # NOQA
 import sys
 import os
 import re
-import errno
 import traceback
 import logging
 from contextlib import contextmanager
@@ -44,7 +43,6 @@ from coconut._pyparsing import (
 from coconut.root import _indent
 from coconut.integrations import embed
 from coconut.constants import (
-    WINDOWS,
     info_tabulation,
     main_sig,
     taberrfmt,
@@ -59,6 +57,7 @@ from coconut.constants import (
     max_orig_lines_in_log_loc,
 )
 from coconut.util import (
+    is_closed_pipe_error,
     get_clock_time,
     get_name,
     displayable,
@@ -98,7 +97,7 @@ def writing_output():
     try:
         yield
     except EnvironmentError as err:
-        if err.errno == errno.EPIPE or WINDOWS and err.errno == errno.EINVAL:
+        if is_closed_pipe_error(err):
             err.is_closed_output_error = True
         raise
 
@@ -352,17 +351,6 @@ class Logger(object):
             with writing_output():
                 # we use end="" to ensure atomic printing (and so we add the end in earlier)
                 print(full_message, file=file, end="", flush=flush, **kwargs)
-
-    def discard_output(self):
-        """Discard anything else that gets written to standard output or standard error, for when what was reading them has gone
-        away (or else Python would complain about what's left to write when it exits)."""
-        devnull = os.open(os.devnull, os.O_WRONLY)
-        for stream in (sys.stdout, sys.stderr):
-            try:
-                os.dup2(devnull, stream.fileno())
-            except (AttributeError, EnvironmentError, ValueError):  # it isn't a file
-                pass
-        os.close(devnull)
 
     def print(self, *messages, **kwargs):
         """Print messages to stdout."""

@@ -7145,14 +7145,28 @@ print("<success>")
                 # (while a program that we run gets the error that it would from Python)
                 (["coconut-run", "own.coco"], False, "BrokenPipeError: mine" if sys.version_info >= (3, 3) else "mine"),
                 ([sys.executable, "-m", "coconut.formatter", "--check", "a.coco", "b.coco"], False, ""),
-            ):
-                process = subprocess.Popen(cmd, cwd=run_dir, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT if close_stderr else subprocess.PIPE)
+                ([sys.executable, "-m", "coconut.formatter", "--help"], False, ""),
+                ([sys.executable, "-m", "coconut.debugger", "--help"], False, ""),
+                ([sys.executable, "-m", "coconut.debugger", "a.coco"], True, ""),
+                ([sys.executable, "-m", "coconut.doctest", "-v", "a.coco"], False, ""),
+            ) + ((
+                ([sys.executable, "-m", "coconut.lsp", "--help"], False, ""),
+                ([sys.executable, "-m", "coconut.lsp", "docs", "map"], False, ""),
+                ([sys.executable, "-m", "coconut.lsp", "check", "bad.coco"], False, ""),
+            ) if sys.version_info >= (3, 8) else ()):
+                # (without PYTHONUNBUFFERED, most output only gets written when the program exits)
+                env = os.environ.copy()
+                env.pop("PYTHONUNBUFFERED", None)
+                process = subprocess.Popen(cmd, cwd=run_dir, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT if close_stderr else subprocess.PIPE)
                 process.stdin.close()
                 process.stdout.close()
                 stderr = "" if close_stderr else process.stderr.read().decode("utf-8")
                 assert process.wait() != 0, (cmd, stderr)
                 assert "report this" not in stderr, (cmd, stderr)
                 assert expected_stderr in stderr if expected_stderr else "Error" not in stderr, (cmd, stderr)
+                # (which includes anything that --jobs hasn't compiled yet)
+                if "--jobs" in cmd and "2" in cmd:
+                    assert not os.path.exists(os.path.join(run_dir, "out", "own.py")), os.listdir(run_dir)
         finally:
             shutil.rmtree(run_dir)
 

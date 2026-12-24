@@ -102,6 +102,7 @@ from coconut.constants import (
     tabideal,
 )
 from coconut.util import (
+    discard_output,
     noop_ctx,
     univ_open,
     get_ai_docs,
@@ -200,6 +201,7 @@ class Command(object):
     background_setup = None  # the BackgroundCall setting up the compiler and the Runner, while the interpreter's prompt comes up (see start_running)
     executor = None  # runs --jobs
     unfinished_jobs = ()  # the paths that executor hasn't finished compiling, in the order that it compiles them in
+    job_futures = ()  # the futures for everything that executor has been given to compile
     broken_jobs = None  # the ones it was compiling when one of its processes died, if one has
     shown_broken_jobs = False  # whether the error for that has been shown
     exit_code = 0  # exit status to return
@@ -384,7 +386,7 @@ class Command(object):
                 except EnvironmentError as err:
                     if not is_closed_output_error(err):
                         raise
-                    logger.discard_output()
+                    discard_output()
                 self.errmsg = None
             if self.using_jobs:
                 kill_children()
@@ -1096,14 +1098,18 @@ class Command(object):
                 for warning in collected_warnings or ():
                     logger.warn_err(warning)
                 callback(compiled)
-        else:
+        # (nothing else should get compiled once what was reading our output has gone away)
+        elif not self.output_is_closed:
             path = showpath(path)
             with logger.in_path(path):  # pickle the compiler in the path context
                 future = self.executor.submit(multiprocess_wrapper(self.comp, method), *args, **kwargs)
                 self.unfinished_jobs.append(path)
+                self.job_futures.append(future)
 
                 def callback_wrapper(completed_future):
                     """Ensures that all errors are always caught, since errors raised in a callback won't be propagated."""
+                    if completed_future.cancelled():
+                        return
                     with logger.in_path(path):  # handle errors in the path context
                         with self.handling_exceptions(**handling_exceptions_kwargs):
                             result = completed_future.result()
@@ -1181,8 +1187,10 @@ class Command(object):
             # (when what was reading our output goes away, as in 'coconut ... | head', we just stop, without saying anything)
             if output_is_closed:
                 self.output_is_closed = True
-                logger.discard_output()
+                discard_output()
                 self.register_exit_code()
+                for future in self.job_futures:
+                    future.cancel()
             else:
                 self.register_exit_code(err=err)
             if error_callback is not None:
@@ -1243,6 +1251,7 @@ class Command(object):
             if self.using_jobs:
                 from concurrent.futures import ProcessPoolExecutor
                 self.unfinished_jobs = []
+                self.job_futures = []
                 self.broken_jobs = None
                 self.shown_broken_jobs = False
                 try:

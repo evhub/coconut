@@ -22,6 +22,7 @@ from coconut.root import *  # NOQA
 import sys
 import os
 import re
+import errno
 import shutil
 import json
 import traceback
@@ -69,6 +70,41 @@ from coconut.constants import (
 # -----------------------------------------------------------------------------------------------------------------------
 # UTILITIES:
 # -----------------------------------------------------------------------------------------------------------------------
+
+
+def is_closed_pipe_error(err):
+    """Determine whether err is what writing to a pipe that nothing is reading anymore raises."""
+    return isinstance(err, EnvironmentError) and (err.errno == errno.EPIPE or WINDOWS and err.errno == errno.EINVAL)
+
+
+def discard_output():
+    """Discard anything else that gets written to standard output or standard error, for when what was reading them has gone away
+    (or else Python would complain about what's left to write when it exits)."""
+    devnull = os.open(os.devnull, os.O_WRONLY)
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            os.dup2(devnull, stream.fileno())
+        except (AttributeError, EnvironmentError, ValueError):  # it isn't a file
+            pass
+    os.close(devnull)
+
+
+@contextmanager
+def exiting_on_closed_output():
+    """Exit without saying anything, with an exit code of 1, if what's reading our output goes away in the block, as when 'head' in
+    'python -m coconut.lsp ... | head' has read enough."""
+    try:
+        try:
+            yield
+        finally:
+            # (so that it happens here rather than when Python exits)
+            if not getattr(sys.stdout, "closed", True):
+                sys.stdout.flush()
+    except EnvironmentError as err:
+        if not is_closed_pipe_error(err):
+            raise
+        discard_output()
+        sys.exit(1)
 
 
 def univ_open(filename, opentype="r+", encoding=None, **kwargs):

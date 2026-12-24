@@ -53,7 +53,7 @@ from importlib import import_module
 
 from coconut.constants import CPYTHON
 from coconut.exceptions import CoconutException, CoconutWarning
-from coconut.util import native_filename
+from coconut.util import native_filename, exiting_on_closed_output
 from coconut.tracebacks import (
     compiled_code_section_regex,
     read_text,
@@ -1911,7 +1911,8 @@ def main(args=None):
     if args is None:
         args = sys.argv[1:]
     if args and args[0] in ("-h", "--help"):
-        print(usage)
+        with exiting_on_closed_output():
+            print(usage)
         return 0
     parsed_args = parse_args(args)
     if parsed_args is None:
@@ -1926,7 +1927,8 @@ def main(args=None):
         set_up_debugpy()
         run(target)
     else:
-        debug(target, commands)
+        with exiting_on_closed_output():
+            debug(target, commands)
     return 0
 
 
