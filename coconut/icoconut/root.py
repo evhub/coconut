@@ -45,12 +45,13 @@ from coconut.constants import (
     conda_build_env_var,
     coconut_kernel_kwargs,
     default_whitespace_chars,
+    tabideal,
     num_assemble_logical_lines_tries,
 )
 from coconut.terminal import logger
 from coconut.util import override, memoize_with_exceptions, replace_all
 from coconut.compiler import Compiler
-from coconut.compiler.util import should_indent, paren_change, get_comment
+from coconut.compiler.util import paren_change, get_comment, rem_comment
 from coconut.command.util import Runner, ignoring_compile_warnings
 
 try:
@@ -78,6 +79,12 @@ try:
     from IPython.core.inputtransformer import CoroutineInputTransformer
 except ImportError:
     IPythonInputSplitter = None
+
+try:
+    from IPython.core.inputtransformer2 import TransformerManager
+    from traitlets import Instance  # NOQA (used in exec'd code)
+except ImportError:
+    TransformerManager = None
 
 try:
     from IPython.core.async_helpers import _should_be_async
@@ -120,13 +127,6 @@ def memoized_parse_block(code):
         return COMPILER.parse_block(code, keep_state=True, python_check=True)
     finally:
         COMPILER.interpreter_names = None
-
-
-def should_indent_input(code):
-    """Determine whether the given input needs more lines (ignoring the contents of strings)."""
-    no_strs_code = COMPILER.remove_strs(code)
-    # (the strings can't be removed if there's an unclosed string)
-    return no_strs_code is None or should_indent(no_strs_code)
 
 
 def syntaxerr_memoized_parse_block(code):
@@ -217,6 +217,24 @@ if LOAD_MODULE:
             with ignoring_compile_warnings(COMPILER.compiled_code_runs_here()):
                 return super(CoconutCompiler, self).__call__(compiled, *args, **kwargs)
 
+    if TransformerManager is not None:
+        class CoconutTransformerManager(TransformerManager, object):
+            """IPython transformer manager for Coconut."""
+
+            @override
+            def check_complete(self, cell):
+                """Version of check_complete that checks code that isn't valid Python as Coconut."""
+                status, indent = super(CoconutTransformerManager, self).check_complete(cell)
+                if status == "invalid":
+                    code = cell.rstrip()
+                    status = COMPILER.check_complete(code, after_blank_line="\n" in cell[len(code):])
+                    if status == "incomplete":
+                        last_line = code.splitlines()[-1]
+                        indent = len(last_line) - len(last_line.lstrip())
+                        if rem_comment(last_line).rstrip().endswith((":", "=")):
+                            indent += tabideal
+                return status, indent
+
     if IPythonInputSplitter is not None:
         class CoconutSplitter(IPythonInputSplitter, object):
             """IPython splitter for Coconut."""
@@ -227,13 +245,19 @@ if LOAD_MODULE:
                 self._original_compile, self._compile = self._compile, self._coconut_compile
                 self.assemble_logical_lines = self._coconut_assemble_logical_lines()
 
+            if TransformerManager is not None:
+                @override
+                def check_complete(self, cell):
+                    """Version of check_complete that checks the code in the same way as newer versions of IPython."""
+                    return CoconutTransformerManager().check_complete(cell)
+
             def _coconut_compile(self, source, *args, **kwargs):
                 """Version of _compile that checks Coconut code.
                 None means that the code should not be run as is.
                 Any other value means that it can."""
                 if replace_all(source, default_whitespace_chars, "").endswith("\n\n"):
                     return True
-                elif should_indent_input(source):
+                elif COMPILER.needs_more_lines(source):
                     return None
                 elif "\n" in source.rstrip():
                     return None
@@ -300,7 +324,9 @@ if LOAD_MODULE:
     INTERACTIVE_SHELL_CODE = ('''
 input_splitter = CoconutSplitter(line_input_checker=True)
 input_transformer_manager = CoconutSplitter(line_input_checker=False)
-''' if IPythonInputSplitter is not None else "") + '''
+''' if IPythonInputSplitter is not None else '''
+input_transformer_manager = Instance(CoconutTransformerManager, ())
+''' if TransformerManager is not None else "") + '''
 @override
 def init_instance_attrs(self):
     """Version of init_instance_attrs that uses CoconutCompiler."""

@@ -1292,32 +1292,25 @@ class Command(object):
 
     def should_indent(self, code):
         """Determine whether the given interpreter input needs more lines."""
-        from coconut.compiler.util import should_indent
-        no_strs_code = self.comp.remove_strs(code)
-        # (the strings can't be removed if there's an unclosed string)
-        return no_strs_code is None or should_indent(no_strs_code)
+        return self.comp.needs_more_lines(code)
 
     def may_be_complete(self, code):
         """Determine whether the given multi-line interpreter input might be a complete
         statement that, as in Python's interpreter, doesn't need a blank line to end it
         (i.e. it doesn't need more lines and doesn't open a block)."""
-        from coconut.compiler.util import should_indent, paren_change, rem_comment
-        no_strs_code = self.comp.remove_strs(code)
-        if no_strs_code is None or should_indent(no_strs_code) or paren_change(no_strs_code) < 0:
-            return False
-        return not any(
-            rem_comment(line).rstrip().endswith((":", "="))
-            for line in no_strs_code.splitlines()
-        )
+        return not self.comp.needs_more_lines(code) and not self.comp.opens_block(code)
 
     def handle_input(self, code):
-        """Compile Coconut interpreter input."""
+        """Compile Coconut interpreter input, asking for more lines while more of them might be needed (see
+        Compiler.check_complete), or, for input that opens a block, until there's a blank line."""
         if not self.prompt.multiline:
             if not self.should_indent(code):
                 try:
                     return self.parse_block(code)
-                except CoconutException:
-                    pass
+                except CoconutException as err:
+                    if self.comp.check_complete(code) != "incomplete":
+                        logger.print_exc(err)
+                        return None
             while True:
                 line = self.get_input(more=True)
                 if line is None:
@@ -1328,8 +1321,10 @@ class Command(object):
                     if self.may_be_complete(code):
                         try:
                             return self.parse_block(code)
-                        except CoconutException:
-                            pass
+                        except CoconutException as err:
+                            if self.comp.check_complete(code) != "incomplete":
+                                logger.print_exc(err)
+                                return None
                 else:
                     break
         try:

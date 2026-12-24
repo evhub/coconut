@@ -305,6 +305,7 @@ from coconut.compiler.util import (
     addskip,
     count_end,
     paren_change,
+    should_indent,
     is_lambda_expr,
     split_display,
     split_tail_expr,
@@ -2891,6 +2892,8 @@ class Compiler(Grammar, CompilerSettings):
         if suggestion is not None and suggestion[0] and suggestion[0] != suggestion[1]:
             err.suggestion = tuple(suggestion)
             err.keeps_meaning = keeps_meaning
+        if is_parse_err and highest_parse_loc is not None:
+            err.at_end = "\n" not in original[max(raw_loc, highest_parse_loc):].rstrip()
         return err
 
     def get_source_between(self, line, col, end_line, end_col):
@@ -4393,13 +4396,15 @@ class Compiler(Grammar, CompilerSettings):
 
         if hold is not None and "loc" in hold:
             # (pointing at where the string starts, since its end is the end of the input)
-            raise self.make_err(
+            err = self.make_err(
                 CoconutSyntaxError,
                 "unclosed string (nothing closes the " + hold["start"] + " here)",
                 inputstring,
                 hold["loc"],
                 endpoint=hold["loc"] + len(hold["start"]),
             )
+            err.at_end = True
+            raise err
         if hold is not None or found is not None:
             raise self.make_err(CoconutSyntaxError, "unclosed string", inputstring, i, reformat=False)
 
@@ -21411,6 +21416,43 @@ else:
         """Parse block code (checking the compiled code with Python's own compiler, if python_check,
         which is only for code that will be run like a whole module, as by the interpreter)."""
         return self.parse(inputstring, self.file_parser, {}, {"header": "none", "initial": "none", "python_check": python_check}, **kwargs)
+
+    def needs_more_lines(self, inputstring):
+        """Whether the given input ends in the middle of something that needs more lines: a string or brackets that haven't
+        been closed, or a line ending in a ':', '=', or backslash."""
+        try:
+            with self.inner_environment():
+                no_strs_code = self.str_proc(inputstring, check_markers=False)
+        except CoconutSyntaxError as err:
+            return err.at_end
+        return should_indent(no_strs_code) or paren_change(no_strs_code) < 0
+
+    def opens_block(self, inputstring):
+        """Whether any line of the given input opens a block, which, in the interpreter, only a blank line ends."""
+        no_strs_code = self.remove_strs(inputstring)
+        return no_strs_code is None or any(
+            rem_comment(line).rstrip().endswith((":", "="))
+            for line in no_strs_code.splitlines()
+        )
+
+    def check_complete(self, inputstring, after_blank_line=False):
+        """Check (without showing any errors or warnings) whether the given input is "complete", "invalid" whatever comes in the
+        lines after it, or "incomplete", which is when more lines might make it valid, such as in a block (unless there was a
+        blank line after it) or after a decorator (like Python's codeop)."""
+        in_block = inputstring.rstrip().splitlines()[-1][:1].isspace() and self.opens_block(inputstring)
+        if self.needs_more_lines(inputstring) or (in_block and not after_blank_line):
+            return "incomplete"
+        kept_state = self.temp_var_counts.copy(), list(self.operators), list(self.operator_repl_table)
+        try:
+            # (if parsing gets no further with another line after the input, no other line could have helped either)
+            self.parse_once(inputstring + "\npass", self.file_parser, {}, {"header": "none", "initial": "none"}, keep_state=True, style_errs=[])
+        except CoconutParseError as err:
+            return "incomplete" if err.at_end else "invalid"
+        except CoconutException:
+            return "invalid"
+        finally:
+            self.temp_var_counts, self.operators, self.operator_repl_table = kept_state
+        return "complete"
 
     def parse_sys(self, inputstring, **kwargs):
         """Parse code to use the Coconut module."""

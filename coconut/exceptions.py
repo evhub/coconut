@@ -167,6 +167,10 @@ class CoconutSyntaxError(CoconutException):
     # whether making that replacement can't change what the code does, in which case the formatter makes it
     keeps_meaning = False
 
+    # whether the error is at the end of the code, for a parse error (whose last line is as far as parsing got) or an unclosed
+    #  string, such that more code after it could fix it (see Compiler.check_complete)
+    at_end = False
+
     # the other errors to show along with this one: the rest of the --strict errors in the same code, since only the first
     #  one gets raised (see Compiler.parse)
     other_errors = ()

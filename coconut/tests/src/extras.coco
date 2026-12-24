@@ -9007,6 +9007,21 @@ def test_kernel() -> bool:
     assert k.do_is_complete("abc")["status"] == "complete"
     assert k.do_is_complete('x = "("')["status"] == "complete"
     assert k.do_is_complete('x = """a')["status"] == "incomplete"
+    from coconut.icoconut.root import TransformerManager
+    if TransformerManager is not None:
+        for cell, status in (
+            ("5 |> print", "complete"),
+            ("def f(x) =", "incomplete"),
+            ("def f(x):\n    return x |> g", "incomplete"),
+            ("def f(x):\n    return x |> g\n", "complete"),
+            ("def f(x) =\n    y = x |> g", "incomplete"),
+            ("try: 5 |> print", "incomplete"),
+            ("f(x |> g,", "incomplete"),
+            ("x := 5", "invalid"),
+            ("5 |>", "invalid"),
+        ):
+            assert k.do_is_complete(cell)["status"] == status, cell
+        assert k.do_is_complete("if x |> f:\n    def f(x) =")["indent"] == " " * 8
 
     inspect_result = k.do_inspect("derp", 4, 0)
     assert inspect_result["status"] == "ok"
@@ -9359,6 +9374,45 @@ def test_interpreter_input() -> bool:
     assert not command.may_be_complete("if x:\n    y")
     assert not command.may_be_complete("def f(x) =\n    x")
     assert not command.may_be_complete("x = y where:\n    y = 1")
+    # a mistake is reported right away, unless something on a later line could fix it
+    for bad_code in (
+        "z := 5", "x = = 1", "x = 1 +", "5 |> print |>", "x = 'abc", "x = (1]", "x = 1)", "x = f(1) y z)", "return = 5",
+        "def f(x) = x where", "@f = x", "x = f'{1 + }'", "x = (1,\n    2) = 3 +", "y = 1\nx = = 1\nz = 2",
+    ):
+        assert command.comp.check_complete(bad_code) == "invalid", bad_code
+        assert_raises(command.parse_block$(bad_code), CoconutException)
+    for incomplete_code in (
+        "@f", "@f  # comment", "@f\n@g", "try: f()", "try: f()\nexcept ValueError: g()\n@f", "x = \\", "x = f'{", "x = '''a'", "x = (1,\n2",
+        "'abc\\", "def f(x) =", "def f(x) =\n    y = x", "if x:\n    y = = 1", "union U:\n    'doc'", "x = match y:", "x = y where:  # comment",
+    ):
+        assert command.comp.check_complete(incomplete_code) == "incomplete", incomplete_code
+    for complete_code in ("x = 1", "f |> g", "x = (1,\n    2)", "@f\ndef g(x) = x", "operator <?>\nx = 1 <?> 2"):
+        assert command.comp.check_complete(complete_code) == "complete", complete_code
+    assert command.comp.check_complete("if x:\n    y |> f") == "incomplete"
+    assert command.comp.check_complete("if x:\n    y |> f", after_blank_line=True) == "complete"
+    assert not command.comp.operators
+    class EnteredCommand(Command):
+        remaining: list = []
+        def get_input(self, more=False) = self.remaining.pop(0)
+    entered = EnteredCommand()
+    entered.setup(target="sys")
+    shown: list = []
+    setattr(logger, "printerr", (*args, **kwargs) => shown.append(args))
+    try:
+        for lines, num_used, compiles in (
+            (["x = = 1", "y = 2"], 1, False),
+            (["x = (1,", "2) = 3 +", "y = 2"], 2, False),
+            (["def f(x):", "    y = = 1", "    return y", "", "y = 2"], 4, False),
+            (["@ident", "def f(x) = x", "y = 2"], 2, True),
+            (["try: f()", "except NameError: 1", "y = 2"], 2, True),
+        ):
+            entered.remaining = list(lines)
+            compiled = entered.handle_input(entered.get_input())
+            assert (len(lines) - len(entered.remaining), compiled is not None) == (num_used, compiles), (lines, entered.remaining, compiled)
+            assert len(shown) == (0 if compiles else 1), (lines, shown)
+            del shown[:]
+    finally:
+        delattr(logger, "printerr")
     # undefined names that there's more to say about get warnings in the interpreter, unless earlier input defined them
     command.execute(command.parse_block("def square(n) = n * n\nto = 5"), allow_show=False)
     with collect_warnings() as collected:
