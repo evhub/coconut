@@ -2722,6 +2722,11 @@ class HasAll(Protocol):
         type(self, x: str) -> str
         case(self, int(x)) = str(x)
         case(self, str(x)) = x
+    def stub(self, x: int) -> int: ...
+    @property
+    def stub_prop(self) -> str:
+        """Doc."""
+        ...
 class ImplementsAll:
     is_int: bool
     ints: List[int]
@@ -2740,6 +2745,9 @@ class ImplementsAll:
         type(self, x: int) -> str
         type(self, x: str) -> str
         case(self, x) = str(x)
+    def stub(self, x: int) -> int = x
+    @property
+    def stub_prop(self) -> str = "a"
 class NoTotal(ImplementsAll):
     total: str  # type: ignore
 has_all: HasAll = ImplementsAll()
@@ -6717,9 +6725,6 @@ print("<success>")
                 expected_errors = set(i + 1 for i, line in enumerate(protocol_members_snip.splitlines()) if "# ERR" in line)
                 for target_args in ([], ["--target", "sys"]):
                     for checker_args in (["--pyright"], ["--mypy", "--cache-dir", os.path.join(protocols_dir, ".mypy_cache")]):
-                        # (MyPy doesn't accept a type comment as the type of what the body of a Protocol assigns)
-                        if "--mypy" in checker_args and not target_args:
-                            continue
                         stdout, stderr, retcode = call_output(
                             ["coconut", protocols_coco, "--force", "--no-cache"] + target_args + checker_args,
                             color=False,

@@ -6175,6 +6175,29 @@ else:
     # (whether a function is a static method doesn't change anything other than what type checkers see)
     staticmethod_decorator_regex = lazy_compile_regex(r"@[ \t]*(?:\w+\.)*staticmethod\b", re.U)
 
+    # (the comment that typedef_handle puts a return type in, any other comments, and a docstring)
+    stub_body_regex = lazy_compile_regex(
+        r"(\s*#([0-9]+){marker_end}{markers}(?:{str_start}[0-9]+{marker_end}{markers})?)(_coconut\.Ellipsis)([^\n]*)(\n{markers})\Z".format(
+            marker_end=re.escape(unwrapper),
+            markers=r"(?:[^\w" + strwrapper + lnwrapper + r"]|" + ln_marker_pattern + r"|(?<=#)[0-9]+" + re.escape(unwrapper) + r")*",
+            str_start=re.escape(strwrapper),
+        ),
+    )
+    return_comment_regex = lazy_compile_regex(r" type: \(\.\.\.\) -> (?!None\Z)")
+
+    def stub_for_type_checkers(self, raw_lines):
+        """If the given lines after the first one of a function definition with a return type are a body of just ..., then on
+        targets where that has to be _coconut.Ellipsis, which isn't the body of a stub (such as a method of a Protocol) for type
+        checkers, so they'd say that it doesn't return anything, have them see one that never returns instead."""
+        if self.target.startswith("3"):
+            return raw_lines
+        stub_match = self.stub_body_regex.match("".join(raw_lines))
+        if not stub_match or not self.return_comment_regex.match(self.get_ref("comment", stub_match.group(2))):
+            return raw_lines
+        before_body, _, ellipsis, line_end, after_body = stub_match.groups()
+        type_checking_body = "if TYPE_CHECKING: raise _coconut.NotImplementedError()" + "".join(self.ln_marker_regex.findall(line_end)) + "\nelse: "
+        return list(literal_lines(before_body + type_checking_body + ellipsis + line_end + after_body, True))
+
     def proc_funcdef(self, original, loc, decorators, funcdef, is_async, in_method, is_stmt_lambda, annotation_scope=(False, False), func_scope=None, ignore_override=False):
         """Determines if TCO or TRE can be done and if so does it,
         handles dotted function names, and universalizes async functions.
@@ -6547,7 +6570,7 @@ else:
             func_code, tco, tre, gen_returns_value, self_refs = self.transform_returns(
                 original,
                 loc,
-                raw_lines,
+                self.stub_for_type_checkers(raw_lines),
                 tre_return_grammar,
                 is_gen=is_gen,
                 self_ref_regex=self_ref_regex,
@@ -16188,11 +16211,13 @@ if TYPE_CHECKING:
                 #  see the assignment that the type comment needs
                 out = self.type_checking_declaration(name, typedef)
             if evaluated:
+                # (type checkers would see __annotations__ as possibly unbound, or as a member of a Protocol without a type)
                 out += "\n" + handle_indentation(
                     '''
-if "__annotations__" not in _coconut.locals():
-    __annotations__ = {{}}
-__annotations__["{name}"] = {annotation}
+if not TYPE_CHECKING:
+    if "__annotations__" not in _coconut.locals():
+        __annotations__ = {{}}
+    __annotations__["{name}"] = {annotation}
                     ''',
                 ).format(
                     name=name,
