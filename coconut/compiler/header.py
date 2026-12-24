@@ -730,7 +730,7 @@ return _coconut_strict_zip_iter(self.iters)
             '''
             if not target else
             r'''
-return _coconut.zip(*self.iters, strict=self.strict)
+return _coconut.zip(*self.iters, strict=self.strict) if self.strict else _coconut.zip(*self.iters)
             '''
             if target_info >= (3, 10) else
             r'''

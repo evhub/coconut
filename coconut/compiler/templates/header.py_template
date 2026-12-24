@@ -2579,9 +2579,11 @@ class zip(_coconut_baseclass, _coconut.zip):
     def __new__(cls, *iterables, **kwargs):
         self = _coconut.zip.__new__(cls, *iterables)
         self.iters = iterables
-        self.strict = kwargs.pop("strict", False)
+        self.strict = False
         if kwargs:
-            raise _coconut.TypeError(cls.__name__ + "() got unexpected keyword arguments " + _coconut.repr(kwargs))
+            self.strict = kwargs.pop("strict", False)
+            if kwargs:
+                raise _coconut.TypeError(cls.__name__ + "() got unexpected keyword arguments " + _coconut.repr(kwargs))
         return self
     def __getitem__(self, index):
         if _coconut.isinstance(index, _coconut.slice):
@@ -2615,9 +2617,9 @@ class zip(_coconut_baseclass, _coconut.zip):
     def __len__(self):
         iters = self.iters
         for it in iters:
-            if not _coconut_is_sized(it):
+            if not (_coconut.isinstance(it, (_coconut.tuple, _coconut.list)) or _coconut_is_sized(it)):
                 raise _coconut_no_len_error(self)
-        return _coconut.min([_coconut.len(it) for it in iters], default=0)
+        return _coconut.min([_coconut.len(it) for it in iters]) if iters else 0
     def __repr__(self):
         return "zip(%s%s)" % (", ".join((_coconut.repr(it) for it in self.iters)), ", strict=True" if self.strict else "")
     def __reduce__(self):
@@ -2636,7 +2638,7 @@ class zip_longest(zip):
     __slots__ = ("fillvalue",)
     __doc__ = getattr(_coconut.zip_longest, "__doc__", "Version of zip that fills in missing values with fillvalue.")
     def __new__(cls, *iterables, **kwargs):
-        self = _coconut.super({_coconut_}zip_longest, cls).__new__(cls, *iterables, strict=False)
+        self = _coconut.super({_coconut_}zip_longest, cls).__new__(cls, *iterables)
         self.fillvalue = kwargs.pop("fillvalue", None)
         if kwargs:
             raise _coconut.TypeError(cls.__name__ + "() got unexpected keyword arguments " + _coconut.repr(kwargs))
@@ -2680,9 +2682,9 @@ class zip_longest(zip):
     def __len__(self):
         iters = self.iters
         for it in iters:
-            if not _coconut_is_sized(it):
+            if not (_coconut.isinstance(it, (_coconut.tuple, _coconut.list)) or _coconut_is_sized(it)):
                 raise _coconut_no_len_error(self)
-        return _coconut.max([_coconut.len(it) for it in iters], default=0)
+        return _coconut.max([_coconut.len(it) for it in iters]) if iters else 0
     def __repr__(self):
         return "zip_longest(%s, fillvalue=%s)" % (", ".join((_coconut.repr(it) for it in self.iters)), _coconut.repr(self.fillvalue))
     def __reduce__(self):
@@ -3363,6 +3365,7 @@ class groupsof(_coconut_has_iter):
         return (self.__class__, (self.size, self.iter, self.fillvalue))
     def __copy__(self):
         return self.__class__(self.size, self.get_new_iter(), self.fillvalue)
+_coconut_no_kwargs = _coconut.frozenset()
 class recursive_generator(_coconut_base_callable):
     """Decorator that memoizes a generator (or any function that returns an iterator).
     Particularly useful for recursive generators, which may require recursive_generator to function properly."""
@@ -3372,7 +3375,7 @@ class recursive_generator(_coconut_base_callable):
         self.reit_store = {empty_dict}
         _coconut_update_wrapper(self, func)
     def __call__(_coconut_self, *args, **kwargs):
-        key = (0, args, _coconut.frozenset(kwargs.items()))
+        key = (0, args, _coconut.frozenset(kwargs.items()) if kwargs else _coconut_no_kwargs)
         try:
             _coconut.hash(key)
         except _coconut.TypeError:
@@ -4508,6 +4511,10 @@ def fmap(func, obj, **kwargs):
         return obj_type(_coconut_map_iter(func, obj))
     if obj_type is _coconut.dict:
         return obj_type(_coconut.itertools.starmap(func, obj.items()) if starmap_over_mappings else _coconut_map_iter(func, obj.items()))
+    if obj_type is _coconut.types.GeneratorType or obj_type is _coconut.range:
+        return {_coconut_}map(func, obj)
+    if obj_type is _coconut.str:
+        return _coconut_base_makedata(obj_type, _coconut_map_iter(func, obj), from_fmap=True)
     obj_module = _coconut_get_base_module(obj)
     if obj_module in _coconut.xarray_modules:
         return {_coconut_}fmap(func, _coconut_xarray_to_pandas(obj)).to_xarray()
@@ -4777,6 +4784,13 @@ class Expected(_coconut.collections.namedtuple("Expected", ("result", "error")),
     def and_then(self, func):
         """Maps a T -> Expected[U] over an Expected[T] to produce an Expected[U].
         Implements a monadic bind. Equivalent to fmap ..> .join()."""
+        if self.__class__ is {_coconut_}Expected:{COMMENT.what_fmap_and_join_do_but_much_faster}
+            if self.error is not None:
+                return self
+            result = func(self.result)
+            if not _coconut.isinstance(result, {_coconut_}Expected):
+                raise _coconut.TypeError("Expected.join() requires an Expected[Expected[_]]")
+            return result
         return self.__fmap__(func).join()
     def join(self):
         """Monadic join. Converts Expected[Expected[T]] to Expected[T]."""

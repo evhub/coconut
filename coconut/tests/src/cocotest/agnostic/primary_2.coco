@@ -1859,6 +1859,69 @@ def shared_laziness_test() -> bool:
     return True
 
 
+def lazy_fmap_and_zip_test() -> bool:
+    """Test fmap over what it gives a lazy map for, the lengths and arguments of zips, and Expected.and_then."""
+    called: list = []
+    def noted(x):
+        called.append(x)
+        return x * 2
+    for make_items in (-> (x for x in [1, 2, 3]), -> range(1, 4), -> iter([1, 2, 3])):
+        mapped: Any = make_items() |> fmap$(noted)
+        assert mapped `isinstance` map and called == []
+        assert next(iter(mapped)) == 2 and called == [1]
+        called[:] = []
+    range_map: Any = fmap(noted, range(1, 4), fallback_to_init=True)
+    assert range_map$[-1] == 6 == range_map[2] and len(range_map) == 3 and called == [3, 3]
+    assert range_map |> list == [2, 4, 6] == range_map |> list
+    assert range(5)$[1] == 1 == range(5)$[-4] and range(5)$[1:3] |> list == [1, 2]
+    assert_raises(-> range(5)$[5], IndexError)
+    assert_raises(-> range(5)$["a"], TypeError)  # type: ignore
+    assert fmap(.upper(), "") `typed_eq` "" and fmap(x => x * 2, "ab", fallback_to_init=True) == "aabb"
+    for not_a_kwarg_for in ("ab", range(3), (x for x in [1])):
+        assert_raises(-> fmap(noted, not_a_kwarg_for, other=1), TypeError, err_has="fmap() got unexpected keyword arguments")  # type: ignore
+
+    zip_types: list[Any] = [zip, zip_longest]
+    for zip_type in zip_types:
+        assert len(zip_type()) == 0 and list(zip_type()) == [] and len(zip_type([1])) == 1
+        assert len(zip_type((1, 2), range(3), [3, 4, 5, 6])) == (2 if zip_type is zip else 4)
+        assert_raises(-> len(zip_type([1], iter([2]))), TypeError, err_has="has no len()")
+        assert_raises(-> zip_type([1], other=2), TypeError, err_has="got unexpected keyword arguments")
+        assert not zip_type([1], [2]).strict and pickle_round_trip(zip_type([1], [2])) |> list == [(1, 2)]
+    assert_raises(-> zip_types[1]([1], strict=True), TypeError, err_has="got unexpected keyword arguments")
+    assert zip([1], [2], strict=True).strict and zip([1], [2], strict=True) |> list == [(1, 2)]
+    assert_raises(-> zip([1], [2, 3], strict=True) |> list, ValueError)
+    assert zip([1], [2, 3], strict=False) |> list == [(1, 2)]
+    assert zip([1], [2, 3]) != zip([1], [2, 3], strict=True)
+
+    # and_then gives back exactly what the function returns, and uses what subclasses override
+    class JoinsToSelf(Expected):
+        def join(self) = self
+    class NeverMaps(Expected):
+        def __fmap__(self, func) = self
+    inner, failed = Expected(5), Expected(error=ValueError("failed"))
+    assert Expected(1).and_then(const(inner)) is inner and Expected(1).and_then(const(failed)) is failed
+    assert Expected(None).and_then(x => Expected((x, 1))) == Expected((None, 1))
+    assert failed.and_then(noted) is failed  # type: ignore
+    assert_raises(-> Expected(1).and_then(const(5)), TypeError, err_has="Expected.join() requires an Expected[Expected[_]]")  # type: ignore
+    assert_raises(-> Expected(1).and_then(x => (raise)(KeyError(x))), KeyError)
+    assert JoinsToSelf(1).and_then(const(5)) == JoinsToSelf(5)  # type: ignore
+    assert NeverMaps(inner).and_then(noted) is inner  # type: ignore
+
+    # recursive_generator keeps track of keyword arguments
+    gen_calls: list = []
+    @recursive_generator
+    def noted_gen(*args, **kwargs):
+        gen_calls.append((args, kwargs))
+        yield from (args, kwargs)
+    for _ in range(2):
+        assert noted_gen(1) |> list == [(1,), {}]
+        assert noted_gen(1, a=2) |> list == [(1,), {"a": 2}]
+        assert noted_gen([1]) |> list == [([1],), {}]
+    assert noted_gen(1) is noted_gen(1) is not noted_gen(1, a=2)
+    assert gen_calls == [((1,), {}), ((1,), {"a": 2}), (([1],), {})]
+    return True
+
+
 def trailing_comma_params_test() -> bool:
     """Test that parameters can end in a comma after *args and **kwargs, which Python only allows on 3.6+."""
     def args_fn(x, *args,) = (x, args)
@@ -5456,5 +5519,6 @@ line""", g=-1 if x) = (a, b, c, d, e, f, g)
     assert partial_attrs_test()
     assert data_comparisons_test()
     assert shared_laziness_test()
+    assert lazy_fmap_and_zip_test()
 
     return True
