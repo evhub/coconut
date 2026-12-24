@@ -2875,7 +2875,7 @@ def future_import_fixes(tokens):
         if not (tokens[first].text == "from" and first < last and tokens[first + 1].text == "__future__"):
             continue
         end = line_end(tokens, last)
-        if any(tok.kind in (COMMENT, SEMI) or tok.text == "annotations" for tok in tokens[first:end]):
+        if any(tok.kind == COMMENT or tok.text == "annotations" for tok in tokens[first:end]) or any(tok.kind == SEMI for tok in tokens[first:last]):
             continue
         # the line before it
         before = first - 1
@@ -2930,9 +2930,9 @@ def statement_value_range(tokens):
 
 
 def continuation_fixes(formatter, line_length):
-    """Find the backslash continuations in the tokens of formatter (a Formatter). A backslash inside of brackets, where it does nothing, is removed, as is
-    one right before the value of a statement, along with the line break, if the value fits on the line; any others are
-    replaced with parentheses around the value that they're in, keeping the line breaks."""
+    """Find the backslash continuations in the tokens of formatter (a Formatter). A backslash inside of brackets, where it does
+    nothing, is removed, as is one right before the value of a statement, along with the line break, if the value fits on
+    the line; any others are replaced with parentheses around the value that they're in, keeping the line breaks."""
     tokens = formatter.tokens
     if not any(tok.kind == BACKSLASH for tok in tokens):
         return []
@@ -2974,6 +2974,9 @@ def continuation_fixes(formatter, line_length):
         if not outside:
             continue
         statement_tokens = [tokens[i] for i in statement]
+        # (a semicolon at the end goes after the parentheses)
+        while statement_tokens[-1].kind == SEMI:
+            statement_tokens.pop()
         if LineWrapper.top_level_indices(statement_tokens, lambda tok: tok.kind == SEMI):
             continue
         value = statement_value_range(statement_tokens)
@@ -3171,6 +3174,8 @@ def fix_deprecated_syntax(code, line_length=default_line_length):
     #  does for case data blocks, which are rewritten last, since each fix rewrites a whole block, including any other
     #  fixes in it, and a case data in another one is only rewritten once the other one is)
     formatter = apply_fixes(formatter, suggested_fixes, repeat=True)
+    # (which can add parentheses around more backslashes)
+    formatter = apply_fixes(formatter, lambda formatter: continuation_fixes(formatter, line_length))
     formatter = apply_fixes(formatter, lambda formatter: raw_string_fixes(formatter.tokens))
     formatter = apply_fixes(formatter, lambda formatter: string_concat_fixes(formatter.tokens))
     formatter = apply_fixes(formatter, lambda formatter: case_data_fixes(formatter.tokens), reordered=True, repeat=True)

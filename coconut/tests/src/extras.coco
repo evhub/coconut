@@ -10718,6 +10718,8 @@ def test_formatter() -> bool:
         ("#!/usr/bin/env python\nfrom __future__ import division\nimport os\n", "#!/usr/bin/env python\nimport os\n"),
         ("# a\nfrom __future__ import division\nfrom __future__ import print_function  # b\nfrom __future__ import annotations\n", "# a\nfrom __future__ import division\nfrom __future__ import print_function  # b\nfrom __future__ import annotations\n"),
         ("class A(object):\n    x = u'a' + U\"b\";\nx = 1 ;  # c\ny\n", "class A:\n    x = 'a' + \"b\"\n\n\nx = 1  # c\ny\n"),
+        ("from __future__ import division;\nx = a + \\\n  b ?? 1 == 2;\ny = 1\n", "x = (\n    (a +\n      b ?? 1) == 2\n)\ny = 1\n"),
+        ("x = 1; y = a + \\\n  b ?? 1 == 2\n", "x = 1; y = (a +\n  b ?? 1) == 2\n"),
         ("object = 1\nclass A(object): pass\nclass B(object, C): pass\nx;\n", "object = 1\nclass A(object): pass\nclass B(object, C): pass\nx;\n"),
         #  (dotted names in patterns)
         ("match x:\n    case a.b | [a.c, A(d=a.d)]: pass\n", "match x:\n    case ==a.b | [==a.c, A(d=a.d)]: pass\n"),

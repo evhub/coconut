@@ -7584,6 +7584,13 @@ print("<success>")
             assert os.path.exists(os.path.join(dest_dir, "messy.py"))
             call_coconut([format_dir, "--format-check", "--no-write"])
             call_python(["-m", "coconut.formatter", "--check", messy_file, clean_file, format_dir])
+            # (including some that --strict wouldn't allow otherwise)
+            old_style_file = os.path.join(format_dir, "old_style.coco")
+            with univ_open(old_style_file, "w") as f:
+                f.write("class A(object):\n    f = lambda self, x: \\\n        x ?? 1 == 1;\ny = 1\n")
+            call_coconut([old_style_file, "--strict", "--format", "--force"])
+            with univ_open(old_style_file, "r") as f:
+                assert f.read() == "class A:\n    f = (\n        (self, x) =>\n        (x ?? 1) == 1\n    )\n\n\ny = 1\n"
             # files that don't compile can't be formatted
             broken_file = os.path.join(format_dir, "broken.coco")
             with univ_open(broken_file, "w") as f:
