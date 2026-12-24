@@ -1438,6 +1438,81 @@ def mapped_sections_test() -> bool:
     return True
 
 
+data FmappedPair(left, right)
+@derive_data_methods
+data FmappedOddly(left, right):
+    def __len__(self) -> int = 3
+    def __getitem__(self, i) = "odd"[i]
+data FmappedMake(left, right):
+    @classmethod
+    def _make(cls, iterable) = cls("made", hasattr(iterable, "func"))  # type: ignore
+data FmappedMethod(left, right):
+    def __fmap__(self, func) = (func, self)
+class FmappedSubPair(FmappedPair):
+    pass
+data FmappedStarred(first, *rest)
+
+
+def fmap_types_test() -> bool:
+    """Test that fmap gives the right types and calls the function on the right things in the right order, for the types that it has faster paths for and what's similar to them."""
+    class SubList(list)
+    class SubTuple(tuple)
+    class SubSet(set)
+    class SubDict(dict)
+    sections = (.+1) ..> (.*2)
+    for coll in ([1, 2, 3], (1, 2, 3), {1, 2, 3}, frozenset((1, 2, 3)), SubList([1, 2, 3]), SubTuple([1, 2, 3]), SubSet([1, 2, 3]), collections.deque([1, 2, 3], 5)):
+        for func, results in (((.+1), [2, 3, 4]), (sections, [4, 6, 8]), (x => -x, [-1, -2, -3]), ((,) ..*> const(1), [1] * 3)):
+            mapped = coll |> fmap$(func)
+            assert type(mapped) is type(coll)
+            assert mapped == type(coll)(results), (coll, func, mapped)
+            assert mapped is not coll
+        assert fmap((.+1), type(coll)()) == type(coll)()
+        assert fmap((.+1), coll, fallback_to_init=True, starmap_over_mappings=True) == fmap((.+1), coll)
+        assert_raises(-> fmap((.+"a"), coll), TypeError)
+        assert_raises(-> fmap((.+1), coll, other=True), TypeError, err_has="fmap() got unexpected keyword arguments")  # type: ignore
+    assert fmap((.//2), {2, 3}) == {1}
+    assert_raises(-> fmap(x => [x], {1}), TypeError)
+    assert fmap(divmod$(?, 2), [3]) == [(1, 1)]
+
+    for dict_type in (dict, SubDict, collections.OrderedDict):
+        assert fmap((def ((k, v)) -> (v, k)), dict_type([(1, 2), (3, 4)])) == dict_type([(2, 1), (4, 3)])
+        assert fmap((k, v) => (v, k), dict_type([(1, 2)]), starmap_over_mappings=True) == dict_type([(2, 1)])
+        assert fmap((.[::-1]), dict_type([(1, 2)])) |> type is dict_type
+        assert_raises(-> fmap((k, v) => (v, k), dict_type([(1, 2)])), TypeError)
+        assert_raises(-> fmap(const(1), dict_type([(1, 2)])), TypeError)
+    assert fmap((.[::-1]) ..> tuple, {1: 2}) == {2: 1}
+
+    # the function is called on each item in order, stopping at the first error
+    for coll_type in (list, tuple, FmappedPair._make):
+        called: list = []
+        copyclosure def fail_at_2(x):
+            called.append(x)
+            if x == 2:
+                raise ValueError("got 2")
+            return x
+        assert_raises(-> fmap(fail_at_2, coll_type([2, 1])), ValueError, err_has="got 2")
+        assert called == [2]
+        assert fmap(fail_at_2, coll_type([3, 1])) == coll_type([3, 1])
+        assert called == [2, 3, 1]
+
+    assert fmap((.+1), FmappedPair(1, 2)) == FmappedPair(2, 3)
+    assert fmap(sections, FmappedPair(1, 2)) == FmappedPair(4, 6)
+    assert fmap((.+1), FmappedSubPair(1, 2)) |> type is FmappedSubPair
+    assert_raises(-> fmap((.+"a"), FmappedPair(1, 2)), TypeError)
+    assert_raises(-> fmap((.+1), FmappedPair(1, 2), other=1), TypeError)  # type: ignore
+    # data types that iterate over something else still have their fields mapped over
+    odd = fmap((.+1), FmappedOddly(1, 2))
+    assert odd `isinstance` FmappedOddly and (odd.left, odd.right) == (2, 3)
+    # and their own _make and __fmap__ are used, which get what they always have
+    made = fmap((.+1), FmappedMake(1, 2))
+    assert (made.left, made.right) == ("made", True)
+    assert fmap(len, FmappedMethod(1, 2)) == (len, FmappedMethod(1, 2))
+    assert fmap((.+1), FmappedStarred(1, 2, 3)) == FmappedStarred(2, 3, 4)
+    Named = collections.namedtuple(py_str("Named"), "a b")
+    assert fmap((.+1), Named(1, 2)) == Named(2, 3)
+    return True
+
+
 def trailing_comma_params_test() -> bool:
     """Test that parameters can end in a comma after *args and **kwargs, which Python only allows on 3.6+."""
     def args_fn(x, *args,) = (x, args)
@@ -5028,5 +5103,6 @@ line""", g=-1 if x) = (a, b, c, d, e, f, g)
     assert trailing_comma_params_test()
     assert one_arg_partials_test()
     assert mapped_sections_test()
+    assert fmap_types_test()
 
     return True

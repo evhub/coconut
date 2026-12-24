@@ -4454,6 +4454,11 @@ def fmap(func, obj, **kwargs):
         else:
             if result is not _coconut.NotImplemented:
                 return result
+    obj_type = _coconut_type(obj)
+    if obj_type is _coconut.list or obj_type is _coconut.tuple or obj_type is _coconut.set or obj_type is _coconut.frozenset:{COMMENT.what_everything_below_does_for_these_but_much_faster}
+        return obj_type(_coconut_map_iter(func, obj))
+    if obj_type is _coconut.dict:
+        return obj_type(_coconut.itertools.starmap(func, obj.items()) if starmap_over_mappings else _coconut_map_iter(func, obj.items()))
     obj_module = _coconut_get_base_module(obj)
     if obj_module in _coconut.xarray_modules:
         return {_coconut_}fmap(func, _coconut_xarray_to_pandas(obj)).to_xarray()
@@ -4487,7 +4492,13 @@ def fmap(func, obj, **kwargs):
         if _coconut.isinstance(obj, _coconut.mappings_from_dicts):{COMMENT.counters_would_count_the_items_rather_than_take_them_as_key_value_pairs_and_the_others_only_take_mappings}
             return obj.__class__(_coconut_py_dict(mapped_obj))
     else:
-        mapped_obj = _coconut_map(func, _coconut.tuple.__iter__(obj) if _coconut.isinstance(obj, _coconut.tuple) and _coconut_type(obj) is not _coconut.tuple else obj){COMMENT.the_fields_of_data_types_and_namedtuples_since_they_get_put_back_together_from_them_even_if_they_iterate_over_something_else}
+        if _coconut.isinstance(obj, _coconut.tuple):{COMMENT.the_fields_of_data_types_and_namedtuples_since_they_get_put_back_together_from_them_even_if_they_iterate_over_something_else}
+            fields = _coconut.tuple.__iter__(obj)
+            if _coconut.getattr(_coconut.getattr(obj.__class__, "_make", None), "__func__", None) is _coconut.data_fields_make:{COMMENT.a__make_that_the_user_defined_could_see_what_it_gets}
+                return obj.__class__._make(_coconut_map_iter(func, fields))
+            mapped_obj = _coconut_map(func, fields)
+        else:
+            mapped_obj = _coconut_map(func, obj)
         if _coconut.isinstance(obj, _coconut.collections.deque):{COMMENT.deques_keep_their_maxlen}
             return obj.__class__(mapped_obj, obj.maxlen)
         if not _coconut.isinstance(obj, _coconut.fmappables):
