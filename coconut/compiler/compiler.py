@@ -1754,6 +1754,10 @@ class Compiler(Grammar, CompilerSettings):
         cls.augassign_stmt <<= attach(cls.augassign_stmt_ref, cls.method("augassign_stmt_handle"))
         cls.kwd_augassign <<= attach(cls.kwd_augassign_ref, cls.method("kwd_augassign_handle"))
         cls.destructuring_stmt <<= attach(cls.destructuring_stmt_ref, cls.method("destructuring_stmt_handle"))
+        cls.block_stmts <<= attach(cls.block_stmts_ref, cls.method("block_stmts_handle"))
+        cls.block_where_stmts <<= attach(cls.block_where_stmts_ref, cls.method("block_stmts_handle"), ignore_no_tokens=True)
+        cls.match_expr_block_stmts <<= attach(cls.match_expr_block_stmts_ref, cls.method("block_stmts_handle"), ignore_no_tokens=True)
+        cls.math_funcdef_stmts <<= attach(cls.math_funcdef_stmts_ref, cls.method("block_stmts_handle"), ignore_no_tokens=True)
         cls.full_match <<= attach(cls.full_match_ref, cls.method("full_match_handle"))
         cls.name_match_funcdef <<= attach(cls.name_match_funcdef_ref, cls.method("name_match_funcdef_handle"))
         # (both parameters of an infix pattern-matching function are matched together, as one whole pattern)
@@ -2557,12 +2561,22 @@ class Compiler(Grammar, CompilerSettings):
             line = line.lstrip(openindent + closeindent + " \t")
             # (deferred function definitions are expanded later, so they can't be marked)
             return line and not line.startswith(funcwrapper) and not (has_line_spans and self.line_span_marker_regex.search(line))
-        return "\n".join(line + marker if needs_marker(line) else line for line in code.split("\n"))
+        return "\n".join(self.mark_line(line, marker) if needs_marker(line) else line for line in code.split("\n"))
+
+    def mark_line(self, line, marker):
+        """Add the given line number marker to the given line (and to the lines that it's split into at each non_syntactic_newline)."""
+        # (what's looking for the indentation at the end of a line doesn't look before comments and markers on the same line)
+        line, trailing_indent = split_trailing_indent(line, handle_comments=False)
+        return line.replace(non_syntactic_newline, marker + non_syntactic_newline) + marker + trailing_indent
 
     def last_ln_in(self, code, start_ln, code_lines_only=False):
-        """Get the last line number in the given compiled code that starts at start_ln (including inside of deferred functions)
+        """Get the last line number in the given compiled code that starts at start_ln (including inside of deferred code)
         (or, if code_lines_only, the last line number of a line with code on it, rather than of e.g. a blank line or comment after it)."""
-        code = self.with_raw_funcdefs(code)
+        # (what's deferred, which includes where blocks, can have more in it that's deferred)
+        prev_code = None
+        while code != prev_code and (funcwrapper in code or early_passthrough_wrapper in code):
+            prev_code = code
+            code = self.base_passthrough_repl(self.with_raw_funcdefs(code), wrap_char=early_passthrough_wrapper)
         if not code_lines_only:
             return max([start_ln] + [int(ln) for ln in self.ln_number_regex.findall(code)])
         last_ln = start_ln
@@ -2580,30 +2594,39 @@ class Compiler(Grammar, CompilerSettings):
                 return int(ln_match.group(1))
         return None
 
-    def mark_first_line_with_ln(self, code, ln):
-        """Give the first line of the given generated code the given line number.
-
-        Needed for code whose first line wouldn't otherwise have the right line number,
-        e.g. because the newline before it was suppressed or because it was reordered."""
-        first_line, sep, rest = code.partition("\n")
-        if split_leading_trailing_indent(first_line)[1].startswith(funcwrapper):
-            # deferred function definitions are expanded later, so we can't add to their line,
-            #  but marking the line before (which ends up blank) sets the line number for them
-            return self.wrap_line_number(ln - 1) + "\n" + code
-        return first_line + self.wrap_line_number(ln) + sep + rest
-
-    def mark_start_with_ln(self, code, ln):
+    def mark_start_with_ln(self, code, ln, marker=None):
         """Give the lines of the given code up to the first one that has a line number, including the lines that one is split into at
-        each non_syntactic_newline, the given line number."""
-        marker = self.wrap_line_number(ln)
+        each non_syntactic_newline, the given line number (or the given marker of it).
+
+        Needed for code whose first lines wouldn't otherwise have the right line number,
+        e.g. because the newline before it was suppressed or because it was reordered."""
+        if marker is None:
+            marker = self.wrap_line_number(ln)
         lines = code.split("\n")
         for i, line in enumerate(lines):
-            if line.strip(openindent + closeindent + default_whitespace_chars):
-                has_ln = lnwrapper in line
-                lines[i] = line.replace(non_syntactic_newline, marker + non_syntactic_newline) + ("" if has_ln else marker)
-                if has_ln:
+            stripped = line.strip(openindent + closeindent + default_whitespace_chars)
+            if stripped.startswith(funcwrapper):
+                # (deferred function definitions are expanded later, so we can't add to their line,
+                #  but marking the line before, which ends up blank, sets the line number for them)
+                lines[i] = self.wrap_line_number(ln - 1) + "\n" + line
+                break
+            elif stripped:
+                if lnwrapper in line:
+                    lines[i] = line.replace(non_syntactic_newline, marker + non_syntactic_newline)
                     break
+                lines[i] = self.mark_line(line, marker)
         return "\n".join(lines)
+
+    def mark_code_before_line(self, code_to_add, line):
+        """Give the lines of the given code that's being added before the given line, which it's a part of, that line's line number."""
+        ln_match = self.ln_number_regex.search(line)
+        if ln_match is not None:
+            return self.mark_start_with_ln(code_to_add, int(ln_match.group(1)), marker=ln_match.group())
+        # (a line without a line number gets the one after the last one before it, so if the code has one, there has to be another after it)
+        lns = [int(ln) for ln in self.ln_number_regex.findall(code_to_add)]
+        if lns:
+            return self.mark_start_with_ln(code_to_add, max(lns)) + "\n" + self.wrap_line_number(max(lns) - 1)
+        return code_to_add
 
     def apply_procs(self, procs, inputstring, log=True, **kwargs):
         """Apply processors to inputstring."""
@@ -4162,7 +4185,7 @@ class Compiler(Grammar, CompilerSettings):
                             # add any skips from where we're fast-forwarding (except don't include c since we handle that below)
                             for j in range(i + 1, str_match.end()):
                                 if inputstring[j] == "\n":
-                                    skips = addskip(skips, self.adjust(lineno(j, inputstring)))
+                                    skips = addskip(skips, self.adjust(lineno(j, inputstring)) + 1)
                             i = str_match.end() - 1
                         elif hold["paren_level"] < 0:
                             hold["paren_level"] += paren_change(c)
@@ -4249,7 +4272,17 @@ class Compiler(Grammar, CompilerSettings):
                             contents = self.str_hold_contents(hold)
                             if not contents.endswith("\n") or count_end(contents[:-1], "\\") % 2 != 1:
                                 raise self.make_err(CoconutSyntaxError, "linebreak in non-multi-line string", inputstring, i, reformat=False)
-                        skips = addskip(skips, self.adjust(lineno(i, inputstring)))
+                        # (the line break gets compiled to one, after which comes the next line, unless it's in an f string expr,
+                        #  in which case what's on the next line gets compiled to part of the last line that isn't skipped)
+                        skip = self.adjust(lineno(i, inputstring))
+                        if hold.get("in_expr", False):
+                            skip += 1
+                        else:
+                            for prev_skip in reversed(skips):
+                                if prev_skip != skip:
+                                    break
+                                skip -= 1
+                        skips = addskip(skips, skip)
 
             elif found is not None:
 
@@ -6378,13 +6411,7 @@ else:
             if async_gen_returns_value:
                 decorators += "@_coconut_returning_async_gen\n"
             if force_gen:
-                func_code += "\n" + handle_indentation(
-                    """
-if False:
-    yield
-                    """,
-                    extra_indent=1,
-                )
+                func_code += "\n" + self.never_run_yield_after(func_code)
 
         # handle normal functions
         else:
@@ -6790,8 +6817,10 @@ if False:
             func_names = self.get_code_names(func_code)
             params_preamble = "".join(name + " = " + value + "\n" for name, value in params_preamble if name in func_names)
         if params_preamble:
-            if lnwrapper in def_stmt:
-                params_preamble = self.mark_lines_with_ln(params_preamble, self.last_ln_in(def_stmt, 0))
+            # (a definition with a type comment has its line number after that, which is at the start of its body)
+            def_ln = self.last_ln_in(def_stmt, 0) or self.first_ln_in([func_code])
+            if def_ln:
+                params_preamble = self.mark_lines_with_ln(params_preamble, def_ln)
             func_code = self.add_to_start_of_def(func_code, params_preamble)
 
         # handle dotted function definition
@@ -6858,6 +6887,10 @@ if True:
                 def_code = self.back_to_last_line_number(def_code, original, loc)
             out.append(def_code)
 
+        if match_defaults_code and not is_stmt_lambda:
+            # (what's before it has the line number of the function's first line, so it would get the one after it)
+            out = [self.mark_start_with_ln("".join(out), lineno(loc, original))]
+
         # handle copyclosure functions and type_code
         if copyclosure:
             vars_var = self.get_temp_var("func_vars", loc)
@@ -6905,7 +6938,7 @@ else:
             out = [
                 self.back_to_last_line_number(
                     self.mark_lines_with_ln(before_code, def_ln)
-                    + self.mark_first_line_with_ln(code if type_code is None else type_code, def_ln)
+                    + self.mark_start_with_ln(code if type_code is None else type_code, def_ln)
                     + self.mark_lines_with_ln(
                         after_code.format(
                             func_name=func_name,
@@ -6938,7 +6971,7 @@ else:
             ).split("{code}")
             out = [
                 self.mark_lines_with_ln(before_code.format(type_code=type_code), def_ln)
-                + self.mark_first_line_with_ln("".join(out), def_ln)
+                + self.mark_start_with_ln("".join(out), def_ln)
                 + after_code,
             ]
         if type_checks_code:
@@ -7190,6 +7223,7 @@ if TYPE_CHECKING:
                         if put_code_to_add_before_in is not None:
                             put_code_to_add_before_in[name] = code_to_add
                         elif add_code_at_start:
+                            code_to_add = self.mark_code_before_line(code_to_add, line + aft_ind)
                             out.insert(num_at_start, code_to_add + "\n")
                             num_at_start += 1
                             stmt_starts = {stmt_depth: (stmt_i, stmt_start + 1) for stmt_depth, (stmt_i, stmt_start) in stmt_starts.items()}
@@ -7200,10 +7234,11 @@ if TYPE_CHECKING:
                                 code_to_add = self.mark_lines_with_ln(code_to_add, clause_ln)
                                 # (so that the start of the statement doesn't get the line number after the clause's)
                                 if self.ln_number_regex.search(out[stmt_start]) is None:
-                                    out[stmt_start] = self.mark_first_line_with_ln(out[stmt_start], self.first_ln_in(raw_lines[stmt_i:]))
+                                    out[stmt_start] = self.mark_start_with_ln(out[stmt_start], self.first_ln_in(raw_lines[stmt_i:]))
                             out.insert(stmt_start, code_to_add + "\n")
                             stmt_starts[depth] = (stmt_i, stmt_start + 1)
                         else:
+                            code_to_add = self.mark_code_before_line(code_to_add, line + aft_ind)
                             out += [bef_ind, code_to_add, "\n"]
                             bef_ind = ""
 
@@ -9789,7 +9824,7 @@ if not TYPE_CHECKING:
             elif "stmt" in item:
                 item_loc, stmt = item
                 # (the statements get reordered, so the first line of each needs its line number)
-                shared_stmts.append(self.mark_first_line_with_ln(stmt, lineno(int(item_loc), original)))
+                shared_stmts.append(self.mark_start_with_ln(stmt, lineno(int(item_loc), original)))
             else:
                 raise CoconutInternalException("invalid case data body item", item)
         if not variants:
@@ -9918,7 +9953,7 @@ if not TYPE_CHECKING:
                 body_loc = int(stmts_loc)
                 self.check_union_attrs_not_defined(original, body_loc, self.with_raw_funcdefs("".join(stmts)), "its 'with:' block")
                 # (the with: block goes before the variants, so its first line needs its line number)
-                shared_stmts.append(self.mark_first_line_with_ln("".join(stmts), lineno(body_loc, original)))
+                shared_stmts.append(self.mark_start_with_ln("".join(stmts), lineno(body_loc, original)))
             elif "case" in item:
                 raise CoconutDeferredSyntaxError(
                     "the variants of a union are written as 'data <name>(<fields>)', not 'case <name>(<fields>)'",
@@ -10001,7 +10036,7 @@ if not TYPE_CHECKING:
         #  so make sure the first line of each piece has the right line number
         def with_ln(code, item_loc):
             """Mark the first line of code with the line number of item_loc."""
-            return self.mark_first_line_with_ln(code, lineno(item_loc, original))
+            return self.mark_start_with_ln(code, lineno(item_loc, original))
 
         # handle type parameters (type params on >= 3.12 and type var assignments on < 3.12), which the variants of the outermost
         #  union, including the variants of the unions in it, share
@@ -12006,11 +12041,11 @@ __slots__ = ()
             stmts_loc, body = stmts
             out += [all_extra_stmts]
             # the newline before the body is suppressed, so its first line needs its line number
-            rest = self.mark_first_line_with_ln("".join(body), lineno(int(stmts_loc), original))
+            rest = self.mark_start_with_ln("".join(body), lineno(int(stmts_loc), original))
         elif "complex" in stmts and len(stmts) == 3:
             docstring, stmts_loc, body = stmts
             out += [docstring, all_extra_stmts]
-            rest = self.mark_first_line_with_ln("".join(body), lineno(int(stmts_loc), original))
+            rest = self.mark_start_with_ln("".join(body), lineno(int(stmts_loc), original))
         elif "empty" in stmts and len(stmts) == 1:
             out += [all_extra_stmts.rstrip(), stmts[0]]
         else:
@@ -13021,6 +13056,20 @@ if TYPE_CHECKING:
             value += ", " + match_to_kwargs_var
         return self.pattern_error(original, loc, value, check_var, function_match_error_var, is_def=True)
 
+    def block_stmts_handle(self, original, loc, tokens):
+        """Put back the lines with just comments or nothing on them that an indented block starts with, since they go with the
+        newline after its header, which the grammar leaves out (so that they keep their comments, and what comes after them
+        its line number)."""
+        ln = first_ln = lineno(loc, original)
+        line_start = original.rfind("\n", 0, loc) + 1
+        while line_start:
+            prev_line_start = original.rfind("\n", 0, line_start - 1) + 1
+            if original[prev_line_start:line_start].strip().partition("#")[0]:
+                break
+            line_start = prev_line_start
+            first_ln -= 1
+        return "".join([self.wrap_line_number(blank_ln) + "\n" for blank_ln in range(first_ln, ln)] + list(tokens))
+
     def full_match_handle(self, original, loc, tokens):
         """Process match blocks (or destructuring statements, whose stmts are None)."""
         else_suite = None
@@ -13692,7 +13741,8 @@ if TYPE_CHECKING:
                 before_indent, body = body.split(openindent, 1)
                 body, after_dedent = body.rsplit(closeindent, 1)
                 internal_assert(not before_indent.strip(), "invalid case def body", case_toks)
-                body = before_indent + body + after_dedent
+                # (a body that starts with comments already has a line for each of them; see block_stmts_handle)
+                body = ("" if body.startswith(lnwrapper) else before_indent) + body + after_dedent
                 case_bodies.append(body)
                 # the code that checks the case's patterns gets the case's line number
                 before_body, after_body = (
@@ -14838,7 +14888,7 @@ if TYPE_CHECKING:
 
             funcdef_code = self.decoratable_funcdef_stmt_handle(original, loc, [decorators, funcdef], is_async, is_stmt_lambda=True)
             if defined_in_class and type_checking_lambda is None and self.can_define_lambda_outside_class(original, funcdef, params, typedef):
-                outside_def = "if TYPE_CHECKING:" + self.wrap_line_number(lineno(loc, original) - 1) + "\n" + openindent + funcdef_code + closeindent
+                outside_def = self.mark_start_with_ln("if TYPE_CHECKING:\n" + openindent + funcdef_code + closeindent, lineno(loc, original))
                 self.parsing_context["class"][-1].setdefault("outside_lambdas", OrderedDict())[name] = (
                     # (as code to add before, so that the function's name in it doesn't add the code for the function again)
                     self.add_code_before_marker_with_replacement("", outside_def, add_spaces=False, ignore_names=(name,))
@@ -14858,7 +14908,7 @@ if TYPE_CHECKING:
                             if_type_checking.format("_coconut.typing.cast(_coconut.typing.Any, None)").rstrip("\n"),
                             add_spaces=False,
                             ignore_names=(name,),
-                        ) + "\n",
+                        ) + self.wrap_line_number(lineno(loc, original)) + "\n",
                         frozenset(),
                     )
                     funcdef_code = "if not TYPE_CHECKING:\n" + openindent + funcdef_code + closeindent
@@ -17925,19 +17975,24 @@ async with {iter_item} as {temp_var}:
             suggestion=(first, first + sep) if "\n" not in first else None,
         )
 
+    def never_run_yield_after(self, func_code):
+        """Get what to add after the last line of the given function to make it a generator: a yield that never runs."""
+        # (Python does run the if, so it can't have the line number of whatever comes after the function, but that does need to
+        #  come after the function's last line number)
+        ln_marker = self.wrap_line_number(self.last_ln_in(func_code, 1, code_lines_only=True))
+        return "".join([
+            openindent, "if False:", ln_marker, "\n",
+            openindent, "yield", ln_marker, "\n",
+            self.wrap_line_number(self.last_ln_in(func_code, 1)), "\n",
+            closeindent * 2,
+        ])
+
     def keyword_funcdef_handle(self, tokens):
         """Process function definitions with keywords in front."""
         keywords, funcdef = tokens
         for kwd in keywords:
             if kwd == "yield":
-                funcdef += handle_indentation(
-                    """
-if False:
-    yield
-                    """,
-                    add_newline=True,
-                    extra_indent=1,
-                )
+                funcdef += self.never_run_yield_after(funcdef)
             else:
                 # new keywords here must be replicated in def_regex and addpattern_def_regex and handled in proc_funcdef
                 internal_assert(kwd in ("addpattern", "copyclosure", "recursive"), "unknown deferred funcdef keyword", kwd)

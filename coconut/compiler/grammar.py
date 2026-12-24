@@ -3197,9 +3197,11 @@ class Grammar(object):
 
         else_stmt = condense(keyword("else") - suite)
         # (with no line numbers in between, the code that comes before the body of a full_suite or func_suite
-        #  gets the line number of the line it starts on, as it should; other newline.suppress()s need their
-        #  handlers to add the right line numbers to whatever comes after them, as noted below)
-        full_suite = colon.suppress() - Group((newline.suppress() - indent.suppress() - OneOrMore(stmt) - dedent.suppress()) | simple_stmt)
+        #  gets the line number of the line it starts on, as it should, and block_stmts_handle gives the start of the body its own;
+        #  other newline.suppress()s need their handlers to add the right line numbers to whatever comes after them, as noted below)
+        block_stmts = Forward()
+        block_stmts_ref = OneOrMore(stmt)
+        full_suite = colon.suppress() - Group((newline.suppress() - indent.suppress() - block_stmts - dedent.suppress()) | simple_stmt)
         full_match = Forward()
         full_match_ref = (
             keyword("match").suppress()
@@ -3524,7 +3526,7 @@ class Grammar(object):
                 - indent.suppress()
                 - Optional(docstring)
                 # (a function with only a docstring just matches its arguments)
-                - (attach(condense(OneOrMore(stmt)), make_suite_handle) | fixto(FollowedBy(dedent), "\n" + openindent + "pass\n" + closeindent))
+                - (attach(condense(block_stmts), make_suite_handle) | fixto(FollowedBy(dedent), "\n" + openindent + "pass\n" + closeindent))
                 - dedent.suppress()
             )
             | attach(simple_stmt, make_suite_handle)
@@ -3560,6 +3562,8 @@ class Grammar(object):
         block_where_item = Forward()
         block_where_item_ref = Group(assignlist) + FollowedBy(equals + keyword("where") + colon)
         block_where_result = condense(new_testlist_star_expr + newline)
+        block_where_stmts = Forward()
+        block_where_stmts_ref = ZeroOrMore(~(stmt + dedent) + stmt)
         block_where_stmt = Forward()
         # (where_stmt_handle gives the main statement its line number)
         block_where_stmt_ref = (
@@ -3569,7 +3573,7 @@ class Grammar(object):
             + colon.suppress()
             - newline.suppress()
             - indent.suppress()
-            - Group(ZeroOrMore(~(stmt + dedent) + stmt))
+            - Group(block_where_stmts)
             - (
                 block_where_result
                 | invalid_syntax(stmt, "block where expected expression as last statement")
@@ -3607,11 +3611,13 @@ class Grammar(object):
         )
         # (match_case_tokens gives the code for each case its line number)
         # (match expressions must come first, since they'd otherwise be parsed as match statements or as the name match)
+        match_expr_block_stmts = Forward()
+        match_expr_block_stmts_ref = ZeroOrMore(~final_match_expr_shape + ~(stmt + dedent) + stmt)
         match_expr_body = (
             labeled_group(
                 newline.suppress()
                 - indent.suppress()
-                - Group(ZeroOrMore(~final_match_expr_shape + ~(stmt + dedent) + stmt))
+                - Group(match_expr_block_stmts)
                 - (
                     FollowedBy(final_match_expr_shape) + nested_match_expr
                     | match_expr_result
@@ -3641,7 +3647,7 @@ class Grammar(object):
             + colon.suppress()
             + newline.suppress()
             + indent.suppress()
-            - OneOrMore(stmt)
+            - block_stmts
             - dedent.suppress()
         )
         match_expr_tokens <<= (
@@ -3689,8 +3695,10 @@ class Grammar(object):
         implicit_return_suite = attach(return_match_expr | implicit_return_stmt, make_suite_handle)
 
         # the indented body of def f(...) = <body>, which ends with what it returns: an expression, or a match expression
+        math_funcdef_stmts = Forward()
+        math_funcdef_stmts_ref = ZeroOrMore(~(implicit_return_stmt + dedent) + ~final_match_expr_shape + stmt)
         math_funcdef_body = condense(
-            ZeroOrMore(~(implicit_return_stmt + dedent) + ~final_match_expr_shape + stmt)
+            math_funcdef_stmts
             - (FollowedBy(final_match_expr_shape) + return_match_expr | implicit_return_stmt)
         )
         math_funcdef_suite = (
@@ -3735,7 +3743,7 @@ class Grammar(object):
                 + (
                     newline.suppress()
                     + indent.suppress()
-                    + attach(condense(OneOrMore(stmt)), make_suite_handle)
+                    + attach(condense(block_stmts), make_suite_handle)
                     + dedent.suppress()
                     | attach(simple_stmt, make_suite_handle)
                 )
