@@ -134,6 +134,12 @@ def test_setup_none() -> bool:
     assert_raises((def -> raise CoconutException("derp").syntax_err()), SyntaxError)
     assert coconut_eval("x -> x + 1")(2) == 3
     assert coconut_eval("addpattern")
+    # (expressions that compile to more than one statement should work, and names in globals and locals aren't undefined)
+    with collect_warnings() as collected:
+        assert coconut_eval("(a, b) matches (int(), str())", {"a": 1}, {"b": "x"}) is True
+        assert coconut_eval("(a, b) |> map$(def (x) -> y = x + 1; y) |> list", {"a": 1, "b": 2}) == [2, 3]
+        coconut_exec("a = b |> (.+1)", {"b": 1})
+    assert not collected, collected
     exec_vars: dict = {}
     coconut_exec("def f(x) = x", exec_vars)
     assert exec_vars["f"](10) == 10

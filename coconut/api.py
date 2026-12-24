@@ -36,7 +36,7 @@ from coconut.terminal import logger
 from coconut.exceptions import CoconutException
 from coconut.command.command import Command
 from coconut.command.cli import cli_version
-from coconut.command.util import proc_run_args
+from coconut.command.util import proc_run_args, compile_exec_and_eval
 # (the compiler is only imported once it's needed, so that running compiled code doesn't have to import it)
 from coconut.constants import (
     PY34,
@@ -181,17 +181,33 @@ def coconut_base_exec(exec_func, mode, expression, globals=None, locals=None, st
     """Compile and evaluate Coconut code."""
     command = get_state(state)
     if command.comp is None:
-        setup()
+        command.setup()
     command.check_runner(set_sys_vars=False)
     if globals is None:
         globals = {}
     command.runner.update_vars(globals)
-    compiled_python = parse(expression, mode, state, **kwargs)
+    # (so that it doesn't warn about the names in globals and locals being undefined)
+    names = dict(globals)
+    names.update(locals or {})
+    command.comp.interpreter_names = names
+    if kwargs.get("keep_internal_state") is None:
+        kwargs["keep_internal_state"] = bool(state)
+    try:
+        compiled_python = parse(expression, mode, command, **kwargs)
+    finally:
+        command.comp.interpreter_names = None
     return exec_func(compiled_python, globals, locals)
 
 
+def eval_compiled(compiled_python, globals, locals):
+    """Evaluate a compiled Coconut expression."""
+    exec_code, eval_code = compile_exec_and_eval(compiled_python)
+    _coconut_exec(exec_code, globals, locals)
+    return eval(eval_code, globals, locals)
+
+
 coconut_exec = partial(coconut_base_exec, _coconut_exec, "sys")
-coconut_eval = partial(coconut_base_exec, eval, "eval")
+coconut_eval = partial(coconut_base_exec, eval_compiled, "eval")
 
 
 # -----------------------------------------------------------------------------------------------------------------------

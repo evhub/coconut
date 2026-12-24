@@ -286,16 +286,25 @@ def display_value(value):
         logger.print(repr(value))
 
 
+def compile_exec_and_eval(code, filename=None):
+    """Compile the given code to code to execute and then code to evaluate for the value of the expression at the end of it, which is
+    None if there isn't one. (An expression in Coconut can compile to statements that define what an expression after them uses.)"""
+    if filename is None:
+        filename = py_str("<string>")
+    tree = compile(code, filename, "exec", ast.PyCF_ONLY_AST)
+    last_expr = tree.body.pop() if tree.body and isinstance(tree.body[-1], ast.Expr) else None
+    exec_code = compile(tree, filename, "exec")
+    eval_code = None if last_expr is None else compile(ast.Expression(last_expr.value), filename, "eval")
+    return exec_code, eval_code
+
+
 def interpret(code, in_vars, filename=None, ignore_warnings=False):
     """Execute the given code, displaying and returning the value of the expression at the end of it, if there is one
     (and ignoring the warnings Python's compiler gives for the code, if ignore_warnings)."""
-    filename = py_str("<string>") if filename is None else register_code(code, filename)
+    if filename is not None:
+        filename = register_code(code, filename)
     with ignoring_compile_warnings(ignore_warnings):
-        # (an expression in Coconut can compile to statements that define what an expression after them uses)
-        tree = compile(code, filename, "exec", ast.PyCF_ONLY_AST)
-        last_expr = tree.body.pop() if tree.body and isinstance(tree.body[-1], ast.Expr) else None
-        exec_code = compile(tree, filename, "exec")
-        eval_code = None if last_expr is None else compile(ast.Expression(last_expr.value), filename, "eval")
+        exec_code, eval_code = compile_exec_and_eval(code, filename)
     _coconut_exec(exec_code, in_vars)
     if eval_code is not None:
         result = eval(eval_code, in_vars)
