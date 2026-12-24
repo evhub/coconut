@@ -227,6 +227,7 @@ class Command(object):
     mypy_args = None  # corresponds to --mypy flag
     pyright = False  # corresponds to --pyright flag
     argv_args = None  # corresponds to --argv flag
+    source_arg = ""  # the source file or directory that was passed, which is sys.argv[0] in what --run runs, as in Python
     stack_size = 0  # corresponds to --stack-size flag
     use_cache = USE_CACHE  # corresponds to --no-cache flag
     use_pyright_cache = True  # same as use_cache, but for --pyright, whose cache doesn't depend on which parser is used
@@ -274,8 +275,9 @@ class Command(object):
                 args.append("--run")
             dest = None
             if source is not None:
-                source = fixpath(source)
+                # (not fixpath(source), since the program should see the path that it was run with)
                 args.append(source)
+                source = fixpath(source)
                 if default_use_cache_dir:
                     if os.path.isfile(source):
                         dest = os.path.join(os.path.dirname(source), coconut_cache_dir)
@@ -575,6 +577,7 @@ class Command(object):
 
             # apply the project's [tool.coconut] configuration, if any
             if args.source is not None:
+                self.source_arg = args.source
                 self.apply_project_config(args)
 
             # process general compiler args
@@ -1106,7 +1109,7 @@ class Command(object):
             if self.display:
                 logger.print(foundhash)
             if run:
-                self.execute_file(destpath, argv_source_path=codepath)
+                self.execute_file(destpath)
             if callback is not None:
                 callback(destpath)
 
@@ -1127,7 +1130,7 @@ class Command(object):
                         #  just as they would if the compiled file had been written
                         self.execute(compiled, path=codepath, allow_show=False, filename="<compiled from " + os.path.abspath(codepath) + ">", source_path=os.path.abspath(codepath))
                     else:
-                        self.execute_file(destpath, argv_source_path=codepath)
+                        self.execute_file(destpath)
                 if callback is not None:
                     callback(destpath)
 
@@ -1576,7 +1579,7 @@ class Command(object):
         If register_errors, an error in the code (that doesn't exit) still makes Coconut's exit code 1.
         The Coconut source the code was compiled from (or the path to it), if given with a filename,
         lets tracebacks show the Coconut source that each line of the code came from."""
-        self.check_runner()
+        self.check_runner(argv_source_path="" if path is None else self.source_arg)
         if compiled is not None:
 
             if filename is not None and (source is not None or source_path is not None):
@@ -1630,11 +1633,11 @@ class Command(object):
         }))
         self.register_exit_code(run_cmd(run_args, raise_errs=False, env=env))
 
-    def execute_file(self, destpath, **kwargs):
+    def execute_file(self, destpath):
         """Execute compiled file."""
-        self.check_runner(**kwargs)
+        self.check_runner(argv_source_path=self.source_arg)
         self.set_script_dir(destpath)
-        self.runner.run_file(destpath)
+        self.runner.run_file(destpath, argv0=self.source_arg)
 
     def check_runner(self, set_sys_vars=True, argv_source_path=""):
         """Make sure there is a runner."""

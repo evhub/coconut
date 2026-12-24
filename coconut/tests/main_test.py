@@ -9274,7 +9274,7 @@ import app_pkg.sub.mod as sub_mod
 from importlib.resources import read_text
 for mod in app_mod, app_pkg, sub_mod:
     assert os.path.isfile(os.path.splitext(mod.__file__)[0] + ".coco"), mod.__file__
-print(sub_mod.data, read_text("app_pkg.sub", "data.txt"), app_mod.x, os.path.relpath(__file__), sys.argv[1:])
+print(sub_mod.data, read_text("app_pkg.sub", "data.txt"), app_mod.x, os.path.relpath(__file__), sys.argv)
 """,
                 "app/app_mod.coco": "x = 1 |> (.+1)\n",
                 "app/app_pkg/__init__.coco": "x = 1\n",
@@ -9300,7 +9300,7 @@ print(sub_mod.data, read_text("app_pkg.sub", "data.txt"), app_mod.x, os.path.rel
                         if path.endswith(".py")
                     )
 
-                def run(expected="data data 2 main.py ['1']", args=("main.coco", "1")):
+                def run(expected="data data 2 main.py ['main.coco', '1']", args=("main.coco", "1")):
                     stdout, stderr, retcode = call_output(["coconut-run"] + list(args), cwd=app_dir, env=env, color=False)
                     assert retcode == 0 and "".join(stdout).strip() == expected, (stdout, stderr)
 
@@ -9511,6 +9511,22 @@ print(sorted(name for _, name, _ in pkgutil.iter_modules(stale_pkg.__path__)))
                 os.rename(os.path.join(pkg_dir, "__coconut_cache__", "kept.py"), os.path.join(pkg_dir, "in_place.py"))
                 names = ["in_place"]
                 assert try_import()[0] == "in_place"
+
+    if sys.version_info >= (3, 7):
+        def test_run_argv(self):
+            # as with python, sys.argv[0] is what was run
+            script = "import argparse, sys\nprint(sys.argv, argparse.ArgumentParser().prog)\n"
+            with using_temp_files({"script.coco": script, "script_dir/__main__.coco": "import sys\nprint(sys.argv)\n"}) as temp_dir:
+                path = os.path.join(temp_dir, "script.coco")
+                for args, expected in [
+                    (["coconut-run", "script.coco", "-x"], "['script.coco', '-x'] script.coco"),
+                    (["coconut-run", path], repr([path]) + " script.coco"),
+                    (["coconut-run", "--no-write", "script.coco", "1"], "['script.coco', '1'] script.coco"),
+                    (["coconut-run", "script_dir", "1"], "['script_dir', '1']"),
+                    (["coconut", "--quiet", "--run", "script.coco", "--argv", "1"], "['script.coco', '1'] script.coco"),
+                ]:
+                    stdout, stderr, retcode = call_output(args, cwd=temp_dir, color=False)
+                    assert retcode == 0 and "".join(stdout).strip() == expected, (args, stdout, stderr)
 
     def test_run_from_another_dir(self):
         # a script should be able to import what's next to it from any directory, as with python
