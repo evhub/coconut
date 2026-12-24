@@ -5595,6 +5595,18 @@ print("<success>")
             # and so does anything that's compiled without what's around it
             call(["coconut", os.path.join(pkg_src, "ns"), os.path.join(package_dir, "ns")])
             assert headers_in("ns") == [".", "empty/deep"], headers_in("ns")
+
+            # a package's modules can have the same names as ones in the standard library that the header imports
+            stdlib_names = ("types", "typing", "copy", "collections", "contextlib", "functools", "operator", "threading", "warnings", "weakref")
+            names_src = {name + ".coco": "name = '" + name + "' |> str" for name in stdlib_names}
+            names_src["__init__.coco"] = "\n".join("from ." + name + " import name as " + name + "_name" for name in stdlib_names)
+            names_src["__main__.coco"] = "from .types import name\nprint('<success>' if name == 'types' else '')"
+            write_files("names_src", names_src)
+            call(["coconut", os.path.join(package_dir, "names_src"), os.path.join(package_dir, "names")])
+            check_names = "; ".join("assert names." + name + "_name == '" + name + "'" for name in stdlib_names)
+            check_path = "import sys; path = list(sys.path); import names; assert sys.path == path, sys.path; "
+            call_python(["-c", check_path + check_names + "; print('<success>')"], assert_output=True, cwd=package_dir)
+            call_python(["-m", "names"], assert_output=True, cwd=package_dir)
         finally:
             shutil.rmtree(package_dir)
 

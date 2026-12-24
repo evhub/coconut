@@ -1818,6 +1818,10 @@ else:
 
     if which == "__coconut__":
         header += "_coconut_header_info = " + header_info + "\n"
+        # (package headers put the package's own directory first on the path to import this, which mustn't make what this imports
+        #  from the standard library, such as types and typing, come from modules of the package's that have the same names)
+        header += '''_coconut_own_path = _coconut_sys.path.pop(0) if _coconut_sys.path and _coconut_sys.path[0] == _coconut_os.path.dirname(_coconut_os.path.abspath(__file__)) else None
+'''
 
     levels_up = None
     # (the star imports of Coconut's built-ins have pyright: ignores since redefining a built-in, which is fine,
@@ -1939,6 +1943,12 @@ _coconut_cached__coconut__ = _coconut_sys.modules.get({_coconut_cached__coconut_
 
     # (for _coconut_star_import)
     header_vars = "_coconut_header_vars = _coconut_py_dict((name, value) for name, value in _coconut.list(_coconut.globals().items()) if not name.startswith(\"_\"))\n"
+
+    if which == "__coconut__":
+        # (the package header takes it off the path again)
+        header_vars += '''if _coconut_own_path is not None:
+    _coconut_sys.path.insert(0, _coconut_own_path)
+'''
 
     if which != "file":
         return header + builtins_header + get_exc_groups_header(target, lazy=which == "__coconut__") + header_vars
