@@ -1830,8 +1830,13 @@ if not TYPE_CHECKING:
             _coconut_sys.modules.pop({__coconut__}, None)
             _coconut_sys.path.insert(0, _coconut_file_dir)
             _coconut_pop_path = True
-            _coconut_module_name = _coconut_os.path.splitext(_coconut_os.path.basename(_coconut_file_dir))[0]
-            if _coconut_module_name and _coconut_module_name[0].isalpha() and all(c.isalpha() or c.isdigit() for c in _coconut_module_name) and _coconut_os.path.exists(_coconut_os.path.join(_coconut_file_dir, "__init__.py")):
+            # (pickling what the header defines needs the name that other processes can import it by)
+            _coconut_module_name = ".".join((__name__ if "__path__" in globals() else __name__.rpartition(".")[0]).split("."){coconut_package_slice})
+            if not _coconut_module_name:
+                _coconut_module_name = _coconut_os.path.splitext(_coconut_os.path.basename(_coconut_file_dir))[0]
+                if not (_coconut_module_name[:1].isalpha() and _coconut_module_name.replace("_", "").isalnum() and _coconut_os.path.exists(_coconut_os.path.join(_coconut_file_dir, "__init__.py"))):
+                    _coconut_module_name = None
+            if _coconut_module_name:
                 _coconut_full_module_name = str(_coconut_module_name + ".__coconut__")
                 import __coconut__ as _coconut__coconut__
                 _coconut__coconut__.__name__ = _coconut_full_module_name
@@ -1862,6 +1867,7 @@ from __coconut__ import {underscore_imports}
             import_os=import_os.rstrip(),
             header_info=header_info,
             coconut_file_dir=coconut_file_dir,
+            coconut_package_slice="[:-" + str(levels_up) + "]" if levels_up else "",
             import_handle_cls_kwargs_from_coconut=import_handle_cls_kwargs_from("__coconut__"),
             **format_dict
         )

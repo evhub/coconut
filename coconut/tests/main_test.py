@@ -8000,6 +8000,27 @@ assert not imported, imported
         finally:
             shutil.rmtree(src_dir)
 
+    def test_unpickle_in_another_process(self):
+        # what's pickled has to refer to the header by a name that a process that hasn't imported the package can import it by
+        lib_code = "data Point(x, y)\nobjs = [Point(1, 2), Expected(3), pow$(?, 2), multiset('aab'), map(Point$(1), (4, 5))]\n"
+        dump_code = "import importlib, pickle, sys; f = open('objs.pkl', 'wb'); pickle.dump(importlib.import_module(sys.argv[1]).objs, f, 2); f.close()"
+        load_code = (
+            "import pickle, sys; point, expected, square, counts, points = pickle.load(open('objs.pkl', 'rb'));"
+            + " assert type(point).__module__ == sys.argv[1] and (point.x, point.y) == (1, 2);"
+            + " assert type(expected).__module__ == sys.argv[1] + '.__coconut__' and expected.result == 3, type(expected).__module__;"
+            + " assert square(3) == 9 and counts['a'] == 2 and [p.y for p in points] == [4, 5];"
+            + " print('<success>')"
+        )
+        with using_temp_files({
+            "pickle_lib/__init__.coco": lib_code,
+            "pickle_namespace/__init__.py": "",
+            "pickle_namespace/tools/__init__.coco": lib_code,
+        }) as temp_dir:
+            for package in ["pickle_lib", "pickle_namespace.tools"]:
+                call_coconut([os.path.join(temp_dir, *package.split("."))])
+                call_python(["-c", dump_code, package], cwd=temp_dir)
+                call_python(["-c", load_code, package], cwd=temp_dir, assert_output=True)
+
     def test_separately_compiled_code(self):
         # a library and the code using it are compiled separately, with different options, so that each has its own
         #  copy of Coconut's built-ins, as happens when they're compiled by different versions of Coconut
