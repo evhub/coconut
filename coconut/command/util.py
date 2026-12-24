@@ -223,7 +223,11 @@ def showpath(path):
     if logger.verbose:
         return os.path.abspath(path)
     else:
-        path = os.path.relpath(path)
+        try:
+            path = os.path.relpath(path)
+        except ValueError:
+            # (on Windows, there's no relative path to a different drive)
+            return os.path.abspath(path)
         if path.startswith(os.curdir + os.sep):
             path = assert_remove_prefix(path, os.curdir + os.sep)
         return path

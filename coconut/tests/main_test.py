@@ -4898,6 +4898,20 @@ def comp_runnable(args=[]):
 @add_test_func_names
 class TestShell(unittest.TestCase):
 
+    def test_showpath_other_drive(self):
+        # (in another process, since it always shows absolute paths when logger.verbose is set, as it is here)
+        call_python(["-c", """import os
+from coconut.command.util import showpath
+assert showpath("some_file.coco") == "some_file.coco"
+
+# as on Windows, where there's no relative path from one drive to another
+def relpath(*args):
+    raise ValueError("path is on mount 'C:', start on mount 'D:'")
+os.path.relpath = relpath
+assert showpath("some_file.coco") == os.path.abspath("some_file.coco")
+print("<success>")
+"""], assert_output=True)
+
     def test_writing_files(self):
         test_dir = tempfile.mkdtemp()
         try:
