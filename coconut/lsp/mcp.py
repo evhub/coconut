@@ -121,7 +121,7 @@ TOOLS = [
     },
     {
         "name": "coconut_references",
-        "description": "Find all references (within the same file) to the symbol at a position in a Coconut file.",
+        "description": "Find all references to the symbol at a position in a Coconut file, in all of the Coconut and Python files under the current directory.",
         "inputSchema": {"type": "object", "properties": POSITION_PROPS, "required": ["path", "line", "column"], "additionalProperties": False},
         "annotations": {"readOnlyHint": True, "openWorldHint": False},
     },
@@ -344,12 +344,12 @@ class McpServer(object):
             raise ToolError("no Coconut documentation found for {q!r}; call coconut_docs with no query to list topics".format(q=query))
         return docs.format_results(results)
 
-    def _analyzer(self, args):
+    def _analyzer(self, args, wait=True):
         path, _ = self._source({"path": args.get("path")})
         for key in ("line", "column"):
             if not isinstance(args.get(key), int) or args[key] < 1:
                 raise ToolError("'{k}' must be a positive (1-based) integer".format(k=key))
-        return self.engine().analyzer(path), args["line"] - 1, args["column"] - 1
+        return self.engine().analyzer(path, wait=wait), args["line"] - 1, args["column"] - 1
 
     def tool_hover(self, args):
         analyzer, line, col = self._analyzer(args)
@@ -363,12 +363,12 @@ class McpServer(object):
         return "\n".join(format_loc(loc) for loc in locs)
 
     def tool_definition(self, args):
-        analyzer, line, col = self._analyzer(args)
+        analyzer, line, col = self._analyzer(args, wait=False)
         return self._locations(analyzer.definitions(line, col))
 
     def tool_references(self, args):
-        analyzer, line, col = self._analyzer(args)
-        return self._locations(analyzer.references(line, col))
+        analyzer, line, col = self._analyzer(args, wait=False)
+        return self._locations(analyzer.references(line, col, everywhere=True))
 
     def tool_symbols(self, args):
         from coconut.lsp.cli import SYMBOL_KIND_NAMES

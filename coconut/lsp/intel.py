@@ -27,8 +27,13 @@ from coconut.root import *  # NOQA
 import os
 import re
 import sys
+import threading
+from collections import OrderedDict
 
+from coconut.constants import base_stub_dir, installed_stub_dir
 from coconut.lsp import docs
+from coconut.lsp.resolve import External, Files, Found, Resolver, external_name, likely_attributes
+from coconut.lsp.scopes import ATTR, BIND, KEYWORD_ARG, REF
 from coconut.lsp.sourcemap import (
     LineDiff,
     leading_whitespace,
@@ -42,6 +47,9 @@ try:
     import jedi
 except Exception:  # pragma: no cover - not installed, or incompatible with this Python
     jedi = None
+
+# jedi can't be used from several threads at once
+ANALYSIS_LOCK = threading.RLock()
 
 # LSP CompletionItemKind
 COMPLETION_KINDS = {
@@ -159,7 +167,7 @@ class Analyzer(object):
 
     text: the current document text; good: the last successfully compiled CompiledDocument (or None)."""
 
-    def __init__(self, path, text, good=None, workspace_roots=(), overlay=None, python=None):
+    def __init__(self, path, text, good=None, workspace_roots=(), overlay=None, python=None, files=None, wait_for_compile=None):
         self.path = path
         # (the python setting: the interpreter or environment whose packages the code uses, if not found automatically)
         self.python = python
@@ -167,8 +175,9 @@ class Analyzer(object):
         self.lines = text.splitlines()
         if text.endswith("\n") or not self.lines:
             self.lines.append("")
-        self.good = good
-        self.diff = LineDiff(good.source_lines, self.lines) if good is not None else None
+        self.use_compiled(good)
+        # (a function that waits for the first compile and returns it, if good is None because it hasn't finished)
+        self.wait_for_compile = wait_for_compile
         self.workspace_roots = [r for r in workspace_roots if r]
         self.overlay = overlay
         if overlay is not None:
@@ -176,6 +185,13 @@ class Analyzer(object):
         else:
             self.compiled_path = compiled_path_for(path)
         self._project = None
+        # (what's known about the workspace's source files, which is best kept between requests)
+        self.files = files if files is not None else Files(coconut_source_for)
+        self.files.open_texts[self.files.key(path)] = text
+
+    def use_compiled(self, good):
+        self.good = good
+        self.diff = LineDiff(good.source_lines, self.lines) if good is not None else None
 
     # ------------------------------------------------------------------ jedi plumbing
 
@@ -368,75 +384,145 @@ class Analyzer(object):
         # never compiled successfully: treat the Coconut source as (error-recovered) Python
         return self.script(self.text), line + 1, col, None
 
+    def resolver(self, cancelled=None):
+        resolver = Resolver(self.files, self.workspace_roots, self.package_dirs(), coconut_stub_file(), cancelled=cancelled)
+        resolver.find_external = lambda external: bool(self.external_locations(external))
+        resolver.has_parameter = lambda external, name: bool(self.external_parameters(external, name))
+        return resolver
+
+    def package_dirs(self):
+        """The directories of the packages that the project can import."""
+        from coconut.lsp.environment import find_environment, site_packages
+        env = find_environment(self.path, self.workspace_roots, self.python)
+        return site_packages(env) if env is not None else [p for p in sys.path if p and os.path.isdir(p)]
+
+    def use_at(self, line, col):
+        """What name is at a position in the source, as a scopes.Use (or None)."""
+        return self.files.get(self.path).use_at(line, col)
+
     def definitions(self, line, col):
-        at = self._jedi_at(line, col)
+        """Where what's at a position is defined, as (path, line, start, end)s."""
+        use = self.use_at(line, col)
+        if use is None:
+            return []
+        resolver = self.resolver()
+        locations = self.locations(resolver.definitions(self.path, use))
+        if not locations:
+            # (what's imported can't be found, but where it's imported can still be shown)
+            locations = self.locations([Found(self.path, binding) for binding in resolver.import_bindings(self.path, use)])
+        if not locations and use.kind == REF:
+            # (a Python built-in)
+            locations = self.external_locations(External("", use.name))
+        if not locations and use.kind == KEYWORD_ARG and use.info is not None:
+            for value in resolver.infer(use.info, self.path, use.scope, use.suite):
+                if isinstance(value, External):
+                    locations += self.external_parameters(value, use.name)
+        if not locations and use.kind in (REF, ATTR):
+            locations = self.compiled_locations(line, col, goto)
+        if not locations and use.kind == ATTR:
+            locations = self.locations(resolver.guesses(self.path, use.name)) or self.locations(likely_attributes(use.name))
+        if not locations and use.kind == KEYWORD_ARG:
+            locations = self.locations(resolver.guessed_parameters(self.path, use))
+        return locations
+
+    def locations(self, results):
+        """The locations of what a Resolver found."""
         locations = []
-        if at is not None:
+        for result in results:
+            if isinstance(result, External):
+                locations += self.external_locations(result)
+            elif result.binding is None:
+                locations.append((result.path, 0, 0, 0))
+            else:
+                line, col = result.binding.position()
+                locations.append((result.path, line, col, col + len(result.binding.name)))
+        return list(OrderedDict.fromkeys(locations))
+
+    def external_locations(self, external, infer=False):
+        """Use jedi to find something that isn't in the workspace (or, if infer, its type)."""
+        if jedi is None:
+            return []
+        code = (external.setup + "\n" if external.setup else "") + external.expr
+        lines = code.split("\n")
+        with ANALYSIS_LOCK:
+            try:
+                script = jedi.Script(code, project=self.project())
+                names = (jedi.Script.infer if infer else goto)(script, len(lines), len(lines[-1]))
+            except Exception:
+                return []
+            return [loc for loc in (self.name_to_location(n) for n in names) if loc is not None]
+
+    def external_parameters(self, external, name):
+        """Use jedi to find the parameters called name of something that isn't in the workspace."""
+        if jedi is None:
+            return []
+        code = external.setup + "\n" + external.expr + "("
+        with ANALYSIS_LOCK:
+            try:
+                signatures = jedi.Script(code, project=self.project()).get_signatures()
+                params = [param for signature in signatures for param in signature.params if param.name == name]
+            except Exception:
+                return []
+            return [loc for loc in (self.name_to_location(param) for param in params[:1]) if loc is not None]
+
+    def compiled_locations(self, line, col, find):
+        """Use jedi to find something from the compiled code, given a function that gets jedi's names for it at a position."""
+        if self.good is None and self.wait_for_compile is not None:
+            self.use_compiled(self.wait_for_compile())
+        with ANALYSIS_LOCK:
+            at = self._jedi_at(line, col)
+            if at is None:
+                return []
             script, jl, jc, inserted_at = at
             try:
-                names = script.goto(jl, jc, follow_imports=True, follow_builtin_imports=False)
+                names = find(script, jl, jc)
             except Exception:
-                names = []
-            for n in names:
-                loc = self.name_to_location(n, inserted_at)
-                if loc is not None and loc not in locations:
-                    locations.append(loc)
-        if not locations:
-            locations = self.fallback_definitions(line, col)
-        return locations
+                return []
+            locations = [self.name_to_location(name, inserted_at) for name in names]
+        return [loc for loc in OrderedDict.fromkeys(locations) if loc is not None]
 
-    def fallback_definitions(self, line, col):
-        """Resolve names imported from Coconut modules that jedi can't see (no compiled .py)."""
-        found = word_at(self.line(line), col)
-        if found is None:
-            return []
-        word = found[0]
-        # local definition in this file
-        local = find_definition_in_text(self.text, word)
-        results = []
-        if local is not None and local[0] != line:
-            results.append((self.path, local[0], local[1], local[1] + len(word)))
-            return results
-        # 'from mod import word' / 'import mod' then 'mod.word'
-        text_before = self.line(line)[:found[1]]
-        module_attr = re.search(r"([A-Za-z_][\w]*)\s*\.\s*$", text_before)
-        for m in re.finditer(r"^\s*from\s+(\.*[\w.]*)\s+import\s+(.+)$", self.text, re.MULTILINE):
-            imported = [part.strip().split(" as ") for part in m.group(2).strip("() \\").split(",")]
-            for parts in imported:
-                if parts and (parts[-1].strip() == word or (len(parts) == 1 and parts[0].strip() == word)):
-                    target = resolve_coconut_module(m.group(1), self.path, self.workspace_roots)
-                    if target is not None:
-                        defn = find_definition_in_file(target, parts[0].strip())
-                        results.append((target,) + (defn if defn else (0, 0, 0)))
-        if module_attr:
-            mod = module_attr.group(1)
-            for m in re.finditer(r"^\s*import\s+([\w.]+)(?:\s+as\s+(\w+))?\s*$", self.text, re.MULTILINE):
-                if (m.group(2) or m.group(1).split(".")[-1]) == mod:
-                    target = resolve_coconut_module(m.group(1), self.path, self.workspace_roots)
-                    if target is not None:
-                        defn = find_definition_in_file(target, word)
-                        if defn:
-                            results.append((target,) + defn)
-        return results
-
-    def references(self, line, col, include_declaration=True):
-        at = self._jedi_at(line, col)
-        if at is None or self.good is None:
-            return []
-        script, jl, jc, inserted_at = at
-        try:
-            names = script.get_references(jl, jc, include_builtins=False, scope="file")
-        except Exception:
+    def type_definitions(self, line, col):
+        """Where the types of what's at a position are defined."""
+        use = self.use_at(line, col)
+        if use is None:
             return []
         locations = []
-        for n in names:
-            if not include_declaration and n.is_definition():
-                continue
-            loc = self.name_to_location(n, inserted_at)
-            if loc is not None and loc[0] == self.path and loc not in locations:
-                locations.append(loc)
-        locations.sort(key=lambda loc: (loc[1], loc[2]))
-        return locations
+        for result in self.resolver().type_definitions(self.path, use):
+            if isinstance(result, External):
+                locations += self.external_locations(result, infer=True)
+            else:
+                locations += self.locations([result])
+        if not locations:
+            locations = self.compiled_locations(line, col, lambda script, jl, jc: script.infer(jl, jc))
+        return list(OrderedDict.fromkeys(locations))
+
+    def implementations(self, line, col, cancelled=None):
+        """Where the classes that inherit from the one at a position, or what overrides the attribute at a position, are defined."""
+        use = self.use_at(line, col)
+        if use is None:
+            return []
+        locations = self.locations(self.resolver(cancelled).implementations(self.path, use))
+        return locations or self.definitions(line, col)
+
+    def references(self, line, col, include_declaration=True, everywhere=False, cancelled=None):
+        """Where what's at a position is used, in the workspace if everywhere or else only in this file."""
+        use = self.use_at(line, col)
+        if use is None:
+            return []
+        targets, uses, _, _ = self.resolver(cancelled).references(self.path, use, everywhere)
+        if not targets:
+            return self.compiled_references(line, col, include_declaration)
+        return sorted_locations(
+            (path, found.line, found.col, found.col + len(found.name)) for path, found in uses
+            if include_declaration or found.kind != BIND
+        )
+
+    def compiled_references(self, line, col, include_declaration):
+        """Use jedi to find the uses in this file of what's at a position from the compiled code."""
+        def find(script, jl, jc):
+            names = script.get_references(jl, jc, include_builtins=False, scope="file")
+            return [name for name in names if include_declaration or not name.is_definition()]
+        return sorted_locations(loc for loc in self.compiled_locations(line, col, find) if loc[0] == self.path)
 
     def hover(self, line, col):
         """Returns (markdown, (line, start, end)) or None."""
@@ -650,21 +736,61 @@ class Analyzer(object):
             signatures.append(signature)
         return {"signatures": signatures, "activeSignature": 0, "activeParameter": active}
 
-    def rename_locations(self, line, col):
-        """Locations to rename for the symbol at (line, col), or raise ValueError."""
-        found = word_at(self.line(line), col)
-        if found is None:
-            raise ValueError("no symbol at this position")
-        refs = self.references(line, col)
-        if not refs:
-            raise ValueError("couldn't find references to rename (does the file compile?)")
-        definitions = self.definitions(line, col)
-        if any(d[0] != self.path for d in definitions):
-            raise ValueError("can only rename symbols defined in this file")
-        for path, l, s, e in refs:
-            if self.line(l)[s:e] != found[0]:
-                raise ValueError("couldn't map all references back to the Coconut source")
-        return found[0], refs
+    def rename_locations(self, line, col, cancelled=None):
+        """The name at a position and where it has to be changed to rename it, or raise ValueError if it can't be renamed, or if
+        there's no way to tell whether that's everywhere."""
+        use = self.use_at(line, col)
+        if use is None or not use.name.isidentifier():
+            raise ValueError("there's no name that can be renamed here")
+        name = use.name
+        if name.startswith("__") and name.endswith("__"):
+            raise ValueError("can't rename special names")
+        resolver = self.resolver(cancelled)
+        targets, everywhere = resolver.reference_targets(self.path, use, rename=True)
+        if not targets:
+            if use.kind == REF:
+                raise ValueError("can't rename {n!r}, since it isn't defined in this workspace".format(n=str(name)))
+            raise ValueError("couldn't find where {n!r} is defined".format(n=str(name)))
+        for target in targets:
+            if isinstance(target, External) or target.path == resolver.builtins_path:
+                raise ValueError("can't rename {n!r}, since it isn't defined in this workspace".format(n=str(name)))
+            if target.binding is None:
+                raise ValueError("can't rename modules")
+            if target.path != self.path and not resolver.modules.in_workspace(target.path):
+                raise ValueError("can't rename {n!r}, since it's defined outside of this workspace, in {p}".format(n=str(name), p=target.path))
+        for target in targets:
+            if resolver.is_attribute(target):
+                for base in resolver.related(target)[1]:
+                    if self.external_locations(External(base.setup, base.expr + "." + name)):
+                        raise ValueError("can't rename {n!r}, since it overrides what {b} defines".format(n=str(name), b=external_name(base)))
+                break
+        _, uses, unsure, mixed = resolver.references(self.path, use, rename=True)
+        if everywhere and not self.files.has_all:
+            raise ValueError("can't rename {n!r}, since there are too many files in this workspace to look for it in".format(n=str(name)))
+        if mixed:
+            raise ValueError("can't rename {n!r}, since it could also be something else in {p}".format(n=str(name), p=describe_uses(mixed)))
+        if unsure:
+            raise ValueError("can't rename {n!r}, since there's no way to tell whether it's the same one in {p}".format(n=str(name), p=describe_uses(unsure)))
+        locations = sorted_locations((path, found.line, found.col, found.col + len(name)) for path, found in uses if found.name == name)
+        return name, locations
+
+
+def goto(script, line, col):
+    return script.goto(line, col, follow_imports=True, follow_builtin_imports=False)
+
+
+def sorted_locations(locations):
+    """Sort locations by position, with the files in the order that they were first found in."""
+    locations = list(OrderedDict.fromkeys(locations))
+    order = dict((path, i) for i, path in reversed(list(enumerate(loc[0] for loc in locations))))
+    return sorted(locations, key=lambda loc: (order[loc[0]],) + loc[1:])
+
+
+def describe_uses(uses, limit=3):
+    """A description of where some uses are."""
+    places = ["{f}:{l}".format(f=os.path.basename(path), l=use.line + 1) for path, use in uses]
+    places = list(OrderedDict.fromkeys(places))
+    return ", ".join(places[:limit]) + (" and {n} more".format(n=len(places) - limit) if len(places) > limit else "")
 
 
 _HEADER_IMPORT = "\nfrom coconut.__coconut__ import *"  # (followed by a pyright: ignore comment in newer versions)
@@ -746,6 +872,15 @@ def format_jedi_name(n, script=None, line=None, col=None):
     return "\n\n".join(parts)
 
 
+def coconut_stub_file():
+    """The type stub that has Coconut's built-ins in it (or None)."""
+    for directory in (base_stub_dir, installed_stub_dir):
+        path = os.path.join(directory, "__coconut__", "__init__.pyi")
+        if os.path.isfile(path):
+            return path
+    return None
+
+
 def coconut_source_for(py_path):
     """The Coconut source file a compiled .py file came from, if it still exists: the one that the file says it was compiled
     from, which can be in a different directory, or else one next to it."""
@@ -786,40 +921,3 @@ def map_into_coconut_file(py_path, coco_path, py_line, name):
         return coco_path, defn[0], defn[1], defn[1] + len(name)
     # (such as for a module itself, which starts at the beginning of the file)
     return coco_path, src or 0, 0, 0
-
-
-def find_definition_in_file(path, name):
-    try:
-        with open(path, encoding="utf-8") as f:
-            text = f.read()
-    except (OSError, UnicodeDecodeError):
-        return None
-    defn = find_definition_in_text(text, name)
-    if defn is None:
-        return None
-    return defn[0], defn[1], defn[1] + len(name)
-
-
-def resolve_coconut_module(module, from_path, roots):
-    """Find the Coconut source file for an import like '.mod', 'pkg.mod' from from_path."""
-    dots = len(module) - len(module.lstrip("."))
-    parts = [p for p in module.lstrip(".").split(".") if p]
-    bases = []
-    if dots:
-        base = os.path.dirname(os.path.abspath(from_path))
-        for _ in range(dots - 1):
-            base = os.path.dirname(base)
-        bases.append(base)
-    else:
-        bases.append(os.path.dirname(os.path.abspath(from_path)))
-        bases.extend(roots)
-        bases.extend(p for p in sys.path if p and os.path.isdir(p))
-    for base in bases:
-        target = os.path.join(base, *parts) if parts else base
-        for ext in COCONUT_EXTENSIONS:
-            if parts and os.path.isfile(target + ext):
-                return target + ext
-            init = os.path.join(target, "__init__" + ext)
-            if os.path.isfile(init):
-                return init
-    return None

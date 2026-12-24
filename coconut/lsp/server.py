@@ -19,6 +19,7 @@ from __future__ import print_function, absolute_import, unicode_literals, divisi
 
 from coconut.root import *  # NOQA
 
+import gc
 import os
 import re
 import sys
@@ -26,13 +27,15 @@ import difflib
 import threading
 import time
 import traceback
+from collections import OrderedDict
 
 from coconut.lsp import docs
 from coconut.lsp.compiler import DEFAULT_SETTINGS, SEVERITY_ERROR, coconut_install_info, first_error_line, make_range, project_settings, repair_source
-from coconut.lsp.intel import Analyzer, jedi_available
+from coconut.lsp.intel import ANALYSIS_LOCK, Analyzer, coconut_source_for, jedi_available
 from coconut.lsp.protocol import (
     INVALID_PARAMS,
     METHOD_NOT_FOUND,
+    REQUEST_CANCELLED,
     REQUEST_FAILED,
     SERVER_NOT_INITIALIZED,
     LOG_FILE,
@@ -40,7 +43,8 @@ from coconut.lsp.protocol import (
     log,
     stdio_connection,
 )
-from coconut.lsp.sourcemap import CompiledDocument, word_at
+from coconut.lsp.resolve import Cancelled, Files
+from coconut.lsp.sourcemap import CompiledDocument, LineDiff, word_at
 from coconut.lsp.symbols import WorkspaceIndex, document_symbols, flatten_symbols
 from coconut.lsp.overlay import Overlay
 from coconut.lsp.uris import path_to_uri, uri_to_path
@@ -53,6 +57,7 @@ MAX_REPAIRS = 3
 FIRST_COMPILE_WAIT = 5.0
 FORMAT_TIMEOUT = 120.0
 REPAIR_TIME_BUDGET = 4.0
+PREPARE_RENAME_TIME = 2.0
 MESSAGE_ERROR = 1
 MESSAGE_WARNING = 2
 MESSAGE_INFO = 3
@@ -115,6 +120,7 @@ class CoconutLanguageServer(object):
         self.exit_code = None
         self.index = WorkspaceIndex()
         self.overlay = Overlay(self.compile_for_overlay)
+        self.files = Files(coconut_source_for)
         self.info = None
         self.reported_fatal = False
         self.compile_thread = threading.Thread(target=self.compile_loop, name="coconut-compile")
@@ -131,7 +137,7 @@ class CoconutLanguageServer(object):
             "initialized": self.on_initialized,
             "shutdown": self.on_shutdown,
             "exit": self.on_exit,
-            "$/cancelRequest": lambda params: None,
+            "$/cancelRequest": self.on_cancel,
             "$/setTrace": lambda params: None,
             "workspace/didChangeConfiguration": self.on_did_change_configuration,
             "workspace/didChangeWorkspaceFolders": self.on_did_change_workspace_folders,
@@ -147,6 +153,7 @@ class CoconutLanguageServer(object):
             "textDocument/definition": self.on_definition,
             "textDocument/declaration": self.on_definition,
             "textDocument/typeDefinition": self.on_type_definition,
+            "textDocument/implementation": self.on_implementation,
             "textDocument/references": self.on_references,
             "textDocument/documentHighlight": self.on_document_highlight,
             "textDocument/documentSymbol": self.on_document_symbol,
@@ -159,6 +166,9 @@ class CoconutLanguageServer(object):
             "coconut/compiled": self.on_compiled,
             "coconut/info": self.on_info,
         }
+        # requests that look through the whole workspace, which are handled in threads of their own, as they can take a while
+        self.slow_methods = ("textDocument/references", "textDocument/implementation", "textDocument/prepareRename", "textDocument/rename")
+        self.running = set()  # the ids of the ones being handled that haven't been cancelled
 
     # ------------------------------------------------------------------ main loop
 
@@ -197,6 +207,19 @@ class CoconutLanguageServer(object):
         if is_request and not self.initialized and method not in ("initialize", "shutdown"):
             self.conn.respond(msg_id, error={"code": SERVER_NOT_INITIALIZED, "message": "server not initialized"})
             return
+        if is_request and method in self.slow_methods:
+            self.running.add(msg_id)
+            thread = threading.Thread(
+                target=self.handle, args=(method, lambda params: handler(params, lambda: msg_id not in self.running), params, msg_id, True), name=method,
+            )
+            thread.daemon = True
+            thread.start()
+        else:
+            with ANALYSIS_LOCK:
+                self.handle(method, handler, params, msg_id, is_request)
+
+    def handle(self, method, handler, params, msg_id, is_request):
+        """Call the handler for a message, and respond with its result."""
         try:
             result = handler(params)
             if is_request:
@@ -207,10 +230,17 @@ class CoconutLanguageServer(object):
         except ResponseError as err:
             if is_request:
                 self.conn.respond(msg_id, error={"code": err.code, "message": err.message})
+        except Cancelled:
+            self.conn.respond(msg_id, error={"code": REQUEST_CANCELLED, "message": "cancelled"})
         except Exception as err:
             log("error handling {m}:".format(m=method), traceback.format_exc())
             if is_request:
                 self.conn.respond(msg_id, error={"code": REQUEST_FAILED, "message": "{t}: {e}".format(t=type(err).__name__, e=err)})
+        finally:
+            self.running.discard(msg_id)
+
+    def on_cancel(self, params):
+        self.running.discard(params.get("id"))
 
     # ------------------------------------------------------------------ lifecycle
 
@@ -240,6 +270,7 @@ class CoconutLanguageServer(object):
                 "definitionProvider": True,
                 "declarationProvider": True,
                 "typeDefinitionProvider": True,
+                "implementationProvider": True,
                 "referencesProvider": True,
                 "documentHighlightProvider": True,
                 "documentSymbolProvider": True,
@@ -461,7 +492,6 @@ class CoconutLanguageServer(object):
             diagnostics = list(doc.diagnostics)
             version = doc.version
             if doc.mypy_diagnostics and doc.mypy_source is not None:
-                from coconut.lsp.sourcemap import LineDiff
                 diff = LineDiff(doc.mypy_source.splitlines(), doc.text.splitlines())
                 for diag in doc.mypy_diagnostics:
                     line = diff.old_to_new(diag["range"]["start"]["line"])
@@ -578,13 +608,22 @@ class CoconutLanguageServer(object):
             raise ResponseError(INVALID_PARAMS, "document not open: " + uri)
         return doc
 
-    def analyzer(self, doc):
+    def wait_for_compile(self, doc):
+        """Get the document's compiled code, giving its first compile a moment to finish if it's still running."""
         if doc.good is None and doc.compiled_version is None:
-            # the document's first compile is still running; give it a moment
             doc.compiled_event.wait(FIRST_COMPILE_WAIT)
+        return doc.good
+
+    def analyzer(self, doc, wait=True):
+        """An Analyzer for a document, waiting for its first compile (or only once it needs the compiled code, if not wait)."""
+        if wait:
+            self.wait_for_compile(doc)
         with self.cond:
             text, good = doc.text, doc.good
-        return Analyzer(doc.path, text, good, self.roots, self.overlay, python=self.python)
+            self.files.set_open_texts(OrderedDict((other.path, other.text) for other in self.docs.values()))
+        return Analyzer(
+            doc.path, text, good, self.roots, self.overlay, python=self.python, files=self.files, wait_for_compile=lambda: self.wait_for_compile(doc),
+        )
 
     def position(self, params):
         """The request's position as (line, code point index)."""
@@ -651,6 +690,9 @@ class CoconutLanguageServer(object):
     def doc_uri_for_path(self, path, default_doc):
         if path == default_doc.path:
             return default_doc.uri
+        for doc in list(self.docs.values()):
+            if doc.path == path:
+                return doc.uri
         return path_to_uri(path)
 
     # ------------------------------------------------------------------ language features
@@ -684,37 +726,28 @@ class CoconutLanguageServer(object):
     def on_definition(self, params):
         doc = self.get_doc(params)
         line, col = self.position(params)
-        return self.locations_for(doc, self.analyzer(doc).definitions(line, col))
+        return self.locations_for(doc, self.analyzer(doc, wait=False).definitions(line, col))
 
     def on_type_definition(self, params):
         doc = self.get_doc(params)
         line, col = self.position(params)
-        analyzer = self.analyzer(doc)
-        at = analyzer._jedi_at(line, col)
-        if at is None:
-            return []
-        script, jl, jc, inserted_at = at
-        try:
-            names = script.infer(jl, jc)
-        except Exception:
-            return []
-        locs = []
-        for n in names:
-            loc = analyzer.name_to_location(n, inserted_at)
-            if loc is not None and loc not in locs:
-                locs.append(loc)
-        return self.locations_for(doc, locs)
+        return self.locations_for(doc, self.analyzer(doc, wait=False).type_definitions(line, col))
 
-    def on_references(self, params):
+    def on_implementation(self, params, cancelled=None):
+        doc = self.get_doc(params)
+        line, col = self.position(params)
+        return self.locations_for(doc, self.analyzer(doc, wait=False).implementations(line, col, cancelled))
+
+    def on_references(self, params, cancelled=None):
         doc = self.get_doc(params)
         line, col = self.position(params)
         include_decl = (params.get("context") or {}).get("includeDeclaration", True)
-        return self.locations_for(doc, self.analyzer(doc).references(line, col, include_decl))
+        return self.locations_for(doc, self.analyzer(doc, wait=False).references(line, col, include_decl, everywhere=True, cancelled=cancelled))
 
     def on_document_highlight(self, params):
         doc = self.get_doc(params)
         line, col = self.position(params)
-        refs = self.analyzer(doc).references(line, col)
+        refs = self.analyzer(doc, wait=False).references(line, col)
         return [{"range": make_range(l, s, l, e), "kind": 1} for path, l, s, e in refs if path == doc.path]
 
     def current_symbols(self, doc):
@@ -722,8 +755,7 @@ class CoconutLanguageServer(object):
             text, good = doc.text, doc.good
         if good is None:
             return []
-        analyzer = Analyzer(doc.path, text, good, self.roots)
-        return document_symbols(good, analyzer.diff.old_to_new)
+        return document_symbols(good, LineDiff(good.source_lines, text.splitlines()).old_to_new)
 
     def on_document_symbol(self, params):
         doc = self.get_doc(params)
@@ -772,12 +804,16 @@ class CoconutLanguageServer(object):
         return results
 
     def check_rename_safe(self, doc):
+        """Raise an error if the document's current text hasn't compiled, after giving it a moment to if it's still compiling."""
+        stop_time = time.time() + FIRST_COMPILE_WAIT
+        while doc.compiled_version != doc.version and time.time() < stop_time:
+            time.sleep(0.05)
         with self.cond:
             safe = doc.good is not None and doc.good_version == doc.version and doc.good.source == doc.text
         if not safe:
             raise ResponseError(REQUEST_FAILED, "Coconut: can't rename until the file compiles without errors (fix them and try again in a moment)")
 
-    def on_prepare_rename(self, params):
+    def on_prepare_rename(self, params, cancelled=None):
         doc = self.get_doc(params)
         self.check_rename_safe(doc)
         line, col = self.position(params)
@@ -785,13 +821,18 @@ class CoconutLanguageServer(object):
         found = word_at(analyzer.line(line), col)
         if found is None or docs.is_keyword(found[0]):
             return None
+        stop_time = time.time() + PREPARE_RENAME_TIME
         try:
-            name, refs = analyzer.rename_locations(line, col)
+            analyzer.rename_locations(line, col, lambda: cancelled is not None and cancelled() or time.time() > stop_time)
         except ValueError as err:
             raise ResponseError(REQUEST_FAILED, str(err))
-        return {"range": make_range(line, found[1], line, found[2]), "placeholder": name}
+        except Cancelled:
+            # (if it takes longer than that, whether it can be renamed is only checked once there's a new name)
+            if cancelled is not None and cancelled():
+                raise
+        return {"range": make_range(line, found[1], line, found[2]), "placeholder": found[0]}
 
-    def on_rename(self, params):
+    def on_rename(self, params, cancelled=None):
         doc = self.get_doc(params)
         line, col = self.position(params)
         self.check_rename_safe(doc)
@@ -799,11 +840,13 @@ class CoconutLanguageServer(object):
         if not re.match(r"^[A-Za-z_]\w*$", new_name):
             raise ResponseError(REQUEST_FAILED, "invalid identifier: " + repr(new_name))
         try:
-            name, refs = self.analyzer(doc).rename_locations(line, col)
+            name, refs = self.analyzer(doc).rename_locations(line, col, cancelled)
         except ValueError as err:
             raise ResponseError(REQUEST_FAILED, str(err))
-        edits = [{"range": make_range(l, s, l, e), "newText": new_name} for path, l, s, e in refs]
-        return {"changes": {doc.uri: edits}}
+        changes = OrderedDict()
+        for path, l, s, e in refs:
+            changes.setdefault(self.doc_uri_for_path(path, doc), []).append({"range": make_range(l, s, l, e), "newText": new_name})
+        return {"changes": changes}
 
     def on_code_action(self, params):
         doc = self.get_doc(params)
@@ -1057,6 +1100,9 @@ def remove_import_action(uri, lines, line, name, diag, is_operator=False):
 
 
 def serve_stdio(default_settings=None):
+    # (reading all of the files in a large workspace makes millions of objects, which takes twice as long when they're checked for
+    #  garbage as often as they are by default)
+    gc.set_threshold(10000, 10, 10)
     conn = stdio_connection()
     server = CoconutLanguageServer(conn, default_settings=default_settings)
     return server.run()
