@@ -1247,9 +1247,9 @@ except _coconut.TypeError:
 class typing_module(_coconut.types.ModuleType):
     def __getattr__(self, name):
         return typing_getattr(name)
-typing_vars = _coconut.vars(typing)
-typing = typing_module(typing.__name__)
-_coconut.vars(typing).update(typing_vars)
+# (Python 2 sets a module's variables to None once nothing holds on to the module)
+plain_typing, typing = typing, typing_module(typing.__name__)
+_coconut.vars(typing).update(_coconut.vars(plain_typing))
             ''',
             indent=2,
         ),
