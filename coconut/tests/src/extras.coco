@@ -563,6 +563,9 @@ duplicate data field 'x' (line 1)
         ("f = (.x += 1\n     .y += 2)", "expected an expression after '+' (line 2)"),
         # (and neither is a block)
         ("x = try f(x) except ValueError: 1", "'try' starts a statement, so it can't go inside an expression (to use a default when calling a function raises an exception, use 'safe_call(f, x).result_or(default)')"),
+        ("try f(x) except ValueError: 1", "expected ':' after 'try' (to use a default when calling a function raises an exception, use 'safe_call(f, x).result_or(default)')"),
+        ("try f(x):\n    pass", "expected ':' after 'try'"),
+        ("try:\n    f(x)\nfinally g(x)", "expected ':' after 'finally'"),
         ("f(try g(x))", "'try' starts a statement, so it can't go inside an expression"),
         ("def f(x):\n    return try g(x)", "'try' starts a statement, so it can't go inside an expression"),
         ("x = with open(f) as g: g.read()", "'with' starts a statement, so it can't go inside an expression"),

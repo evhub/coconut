@@ -178,6 +178,8 @@ doubled_op_re = lazy_regex(r"(?<![-+*/%@&|^~<>=!.:$?\d])(\.\.\.|\*\*|\*|@|:=|\.)
 non_expr_keywords = tuple(k for k in hard_keywords if k not in ("not", "lambda", "await", "yield", "async"))
 # keywords that start simple statements, which can't go inside expressions, as in 'x = y or return None'
 simple_statement_keywords = ("return", "raise", "assert", "pass", "break", "continue", "del", "import", "global", "nonlocal")
+# what to use instead of a 'try' expression
+safe_call_advice = " (to use a default when calling a function raises an exception, use 'safe_call(f, x).result_or(default)')"
 # where an expression has to go, so that a statement there is inside an expression, as in 'f(x, return)' (but not after
 #  '.', 'def', 'as', or 'import', where a keyword would be a name, as in 'x.return')
 in_expression_re = lazy_regex(
@@ -5272,6 +5274,14 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
     if kwd_match and not re.match(r"[^\W\d]", strip_comment(original[endpoint:line_end]).strip(), re.U):
         return ("expected a name after '" + kwd_match.group(1) + "'", False)
 
+    # an expression or block on the line of a 'try' or 'finally' with no ':', as in 'try f(x) except ValueError: 1'
+    kwd_match = re.match(r"(try|finally)[ \t]+(?=[\w(\[{" + strwrapper + r"])", strip_line(full_line), re.U)
+    if kwd_match and strip_line(line_before).rstrip() in ("", kwd_match.group(1)):
+        message = "expected ':' after '" + kwd_match.group(1) + "'"
+        if kwd_match.group(1) == "try":
+            message += safe_call_advice
+        return (message, False)
+
     # keywords used as names
     word_before = re.search(r"\w*\Z", before, re.U).group(0)
     word_after = re.match(r"\w*", after, re.U).group(0)
@@ -5306,7 +5316,7 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
     ):
         message = "'" + word + "' starts a statement, so it can't go inside an expression"
         if word == "try":
-            message += " (to use a default when calling a function raises an exception, use 'safe_call(f, x).result_or(default)')"
+            message += safe_call_advice
         return (message, len(before_word))
     if word_after and word in non_expr_keywords and name_position_re.search(before_word):
         if re.search(r"(?:->|=>)[ \t]*\Z", before_word) and word not in ("if", "in", "is", "and", "or", "else", "for", "as"):
