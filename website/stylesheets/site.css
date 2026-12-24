@@ -256,10 +256,10 @@ pre.output {
   background: var(--bg);
 }
 
-#editor, .editor-highlight {
+#editor, .editor-highlight, .editor-lines {
   margin: 0;
   border: none;
-  padding: 1rem;
+  padding: 1rem 1rem 1rem 3.25rem;
   font-family: var(--mono);
   font-size: 0.9rem;
   font-weight: normal;
@@ -286,7 +286,7 @@ pre.output {
   outline: none;
 }
 
-.editor-highlight {
+.editor-highlight, .editor-lines {
   display: none;
   position: absolute;
   inset: 0;
@@ -296,7 +296,17 @@ pre.output {
   background: none;
 }
 
-.editor-highlight code {
+.editor-lines {
+  display: block;
+  right: auto;
+  width: 2.75rem;
+  padding: 1rem 0.5rem 1rem 0;
+  text-align: right;
+  color: var(--muted);
+  opacity: 0.6;
+}
+
+.editor-highlight code, .editor-lines code {
   display: block;
   padding: 0;
   border: none;
@@ -480,6 +490,8 @@ pre.output {
   .playground-panes, .two-col { grid-template-columns: 1fr; }
   .editor { border-right: none; border-bottom: 1px solid var(--border); }
   .playground-results { contain: none; min-height: 6rem; max-height: 70vh; }
+  #editor, .editor-highlight { padding-left: 2.6rem; }
+  .editor-lines { width: 2.1rem; }
   .features { grid-template-columns: 1fr; }
   .feature-footer { flex-direction: column; align-items: stretch; }
 }

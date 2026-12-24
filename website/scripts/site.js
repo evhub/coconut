@@ -16,6 +16,7 @@
   });
 
   var editor = document.getElementById("editor");
+  var editorLines = document.getElementById("editor-lines");
   var results = document.getElementById("results");
   var output = document.getElementById("output");
   var compiled = document.getElementById("compiled");
@@ -37,6 +38,7 @@
   }
 
   function updateHighlight() {
+    editorLines.textContent = editor.value.split("\n").map(function (_, i) { return i + 1; }).join("\n");
     if (highlighter) {
       // (the newline gives a final empty line something to take up a line with, as in the textarea)
       editorHighlight.innerHTML = highlighter.highlight(editor.value) + "\n";
@@ -46,6 +48,7 @@
 
   function syncScroll() {
     editorHighlight.style.transform = "translate(" + -editor.scrollLeft + "px, " + -editor.scrollTop + "px)";
+    editorLines.style.transform = "translateY(" + -editor.scrollTop + "px)";
   }
 
   editor.addEventListener("scroll", syncScroll);
@@ -84,31 +87,64 @@
 
   // ---------------------------------------------------------------- editor
 
+  // (Tab indents, so pressing Escape first makes it move the focus instead, for those who use only the keyboard)
+  var tabMovesFocus = false;
+
   editor.addEventListener("keydown", function (event) {
+    var start = editor.selectionStart;
+    var end = editor.selectionEnd;
+    var before = editor.value.slice(0, start);
+    var line = before.slice(before.lastIndexOf("\n") + 1);
     if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) {
       event.preventDefault();
       run();
-    } else if (event.key === "Tab" && !event.shiftKey) {
+    } else if (event.key === "Escape") {
+      tabMovesFocus = true;
+      return;
+    } else if (event.key === "Tab" && !tabMovesFocus) {
       event.preventDefault();
-      insertText("    ");
-    } else if (event.key === "Enter" && !event.shiftKey) {
-      // keep the current line's indentation, indenting after a ':'
-      var before = editor.value.slice(0, editor.selectionStart);
-      var line = before.slice(before.lastIndexOf("\n") + 1);
+      if (event.shiftKey || start !== end) {
+        indentLines(start - line.length, end, event.shiftKey);
+      } else {
+        replaceText(start, end, "    ");
+      }
+    } else if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
+      // keep the current line's indentation, indenting after a line that starts a block or that isn't finished
+      var code = line.replace(/\s*(#[^'"]*)?$/, "");
       var indent = line.match(/^\s*/)[0];
-      if (/:\s*$/.test(line)) {
+      if (/[:([{]$|(^|[^=!<>])=$/.test(code)) {
         indent += "    ";
       }
       event.preventDefault();
-      insertText("\n" + indent);
+      replaceText(start, end, "\n" + indent);
+    } else if (event.key === "Backspace" && start === end && /^( {4})+$/.test(line)) {
+      event.preventDefault();
+      replaceText(start - 4, end, "");
+    }
+    if (event.key !== "Shift") {
+      tabMovesFocus = false;
     }
   });
 
-  function insertText(text) {
-    var start = editor.selectionStart;
-    var end = editor.selectionEnd;
-    editor.setRangeText(text, start, end, "end");
-    updateHighlight();
+  function replaceText(start, end, text) {
+    editor.setSelectionRange(start, end);
+    // (unlike setRangeText, this can be undone with Ctrl+Z, but not every browser supports it)
+    if (!document.execCommand(text ? "insertText" : "delete", false, text)) {
+      editor.setRangeText(text, start, end, "end");
+      editor.dispatchEvent(new Event("input"));
+    }
+  }
+
+  function indentLines(start, end, dedent) {
+    var selected = editor.selectionStart !== editor.selectionEnd;
+    var old = editor.value.slice(start, end);
+    var text = dedent ? old.replace(/^ {1,4}/gm, "") : old.replace(/^(?=.)/gm, "    ");
+    if (text !== old) {
+      replaceText(start, end, text);
+      if (selected) {
+        editor.setSelectionRange(start, start + text.length);
+      }
+    }
   }
 
   // ---------------------------------------------------------------- running

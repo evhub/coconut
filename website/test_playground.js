@@ -1,5 +1,5 @@
 // Checks that the website's playground highlights code like the examples, loads Coconut in the browser, and runs code,
-// showing its output, warnings, and errors.
+// showing its output, warnings, and errors, and that its editor works.
 //
 // Usage: node test_playground.js <url of the built site>
 // (needs Playwright: npm install playwright && npx playwright install chromium)
@@ -108,6 +108,11 @@ const { chromium } = require("playwright");
     checkEqual("the status of " + JSON.stringify(code), await page.textContent("#status"), status || "Done.");
   }
 
+  async function checkEditor(what, expected) {
+    checkEqual("the editor after " + what, await page.inputValue("#editor"), expected);
+    await checkHighlighting("the editor after " + what);
+  }
+
   try {
     await page.goto(url, { waitUntil: "load" });
     await page.locator("#playground").scrollIntoViewIfNeeded();
@@ -121,13 +126,29 @@ const { chromium } = require("playwright");
     }
     await page.fill("#editor", 'def f(x) = x |> print  # a comment\n');
     await checkHighlighting("typed code");
+
+    // Enter indents after what starts a block, Backspace unindents, Tab indents (unless it follows Escape), and Ctrl+Z works
+    await page.fill("#editor", "");
     await page.click("#editor");
-    await page.keyboard.press("Control+End");
-    await page.keyboard.type("if True:");
-    await page.keyboard.press("Enter");
+    await page.keyboard.type("case def f:  # comment\ncase(0) = 1\ncase(n) =\nn == \n1\n");
+    await page.keyboard.press("Backspace");
+    await page.keyboard.type("case(x, y) = [\nx,\n");
+    await page.keyboard.press("Backspace");
+    await page.keyboard.type("]");
+    const typed = "case def f:  # comment\n    case(0) = 1\n    case(n) =\n        n == \n        1\n    case(x, y) = [\n        x,\n    ]";
+    await checkEditor("typing", typed);
+    checkEqual("the line numbers", await page.textContent("#editor-lines"), "1\n2\n3\n4\n5\n6\n7\n8");
+    await page.keyboard.press("Control+A");
     await page.keyboard.press("Tab");
-    await page.keyboard.type('f"{1}"');
-    await checkHighlighting("code typed with indentation");
+    await checkEditor("Tab", typed.replace(/^/gm, "    "));
+    await page.keyboard.press("Control+Z");
+    await checkEditor("Ctrl+Z", typed);
+    await page.keyboard.press("Control+A");
+    await page.keyboard.press("Shift+Tab");
+    await checkEditor("Shift+Tab", typed.replace(/^ {4}/gm, ""));
+    await page.keyboard.press("Escape");
+    await page.keyboard.press("Tab");
+    checkEqual("whether the editor has the focus after Escape and Tab", await page.evaluate(() => document.activeElement.id === "editor"), false);
 
     // code can be run before Python has loaded
     await page.reload({ waitUntil: "load" });
