@@ -1185,12 +1185,19 @@ class_split_re = lazy_regex(
     r"(?:(" + class_pattern_re + r")|([^\W\d]\w*))(?![\w.(\[{])",
     re.U,
 )
+# a split pattern with a starred name in the sequence pattern on at least one side, as in '[first, *_] + [last]'
+split_part_re = r"(?:[\[(][^()\[\]\n]*[\])]|[^\W\d]\w*)"
+starred_split_re = lazy_regex(
+    r"(?:^match[ \t]+|^|(?<=[(\[,])|(?<=[(\[,][ \t]))(?<!\w[(\[])[ \t]*(" + split_part_re + r")([ \t]*(::|\+)[ \t]*)(" + split_part_re + r")(?![\w.(\[{])",
+    re.U,
+)
+starred_part_re = lazy_regex(r"[\[(](?:.*,)?[ \t]*\*[ \t]*([^\W\d]\w*)[ \t]*(?:,.*)?[\])]\Z", re.U)
 
 
 def bare_split_message(text, start, end, loc):
     """Get (message, loc, suggestion) for a split pattern in text[start:end] with a name on both sides that ends at or
     before loc, as in 'case x :: rest:' or 'def f(h + t)', or with a class pattern that isn't in brackets that starts before
-    loc, as in 'Comment(text) + rest = xs', or None."""
+    loc, as in 'Comment(text) + rest = xs', or with a starred name in it, as in '[first, *_] + [last] = xs', or None."""
     for split_match in bare_split_re.finditer(text[start:end]):
         if start + split_match.end() > loc or split_match.group(1) in reserved_vars or split_match.group(4) in reserved_vars:
             continue
@@ -1214,6 +1221,25 @@ def bare_split_message(text, start, end, loc):
             + (new if can_quote else "[" + cls.split("(")[0] + "(...)] " + op + " rest") + "')",
             start + split_match.start(3) - len(first_cls or first_name),
             (old, new) if can_quote else None,
+        )
+    for split_match in starred_split_re.finditer(text[start:end]):
+        first, op_text, op, second = split_match.groups()
+        first_star, second_star = starred_part_re.match(first), starred_part_re.match(second)
+        if start + split_match.start(2) > loc or not (first_star or second_star):
+            continue
+        old = first + op_text + second
+        # (anything else next to them would also match any number of items, so there's no telling what was meant)
+        new = None
+        if not re.match(r"[ \t]*(?:::|\+)", text[start + split_match.end():end]) and (first_star is None or second_star is None) and first[0] in "[(" and second[0] in "[(":
+            inner = [part[1:-1].strip().rstrip(",").rstrip() for part in (first, second)]
+            new = first[0] + ", ".join(items for items in inner if items) + ("]" if first[0] == "[" else ")")
+            if any(c in new for c in unquotable_chars):
+                new = None
+        return (
+            "a sequence pattern next to a '" + op + "' can't have a starred name in it, like '*" + (first_star or second_star).group(1)
+            + "' (instead of '" + op + "', use a single sequence pattern with a starred name in it, as in '" + (new or "[first, *middle, last]") + "')",
+            start + split_match.start(1),
+            (old, new) if new is not None else None,
         )
     return None
 
@@ -1686,8 +1712,11 @@ def in_pattern(original, loc):
     top_line = top_level_text(line)
     loc_in_line = loc - line_start
     if kwd == "case":
-        # (not in its guard)
-        return not re.search(r"[^\w.]if\b", top_line[:loc_in_line], re.U)
+        # (not in its guard, its result, or a body on the same line)
+        return not (
+            re.search(r"[^\w.]if\b|(?<!:):(?![=:])", top_line[:loc_in_line], re.U)
+            or case_equals_re.search(top_line[:loc_in_line])
+        )
     if kwd == "match":
         # (only in 'match <pattern> in <value>:', not in the value, nor in the subject of 'match <subject>:')
         return re.search(r"[^\w.]in\b", top_line[loc_in_line:], re.U) is not None
@@ -6181,6 +6210,15 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
                 and in_pattern(original, key_loc)
             ):
                 return (dict_pattern_key_message(key), key_loc)
+        # (or the prefix of a dict literal, as in 'case d{}:')
+        for prefix_match in re.finditer(r"(?<![\w.])(d|fd|df)[ \t]*\{", full_line, re.I):
+            prefix, prefix_loc = prefix_match.group(1), line_start + prefix_match.start(1)
+            if in_pattern(original, prefix_loc):
+                return (
+                    "dict patterns don't have prefixes like '" + prefix + "' (use '{...}', which matches any mapping with those keys, or"
+                    + " '{..., **{}}' for only a mapping with no other keys)",
+                    prefix_loc,
+                )
 
     # two patterns with nothing between them, as in 'case Node(l r):'
     if kwd in ("case", "match") and not is_variant and in_pattern(original, endpoint):
