@@ -37,12 +37,11 @@ from fnmatch import fnmatchcase
 from setuptools import build_meta as _setuptools_build_meta
 from setuptools.build_meta import *  # NOQA
 
-from coconut.constants import code_exts, comp_ext, coconut_cache_dir
+from coconut.constants import code_exts, comp_ext
 from coconut.terminal import logger
 from coconut.util import get_target_info
 from coconut.project_config import project_config_file
-from coconut.tracebacks import get_compiled_file_source, read_header_lines
-from coconut.command.util import showpath
+from coconut.command.util import showpath, is_hidden_dir, skip_hidden_dirs, compiled_files_in
 
 # -----------------------------------------------------------------------------------------------------------------------
 # FINDING SOURCES:
@@ -54,30 +53,13 @@ def has_init(dirpath, exts):
     return any(os.path.isfile(os.path.join(dirpath, "__init__" + ext)) for ext in exts)
 
 
-def is_hidden(name):
-    """Whether folders with the given name are never compiled when looking for Coconut code."""
-    return name.startswith(".") or name == coconut_cache_dir
-
-
 def coconut_files_in(dirpath):
     """Iterate over the Coconut files anywhere in the given folder, other than in hidden folders and virtual environments."""
     for subdir, dirnames, filenames in os.walk(dirpath):
-        dirnames[:] = sorted(name for name in dirnames if not is_hidden(name) and not os.path.exists(os.path.join(subdir, name, "pyvenv.cfg")))
+        skip_hidden_dirs(subdir, dirnames)
         for name in sorted(filenames):
             if os.path.splitext(name)[1] in code_exts:
                 yield os.path.join(subdir, name)
-
-
-def compiled_files_in(dirpath):
-    """Iterate over the compiled Coconut files in the given folder, as pairs of the path to each and to its source."""
-    for subdir, dirnames, filenames in os.walk(dirpath):
-        dirnames[:] = sorted(name for name in dirnames if not is_hidden(name))
-        for name in sorted(filenames):
-            if os.path.splitext(name)[1] == comp_ext:
-                path = os.path.join(subdir, name)
-                source_path = get_compiled_file_source(path, read_header_lines(path))
-                if source_path:
-                    yield path, source_path
 
 
 def get_excluded_names():
@@ -134,7 +116,7 @@ def coconut_sources(project_dir="."):
             path = os.path.join(project_dir, source)
             if not os.path.isdir(path):
                 is_source = os.path.splitext(name)[1] in code_exts
-            elif is_hidden(name) or any((other_dir + os.sep).startswith(source + os.sep) for other_dir in source_dirs):
+            elif is_hidden_dir(name) or any((other_dir + os.sep).startswith(source + os.sep) for other_dir in source_dirs):
                 is_source = False
             elif source_dir != ".":
                 is_source = any(coconut_files_in(path))
@@ -190,7 +172,8 @@ def warn_about_unsupported_pythons(project_dir, target):
 
 
 def compile_coconut_sources(project_dir="."):
-    """Compile the Coconut packages and modules in project_dir (see coconut_sources) in place, warning about what's probably a mistake."""
+    """Compile the Coconut packages and modules in project_dir (see coconut_sources) in place, warning about what's probably a mistake
+    (as does the command, about what's still there from files that have been deleted, which would be part of what's built)."""
     sources = coconut_sources(project_dir)
     if sources:
         # (imported here so that building a project without any Coconut code doesn't have to load the compiler)
@@ -199,12 +182,6 @@ def compile_coconut_sources(project_dir="."):
         # (without starting processes to compile in, which build frontends don't always expect)
         for source in sources:
             command.cmd([source], interact=False, default_jobs="0")
-            for path, source_path in compiled_files_in(source):
-                if not os.path.exists(source_path):
-                    logger.warn(
-                        "building with " + showpath(path) + ", which was compiled from " + os.path.basename(source_path) + ", which doesn't exist",
-                        extra="if you deleted or renamed it, delete " + os.path.basename(path) + " too",
-                    )
         warn_about_unsupported_pythons(project_dir, command.settings.target)
     elif not any(compiled_files_in(project_dir)):
         # (unlike in a source distribution, which can have just the compiled code)

@@ -32,6 +32,7 @@ import json
 import subprocess
 import tempfile
 import threading
+from collections import OrderedDict
 from contextlib import contextmanager
 from functools import partial
 from subprocess import CalledProcessError
@@ -69,6 +70,8 @@ from coconut.constants import (
     code_exts,
     comp_ext,
     watch_interval,
+    watch_removed_delay,
+    max_stale_files_shown,
     watch_first_batch_size,
     watch_max_batch_size,
     icoconut_default_kernel_names,
@@ -128,6 +131,7 @@ from coconut.command.util import (
     run_cmd,
     set_mypy_path,
     is_special_dir,
+    stale_compiled_files_in,
     launch_documentation,
     launch_tutorial,
     stdin_readable,
@@ -637,6 +641,7 @@ class Command(object):
                 with self.running_jobs(exit_on_error=exit_on_error):
                     for kwargs in all_compile_path_kwargs:
                         filepaths += self.compile_path(**kwargs)
+                stale_paths = self.warn_stale_files(all_compile_path_kwargs)
 
                 # run type checking on compiled files
                 # (with --watch, files that don't compile get checked once they do)
@@ -703,7 +708,7 @@ class Command(object):
                 self.start_prompt()
             if args.watch:
                 # all_compile_path_kwargs is always available here
-                self.watch(all_compile_path_kwargs, filepaths)
+                self.watch(all_compile_path_kwargs, filepaths, stale_paths)
             if args.profile:
                 print_profiling_results()
 
@@ -849,6 +854,36 @@ class Command(object):
                         logger.show_tabulated("Skipped directory", name, "(explicitly pass as source to override).")
                     dirnames.remove(name)  # directories removed from dirnames won't appear in further os.walk iterations
         return filepaths
+
+    def warn_stale_files(self, all_compile_path_kwargs, already_shown=()):
+        """Warn about what's still there from Coconut files that were deleted or renamed (other than what's in already_shown), which
+        can still be imported, in the directories that have just been compiled to, and return a set of all of it."""
+        source_dirs = OrderedDict()
+        for kwargs in all_compile_path_kwargs:
+            # (what's compiled in order to run it is in __coconut_cache__, where the import hook handles this)
+            if kwargs["dest"] is not False and os.path.isdir(kwargs["source"]) and not self.compiles_to_run:
+                dest_dir = kwargs["source"] if kwargs["dest"] is True else fixpath(kwargs["dest"])
+                source_dirs.setdefault(dest_dir, []).append(kwargs["source"])
+        stale_files = OrderedDict()
+        for dest_dir in source_dirs:
+            stale_files.update(stale_compiled_files_in(dest_dir, source_dirs[dest_dir]))
+        new_files = [(path, source_path) for path, source_path in stale_files.items() if path not in already_shown]
+        if len(new_files) == 1:
+            (path, source_path), = new_files
+            logger.warn(
+                "found " + showpath(path) + ", which was compiled from " + os.path.basename(source_path) + ", which doesn't exist",
+                extra="if you deleted or renamed it, delete " + os.path.basename(path) + " too, since it can still be imported",
+            )
+        elif new_files:
+            logger.warn(
+                "found {n} files that were compiled from Coconut files that don't exist: {paths}{more}".format(
+                    n=len(new_files),
+                    paths=", ".join(showpath(path) for path, _ in new_files[:max_stale_files_shown]),
+                    more=", ..." if len(new_files) > max_stale_files_shown else "",
+                ),
+                extra="if you deleted or renamed them, delete what they were compiled to too, since it can still be imported",
+            )
+        return set(stale_files)
 
     def coconut_files_in(self, source):
         """Get the paths of the Coconut files in the given file or folder (skipping hidden folders, as compile_folder does)."""
@@ -2274,8 +2309,9 @@ class Command(object):
         if run_args is not None:
             self.register_exit_code(run_cmd(run_args, raise_errs=False), errmsg="Jupyter error")
 
-    def watch(self, all_compile_path_kwargs, project_paths):
-        """Watch sources and recompile on change. project_paths are the compiled files for everything that's there already."""
+    def watch(self, all_compile_path_kwargs, project_paths, stale_paths):
+        """Watch sources and recompile on change. project_paths are the compiled files for everything that's there already, and
+        stale_paths are what warn_stale_files has already warned about."""
         from coconut.command.watch import Observer, RecompilationWatcher
 
         interrupted = [False]  # in list to allow modification
@@ -2288,8 +2324,14 @@ class Command(object):
         # (without --jobs, the thread that calls recompile does the compiling, and the callbacks from type checking call it too)
         compile_lock = threading.RLock()
 
+        # when something was last deleted or renamed, if warn_stale_files hasn't been called since then
+        removed_at = [None]
+
         def stop_watching():
             interrupted[0] = True
+
+        def note_removed():
+            removed_at[0] = time.time()
 
         def recompile(path, callback, **kwargs):
             job = object()
@@ -2379,7 +2421,7 @@ class Command(object):
         observer = Observer()
         watchers = []
         for kwargs in all_compile_path_kwargs:
-            watcher = RecompilationWatcher(recompile, **kwargs)
+            watcher = RecompilationWatcher(recompile, note_removed, **kwargs)
             observer.schedule(watcher, kwargs["source"], recursive=True)
             watchers.append(watcher)
 
@@ -2400,6 +2442,10 @@ class Command(object):
                             type_check()
                         else:
                             time.sleep(watch_interval)
+                        # (editors can save a file by deleting it and then making it again)
+                        if removed_at[0] is not None and time.time() - removed_at[0] >= watch_removed_delay:
+                            removed_at[0] = None
+                            stale_paths = self.warn_stale_files(all_compile_path_kwargs, already_shown=stale_paths)
                 except KeyboardInterrupt:
                     interrupted[0] = True
                 finally:

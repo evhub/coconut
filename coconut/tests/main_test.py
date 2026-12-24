@@ -74,6 +74,7 @@ from coconut.constants import (
     MYPY,
     PYRIGHT,
     PY26,
+    PY34,
     PY35,
     PY36,
     PY37,
@@ -7992,6 +7993,56 @@ assert not imported, imported
         finally:
             shutil.rmtree(pkg_dir)
 
+    def test_stale_compiled_files(self):
+        # what a file that's gone was compiled to can still be imported, so compiling the folder that it was in warns about it
+        def compile_dirs(*args):
+            stdout, stderr, retcode = call_output(["coconut"] + list(args), cwd=temp_dir, color=False)
+            assert retcode == 0, (stdout, stderr)
+            return [line.split(" (if you")[0] for line in "".join(stderr).splitlines()]
+
+        def remove(*path):
+            os.remove(os.path.join(temp_dir, *path))
+
+        with using_temp_files({
+            "src/mod.coco": "x = 1\n",
+            "src/sub/old.coco": "x = 1\n",
+            "src/sub/older.coco": "x = 1\n",
+            "other_src/other.coco": "x = 1\n",
+            "dest/written_in_python.py": "x = 1\n",
+        }) as temp_dir:
+            # (what comes from another folder compiled to the same one isn't gone)
+            assert compile_dirs("src", "dest") == []
+            assert compile_dirs("other_src", "dest") == []
+            assert compile_dirs("src", "dest", "--and", "other_src", "dest") == []
+            os.rename(os.path.join(temp_dir, "src", "sub", "old.coco"), os.path.join(temp_dir, "src", "sub", "new.coco"))
+            old_py = os.path.join("dest", "sub", "old.py")
+            warning = "CoconutWarning: found " + old_py + ", which was compiled from old.coco, which doesn't exist"
+            assert compile_dirs("src", "dest") == [warning]
+            assert compile_dirs("src", "dest", "--strict", "--silence-warnings=missing __init__") == [warning]
+            for args in (
+                ("src", "dest", "--quiet"),
+                ("src", "--no-write"),
+                ("other_src", "dest"),
+                (os.path.join("src", "sub", "new.coco"), os.path.join("dest", "sub")),
+            ):
+                assert compile_dirs(*args) == [], args
+            remove("src", "sub", "older.coco")
+            warning, = compile_dirs("src", "dest", "--and", "other_src", "dest")
+            assert "found 2 files that were compiled from Coconut files that don't exist: " + old_py in warning, warning
+            remove("dest", "sub", "old.py")
+            remove("dest", "sub", "older.py")
+            assert compile_dirs("src", "dest") == []
+
+            # what says that it came from where the folders were before they were moved isn't stale if it's what they compile to
+            os.rename(os.path.join(temp_dir, "src"), os.path.join(temp_dir, "moved_src"))
+            assert compile_dirs("moved_src", "dest") == []
+
+            # in place
+            assert compile_dirs("other_src") == []
+            remove("other_src", "other.coco")
+            warning, = compile_dirs("other_src")
+            assert "other.py, which was compiled from other.coco, which doesn't exist" in warning, warning
+
     if not WINDOWS:
         def test_watch(self):
             watch_dir = tempfile.mkdtemp()
@@ -8038,6 +8089,10 @@ assert not imported, imported
                     assert "Left unchanged" not in watch.read_log(), watch.read_log()
                     write(new_coco, "new")
                     watch.wait_for("the file to be fine again", lambda: "Left unchanged" in watch.read_log())
+
+                    # (what it was compiled to is still there)
+                    os.remove(new_coco)
+                    watch.wait_for("a warning about a deleted file", lambda: "was compiled from watched_new.coco, which doesn't exist" in watch.read_log())
 
                     watch.stop(retcode=1)
 
@@ -9085,6 +9140,50 @@ print("<success>")
         }) as temp_dir:
             for _ in range(2):  # (the second time, everything is already compiled)
                 call_python(["try_import.py"], cwd=temp_dir, assert_output=True)
+
+    if PY34:
+        def test_import_hook_stale_files(self):
+            # as Python doesn't import anything from __pycache__ whose source is gone, nor should anything be from __coconut_cache__
+            files = [("stale_pkg/" + name, "x = 1\n") for name in (
+                "__init__.coco", "kept.coco", "old.coco", "sub/__init__.coco", "sub/old.coco", "old_sub/__init__.coco", "old_sub/mod.coco", "namespace/old.coco",
+            )]
+            with using_temp_files(dict(files + [
+                ("stale_pkg/py_mod.py", "x = 1\n"),
+                ("try_import.py", """
+import sys, pkgutil, importlib
+import coconut.api
+for name in sys.argv[1:]:
+    try:
+        importlib.import_module("stale_pkg." + name)
+    except ImportError:
+        print("no " + name)
+    else:
+        print(name)
+import stale_pkg
+print(sorted(name for _, name, _ in pkgutil.iter_modules(stale_pkg.__path__)))
+"""),
+            ])) as temp_dir:
+                names = ["kept", "py_mod", "old", "sub", "sub.old", "old_sub", "old_sub.mod", "namespace.old"]
+
+                def try_import():
+                    stdout, stderr, retcode = call_output([sys.executable, "try_import.py"] + names, cwd=temp_dir, color=False)
+                    assert retcode == 0, (stdout, stderr)
+                    return "".join(stdout).splitlines()
+                assert try_import() == names + ["['__coconut__', 'kept', 'old', 'old_sub', 'py_mod', 'sub']"]
+                pkg_dir = os.path.join(temp_dir, "stale_pkg")
+                os.remove(os.path.join(pkg_dir, "old.coco"))
+                os.remove(os.path.join(pkg_dir, "sub", "old.coco"))
+                os.remove(os.path.join(pkg_dir, "namespace", "old.coco"))
+                shutil.rmtree(os.path.join(pkg_dir, "old_sub"))
+                for _ in range(2):
+                    assert try_import() == [
+                        "kept", "py_mod", "no old", "sub", "no sub.old", "no old_sub", "no old_sub.mod", "no namespace.old",
+                        "['__coconut__', 'kept', 'py_mod', 'sub']",
+                    ]
+                # (nothing outside of __coconut_cache__ gets deleted)
+                os.rename(os.path.join(pkg_dir, "__coconut_cache__", "kept.py"), os.path.join(pkg_dir, "in_place.py"))
+                names = ["in_place"]
+                assert try_import()[0] == "in_place"
 
     def test_run_from_another_dir(self):
         # a script should be able to import what's next to it from any directory, as with python

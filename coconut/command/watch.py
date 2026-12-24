@@ -19,13 +19,14 @@ from __future__ import print_function, absolute_import, unicode_literals, divisi
 
 from coconut.root import *  # NOQA
 
+import os
 import sys
 
 from functools import partial
 
 from coconut.terminal import logger
 from coconut.exceptions import CoconutException
-from coconut.constants import package_name
+from coconut.constants import package_name, code_exts
 
 try:
     from watchdog.events import FileSystemEventHandler
@@ -43,11 +44,12 @@ except ImportError:
 
 
 class RecompilationWatcher(FileSystemEventHandler):
-    """Watcher that recompiles modified files."""
+    """Watcher that recompiles modified files, and calls note_removed when any are deleted or renamed."""
 
-    def __init__(self, recompile, *args, **kwargs):
+    def __init__(self, recompile, note_removed, *args, **kwargs):
         super(RecompilationWatcher, self).__init__()
         self.recompile = recompile
+        self.note_removed = note_removed
         self.args = args
         self.kwargs = kwargs
         self.saw = set()
@@ -64,7 +66,17 @@ class RecompilationWatcher(FileSystemEventHandler):
     def on_moved(self, event):
         """Handle a file moved event (as when an editor saves a file by writing a temporary file and then renaming it
         to the file's name, or when a file is renamed to have a source file extension)."""
+        self.handle_removed(event)
         self.handle(event.dest_path)
+
+    def on_deleted(self, event):
+        """Handle a file deleted event."""
+        self.handle_removed(event)
+
+    def handle_removed(self, event):
+        """Handle there no longer being anything at the path that the given event is for."""
+        if event.is_directory or os.path.splitext(event.src_path)[1] in code_exts:
+            self.note_removed()
 
     def handle(self, path):
         """Handle a potential recompilation event for the given path."""

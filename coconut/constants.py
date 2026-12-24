@@ -1285,6 +1285,12 @@ pyright_cache_format = 2  # increment whenever what goes in the cache, or how it
 pyright_cache_days = 30  # how long to keep the cache for a project that isn't being checked anymore
 
 watch_interval = .1  # seconds
+# how long to wait before warning about what a file that was deleted was compiled to
+watch_removed_delay = 1  # seconds
+
+# how many compiled files whose source is gone to list in one warning
+max_stale_files_shown = 5
+
 # how many of the files that depend on one that was saved --watch runs Pyright on at a time (twice as many each time, up to a
 #  limit): the first few are quick to check, and if something else is saved, only the ones that were being checked have to be
 #  checked again, but running Pyright on few files at a time takes longer in all (about twice as long for 50 as for 200)
