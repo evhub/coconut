@@ -3198,30 +3198,12 @@ def apply_found_fixes(formatter, fixes, reordered=False):
         formatter.find_statements()
         #  (newlines aren't on any line of their own)
         fixes = [fix for fix in fixes if not any(tokens[i].line is not None and formatter.lines[tokens[i].line].verbatim for i, _, _ in fix)]
-    if not fixes:
-        return code
-    attempts = [0]
 
     def works(candidate_fixes):
         fixed, changed_lines = render_fixes(tokens, candidate_fixes)
         return verifier.same_fixed(code, fixed, changed_lines, reordered=reordered)
 
-    def keep(candidates):
-        """Get the fixes among candidates that work (along with each other)."""
-        if not candidates or attempts[0] >= max_fallback_attempts:
-            return []
-        attempts[0] += 1
-        if works(candidates):
-            return list(candidates)
-        if len(candidates) == 1:
-            return []
-        half = len(candidates) // 2
-        return keep(candidates[:half]) + keep(candidates[half:])
-
-    kept = keep(fixes)
-    # (in case fixes that each work don't work together)
-    while kept and not works(kept):
-        kept.pop()
+    kept = keep_working(fixes, works)
     return render_fixes(tokens, kept)[0] if kept else code
 
 
