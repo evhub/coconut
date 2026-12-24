@@ -1852,7 +1852,8 @@ class Compiler(Grammar, CompilerSettings):
         cls.match_dotted_name_const <<= attach(cls.match_dotted_name_const_ref, cls.method("match_dotted_name_const_handle"))
         cls.except_types <<= attach(cls.except_types_ref, cls.method("except_types_handle"))
         cls.except_guard_clause <<= attach(cls.except_guard_clause_ref, cls.method("except_guard_clause_handle"))
-        cls.except_star_clause <<= attach(cls.except_star_clause_ref, cls.method("except_star_clause_check"))
+        cls.except_star_clause <<= attach(cls.except_star_clause_ref, cls.method("except_star_clause_handle"))
+        cls.except_star_clauses <<= attach(cls.except_star_clauses_ref, cls.method("except_star_clauses_handle"))
         cls.finally_clause <<= attach(cls.finally_clause_ref, cls.method("finally_clause_check"))
         cls.subscript_star <<= cls.subscript_star_ref
         cls.subscriptlist <<= attach(cls.subscriptlist_ref, cls.method("subscriptlist_handle"))
@@ -11473,11 +11474,24 @@ if not TYPE_CHECKING:
 
     # a compiled expression that's just a type expression (whose type is a placeholder while parsing)
     type_expr_only_regex = lazy_compile_regex(r"\s*(?:\(\s*)*_coconut\.Annotated\[[^\[\]]*\](?:\s*\))*\s*\Z")
-    # a function type from and to built-in types in the subscript of a base class (in the source)
+    # what can come before a type in the subscript of a base class (in the source, starting from the base classes, which end before
+    #  any ':' or '='), other than a type expression, which it could be part of
+    before_type_arg = r"(?:(?!\btype\b)[^()\n:=])*"
+    # a function type from and to built-in types in the subscript of a base class
     callable_type_arg_regex = lazy_compile_regex(
-        r"\s*\(?[^()\n]*\[(?:[^()\n]*,)?\s*(?P<type>(?:\((?:\s*(?:{type})\s*(?:,|(?=\))))*\s*\)|(?:{type})\b)\s*(?:->|\u2192)\s*(?:{type})\b)".format(
+        r"\s*\(?{before}\[(?:{before},)?\s*(?P<type>(?:\((?:\s*(?:{type})\s*(?:,|(?=\))))*\s*\)|(?:{type})\b)\s*(?:->|\u2192)\s*(?:{type})\b)".format(
+            before=before_type_arg,
             type="|".join(("None", "object") + self_match_types),
         ),
+    )
+    # a sequence type (possibly in a union) in the subscript of a base class, as for callable_type_arg_regex
+    sequence_type_arg_regex = lazy_compile_regex(
+        r"\s*\(?{before}\[(?:{before},)?\s*(?P<type>(?:{type}\s*\|\s*)*(?P<seq>{name}(?:\[\])+)(?:\s*\|\s*{type})*)\s*[\],]".format(
+            before=before_type_arg,
+            name=r"[^\W\d]\w*(?:\.[^\W\d]\w*)*",
+            type=r"[^\W\d]\w*(?:\.[^\W\d]\w*)*(?:\[\])*",
+        ),
+        re.U,
     )
 
     def class_bases_handle(self, original, loc, tokens):
@@ -11501,6 +11515,22 @@ if not TYPE_CHECKING:
                 endpoint=callable_type_match.end("type"),
                 noqa_able=True,
                 suggestion=(callable_type, "type " + callable_type),
+            )
+        sequence_type_match = self.sequence_type_arg_regex.match(original, loc)
+        if sequence_type_match:
+            full_type = sequence_type_match.group("type")
+            sequence_type = sequence_type_match.group("seq")
+            self.strict_err_or_warn(
+                "'{sequence_type}' is a partial that indexes '{indexed}' rather than a type here, since the subscripts of base classes are ordinary expressions (use a type expression, 'type {full_type}', for the type of a sequence)".format(
+                    sequence_type=sequence_type,
+                    indexed=sequence_type[:-len("[]")],
+                    full_type=full_type,
+                ),
+                original,
+                sequence_type_match.start("seq"),
+                endpoint=sequence_type_match.end("seq"),
+                noqa_able=True,
+                suggestion=(full_type, "type " + full_type),
             )
         return tokens
 
@@ -14702,6 +14732,8 @@ if TYPE_CHECKING:
         else:
             return "_coconut_flatten(" + make_lazy_list(loc, tokens, self.with_f_str_exprs, eager_names=True) + ")"
 
+    starts_with_namedexpr_regex = lazy_compile_regex(r"\w+\s*:=")
+
     def set_literal_handle(self, tokens):
         """Converts set literals to the right form for the target Python."""
         internal_assert(len(tokens) == 1 and len(tokens[0]) == 1, "invalid set literal tokens", tokens)
@@ -14713,6 +14745,9 @@ if TYPE_CHECKING:
             return "{" + items[1:-1] + "}"
         elif self.target_info < (2, 7) or "testlist_star_expr" in contents:
             return "_coconut.set(" + set_to_iterable(contents) + ")"
+        elif "comp" in contents and (3, 8) <= self.target_info < (3, 10) and self.starts_with_namedexpr_regex.match(contents[0]):
+            # (below 3.10, only list comprehensions can have an assignment expression that isn't in parentheses)
+            return "{*[" + contents[0] + "]}"
         else:
             return "{" + contents[0] + "}"
 
@@ -17654,6 +17689,90 @@ for {match_to_var} in {item}:
             guard=checked_guard,
             body=body,
         )
+
+    except_star_regex = lazy_compile_regex(r"except\s*\*")
+
+    def except_star_clause_handle(self, original, loc, tokens):
+        """Process an except* clause for except_star_clauses_handle."""
+        types, name, body = tokens
+        exiting_stmt = self.finally_exiting_stmt("finally:" + body) if compile_regex(r"\b(?:return|break|continue)\b").search(body) else None
+        if exiting_stmt is not None:
+            stmt_loc, stmt_endpoint = self.find_exiting_stmt(original, loc, self.except_star_regex, exiting_stmt)
+            raise self.make_err(
+                CoconutSyntaxError,
+                "'{stmt}' can't be used to exit an 'except*' clause, since the other clauses still have to handle the rest of the exceptions".format(stmt=exiting_stmt),
+                original,
+                stmt_loc,
+                endpoint=stmt_endpoint,
+            )
+        return types, name, body, lineno(loc, original)
+
+    def except_star_clauses_handle(self, original, loc, tokens):
+        """Handle all the except* clauses of a try statement.
+
+        Below 3.11, they're compiled to one except clause that has _coconut_except_star go through them, where each of them gets
+        raised what it handles, so that that's the exception being handled in it. The loop, which goes on to the next clause, only
+        ends once a clause has handled everything, which is how type checkers know that nothing after it runs otherwise."""
+        if self.target.startswith("2"):
+            star_match = self.except_star_regex.match(original, loc)
+            return self.raise_or_wrap_error(
+                CoconutTargetError,
+                "found Python 3 except* statement",
+                original,
+                loc,
+                target="3",
+                endpoint=None if star_match is None else star_match.end(),
+            )
+        if self.target_info >= (3, 11):
+            return "".join("except* " + types + (" as " + name if name else "") + ":" + body for types, name, body, _ in tokens)
+        star_var = self.get_temp_var("except_star", loc)
+        clauses = []
+        for i, (types, name, body, ln) in enumerate(tokens):
+            clauses.append(
+                handle_indentation(
+                    """
+{if_kwd} {star_var}.clause({i}):{ln}
+    {star_var}.group = {star_var}.split({types}){ln}
+    try:{ln}
+        if TYPE_CHECKING or {star_var}.matched is not None:{ln}
+            raise {star_var}.matched{ln}
+    {set_ln}except {star_var}.group{as_name}:{body}
+                    """,
+                ).format(
+                    if_kwd="elif" if i else "if",
+                    star_var=star_var,
+                    i=i,
+                    types=types,
+                    # (a body on the same line as its except* doesn't start with a line number, so it gets the one after the last one)
+                    set_ln="" if lnwrapper in body.split("\n", 1)[0] else self.wrap_line_number(ln - 1) + "\n",
+                    as_name=" as " + name if name else "",
+                    body=body,
+                    ln=self.wrap_line_number(ln),
+                ),
+            )
+        _, _, last_body, last_ln = tokens[-1]
+        # (what comes after the clauses is on the line after the last one of the last clause)
+        return handle_indentation(
+            """
+except _coconut_except_star.exc as {star_var}:{first_ln}
+    {star_var} = _coconut_except_star({star_var}, {num_clauses}){first_ln}
+    while True:{first_ln}
+        with {star_var}:{first_ln}
+            {clauses}
+            elif {star_var}.unhandled:{last_ln}
+                raise{last_ln}
+            else:{last_ln}
+                raise {star_var}.result{last_ln}
+        if {star_var}.done():{last_ln}
+            break{last_ln}
+            """,
+        ).format(
+            star_var=star_var,
+            num_clauses=len(tokens),
+            clauses="\n".join(clauses),
+            first_ln=self.wrap_line_number(tokens[0][-1]),
+            last_ln=self.wrap_line_number(last_ln),
+        ) + "\n" + self.wrap_line_number(self.last_ln_in(last_body, last_ln)) + "\n"
 
     def async_with_for_stmt_handle(self, original, loc, tokens):
         """Handle async with for loops."""
@@ -20975,9 +21094,9 @@ else:
         return self.check_py("38", "assignment expression", original, loc, tokens, syntax_regex=compile_regex(r"\w+\s*:="))
 
     def new_namedexpr_check(self, original, loc, tokens):
-        """Check for Python 3.10 assignment expressions."""
-        self.add_namedexpr_target(tokens[0])
-        return self.check_py("310", "assignment expression in syntactic location only supported for 3.10+", original, loc, tokens, syntax_regex=compile_regex(r"\w+\s*:="))
+        """Check for Python 3.8 assignment expressions where they only don't need parentheses on Python 3.10 and above."""
+        namedexpr = self.namedexpr_check(original, loc, tokens)
+        return "(" + namedexpr + ")" if (3, 8) <= self.target_info < (3, 10) else namedexpr
 
     new_scope_ast_nodes = (ast.FunctionDef, ast.Lambda, ast.ClassDef) + ((ast.AsyncFunctionDef,) if hasattr(ast, "AsyncFunctionDef") else ())
     loop_ast_nodes = (ast.For, ast.While) + ((ast.AsyncFor,) if hasattr(ast, "AsyncFor") else ())
@@ -20986,17 +21105,8 @@ else:
         """Check for return, break, and continue statements that exit finally blocks (PEP 765)."""
         code = "".join(tokens)
 
-        def find_exiting_stmt(exiting_stmt):
-            """Get the start and end of the given statement's keyword, which is the first one in the block, unless there's a
-            function or class before it, which could have its own, or else of the 'finally'."""
-            stmt_match = compile_regex(r"\b" + exiting_stmt + r"\b").search(original, loc)
-            if stmt_match is not None and not compile_regex(r"\b(?:def|class)\b").search(original, loc, stmt_match.start()):
-                return stmt_match.span()
-            else:
-                return loc, loc + len("finally") if original.startswith("finally", loc) else None
-
         if self.target_info < (3, 8) and "continue" in code and self.finally_exiting_stmt(code, (ast.Continue,)) is not None:
-            stmt_loc, stmt_endpoint = find_exiting_stmt("continue")
+            stmt_loc, stmt_endpoint = self.find_exiting_stmt(original, loc, compile_regex("finally"), "continue")
             return self.raise_or_wrap_error(
                 CoconutTargetError,
                 "found Python 3.8 'continue' in a 'finally' block",
@@ -21008,7 +21118,7 @@ else:
         exiting_stmt = self.finally_exiting_stmt(code)
         # (a NOQA comment on the 'finally' line or on the statement's line suppresses it)
         if exiting_stmt is not None and not self.has_noqa_comment(original, loc):
-            stmt_loc, stmt_endpoint = find_exiting_stmt(exiting_stmt)
+            stmt_loc, stmt_endpoint = self.find_exiting_stmt(original, loc, compile_regex("finally"), exiting_stmt)
             self.strict_err_or_warn(
                 "'{stmt}' in a 'finally' block swallows any exception being raised{and_return} (Python 3.14 warns about this, per PEP 765); move it out of the 'finally' block".format(
                     stmt=exiting_stmt,
@@ -21020,6 +21130,15 @@ else:
                 endpoint=stmt_endpoint,
             )
         return code
+
+    def find_exiting_stmt(self, original, loc, block_regex, exiting_stmt):
+        """Get the start and end of the given statement's keyword in the block at loc, which is the first one in the block, unless
+        there's a function or class before it, which could have its own, or else of what block_regex matches at loc."""
+        stmt_match = compile_regex(r"\b" + exiting_stmt + r"\b").search(original, loc)
+        if stmt_match is not None and not compile_regex(r"\b(?:def|class)\b").search(original, loc, stmt_match.start()):
+            return stmt_match.span()
+        block_match = block_regex.match(original, loc)
+        return loc, None if block_match is None else block_match.end()
 
     def finally_exiting_stmt(self, finally_code, stmts=(ast.Return, ast.Break, ast.Continue)):
         """Find a statement of the given kinds that would exit the given compiled finally clause, if any."""
@@ -21056,10 +21175,6 @@ else:
             if found is not None:
                 return found
         return None
-
-    def except_star_clause_check(self, original, loc, tokens):
-        """Check for Python 3.11 except* statements."""
-        return self.check_py("311", "except* statement", original, loc, tokens, syntax_regex=compile_regex(r"except\s*\*"))
 
 # end: CHECKING HANDLERS
 # -----------------------------------------------------------------------------------------------------------------------

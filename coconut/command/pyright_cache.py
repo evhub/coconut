@@ -786,6 +786,25 @@ class ImportGraph(object):
                             self.installed_keys.update(new_keys)
         return self.keys[start]
 
+    def get_distances(self, starts):
+        """Get a dictionary from the path of each file that this has looked at the imports of, and that depends on one of the given
+        files, to how many imports there are between them."""
+        importers = {}
+        for path, (_, deps) in self.nodes.items():
+            for dep in deps:
+                importers.setdefault(dep, []).append(path)
+        distances = dict((path, 0) for path in starts)
+        paths = list(distances)
+        while paths:
+            new_paths = []
+            for path in paths:
+                for importer in importers.get(path, ()):
+                    if importer not in distances:
+                        distances[importer] = distances[path] + 1
+                        new_paths.append(importer)
+            paths = new_paths
+        return distances
+
 
 class PyrightCache(object):
     """What Pyright said about each of the files that it was run on with some configuration."""
@@ -908,6 +927,19 @@ class PyrightCache(object):
     def get_keys(self, graph, paths):
         """Get a dictionary from each of the given paths to the key that its results have in the given ImportGraph."""
         return dict((path, get_hash(self.context, graph.get_key(path))) for path in paths)
+
+    def get_stored_keys(self, paths):
+        """Get a dictionary from each of the given compiled files to the key of the results that there are for it, or None."""
+        paths = [os.path.abspath(path) for path in paths]
+        return dict((path, self.results.get(path, [None])[0]) for path in paths)
+
+    def get_keys_by_distance(self, paths, changed_paths):
+        """Get a list of (path, key) for each of the given compiled files, where the key is what the key of its results would be now,
+        with the files that depend the most directly on one of changed_paths first."""
+        graph = self.get_graph()
+        keys = self.get_keys(graph, [os.path.abspath(path) for path in paths])
+        distances = graph.get_distances(os.path.abspath(path) for path in changed_paths)
+        return sorted(keys.items(), key=lambda item: (distances.get(item[0], len(graph.nodes)), item[0]))
 
     def check(self, paths, run_pyright, force=False):
         """Get Pyright's diagnostics for the given compiled files. If force, checks every file, and otherwise only those whose

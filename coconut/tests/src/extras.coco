@@ -2973,7 +2973,9 @@ found undefined name 'न\u094dx' (use explicit '\\न\u094dx' syntax to bypass)
     assert error_span("print(y := 1)\n") == (1, "y :=")
     assert error_span("def f():\n    x = 1\n    def g():\n        nonlocal x\n") == (4, "nonlocal")
     assert error_span("async def f(xs):\n    async for x in xs:\n        pass\n") == (2, "async for")
+    setup(line_numbers=False, strict=True, target="2")
     assert error_span("try:\n    pass\nexcept* ValueError:\n    pass\n") == (3, "except*")
+    setup(line_numbers=False, strict=True)
     # (and so do errors about misplaced arguments and fields)
     assert error_span("def f(x=1, y) = x\n") == (1, "y")
     assert error_span("def f(\n    x=1,\n    y: int,\n) = x\n") == (3, "y")
@@ -3441,7 +3443,7 @@ found undefined name 'न\u094dx' (use explicit '\\न\u094dx' syntax to bypass)
     assert parse("def f(x) = x\ndef g(x):\n    def f(y) = y\n    return f(x)\nprint(f, g)\n")
     assert parse("operator <+>\nmatch def (x) <+> (0) = x\naddpattern def (x) <+> (y) = y\nprint((<+>))\n")
     #  (which is shown as it was written, even without spaces around it)
-    assert "match def x<+>(0) = x" in parse("operator <+>\nmatch def x<+>(0) = x\n")
+    assert "'match def x<+>(0)'" in parse("operator <+>\nmatch def x<+>(0) = x\n")
     assert parse("def f(0) = 1\n@addpattern(f)\ndef f(n) = n\nprint(f)\n")
     # (but a later def can't replace one, nor can a class, data type, or type alias come after one)
     pure_redef_msg = "(all variable reassignment is prohibited in --pure mode, so a later definition of a name can only add to it, with 'addpattern def', '@overload', or a property's '.setter', '.getter', or '.deleter'"
@@ -4960,8 +4962,9 @@ found undefined name 'न\u094dx' (use explicit '\\न\u094dx' syntax to bypass)
     # (type checkers can't see the exception in functions in a class body)
     assert "TYPE_CHECKING" not in parse("class A:\n    try: pass\n    except B as e if (x => x)(e): pass", "block")
     for guard_target, guard_code, guard_exc, guard_err in (
-        ("3.11", "except* A as e if e.x:", CoconutSyntaxError, "'except*' clauses can't have guards, since they handle groups of exceptions (put the check inside of the clause instead)"),
+        ("", "except* A as e if e.x:", CoconutSyntaxError, "'except*' clauses can't have guards, since they handle groups of exceptions (put the check inside of the clause instead)"),
         ("3.11", "except* A, B if x:", CoconutSyntaxError, "'except*' clauses can't have guards"),
+        ("2", "except* A if x:", CoconutSyntaxError, "'except*' clauses can't have guards"),
         ("3.8", "except if x:", CoconutSyntaxError, "an 'except' clause with a guard needs the type of exception to catch before the guard, as in 'except Exception as e if <guard>:'"),
         ("3.8", "except A if x as e:", CoconutSyntaxError, "the name of the exception goes before the guard in an 'except' clause, as in 'except Exception as e if <guard>:'"),
         ("3.8", "except A as e if (yield e):", CoconutSyntaxError, "'yield' can't be used in the guard of an 'except' clause (put the check inside of the clause instead)"),
@@ -7339,13 +7342,12 @@ def f[T](x):
     assert finally_warnings("def f():\n    try:\n        pass\n    finally:\n        return 1\n") |> .[0] |> .startswith("'return' in a 'finally' block swallows any exception being raised and overrides any value being returned")
     assert finally_warnings("for x in []:\n    try:\n        pass\n    except ValueError:\n        pass\n    finally:\n        if x:\n            break\n") |> .[0] |> .startswith("'break' in a 'finally' block")
     #  (continue isn't allowed there at all before Python 3.8)
-    setup(line_numbers=False, target="3.8")
     continue_in_finally = "while True:\n    try:\n        pass\n    finally:\n        for y in []:\n            pass\n        else:\n            continue\n"
-    if PY38:
-        assert finally_warnings(continue_in_finally) |> .[0] |> .startswith("'continue' in a 'finally' block")
-    else:
-        #  (which Python's own compiler rejects before 3.8)
-        assert "finally" in error_of(continue_in_finally).bare_message
+    for target in ("", "2", "3.7"):
+        setup(line_numbers=False, target=target)
+        assert error_of(continue_in_finally).bare_message |> .startswith("found Python 3.8 'continue' in a 'finally' block"), target
+    setup(line_numbers=False, target="3.8")
+    assert finally_warnings(continue_in_finally) |> .[0] |> .startswith("'continue' in a 'finally' block")
     for not_exiting in (
         "def f():\n    try:\n        return 1\n    finally:\n        pass\n",
         "def f():\n    try:\n        pass\n    finally:\n        for y in []:\n            break\n",
@@ -8452,6 +8454,100 @@ def f[T](x):
     return True
 
 
+def test_except_star() -> bool:
+    """Test compiling except* clauses (py3_test.coco has the tests of what they do)."""
+    def line_of(code, target):
+        """Get the source that a syntax error in code points at."""
+        setup(line_numbers=False, target=target)
+        try:
+            parse(code)
+        except CoconutSyntaxError as err:
+            _, source, point, ln, _, endpoint = err.args[:6]
+            return str(err).split(" ")[0], ln, source[point:endpoint]
+        else:
+            return None
+    # nothing can exit a clause, since the clauses after it still have to handle what it doesn't
+    for target in ("", "2", "3", "3.10", "3.11"):
+        for body, bad_stmt in (
+            ("return", ("'return'", 6, "return")),
+            ("if x:\n                return x + 1", ("'return'", 7, "return")),
+            ("break", ("'break'", 6, "break")),
+            ("for y in x: break\n            else: continue", ("'continue'", 7, "continue")),
+            ("while x: continue\n            break", ("'break'", 7, "break")),
+            ("def f() = 1\n            return 2", ("'return'", 5, "except*")),
+            ("while x:\n                if x: break\n                else: continue", None),
+            ("def f():\n                return 1\n            return_ = lambda x: 2", None),
+        ):
+            star_code = "def f(x):\n    for z in x:\n        try:\n            x\n        except* ValueError:\n            " + body + "\n        except* TypeError: pass\n"
+            if target != "2" or bad_stmt is not None:
+                assert line_of(star_code, target) == bad_stmt, (target, body, line_of(star_code, target))
+
+    # they're only compiled to anything else below 3.11
+    star_code = "try: a\nexcept* A, B as e: b; c\nexcept *C:\n    d\nelse: e\n"
+    setup(line_numbers=False, target="3.11")
+    assert parse(star_code, "block") == "try:\n    a\nexcept* (A, B) as e:\n    b\n    c\nexcept* C:\n    d\nelse:\n    e\n"
+    setup(line_numbers=False, target="3.10")
+    assert "except*" not in parse(star_code, "block")
+    assert "_coconut_except_star" in parse("", "sys")
+    for no_star_target in ("2", "3.11"):
+        setup(line_numbers=False, target=no_star_target)
+        assert "_coconut_except_star" not in parse("", "sys")
+
+    # (and all of that has the line numbers of the clauses)
+    setup(line_numbers=True, target="3.10")
+    star_lines = [line for line in parse(star_code, "block").splitlines() if line.strip()]
+    def line_nums(has) = [int(line.rsplit("  #", 1)[1].split(" ")[0]) for line in star_lines if has in line]
+    assert line_nums("try:") == [1, 2, 3] and line_nums(".split(") == [2, 3] and line_nums(".group") == [2, 2, 3, 3], star_lines
+    assert (line_nums(" b "), line_nums(" c "), line_nums(" d "), line_nums("else:"), line_nums(" e ")) == ([2], [2], [4], [3, 5], [5]), star_lines
+    assert all("  #" in line for line in star_lines), star_lines
+
+    # they only need exception groups once there's an exception for them to handle, and say what's missing if there aren't any
+    setup(line_numbers=False, target="")
+    no_groups_vars: dict = {"BaseExceptionGroup": None}
+    modules: dict = sys.modules
+    old_modules = modules.copy()
+    modules["exceptiongroup"] = None  # which makes it an ImportError to import
+    try:
+        exec(parse("""
+def f(exc):
+    log = []
+    try:
+        if exc is not None:
+            raise exc
+    except* ValueError, TypeError as e:
+        log.append(e)
+    except* KeyError:
+        log.append(KeyError)
+    else:
+        log.append("else")
+    finally:
+        log.append("finally")
+    return log
+""", "exec"), no_groups_vars)
+    finally:
+        del modules["exceptiongroup"]
+        if "exceptiongroup" in old_modules:
+            modules["exceptiongroup"] = old_modules["exceptiongroup"]
+    handle = no_groups_vars["f"]
+    assert handle(None) == ["else", "finally"]
+    not_handled = OSError(1)
+    try:
+        handle(not_handled)
+    except OSError as err:
+        assert err is not_handled
+    else:
+        assert False
+    needs_groups = "an except* clause that handles an exception needs ExceptionGroup, which " + (
+        "needs the exceptiongroup package below Python 3.11 (run 'pip install exceptiongroup' to fix)"
+        if sys.version_info >= (3, 7) else "isn't available below Python 3.7"
+    )
+    for handled in (ValueError(1), TypeError(1), KeyError(1)):
+        assert_raises(-> handle(handled), ImportError, err_has=needs_groups)
+
+    setup()
+    return True
+
+
 def test_newer_syntax_targets() -> bool:
     """Test that, on every target, syntax that only newer Python versions have either gets compiled to something that the
     target has or, if it can't be, raises an error that says which target it needs, but never gets passed through."""
@@ -8492,7 +8588,7 @@ def test_newer_syntax_targets() -> bool:
         ("del ()", r"del \(\)", "38", ""),
         ("@a[0]\ndef f(): pass", r"@a\[0\]", "39", ""),
         ("raise a from b", " from b", "3", ""),
-        ("try: pass\nexcept* a: pass", r"except\*", "311", "311"),
+        ("try: pass\nexcept* a: pass", r"except\*", "311", "3"),
         ("while a:\n    try: pass\n    finally: continue", "continue", "38", "38"),
         ("f'{x}'", r"f'\{x", "36", ""),
         ("f'{x['a']}'", r"f'\{x\['a'\]", "312", ""),
@@ -8509,6 +8605,15 @@ def test_newer_syntax_targets() -> bool:
         ("def f():\n    x = 1\n    def g():\n        nonlocal x", "nonlocal x", "3", "3"),
         ("def f():\n    x = 1\n    del x\n    return lambda: x", "del x", "3", "3"),
         ("(x := 1)", ":=", "38", "38"),
+        ("[x := 1 for a in b]", r"\[x :=", "38", "38"),
+        ("a[x := 1]", r"\[x :=", "310", "38"),
+        ("a[b, x := 1]", ", x :=", "310", "38"),
+        ("a[*b, x := 1]", ", x :=", "310", "38"),
+        ("{x := 1}", r"\{x :=", "310", "38"),
+        ("{x := 1, 2}", r"\{x :=", "310", "38"),
+        ("{1, x := 2}", ", x :=", "310", "38"),
+        ("{*a, x := 1}", ", x :=", "310", "38"),
+        ("{x := 1 for a in b}", r"\{x :=", "310", "38"),
         ("async def f(): await a", "async def f.*\n?.*await a", "35", "2"),
         ("async def f(): yield 1", "async def f.*\n +yield 1", "36", "35"),
         ("async def f():\n    async for x in a: pass", "async for", "35", "35"),
@@ -8535,14 +8640,16 @@ def test_newer_syntax_targets() -> bool:
         setup(line_numbers=False, target=target)
         for code, native_regex, native_since, works_since in snippets:
             context = target, code
+            # (except* only doesn't work on Python 2 targets, since nothing has exception groups there)
+            works = target_ind >= targets.index(works_since) or not target and "except*" in code
             try:
                 compiled = parse(code, "lenient")
             except CoconutTargetError as err:
-                assert target_ind < targets.index(works_since), context
+                assert not works, context
                 needed_target = "--target " + ".".join((works_since[0], works_since[1:])).rstrip(".") + " "
                 assert needed_target in str(err) or not target and "--target sys " in str(err), context + (str(err),)
                 continue
-            assert target_ind >= targets.index(works_since), context + (compiled,)
+            assert works, context + (compiled,)
             assert (re.search(native_regex, compiled) is not None) is (target_ind >= targets.index(native_since)), context + (compiled,)
             # (what's compiled for an older version has to be valid on this one too)
             if sys.version_info >= tuple(int(num) for num in (target[:1], target[1:]) if num):
@@ -10648,7 +10755,19 @@ xs = [_coconut.Annotated['t', _coconut_type_expr_0, t] for t in (int, str)]
                 assert warnings_of(code)[1] == [(func_type, "type " + func_type)], code
                 assert warnings_of(code + "  # NOQA")[0] == [], code
                 assert warnings_of(class_def.format(bases.format("type " + func_type)))[0] == [], code
-    for not_warned in ("class A(list[-> int])", "class A(list[x -> x])", "class A(dict[int, x -> x > 0])", "class A(type(() -> int))", "x = list[() -> int]"):
+    for not_warned in ("class A(list[-> int])", "class A(list[x -> x])", "class A(dict[int, x -> x > 0])", "class A(type(() -> int))", "x = list[() -> int]", "class A(list[type dict[int, int -> str]])", "class A: x = list[int -> str]", "data A(n) from list[int]: x = [int -> str]"):
+        assert warnings_of(not_warned)[0] == [], not_warned
+    # and sequence types, which are partials there
+    for full_type, seq_type, indexed in (("int[]", "int[]", "int"), ("int[][]", "int[][]", "int[]"), ("int[] | str", "int[]", "int"), ("str | int.real[]", "int.real[]", "int.real")):
+        for bases in ("list[{}]", "object, dict[str, {}]", "list[dict[str, {}]]", "dict[{}, int]"):
+            warning = "'" + seq_type + "' is a partial that indexes '" + indexed + "' rather than a type here, since the subscripts of base classes are ordinary expressions (use a type expression, 'type " + full_type + "', for the type of a sequence) (add '# NOQA' to suppress)"
+            for class_def in ("class A({})", "data A(x) from {}"):
+                code = class_def.format(bases.format(full_type))
+                assert warnings_of(code)[0] == [warning], code
+                assert warnings_of(code)[1] == [(full_type, "type " + full_type)], code
+                assert warnings_of(code + "  # NOQA")[0] == [], code
+                assert warnings_of(class_def.format(bases.format("type " + full_type)))[0] == [], code
+    for not_warned in ("class A(list[type dict[str, int[]]])", "class A(list[int[...]])", "class A(list[int[0]])", "class A(type(int[]))", "x = list[int[]]", "class A: x = [int[]]", "class A(list[int]): x = [int[]]", "data A(n) from list[int]: x = [int[]]"):
         assert warnings_of(not_warned)[0] == [], not_warned
 
     # the names in a type expression are looked up where it is, including those of comprehensions and lambdas
@@ -11011,6 +11130,13 @@ def test_formatter() -> bool:
         ("def f([x] + xs) = xs |> g |> h\n", "def f([x] + xs) = (\n    xs\n    |> g\n    |> h\n)\n"),
         ("addpattern def f(int(x)) -> int = x |> g |> h\n", "addpattern def f(int(x)) -> int = (\n    x\n    |> g\n    |> h\n)\n"),
         ("ys = xs |> map$(def ([a]) => a) |> list\n", "ys = (\n    xs\n    |> map$(def ([a]) => a)\n    |> list\n)\n"),
+        #  (keeping the where: at the end of the line where it is)
+        ("def f(xs) = xs |> g |> h where:  # comment\n    k = 1\n", "def f(xs) = (\n    xs\n    |> g\n    |> h\n) where:  # comment\n    k = 1\n"),
+        ("the_result_of_the_call = some_function_with_a_long_name(first_argument, second_argument, third_argument) where:\n    k = 1\n", "the_result_of_the_call = some_function_with_a_long_name(\n    first_argument, second_argument, third_argument\n) where:\n    k = 1\n"),
+        ("def some_function_with_a_long_name(first_argument, second_argument, third_argument, fourth_argument) = first_argument where:\n    k = 1\n", "def some_function_with_a_long_name(\n    first_argument,\n    second_argument,\n    third_argument,\n    fourth_argument,\n) = first_argument where:\n    k = 1\n"),
+        #  (and the parameters get split too if they don't fit on the line that's left)
+        ("def f(first_parameter: int, second_parameter: str, third_parameter: list[int], fourth_parameter=None) = first_parameter |> g |> h\n", "def f(\n    first_parameter: int,\n    second_parameter: str,\n    third_parameter: list[int],\n    fourth_parameter=None,\n) = (\n    first_parameter\n    |> g\n    |> h\n)\n"),
+        ('match def f({"first_key": int(first)}, {"second_key": str(second)}, third_parameter=None) = g(\n    first,\n    second,\n)\n', 'match def f(\n    {"first_key": int(first)},\n    {"second_key": str(second)},\n    third_parameter=None,\n) = g(\n    first,\n    second,\n)\n'),
         ("return xs |> starmap$(match def (a, _) => a) |> list\n", "return (\n    xs\n    |> starmap$(match def (a, _) => a)\n    |> list\n)\n"),
         #  (but not ones with only one pipe, ones that are part of a bigger expression or statement, ones with comments
         #   that apply to their line, or ones that use other pattern matching, which shows the line it's on in its errors)
@@ -11499,6 +11625,7 @@ def test_extras() -> bool:
         assert test_all_strict_errors() is True
         assert test_other_language_errors() is True
         assert test_newer_syntax_targets() is True
+        assert test_except_star() is True
         assert test_annotation_typing_forms() is True
         assert test_type_exprs() is True
     assert test_doctest() is True
