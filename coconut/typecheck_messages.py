@@ -224,6 +224,11 @@ unused_ignore_report_regex = re.compile(
     r'(?:Unused|Unnecessary)\s+"(?:#\s*)?(?:(?P<type>type):\s*ignore(?:\[[^\]]*\])?"\s+comment|pyright:\s*ignore"\s+(?:comment|rule:\s+"(?P<rule>\w+)"))',
 )
 
+# matches the start of a statement in compiled code that has code that type checkers don't check (groups: indentation, whether it's
+#  what's in the if that they don't check, and any code on the same line)
+type_checking_if_regex = re.compile(r"(\s*)if\s+(not\s+)?TYPE_CHECKING:\s*([^#\s]?)")
+else_regex = re.compile(r"(\s*)else:\s*([^#\s]?)")
+
 # matches what type checkers put types and names in, and the number of the Coconut line at the end of a line of compiled code
 quoted_regex = re.compile(r'"[^"]*"')
 coconut_line_num_regex = re.compile(r"#\s*\d+\b[^#]*$")
@@ -246,6 +251,42 @@ method_def_regex = re.compile(r"\s*(?:@|(?:async\s+)?def\s)")
 def mentions_internals(message):
     """Whether a type checker's message still refers to Coconut's internals."""
     return internal_name_regex.search(message) is not None
+
+
+def get_unchecked_lines(compiled_lines):
+    """Get the indices of the lines of compiled code that type checkers don't check since they only run when not TYPE_CHECKING.
+
+    Type checkers don't report the unneeded type: ignore and pyright: ignore comments on those lines."""
+    unchecked = set()
+    # (the indentation of each if TYPE_CHECKING that we could get to the else of, and of the unchecked block that we're in)
+    checked_if_indents = []
+    unchecked_indent = None
+    for i, line in enumerate(compiled_lines):
+        stripped = line.lstrip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        indent = line[:-len(stripped)]
+        if unchecked_indent is not None:
+            if len(indent) > len(unchecked_indent):
+                unchecked.add(i)
+                continue
+            unchecked_indent = None
+        if_match = type_checking_if_regex.match(line)
+        else_match = else_regex.match(line)
+        if if_match is not None:
+            starts_unchecked, code_after = if_match.group(2), if_match.group(3)
+        elif else_match is not None:
+            starts_unchecked, code_after = indent in checked_if_indents, else_match.group(2)
+        else:
+            starts_unchecked = code_after = None
+        if starts_unchecked and code_after:
+            unchecked.add(i)
+        elif starts_unchecked:
+            unchecked_indent = indent
+        checked_if_indents = [if_indent for if_indent in checked_if_indents if len(if_indent) < len(indent)]
+        if if_match is not None and not starts_unchecked:
+            checked_if_indents.append(indent)
+    return unchecked
 
 
 def unused_ignore_comment_regex(message):
