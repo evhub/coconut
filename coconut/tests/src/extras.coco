@@ -1098,6 +1098,13 @@ duplicate data field 'x' (line 1)
         ("x = y ?: 0", "use '??' instead of '?:' (as in 'x ?? default', which is 'default' when 'x' is None, or 'x or default' for when 'x' is falsy)"),
     ):
         assert_raises(-> parse_with_state(bad_code), CoconutSyntaxError, err_has=expected_msg)
+    # (these only parse in a type annotation)
+    for bad_code, expected_msg in (
+        ('A = TypedDict("A", {"x": Req[int[]?], "y": int})', "a type outside of a type annotation needs 'type' before it ('type int[]?')"),
+        ("y = f(x$[]?, 1)", "a type outside of a type annotation needs 'type' before it ('type x$[]?')"),
+        ("y = f(1, ?, x[])", "'?' can only be a placeholder in partial application"),
+    ):
+        assert_raises(-> parse_with_state(bad_code), CoconutParseError, err_has=expected_msg)
     # (a None-aware pipe or composition, or a '?' and a ':' on different lines, isn't a C-style conditional,
     #  and the '?' of a None-aware operator isn't a misplaced '?')
     for bad_code in (
