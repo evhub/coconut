@@ -4523,8 +4523,9 @@ class Compiler(Grammar, CompilerSettings):
         """Replace the characters in names that \\w doesn't match (such as the vowel signs of Hindi and Thai, or a combining
         accent) with letters that aren't used in the source until name_chars_repl, so that \\w matches every character of a
         name. Each is replaced with a single letter, so locations stay the same."""
-        # (xonsh commands can have any words in them)
-        if not self.target.startswith("3") and not self.parsing_xonsh:
+        # (the universal target lets names that aren't ASCII through, even though its output then only runs on Python 3; and
+        #  xonsh commands can have any words in them)
+        if self.target.startswith("2") and not self.parsing_xonsh:
             self.check_ascii_names(inputstring)
         name_chars = "".join(sorted(c for c in set(inputstring) if is_nonword_name_char(c)))
         if not name_chars:

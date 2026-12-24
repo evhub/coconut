@@ -346,6 +346,7 @@ duplicate data field 'x' (line 1)
         """.strip(),
     )
     assert_raises(-> parse_with_state("data D(x, *x)"), CoconutSyntaxError, err_has="duplicate data field 'x'")
+    assert_raises(-> parse_with_state("data D(\xe9, y, \xe9)"), CoconutSyntaxError, err_has="duplicate data field '\xe9'")
     # reassigning a type parameter (e.g. in a comprehension) can't be backported below 3.12
     assert_raises(-> parse_with_state("type Alias[T] = [T for T in range(3)]"), CoconutTargetError, err_has="--target 3.12")
 
@@ -2875,7 +2876,6 @@ found undefined name 'न\u094dx' (use explicit '\\न\u094dx' syntax to bypass)
         ^~~/
     """.strip())
     assert parse("न\u094d = 1\nf = def (x) => x + न\u094d", "lenient").count("न\u094d") == 2
-    assert_raises(-> parse("data D(\xe9, y, \xe9)"), CoconutSyntaxError, err_has="duplicate data field '\xe9'")
     setup(line_numbers=False, strict=True)
     assert_raises(-> parse_with_state(d"""
     x = (
@@ -8493,11 +8493,6 @@ def test_newer_syntax_targets() -> bool:
         ("from a import exec", "exec", "3", "3"),
         ("@a.exec\ndef f(): pass", r"a\.exec", "3", "3"),
         ("data A(exec)", "exec", "3", "3"),
-        ("\u03c0 = 1", "\u03c0", "3", "3"),
-        ("a.b\u03c0_1", "b\u03c0_1", "3", "3"),
-        ("f(\u03c0=1)", "\u03c0", "3", "3"),
-        ("def f(\u03c0): pass", "\u03c0", "3", "3"),
-        ("f'{\u03c0}'", "\u03c0", "3", "3"),
     ]
     targets = ("",) + specific_targets
     for target_ind, target in enumerate(targets):
@@ -8540,11 +8535,24 @@ def test_newer_syntax_targets() -> bool:
         "def f():\n    x = 1\n    y = [x for a in b], lambda x: x\n    del x, a[0]",
         "def f(x):\n    global y\n    del x[0], y\n    return lambda: x, y",
         "class A:\n    x = 1\n    y = => x\n    del x\ndel A\nf(=> A)",
-        # (including names, since these characters aren't in any)
+    ):
+        assert parse(code)
+
+    # Python 2 doesn't allow names that aren't ASCII, so they're errors on Python 2 targets, though not on the universal one
+    for code in ("\u03c0 = 1", "a.b\u03c0_1", "f(\u03c0=1)", "def f(\u03c0): pass", "f'{\u03c0}'"):
+        for target in ("2", "2.7"):
+            setup(line_numbers=False, target=target)
+            assert_raises(-> parse(code), CoconutTargetError, err_has="found Python 3 non-ASCII name")
+        for target in ("", "3", "sys") if not PY2 else ("", "3"):
+            setup(line_numbers=False, target=target)
+            assert "\u03c0" in parse(code)
+    setup(line_numbers=False, target="2.7")
+    for code in (
         "f = \u03bb x: x \u00d7 2  # \u03c0\ny = '\u03c0', f'\u03c0{1}'",
         "operator \u2297\noperator \u03c0\n1 \u2297 (2 \u03c0 3)",
     ):
         assert parse(code)
+    setup(line_numbers=False)
 
     # raw strings that Python 2 needs to be written differently are still shown as they were written in errors
     assert parse(r'x = r"\users"', "lenient") == r'x = "\\users"'
