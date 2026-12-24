@@ -8882,6 +8882,30 @@ run("%coconut x")
                 assert_output="<success>",
             )
 
+        def test_kernel_install_args(self):
+            # the arguments to coconut --jupyter install, such as --user, should be used for all of the kernels
+            from coconut.command import command as command_module
+            install_cmds = []
+
+            class NonInstallingCommand(command_module.Command):
+                def get_jupyter_command(self):
+                    return ["jupyter"]
+
+                def get_jupyter_kernels(self, jupyter):
+                    return []
+
+                def run_silent_cmd(self, cmd):
+                    install_cmds.append(cmd)
+
+            old_install_custom_kernel = command_module.install_custom_kernel
+            command_module.install_custom_kernel = lambda logger: "installed"
+            try:
+                NonInstallingCommand().start_jupyter(["install", "--user"])
+            finally:
+                command_module.install_custom_kernel = old_install_custom_kernel
+            assert len(install_cmds) == 1 + len(icoconut_default_kernel_names), install_cmds
+            assert all(cmd[-1] == "--user" for cmd in install_cmds), install_cmds
+
         def test_kernel_installation(self):
             assert icoconut_custom_kernel_name in list_kernel_names()
             call(["coconut", "--jupyter"], assert_output=kernel_installation_msg)

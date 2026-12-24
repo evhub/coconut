@@ -2114,7 +2114,7 @@ class Command(object):
 
         if just_install:
             # install default kernels if just installing
-            newly_installed_kernels += self.install_default_jupyter_kernels(jupyter, kernel_list)
+            newly_installed_kernels += self.install_default_jupyter_kernels(jupyter, kernel_list, install_args)
             run_args = None
 
         else:
