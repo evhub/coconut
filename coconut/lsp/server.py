@@ -118,12 +118,13 @@ class CoconutLanguageServer(object):
         self.compiler = compiler or WorkerClient()
         self.docs = {}
         self.cond = threading.Condition()
-        self.settings = dict(DEFAULT_SETTINGS)
+        self.default_settings = dict(DEFAULT_SETTINGS, **(default_settings or {}))
+        self.settings = dict(self.default_settings)
         self.python = None
-        if default_settings:
-            self.settings.update(default_settings)
-        # settings set on the command line or by the editor, which take precedence over the project configuration
-        self.explicit_settings = set(default_settings or ())
+        # settings set on the command line (which are what clearing them in the editor goes back to) or by the editor, which take
+        #  precedence over the project configuration
+        self.default_explicit_settings = set(default_settings or ())
+        self.explicit_settings = set(self.default_explicit_settings)
         self.roots = []
         self.initialized = False
         self.shutting_down = False
@@ -334,17 +335,23 @@ class CoconutLanguageServer(object):
     def update_settings(self, raw):
         flat = flatten_settings(raw)
         new = dict(self.settings)
+        explicit = set(self.explicit_settings)
         for key in DEFAULT_SETTINGS:
             if key in flat and flat[key] is not None and flat[key] != "":
                 new[key] = flat[key]
-                self.explicit_settings.add(key)
+                explicit.add(key)
+            elif key in flat:  # (it's been cleared in the editor)
+                new[key] = self.default_settings[key]
+                if key not in self.default_explicit_settings:
+                    explicit.discard(key)
         if "compileTimeout" in flat:
             try:
                 self.compiler.timeout = float(flat["compileTimeout"])
             except (TypeError, ValueError):
                 pass
-        changed = new != self.settings
+        changed = new != self.settings or explicit != self.explicit_settings
         self.settings = new
+        self.explicit_settings = explicit
         # (the interpreter or environment whose packages the code uses, if not found automatically; it isn't a
         #  compiler setting, so it's kept separately, and it can't be set by a project's configuration)
         if "python" in flat and (isinstance(flat["python"], str) or flat["python"] is None):

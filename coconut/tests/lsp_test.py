@@ -2079,6 +2079,11 @@ def test_settings_change_recompiles(client, project):
     assert any(d["severity"] == 1 for d in diags), diags
     client.notify("workspace/didChangeConfiguration", {"settings": {"coconut": {"target": "sys"}}})
     assert [d for d in client.diagnostics(uri) if d["severity"] == 1] == []
+    # (clearing it in the editor goes back to the default)
+    client.notify("workspace/didChangeConfiguration", {"settings": {"coconut": {"target": "2.7"}}})
+    assert any(d["severity"] == 1 for d in client.diagnostics(uri))
+    client.notify("workspace/didChangeConfiguration", {"settings": {"coconut": {"target": ""}}})
+    assert [d for d in client.diagnostics(uri) if d["severity"] == 1] == []
 
 
 PURE_CODE = textwrap.dedent('''\
@@ -2135,6 +2140,13 @@ def test_project_config(tmp_path):
         uri = c.open(str(impure), PURE_CODE)
         diags = [d for d in c.diagnostics(uri) if "mutating method" in d["message"]]
         assert len(diags) == 1, diags
+        # (the editor's target takes precedence, also if it's the default, until it's cleared)
+        (tmp_path / "pyproject.toml").write_text('[tool.coconut]\npure = true\ntarget = "2.7"\n')
+        uri = c.open(str(tmp_path / "walrus.coco"), "if (n := 10) > 5:\n    print(n)\n")
+        assert any(d["severity"] == 1 for d in c.diagnostics(uri))
+        for target, has_error in (("sys", False), ("", True)):
+            c.notify("workspace/didChangeConfiguration", {"settings": {"coconut": {"target": target}}})
+            assert any(d["severity"] == 1 for d in c.diagnostics(uri)) == has_error, target
     finally:
         c.close()
     code, out, err = run_cli("check", str(impure))
