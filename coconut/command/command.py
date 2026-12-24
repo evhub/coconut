@@ -1614,6 +1614,7 @@ class Command(object):
         config = self.get_pyright_config(paths)
 
         def check(paths):
+            """Get (the result of running Pyright on the given paths, its diagnostics, or None if it fails)."""
             # (in the same directory, so that any relative paths in the configuration still work)
             fd, project_file = tempfile.mkstemp(prefix=".coconut_pyrightconfig_", suffix=".json", dir=config_dir)
             try:
@@ -1624,15 +1625,15 @@ class Command(object):
                 os.remove(project_file)
             logger.log("[Pyright:out]", result.stdout)
             try:
-                return json.loads(result.stdout)["generalDiagnostics"]
+                return result, json.loads(result.stdout)["generalDiagnostics"]
             except (ValueError, KeyError, TypeError):
                 # if we can't parse pyright's output, just show it as-is
                 logger.printerr((result.stdout or "") + (result.stderr or ""))
                 self.register_exit_code(result.returncode, errmsg="Pyright error")
-                return None
+                return result, None
 
         cache = get_pyright_cache(paths, config_dir, config, self.type_checking_version, self.run_pyright) if self.use_pyright_cache else None
-        diagnostics = check(paths) if cache is None else cache.check(paths, check, force=self.force)
+        diagnostics = check(paths)[1] if cache is None else cache.check(paths, check, force=self.force)
         # (sorted as Pyright sorts them, so that the order is always the same however many files were checked)
         return None if diagnostics is None else sorted(diagnostics, key=lambda diagnostic: diagnostic.get("file", ""))
 

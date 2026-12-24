@@ -1201,7 +1201,7 @@ installed_stub_dir = os.path.join(coconut_home, ".coconut_stubs")
 
 pyright_config_file = os.path.join(coconut_home, ".coconut_pyrightconfig.json")
 pyright_cache_dir = os.path.join(coconut_home, ".coconut_pyright_cache")
-pyright_cache_format = 1  # increment whenever what goes in the cache, or how it's decided what to check, changes
+pyright_cache_format = 2  # increment whenever what goes in the cache, or how it's decided what to check, changes
 pyright_cache_days = 30  # how long to keep the cache for a project that isn't being checked anymore
 
 watch_interval = .1  # seconds

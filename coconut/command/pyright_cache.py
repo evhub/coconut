@@ -95,7 +95,11 @@ implicit_imports = (
 
 source_exts = (".py", ".pyi")
 other_module_exts = (".so", ".pyd", ".dylib", ".pyc")
+module_exts = source_exts + other_module_exts
 stub_package_suffix = "-stubs"
+
+# how long after a file changes it could change again without a file system that only stores the time in seconds noticing
+recent_seconds = 5
 
 # (these find everything that could be an import in valid code for any version of Python, where statements can go on after a
 #  backslash, and names can have non-ASCII characters in them, which have to be in the same set as the other characters, since
@@ -128,6 +132,11 @@ comment_line_num_regex = re.compile(r"""^([^'"]*#)[0-9]+( \(line in Coconut sour
 def get_hash(*args):
     """Get a hash of the given JSON-serializable objects."""
     return hashlib.sha256(json.dumps(args, sort_keys=True).encode(default_encoding)).hexdigest()
+
+
+def get_contents_hash(contents):
+    """Get a hash of what read_file got from a file."""
+    return None if contents is None else hashlib.sha256(contents).hexdigest()
 
 
 def starts_statement(code, ind):
@@ -242,25 +251,92 @@ def get_search_paths(cwd):
     return search_paths
 
 
-def get_pyright_info(run_pyright):
-    """Get (the folder with Pyright's typeshed, information that changes whenever Pyright does), or None if this is a version
-    of Pyright that keeps it somewhere else."""
-    # (with --outputjson, since otherwise the Python package for Pyright checks online for a new version)
-    result = run_pyright(["--version", "--outputjson"])
+def get_signature(path):
+    """Get information about the given file that changes whenever its contents do (unless someone hides it on purpose, or it's
+    changed twice in such a short time that the file system can't tell; see is_recent), or None if it isn't there."""
+    try:
+        stat = os.stat(path)
+    except OSError:
+        return None
+    return [stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns, stat.st_ino]
+
+
+def is_recent(signature):
+    """Get whether a file with the given signature could still change again without its signature changing."""
+    _, mtime, ctime, _ = signature
+    return max(mtime, ctime) > (time.time() - recent_seconds) * 10**9
+
+
+def read_file(path):
+    """Get the contents of the given file, or None if it can't be read."""
+    try:
+        with open(path, "rb") as opened:
+            return opened.read()
+    except OSError:
+        return None
+
+
+def read_py_typed(folder):
+    """Get the contents of the given folder's py.typed file, or None if it doesn't have one."""
+    try:
+        with univ_open(os.path.join(folder, "py.typed"), "r") as py_typed_file:
+            return py_typed_file.read()
+    except (OSError, ValueError):
+        return None
+
+
+def scan_folder(folder):
+    """Get the names of everything in the given folder that could be a module or a package, separated by null characters, with a
+    slash at the end of those that are folders."""
+    try:
+        with os.scandir(folder) as scanned:
+            names = [entry.name + "/" if entry.is_dir() else entry.name for entry in scanned]
+    except OSError:
+        return ""
+    return "\0".join(sorted(name for name in names if name.endswith(module_exts + ("/",))))
+
+
+def get_folder_info(folder):
+    """Get the signature of each file in the given folder, and the names of the other folders in it."""
+    paths = [os.path.join(folder, name) for name in sorted(os.listdir(folder)) if name != "__pycache__"]
+    return [[path, None if os.path.isdir(path) else get_signature(path)] for path in paths]
+
+
+def get_pyright_install():
+    """Get information that changes whenever the Python package for Pyright could run another version of Pyright than before, or
+    None if there's no way to be sure, since that depends on what the latest version is."""
+    import pyright
+    if os.environ.get("PYRIGHT_PYTHON_FORCE_VERSION") == "latest" or os.environ.get("PYRIGHT_PYTHON_PYLANCE_VERSION"):
+        return None
+    return [
+        # (this includes whether it comes with a version of Pyright)
+        get_folder_info(os.path.dirname(os.path.abspath(pyright.__file__))),
+        # what decides which version it uses, and where it keeps the versions that it doesn't come with
+        sorted([var, val] for var, val in os.environ.items() if var.startswith("PYRIGHT_") or var == "XDG_CACHE_HOME"),
+        os.path.expanduser("~"),
+    ]
+
+
+def get_pyright_script(result):
+    """Get the path of the script that the given subprocess.CompletedProcess ran Pyright with, or None if there's no way to tell."""
     for arg in result.args if isinstance(result.args, (list, tuple)) else ():
         if os.path.basename(str(arg)) == "index.js":
-            dist_dir = os.path.join(os.path.dirname(os.path.abspath(str(arg))), "dist")
-            typeshed_dir = os.path.join(dist_dir, "typeshed-fallback")
-            if result.returncode == 0 and os.path.isdir(os.path.join(typeshed_dir, "stdlib")):
-                dist_files = [os.path.join(dist_dir, name) for name in sorted(os.listdir(dist_dir))]
-                return typeshed_dir, [result.stdout, [[path] + get_signature(path) for path in dist_files]]
+            return os.path.abspath(str(arg))
     return None
 
 
-def get_signature(path):
-    """Get information about the given file that changes whenever its contents do (unless someone hides it on purpose)."""
-    stat = os.stat(path)
-    return [stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns, stat.st_ino]
+def get_pyright_dist(script):
+    """Get (the folder with the typeshed of the Pyright that the given script runs, information that changes whenever that Pyright
+    does), or None if it's a version of Pyright that keeps it somewhere else."""
+    dist_dir = os.path.join(os.path.dirname(script), "dist")
+    typeshed_dir = os.path.join(dist_dir, "typeshed-fallback")
+    if not os.path.isdir(os.path.join(typeshed_dir, "stdlib")):
+        return None
+    try:
+        return typeshed_dir, [[script, get_signature(script)]] + get_folder_info(dist_dir)
+    except OSError:
+        logger.log_exc()
+        return None
 
 
 # -----------------------------------------------------------------------------------------------------------------------
@@ -274,7 +350,9 @@ class ImportGraph(object):
     file, or a package and a module with the same name, all of them count, along with where they are. So this doesn't have to
     pick between them the way that Pyright does, and a new file that Pyright would now use instead always counts too."""
 
-    def __init__(self, roots, typeshed_dir, installed_dirs, file_infos):
+    def __init__(self, roots, typeshed_dir, installed_dirs, file_infos, old_state=None, changed=()):
+        # everything that this depends on other than what's in the files and folders that it looks at
+        self.settings = [roots, typeshed_dir, list(installed_dirs)]
         # the folders that Pyright looks for every import in
         self.roots = roots
         # folders to only read files in when their signatures have changed, since there are too many files in them to always
@@ -283,17 +361,26 @@ class ImportGraph(object):
         # maps the path of each file that was read before to [its signature then, or None, hash, imports]
         self.old_file_infos = file_infos
         self.file_infos = {}
-        # the hash to use for files that might import something that this doesn't know about, such as those with syntax errors,
-        #  where Pyright skips over the errors in its own way; since it's always different, no results that depend on one of them
-        #  are ever used again
+        # files that something else is writing to, so that there's no way to know which version of them Pyright saw
+        self.changed = changed
+        # the hash to use for those files, and for files that might import something that this doesn't know about, such as those
+        #  with syntax errors, where Pyright skips over the errors in its own way; since it's always different, no results that
+        #  depend on one of them are ever used again
         self.unknown = uuid.uuid4().hex
+        # what every file and folder that this looked at was like when it did (see get_changed)
+        self.signatures = {}
+        self.scanned = {}
+        self.py_typed = {}
         self.listings = {}
         self.folder_facts = {}
-        self.py_typed = {}
         self.parents = {}
         self.resolved = {}
         self.nodes = {}
         self.keys = {}
+        # the keys of the installed files that only depend on other installed files
+        self.installed_keys = {}
+        if old_state is not None:
+            self.use_old_keys(old_state)
         # maps the name of each top-level package that typeshed has third-party stubs for to where they are
         self.third_party_stubs = {}
         stubs_dir = os.path.join(typeshed_dir, "stubs")
@@ -309,6 +396,64 @@ class ImportGraph(object):
             if name.endswith(stub_package_suffix)
         )
 
+    def get_signature(self, path):
+        """Get the signature that the given file had when this first looked at it, or None if it wasn't there."""
+        if path not in self.signatures:
+            self.signatures[path] = get_signature(path)
+        return self.signatures[path]
+
+    def get_scanned(self, folder):
+        """Get what scan_folder said when this first looked at the given folder."""
+        if folder not in self.scanned:
+            self.scanned[folder] = scan_folder(folder)
+        return self.scanned[folder]
+
+    def get_py_typed(self, folder):
+        """Get what read_py_typed said when this first looked at the given folder."""
+        if folder not in self.py_typed:
+            self.py_typed[folder] = read_py_typed(folder)
+        return self.py_typed[folder]
+
+    def get_state(self):
+        """Get what use_old_keys needs to be able to use the keys of installed files again."""
+        return [self.settings, self.scanned, self.py_typed, self.installed_keys]
+
+    def use_old_keys(self, old_state):
+        """Use the keys of installed files from the last time, if everything that the graph that they're from looked at to get them
+        is still the same. That's much faster than getting them again, since every file imports builtins, typing, and so on, which
+        import most of what's installed."""
+        settings, scanned, py_typed, installed_keys = old_state
+        if (
+            settings == self.settings
+            # (the installed files that any of these depend on all have keys too)
+            and all(self.is_old_signature(path) for path in installed_keys)
+            # (these include all of the folders that something could be in that would be imported instead of what was)
+            and all(self.get_scanned(folder) == names for folder, names in scanned.items())
+            and all(self.get_py_typed(folder) == contents for folder, contents in py_typed.items())
+        ):
+            self.installed_keys.update(installed_keys)
+            self.keys.update(installed_keys)
+        else:
+            # (so that get_state doesn't keep what doesn't matter anymore)
+            self.signatures, self.scanned, self.py_typed = {}, {}, {}
+
+    def is_old_signature(self, path):
+        """Get whether the given installed file is the same as when its information was stored."""
+        old_signature = self.old_file_infos.get(path, [None])[0]
+        return old_signature is not None and self.get_signature(path) == old_signature
+
+    def get_changed(self):
+        """Get all of the files and folders that have changed since this looked at them, including files that something wrote the
+        same contents to again, since they could have had something else in them in between."""
+        changed = set(path for path, signature in self.signatures.items() if get_signature(path) != signature)
+        changed.update(folder for folder, names in self.scanned.items() if scan_folder(folder) != names)
+        changed.update(folder for folder, contents in self.py_typed.items() if read_py_typed(folder) != contents)
+        for path, (signature, contents_hash, _, _) in self.file_infos.items():
+            # (as in read_file_info, the signature isn't enough for these)
+            if signature is None and path not in changed and get_contents_hash(read_file(path)) != contents_hash:
+                changed.add(path)
+        return changed
+
     def get_listing(self, folder):
         """Get a dictionary from the lowercase name of each module that could be in the given folder to the (path, whether it's a
         folder) of everything that could be it."""
@@ -316,14 +461,11 @@ class ImportGraph(object):
         listing = self.listings.get(folder)
         if listing is None:
             listing = self.listings[folder] = {}
-            try:
-                with os.scandir(folder) as scanned:
-                    entries = sorted((entry.name, entry.is_dir()) for entry in scanned)
-            except OSError:
-                entries = []
-            for name, is_folder in entries:
+            for name in self.get_scanned(folder).split("\0"):
+                is_folder = name.endswith("/")
                 base, ext = os.path.splitext(name)
                 if is_folder:
+                    name = name[:-1]
                     modules = [name]
                     if name.endswith(stub_package_suffix):
                         modules.append(name[:-len(stub_package_suffix)])
@@ -349,16 +491,6 @@ class ImportGraph(object):
             )
             facts = self.folder_facts[folder] = json.dumps([folder, self.get_py_typed(folder), has_modules])
         return facts
-
-    def get_py_typed(self, folder):
-        """Get the contents of the given folder's py.typed file, or None if it doesn't have one."""
-        if folder not in self.py_typed:
-            try:
-                with univ_open(os.path.join(folder, "py.typed"), "r") as py_typed_file:
-                    self.py_typed[folder] = py_typed_file.read()
-            except (OSError, ValueError):
-                self.py_typed[folder] = None
-        return self.py_typed[folder]
 
     def find(self, folder, name, facts):
         """Get the source files and folders that the module with the given name in the given folder could be, adding what's there
@@ -478,49 +610,52 @@ class ImportGraph(object):
         return self.resolved[key]
 
     def get_file_info(self, path):
-        """Get [the signature of the given file, if it's an installed one, the hash of its contents, a hash of what files that
-        import it could depend on, or None if there's no way to be sure what it imports, what it imports]."""
+        """Get [the signature of the given file, if that's enough to tell whether it has changed, the hash of its contents, a hash
+        of what files that import it could depend on, or None if there's no way to be sure what it imports, what it imports]."""
         info = self.file_infos.get(path)
         if info is None:
-            old_signature, old_hash, dep_hash, imports = self.old_file_infos.get(path) or (None, None, None, None)
-            signature = None
-            contents_hash = None
-            try:
-                if path.startswith(self.installed_dirs):
-                    signature = get_signature(path)
-                if signature is not None and signature == old_signature:
-                    contents_hash = old_hash
-                else:
-                    with open(path, "rb") as opened:
-                        contents = opened.read()
-                    contents_hash = hashlib.sha256(contents).hexdigest()
-                    if contents_hash != old_hash:
-                        code = contents.decode(default_encoding, "replace")
-                        if signature is not None:
-                            # (parsing all of the installed files would take a while, and they don't change often enough for it
-                            #  to matter much if a few of the imports that this gets aren't really there, or if it was only a
-                            #  comment that changed)
-                            imports = find_possible_imports(code)
-                            dep_hash = contents_hash
-                        else:
-                            imports = get_imports(code)
-                            if imports is None:
-                                imports = []
-                                dep_hash = None
-                            else:
-                                # (what's replaced when decoding isn't in the code that gets hashed)
-                                dep_hash = (get_tokens_hash(code) if "\ufffd" not in code else None) or contents_hash
-            except OSError:
-                signature, contents_hash, dep_hash, imports = None, None, None, []
-            info = self.file_infos[path] = [signature, contents_hash, dep_hash, imports]
+            info = self.file_infos[path] = self.read_file_info(path)
         return info
+
+    def read_file_info(self, path):
+        """Get what get_file_info does for a file that this hasn't looked at yet."""
+        old_signature, old_hash, dep_hash, imports = self.old_file_infos.get(path) or (None, None, None, None)
+        is_installed = path.startswith(self.installed_dirs)
+        # (from before the file is read, so that get_changed notices if it changes in the meantime)
+        signature = self.get_signature(path)
+        if path in self.changed or signature is None:
+            return [None, None, None, []]
+        if is_installed and signature == old_signature:
+            return [signature, old_hash, dep_hash, imports]
+        if not is_installed or is_recent(signature):
+            signature = None
+        contents = read_file(path)
+        contents_hash = get_contents_hash(contents)
+        if contents_hash is None:
+            return [None, None, None, []]
+        if contents_hash != old_hash:
+            code = contents.decode(default_encoding, "replace")
+            if is_installed:
+                # (parsing all of the installed files would take a while, and they don't change often enough for it to matter much
+                #  if a few of the imports that this gets aren't really there, or if it was only a comment that changed)
+                imports = find_possible_imports(code)
+                dep_hash = contents_hash
+            else:
+                imports = get_imports(code)
+                if imports is None:
+                    imports = []
+                    dep_hash = None
+                else:
+                    # (what's replaced when decoding isn't in the code that gets hashed)
+                    dep_hash = (get_tokens_hash(code) if "\ufffd" not in code else None) or contents_hash
+        return [signature, contents_hash, dep_hash, imports]
 
     def get_node(self, path):
         """Get (what the given file is like without what it imports, the files that it could import)."""
         node = self.nodes.get(path)
         if node is None:
             _, _, dep_hash, imports = self.get_file_info(path)
-            if dep_hash is None:
+            if dep_hash is None and path not in self.changed:
                 logger.log("Pyright will always check everything that depends on {path!r}, since it couldn't be parsed.".format(path=path))
             folder = os.path.dirname(path)
             parents, parent_names, parent_facts = self.get_parents(folder)
@@ -578,19 +713,58 @@ class ImportGraph(object):
                         cycle = sorted(pending[first:])
                         del pending[first:]
                         nodes = [self.get_node(member) for member in cycle]
-                        dep_keys = set(self.keys[dep] for _, deps in nodes for dep in deps if dep in self.keys)
-                        key = get_hash([node for node, _ in nodes], sorted(dep_keys))
-                        for member in cycle:
-                            self.keys[member] = key
+                        cycle_deps = set(dep for _, deps in nodes for dep in deps if dep in self.keys)
+                        key = get_hash([node for node, _ in nodes], sorted(set(self.keys[dep] for dep in cycle_deps)))
+                        new_keys = dict((member, key) for member in cycle)
+                        self.keys.update(new_keys)
+                        if (
+                            all(member.startswith(self.installed_dirs) and self.get_file_info(member)[2] is not None for member in cycle)
+                            and all(dep in self.installed_keys for dep in cycle_deps)
+                        ):
+                            self.installed_keys.update(new_keys)
         return self.keys[start]
 
 
 class PyrightCache(object):
     """What Pyright said about each of the files that it was run on with some configuration."""
 
-    def __init__(self, config_dir, config, python_version, typeshed_dir, pyright_info):
+    def __init__(self, config_dir, config, python_version, run_pyright):
         # (what's in it can depend on the version of Python that read the files)
         self.path = os.path.join(pyright_cache_dir, get_hash(config_dir, config, python_version, sys.version_info[:2]) + ".json")
+        # what get_pyright_install says, and the script that it ran Pyright with
+        self.pyright = [None, None]
+        # maps the path of each file to what ImportGraph knows about it
+        self.file_infos = {}
+        # what ImportGraph needs to be able to use the keys of installed files again
+        self.graph_state = None
+        # maps the path of each file to [the key for its results, its results]
+        self.results = {}
+        # whether any of this is different from what was saved
+        self.has_changed = False
+        self.load()
+        self.pyright_dist = self.get_pyright_dist(run_pyright)
+        # (None if this is a version of Pyright that this doesn't know enough about to be able to tell what its results depend on)
+        if self.pyright_dist is not None:
+            self.set_context(config_dir, config, python_version, *self.pyright_dist)
+
+    def get_pyright_dist(self, run_pyright):
+        """Get what get_pyright_dist says about the Pyright that would be run now. Since asking Pyright takes a while, only does that
+        if it could be another one than the last time (and check makes sure that it wasn't)."""
+        install, script = self.pyright
+        new_install = get_pyright_install()
+        if new_install is None or new_install != install or not os.path.isfile(script):
+            # (with --outputjson, since otherwise the Python package for Pyright checks online for a new version)
+            result = run_pyright(["--version", "--outputjson"])
+            script = get_pyright_script(result)
+            if script is None or result.returncode != 0:
+                return None
+            if self.pyright != [new_install, script]:
+                self.pyright = [new_install, script]
+                self.has_changed = True
+        return get_pyright_dist(script)
+
+    def set_context(self, config_dir, config, python_version, typeshed_dir, pyright_info):
+        """Get everything that the results for all of the files depend on."""
         search_paths = get_search_paths(config_dir)
         python_dirs = [path for _, sys_path in search_paths for path in sys_path]
         # everything that the results depend on other than files that could be imported
@@ -618,11 +792,6 @@ class PyrightCache(object):
             # (the standard library)
             or os.path.isfile(os.path.join(path, "os.py"))
         ))
-        # maps the path of each file to what ImportGraph knows about it
-        self.file_infos = {}
-        # maps the path of each file to [the key for its results, its results]
-        self.results = {}
-        self.load()
 
     def load(self):
         """Load the results from the last time, if there are any."""
@@ -635,13 +804,14 @@ class PyrightCache(object):
             if contents_hash == hashlib.sha256(contents).hexdigest().encode(default_encoding):
                 contents = json.loads(contents.decode(default_encoding))
                 if contents[0] == [VERSION, pyright_cache_format]:
-                    _, self.file_infos, self.results = contents
+                    _, self.pyright, self.file_infos, self.graph_state, self.results = contents
         except (OSError, ValueError):
             logger.log_exc()
 
     def save(self):
         """Save the results for the next time."""
-        contents = json.dumps([[VERSION, pyright_cache_format], self.file_infos, self.results]).encode(default_encoding)
+        contents = [[VERSION, pyright_cache_format], self.pyright, self.file_infos, self.graph_state, self.results]
+        contents = json.dumps(contents).encode(default_encoding)
         ensure_dir(pyright_cache_dir, logger=logger)
         try:
             # (written to another file first, so that there's never half of a cache there, even if something else is writing it too)
@@ -661,31 +831,46 @@ class PyrightCache(object):
         except OSError:
             logger.log_exc()
 
-    def get_keys(self, paths):
-        """Get a dictionary from each of the given paths to the key that its results would have now."""
-        graph = ImportGraph(self.roots, self.typeshed_dir, self.installed_dirs, self.file_infos)
-        keys = dict((path, get_hash(self.context, graph.get_key(path))) for path in paths)
-        self.file_infos = self.file_infos.copy()
-        self.file_infos.update(graph.file_infos)
-        return keys
+    def remove(self):
+        """Remove everything that was saved."""
+        try:
+            if os.path.exists(self.path):
+                os.remove(self.path)
+        except OSError:
+            logger.log_exc()
+
+    def get_graph(self, changed=()):
+        """Get an ImportGraph for what's there now."""
+        return ImportGraph(self.roots, self.typeshed_dir, self.installed_dirs, self.file_infos, self.graph_state, changed)
+
+    def get_keys(self, graph, paths):
+        """Get a dictionary from each of the given paths to the key that its results have in the given ImportGraph."""
+        return dict((path, get_hash(self.context, graph.get_key(path))) for path in paths)
 
     def check(self, paths, run_pyright, force=False):
-        """Get Pyright's diagnostics for the given compiled files, where run_pyright gets its diagnostics for just the files that
-        it's given (or None, if it fails, in which case so does this). If force, checks every file."""
+        """Get Pyright's diagnostics for the given compiled files. If force, checks every file, and otherwise only those whose
+        results could have changed. run_pyright runs Pyright on just the files that it's given, and gets (the
+        subprocess.CompletedProcess, the diagnostics, or None if it fails, in which case so does this)."""
         paths = [os.path.abspath(path) for path in paths]
-        old_file_infos = self.file_infos
-        keys = self.get_keys(paths)
+        graph = self.get_graph()
+        keys = self.get_keys(graph, paths)
         to_check = [path for path in paths if force or self.results.get(path, [None])[0] != keys[path]]
         logger.log("Running Pyright on {num} of {total} files (the results for the rest can't have changed).".format(num=len(to_check), total=len(paths)))
+        diagnostics, results, new_keys = [], {}, {}
         if to_check:
-            diagnostics = run_pyright(to_check)
+            result, diagnostics = run_pyright(to_check)
             if diagnostics is None:
                 return None
+            script = get_pyright_script(result)
+            if script is None or get_pyright_dist(script) != self.pyright_dist:
+                # (this should only happen if something changed which Pyright gets run while it was running)
+                logger.log("Not using the cache for Pyright, since it wasn't the version that was expected:", script)
+                self.remove()
+                return diagnostics if to_check == paths else run_pyright(paths)[1]
             results = self.get_results(to_check, diagnostics)
             # (if something changed while Pyright was running, there's no way to know which version it saw)
-            new_keys = self.get_keys(to_check)
-        else:
-            diagnostics, results, new_keys = [], {}, {}
+            changed = graph.get_changed()
+            new_keys = self.get_keys(self.get_graph(changed), to_check) if changed else keys
         for path in set(paths) - set(to_check):
             diagnostics += self.results[path][1]
         for path in to_check:
@@ -693,9 +878,14 @@ class PyrightCache(object):
                 self.results[path] = [keys[path], results[path]]
             else:
                 self.results.pop(path, None)
-        if to_check or self.file_infos != old_file_infos:
+        graph_state = graph.get_state()
+        if to_check or graph_state != self.graph_state or any(self.file_infos.get(path) != info for path, info in graph.file_infos.items()):
+            self.has_changed = True
+        if self.has_changed:
+            self.file_infos.update(graph.file_infos)
+            self.graph_state = graph_state
             for contents in (self.file_infos, self.results):
-                for path in [path for path in contents if not os.path.exists(path)]:
+                for path in [path for path in contents if graph.signatures.get(path) is None and not os.path.exists(path)]:
                     del contents[path]
             self.save()
         else:
@@ -728,8 +918,8 @@ def get_pyright_cache(paths, config_dir, config, python_version, run_pyright):
     if any(option in config for option in unsupported_config_options) or not all(os.path.isfile(path) for path in paths):
         return None
     try:
-        info = get_pyright_info(run_pyright)
-        return None if info is None else PyrightCache(config_dir, config, python_version, *info)
+        cache = PyrightCache(config_dir, config, python_version, run_pyright)
+        return None if cache.pyright_dist is None else cache
     except OSError:
         logger.log_exc()
         return None

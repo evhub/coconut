@@ -5776,8 +5776,12 @@ class TestShell(unittest.TestCase):
                 env = dict(os.environ)
                 env[home_env_var] = home
 
+                # (with a folder that looks like where packages get installed)
+                site_dir = os.path.join(cache_test_dir, "site-packages")
+                env["PYTHONPATH"] = site_dir + (os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")
+
                 def write(folder, name, contents):
-                    path = os.path.join(folder, "cache_test_pkg", name)
+                    path = os.path.join(folder, name)
                     if not os.path.isdir(os.path.dirname(path)):
                         os.makedirs(os.path.dirname(path))
                     with open(path, "w") as opened:
@@ -5798,28 +5802,40 @@ class TestShell(unittest.TestCase):
                     assert checked == expected_checked, (checked, expected_checked, output)
                     assert retcode == (1 if errors else 0), (retcode, output)
 
-                write(src_dir, "__init__.coco", "")
-                write(src_dir, "base.coco", "def f(x: int) -> int = x\n")
-                write(src_dir, "middle.coco", "from cache_test_pkg.base import f\ndef g(x: int) = f(x)\n")
-                write(src_dir, "uses.coco", "from cache_test_pkg.middle import g\n\ny: str = g(1)\n")
-                other = write(src_dir, "other.coco", "z: int = 'a'\n")
-                check(["other.coco:1", "uses.coco:3"], [5])
+                write(src_dir, "cache_test_pkg/__init__.coco", "")
+                write(src_dir, "cache_test_pkg/base.coco", "def f(x: int) -> int = x\n")
+                write(src_dir, "cache_test_pkg/middle.coco", "from cache_test_pkg.base import f\ndef g(x: int) = f(x)\n")
+                write(src_dir, "cache_test_pkg/uses.coco", "from cache_test_pkg.middle import g\n\ny: str = g(1)\n")
+                other = write(src_dir, "cache_test_pkg/other.coco", "z: int = 'a'\n")
+                write(site_dir, "cache_test_installed.py", "from cache_test_low import v\n")
+                write(site_dir, "cache_test_low.py", "v = 1\n")
+                write(src_dir, "cache_test_pkg/installed.coco", "from cache_test_installed import v\nw: int = v\n")
+                check(["other.coco:1", "uses.coco:3"], [6])
                 # errors in files that don't have to be checked again are still shown
-                write(src_dir, "other.coco", "\nz: int = 'a'\n")
+                write(src_dir, "cache_test_pkg/other.coco", "\nz: int = 'a'\n")
                 check(["other.coco:2", "uses.coco:3"], [1])
                 # other files don't depend on the comments and the line numbers in what they import
-                write(src_dir, "base.coco", "# a comment\n\ndef f(x: int) -> int = x  # another comment\n")
+                write(src_dir, "cache_test_pkg/base.coco", "# a comment\n\ndef f(x: int) -> int = x  # another comment\n")
                 check(["other.coco:2", "uses.coco:3"], [1])
                 # what a file imports can change its errors, even through a file that hasn't changed
-                write(src_dir, "base.coco", "def f(x: int) -> str = str(x)\n")
+                write(src_dir, "cache_test_pkg/base.coco", "def f(x: int) -> str = str(x)\n")
                 check(["other.coco:2"], [3])
                 # and so can a new stub file, or removing one (without anything that was compiled changing)
-                stub = write(dest_dir, "base.pyi", "def f(x: int) -> int: ...\n")
+                stub = write(dest_dir, "cache_test_pkg/base.pyi", "def f(x: int) -> int: ...\n")
                 check(["other.coco:2", "uses.coco:3"], [2])
                 os.remove(stub)
                 check(["other.coco:2"], [2])
+                # something new can be found instead of what an installed file imports
+                shadowing = write(dest_dir, "cache_test_low.py", "v = 's'\n")
+                check(["installed.coco:2", "other.coco:2"], [1])
+                os.remove(shadowing)
+                check(["other.coco:2"], [1])
+                # and an installed file can change
+                write(site_dir, "cache_test_low.py", "v = b''\n")
+                check(["installed.coco:2", "other.coco:2"], [1])
+                write(site_dir, "cache_test_low.py", "v = 1\n")
                 # --force and --no-cache check every file
-                check(["other.coco:2"], [5], "--force")
+                check(["other.coco:2"], [6], "--force")
                 check(["other.coco:2"], [], "--no-cache")
                 # a damaged cache is ignored
                 cache_folder = os.path.join(home, os.path.basename(pyright_cache_dir))
@@ -5828,7 +5844,7 @@ class TestShell(unittest.TestCase):
                 with open(os.path.join(cache_folder, cache_files[0]), "r+b") as cache_file:
                     cache_file.seek(-100, os.SEEK_END)
                     cache_file.truncate()
-                check(["other.coco:2"], [5])
+                check(["other.coco:2"], [6])
                 # files that aren't there anymore don't get their errors shown
                 os.remove(other)
                 os.remove(os.path.join(dest_dir, "cache_test_pkg", "other.py"))
