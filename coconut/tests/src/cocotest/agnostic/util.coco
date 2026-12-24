@@ -2098,7 +2098,20 @@ case yield def typed_it_of_int:
     case(x, times=1):
         for _ in range(times):
             yield x
+# (including those that no case takes as many arguments as)
+case def typed_it_of_two:
+    type(x: int) -> typing.Iterator[int]
+    type(x: int, y: int) -> typing.Iterator[int]
+    type(x: int, y: int, z: int) -> typing.Iterator[int]
+    case(x, y):
+        yield x
+        yield y
 class typed_it_methods:
+    case def pair:
+        """Yield two items."""
+        type(self, x: int) -> typing.Iterator[int]
+        type(self, x: int, y: int) -> typing.Iterator[int]
+        case(self, x, y): yield from (x, y)
     yield case def items:
         type(self, n: int) -> typing.Iterator[int]
         case(self, n):

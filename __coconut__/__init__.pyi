@@ -3609,16 +3609,19 @@ def _coconut_mk_anon_namedtuple(
 ) -> _T: ...
 
 
-# @_t.overload
-# def _coconut_arr_concat_op(
-#     dim: int,
-#     *arrs: _coconut.npt.NDArray[_DType],
-# ) -> _coconut.npt.NDArray[_DType]: ...
-# @_t.overload
-# def _coconut_arr_concat_op(
-#     dim: int,
-#     *arrs: _DType,
-# ) -> _coconut.npt.NDArray[_DType]: ...
+class _coconut_array(_t.Protocol):  # (such as a numpy array, but not a numpy scalar, which has no len)
+    @property
+    def ndim(self) -> int: ...
+    def __len__(self) -> int: ...
+
+@_t.overload
+def _coconut_arr_concat_op(  # (this gives an array, but often not of the same type, which can include its number of dimensions)
+    dim: int,
+    arr: _coconut_array,
+    /,
+    *arrs: _t.Any,
+) -> _t.Any: ...
+
 @_t.overload
 def _coconut_arr_concat_op(
     dim: _t.Literal[1],

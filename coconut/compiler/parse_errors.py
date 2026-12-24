@@ -910,7 +910,7 @@ def in_assign_def_block(original, header):
     return bool(
         assign_def_header_re.match(outer_code)
         or re.match(r"case[ \t]*\((?:[^()]|\([^()]*\))*\)[ \t]*=\Z", outer_code) and in_case_def(original, outer_header[0])
-        or re.match(r"case\b.*[=:]\Z", outer_code) and in_match_expr(original, outer_header[0])
+        or re.match(r"case\b.*[=:]\Z", outer_code) and not ends_with_where_re.search(outer_code) and in_match_expr(original, outer_header[0])
     )
 
 
@@ -933,6 +933,8 @@ def lines_after_block(original, header):
 
 # a 'where:' on a line of its own (rather than after the statement whose names its block defines)
 where_line_re = lazy_regex(r"where[ \t]*:\Z")
+# a 'where:' at the end of a line, whether on its own or after its statement
+ends_with_where_re = lazy_regex(r"(?<![\w.])where[ \t]*:\Z")
 
 
 def is_last_in_block(original, header):
@@ -978,14 +980,6 @@ def misplaced_match_expr_else(original, loc):
     return else_loc
 
 
-# what's wrong with a 'where:' after the result of a match expression's case, as in 'case 1 = y where:'
-case_where_message = (
-    "a match expression's case can't have a 'where:' of its own (put its statements before the result, in an indented block"
-    + " after the case's '=', or use a 'where:' for the whole match expression, which goes after its 'match' block, at the same"
-    + " indentation as the line with its 'match')"
-)
-
-
 # the first line of a Haskell-style 'where' on a line of its own, as in 'where y = 1'
 haskell_where_re = lazy_regex(r"where[ \t]+[^\W\d]\w*(?:(?:[ \t]+[^\W\d]\w*)+|[ \t]*\([^()]*\))?[ \t]*=(?![=>])", re.U)
 
@@ -1019,15 +1013,21 @@ def bracketed_where_message(original, loc):
 
 def misplaced_where_message(original, loc):
     """Get (message, where it points) if the line containing loc is a 'where:' on a line of its own that doesn't come right after
-    a match expression or doesn't have a block after it, or loc is at a 'where:' after the result of a case of one, or None."""
+    a match expression or doesn't have a block after it, or loc is at a 'where:' after what isn't an expression in a case of one,
+    or None. Can also have a suggestion, as in match_expr_stmt_message."""
     line_start, line_end = line_bounds(original, loc)
     line = original[line_start:line_end]
     where_start = line_start + len(line) - len(strip_line(line))
-    match_expr_msg = "the 'where:' of a match expression goes after its 'match' block, at the same indentation as the line with its 'match'"
+    match_expr_msg = (
+        "the 'where:' of a match expression goes after its 'match' block, at the same indentation as the line with its 'match'"
+        + " (and one for just one of its cases goes at the end of the line with the case's result, as in 'case 1 = y where:')"
+    )
     if not where_line_re.match(strip_comment(strip_line(line))):
         where_match = re.compile(r"[ \t]*(where)[ \t]*:").match(original, loc)
-        if where_match and block_keyword_of(line) == "case" and in_match_expr(original, loc):
-            return (case_where_message, where_match.start(1))
+        if where_match:
+            case_equals = case_equals_index(strip_comment(strip_line(line)))
+            if case_equals is not None and in_match_expr(original, loc):
+                return match_expr_stmt_message(original, where_start + case_equals + 1)
         is_haskell_where = loc <= where_start + len("where ") and (haskell_where_re.match(strip_line(line)) or strip_comment(strip_line(line)).rstrip() == "where")
         #  (one with no ':' and with its block on the lines after it, where the parser can stop at the start of the block)
         prev = next(previous_lines(original, loc), None)
@@ -1087,11 +1087,8 @@ def match_expr_stmt_message(original, loc):
     word = re.match(r"\w*", code, re.U).group(0)
     if word == "return" and code != word:
         return (what + " doesn't need a 'return' (leave it off)", loc, ("return ", ""))
-    where_match = re.search(r"(?<![\w.])(where)[ \t]*:\Z", code)
     if assigned_target_re.match(code):
         instead = "an assignment"
-    elif where_match:
-        return (case_where_message, loc + where_match.start(1), None)
     elif word in hard_keywords:
         instead = ("an '" if word in ("if", "import", "assert", "async") else "a '") + word + "' statement"
     elif ";" in top_level_text(code):
@@ -1188,12 +1185,19 @@ class_split_re = lazy_regex(
     r"(?:(" + class_pattern_re + r")|([^\W\d]\w*))(?![\w.(\[{])",
     re.U,
 )
+# a split pattern with a starred name in the sequence pattern on at least one side, as in '[first, *_] + [last]'
+split_part_re = r"(?:[\[(][^()\[\]\n]*[\])]|[^\W\d]\w*)"
+starred_split_re = lazy_regex(
+    r"(?:^match[ \t]+|^|(?<=[(\[,])|(?<=[(\[,][ \t]))(?<!\w[(\[])[ \t]*(" + split_part_re + r")([ \t]*(::|\+)[ \t]*)(" + split_part_re + r")(?![\w.(\[{])",
+    re.U,
+)
+starred_part_re = lazy_regex(r"[\[(](?:.*,)?[ \t]*\*[ \t]*([^\W\d]\w*)[ \t]*(?:,.*)?[\])]\Z", re.U)
 
 
 def bare_split_message(text, start, end, loc):
     """Get (message, loc, suggestion) for a split pattern in text[start:end] with a name on both sides that ends at or
     before loc, as in 'case x :: rest:' or 'def f(h + t)', or with a class pattern that isn't in brackets that starts before
-    loc, as in 'Comment(text) + rest = xs', or None."""
+    loc, as in 'Comment(text) + rest = xs', or with a starred name in it, as in '[first, *_] + [last] = xs', or None."""
     for split_match in bare_split_re.finditer(text[start:end]):
         if start + split_match.end() > loc or split_match.group(1) in reserved_vars or split_match.group(4) in reserved_vars:
             continue
@@ -1217,6 +1221,25 @@ def bare_split_message(text, start, end, loc):
             + (new if can_quote else "[" + cls.split("(")[0] + "(...)] " + op + " rest") + "')",
             start + split_match.start(3) - len(first_cls or first_name),
             (old, new) if can_quote else None,
+        )
+    for split_match in starred_split_re.finditer(text[start:end]):
+        first, op_text, op, second = split_match.groups()
+        first_star, second_star = starred_part_re.match(first), starred_part_re.match(second)
+        if start + split_match.start(2) > loc or not (first_star or second_star):
+            continue
+        old = first + op_text + second
+        # (anything else next to them would also match any number of items, so there's no telling what was meant)
+        new = None
+        if not re.match(r"[ \t]*(?:::|\+)", text[start + split_match.end():end]) and (first_star is None or second_star is None) and first[0] in "[(" and second[0] in "[(":
+            inner = [part[1:-1].strip().rstrip(",").rstrip() for part in (first, second)]
+            new = first[0] + ", ".join(items for items in inner if items) + ("]" if first[0] == "[" else ")")
+            if any(c in new for c in unquotable_chars):
+                new = None
+        return (
+            "a sequence pattern next to a '" + op + "' can't have a starred name in it, like '*" + (first_star or second_star).group(1)
+            + "' (instead of '" + op + "', use a single sequence pattern with a starred name in it, as in '" + (new or "[first, *middle, last]") + "')",
+            start + split_match.start(1),
+            (old, new) if new is not None else None,
         )
     return None
 
@@ -1689,8 +1712,11 @@ def in_pattern(original, loc):
     top_line = top_level_text(line)
     loc_in_line = loc - line_start
     if kwd == "case":
-        # (not in its guard)
-        return not re.search(r"[^\w.]if\b", top_line[:loc_in_line], re.U)
+        # (not in its guard, its result, or a body on the same line)
+        return not (
+            re.search(r"[^\w.]if\b|(?<!:):(?![=:])", top_line[:loc_in_line], re.U)
+            or case_equals_re.search(top_line[:loc_in_line])
+        )
     if kwd == "match":
         # (only in 'match <pattern> in <value>:', not in the value, nor in the subject of 'match <subject>:')
         return re.search(r"[^\w.]in\b", top_line[loc_in_line:], re.U) is not None
@@ -5270,6 +5296,18 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
     # an operator right before 'where', as in 'x = a + where:'
     where_match = re.search(r"(\S)[ \t]+where[ \t]*:[ \t]*\Z", strip_comment(stripped_before))
     if where_match:
+        #  (or the '=' of a function or a case, as if it were the '= where:' of an assignment)
+        code = strip_line(line_before)
+        case_equals = case_equals_index(code)
+        if re.search(r"(?<![=!<>:])=[ \t]*where[ \t]*:\Z", strip_comment(code)) and (
+            assign_def_header_re.match(code[:code.rfind("=") + 1])
+            or case_equals is not None and case_equals == code.rfind("=")
+        ):
+            return (
+                "'= where:' is only for an assignment (for a function or a case, use an indented block right after the '=', which"
+                + " ends with the result too)",
+                len(stripped_before) - len(code[code.rfind("="):].lstrip("= \t")),
+            )
         message = missing_operand_message(stripped_before[:where_match.end(1)])
         if message is not None:
             return (message, where_match.end(1) - 1)
@@ -5549,7 +5587,13 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
             return ("expected an expression after '='", prev_start + len(prev_line) - len(strip_line(prev_line)) + len(prev_code) - 1)
 
     # anything else in the block of a 'case def', as in 'x = 1' under 'case def f:'
-    if not line_before.strip() and strip_comment(strip_line(full_line)) and in_case_def(original, endpoint):
+    if (
+        not line_before.strip()
+        and strip_comment(strip_line(full_line))
+        and in_case_def(original, endpoint)
+        #  (other than after a 'where:' that's missing its block)
+        and not ends_with_where_re.search(strip_comment(strip_line(next(previous_lines(original, endpoint))[1])))
+    ):
         return ("a 'case def' can only contain cases ('case(...) = ...') and type signatures ('type(...) -> <type>'), after its docstring", True)
 
     # a 'case data' without its name followed by anything else, as in 'case data:' followed by a docstring (as long as
@@ -6166,6 +6210,15 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
                 and in_pattern(original, key_loc)
             ):
                 return (dict_pattern_key_message(key), key_loc)
+        # (or the prefix of a dict literal, as in 'case d{}:')
+        for prefix_match in re.finditer(r"(?<![\w.])(d|fd|df)[ \t]*\{", full_line, re.I):
+            prefix, prefix_loc = prefix_match.group(1), line_start + prefix_match.start(1)
+            if in_pattern(original, prefix_loc):
+                return (
+                    "dict patterns don't have prefixes like '" + prefix + "' (use '{...}', which matches any mapping with those keys, or"
+                    + " '{..., **{}}' for only a mapping with no other keys)",
+                    prefix_loc,
+                )
 
     # two patterns with nothing between them, as in 'case Node(l r):'
     if kwd in ("case", "match") and not is_variant and in_pattern(original, endpoint):

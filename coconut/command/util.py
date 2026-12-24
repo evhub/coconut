@@ -60,6 +60,7 @@ from coconut.util import (
     compile_cached,
     compile_string_cached,
 )
+from coconut.tracebacks import get_compiled_file_source, read_header_lines
 from coconut.constants import (
     WINDOWS,
     CPYTHON,
@@ -111,6 +112,7 @@ from coconut.constants import (
     tabideal,
     code_exts,
     comp_ext,
+    coconut_cache_dir,
 )
 
 if PY26:
@@ -242,6 +244,51 @@ def showpath(path):
 def is_special_dir(dirname):
     """Determine if a directory name is a special directory."""
     return dirname == os.curdir or dirname == os.pardir
+
+
+def is_hidden_dir(dirname):
+    """Determine if a directory with the given name never has code of the project that it's in."""
+    return dirname.startswith(".") or dirname == coconut_cache_dir
+
+
+def skip_hidden_dirs(dirpath, dirnames):
+    """Have os.walk go through the given subdirectories of dirpath in order, without hidden ones and virtual environments."""
+    dirnames[:] = sorted(
+        name for name in dirnames
+        if not is_hidden_dir(name) and not os.path.exists(os.path.join(dirpath, name, "pyvenv.cfg"))
+    )
+
+
+def compiled_files_in(directory, ignore=lambda path: False):
+    """Iterate over the compiled Coconut files in the given directory, other than those that ignore returns true for, as pairs of
+    the path to each and the path to what it was compiled from. This only has to read the first lines of each Python file."""
+    for dirpath, dirnames, filenames in os.walk(directory):
+        skip_hidden_dirs(dirpath, dirnames)
+        for name in sorted(filenames):
+            path = os.path.join(dirpath, name)
+            if os.path.splitext(name)[1] == comp_ext and not ignore(path):
+                source_path = get_compiled_file_source(path, read_header_lines(path))
+                if source_path:
+                    yield path, source_path
+
+
+def stale_compiled_files_in(dest_dir, source_dirs):
+    """Iterate over the compiled files in dest_dir, which source_dirs were just compiled to, whose source was in one of source_dirs
+    but isn't there anymore, as pairs of the path to each and the path to what it was compiled from."""
+    def has_source(path):
+        """Whether the given path is where something in source_dirs gets compiled to, wherever it says that it came from (which
+        could be where source_dirs were before they were moved)."""
+        rel_path = os.path.splitext(os.path.relpath(path, dest_dir))[0]
+        return any(os.path.exists(os.path.join(source_dir, rel_path + ext)) for source_dir in source_dirs for ext in code_exts)
+
+    for path, source_path in compiled_files_in(dest_dir, ignore=has_source):
+        # (what came from somewhere else could be from another project, whose source doesn't have to be there)
+        in_source_dirs = any(
+            os.path.normcase(os.path.abspath(source_path)).startswith(os.path.join(os.path.normcase(os.path.abspath(source_dir)), ""))
+            for source_dir in source_dirs
+        )
+        if in_source_dirs and not os.path.exists(source_path):
+            yield path, source_path
 
 
 def rem_encoding(code):

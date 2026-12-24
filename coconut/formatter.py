@@ -1543,6 +1543,13 @@ class Formatter(object):
                         break
                 group_start.add(start)
 
+        # the 'where:' lines of match expressions, and any comments right before them, which are part of the definition that they're for
+        #  if that's what they come after, as in 'def f(x) = match x:'
+        where_lines = set()
+        for i, line in reversed(tuple(enumerate(statements))):
+            if [tok.text for tok in line.tokens if tok.kind != COMMENT] == ["where", ":"] or line.is_comment and i + 1 in where_lines:
+                where_lines.add(i)
+
         last_at_depth = {}
         for i, line in enumerate(statements):
             depth = line.depth
@@ -1561,7 +1568,7 @@ class Formatter(object):
             prev_i = prev_index[i]
             if prev_i is not None:
                 prev = statements[prev_i]
-                if opens_block.get(prev_i) and depth > prev.depth or is_decorator(prev) and not line.is_comment:
+                if opens_block.get(prev_i) and depth > prev.depth or is_decorator(prev) and not line.is_comment or i in where_lines:
                     blank = 0
                 else:
                     # blank lines after a definition
@@ -1573,7 +1580,8 @@ class Formatter(object):
                         blank = wanted
             line.blank_before = blank
             if not line.is_range_marker:
-                last_at_depth[depth] = i
+                if i not in where_lines:
+                    last_at_depth[depth] = i
                 for deeper in [d for d in last_at_depth if d > depth]:
                     del last_at_depth[deeper]
 
@@ -2788,7 +2796,8 @@ def is_match_expr_header(tokens, lines, k):
         if tokens[parent_last].kind == OP and tokens[parent_last].text == "=":
             if top_level_index(tokens, parent_first, parent_last, KEYWORD, "def") is None and tokens[parent_first].text != "case":
                 return False
-        elif not is_match_expr_clause(tokens, lines, parent_k):
+        # (which can also have a where block, whose match statements are normal ones)
+        elif tokens[parent_last - 1].text == "where" or not is_match_expr_clause(tokens, lines, parent_k):
             return False
         siblings = []
         for after_indent, after_first, after_last in lines[k + 1:]:

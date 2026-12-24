@@ -119,9 +119,9 @@ matching_code_regex = lazy_compile_regex(
 )
 
 # the lines that tail recursion elimination puts around a tail call
-tail_recursion_regex = lazy_compile_regex(r"\s*(?:try:|except \(?_coconut\.NameError|(?:if )?_coconut_tre_|continue$|else:)")
+tail_recursion_regex = lazy_compile_regex(r"\s*(?:try:|except \(?_coconut\.NameError|(?:if (?:not TYPE_CHECKING and )?)?_coconut_tre_|continue$|else:)")
 
-tail_recursion_if_regex = lazy_compile_regex(r"\s*if _coconut_tre_check")
+tail_recursion_if_regex = lazy_compile_regex(r"\s*if (?:not TYPE_CHECKING and )?_coconut_tre_check")
 
 if_regex = lazy_compile_regex(r"\s*if\b")
 

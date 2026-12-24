@@ -1043,6 +1043,12 @@ duplicate data field 'x' (line 1)
         ("digits = unfold$(n => None if n == 0 else ( % 10, n // 10))", "expected an expression before '%' (line 1)"),
         ("_ + [a b] = [0, 1, 2, 3]", "expected ',' between patterns"),
         ("match xs:\n    case x :: rest:\n        pass", "the patterns on both sides of '::' are names, but one of them has to be a sequence pattern in brackets (to match the first item, use '[x] :: rest') (line 2)"),
+        ("match xs:\n    case [first, *_] + [last]:\n        pass", "a sequence pattern next to a '+' can't have a starred name in it, like '*_' (instead of '+', use a single sequence pattern with a starred name in it, as in '[first, *_, last]') (line 2)"),
+        ("match xs:\n    case [d{}, x]:\n        pass", "dict patterns don't have prefixes like 'd' (use '{...}', which matches any mapping with those keys, or '{..., **{}}' for only a mapping with no other keys) (line 2)"),
+        ("y = match x:\n    case 1 = {z: 1} {}", "expected an operator between '{z: 1}' and '{...}' (only names, attributes, constants, and numbers can be arguments in implicit function application, as in 'f x') (line 2)"),
+        ("match x:\n    case 1: [int] [z {}]", "expected ',' or an operator between 'z' and '{...}' (only names, attributes, constants, and numbers can be arguments in implicit function application, as in 'f x') (line 2)"),
+        ("(x,) + (*xs,) = ys", "a sequence pattern next to a '+' can't have a starred name in it, like '*xs' (instead of '+', use a single sequence pattern with a starred name in it, as in '(x, *xs)')"),
+        ("def f([x, *y] :: xs) = x", "a sequence pattern next to a '::' can't have a starred name in it, like '*y' (instead of '::', use a single sequence pattern with a starred name in it, as in '[first, *middle, last]')"),
         ("def f(h + t) = h", "the patterns on both sides of '+' are names, but one of them has to be a sequence pattern in brackets (to match the first item, use '[h] + t')"),
         ("match x:\n    case ==start + rest:\n        pass", "a '==' pattern can't be joined to others with '+' (to match a string that starts with the value of 'start', use a guard, as in 'case s if s.startswith(start)') (line 2)"),
         ("def f(rest + (==end)) = rest", "a '==' pattern can't be joined to others with '+' (to match a string that ends with the value of 'end', use a guard, as in 'def f(s if s.endswith(end))')"),
@@ -1781,23 +1787,39 @@ duplicate data field 'x' (line 1)
         "def f(x):\n    return match x:\n        case 0 = y\n    where:\n        y = 1",
         "case def f:\n    case(x) =\n        match x:\n            case 0 = y\n        where:\n            y = 1",
         "def f(x) = match x:\n    case 0 = match x:\n        case 0 = y\n    where:\n        y = 1",
+        # (or at the end of the line with the result of a case, for just that case)
+        "def f(x) = match x:\n    case 0 = y where:\n        y = 1",
+        "def f(x) = match x:\n    case 0 = y where: y = 1",
+        "def f(x) =\n    match x:\n        case 0 =\n            z = 1\n            y where :  # comment\n\n                # comment\n                y = z\n        case _ = 2",
+        "case def f:\n    case(x) = match x:\n        case 0 = match x:\n            case 0 = y where:\n                y = 1\n        case 1 = 2",
     ):
         assert re.search(r"return _coconut_where_y_\d+\b", parse_with_state(where_code)), where_code
     assert re.search(r"^ *z = _coconut_where_y_\d+\b", parse_with_state("z = match 0:\n    case 0 = y\n\nwhere:\n    y = 1"), re.M)
-    match_where_err = "the 'where:' of a match expression goes after its 'match' block, at the same indentation as the line with its 'match'"
+    match_where_err = (
+        "the 'where:' of a match expression goes after its 'match' block, at the same indentation as the line with its 'match'"
+        + " (and one for just one of its cases goes at the end of the line with the case's result, as in 'case 1 = y where:')"
+    )
     for where_code, where_ln in (
         ("def f(x) = match x:\n    case 0 = y\n    where:\n        y = 1", 3),
         ("class A:\n    def f(self, x) = match x:\n        case 0 = y\n        where:  # comment\n            y = 1\n    z = 1", 4),
         ("def f(x) =\n    z = x\n    match z:\n        case 0 = y\nwhere:\n    y = 1", 5),
     ):
         assert_raises(-> parse_with_state(where_code), CoconutParseError, err_has=f"{match_where_err} (line {where_ln})")
-    # (and a case can't have its own)
-    case_where_err = (
-        "a match expression's case can't have a 'where:' of its own (put its statements before the result, in an indented block after the case's '=',"
-        + " or use a 'where:' for the whole match expression, which goes after its 'match' block, at the same indentation as the line with its 'match')"
-    )
-    assert_raises(-> parse_with_state("x = match z:\n    case 0 = y where:\n        y = 1"), CoconutParseError, err_has=case_where_err + " (line 2)")
-    assert_raises(-> parse_with_state("x = match z:\n    case 0 =\n        y where:\n            y = 1"), CoconutSyntaxError, err_has=case_where_err + " (line 3)")
+    # (and what goes before the where of a case still has to be its result)
+    for case_where_code, case_where_err in (
+        ("x = match z:\n    case 0 = return y where:\n        y = 1", "the result of a match expression's case doesn't need a 'return' (leave it off) (line 2)"),
+        ("x = match z:\n    case 0 = a = y where:\n        y = 1", "the result of a match expression's case has to be an expression, not an assignment (line 2)"),
+        ("x = match z:\n    case 0 = pass where:\n        y = 1", "the result of a match expression's case has to be an expression, not a 'pass' statement (line 2)"),
+        ("x = match z:\n    case 0 = y where:\n    case 1 = 2", "expected an indented block after 'where' on line 2 (line 3)"),
+        ("x = match z:\n    case 0 = y where\n        y = 1", "'where' needs a ':' and then an indented block of statements after it (line 2)"),
+        ("x = match z:\n    case 0 = y + where:\n        y = 1", "expected an expression after '+' (line 2)"),
+        ("case def f:\n    case(x) = y where:\n    case(x) = 1", "expected an indented block after 'where' on line 2 (line 3)"),
+    ) + tuple(
+        (code, f"'= where:' is only for an assignment (for a function or a case, use an indented block right after the '=', which ends with the result too) (line {code.count(chr(10)) - 1})")
+        for code in ("x = match z:\n    case 0 = where:\n        y = 1\n        y", "def f(x) = where:\n    y = 1\n    y", "case def f:\n    case(x) = where:\n        y = 1\n        y")
+    ):
+        assert_raises(-> parse_with_state(case_where_code), CoconutParseError, err_has=case_where_err)
+    assert_raises(-> parse_with_state("x = match z:\n    case 0 =\n        a = y where:\n            y = 1"), CoconutSyntaxError, err_has="the last line of a match expression's case has to be an expression, not an assignment (line 3)")
     for where_code, where_ln in (
         ("match x:\n    case 0:\n        y\nwhere:\n    y = 1", 4),
         ("def f(x) =\n    if x:\n        y = 1\n    y\nwhere:\n    y = 1", 5),
@@ -2484,7 +2506,7 @@ def test_other_language_errors() -> bool:
         ("y = x match:\n    case 1 = 2", 1, 4),
         ("def f(x) = 1 if x > 0", 1, 13),
         ("def f(x) = match x:\n    case 1 =\n        y = a", 3, 8),
-        ("def f(x) = match x:\n    case 1 = a where:\n        a = 1", 2, 15),
+        ("def f(x) = match x:\n    case 1 = a = 1 where:\n        a = 1", 2, 13),
         ("x = list(a) + (y where: y = 2)", 1, 17),
         ("def f(x) =\n    y = 1\n\n\nz = 2", 2, 9),
         ("match x:\n    case n when n > 0: pass", 2, 11),
@@ -4553,6 +4575,9 @@ found undefined name 'न\u094dx' (use explicit '\\न\u094dx' syntax to bypass)
             "def f(x) = cast(int, x)\ndef cast(t, x) = [x]",
             "def f(x) = sys.g(x)\nsys = h()",
             "from foo import cast\ndef f(x) = cast(int, x)",
+            "import foo as t\ndef f(x) = t.cast(int, x)",
+            "import typing as t\ndef f(t, x) = t.cast(int, x)",
+            "from typing import cast as c\ndef f(c, x) = c(int, x)",
         ):
             assert "_coconut_tail_call" in parse(shadowed_code, "block"), shadowed_code
         # (but not if nothing that the function can see does)
@@ -4566,6 +4591,10 @@ found undefined name 'न\u094dx' (use explicit '\\न\u094dx' syntax to bypass)
             "from \\builtins import \\len\ndef f(xs) = len(xs)",
             "from typing import *  # NOQA\ndef f(xs) = len(xs)\ndef g(x) = cast(int, x)",
             "from typing import cast\ndef f(x) = cast(int, x)",
+            "import typing as t\ndef f(x) = t.cast(int, x)",
+            "import typing_extensions\ndef f(x) = typing_extensions.cast(int, x)",
+            "from typing import cast as c\ndef f(x) = c(int, x)",
+            "import sys as _sys\ndef f() = _sys._getframe(1)",
             "import sys\nfrom foo import *  # NOQA\ndef f() = sys._getframe(1)\ndef g() = locals()\nclass A(B):\n    def h(self) = super().h()",
         ):
             assert "_coconut_tail_call" not in parse(unshadowed_code, "block"), unshadowed_code
@@ -4657,6 +4686,12 @@ found undefined name 'न\u094dx' (use explicit '\\न\u094dx' syntax to bypass)
     tre_no_args_out = parse("def f():\n    return f(1)\n", "block")
     assert "_coconut_mock_0(1)" in tre_no_args_out and "= _coconut_mock_0" not in tre_no_args_out and "def _coconut_mock_0():" in tre_no_args_out, tre_no_args_out
     assert "_coconut_mock" not in parse("def f():\n    return f()\n", "block")
+    # (type checkers only see the ordinary call when that's what binds the arguments, or there are many of them, which Pyright can
+    #  take forever to work out the types of in a loop)
+    for tre_args, is_shown in (("a, b, c", True), ("a, b, c, d", False), ("a, b=1", False)):
+        tre_loop_out = parse("def f(" + tre_args + "):\n    return f(" + tre_args.replace("=1", "=b") + ")\n", "block")
+        assert ("    if _coconut_tre_check_0:\n" in tre_loop_out) is is_shown, tre_loop_out
+        assert ("    if not TYPE_CHECKING and _coconut_tre_check_0:\n" in tre_loop_out) is not is_shown, tre_loop_out
     # piping into a partial with one ? is just a call, unless that would evaluate anything in a different order
     for placeholder_pipe, placeholder_call in (
         ("x |> f$(?, y)", "(f)(x, y)"),
@@ -5504,9 +5539,9 @@ class Pair(_coconut_data_fields_Pair[_coconut_typevar_A_0, _coconut_typevar_B_0]
 else:
     class _coconut_data_fields_Some(_coconut.NamedTuple("Some", [("x", '_coconut_typevar_T_0')]), _coconut.typing.Generic[_coconut_typevar_T_0]):
         __slots__ = ()
-class Some(_coconut_union_Opt[_coconut_typevar_T_0], _coconut_data_fields_Some[_coconut_typevar_T_0], _coconut.union_variant, _coconut.object):
+class Some(_coconut_union_Opt[_coconut_typevar_T_0], _coconut_data_fields_Some[_coconut_typevar_T_0], _coconut.union_variant):
 """ in univ_union, univ_union
-    assert 'class Nada(_coconut_union_Opt[_coconut_typevar_T_0], _coconut.collections.namedtuple("Nada", ()), _coconut.union_variant, _coconut.object):' in univ_union, univ_union
+    assert 'class Nada(_coconut_union_Opt[_coconut_typevar_T_0], _coconut.collections.namedtuple("Nada", ()), _coconut.union_variant):' in univ_union, univ_union
     assert "_coconut_data_fields_Nada" not in univ_union
     # a field named cls means the constructor's own cls needs another name, and a field that replaces one of
     #  tuple's methods is no more an error than it is for a NamedTuple made by calling it
@@ -6026,7 +6061,7 @@ class C(_coconut_data_fields_C, _coconut.object):
     obj_data = "data A(n) from Base, object\ndata B[T](n: T) from Base, object\nunion U[T] from object:\n    data C(x: T)"
     for target, shadow, obj_bases in (
         ("universal", "", ("Base, object):", "Base, _coconut.typing.Generic[_coconut_typevar_T_0], object):", "(_coconut.union_base, _coconut.typing.Generic[_coconut_typevar_T_1], object):")),
-        ("universal", "\\object = Base\n", ("Base, object, _coconut.object):", "Base, _coconut.typing.Generic[_coconut_typevar_T_0], object, _coconut.object):", "(_coconut.union_base, _coconut.typing.Generic[_coconut_typevar_T_1], object):")),
+        ("universal", "\\object = Base\n", ("Base, object):", "Base, _coconut.typing.Generic[_coconut_typevar_T_0], object):", "(_coconut.union_base, _coconut.typing.Generic[_coconut_typevar_T_1], object):")),
         ("universal", "def f(\\object) = 1\n", ("Base, object):",)),
         ("3.8", "", ("Base, object):", "Base, _coconut.typing.Generic[_coconut_typevar_T_0], object):", "(_coconut.union_base, _coconut.typing.Generic[_coconut_typevar_T_1], object):")),
         ("3.12", "", ("Base, object):", "[T], Base):", "[T](_coconut.union_base):")),
@@ -6074,7 +6109,8 @@ class C(_coconut_data_fields_C, _coconut.object):
     # the methods that handle starred data fields are only for runtime, as type checkers get them from _coconut.data_fields
     starred_data = parse("data S(*xs)", "lenient")
     assert "    if TYPE_CHECKING:\n        _coconut_data_starred = True\n    else:\n        __match_args__ = ()\n" in starred_data
-    assert "    if not TYPE_CHECKING:\n        @_coconut.classmethod\n        def _make(" in starred_data
+    assert "    if not TYPE_CHECKING:\n        def __repr__(self):\n            return " in starred_data
+    assert "\n        @_coconut.classmethod\n        def _make(" in starred_data
     # type checkers can't tell that pattern-matching always binds its names when it succeeds, so for them they start out bound
     assert "if TYPE_CHECKING:\n        _coconut_match_set_name_x = _coconut_sentinel\n        x = _coconut_sentinel\n" in parse("match def f(x) = x", "lenient")
     assert parse("match def f(x) = x", "lenient").count("_coconut_match_set_name_x = ") == 2
@@ -6356,6 +6392,12 @@ def f(v):
         ("_coconut_case_match_to_1", "3"),
         ("_coconut_match_result_0", "10"), ("y[a]", "2"), ("z", "13"),
     ], match_expr_line_numbers
+    # (where a case can also have one of its own)
+    case_where_line_numbers_out = parse("def f(b) = match b:\n    case 0 =\n        c = 2\n        a + c where:\n            a = 1\n            a += 1\n    case _ = a where: a = 3\nz = 1\n", "lenient")
+    case_where_line_numbers = re.findall(r"^ *(c =|_coconut_where_a_[01] \+?=|return|z =) .*  #(\d+) \(line in Coconut source\)$", case_where_line_numbers_out, re.M)
+    assert case_where_line_numbers == [
+        ("c =", "3"), ("_coconut_where_a_0 =", "5"), ("_coconut_where_a_0 +=", "6"), ("return", "4"), ("_coconut_where_a_1 =", "7"), ("return", "7"), ("z =", "8"),
+    ], case_where_line_numbers
     # and each case of a case def, as well as the code around them
     case_def_line_numbers_out = parse("case def g:\n    case(0) = 1\n\n    case(_) = 2\nw = [\n    1]\n", "lenient")
     assert "if not _coconut_match_check_0:  #4 (line in Coconut source)" in case_def_line_numbers_out, case_def_line_numbers_out
@@ -10732,6 +10774,37 @@ _coconut_recursive_func_0 = f  #1
 """,
         ),
         (
+            """def f(x, y=1):
+    return f(
+        x.parent,
+        y=2,
+    )
+""",
+            """@_coconut_tco  #1
+def f(x, y=1):  #1
+    def _coconut_mock_0(x, y=_coconut_sentinel):  # type: (...) -> _coconut.typing.Any  #1
+        if y is _coconut_sentinel: y = _coconut_recursive_func_0._coconut_tco_func.__defaults__[0]  # type: ignore  #1
+        return (x, y,)  #1
+    while True:  #1
+        try:  #2
+            _coconut_tre_check_0 = f is _coconut_recursive_func_0  #2
+        except _coconut.NameError:  #2
+            _coconut_tre_check_0 = False  #2
+        if not TYPE_CHECKING and _coconut_tre_check_0:  #2
+            (x, y,) = _coconut_mock_0(  #2
+                x.parent,  #3
+                y=2)  #4
+            continue  #2
+        else:  #2
+            return _coconut_tail_call_of(f)(  #2
+                x.parent,  #3
+                y=2)  #4
+        return None  #1
+
+_coconut_recursive_func_0 = f  #1
+""",
+        ),
+        (
             """x = g(
     1,
     def (y) ->
@@ -12287,6 +12360,9 @@ def test_formatter() -> bool:
         #  (including when it's in a case of another one, and when it has a where block)
         ("x = match y:\n  case 1 = match z:\n    case 2: 3\n    else: 4\n  case 2 =\n    a = 1\n    match z:\n      case 1: a+b\n    where :\n      b=1\nwhere:\n  z=1\n", "x = match y:\n    case 1 = match z:\n        case 2 = 3\n        case _ = 4\n    case 2 =\n        a = 1\n        match z:\n            case 1 = a + b\n        where:\n            b = 1\nwhere:\n    z = 1\n"),
         ("def f(x) =\n    match x:\n        case 1: match y:\n            case 2: z\n    # comment\n    where:\n        y = z = 1\n", "def f(x) =\n    match x:\n        case 1 = match y:\n            case 2 = z\n    # comment\n    where:\n        y = z = 1\n"),
+        ("x = match y:\n  case 1: a+b where :  # c\n    a=1\n    match z:\n      case 1: b=2\n      case 2: b\n  else: a where: a=1\n", "x = match y:\n    case 1 = a + b where:  # c\n        a = 1\n        match z:\n            case 1: b = 2\n            case 2: b\n    case _ = a where: a = 1\n"),
+        #  (which goes with the definition that it's for)
+        ("def f(x) = match x:\n    case 1 = y\n\nwhere:\n    y = 1\nclass A:\n    def g(x) = match x:\n        case 1 = y\n    # c\n    where:\n        y = 1\n    z = 1\n", "def f(x) = match x:\n    case 1 = y\nwhere:\n    y = 1\n\n\nclass A:\n    def g(x) = match x:\n        case 1 = y\n    # c\n    where:\n        y = 1\n\n    z = 1\n"),
         #  (but not in a match statement, where 'case <pattern>: <expr>' is valid Python, even at the end of an assignment
         #  function's block, if it isn't the last thing in it)
         ("match x:\n    case 1: print(1)\n    case _: pass\nelse:\n    pass\n", "match x:\n    case 1: print(1)\n    case _: pass\nelse:\n    pass\n"),

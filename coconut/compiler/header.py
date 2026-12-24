@@ -49,6 +49,7 @@ from coconut.constants import (
     max_assert_msg_repr_len,
     update_op_funcs,
     code_exts,
+    type_checked_builtins,
 )
 from coconut.util import (
     univ_open,
@@ -647,9 +648,10 @@ def process_header_args(which, target, no_tco, strict, no_wrap):
         rstatic=")" if not target.startswith("3") else "",
         all_keys="func_kwargs.keys() | kwargs.keys()" if target_info >= (3,) else "_coconut.set(func_kwargs.keys()) | _coconut.set(kwargs.keys())",
 
-        set_super=(
-            # we have to use _coconut_super even on the universal target, since once we set __class__ it becomes a local variable
-            "super = py_super" if target.startswith("3") else "super = _coconut_super"
+        set_super="super = " + (
+            "py_super" if target.startswith("3")
+            else "_coconut_super" if target.startswith("2")
+            else "py_super if _coconut_sys.version_info >= (3,) else _coconut_super"
         ),
         import_pickle=pycondition(
             (3,),
@@ -1722,11 +1724,30 @@ def get_builtins_header(target, format_dict):
     ) + get_template("header").format(**format_dict)
 
 
-def getheader(which, use_hash, target, no_tco, strict, no_wrap):
+def import_star_from(module, redefined_builtins):
+    """Get the header's import of everything public from the given module.
+
+    Type checkers only allow defining a name that it imports, as in 'from itertools import count', if it has the type of the
+    built-in, so they don't see it as importing the built-ins that the module redefines."""
+    import_star = "from " + module + " import *"
+    if not redefined_builtins:
+        return import_star + "  # pyright: ignore[reportAssignmentType]\n"
+    return """if TYPE_CHECKING:
+    from {module} import {names}  # pyright: ignore[reportAssignmentType]
+else:
+    {import_star}
+""".format(
+        module=module,
+        names=", ".join(name for name in type_checked_builtins if name not in redefined_builtins),
+        import_star=import_star,
+    )
+
+
+def getheader(which, use_hash, target, no_tco, strict, no_wrap, redefined_builtins=()):
     """Generate the specified header.
 
     IMPORTANT: Any new arguments to this function must be duplicated to
-    header_info and (except for use_hash, which is different for every file) process_header_args.
+    header_info and (except for use_hash and redefined_builtins, which are different for every file) process_header_args.
     """
     internal_assert(
         which.startswith("package") or which in (
@@ -1849,8 +1870,7 @@ if not TYPE_CHECKING:
                             if getattr(_coconut_v_type, "__module__", None) == {__coconut__}:
                                 _coconut_v_type.__module__ = _coconut_full_module_name
                 _coconut_sys.modules[_coconut_full_module_name] = _coconut__coconut__
-from __coconut__ import *  # pyright: ignore[reportAssignmentType]
-from __coconut__ import {underscore_imports}
+{import_star}from __coconut__ import {underscore_imports}
 {import_handle_cls_kwargs_from_coconut}if not TYPE_CHECKING:
     if _coconut_pop_path:
         _coconut_sys.path.pop(0)
@@ -1868,13 +1888,13 @@ from __coconut__ import {underscore_imports}
             header_info=header_info,
             coconut_file_dir=coconut_file_dir,
             coconut_package_slice="[:-" + str(levels_up) + "]" if levels_up else "",
+            import_star=import_star_from("__coconut__", redefined_builtins),
             import_handle_cls_kwargs_from_coconut=import_handle_cls_kwargs_from("__coconut__"),
             **format_dict
         )
 
     if which == "sys":
-        header += '''from coconut.__coconut__ import *  # pyright: ignore[reportAssignmentType]
-from coconut.__coconut__ import {underscore_imports}
+        header += import_star_from("coconut.__coconut__", redefined_builtins) + '''from coconut.__coconut__ import {underscore_imports}
 '''.format(**format_dict) + import_handle_cls_kwargs_from("coconut.__coconut__")
 
     # remove coconut_cache_dir from __file__ if it was put there by auto compilation
@@ -1924,10 +1944,10 @@ _coconut_cached__coconut__ = _coconut_sys.modules.get({_coconut_cached__coconut_
     #  as a file with a package header does, which gets them from the type stubs
     return header + '''
 if TYPE_CHECKING:
-    from __coconut__ import *  # pyright: ignore[reportAssignmentType]
-    from __coconut__ import {underscore_imports}
+{import_star}    from __coconut__ import {underscore_imports}
 {import_handle_cls_kwargs_from_coconut}else:
 '''.format(
+        import_star=_indent(import_star_from("__coconut__", redefined_builtins)),
         import_handle_cls_kwargs_from_coconut=_indent(import_handle_cls_kwargs_from("__coconut__")),
         **format_dict
     ) + _indent(builtins_header) + section("Compiled Coconut")

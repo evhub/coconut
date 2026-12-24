@@ -32,6 +32,7 @@ import json
 import subprocess
 import tempfile
 import threading
+from collections import OrderedDict
 from contextlib import contextmanager
 from functools import partial
 from subprocess import CalledProcessError
@@ -52,7 +53,7 @@ from coconut.exceptions import (
     CoconutSyntaxError,
     CoconutInternalException,
 )
-from coconut.tracebacks import register_coconut_source
+from coconut.tracebacks import register_coconut_source, read_text
 from coconut.terminal import (
     logger,
     format_error,
@@ -69,6 +70,8 @@ from coconut.constants import (
     code_exts,
     comp_ext,
     watch_interval,
+    watch_removed_delay,
+    max_stale_files_shown,
     watch_first_batch_size,
     watch_max_batch_size,
     icoconut_default_kernel_names,
@@ -95,6 +98,7 @@ from coconut.constants import (
     default_use_cache_dir,
     coconut_cache_dir,
     auto_compilation_env_var,
+    auto_compilation_site_dir,
     coconut_sys_kwargs,
     interpreter_uses_incremental,
     pyright_config_file,
@@ -106,6 +110,7 @@ from coconut.util import (
     noop_ctx,
     univ_open,
     get_ai_docs,
+    get_source_encoding,
     ver_tuple_to_str,
     install_custom_kernel,
     update_old_kernel_file,
@@ -129,6 +134,7 @@ from coconut.command.util import (
     run_cmd,
     set_mypy_path,
     is_special_dir,
+    stale_compiled_files_in,
     launch_documentation,
     launch_tutorial,
     stdin_readable,
@@ -638,6 +644,7 @@ class Command(object):
                 with self.running_jobs(exit_on_error=exit_on_error):
                     for kwargs in all_compile_path_kwargs:
                         filepaths += self.compile_path(**kwargs)
+                stale_paths = self.warn_stale_files(all_compile_path_kwargs)
 
                 # run type checking on compiled files
                 # (with --watch, files that don't compile get checked once they do)
@@ -704,7 +711,7 @@ class Command(object):
                 self.start_prompt()
             if args.watch:
                 # all_compile_path_kwargs is always available here
-                self.watch(all_compile_path_kwargs, filepaths)
+                self.watch(all_compile_path_kwargs, filepaths, stale_paths)
             if args.profile:
                 print_profiling_results()
 
@@ -851,6 +858,36 @@ class Command(object):
                     dirnames.remove(name)  # directories removed from dirnames won't appear in further os.walk iterations
         return filepaths
 
+    def warn_stale_files(self, all_compile_path_kwargs, already_shown=()):
+        """Warn about what's still there from Coconut files that were deleted or renamed (other than what's in already_shown), which
+        can still be imported, in the directories that have just been compiled to, and return a set of all of it."""
+        source_dirs = OrderedDict()
+        for kwargs in all_compile_path_kwargs:
+            # (what's compiled in order to run it is in __coconut_cache__, where the import hook handles this)
+            if kwargs["dest"] is not False and os.path.isdir(kwargs["source"]) and not self.compiles_to_run:
+                dest_dir = kwargs["source"] if kwargs["dest"] is True else fixpath(kwargs["dest"])
+                source_dirs.setdefault(dest_dir, []).append(kwargs["source"])
+        stale_files = OrderedDict()
+        for dest_dir in source_dirs:
+            stale_files.update(stale_compiled_files_in(dest_dir, source_dirs[dest_dir]))
+        new_files = [(path, source_path) for path, source_path in stale_files.items() if path not in already_shown]
+        if len(new_files) == 1:
+            (path, source_path), = new_files
+            logger.warn(
+                "found " + showpath(path) + ", which was compiled from " + os.path.basename(source_path) + ", which doesn't exist",
+                extra="if you deleted or renamed it, delete " + os.path.basename(path) + " too, since it can still be imported",
+            )
+        elif new_files:
+            logger.warn(
+                "found {n} files that were compiled from Coconut files that don't exist: {paths}{more}".format(
+                    n=len(new_files),
+                    paths=", ".join(showpath(path) for path, _ in new_files[:max_stale_files_shown]),
+                    more=", ..." if len(new_files) > max_stale_files_shown else "",
+                ),
+                extra="if you deleted or renamed them, delete what they were compiled to too, since it can still be imported",
+            )
+        return set(stale_files)
+
     def coconut_files_in(self, source):
         """Get the paths of the Coconut files in the given file or folder (skipping hidden folders, as compile_folder does)."""
         source = fixpath(source)
@@ -876,8 +913,8 @@ class Command(object):
         for source in sources:
             for path in self.coconut_files_in(source):
                 with self.handling_exceptions():
-                    # (newline="" keeps \r\n line endings, which format_code keeps too)
-                    code = self.read_source(path, newline="")
+                    # (with the line endings, which format_code keeps too)
+                    code, encoding = self.read_source_and_encoding(path)
                     try:
                         formatted = format_code(code, line_length=line_length if line_length is not None else configured_line_length(path))
                     except CoconutSyntaxError:
@@ -899,8 +936,9 @@ class Command(object):
                             tofile=showpath(path) + " (formatted)",
                         )).rstrip("\n"))
                     else:
-                        with univ_open(path, "w", newline="") as opened:
-                            opened.write(formatted)
+                        contents = formatted.encode(encoding)
+                        with univ_open(path, "wb") as opened:
+                            opened.write(contents)
                         logger.show_tabulated("Formatted", showpath(path), ".")
         if unformatted:
             self.register_exit_code(errmsg="{n} file{s} would be reformatted".format(n=unformatted, s="s" if unformatted > 1 else ""))
@@ -913,14 +951,14 @@ class Command(object):
         (else it's the current directory's)."""
         from coconut.formatter import format_code, configured_line_length
         # (reading and writing bytes keeps \r\n line endings, which format_code keeps too)
-        code = getattr(sys.stdin, "buffer", sys.stdin).read()
+        code, encoding = getattr(sys.stdin, "buffer", sys.stdin).read(), default_encoding
+        shown_path = showpath(filename) if filename is not None else "<stdin>"
         if isinstance(code, bytes):
-            code = code.decode(default_encoding)
+            code, encoding = self.decode_source(code, shown_path)
         if line_length is None:
             line_length = configured_line_length(filename if filename is not None else os.getcwd())
         formatted = format_code(code, line_length=line_length)
         if check:
-            shown_path = showpath(filename) if filename is not None else "<stdin>"
             if formatted != code:
                 logger.print("".join(difflib.unified_diff(
                     code.splitlines(True),
@@ -932,7 +970,7 @@ class Command(object):
         else:
             with writing_output():
                 if PY2 or hasattr(sys.stdout, "buffer"):
-                    getattr(sys.stdout, "buffer", sys.stdout).write(formatted.encode(default_encoding))
+                    getattr(sys.stdout, "buffer", sys.stdout).write(formatted.encode(encoding))
                 else:
                     sys.stdout.write(formatted)
                 sys.stdout.flush()
@@ -974,18 +1012,38 @@ class Command(object):
         self.compile(filepath, destpath, package, force=force, **kwargs)
         return destpath
 
-    def read_source(self, path, **kwargs):
+    def read_source(self, path):
         """Read the code in the given Coconut file."""
-        with univ_open(path, "r", **kwargs) as opened:
-            try:
-                return opened.read()
-            except UnicodeDecodeError as err:
-                syntax_err = CoconutSyntaxError(
-                    "found a character that isn't encoded in UTF-8 (save the file as UTF-8 to fix)",
-                    ln=err.object.count(b"\n", 0, err.start) + 1,
-                    filename=showpath(path),
-                )
+        code, _ = self.read_source_and_encoding(path)
+        return code.replace("\r\n", "\n").replace("\r", "\n")
+
+    def read_source_and_encoding(self, path):
+        """Get (the code in the given Coconut file, with its line endings as they are, the encoding that it's in)."""
+        with univ_open(path, "rb") as opened:
+            contents = opened.read()
+        try:
+            return self.decode_source(contents, showpath(path))
+        except CoconutSyntaxError as err:
+            syntax_err = err
         raise syntax_err.python_syntax_err(os.path.abspath(path), "") if self.raise_errors else syntax_err
+
+    def decode_source(self, contents, shown_path):
+        """Decode the contents of the Coconut file shown as shown_path, returning (the code, the encoding that it's in)."""
+        encoding, coding_ln = get_source_encoding(contents)
+        try:
+            return contents.decode(encoding), encoding
+        except LookupError:
+            message, ln = "unknown encoding '" + encoding + "'", coding_ln
+        except UnicodeError as err:
+            if coding_ln is None:
+                message = "found a character that isn't encoded in UTF-8 (save the file as UTF-8 to fix)"
+            else:
+                message = "found a character that isn't encoded in {encoding}, which is what line {coding_ln} says that the file is in".format(
+                    encoding=encoding,
+                    coding_ln=coding_ln,
+                )
+            ln = contents.count(b"\n", 0, getattr(err, "start", 0)) + 1
+        raise CoconutSyntaxError(message, ln=ln, filename=shown_path)
 
     def compile(self, codepath, destpath=None, package=False, run=False, force=False, show_unchanged=True, handling_exceptions_kwargs={}, callback=None, in_package=True, source_dir=None):
         """Compile a source Coconut file to a destination Python file (source_dir is the directory being compiled that it's in, if any)."""
@@ -1517,9 +1575,12 @@ class Command(object):
         sys.stdout.flush()
         sys.stderr.flush()
         run_args = [sys.executable, "-m", module] + (self.argv_args or [])
-        # if automatic compilation is on there (as with --site-install), it should compile whatever else the module imports the same
-        #  way, and shouldn't compile what's just been compiled again
         env = os.environ.copy()
+        # coconut-run turns on automatic compilation there (see the sitecustomize module in auto_compilation_site_dir)
+        if self.compiles_to_run:
+            env[py_str("PYTHONPATH")] = os.pathsep.join([native_filename(auto_compilation_site_dir)] + ([env["PYTHONPATH"]] if env.get("PYTHONPATH") else []))
+        # if automatic compilation is on there (which it also is with --site-install), it should compile whatever else the module
+        #  imports the same way, and shouldn't compile what's just been compiled again
         env[py_str(auto_compilation_env_var)] = py_str(json.dumps({
             "args": self.settings.get_cli_args() + (["--quiet"] if logger.quiet is True else []) + [
                 "--silence-warnings=" + regex.pattern for regex in logger.silenced_warnings
@@ -1974,8 +2035,7 @@ class Command(object):
                 continue
             if source_path not in source_lines_cache:
                 try:
-                    with univ_open(source_path, "r") as source_file:
-                        source_lines_cache[source_path] = source_file.read().splitlines()
+                    source_lines_cache[source_path] = read_text(source_path).splitlines()
                 except IOError:
                     source_lines_cache[source_path] = []
             source_lines = source_lines_cache[source_path]
@@ -2058,8 +2118,7 @@ class Command(object):
         key = ("source", source_path)
         if key not in compiled_lines_cache:
             try:
-                with univ_open(source_path, "r") as source_file:
-                    compiled_lines_cache[key] = source_file.read().splitlines()
+                compiled_lines_cache[key] = read_text(source_path).splitlines()
             except IOError:
                 compiled_lines_cache[key] = []
         return compiled_lines_cache[key]
@@ -2286,8 +2345,9 @@ class Command(object):
         if run_args is not None:
             self.register_exit_code(run_cmd(run_args, raise_errs=False), errmsg="Jupyter error")
 
-    def watch(self, all_compile_path_kwargs, project_paths):
-        """Watch sources and recompile on change. project_paths are the compiled files for everything that's there already."""
+    def watch(self, all_compile_path_kwargs, project_paths, stale_paths):
+        """Watch sources and recompile on change. project_paths are the compiled files for everything that's there already, and
+        stale_paths are what warn_stale_files has already warned about."""
         from coconut.command.watch import Observer, RecompilationWatcher
 
         interrupted = [False]  # in list to allow modification
@@ -2300,8 +2360,14 @@ class Command(object):
         # (without --jobs, the thread that calls recompile does the compiling, and the callbacks from type checking call it too)
         compile_lock = threading.RLock()
 
+        # when something was last deleted or renamed, if warn_stale_files hasn't been called since then
+        removed_at = [None]
+
         def stop_watching():
             interrupted[0] = True
+
+        def note_removed():
+            removed_at[0] = time.time()
 
         def recompile(path, callback, **kwargs):
             job = object()
@@ -2391,7 +2457,7 @@ class Command(object):
         observer = Observer()
         watchers = []
         for kwargs in all_compile_path_kwargs:
-            watcher = RecompilationWatcher(recompile, **kwargs)
+            watcher = RecompilationWatcher(recompile, note_removed, **kwargs)
             observer.schedule(watcher, kwargs["source"], recursive=True)
             watchers.append(watcher)
 
@@ -2412,6 +2478,10 @@ class Command(object):
                             type_check()
                         else:
                             time.sleep(watch_interval)
+                        # (editors can save a file by deleting it and then making it again)
+                        if removed_at[0] is not None and time.time() - removed_at[0] >= watch_removed_delay:
+                            removed_at[0] = None
+                            stale_paths = self.warn_stale_files(all_compile_path_kwargs, already_shown=stale_paths)
                 except KeyboardInterrupt:
                     interrupted[0] = True
                 finally:

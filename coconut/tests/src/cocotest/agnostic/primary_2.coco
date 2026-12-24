@@ -978,6 +978,143 @@ def nested_match_expr_test() -> bool:
     return True
 
 
+def match_expr_case_where_test() -> bool:
+    """Tests the where blocks of single cases of match expressions."""
+    data Circle(r)
+    data Rect(w, h)
+    def measure(shape, unit="") =
+        """A docstring."""
+        match shape:
+            case Circle(r) = (area, around) where:
+                pi = 3
+                area = pi * r2 where: r2 = r ** 2
+                def around() = 2 * pi * r
+            case Rect(w, h) if w == h =
+                name = "square"
+                f"{name} of {size}{unit}" where:
+                    size = (w, h) |> sum
+            case Rect(w, h) = [w * h for w in ws for h in hs] where:
+                # (these are new variables, rather than the ones in the pattern, which the rest of the block still uses)
+                ws = [w, w + 1]
+                hs = [h]
+            case tuple() and (n, *rest) = *rest, last where: last = n
+            case other = other, len(other) where:
+                pass
+    area, around = measure(Circle(2))  # type: ignore
+    assert (area, around()) == (12, 12)
+    assert measure(Rect(2, 2), "cm") == "square of 4cm"
+    assert measure(Rect(2, 5)) == [10, 15]
+    assert measure((1, 2, 3)) == (2, 3, 1)
+    assert measure("ab") == ("ab", 2)
+
+    # each case only sees its own block's variables, which are new ones
+    x = 100
+    def scoped(value) = match value:
+        case (0, z) = z + y where:
+            y = 1
+        case (1, y) = x + y where:
+            x = 10
+        case (2, y) if x == 100 = (x, y)
+        case _ = match value:
+            case int() = n + k where:
+                n = -value
+            case _ = n where:
+                n = k = 7
+                n += k
+        where:
+            k = 1000
+    where:
+        n = 1
+    assert scoped((0, 2)) == 3
+    assert scoped((1, 2)) == 12
+    assert scoped((2, 2)) == (100, 2)
+    assert scoped(4) == 996
+    assert scoped("") == 14
+    assert x == 100
+
+    # what the result is assigned to isn't one of the block's variables
+    n = 1
+    n = match n:
+        case 1 = n + m where:
+            m = n = 5
+    assert n == 10
+    m = [0, 0, 0]
+    i = 2
+    m[i] = match i:
+        case int(k) = i + k where:
+            i = 0
+    assert m == [0, 0, 2]
+    total: int = match m:
+        case [*init, last] = total where:
+            total = sum(init) + last * 2
+    assert total == 4
+
+    def gen(kind):
+        got = match kind:
+            case "sent" = [value, value] where:
+                value = yield "ready"
+            case str(s) = [c + suffix for c in s for _ in (1, 2)] where:
+                suffix = "!"
+            case _ = list(evens()) where:
+                def evens():
+                    for num in range(kind):
+                        if num % 2 == 0:
+                            yield num
+        yield got
+    sent = gen("sent")
+    assert next(sent) == "ready"
+    assert sent.send(3) == [3, 3]
+    assert gen("ab") |> list == [["a!", "a!", "b!", "b!"]]
+    assert gen(5) |> list == [[0, 2, 4]]
+
+    class HasSize:
+        dims = 2, 3
+        size = match dims:
+            case (a, b) = a * b * scale where:
+                scale = 10
+        def __init__(self, given=None):
+            self.given = match given:
+                case None = default where:
+                    default = self.size
+                case HasSize() = given.given + 1
+                case _ = given
+        def grown(self, by) = match by:
+            case 0 = self
+            case _ = self.next_size(up).grown(rest) where:
+                up = self.given + 1
+                rest = by - 1
+        def next_size(self, size) = HasSize(size)
+    assert HasSize.size == 60 and not hasattr(HasSize, "scale")
+    assert HasSize().given == 60 and HasSize(HasSize(1)).given == 2
+    assert HasSize(1).grown(5).given == 6
+
+    # (which also goes for tail calls and for functions made in a loop)
+    def sum_down(k, acc=0) = match k:
+        case 0 = acc
+        case _ = sum_down(prev, new_acc) where:
+            prev = k - 1
+            new_acc = acc + k
+    assert sum_down(100) == 5050
+    def get_funcs(ks) = [make(k) for k in ks] where:
+        def make(k) = match k % 2:
+            case 0 = (=> doubled) where: doubled = k * 2
+            case rem = (=> k + rem) where: rem = 100
+    assert [f() for f in get_funcs(range(3))] == [0, 101, 4]
+
+    case def cases:
+        case(int(k)) = match k:
+            case 0 = zero where:
+                zero = "zero"
+            case _ = pred where:
+                pred = cases(k - 1)
+        case(_) = match "x":
+            case str(text) = text * times where:
+                times = 3
+    assert cases(3) == "zero"
+    assert cases(None) == "xxx"
+    return True
+
+
 def match_default_names_test(late_name=1) -> bool:
     """Test the names in the defaults of the arguments of pattern-matching functions."""
     match def f(int(x), y=[late_name, x]) = y
@@ -2009,6 +2146,75 @@ def bracketed_ops_test() -> bool:
     assert 1 `add if ten else add_all` 2 `add` 3 == 6
     return True
 
+
+# some base classes are only object at runtime (or on some versions of Python)
+MaybeObject: Any = object
+class HasLabel:
+    def label(self) -> str = "base"
+
+def early_super_test() -> bool:
+    """Test super() and __class__ in classes that don't have their names yet, or anymore, or whose names are for something else."""
+    class Outer:
+        class Inner(HasLabel):
+            def __init__(self):
+                super().__init__()
+                self.x = 1
+            def label(self) = "inner of " + super().label()
+            @property
+            def prop(self) = super().label()
+            @classmethod
+            def of_cls(cls) = super().__new__(cls)
+        inner = Inner()
+        labels = inner.label(), inner.prop, isinstance(Inner.of_cls(), Inner)
+    assert Outer.inner.x == 1
+    assert Outer.labels == ("inner of base", "base", True)
+
+    # the decorator makes an instance before there's a Only, and then Only isn't a class
+    @(def (cls) => cls())
+    class Only(HasLabel):
+        def __init__(self):
+            super().__init__()
+            self.first_label = self.label()
+        def label(self) = "only " + super().label()
+    only: Any = Only
+    assert only.first_label == "only base" == only.label()
+
+    # both of these are called Same, but only the second one still is when the first one's method runs
+    same_base: Any = HasLabel
+    for which_same in ("first ", "second "):
+        class Same(same_base):
+            which = which_same
+            def label(self) = Same.which + super().label()
+        same_base = Same
+    assert same_base().label() == "second second base"
+
+    class Named(HasLabel):
+        def cls_name(self) = __class__.__name__
+        def is_cls(self, cls) = [__class__ is cls for _ in range(1)] == [True]
+        def in_lambda(self) = (def () => super(__class__, self).label())()
+    class SubNamed(Named)
+    assert SubNamed().cls_name() == "Named"
+    assert SubNamed().is_cls(Named) and not SubNamed().is_cls(SubNamed)
+    assert SubNamed().in_lambda() == "base"
+    return True
+
+data FromMaybeObject(x: int) from MaybeObject
+data FromHasLabel(x: int) from HasLabel:
+    def __bool__(self) -> bool = self.x > 0
+from_has_label: Any = FromHasLabel  # (MyPy doesn't let a data type inherit from another one)
+data FromBoth(x) from from_has_label, MaybeObject
+data GenericFromMaybeObject[T](x: T, *rest: T) from HasLabel
+union FromObjectUnion from MaybeObject:
+    data ObjVariant(x)
+    class ObjClassVariant
+
+def object_bases_test() -> bool:
+    assert FromMaybeObject(1) == FromMaybeObject(1) != FromMaybeObject(2)
+    assert FromMaybeObject(0) and FromHasLabel(1) and not FromHasLabel(0)
+    assert FromHasLabel(1).label() == "base" == GenericFromMaybeObject(1, 2).label()
+    assert not FromBoth(-1) and FromBoth(1).label() == "base"
+    assert ObjVariant(1) `isinstance` FromObjectUnion and ObjClassVariant() `isinstance` FromObjectUnion
+    return True
 
 def primary_test_2() -> bool:
     """Basic no-dependency tests (2/2)."""
@@ -5538,6 +5744,7 @@ line""", g=-1 if x) = (a, b, c, d, e, f, g)
     assert match_comp_names_test()
     assert match_comp_scopes_test()
     assert nested_match_expr_test()
+    assert match_expr_case_where_test()
     assert typed_match_expr_test()
     assert data_base_ops_test()
     assert bracketed_ops_test()
@@ -5553,5 +5760,7 @@ line""", g=-1 if x) = (a, b, c, d, e, f, g)
     assert data_comparisons_test()
     assert shared_laziness_test()
     assert lazy_fmap_and_zip_test()
+    assert early_super_test()
+    assert object_bases_test()
 
     return True

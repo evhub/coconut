@@ -22,6 +22,7 @@ from coconut.root import *  # NOQA
 import sys
 import os.path
 import json
+import shutil
 import codecs
 from functools import partial
 try:
@@ -271,8 +272,32 @@ use_coconut_tracebacks()
 registered_iter_modules = False
 
 
+def without_cache_dir(path):
+    """Get where something in __coconut_cache__ would be if it weren't in there (as compiled code does for __file__)."""
+    return os.path.sep.join(component for component in path.split(os.path.sep) if component != coconut_cache_dir)
+
+
+def stale_cached_paths(path):
+    """Get the paths of what's still in __coconut_cache__ for the module or package with the given path in there (without an
+    extension) even though the Coconut code that it was compiled from is gone."""
+    if coconut_cache_dir not in path or without_cache_dir(path) == path:
+        return []
+    if os.path.isdir(path) and not os.path.isdir(without_cache_dir(path)):
+        return [path]
+    stale_paths = []
+    for module_path in (path, os.path.join(path, "__init__")):
+        compiled_path = module_path + comp_ext
+        if os.path.isfile(compiled_path) and not any(os.path.exists(without_cache_dir(module_path) + ext) for ext in code_exts):
+            # (__coconut__.py doesn't have a source)
+            source_path = get_compiled_file_source(compiled_path, read_header_lines(compiled_path))
+            if source_path and not os.path.exists(source_path):
+                stale_paths.append(compiled_path)
+    return stale_paths
+
+
 def use_coconut_iter_modules():
-    """Keep pkgutil.iter_modules from taking the __coconut_cache__ directory in a package for a package in it."""
+    """Keep pkgutil.iter_modules from taking the __coconut_cache__ directory in a package for a package in it, or finding what's in
+    there from Coconut files that are gone."""
     global registered_iter_modules
     if registered_iter_modules:
         return
@@ -284,13 +309,9 @@ def use_coconut_iter_modules():
     @iter_importer_modules.register(FileFinder)
     def iter_finder_modules_outside_cache(finder, prefix=""):
         for name, is_package in iter_finder_modules(finder, prefix):
-            if name != prefix + coconut_cache_dir:
+            module_name = name[len(prefix):]
+            if module_name != coconut_cache_dir and not stale_cached_paths(os.path.join(finder.path, module_name)):
                 yield name, is_package
-
-
-def without_cache_dir(path):
-    """Get where something in __coconut_cache__ would be if it weren't in there (as compiled code does for __file__)."""
-    return os.path.sep.join(component for component in path.split(os.path.sep) if component != coconut_cache_dir)
 
 
 if PY34:
@@ -371,6 +392,10 @@ class CoconutImporter(object):
             basepaths = list(path)
             path_tail = fullname.rpartition(".")[-1]
 
+        # (as Python doesn't import anything from __pycache__ without its source)
+        for path_head in basepaths:
+            self.remove_stale(os.path.join(path_head, path_tail))
+
         for i, path_head in enumerate(basepaths):
             path = os.path.join(path_head, path_tail)
             filepath = path + self.ext
@@ -384,6 +409,19 @@ class CoconutImporter(object):
                     return None
                 return self.compile(path if is_package else filepath, package=is_package)
         return None
+
+    @staticmethod
+    def remove_stale(path):
+        """Delete what's left in __coconut_cache__ for the given path (see stale_cached_paths), so that Python can't import it."""
+        for stale_path in stale_cached_paths(path):
+            logger.log("Removing " + repr(stale_path) + ", since what it was compiled from is gone.")
+            try:
+                if os.path.isdir(stale_path):
+                    shutil.rmtree(stale_path)
+                else:
+                    os.remove(stale_path)
+            except OSError:
+                logger.log_exc()
 
     @staticmethod
     def is_python_module(fullname, basepaths):

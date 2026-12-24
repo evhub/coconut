@@ -138,6 +138,7 @@ from coconut.constants import (
     reserved_command_symbols,
     streamline_grammar_for_len,
     all_builtins,
+    type_checked_builtins,
     highlight_exceptions,
     pure_mutation_ok_methods,
     unshadow_checked_builtins,
@@ -1592,6 +1593,12 @@ class Compiler(Grammar, CompilerSettings):
             cls.method("match_expr_where_manage"),
             include_in_packrat_context=False,
         )
+        cls.match_expr_result_where <<= handle_and_manage(
+            cls.match_expr_result_where_ref,
+            cls.method("match_expr_where_handle"),
+            cls.method("match_expr_where_manage"),
+            include_in_packrat_context=False,
+        )
 
         # the warnings for a statement are only shown once it's been evaluated without errors
         cls.stmt <<= final(cls.stmt_ref, manager=cls.method("stmt_warnings_manage"))
@@ -2715,7 +2722,7 @@ class Compiler(Grammar, CompilerSettings):
             logger.log_tag("before post-processing", result, multiline=True)
         return self.apply_procs(self.postprocs, result, **kwargs)
 
-    def getheader(self, which, use_hash=None, polish=True):
+    def getheader(self, which, use_hash=None, polish=True, redefined_builtins=()):
         """Get a formatted header."""
         header = getheader(
             which,
@@ -2724,6 +2731,7 @@ class Compiler(Grammar, CompilerSettings):
             no_tco=self.no_tco,
             strict=self.strict,
             no_wrap=self.no_wrap,
+            redefined_builtins=redefined_builtins,
         )
         if polish:
             header = self.polish(header)
@@ -3269,6 +3277,27 @@ class Compiler(Grammar, CompilerSettings):
                     import_locs.add(name_loc - 1)
         return import_locs
 
+    def_or_import_regex = lazy_compile_regex(r"(?:(?!addpattern\b)\w+[ \t]+)*def\b|import\b|from\b")
+
+    def get_redefined_builtins(self, original):
+        """Get the built-ins that the header imports that the module redefines before it uses them, if it uses them at all."""
+        redefined = []
+        for name in type_checked_builtins:
+            info = self.name_info.get(name)
+            if info is None or name in ("TYPE_CHECKING", "MYPY"):
+                continue
+            # (names are also recorded as assigned where the parser tried them as, e.g., the names of parameters)
+            assign_locs = info["module_assigned"] - info["referenced"]
+            if not assign_locs:
+                continue
+            first_loc = min(assign_locs)
+            stmt = strip_line(original[original.rfind("\n", 0, first_loc) + 1:])
+            # (a function's own name in it is the function, but 'count = count()' uses the built-in)
+            uses_same_line = self.def_or_import_regex.match(stmt) is None
+            if not any(loc < first_loc or uses_same_line and same_line(original, first_loc, loc) for loc in info["referenced"]):
+                redefined.append(name)
+        return redefined
+
     def is_reassigned_import(self, original, name):
         """Whether name, which is imported, is also assigned to by something other than an import (or by one that escapes it,
         since whether --strict should also suggest type syntax for the forms of typing imported that way is undecided)."""
@@ -3544,6 +3573,16 @@ class Compiler(Grammar, CompilerSettings):
             return all(target == name for target in targets)
         else:
             return bool(targets) and all(target in untcoable_imports[name] for target in targets)
+
+    def is_untcoable_by_another_name(self, name_targets, name, is_module):
+        """Whether name is known to be something in untcoable_imports, or, if is_module, in untcoable_modules, that was imported
+        under another name, as in 'import typing as t', where name_targets is as in is_known_no_tco_func."""
+        # (most of what's called isn't imported from any of those)
+        if not self.import_targets.get(name):
+            return False
+        untcoable = untcoable_modules if is_module else tuple(chain(*untcoable_imports.values()))
+        targets = name_targets(name, ignore_unknown=True)
+        return bool(targets) and all(target in untcoable for target in targets)
 
     def resolve_typing_form(self, original, resolved, dotted_name):
         """Get which of the forms of typing that Coconut has its own type syntax for (as in coconut_type_syntax_forms)
@@ -4272,7 +4311,7 @@ class Compiler(Grammar, CompilerSettings):
                                 parsed = parse(parser, pre_procd, inner=False)
                             # (before the scope's callbacks run, which are for checks that need every name to be known)
                             self.done_parsing = True
-                        out = self.post(parsed, keep_state=keep_state, **postargs)
+                        out = self.post(parsed, keep_state=keep_state, redefined_builtins=self.get_redefined_builtins(pre_procd), **postargs)
                     except ParseBaseException as err:
                         raise self.make_parse_err(err)
                     except CoconutDeferredSyntaxError as err:
@@ -5472,12 +5511,17 @@ class Compiler(Grammar, CompilerSettings):
         else:
             tco_recurse = "return _coconut_tail_call_of(" + func_ref + ")(" + args + ")"
 
+        num_func_args = len(func_args.split(",")) if func_args else 0
+        # (Pyright can take forever to work out the types of many variables that depend on each other in a loop, so type checkers
+        #  only see the ordinary call after the else then; hiding a loop with few arguments would make it slower for nothing)
+        hide_loop = num_func_args > 3
         if func_args == rebind_args:
             tre_recurse = "continue"
         # the arguments can only be rebound directly if they're exactly the function's positional arguments; anything else
         #  (defaults, keyword or starred arguments, or the wrong number of arguments, which has to raise a TypeError) goes
         #  through the mock, which binds the arguments the way the function does
-        elif always_mock or not is_plain_positional_args(rebind_args, len(func_args.split(",")) if func_args else 0):
+        elif always_mock or not is_plain_positional_args(rebind_args, num_func_args):
+            hide_loop = True
             tre_recurse = (tuple_str_of_str(func_args) + " = " if func_args else "") + mock_var + "(" + rebind_args + ")" + "\ncontinue"
         else:
             tre_recurse = tuple_str_of_str(func_args) + " = " + tuple_str_of_str(rebind_args) + "\ncontinue"
@@ -5489,13 +5533,14 @@ try:
     {tre_check_var} = {tre_check}
 except {check_errs}:
     {tre_check_var} = False
-if {tre_check_var}:
+if {hide_loop}{tre_check_var}:
     {tre_recurse}
 else:
     {tco_recurse}
             """,
             add_newline=True,
         ).format(
+            hide_loop="not TYPE_CHECKING and " if hide_loop else "",
             tre_check_var=tre_check_var,
             tre_check=tre_check,
             check_errs=check_errs,
@@ -5692,6 +5737,8 @@ else:
                         and not self.is_known_no_tco_func(name_targets, name, is_module=bool(is_attr))
                     ):
                         tco_return = self.shadowed_tco_return
+                    elif self.is_untcoable_by_another_name(name_targets, name, is_module=bool(is_attr)):
+                        return None, False
                     # (classes can't return tail calls, so making a tail call of one would only call it from the same frame)
                     elif self.is_known_class(name_targets, name) and does_parse(self.return_name_call, base):
                         return None, False
@@ -7031,7 +7078,9 @@ else:
         #  this has to be after decorating and not a decorator itself, since type checkers treat decorated methods differently)
         lazy_annotate_stmt = ""
         in_class_body, in_function = annotation_scope
-        lazy_annotations = None if is_match_func or in_class_body or func_name is None else self.def_lazy_annotations(def_stmt)
+        # (MyPy needs the overloads of a function to come right after each other, and typing.overload doesn't return the function anyway)
+        is_overload = any(self.overload_decorator_regex.match(split_comment(line)[0]) for line in decorators.splitlines())
+        lazy_annotations = None if is_match_func or in_class_body or func_name is None or is_overload else self.def_lazy_annotations(def_stmt)
         if lazy_annotations is not None:
             closure_names = self.annotation_closure_names(lazy_annotations) if in_function else []
             # (the closure dictionary is only made if the annotations are accessed, since this runs for every function that a
@@ -7575,7 +7624,7 @@ if TYPE_CHECKING:
 
         return "".join(out)
 
-    def header_proc(self, inputstring, header="file", initial="initial", use_hash=None, **kwargs):
+    def header_proc(self, inputstring, header="file", initial="initial", use_hash=None, redefined_builtins=(), **kwargs):
         """Add the header."""
         pre_header = self.getheader(initial, use_hash=use_hash, polish=False)
         source = self.header_source_path or self.filename
@@ -7585,7 +7634,7 @@ if TYPE_CHECKING:
                 generated_file_from_source_comment.format(source=source),
                 1,
             )
-        main_header = self.getheader(header, polish=False)
+        main_header = self.getheader(header, polish=False, redefined_builtins=redefined_builtins)
         if self.minify:
             main_header = minify_header(main_header)
         # (the classes type checkers see anonymous namedtuples as, and the globals that they see tail-recursive methods store
@@ -11233,11 +11282,11 @@ def __new__({new_cls}, {all_args}){new_sig_end}
                 extra_stmts += self.data_star_methods(
                     shared_overrides,
                     starred_arg,
-                    '''
+                    ("__repr__", '''
 def __repr__(self):
     _coconut_fields = _coconut_tuple_getitem(self, _coconut_all_fields)
     return "{name}({repr_format})" % ({repr_fields},)
-                    ''',
+                    '''),
                     ("_make", '''
 @_coconut.classmethod
 def _make(cls, iterable, {kwd_only}new=_coconut.tuple.__new__, len={tuple_len}):
@@ -11287,10 +11336,10 @@ def __new__({new_cls}, {all_args}){new_sig_end}
                 extra_stmts += self.data_star_methods(
                     shared_overrides,
                     starred_arg,
-                    '''
+                    ("__repr__", '''
 def __repr__(self):
     return "{name}(*{arg}=%r)" % ({self_items},)
-                    ''',
+                    '''),
                     ("_make", '''
 @_coconut.classmethod
 def _make(cls, iterable, {kwd_only}new=_coconut.tuple.__new__, len=None):
@@ -12214,8 +12263,11 @@ if not TYPE_CHECKING:
     def add_base_classes(self, own_bases, new_bases, is_generic, needs_object=False):
         """Add new_bases, which Coconut gives a class, after own_bases, the base classes that it's written with, but before any
         object at the end of those, since nothing can come after that. is_generic is whether the class has type parameters, and
-        needs_object is whether it has to have Coconut's object as a base class (see root.py for what that's for on Python 2)."""
+        needs_object is whether it has to have Coconut's object as a base class if it isn't written with any (see root.py for
+        what that's for on Python 2)."""
         last_bases = []
+        # (any base class could be object, whatever it's called, which can't be a base class twice)
+        needs_object = needs_object and not own_bases
         if own_bases[-1:] == ["object"]:
             own_bases = own_bases[:-1]
             is_shadowed = self.is_shadowed_in_bases("object")
@@ -12223,8 +12275,6 @@ if not TYPE_CHECKING:
             #  anyway, has to be left out)
             if not is_generic or not self.native_type_params or is_shadowed:
                 last_bases.append("object")
-            # (which can't be a base class twice)
-            needs_object = needs_object and is_shadowed
         if needs_object:
             last_bases.append("_coconut.object")
         return own_bases + new_bases + last_bases
@@ -12490,14 +12540,12 @@ if not TYPE_CHECKING:
             return self.add_comment_to_first_line(method_def, " type: ignore[no-untyped-def, unused-ignore]")
         return method_def
 
-    def data_star_methods(self, shared_overrides, starred_arg, repr_def, *runtime_defs):
+    def data_star_methods(self, shared_overrides, starred_arg, *runtime_defs):
         """Get the template for the methods of a data type with a starred field, leaving out those that
         the with: block of its union replaces (according to shared_overrides).
 
         runtime_defs are (name, definition) for the methods that are only for runtime."""
         out = '_coconut_data_star_field = "' + starred_arg + '"\n'
-        if not shared_overrides("__repr__"):
-            out += self.ignore_untyped_def(handle_indentation(repr_def, add_newline=True))
         runtime_code = "\n".join(method_def for method_name, method_def in runtime_defs if not shared_overrides(method_name))
         if runtime_code:
             out += "if not TYPE_CHECKING:\n" + handle_indentation(runtime_code, add_newline=True, extra_indent=1)
@@ -12610,6 +12658,10 @@ if not TYPE_CHECKING:
                 "if _coconut.namedtuple_fields_use_overrides: "
                 + "(" + ", ".join(getter_names) + ",) = _coconut.data_field_getters(" + str(len(getter_names)) + ")"
             )
+        # (Python 2 calls __bool__ something else, which only Coconut's object knows, and which its base classes might not have; see
+        #  add_base_classes)
+        if own_bases and variant_of is None and not self.target.startswith("3") and is_own("__bool__") and not is_own("__nonzero__"):
+            own_methods.append("def __nonzero__(self): return self.__bool__()")
         # create class
         #  (the generated code before the class body goes with the data line, rather than whatever line comes before it)
         data_ln = lineno(self.get_data_loc(original, loc, decorators), original)
@@ -14966,7 +15018,8 @@ if TYPE_CHECKING:
         is_gen = decl_gen and not is_impl and type_def.endswith(body + closeindent)
         if is_gen:
             body_start = len(type_def) - len(body + closeindent)
-            body_indent = type_def[type_def.rfind("\n", 0, body_start) + 1:body_start]
+            # (what's before the body on its line can also be the dedent from the exhaustiveness check before it)
+            body_indent, _ = rem_and_count_indents(type_def[type_def.rfind("\n", 0, body_start) + 1:body_start])
             # (an async generator can't return a value, and nor can a generator below Python 3.3, where it raises
             #  StopIteration instead, as a return in a generator gets compiled to there, which type checkers also see as not
             #  falling off the end of it)
@@ -16042,7 +16095,7 @@ if TYPE_CHECKING:
         """Add a more informative error message to asserts of simple comparisons.
 
         Compiles assert <left> <op> <right> into
-            assert <left> <op> <right>, _coconut_assert_msg("<left> <op> <right>", "<left>", <left>, ...)
+            assert <left> <op> <right>, TYPE_CHECKING or _coconut_assert_msg("<left> <op> <right>", "<left>", <left>, ...)
         where only operands that aren't literals are shown. Since the operands
         are just names, attributes, and constant subscripts, re-evaluating them
         on failure is safe (and since the condition is left unchanged, type
@@ -16058,7 +16111,9 @@ if TYPE_CHECKING:
         msg_args = [self.wrap_str_of(self.reformat(expr, ignore_errors=True))]
         for operand in shown_operands:
             msg_args += [self.wrap_str_of(self.reformat(operand, ignore_errors=True)), operand]
-        return "assert " + expr + ", _coconut_assert_msg(" + ", ".join(msg_args) + ")"
+        # (type checkers don't see the message, since MyPy can't work out the type of a variable that it's in the message for
+        #  from what's done with it later, as in 'seen = set()', 'assert x not in seen', and then 'seen.add(x)')
+        return "assert " + expr + ", TYPE_CHECKING or _coconut_assert_msg(" + ", ".join(msg_args) + ")"
 
     def match_comp_for_handle(self, original, loc, tokens):
         """Build a pattern-matching comprehension for clause
@@ -17520,7 +17575,8 @@ if not TYPE_CHECKING:
 
     def split_match_expr_body(self, original, body, set_result, where_names):
         """Split the body of a match expression case into (stmts, result expr, newline), or, if its result is another match
-        expression, (stmts and all the code for that, None, None). See match_expr_handle for set_result and where_names."""
+        expression or has a where block, (stmts and all the code for that, None, None). See match_expr_handle for set_result and
+        where_names."""
         if "block" in body:
             stmts = "".join(body[0])
             result_toks = body[1:]
@@ -17529,11 +17585,26 @@ if not TYPE_CHECKING:
             result_toks = body
         else:
             raise CoconutInternalException("invalid match expression body tokens", body)
-        if len(result_toks) == 1:
-            nested_loc, nested_toks = result_toks[0][0], result_toks[0][1:]
-            return stmts + self.match_expr_handle(original, int(nested_loc), set_result, nested_toks, where_names), None, None
-        result, end = result_toks
-        return stmts, result, end
+        if len(result_toks) == 2:
+            result, end = result_toks
+            return stmts, result, end
+        result_toks, = result_toks
+        result_loc = int(result_toks[0])
+        if "match" in result_toks:
+            result_code = self.match_expr_handle(original, result_loc, set_result, result_toks[1:], where_names)
+        elif "where" in result_toks:
+            _, result, block_names, block = result_toks
+            result_code = self.add_where_block_for(original, result_loc, block_names.split(), block, self.set_match_expr_result(set_result, result))
+        else:
+            raise CoconutInternalException("invalid match expression result tokens", result_toks)
+        return stmts + result_code, None, None
+
+    def set_match_expr_result(self, set_result, result):
+        """Get the code that does set_result (see match_expr_handle) on the given result of a case."""
+        # handle return *a, b the same way normal returns do
+        if set_result == "return ":
+            result = self.new_testlist_star_expr_handle([result])
+        return set_result + result
 
     # (the ':' of a deprecated 'else:' in a match expression, after the 'else')
     match_expr_else_colon_regex = lazy_compile_regex(r"else[ \t]*:")
@@ -17592,16 +17663,18 @@ if not TYPE_CHECKING:
                 default = toks
         return item, cases, default, where
 
-    def nested_match_exprs(self, tokens):
-        """Get the tokens of all the match expressions that are the results of cases in the match expression with the given tokens."""
-        _, cases, default, _ = self.split_match_expr_tokens(tokens)
-        nested = []
+    def match_expr_where_names(self, tokens):
+        """Get the names that all the where blocks for the match expression with the given tokens, or for anything in it, bind."""
+        _, cases, default, where = self.split_match_expr_tokens(tokens)
+        names = set() if where is None else set(where[0].split())
         for _, body in [case[-1] for case in cases] + ([] if default is None else [default]):
             # (see split_match_expr_body)
-            if len(body) == ("block" in body) + 1:
-                nested.append(body[-1][1:])
-                nested += self.nested_match_exprs(nested[-1])
-        return nested
+            result_toks = body[-1]
+            if "match" in result_toks:
+                names |= self.match_expr_where_names(result_toks[1:])
+            elif "where" in result_toks:
+                names.update(result_toks[2].split())
+        return names
 
     def match_expr_handle(self, original, loc, set_result, tokens, outer_where_names=None, first_stmt="", final_stmt="", put_in=None):
         """Compile a match expression into a case block that does set_result (an assignment or a return) on the result of whichever
@@ -17635,11 +17708,10 @@ if not TYPE_CHECKING:
                 return stmts
             # the exhaustiveness check only ever changes a bare assert_never result (by adding a type: ignore comment)
             new_result = result if raw_body is None else raw_body[len(stmts):]
-            # handle return *a, b the same way normal returns do (except around a type: ignore comment)
-            if returns and new_result == result:
-                new_result = self.new_testlist_star_expr_handle([result])
             # (end goes after any type: ignore comment, since end can include comments)
-            return stmts + set_result + new_result + end
+            if new_result != result:
+                return stmts + set_result + new_result + end
+            return stmts + self.set_match_expr_result(set_result, result) + end
 
         cases = [
             list(case[:-1]) + [set_result_in(body)]
@@ -17702,10 +17774,8 @@ if not TYPE_CHECKING:
         final_stmt = ""
         # the left-hand side can assign to a name that a where block also binds (but that only the match expression uses that one
         #  of), so if it uses any of those, it has to come after the match expression
-        all_match_tokens = [match_tokens] + self.nested_match_exprs(match_tokens)
-        where_blocks = [self.split_match_expr_tokens(toks)[-1] for toks in all_match_tokens]
         if (
-            any(where is not None and not names_in_target(self, lhs).isdisjoint(where[0].split()) for where in where_blocks)
+            not names_in_target(self, lhs).isdisjoint(self.match_expr_where_names(match_tokens))
             # (type checkers don't let a member of an enum be assigned in more than one place)
             or enum_class_regex.search(self.enclosing_class_header(original))
             or self.unstar_target(original, loc, lhs)[1] is not None
@@ -19853,6 +19923,10 @@ else:
             if put_in is not None:
                 main_stmt += self.type_ignore_comment()
 
+        return self.add_where_block_for(original, loc, where_assigns, body_stmts, main_stmt, put_in=put_in)
+
+    def add_where_block_for(self, original, loc, where_assigns, body_stmts, main_stmt, put_in=None):
+        """Put body_stmts, the statements of a where block, before main_stmt, the statement at loc that it's for (see add_where_block)."""
         where_init = "".join(body_stmts)
         # the main statement goes after the where block, but still needs the line number of its own line
         #  (unless it already has one, as with the result of a block where statement),
@@ -20988,9 +21062,18 @@ else:
             else:
                 return "_coconut_exec"
         elif not assign and name in super_names and not self.target.startswith("3"):
+            # Python 3 gives any function in a class that uses one of these names the class it's in, even if the class doesn't
+            #  have its name yet or anymore, so only Python 2 looks it up by its name (see _coconut_super in the header)
             if self.in_method:
                 enclosing_cls = cls_context["name_prefix"] + cls_context["name"]
-                return self.add_code_before_marker_with_replacement(name, "__class__ = " + enclosing_cls + "\n", add_spaces=False)
+                if name == "super":
+                    return self.add_code_before_marker_with_replacement(name, "_coconut_get_class = lambda: " + enclosing_cls + "\n", add_spaces=False)
+                # (MyPy doesn't know __class__)
+                return self.add_code_before_marker_with_replacement(
+                    "_coconut_class",
+                    "if TYPE_CHECKING: _coconut_class = {cls}\nelse: _coconut_class = _coconut.get_class(lambda: {name}, lambda: {cls})\n".format(cls=enclosing_cls, name=name),
+                    add_spaces=False,
+                )
             else:
                 return name
         elif not escaped and name.startswith(reserved_prefix) and name not in self.operators:

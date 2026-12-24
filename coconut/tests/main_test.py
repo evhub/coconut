@@ -74,6 +74,7 @@ from coconut.constants import (
     MYPY,
     PYRIGHT,
     PY26,
+    PY34,
     PY35,
     PY36,
     PY37,
@@ -4088,6 +4089,41 @@ bad13 = K(1)  # ERR
 #  return types in their type(...) signatures mean what they would on the same kind of def, so type checkers see what
 #  awaiting, iterating, or asynchronously iterating them gives; "# ERR" lines should get errors from both type checkers,
 #  including the case defs whose signatures' return types aren't what a generator or async generator returns)
+# (type checkers see each of these names as only what this defines, except for the ones that it also uses as the built-ins)
+redefined_builtins_snip = r'''
+from itertools import \count, \cycle as \cycle
+try:
+    from functools import \reduce
+except ImportError:
+    pass
+
+def \flatten(xs) = [y for x in xs for y in x]
+def \scan(tree) = scan(tree[0]) + 1 if tree else 0
+class \multiset:
+    size: int = 1
+\consume = 0
+consume += 1
+for \ident in range(3):
+    pass
+
+def params(xs, call, tee=1) = (xs |> map$(-> _ + call) |> list, tee)
+squares = [lift ** 2 for lift in range(3)]
+class Attrs:
+    const = 3
+    def flip(self) = self.const
+all_equal = \all_equal
+total = windowsof * 2 where:
+    windowsof = 5
+
+counter: count[int] = count()
+assert (next(counter), next(counter)) == (0, 1)
+assert (flatten([[1], [2]]), scan([[]]), multiset().size, consume, ident) == ([1, 2], 1, 1, 1, 2)
+assert (reduce((+), [1, 2]), next(cycle("ab"))) == (3, "a")
+assert (params([1], 2), squares, Attrs().flip(), total) == (([3], 1), [0, 1, 4], 3, 10)
+assert all_equal([1, 1]) and windowsof(2, [1, 2, 3]) |> list == [(1, 2), (2, 3)]
+assert (call((+), 1, 2), tee([1])[0] |> list, const(3)(4), flip((-))(1, 2)) == (3, [1], 3, 1)
+'''
+
 case_def_keywords_snip = '''
 from typing import AsyncIterator, Generator, Iterator, List
 
@@ -4112,6 +4148,17 @@ async yield case def agf:
     type(x: int) -> AsyncIterator[int]
     type(x: str, y: str = ...) -> AsyncIterator[str]
     case(x, y=""):
+        yield x
+yield case def two_gf:
+    type(x: int) -> Iterator[int]
+    type(x: int, y: int) -> Generator[int, None, str]
+    case(x, y):
+        yield x
+        return "done"
+async case def two_agf:
+    type(x: int) -> AsyncIterator[int]
+    type(x: int, y: int) -> AsyncIterator[int]
+    case(x, y):
         yield x
 yield case def bad_gf:  # ERR
     type(x: int) -> int
@@ -4175,6 +4222,8 @@ async def main() -> None:
     ok10: int = C().count(10) + C().typed_count(10) + C().match_count(10) + C().plain_count(10)
     ok11: int = await Circle(1).area()
     ok12: List[int] = list(Square(1).sides())
+    ok13: Generator[int, None, str] = two_gf(1, 2)
+    ok14: List[int] = [x async for x in two_agf(1, 2)]
     bad1: str = await af(1)  # ERR
     bad2: str = await af_(1)  # ERR
     bad3: List[str] = list(gf(1))  # ERR
@@ -7130,6 +7179,23 @@ print(blocking_pkg.x, blocking_pkg.mod.x)
             finally:
                 shutil.rmtree(case_def_keywords_dir)
 
+        def test_redefined_builtins_type_check(self):
+            redefined_dir = tempfile.mkdtemp()
+            try:
+                redefined_coco = os.path.join(redefined_dir, "redefined_test.coco")
+                with open(redefined_coco, "w") as redefined_file:
+                    redefined_file.write(redefined_builtins_snip)
+                for target_args in (["--target", "3.9"], ["--target", "sys"], ["--target", "sys", "--standalone"]):
+                    for checker_args in (["--pyright"], ["--mypy", "--cache-dir", os.path.join(redefined_dir, ".mypy_cache")]):
+                        stdout, stderr, retcode = call_output(
+                            ["coconut", redefined_coco, "--force", "--no-cache", "--run"] + target_args + checker_args,
+                            color=False,
+                        )
+                        output = "".join(stdout + stderr)
+                        assert retcode == 0 and "error:" not in output and "warning:" not in output, (target_args, checker_args, output)
+            finally:
+                shutil.rmtree(redefined_dir)
+
         def test_data_ops_type_check(self):
             data_ops_dir = tempfile.mkdtemp()
             try:
@@ -7324,6 +7390,46 @@ print(blocking_pkg.x, blocking_pkg.mod.x)
                         with univ_open(os.path.join(temp_dir, "__coconut_cache__", "module_arg_helper.py"), "r") as compiled_file:
                             assert "@_coconut_tco" not in compiled_file.read()
             assert not os.path.exists(os.path.join(temp_dir, "module_arg_pkg", "__coconut_cache__", "mod.py"))
+
+    def test_run_module_arg_turns_on_auto_compilation(self):
+        # coconut-run -m always turns on automatic compilation in the process that runs the module, and nothing else there is
+        #  different from python -m
+        with using_temp_files({
+            "site_dir/sitecustomize.py": "import sys\nsys.site_was_customized = True\n",
+            "run_module_pkg/__init__.coco": "",
+            "run_module_pkg/__main__.py": """from __future__ import print_function
+import sys, os
+print(__name__, __package__, __file__, sys.argv, sys.path)
+print(sys.modules["__main__"].__dict__ is globals(), sys.stdin.read(), sys.flags)
+print(os.environ.get("PYTHONPATH"), getattr(sys, "site_was_customized", False), "sitecustomize" in sys.modules)
+if "import" in sys.argv:
+    import run_module_helper
+    print(run_module_helper.f(1))
+elif "raise" in sys.argv:
+    raise ValueError("raised")
+elif "exit" in sys.argv:
+    sys.exit(5)
+""",
+            "run_module_helper.coco": "def f(x) = x |> (.+1)\n",
+        }) as temp_dir:
+            def run(*cmd):
+                process = subprocess.Popen(cmd, cwd=temp_dir, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                stdout, stderr = process.communicate(b"input")
+                return stdout.decode("utf-8"), stderr.decode("utf-8"), process.returncode
+            for python_path in (
+                [os.path.join(temp_dir, "site_dir")] + ([os.environ["PYTHONPATH"]] if os.environ.get("PYTHONPATH") else []),
+                [os.environ["PYTHONPATH"]] if os.environ.get("PYTHONPATH") else [],
+            ):
+                with using_env_vars({"PYTHONPATH": os.pathsep.join(python_path)} if python_path else {}):
+                    for arg, retcode in ("nothing", 0), ("raise", 1), ("exit", 5):
+                        expected = run(sys.executable, "-m", "run_module_pkg", arg)
+                        assert expected[2] == retcode, expected
+                        assert run("coconut-run", "-m", "run_module_pkg", arg) == expected
+                    stdout, stderr, retcode = run("coconut-run", "-m", "run_module_pkg", "import")
+                    assert retcode == 0 and stdout.splitlines()[-1] == "2", (stdout, stderr)
+            # (which coconut -m doesn't do)
+            stdout, stderr, retcode = run("coconut", "--quiet", "-m", "run_module_pkg", "--argv", "import")
+            assert retcode == 1 and "run_module_helper" in stderr.splitlines()[-1], (stdout, stderr)
 
     def test_cached_parse_errors(self):
         err_dir = tempfile.mkdtemp()
@@ -8048,6 +8154,56 @@ assert not imported, imported
         finally:
             shutil.rmtree(pkg_dir)
 
+    def test_stale_compiled_files(self):
+        # what a file that's gone was compiled to can still be imported, so compiling the folder that it was in warns about it
+        def compile_dirs(*args):
+            stdout, stderr, retcode = call_output(["coconut"] + list(args), cwd=temp_dir, color=False)
+            assert retcode == 0, (stdout, stderr)
+            return [line.split(" (if you")[0] for line in "".join(stderr).splitlines()]
+
+        def remove(*path):
+            os.remove(os.path.join(temp_dir, *path))
+
+        with using_temp_files({
+            "src/mod.coco": "x = 1\n",
+            "src/sub/old.coco": "x = 1\n",
+            "src/sub/older.coco": "x = 1\n",
+            "other_src/other.coco": "x = 1\n",
+            "dest/written_in_python.py": "x = 1\n",
+        }) as temp_dir:
+            # (what comes from another folder compiled to the same one isn't gone)
+            assert compile_dirs("src", "dest") == []
+            assert compile_dirs("other_src", "dest") == []
+            assert compile_dirs("src", "dest", "--and", "other_src", "dest") == []
+            os.rename(os.path.join(temp_dir, "src", "sub", "old.coco"), os.path.join(temp_dir, "src", "sub", "new.coco"))
+            old_py = os.path.join("dest", "sub", "old.py")
+            warning = "CoconutWarning: found " + old_py + ", which was compiled from old.coco, which doesn't exist"
+            assert compile_dirs("src", "dest") == [warning]
+            assert compile_dirs("src", "dest", "--strict", "--silence-warnings=missing __init__") == [warning]
+            for args in (
+                ("src", "dest", "--quiet"),
+                ("src", "--no-write"),
+                ("other_src", "dest"),
+                (os.path.join("src", "sub", "new.coco"), os.path.join("dest", "sub")),
+            ):
+                assert compile_dirs(*args) == [], args
+            remove("src", "sub", "older.coco")
+            warning, = compile_dirs("src", "dest", "--and", "other_src", "dest")
+            assert "found 2 files that were compiled from Coconut files that don't exist: " + old_py in warning, warning
+            remove("dest", "sub", "old.py")
+            remove("dest", "sub", "older.py")
+            assert compile_dirs("src", "dest") == []
+
+            # what says that it came from where the folders were before they were moved isn't stale if it's what they compile to
+            os.rename(os.path.join(temp_dir, "src"), os.path.join(temp_dir, "moved_src"))
+            assert compile_dirs("moved_src", "dest") == []
+
+            # in place
+            assert compile_dirs("other_src") == []
+            remove("other_src", "other.coco")
+            warning, = compile_dirs("other_src")
+            assert "other.py, which was compiled from other.coco, which doesn't exist" in warning, warning
+
     if not WINDOWS:
         def test_watch(self):
             watch_dir = tempfile.mkdtemp()
@@ -8096,6 +8252,10 @@ assert not imported, imported
                     write(new_coco + ".tmp", "new")
                     os.rename(new_coco + ".tmp", new_coco)
                     watch.wait_for("the file to be fine again", lambda: "Left unchanged" in watch.read_log())
+
+                    # (what it was compiled to is still there)
+                    os.remove(new_coco)
+                    watch.wait_for("a warning about a deleted file", lambda: "was compiled from watched_new.coco, which doesn't exist" in watch.read_log())
 
                     watch.stop(retcode=1)
 
@@ -9096,10 +9256,16 @@ if __name__ == "__main__":
         with using_temp_files({"mod.coco": "x = 1\n", "mod.py/file.txt": "", "encoded_pkg/__init__.coco": "x = 1 |> (.+1)\n"}) as temp_dir:
             with open(os.path.join(temp_dir, "encoded_pkg", "latin.coco"), "wb") as latin_file:
                 latin_file.write(b"x = 1\ny = '\xe9'\n")
+            with open(os.path.join(temp_dir, "said.coco"), "wb") as said_file:
+                said_file.write(b"# coding=ascii\ny = '\xe9'\n")
+            with open(os.path.join(temp_dir, "unknown.coco"), "wb") as unknown_file:
+                unknown_file.write(b"#!/usr/bin/env python\n# coding: nothing\n")
             for args, expected in [
                 (["mod.coco"], "mod.py'"),
                 (["mod.coco", os.path.join("mod.coco", "dest")], "mod.coco"),
                 (["encoded_pkg"], "encoded in UTF-8 (save the file as UTF-8 to fix) (line 2 in 'encoded_pkg{sep}latin.coco')".format(sep=os.sep)),
+                (["said.coco"], "found a character that isn't encoded in ascii, which is what line 1 says that the file is in (line 2 in 'said.coco')"),
+                (["unknown.coco"], "unknown encoding 'nothing' (line 2 in 'unknown.coco')"),
                 (["--format-check", "encoded_pkg"], "encoded in UTF-8 (save the file as UTF-8 to fix) (line 2 in 'encoded_pkg{sep}latin.coco')".format(sep=os.sep)),
             ]:
                 stdout, stderr, retcode = call_output(["coconut"] + args, cwd=temp_dir, color=False)
@@ -9109,6 +9275,50 @@ if __name__ == "__main__":
             stdout, stderr, retcode = call_output([sys.executable, "-c", "import coconut.api, encoded_pkg; print(encoded_pkg.x); import encoded_pkg.latin"], cwd=temp_dir, color=False)
             assert retcode == 1 and "".join(stdout).strip() == "2", (stdout, stderr)
             assert "".join(stderr).strip().splitlines()[-1].startswith("SyntaxError: found a character that isn't encoded in UTF-8"), (stdout, stderr)
+
+    def test_source_encodings(self):
+        # as in Python, a file's encoding is what one of its first two lines says it is, while what it's compiled to is in UTF-8
+        with using_temp_files({}) as temp_dir:
+            for i, (coding_line, encoding, text) in enumerate((
+                ("# -*- coding: latin-1 -*-\n", "latin-1", "\xe9"),
+                ("#!/usr/bin/env python\n# vim: set fileencoding=shift_jis :\n", "shift_jis", "\u65e5\u672c"),
+                ("# coding: iso-8859-1-unix\r\n", "latin-1", "\xe9"),
+                ("\ufeff", "utf-8", "\xe9"),
+                # (only one of the first two, with no code before it)
+                ("\n\n# coding: latin-1\n", "utf-8", "\xe9"),
+                ("y = 1\n# coding: latin-1\n", "utf-8", "\xe9"),
+                # (Coconut's own encoding is for Coconut code in Python files)
+                ("# coding: coconut\n", "utf-8", "\xe9"),
+            )):
+                name = "encoded_{i}".format(i=i)
+                path = os.path.join(temp_dir, name + ".coco")
+                code = coding_line + "x  = '{t}'  # {t}\ndef f(y):\n    raise ValueError(x |> len, '{t}')\nif __name__ == '__main__':\n    print(x |> map$(ord) |> list)\n".format(t=text)
+                with open(path, "wb") as source_file:
+                    source_file.write(code.encode(encoding))
+                stdout, stderr, retcode = call_output(["coconut-run", path], cwd=temp_dir, color=False)
+                assert retcode == 0 and "".join(stdout).strip() == str(list(map(ord, text))), (code, stdout, stderr)
+                stdout, stderr, retcode = call_output(["coconut", path, "--quiet"], cwd=temp_dir, color=False)
+                assert retcode == 0, (code, stdout, stderr)
+                stdout, stderr, retcode = call_output([sys.executable, name + ".py"], cwd=temp_dir, color=False)
+                assert retcode == 0 and "".join(stdout).strip() == str(list(map(ord, text))), (code, stdout, stderr)
+                with univ_open(os.path.join(temp_dir, name + ".py"), "r") as compiled_file:
+                    compiled = compiled_file.read()
+                assert compiled.splitlines()[1] == "# -*- coding: utf-8 -*-" and "'{t}'  # {t}".format(t=text) in compiled, compiled[-1000:]
+                # (Python 2 doesn't look for the encodings of the lines in tracebacks, and Python 3 would use Coconut's own encoding)
+                if not PY2 and "coconut" not in coding_line:
+                    os.remove(os.path.join(temp_dir, name + ".py"))
+                    process = subprocess.Popen([sys.executable, "-c", "import coconut.api, {name}\n{name}.f(1)".format(name=name)], cwd=temp_dir, env=dict(os.environ, PYTHONIOENCODING="utf-8"), stderr=subprocess.PIPE)
+                    _, stderr = process.communicate()
+                    assert process.returncode == 1 and "      raise ValueError(x |> len, '{t}')".format(t=text) in stderr.decode("utf-8"), (code, stderr)
+                # (formatting it keeps its encoding)
+                process = subprocess.Popen([sys.executable, "-m", "coconut.formatter", "-"], cwd=temp_dir, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                formatted, stderr = process.communicate(code.encode(encoding))
+                assert process.returncode == 0 and "x = '{t}'  # {t}".format(t=text).encode(encoding) in formatted, (code, formatted, stderr)
+                stdout, stderr, retcode = call_output(["coconut", "--format", path], cwd=temp_dir, color=False)
+                assert retcode == 0, (code, stdout, stderr)
+                with open(path, "rb") as source_file:
+                    contents = source_file.read()
+                assert contents == formatted, (contents, formatted)
 
     def test_import_hook_packages(self):
         with using_temp_files({
@@ -9143,6 +9353,50 @@ print("<success>")
         }) as temp_dir:
             for _ in range(2):  # (the second time, everything is already compiled)
                 call_python(["try_import.py"], cwd=temp_dir, assert_output=True)
+
+    if PY34:
+        def test_import_hook_stale_files(self):
+            # as Python doesn't import anything from __pycache__ whose source is gone, nor should anything be from __coconut_cache__
+            files = [("stale_pkg/" + name, "x = 1\n") for name in (
+                "__init__.coco", "kept.coco", "old.coco", "sub/__init__.coco", "sub/old.coco", "old_sub/__init__.coco", "old_sub/mod.coco", "namespace/old.coco",
+            )]
+            with using_temp_files(dict(files + [
+                ("stale_pkg/py_mod.py", "x = 1\n"),
+                ("try_import.py", """
+import sys, pkgutil, importlib
+import coconut.api
+for name in sys.argv[1:]:
+    try:
+        importlib.import_module("stale_pkg." + name)
+    except ImportError:
+        print("no " + name)
+    else:
+        print(name)
+import stale_pkg
+print(sorted(name for _, name, _ in pkgutil.iter_modules(stale_pkg.__path__)))
+"""),
+            ])) as temp_dir:
+                names = ["kept", "py_mod", "old", "sub", "sub.old", "old_sub", "old_sub.mod", "namespace.old"]
+
+                def try_import():
+                    stdout, stderr, retcode = call_output([sys.executable, "try_import.py"] + names, cwd=temp_dir, color=False)
+                    assert retcode == 0, (stdout, stderr)
+                    return "".join(stdout).splitlines()
+                assert try_import() == names + ["['__coconut__', 'kept', 'old', 'old_sub', 'py_mod', 'sub']"]
+                pkg_dir = os.path.join(temp_dir, "stale_pkg")
+                os.remove(os.path.join(pkg_dir, "old.coco"))
+                os.remove(os.path.join(pkg_dir, "sub", "old.coco"))
+                os.remove(os.path.join(pkg_dir, "namespace", "old.coco"))
+                shutil.rmtree(os.path.join(pkg_dir, "old_sub"))
+                for _ in range(2):
+                    assert try_import() == [
+                        "kept", "py_mod", "no old", "sub", "no sub.old", "no old_sub", "no old_sub.mod", "no namespace.old",
+                        "['__coconut__', 'kept', 'py_mod', 'sub']",
+                    ]
+                # (nothing outside of __coconut_cache__ gets deleted)
+                os.rename(os.path.join(pkg_dir, "__coconut_cache__", "kept.py"), os.path.join(pkg_dir, "in_place.py"))
+                names = ["in_place"]
+                assert try_import()[0] == "in_place"
 
     def test_run_from_another_dir(self):
         # a script should be able to import what's next to it from any directory, as with python

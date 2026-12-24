@@ -782,10 +782,9 @@ coconut_type_syntax_forms = {
     "typing_extensions.Concatenate": "Concatenate",
 }
 
-# names that trigger __class__ to be bound to local vars
+# names that Python 3 gives the class that they're used in, which Python 2 has to be told
 super_names = (
-    # we would include py_super, but it's not helpful, since
-    #  py_super is unsatisfied by a simple local __class__ var
+    # (not py_super, which always has to be given its arguments on Python 2)
     "super",
     "__class__",
 )
@@ -807,6 +806,7 @@ untcoable_modules = (
     "sys",
     "traceback",
     "typing",
+    "typing_extensions",
 )
 
 # regexes for the header functions that shouldn't be TCOd
@@ -1286,6 +1286,12 @@ pyright_cache_format = 2  # increment whenever what goes in the cache, or how it
 pyright_cache_days = 30  # how long to keep the cache for a project that isn't being checked anymore
 
 watch_interval = .1  # seconds
+# how long to wait before warning about what a file that was deleted was compiled to
+watch_removed_delay = 1  # seconds
+
+# how many compiled files whose source is gone to list in one warning
+max_stale_files_shown = 5
+
 # how many of the files that depend on one that was saved --watch runs Pyright on at a time (twice as many each time, up to a
 #  limit): the first few are quick to check, and if something else is saved, only the ones that were being checked have to be
 #  checked again, but running Pyright on few files at a time takes longer in all (about twice as long for 50 as for 200)
@@ -1382,6 +1388,7 @@ interpreter_uses_incremental = get_bool_env_var("COCONUT_INTERPRETER_USE_INCREME
 
 command_resources_dir = os.path.join(base_dir, "command", "resources")
 coconut_pth_file = os.path.join(command_resources_dir, "zcoconut.pth")
+auto_compilation_site_dir = os.path.join(base_dir, "command", "auto_compilation_site")
 
 interpreter_compiler_var = "__coconut_compiler__"
 # the names the bytecode of the headers that the interpreter runs its code under and that coconut.__coconut__ runs
@@ -1496,6 +1503,29 @@ must_use_specific_target_builtins = (
 coconut_exceptions = (
     "MatchError",
     "CoconutWarning",
+)
+
+# the names besides those that start with _coconut that type checkers see the header's import * as importing, which are all of
+#  the public ones in __coconut__/__init__.pyi (which header_test.py checks)
+type_checked_builtins = tuple(
+    name for name in coconut_specific_builtins
+    if name not in ("breakpoint", "help", "py_raw_input", "py_xrange", "reveal_type", "reveal_locals") and not name.startswith("_")
+) + coconut_exceptions + (
+    "MYPY",
+    "enumerate",
+    "filter",
+    "map",
+    "max",
+    "min",
+    "reversed",
+    "zip",
+    # deprecated:
+    "concurrent_map",
+    "datamaker",
+    "of",
+    "parallel_map",
+    "prepattern",
+    "recursive_iterator",
 )
 
 highlight_builtins = coconut_specific_builtins + interp_only_builtins + python_builtins

@@ -424,7 +424,7 @@ coconut -m <module> --argv <args>
 ```
 which looks up `<module>` the same way `python -m` would (in the current directory, then the rest of `sys.path`), compiles it along with the rest of the top-level package it's in (in place, exactly as `coconut <package directory>` would, such that the package's relative imports work), and then runs it with `python -m <module> <args>`. If `<module>` isn't in a package, only `<module>` itself is compiled. All the usual compilation options (e.g. `--target`, `--strict`, `--force`, `--mypy`) can be combined with `-m`, but not `--run`, `--interact`, `--watch`, `--no-write`, or a source path, since `-m` determines what to compile and always runs it.
 
-`-m` also works with [`coconut-run`](#coconut-scripts): `coconut-run -m <module> <args>` is equivalent to `coconut --target sys --keep-lines -m <module> --argv <args>`, passing any arguments after the module name to the module, except that it only shows errors and warnings about the code being compiled. Unlike `coconut-run <source>`, `coconut-run -m <module>` doesn't use a `__coconut_cache__` directory, since `python -m` has to be able to import the compiled package. If [automatic compilation](#automatic-compilation) is always enabled (with `coconut --site-install`), anything else that `<module>` imports is compiled with the same compilation options.
+`-m` also works with [`coconut-run`](#coconut-scripts): `coconut-run -m <module> <args>` is equivalent to `coconut --target sys --keep-lines -m <module> --argv <args>`, passing any arguments after the module name to the module, except that it only shows errors and warnings about the code being compiled. Unlike `coconut-run <source>`, `coconut-run -m <module>` doesn't use a `__coconut_cache__` directory for the package that `<module>` is in, since `python -m` has to be able to import the compiled package. As with `coconut-run <source>`, [automatic compilation](#automatic-compilation) is enabled while `<module>` runs, with the same compilation options, so it can import any other Coconut code. (With `coconut -m`, that's only the case if automatic compilation is always enabled, with `coconut --site-install`.)
 
 #### Naming Source Files
 
@@ -433,6 +433,8 @@ Coconut source files should, so the compiler can recognize them, use the extensi
 When Coconut compiles a `.coco` file, it will compile to another file with the same name, except with `.py` instead of `.coco`, which will hold the compiled code.
 
 If an extension other than `.py` is desired for the compiled files, then that extension can be put before `.coco` in the source file name, and it will be used instead of `.py` for the compiled files. For example, `name.coco` will compile to `name.py`, whereas `name.abc.coco` will compile to `name.abc`.
+
+As in Python, source files are in UTF-8 unless one of their first two lines is a comment that [says otherwise](https://peps.python.org/pep-0263/), such as `# -*- coding: latin-1 -*-`. Compiled files are always in UTF-8, and [`--format`](#formatting) keeps files in the encoding that they're in.
 
 #### Compilation Modes
 
@@ -738,7 +740,7 @@ Some things to keep in mind:
 - **Dependencies.** If the library uses any newer features that need [backports](#backports) on some of the Pythons that it supports, add those backports to its `dependencies`, e.g. `"exceptiongroup; python_version < '3.11'"`.
 - **Public names.** Since Coconut's built-ins are imported into every module, set `__all__` in any module that people might use `from my_library import *` with.
 - **Types.** The empty [`py.typed`](https://peps.python.org/pep-0561/) file tells type checkers to use the library's type annotations. They work for ordinary functions and classes without Coconut, but anything whose type comes from Coconut, such as [`data`](#data) types and partial application, is only checked for people who also have Coconut's stub files, which `pip install coconut --no-deps` is enough for.
-- **Compiled files.** They go next to the Coconut code, so you'll probably want to add them (including each `__coconut__.py`) and `__coconut_cache__` to your `.gitignore`. If you rename or delete a Coconut file, delete what it was compiled to as well.
+- **Compiled files.** They go next to the Coconut code, so you'll probably want to add them (including each `__coconut__.py`) and `__coconut_cache__` to your `.gitignore`. If you rename or delete a Coconut file, delete what it was compiled to as well, since it can still be imported (Coconut warns about any such files whenever it compiles the folder that the Coconut file was in, including with `--watch`).
 - **Checking what was built.** To make sure that nothing's missing, install the wheel in a new virtual environment without Coconut and try it there, e.g. with `uv run --isolated --no-project --with dist/my_library-0.1.0-py3-none-any.whl python -c "import my_library"`.
 - **Documentation.** Generators that import the library, like [Sphinx's `autodoc`](https://www.sphinx-doc.org/en/master/usage/extensions/autodoc.html), work on it as they do on any other once it's installed.
 
@@ -2403,11 +2405,13 @@ match <value>:
     case <pattern> [if <cond>] =
         <stmts>
         <expr>
+    case <pattern> [if <cond>] = <expr> where:
+        <body>
     ...
 [where:
     <body>]
 ```
-where `<pattern>` is any [`match` pattern](#match), `<value>` is the item to match against, `<cond>` is an optional additional check, `<expr>` is the result of the `match` expression if that case is the first to match, and `<body>` defines variables for the `match` expression to use. As with [assignment functions](#assignment-functions), a case's result comes after an `=`, and each case can also have a block body that executes `<stmts>` and then ends in its result `<expr>`. A final `case _ = <expr>` gives the result when no other case matches, and a final case that just binds a name, such as `case other = <expr>`, does the same after binding that name to `<value>`. If there's no such case and no case matches, a [`MatchError`](#matcherror) is raised.
+where `<pattern>` is any [`match` pattern](#match), `<value>` is the item to match against, `<cond>` is an optional additional check, `<expr>` is the result of the `match` expression if that case is the first to match, and `<body>` defines variables for the case's `<expr>`, or for the whole `match` expression, to use. As with [assignment functions](#assignment-functions), a case's result comes after an `=`, and each case can also have a block body that executes `<stmts>` and then ends in its result `<expr>`. A final `case _ = <expr>` gives the result when no other case matches, and a final case that just binds a name, such as `case other = <expr>`, does the same after binding that name to `<value>`. If there's no such case and no case matches, a [`MatchError`](#matcherror) is raised.
 
 Since its cases give values rather than run statements, only a `match` expression's cases are written with `=`: the cases of a [`match` statement](#case), whose value isn't used, are still written `case <pattern>:` followed by statements (and `case <pattern> = <expr>` in one is a syntax error).
 
@@ -2428,6 +2432,8 @@ Since its cases give values rather than run statements, only a `match` expressio
 - as the result of a case of another `match` expression (`case <pattern> = match <value>:`), or, as in an assignment function, as the last thing in the block of one, in place of its final `<expr>`. Then, if none of the inner `match` expression's cases match, a `MatchError` is raised, rather than the outer one going on to its next case.
 
 Thus, a `match` expression can't be used inside of a larger expression, in the arguments of a function call, or in a lambda (e.g. `1 + match x:` is a syntax error); assign its result to a variable first instead.
+
+A `where:` after the `<expr>` of a case (including one at the end of a block body) means the same as [`where`](#where) after the `<expr>` of an [assignment function](#assignment-functions) or of a case of a [`case` function](#case-functions): once that case has matched, `<body>` is executed, where it can use what the pattern bound, and then `<expr>` is evaluated. Any new variables defined in `<body>` are available _only_ in that `<expr>`, not in the case's pattern or guard, in the `<stmts>` before it, or in the other cases, which can use the same names for something else.
 
 A `where:` on a line of its own right after a `match` expression, at the same indentation as the line that its `match` is on (which, for the result of a case, is the line of that case), means the same as [`where`](#where) after any other statement: `<body>` is executed first, before `<value>` is evaluated, and any new variables defined in it are available _only_ in the `match` expression, including in its patterns, guards, and results. If a case's pattern binds the same name as `<body>` does, the name refers to what the pattern bound in that case, and to the variable from `<body>` in the others.
 
@@ -2473,6 +2479,12 @@ where:
     rate = 2
     near, far = 5, 10
 
+def spread(xs) = match xs:
+    case [] = 0
+    case [*_] = sum(abs(x - mean) for x in xs) / len(xs) where:
+        mean = sum(xs) / len(xs)
+
+assert spread([1, 2, 6]) == 2
 assert area(Rect(2, 3)) == 6
 assert respond("say hello world") == "hello world"
 assert describe(123) == "a positive number with 3 digits"
@@ -2530,6 +2542,15 @@ def shipping(weight, dest):
                 case _:
                     return weight * rate + far
     raise MatchError(dest)
+
+def spread(xs):
+    match xs:
+        case []:
+            return 0
+        case [*_]:
+            mean = sum(xs) / len(xs)
+            return sum(abs(x - mean) for x in xs) / len(xs)
+    raise MatchError(xs)
 ```
 
 #### Old `match` expression syntax (deprecated)
@@ -3030,10 +3051,12 @@ such that the last statement in the block must be an expression, which is assign
 
 The variables defined in `<body>` are the ones that its own statements assign to, import, or define, other than any that it declares `global` or `nonlocal`. As usual in Python, the parameters and local variables of functions defined in `<body>` are separate variables, even if they have the same names. Since the variables of `<body>` are new variables, they never change ones with the same names outside of the `where` statement. If `<stmt>` is an assignment to such a name, it assigns to the variable outside, though it uses the one from `<body>` everywhere else, so `x = x + 1 where:` with `x = 2` as its `<body>` sets `x` to `3`.
 
-The `where:` for a [`match` expression](#match-expressions) goes on a line of its own after the `match` block instead, at the same indentation as the statement:
+The `where:` for a [`match` expression](#match-expressions) goes on a line of its own after the `match` block instead, at the same indentation as the statement, while one for just one of its cases goes after the case's result:
 ```coconut
 <var> = match <value>:
     case <pattern> = <expr>
+    case <pattern> = <expr> where:
+        <body>
     ...
 where:
     <body>
@@ -7084,7 +7107,7 @@ If automatic compilation is enabled whenever Python starts (by running `coconut 
 
 Coconut code that's installed as part of a package that also includes the Python it was compiled to (see [publishing a library](#publishing-a-library)) isn't compiled again. Importing it just imports that Python.
 
-Automatic compilation always compiles with `--target sys --line-numbers --keep-lines` by default. On Python 3.4+, automatic compilation will use a `__coconut_cache__` directory to cache the compiled Python. Note that `__coconut_cache__` will always be removed from `__file__`. As with [`coconut-run`](#coconut-scripts), warnings about a module's code show up on stderr when it's compiled, but not when it's imported again without having changed.
+Automatic compilation always compiles with `--target sys --line-numbers --keep-lines` by default. On Python 3.4+, automatic compilation will use a `__coconut_cache__` directory to cache the compiled Python. Note that `__coconut_cache__` will always be removed from `__file__`, and, as with Python's `__pycache__`, nothing in it can be imported once its source is gone. As with [`coconut-run`](#coconut-scripts), warnings about a module's code show up on stderr when it's compiled, but not when it's imported again without having changed.
 
 Automatic compilation is always available in the Coconut interpreter or when using [`coconut-run`](#coconut-scripts). When using auto compilation through the Coconut interpreter, any compilation options passed in will also be used for auto compilation. Additionally, the interpreter always allows importing from the current working directory, letting you easily compile and play around with a `.coco` file simply by running the Coconut interpreter and importing it.
 
