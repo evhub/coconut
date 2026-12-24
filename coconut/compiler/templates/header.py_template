@@ -5299,6 +5299,7 @@ class dropwhile(_coconut_base_while):
 {def_async_map}
 {def_aliases}
 _coconut_self_match_types = {self_match_types}
+_coconut_fields_eq, _coconut_fields_hash = _coconut.tuple.__eq__, _coconut.tuple.__hash__{COMMENT.what_data_types_compare_and_hash_their_fields_with__each_a_name_of_its_own_since_that_makes_looking_them_up_faster}
 _coconut_tuple_getitem, _coconut_tuple_len, _coconut_all_fields = _coconut.tuple.__getitem__, _coconut.tuple.__len__, _coconut.slice(None){COMMENT.what_data_patterns_read_the_fields_of_data_types_through_since_they_can_define_their_own_getitem_and_len}
 def _coconut_self_match(cls, item):
     """Whether a class pattern for cls matches item itself to its one positional pattern, as int(x) does (as in Python, for _coconut_self_match_types and their subclasses that don't define __match_args__, or, when cls isn't a class, as with a tuple of classes, when item's type is one of _coconut_self_match_types)."""

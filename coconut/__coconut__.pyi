@@ -76,6 +76,8 @@ from __coconut__ import (
     _coconut_self_match_types as _coconut_self_match_types,
     _coconut_tuple_getitem as _coconut_tuple_getitem,
     _coconut_tuple_len as _coconut_tuple_len,
+    _coconut_fields_eq as _coconut_fields_eq,
+    _coconut_fields_hash as _coconut_fields_hash,
     _coconut_all_fields as _coconut_all_fields,
     _coconut_dict_merge as _coconut_dict_merge,
     _coconut_exec as _coconut_exec,
