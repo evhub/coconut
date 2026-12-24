@@ -554,6 +554,14 @@ def keyword_and_rest(toks: Tuple[str, ...]) -> (str; int) = match toks:
     case rest + (_, ";" or ".") = "end", len(rest)
     case _ = "", 0
 
+#  (or that its items are tuples themselves, giving what's in those instead)
+def after_first_pair(pairs: (int; str)[]) -> List[(int; str)] = match pairs:
+    case [_] + rest = rest
+    case _ = []
+def before_last_pair(pairs: List[(int; str)]) -> List[(int; str)] = match pairs:
+    case rest + [(n, _)] if n > 0 = rest
+    case _ = []
+
 # (or that the second item is only 0 where the first alternative matches)
 data ZeroAnd(pair)
 def beside_zero(x) -> Any:
@@ -1258,6 +1266,7 @@ def match_narrowing_test() -> bool:
     assert copy_dict({"a": 1}) == {"a": 1}
     assert [beside_zero(x) for x in (((0, "a"), 1), {"k": ("b", 0)}, ZeroAnd((0, "c")), [{"s": "d"}, 2], 0)] == ["A", "B", "C", ("D", [2]), None]
     assert [keyword_and_rest(toks) for toks in (("let", "x"), ("x", "y", "."), ("x",), ())] == [("let", 1), ("end", 1), ("", 0), ("", 0)]
+    assert after_first_pair([(1, "a"), (2, "b")]) == [(2, "b")] and before_last_pair([(1, "a"), (2, "b")]) == [(1, "a")]
     # a frozendict can't change, so its values can be of any more specific type
     circs: frozendict[str, Circ] = frozendict(a=Circ(1))
     if TYPE_CHECKING:

@@ -96,6 +96,8 @@ shadow_subject_regex = lazy_compile_regex(r"[^\W\d]\w*(?:\[\d+:?\])?$")
 assigned_name_regex = lazy_compile_regex(r"[ \t" + openindent + closeindent + r"]*([^\W\d]\w*)[ \t]*=(?!=)")
 # (the names that a Python pattern's mapping patterns bind with **rest; strings in it have been replaced by markers)
 mapping_rest_regex = lazy_compile_regex(r"\*\*([^\W\d]\w*)")
+# (whether a Python pattern's sequence patterns have a *name in them, other than *_)
+starred_name_regex = lazy_compile_regex(r"(?<!\*)\*(?!_\b)[^\W\d]")
 
 
 def type_checkers_always_pass(check):
@@ -3565,7 +3567,7 @@ except _coconut.Exception as _coconut_view_func_exc:
         names that the match statements don't bind (all of them, below Python 3.10) are then bound to _coconut_sentinel,
         which it sees as Any, as it sees them without that option. (Pyright sees the same unions, but always has, and
         they're often right, so what it sees is left as it was.)"""
-        match_stmts, shadow_names = self.type_checking_shadow_stmts()
+        match_stmts, shadow_names = self.type_checking_shadow_stmts(after_checks=True)
         if self.comp.use_mypy_types:
             unshadowed_names = [name for name in self.all_names() if name not in shadow_names]
             if unshadowed_names:
@@ -3574,8 +3576,9 @@ except _coconut.Exception as _coconut_view_func_exc:
             return ""
         return "if TYPE_CHECKING:\n" + openindent + match_stmts + closeindent
 
-    def type_checking_shadow_stmts(self):
-        """Get (the match statements for type_checking_shadow, the names they bind).
+    def type_checking_shadow_stmts(self, after_checks=False):
+        """Get (the match statements for type_checking_shadow, the names they bind), where after_checks is whether type
+        checkers see them after this matcher's checks.
         (Also sets type_checking_shadow_info and type_checking_shadow_names, for type_checking_declarations.)"""
         self.type_checking_shadow_info = []
         self.type_checking_shadow_names = []
@@ -3610,12 +3613,21 @@ except _coconut.Exception as _coconut_view_func_exc:
                 if any_names:
                     code += " = ".join(any_names) + " = _coconut_sentinel\n"
                 return code
-            if self.shares_subject:
+            match_stmt = ""
+            if (
+                after_checks
+                and any(starred_name_regex.search(pattern) for pattern, _, _, _ in cases)
+                and re.match(r"\w+", item, re.U).group() not in self.names_assigned_by_checks()
+            ):
+                # (Pyright gets the items of a tuple whose items are tuples themselves wrong in a pattern with a star in it
+                #  once it's seen a check of how long the tuple is, so this matches what it was before Coconut checked that)
+                subject = self.get_temp_var()
+                self.type_checking_decls.append(subject + " = " + item)
+            elif self.shares_subject:
                 subject = self.get_temp_var()
                 match_stmt = subject + " = " + item + "\n"
             else:
                 subject = item
-                match_stmt = ""
             match_stmt += "match " + subject + ":\n" + openindent
             lost_names = []
             for pattern, case_names, irrefutable, other_names in cases:
