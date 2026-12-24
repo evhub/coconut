@@ -10081,6 +10081,45 @@ run("%coconut x")
             # (Coconut's built-ins don't replace the user's variables)
             assert "\nmy count\n" in stdout, (stdout, stderr)
 
+        def test_ipython_tracebacks(self):
+            # IPython's tracebacks should show the Coconut source of imported Coconut modules, in the Coconut kernel and with the
+            #  extension, and the names that pattern-matching functions have for their parameters shouldn't be shown
+            for make_shell in (
+                "from coconut.icoconut.root import CoconutShell\nshell = CoconutShell.instance(colors='NoColor')",
+                "from IPython.core.interactiveshell import InteractiveShell\nshell = InteractiveShell.instance(colors='NoColor')\nshell.run_cell('%load_ext coconut')",
+            ):
+                with using_temp_files({
+                    "tb_mod.coco": """
+def fail(x) =
+    xs = [x] |> map$(.+1) |> list
+    xs[0] / 0  # not a line number: #100
+
+case def match_fail:
+    case(0) = 0
+    case(x) = 1 + fail(x)
+
+def recurse(n) =
+    1 + recurse(n + 1)
+""".lstrip(),
+                    "run_shell.py": make_shell + """
+shell._showtraceback = lambda err_type, err, tb_lines: print(shell.InteractiveTB.stb2text(tb_lines))
+for code in ("import tb_mod", "tb_mod.match_fail(1)", "%xmode Verbose", "tb_mod.match_fail(1)", "%xmode Plain", "tb_mod.match_fail(1)", "%xmode Context", "tb_mod.recurse(0)"):
+    shell.run_cell(code)
+""",
+                }) as temp_dir:
+                    stdout, stderr, _ = call_output([sys.executable, "run_shell.py"], cwd=temp_dir, color=False)
+                context_tb, verbose_tb, plain_tb, recursion_tb = re.findall(r"Traceback \(most.*?\n\w*Error: ", stdout, re.S)
+                for tb in (context_tb, verbose_tb):
+                    assert re.search(r"\n +5 case def match_fail:\n +6     case\(0\) = 0\n-+> 7     case\(x\) = 1 \+ fail\(x\)\n", tb), (tb, stderr)
+                    assert re.search(r"\n +2     xs = .*\n-+> 3     xs\[0\] / 0  # not a line number: #100\n", tb), (tb, stderr)
+                assert "match_fail(*args, **kwargs)" in context_tb, (context_tb, stderr)
+                assert "match_fail(*args=(1,), **kwargs={})" in verbose_tb, (verbose_tb, stderr)
+                assert "    case(x) = 1 + fail(x)\n" in plain_tb and "    xs[0] / 0  # not a line number: #100\n" in plain_tb, (plain_tb, stderr)
+                assert "-> 10     1 + recurse(n + 1)\n" in recursion_tb, (recursion_tb, stderr)
+                for tb in (context_tb, verbose_tb, plain_tb, recursion_tb):
+                    assert "tb_mod.coco" in tb and "_coconut" not in tb and "line in Coconut source" not in tb, (tb, stderr)
+                    assert "at line" not in tb or "recurse at line 10 (" in tb, (tb, stderr)
+
         def test_embed_variables(self):
             # Coconut's built-ins shouldn't replace the variables of what it's embedded in, or be added to them
             call_python(

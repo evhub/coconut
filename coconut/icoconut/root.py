@@ -54,9 +54,10 @@ from coconut.util import override, replace_all
 from coconut.compiler import Compiler
 from coconut.compiler.util import paren_change, get_comment, rem_comment
 from coconut.command.util import Runner, ignoring_compile_warnings
-from coconut.tracebacks import to_text, is_in_coconut_header
-from coconut.debugger import header_module_name, use_source_line_numbers
-from coconut.integrations import compiling_cells_of
+from coconut.tracebacks import to_text
+from coconut.debugger import use_source_line_numbers
+from coconut.integrations import compiling_cells_of, is_coconut_header_frame
+from coconut.integrations import show_source_in_ipython_tracebacks  # NOQA (used in exec'd code)
 
 try:
     from IPython.core.interactiveshell import InteractiveShell, InteractiveShellABC  # NOQA (InteractiveShell is used in exec'd code)
@@ -163,29 +164,7 @@ def get_next_indent(code):
 
 def is_header_frame(frame):
     """Determine whether the given frame is of a function in Coconut's header."""
-    module_name = to_text(frame.f_globals.get("__name__") or "")
-    return (
-        module_name.rpartition(".")[-1] == header_module_name
-        or frame.f_globals is RUNNER.vars
-        or frame.f_code.co_name != "<module>" and is_in_coconut_header(to_text(frame.f_code.co_filename), frame.f_code.co_firstlineno)
-    )
-
-
-def hide_header_frames(formatter):
-    """Make the given IPython traceback formatter leave out Coconut's header."""
-    get_records = formatter.get_records
-
-    def get_shown_records(*args, **kwargs):
-        """Version of get_records that leaves out Coconut's header."""
-        records = get_records(*args, **kwargs)
-        shown_records = []
-        for record in records or ():
-            # (a tuple starting with the frame on IPython < 8)
-            frame = record[0] if isinstance(record, tuple) else record.frame
-            if frame is None or not is_header_frame(frame):
-                shown_records.append(record)
-        return shown_records or records
-    formatter.get_records = get_shown_records
+    return frame.f_globals is RUNNER.vars or is_coconut_header_frame(frame)
 
 
 def filter_kwargs_for(func, kwargs):
@@ -373,9 +352,9 @@ def init_instance_attrs(self):
 
 @override
 def init_traceback_handlers(self, *args, **kwargs):
-    """Version of init_traceback_handlers that leaves Coconut's header out of tracebacks."""
+    """Version of init_traceback_handlers that shows Coconut source in tracebacks, and leaves Coconut's header out of them."""
     super({cls}, self).init_traceback_handlers(*args, **kwargs)
-    hide_header_frames(self.InteractiveTB)
+    show_source_in_ipython_tracebacks(self.InteractiveTB, is_header_frame)
 
 @override
 def init_user_ns(self):

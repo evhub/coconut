@@ -223,6 +223,27 @@ def get_coconut_source_line(filename, lineno):
     return source_name, source_ln, source_line
 
 
+def get_coconut_source_context(filename, lineno, shown_linenos, max_distance=5):
+    """Get (path or name of the Coconut source, line number in it, [each line of it to show, ...], number of the first one) for something
+    that shows more than one line of the code of each frame, and would show the given lines around the given line of the given compiled
+    file, or None if it isn't a line of compiled Coconut code or its Coconut source can't be found."""
+    source_info = get_coconut_source_line(filename, lineno)
+    if source_info is None:
+        return None
+    source_name, source_ln, _ = source_info
+    _, source_lines = unwritten_sources.get(filename, (None, None))
+    if source_lines is None:
+        source_lines = [to_text(line).rstrip("\r\n") for line in linecache.getlines(source_name)]
+    if not 1 <= source_ln <= len(source_lines):
+        return None
+    first_ln = last_ln = source_ln
+    for shown_lineno in shown_linenos:
+        shown_info = get_coconut_source_line(filename, shown_lineno)
+        if shown_info is not None and abs(shown_info[1] - source_ln) <= max_distance:
+            first_ln, last_ln = min(first_ln, shown_info[1]), max(last_ln, shown_info[1])
+    return source_name, source_ln, source_lines[first_ln - 1:last_ln], first_ln
+
+
 def coconut_source_lines_for(filename, lineno):
     """Get the lines to show under the given frame of a traceback giving where in the Coconut source it came from
     (or "" if it isn't a frame of compiled Coconut code)."""

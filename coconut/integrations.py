@@ -19,10 +19,13 @@ from __future__ import print_function, absolute_import, unicode_literals, divisi
 
 from coconut.root import *  # NOQA
 
+import copy
 from types import MethodType
 
 from coconut.constants import (
     reserved_prefix,
+    match_to_args_var,
+    match_to_kwargs_var,
     coconut_kernel_kwargs,
     enabled_xonsh_modes,
     xonsh_exec_env_var,
@@ -58,6 +61,162 @@ def compiling_cells_of(shell, comp):
     )
 
 
+class ShownSourceLine(object):
+    """A line of the Coconut source for IPython to show in a traceback (in place of a stack_data.Line)."""
+
+    def __init__(self, lineno, is_current, text, colored_text):
+        self.lineno = lineno
+        self.is_current = is_current
+        self.text = text
+        self.colored_text = colored_text
+
+    def render(self, pygmented=False, **kwargs):
+        """Get the text to show for the line."""
+        return self.colored_text if pygmented else self.text
+
+
+class ShownSourceFrame(object):
+    """What IPython shows of a frame of compiled Coconut code in a traceback (in place of the given stack_data.FrameInfo, or None if
+    there isn't one), given what get_coconut_source_context returns."""
+
+    def __init__(self, compiled_frame, frame, source_name, source_ln, source_lines, first_ln):
+        self.compiled_frame = compiled_frame
+        self.frame = frame
+        self.code = frame.f_code
+        self.filename = source_name
+        self.lineno = source_ln
+        self.executing = getattr(compiled_frame, "executing", None)
+
+        indent = min(len(line) - len(line.lstrip()) for line in source_lines if line.strip())
+        source_lines = [line[indent:] for line in source_lines]
+        colored_lines = source_lines
+        formatter = getattr(getattr(compiled_frame, "options", None), "pygments_formatter", None)
+        if formatter is not None:
+            from pygments import highlight
+            from coconut.highlighter import CoconutLexer
+            colored_lines = highlight("\n".join(source_lines), CoconutLexer(stripnl=False), formatter).split("\n")
+        self.lines = [
+            ShownSourceLine(first_ln + i, first_ln + i == source_ln, line, colored_line)
+            for i, (line, colored_line) in enumerate(zip(source_lines, colored_lines))
+        ]
+
+    @property
+    def variables_in_executing_piece(self):
+        """The variables in the code that was running, other than those that only the compiled code has."""
+        return [
+            var for var in getattr(self.compiled_frame, "variables_in_executing_piece", ())
+            if not var.name.startswith(reserved_prefix)
+        ]
+
+
+def show_source_in_record(record):
+    """Make the given frame, from an IPython traceback formatter's get_records, show the Coconut source instead of the compiled code."""
+    from coconut.tracebacks import to_text, get_coconut_source_line, get_coconut_source_context
+    # (IPython < 8, whose filenames come from __file__, which doesn't say that a file is in __coconut_cache__)
+    if isinstance(record, tuple):
+        frame, _, lineno, func, lines, index = record
+        shown_linenos = () if index is None else range(lineno - index, lineno - index + len(lines))
+        source_context = get_coconut_source_context(to_text(frame.f_code.co_filename), lineno, shown_linenos)
+        if source_context is None:
+            return record
+        source_name, source_ln, source_lines, first_ln = source_context
+        return frame, source_name, source_ln, func, [line + "\n" for line in source_lines], source_ln - first_ln
+    # (early versions of IPython 8 use stack_data's own frames, and for very long files, others don't use stack_data)
+    compiled_frame = getattr(record, "_sd", record)
+    # (records for skipped frames only have a description of them, e.g. "f at line 2 (100 times)")
+    if hasattr(compiled_frame, "frame_keys"):
+        description = record.description
+        for code, lineno in set(compiled_frame.frame_keys):
+            source_info = get_coconut_source_line(code.co_filename, lineno)
+            if source_info is not None:
+                old, new = (code.co_name + " at line " + str(ln) + " (" for ln in (lineno, source_info[1]))
+                description = description.replace(old, new)
+        record = copy.copy(record)
+        record.description = description
+        return record
+    lineno = record.lineno[0] if isinstance(record.lineno, tuple) else record.lineno
+    if compiled_frame is None:
+        shown_linenos = range(lineno - 2, lineno + 3)
+    else:
+        shown_linenos = [line.lineno for line in compiled_frame.lines if hasattr(line, "lineno")]
+    source_context = get_coconut_source_context(record.filename, lineno, shown_linenos)
+    if source_context is None:
+        return record
+    shown_frame = ShownSourceFrame(compiled_frame, record.frame, *source_context)
+    if compiled_frame is record:
+        return shown_frame
+    record = copy.copy(record)
+    record.filename, record.lineno, record._sd = shown_frame.filename, shown_frame.lineno, shown_frame
+    return record
+
+
+def is_coconut_header_frame(frame):
+    """Determine whether the given frame is of a function in the header of a compiled Coconut file."""
+    from coconut.debugger import header_module_name
+    from coconut.tracebacks import to_text, is_in_coconut_header
+    module_name = to_text(frame.f_globals.get("__name__") or "")
+    return (
+        module_name.rpartition(".")[-1] == header_module_name
+        or frame.f_code.co_name != "<module>" and is_in_coconut_header(to_text(frame.f_code.co_filename), frame.f_code.co_firstlineno)
+    )
+
+
+def show_source_in_ipython_tracebacks(formatter, is_hidden_frame=is_coconut_header_frame):
+    """Make the given IPython traceback formatter show the Coconut source of compiled Coconut code, and leave out hidden frames."""
+    from coconut.tracebacks import to_text, get_coconut_source_line
+
+    if getattr(formatter, "shows_coconut_source", False):
+        return
+    formatter.shows_coconut_source = True
+
+    get_records = formatter.get_records
+    format_record = formatter.format_record
+    extract_tb = getattr(formatter, "_extract_tb", None)
+
+    def get_source_records(*args, **kwargs):
+        """Version of get_records that shows the Coconut source."""
+        records = get_records(*args, **kwargs)
+        shown_records = []
+        for record in records or ():
+            # (a tuple starting with the frame on IPython < 8)
+            frame = record[0] if isinstance(record, tuple) else getattr(record, "frame", None)
+            if frame is None or not is_hidden_frame(frame):
+                try:
+                    record = show_source_in_record(record)
+                except Exception:
+                    # (showing a traceback should never fail because of this)
+                    pass
+                shown_records.append(record)
+        return shown_records or records
+    formatter.get_records = get_source_records
+
+    def format_source_record(record, *args, **kwargs):
+        """Version of format_record that shows a pattern-matching function's parameters without their compiled names."""
+        formatted = format_record(record, *args, **kwargs)
+        frame = record if args else getattr(record, "frame", None)
+        if frame is not None and match_to_args_var in frame.f_code.co_varnames:
+            for var in (match_to_args_var, match_to_kwargs_var):
+                formatted = formatted.replace("*" + var, "*" + var[len(reserved_prefix + "_match_"):], 1)
+        return formatted
+    formatter.format_record = format_source_record
+
+    def extract_source_tb(tb):
+        """Version of _extract_tb (which is only used for %xmode Plain) that shows the Coconut source."""
+        extracted = extract_tb(tb)
+        shown = []
+        for filename, lineno, name, line in extracted or ():
+            hidden = tb is not None and is_hidden_frame(tb.tb_frame)
+            tb = None if tb is None else tb.tb_next
+            if not hidden:
+                source_info = get_coconut_source_line(to_text(filename), lineno)
+                if source_info is not None and source_info[0] and source_info[2] is not None:
+                    filename, lineno, line = source_info
+                shown.append((filename, lineno, name, line))
+        return shown or extracted
+    if extract_tb is not None:
+        formatter._extract_tb = extract_source_tb
+
+
 def load_ipython_extension(ipython):
     """Loads Coconut as an IPython extension."""
     # import here to avoid circular dependencies
@@ -77,6 +236,8 @@ def load_ipython_extension(ipython):
             if not var.startswith("__") and (var.startswith(reserved_prefix) or var not in ipython.user_ns)
         })
     add_builtins()
+
+    show_source_in_ipython_tracebacks(ipython.InteractiveTB)
 
     magic_state = api.get_state()
     api.setup(state=magic_state, **coconut_kernel_kwargs)
