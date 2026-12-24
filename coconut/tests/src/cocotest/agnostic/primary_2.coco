@@ -1764,6 +1764,101 @@ def data_comparisons_test() -> bool:
     return True
 
 
+def shared_laziness_test() -> bool:
+    """Test that lazy lists, chains, and what goes through them evaluate each item once, in order, and only when it's needed."""
+    from copy import copy
+    evaluated: list = []
+    def noted(x):
+        evaluated.append(x)
+        return x
+    def take_evaluated():
+        got = evaluated[:]
+        evaluated[:] = []
+        return got
+    def failing(x):
+        noted(x)
+        raise ValueError("failed")
+
+    lazy_makers: list[Any] = [
+        -> (| noted(1), noted(2), noted(3) |),
+        -> (| noted(1) |) :: (| noted(2), noted(3) |),
+        -> (| noted(x) for x in (1, 2, 3) |),
+        -> [noted(1)] :: (noted(x) for x in [2, 3]),
+        -> reiterable(noted(x) for x in [1, 2, 3]),
+        -> flatten((| noted(x) |) for x in [1, 2, 3]),
+    ]
+    for make_lazy in lazy_makers:
+        lazy: Any = make_lazy()
+        first_iter, second_iter = iter(lazy), iter(lazy)
+        assert take_evaluated() == []
+        assert next(first_iter) == 1
+        assert take_evaluated() == [1]
+        if lazy `isinstance` reiterable:
+            assert next(second_iter) == 1 and next(second_iter) == 2
+            assert take_evaluated() == [2]
+            assert list(first_iter) == [2, 3] and list(second_iter) == [3]
+            assert take_evaluated() == [3]
+            assert list(lazy) == [1, 2, 3] == list(copy(lazy)) and copy(lazy) is lazy
+            assert lazy$[1] == 2 == lazy[1] and list(lazy$[1:]) == [2, 3] == list(lazy$[1:]) == list(lazy$[-2:])
+            assert list(reversed(lazy)) == [3, 2, 1] and list(cycle(lazy)$[:5]) == [1, 2, 3, 1, 2]
+            assert take_evaluated() == []
+            assert_raises(-> len(lazy), TypeError, err_has="has no len()")
+            assert reiterable(lazy) is lazy and lazy and lazy in [lazy]
+        else:
+            assert list(first_iter) == [2, 3]
+            assert take_evaluated() == [2, 3]
+    lazy_nums: Any = (| noted(1), noted(2), noted(3), noted(4) |)
+    rest = lazy_nums$[1:]
+    assert take_evaluated() == []
+    assert rest$[0] == 2
+    assert take_evaluated() == [1, 2]
+    assert rest$[1:]$[:1] |> list == [3] and list(rest) == [2, 3, 4] == list(rest)
+    assert take_evaluated() == [3, 4]
+
+    # an item that raises an error only raises it when it's reached
+    failing_nums: Any = (| noted(1), failing(2), noted(3) |)
+    failing_iter = iter(failing_nums)
+    assert next(failing_iter) == 1
+    assert_raises(-> next(failing_iter), ValueError, err_has="failed")
+    assert failing_nums$[0] == 1
+    assert take_evaluated() == [1, 2]
+
+    # subclasses are still made as they say they should be
+    class NotesMaking:
+        made_from: Any = None
+        def __new__(cls, *args):
+            self = super().__new__(cls, *args)
+            self.made_from = args[0]
+            return self
+    class NotingReiterable(NotesMaking, reiterable)
+    class NotingFlatten(NotesMaking, flatten)
+    class SubReiterable(reiterable)
+    class SubFlatten(flatten)
+    for coll_type in (NotingReiterable, NotingFlatten, SubReiterable, SubFlatten):
+        items = ((x,) for x in [1, 2])
+        made: Any = coll_type(items)
+        assert type(made) is coll_type and made.iter is items
+        if made `isinstance` NotesMaking:
+            assert made.made_from is items
+        assert list(made) == ([1, 2] if made `isinstance` flatten else [(1,), (2,)])
+    nested: Any = [[[1]], [[2], [[3]]]]
+    assert flatten(nested) |> list == [[1], [2], [[3]]] == flatten(nested, levels=True) |> list
+    assert flatten(nested, 2) |> list == [1, 2, [3]] and flatten(nested, None) |> list == [1, 2, 3]
+
+    # collections are their own reiterables, and changes to them are seen
+    nums = [1, 2]
+    colls: list[Any] = [nums, (1, 2), ComparedPair(1, 2), ComparedOddly(1, 2)]
+    for coll in colls:
+        assert reiterable(coll) is coll
+        assert all(tee_coll is coll for tee_coll in tee(coll, 3))
+        assert copy(cycle(coll)).iter is coll
+    cycled = cycle(nums)
+    assert cycled$[2] == 1
+    nums.append(3)
+    assert cycled$[2] == 3 and cycled$[:4] |> list == [1, 2, 3, 1]
+    return True
+
+
 def trailing_comma_params_test() -> bool:
     """Test that parameters can end in a comma after *args and **kwargs, which Python only allows on 3.6+."""
     def args_fn(x, *args,) = (x, args)
@@ -5360,5 +5455,6 @@ line""", g=-1 if x) = (a, b, c, d, e, f, g)
     assert single_updates_test()
     assert partial_attrs_test()
     assert data_comparisons_test()
+    assert shared_laziness_test()
 
     return True
