@@ -1314,6 +1314,79 @@ def test_completion_while_typing(client, project):
     assert fmap and "Coconut" in fmap[0]["documentation"]["value"]
 
 
+ATTRIBUTE_COMPLETION = textwrap.dedent('''\
+    import io
+    data Point(x: int, y: int = 0):
+        def total(self) -> int = self.¦x + self.y
+        @property
+        def shifted(self) = self |> .¦total()
+    union Shape:
+        data Circle(radius: float)
+        data Dot
+        with:
+            def area(self) = self.¦radius
+            def doubled(self) = match self:
+                case Circle() as c = c.¦radius * 2
+                case Dot() = 0
+    class Failed(Exception):
+        def __init__(self, code: int):
+            self.code = code
+    def by_x(points: Point[], name: str) = points |> map$(.¦x) |> list |> name.¦join
+    def show(named) = [f"{name} {point.¦x}" for name, point in named]
+    def next_x(point: Point) = result where:
+        result = point.¦x + 1
+    def load():
+        try:
+            open("f")
+        except* Failed as group:
+            print(group.¦exceptions)
+        try:
+            open("f")
+        except Failed as err:
+            print(err.¦code)
+    move = p => p |> (.¦x += 1)
+    after = Point(1).¦y; before = "a.¦b" + io.¦StringIO("")  # a comment.¦b
+''')
+
+
+def test_attribute_completion(client, project):
+    # what's after a dot, once there's nothing there yet, wherever in a statement that is
+    uri = client.open(os.path.join(project, "attributes.coco"), ATTRIBUTE_COMPLETION.replace("¦", ""))
+    client.diagnostics(uri)
+    expected = [
+        # (what completion gives, and what it doesn't)
+        ({"x", "y", "total", "shifted"}, {"radius", "print"}),
+        ({"x", "y", "total", "shifted"}, {"radius", "print"}),
+        ({"radius", "area"}, {"x"}),
+        ({"radius", "area"}, {"x"}),
+        ({"x", "radius"}, {"print"}),  # (it isn't known what this is an attribute of)
+        ({"join", "upper"}, {"x"}),
+        ({"x", "radius"}, {"print"}),  # (nor for this one)
+        ({"x", "total"}, {"radius"}),
+        ({"exceptions", "split"}, {"code"}),
+        ({"code", "args"}, {"exceptions"}),
+        ({"x", "radius"}, {"print"}),
+        ({"x", "total"}, {"radius"}),
+        (set(), {"b", "x"}),
+        ({"StringIO"}, {"x"}),
+        (set(), {"b", "x"}),
+    ]
+    places = list(re.finditer(r"¦\w+", ATTRIBUTE_COMPLETION))
+    assert len(places) == len(expected)
+    for version, (place, (included, excluded)) in enumerate(zip(places, expected), 2):
+        before = ATTRIBUTE_COMPLETION[:place.start()].replace("¦", "")
+        client.change(uri, before + ATTRIBUTE_COMPLETION[place.end():].replace("¦", ""), version)
+        line, character = before.count("\n"), len(before) - before.rfind("\n") - 1
+        result = client.request("textDocument/completion", {"textDocument": td(uri), "position": {"line": line, "character": character}})
+        labels = [item["label"] for item in result["items"]]
+        assert included <= set(labels) and not excluded & set(labels) and len(set(labels)) == len(labels), (before.split("\n")[-1], labels)
+    # (including attributes of what's in the files that it imports from)
+    text = "from main import Point\nmove = (.x"
+    client.change(uri, text, len(places) + 2)
+    result = client.request("textDocument/completion", {"textDocument": td(uri), "position": {"line": 1, "character": 10}})
+    assert [item["label"] for item in result["items"]] == ["x"]
+
+
 def test_signature_help(client, main_uri, project):
     path = os.path.join(project, "sig.coco")
     text = "def add(a, b) = a + b\nadd(1, "

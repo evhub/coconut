@@ -32,7 +32,17 @@ from collections import OrderedDict
 
 from coconut.constants import base_stub_dir, installed_stub_dir
 from coconut.lsp import docs
-from coconut.lsp.resolve import External, Files, Found, Instance, Resolver, external_name, last_name, likely_attributes
+from coconut.lsp.resolve import (
+    External,
+    Files,
+    Found,
+    Instance,
+    Resolver,
+    external_name,
+    is_property,
+    last_name,
+    likely_attributes,
+)
 from coconut.lsp.scopes import ATTR, BIND, CLASS_KINDS, DEF, FIELD, KEYWORD_ARG, PARAM, REF, TYPE, TYPE_PARAM, UNION, VARIABLE
 from coconut.lsp.sourcemap import (
     LineDiff,
@@ -59,6 +69,10 @@ COMPLETION_KINDS = {
 }
 KIND_SNIPPET = 15
 KIND_KEYWORD = 14
+KIND_METHOD = 2
+KIND_FIELD = 5
+KIND_CLASS = 7
+KIND_PROPERTY = 10
 
 # a dotted expression immediately before the cursor, e.g. "os.path.jo" or "self."
 DOTTED_EXPR_RE = re.compile(r"((?:[A-Za-z_]\w*\s*\.\s*)*[A-Za-z_]?\w*)$")
@@ -385,8 +399,8 @@ class Analyzer(object):
         # never compiled successfully: treat the Coconut source as (error-recovered) Python
         return self.script(self.text), line + 1, col, None
 
-    def resolver(self, cancelled=None):
-        resolver = Resolver(self.files, self.workspace_roots, self.package_dirs(), coconut_stub_file(), cancelled=cancelled)
+    def resolver(self, cancelled=None, files=None):
+        resolver = Resolver(files or self.files, self.workspace_roots, self.package_dirs(), coconut_stub_file(), cancelled=cancelled)
         resolver.find_external = lambda external: bool(self.external_locations(external))
         resolver.has_parameter = lambda external, name: bool(self.external_parameters(external, name))
         return resolver
@@ -689,10 +703,59 @@ class Analyzer(object):
             pass
         return "```coconut\n" + text + "\n```\n\npattern-matching function" + ("\n\n" + doc if doc else "")
 
+    def attribute_completions(self, line, col):
+        """The attributes that the name before the cursor could be, going by the source, as (whether there's a dot before it, the ones
+        that what's before the dot has, the ones to suggest if it isn't known what that is), with both as name -> CompletionItemKind."""
+        text = self.line(line)
+        start = re.search(r"\w*$", text[:col]).start()
+        if not re.search(r"(?<!\.)\.\s*$", text[:start]):
+            return False, {}, {}
+        end = col + re.match(r"\w*", text[col:]).end()
+        # (there might not be a name there yet)
+        lines = list(self.lines)
+        lines[line] = text[:start] + "_coconut_name" + text[end:]
+        files = self.files.with_text(self.path, "\n".join(lines))
+        scopes = files.get(self.path)
+        use = scopes.use_at(line, start)
+        if use is None or use.kind != ATTR:
+            return True, {}, {}
+
+        def kinds(bindings):
+            return dict(
+                (name, KIND_CLASS if binding.kind in CLASS_KINDS else KIND_FIELD if binding.kind != DEF
+                    else KIND_PROPERTY if any(is_property(decorator) for decorator in binding.decorators) else KIND_METHOD)
+                for name, binding in bindings
+            )
+
+        resolver = self.resolver(files=files)
+        # (most attributes are of something in the same file, or one that it imports from)
+        nearby = [scopes] + [files.get(path) for path in resolver.imported_files(self.path)]
+        guesses = kinds((name, bindings[0]) for other in reversed(nearby) for name, bindings in other.members().items())
+        if use.info is None:
+            # (an implicit partial like (.name))
+            return True, guesses, {}
+        found, externals = resolver.attributes(resolver.infer(use.info, self.path, use.scope, use.suite))
+        known = dict(pair for external in externals for pair in self.external_attributes(external))
+        known.update(kinds(found.items()))
+        return True, known, guesses
+
+    def external_attributes(self, external):
+        """Use jedi to find the attributes of something that isn't in the workspace, as pairs of a name and an LSP CompletionItemKind."""
+        if jedi is None:
+            return []
+        with ANALYSIS_LOCK:
+            try:
+                completions = jedi.Script(external.setup + "\n" + external.expr + ".", project=self.project()).complete()
+                return [(c.name, KIND_METHOD if c.type == "function" else COMPLETION_KINDS.get(c.type, KIND_FIELD)) for c in completions]
+            except Exception:
+                return []
+
     def completions(self, line, col):
         """Returns a list of LSP CompletionItems."""
         text = self.line(line)[:col]
-        if is_comment_or_string_position(text, len(text)):
+        is_attribute, known, guesses = self.attribute_completions(line, col)
+        in_string = is_comment_or_string_position(text, len(text))
+        if in_string and not (known or guesses):
             return []
         import_m = IMPORT_LINE_RE.match(text)
         if import_m:
@@ -700,13 +763,22 @@ class Analyzer(object):
         else:
             expr = trailing_expression(text)
             # don't complete right after a number (e.g. "1.")
-            if re.match(r"^[\d.]+$", expr) or (expr == "" and re.search(r"(?<!\.)\.$", text)):
+            if re.match(r"^[\d.]+$", expr):
                 return []
         prefix_m = re.search(r"\w*$", text)
         prefix = prefix_m.group(0) if prefix_m else ""
         items = []
         seen = set()
-        if jedi is not None:
+
+        def add_attributes(kinds):
+            for name, kind in kinds.items():
+                if name.lower().startswith(prefix.lower()) and not name.startswith("_coconut"):
+                    seen.add(name)
+                    items.append({"label": name, "kind": kind, "sortText": ("z" if name.startswith("_") else "a") + name.lower()})
+
+        add_attributes(known)
+        # (jedi doesn't know about what's in f-strings, or that what's after the dot in (.name) is an attribute)
+        if jedi is not None and not in_string and not (is_attribute and "." not in expr):
             try:
                 if self.good is not None:
                     code, ins, indent = self.splice(line, expr)
@@ -735,7 +807,9 @@ class Analyzer(object):
                     item["detail"] = "Coconut built-in"
                     item["documentation"] = {"kind": "markdown", "value": docs.format_entry(entry, include_example=False, max_chars=600)}
                 items.append(item)
-        if "." not in expr and not import_m:
+        if is_attribute and not known and not items:
+            add_attributes(guesses)
+        if "." not in expr and not import_m and not is_attribute:
             for kw in docs.COCONUT_KEYWORDS + ("match def", "case def", "addpattern def", "copyclosure def", "recursive def"):
                 if kw.startswith(prefix) and kw not in seen:
                     seen.add(kw)

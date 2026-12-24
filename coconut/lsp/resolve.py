@@ -24,6 +24,7 @@ from __future__ import print_function, absolute_import, unicode_literals, divisi
 
 from coconut.root import *  # NOQA
 
+import copy
 import importlib.machinery
 import os
 import re
@@ -237,6 +238,14 @@ class Files(object):
         while len(self.scopes) > MAX_CACHED_FILES:
             self.scopes.popitem(last=False)
         return cached[1]
+
+    def with_text(self, path, text):
+        """The same files, but with the file at path having the given text."""
+        files = copy.copy(self)
+        files.open_texts = dict(self.open_texts)
+        files.open_texts[self.key(path)] = text
+        files.scopes = OrderedDict(self.scopes)
+        return files
 
     def aliases_in(self, path):
         """The pairs of names in a file that have an as between them."""
@@ -548,7 +557,12 @@ class Resolver(object):
         if not results:
             results = self.starred(path, scope, name)
         if not results and builtins and self.builtins_path is not None:
-            results = [found for found in self.exported(self.builtins_path, name) if isinstance(found, Found) and found.path == self.builtins_path]
+            results = [
+                found for found in self.exported(self.builtins_path, name)
+                if isinstance(found, Found) and found.path == self.builtins_path
+                # (what the stub has in an if is only for Python versions that don't have it themselves, such as str for Python 2)
+                and not (name in _python_builtins and found.binding is not None and found.binding.suite is not found.binding.scope.suite)
+            ]
         return results
 
     def starred(self, path, scope, name):
@@ -648,6 +662,24 @@ class Resolver(object):
                 return [external_module("os.path")]
             return [External(value.setup, value.expr + "." + name)]
         return []
+
+    def attributes(self, values):
+        """The attributes that values have, as name -> Binding, and the Externals that they also have the attributes of."""
+        found, externals = OrderedDict(), []
+        for value in values:
+            if isinstance(value, (Class, Instance)):
+                for base in [value] + self.superclasses(value):
+                    if isinstance(base, External):
+                        externals.append(External(base.setup, base.expr + "()") if isinstance(value, Instance) else base)
+                    else:
+                        # (a union's variants usually have the fields that its methods use)
+                        variants = [binding for binding in self.files.get(base.path).classes if base is value and base.binding in binding.bases]
+                        for binding in [base.binding] + variants:
+                            for name, bindings in binding.inner.bindings.items():
+                                found.setdefault(name.lstrip("."), bindings[0])
+            elif isinstance(value, External):
+                externals.append(value)
+        return found, externals
 
     def class_member(self, value, name, seen=None):
         """Find an attribute of a class, or an instance of one, as pairs of a Found or External and the types of the type

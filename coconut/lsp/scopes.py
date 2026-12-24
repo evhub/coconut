@@ -745,7 +745,8 @@ class FileScopes(object):
         if end is None:
             end = len(items)
         header = items[1:end]
-        if header and header[0].is_op("*"):
+        is_star = bool(header) and header[0].is_op("*")
+        if is_star:
             header = header[1:]
         outer_suite = self.suite
         self.suite = Suite(outer_suite, group)
@@ -756,7 +757,8 @@ class FileScopes(object):
             self.expr(header[:as_index], scope)
             if as_index + 1 < len(header) and header[as_index + 1].kind == NAME:
                 binding = self.bind(header[as_index + 1], bind)
-                binding.pattern_class = (header[:as_index], scope)
+                group_class = [Token(NAME, "ExceptionGroup", binding.line, binding.col)]
+                binding.pattern_class = (group_class if is_star else header[:as_index], scope)
             self.expr(header[as_index + 3:], scope)
         if items[end + 1:]:
             self.statement(items[end + 1:], children, scope, bind)
