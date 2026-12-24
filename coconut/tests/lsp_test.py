@@ -700,7 +700,8 @@ def test_coconut_lsp_flags_set_defaults(project):
         # and so are all of the errors that --strict would give, wherever they are
         assert [d["severity"] for d in diags] == [2] * 4, diags
         old_lambda, = [d for d in diags if "Python-style lambda" in d["message"]]
-        assert old_lambda["range"] == rng(6, 4, 6, 13), diags
+        assert old_lambda["range"] == rng(6, 4, 6, 11), diags
+        assert old_lambda["data"]["fix"]["newText"] == "() =>", diags
         u_string, = [d for d in diags if "unicode string" in d["message"]]
         assert u_string["range"]["start"]["line"] == 7 and u_string["data"]["fix"]["title"] == "Remove 'u'", diags
         # (even with a syntax error after them)

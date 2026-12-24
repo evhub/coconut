@@ -2429,8 +2429,29 @@ line 6''')
     assert_raises(-> parse_with_state("u''"), CoconutStyleError)
     assert_raises(-> parse_with_state("def f(x):\\\n pass"), CoconutStyleError)
     # unparenthesized ?? next to a lower-precedence operator groups differently in Coconut v4 (PEP 824)
-    for v4_ambiguous in ("a ?? b == c", "not a ?? b", "x or y ?? 2", "a ?? b and c", "a ?? b |> f", "x |> f ?? g", "a ?? b ..> f"):
-        assert_raises(-> parse_with_state(v4_ambiguous), CoconutStyleError, err_has="will group differently in Coconut v4")
+    for v4_ambiguous, unparenthesized in (
+        ("a ?? b == c", "a ?? b"),
+        ("not a ?? b", "a ?? b"),
+        ("x or y ?? 2", "y ?? 2"),
+        ("a ?? b and c", "a ?? b"),
+        ("a ?? b |> f", "a ?? b"),
+        ("x |> f ?? g", "f ?? g"),
+        ("a ?? b ..> f", "a ?? b"),
+        ("(. == a ?? b)", "a ?? b"),
+        ("(a ?? b |> .)", "a ?? b"),
+        ("(. and a ?? b)", "a ?? b"),
+    ):
+        parenthesized = "(" + unparenthesized + ")"
+        try:
+            parse_with_state(v4_ambiguous)
+        except CoconutStyleError as err:
+            assert "will group differently in Coconut v4" in str(err), (v4_ambiguous, str(err))
+            # (which parentheses fix, without changing what the code means now, so the formatter adds them)
+            assert err.suggestion == (unparenthesized, parenthesized) and err.keeps_meaning, (v4_ambiguous, err.suggestion)
+            assert parse_with_state(v4_ambiguous.replace(unparenthesized, parenthesized)), v4_ambiguous
+        else:
+            assert False, v4_ambiguous
+    assert parse_with_state("(. ?? a ?? b)")
     # cases after a case that always matches can never run (which Python makes a syntax error)
     assert_raises(-> parse_with_state("match x:\n    case _:\n        pass\n    case 1:\n        pass"), CoconutStyleError, err_has="irrefutable pattern makes the remaining cases unreachable")
     assert_raises(-> parse_with_state("y = match x:\n    case z = 1\n    case _ = 2"), CoconutStyleError, err_has="irrefutable pattern makes the remaining cases unreachable")
@@ -3406,6 +3427,8 @@ found undefined name 'न\u094dx' (use explicit '\\न\u094dx' syntax to bypass)
     assert parse("class A:\n    @property\n    def x(self) = 1\n    @x.setter\n    def x(self, v) = None\nprint(A)\n")
     assert parse("def f(x) = x\ndef g(x):\n    def f(y) = y\n    return f(x)\nprint(f, g)\n")
     assert parse("operator <+>\nmatch def (x) <+> (0) = x\naddpattern def (x) <+> (y) = y\nprint((<+>))\n")
+    #  (which is shown as it was written, even without spaces around it)
+    assert "match def x<+>(0) = x" in parse("operator <+>\nmatch def x<+>(0) = x\n")
     assert parse("def f(0) = 1\n@addpattern(f)\ndef f(n) = n\nprint(f)\n")
     # (but a later def can't replace one, nor can a class, data type, or type alias come after one)
     pure_redef_msg = "(all variable reassignment is prohibited in --pure mode, so a later definition of a name can only add to it, with 'addpattern def', '@overload', or a property's '.setter', '.getter', or '.deleter'"
@@ -10959,6 +10982,11 @@ def test_formatter() -> bool:
         ("x = f{}\ny = f{1}\n", "x = fs{}\ny = f{1}\n"),
         ("f(a, ... = x)\n", "f(a, x=)\n"),
         ("match [=x, 1] in y: pass\n", "match [==x, 1] in y: pass\n"),
+        ("match a, =b = c\nmatch =d in e: pass\nx, = y\nmatch = z\n", "match a, ==b = c\nmatch ==d in e: pass\nx, = y\nmatch = z\n"),
+        (
+            "y = match x:\n    case =a: 1\n    case b, =c = match b:\n        case f(d=1): 2\n        case _ = 3\n    else: 4\n",
+            "y = match x:\n    case ==a = 1\n    case b, ==c = match b:\n        case f(d=1) = 2\n        case _ = 3\n    case _ = 4\n",
+        ),
         ("def f[T <= int, U: str, V: (int, str)](x: T) = x\n", "def f[T <: int, U <: str, V: (int, str)](x: T) = x\n"),
         ("case x:\n    match 1:\n        y = 1\nelse:\n    y = 3\n", "match x:\n    case 1:\n        y = 1\nelse:\n    y = 3\n"),
         ("match a:\n    case 1:\n        match b:\n            case 2:\n                pass\n", "match a:\n    case 1:\n        match b:\n            case 2:\n                pass\n"),
@@ -10993,6 +11021,51 @@ def test_formatter() -> bool:
         ("case data E:\n    case A()\n    case data F:\n        case B()\n        y = 1\n", "union E:\n    data A()\n    with:\n        union F:\n            data B()\n            with:\n                y = 1\n"),
         #  (but not in a # fmt: off region)
         ("# fmt: off\ncase data E:\n    case A()\n    x  =  1\n# fmt: on\n", "# fmt: off\ncase data E:\n    case A()\n    x  =  1\n# fmt: on\n"),
+        # (code that Coconut warns about is rewritten when there's a clearer way to write it that it couldn't be a mistake for)
+        #  (?? next to an operator that it'll bind less tightly than in v4 gets parentheses)
+        ("x = d ?? 1 == 1\n", "x = (d ?? 1) == 1\n"),
+        ("x = a ?? b |> f |> g ?? h\n", "x = (\n    (a ?? b)\n    |> f\n    |> (g ?? h)\n)\n"),
+        ("if not a ?? b and (. == a ?? 1)(c): pass\n", "if not (a ?? b) and (. == (a ?? 1))(c): pass\n"),
+        ("x = [(a ??\n  (b ?? c in d)), 2] < y\n", "x = [(a ??\n  ((b ?? c) in d)), 2] < y\n"),
+        ("x = a ?? b + 1 if a ?? b else (a ?? b) == 1\nx ??= a ?? b\n", "x = a ?? b + 1 if a ?? b else (a ?? b) == 1\nx ??= a ?? b\n"),
+        ("x = a ?? 1 == 1  # NOQA\ny = f'{a ?? 1 == 1}'\n", "x = a ?? 1 == 1  # NOQA\ny = f'{a ?? 1 == 1}'\n"),
+        #  (lambdas)
+        ("f = lambda x:x\ng = lambda: lambda x, *a, y=[1][0:1], **kw: y\n", "f = x => x\ng = () => (x, *a, y=[1][0:1], **kw) => y\n"),
+        ("f(key=lambda x, # a\n    y=lambda: 1: y, *z)\n", "f(key=(x,  # a\n    y=() => 1) => y, *z)\n"),
+        #  (backslash continuations)
+        ("x = a and \\\n    b(1, \\\n      2)  # c\n", "x = (\n    a and\n    b(1,\n      2)\n)  # c\n"),
+        ("x = \\\n    a\nassert x, \\\n    'y'\n", "x = a\nassert x, 'y'\n"),
+        ("def f(x):\n    if x \\\n            |> g:\n        return x, \\\n            y\n", "def f(x):\n    if (\n        x\n        |> g\n    ):\n        return (\n            x,\n            y\n        )\n"),
+        ("with a as b, \\\n  c as d:\n  pass\nfrom a import b, \\\n  c\ndef f(x) = \\\n  x + \\\n  1\n", "with (\n    a as b,\n    c as d\n):\n    pass\nfrom a import (\n    b,\n    c\n)\ndef f(x) = (\n    x +\n    1\n)\n"),
+        ("x = xs \\\n    .f() \\\n    |> g \\\n    |> h\n", "x = (\n    xs\n    .f()\n    |> g\n    |> h\n)\n"),
+        #   (but not where there's nothing to put parentheses around, or where it could change what a warning is about)
+        ("import a, \\\n    b\nx = f \\\n    y\nx = a + \\\n    b  # NOQA\n", "import a, \\\n    b\nx = f \\\n    y\nx = a + \\\n    b  # NOQA\n"),
+        #  (what Coconut does automatically)
+        ('"""Doc."""\n\nfrom __future__ import division\nfrom __future__ import (\n  print_function,\n)\n\nimport os\n', '"""Doc."""\n\nimport os\n'),
+        ("#!/usr/bin/env python\nfrom __future__ import division\nimport os\n", "#!/usr/bin/env python\nimport os\n"),
+        ("# a\nfrom __future__ import division\nfrom __future__ import print_function  # b\nfrom __future__ import annotations\n", "# a\nfrom __future__ import division\nfrom __future__ import print_function  # b\nfrom __future__ import annotations\n"),
+        ("class A(object):\n    x = u'a' + U\"b\";\nx = 1 ;  # c\ny\n", "class A:\n    x = 'a' + \"b\"\n\n\nx = 1  # c\ny\n"),
+        ("from __future__ import division;\nx = a + \\\n  b ?? 1 == 2;\ny = 1\n", "x = (\n    (a +\n      b ?? 1) == 2\n)\ny = 1\n"),
+        ("x = 1; y = a + \\\n  b ?? 1 == 2\n", "x = 1; y = (a +\n  b ?? 1) == 2\n"),
+        ("object = 1\nclass A(object): pass\nclass B(object, C): pass\nx;\n", "object = 1\nclass A(object): pass\nclass B(object, C): pass\nx;\n"),
+        #  (dotted names in patterns)
+        ("match x:\n    case a.b | [a.c, A(d=a.d)]: pass\n", "match x:\n    case ==a.b | [==a.c, A(d=a.d)]: pass\n"),
+        #  (invalid escape sequences, if there are no valid ones)
+        ("x = '\\d+' + u\"\\.\" + '\\d\\n'\ny = '\\d'  # NOQA\n", "x = r'\\d+' + r\"\\.\" + '\\d\\n'\ny = '\\d'  # NOQA\n"),
+        #  (messages split at spaces or newlines, unless there could be a missing comma)
+        ("f('a ' # b\n  'c',\n  x='d\\n'\n    f' {e}'\n    ' f')\n", "f('a '  # b\n  + 'c',\n  x='d\\n'\n    + f' {e}'\n    + ' f')\n"),
+        ("f('a '\n  'b', 'c', x='d'\n  'e', y='f ' 'g')\n", "f('a '\n  'b', 'c', x='d'\n  'e', y='f ' 'g')\n"),
+        ("f('a '\n  'b')  # NOQA\n", "f('a '\n  'b')  # NOQA\n"),
+        ("def f():\n    ('a '\n     'b')\n", "def f():\n    ('a '\n     'b')\n"),
+        #  (old names of built-ins, unless the new name is something else)
+        ("of(f, 1) |> parallel_map$(f)\n", "call(f, 1) |> process_map$(f)\n"),
+        ("call = 1\nof(f, 1)\n", "call = 1\nof(f, 1)\n"),
+        #  (but not where the warning is probably about a mistake)
+        ("(.%2==0)\n", "(. % 2 == 0)\n"),
+        ("x = f . g\ny = xs ++ ys\nz = x <- y\nw = a.b . c\n", "x = f . g\ny = xs ++ ys\nz = x <- y\nw = a.b.c\n"),
+        ("x = f'a'\ny = [def (x) => x, y]\nz = x is 1\n", "x = f'a'\ny = [def (x) => x, y]\nz = x is 1\n"),
+        #  (nor in # fmt: off regions)
+        ("x=lambda x: x  # fmt: skip\ny=lambda x: x\n", "x=lambda x: x  # fmt: skip\ny = x => x\n"),
         # (unions are formatted like the classes and data types in them)
         ("union Tree[ T ]:\n  data Leaf(x:T)\n  class Empty\n  with:\n   def f(self)=1\nz=1\n", "union Tree[T]:\n    data Leaf(x: T)\n    class Empty\n    with:\n        def f(self) = 1\n\n\nz = 1\n"),
     ):
@@ -11074,6 +11147,7 @@ def test_formatter() -> bool:
         ("x = [\n    first_item, call(argument_one, argument_two),\n]\n", "x = [\n    first_item,\n    call(argument_one, argument_two),\n]\n"),
         ("xs = some_function(\n    first_argument_value + second_argument_value\n)\n", "xs = some_function(\n    first_argument_value\n    + second_argument_value\n)\n"),
         ("y = f(\n    first_argument_value, second_argument_val  # x\n)\n", "y = f(\n    first_argument_value,\n    second_argument_val,  # x\n)\n"),
+        ("x = [\n    'first,  # not a comment', 'second_item',\n]\n", "x = [\n    'first,  # not a comment',\n    'second_item',\n]\n"),
         # (the items of a tuple type and the rows of an array each go on their own line)
         ("def f(x: List[int], y: str) -> (int; str) = x\n", "def f(\n    x: List[int],\n    y: str,\n) -> (int; str) = x\n"),
         ("def f(x) -> (List[int]; Dict[str, int]) = x\n", "def f(\n    x,\n) -> (List[int]; Dict[str, int]) = x\n"),
@@ -11206,8 +11280,8 @@ def f(first_arg, x):
             "operator .&.  # and\ndef (x: int) .&. (y: int = 1) -> int = x & y\nz = a .&. b .&. c\nf = (.&.)\ng = (. .&. 1), (1 .&. .)\n(.&.) = f\ns = f'{a.&.b}' .&. '.&.'\n",
         ),
         (
-            "operator <$>\nmatch def ([x,y])<$>((z,w))=x\naddpattern def (x)<$>(y)=x  # type: ignore\nmatch x<$>y in v:\n  pass\n",
-            "operator <$>\nmatch def ([x, y]) <$> ((z, w)) = x\naddpattern def (x) <$> (y) = x  # type: ignore\nmatch x <$> y in v:\n    pass\n",
+            "operator <$>\nmatch def ([x,y])<$>((z,w))=x\nmatch def x<$>(1)=x\naddpattern def (x)<$>(y)=x  # type: ignore\nmatch x<$>y in v:\n  pass\n",
+            "operator <$>\nmatch def ([x, y]) <$> ((z, w)) = x\nmatch def x <$> (1) = x\naddpattern def (x) <$> (y) = x  # type: ignore\nmatch x <$> y in v:\n    pass\n",
         ),
         #  (operators that are called on one operand, or none, keep their spacing)
         ("operator !\nx = ! 1  !  2\ny = 0 !\nz = ( ! )\nw = f( ! , !x , x! )\ndef !x = x\n", "operator !\nx = ! 1 ! 2\ny = 0 !\nz = (!)\nw = f(!, !x, x!)\ndef !x = x\n"),
