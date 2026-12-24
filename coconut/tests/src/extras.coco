@@ -8545,6 +8545,17 @@ def test_newer_syntax_targets() -> bool:
         "operator \u2297\noperator \u03c0\n1 \u2297 (2 \u03c0 3)",
     ):
         assert parse(code)
+
+    # raw strings that Python 2 needs to be written differently are still shown as they were written in errors
+    assert parse(r'x = r"\users"', "lenient") == r'x = "\\users"'
+    assert_raises(-> parse(r'x = [r"\users", (y := 1)]'), CoconutTargetError, err_has=r"""
+  x = [r"\users", (y := 1)]
+                   ^~""")
+
+    # only tuples with starred items of their own need parentheses below 3.9
+    setup(line_numbers=False, target="3.8")
+    assert parse("x += f(a, *b), 2 * 3", "lenient") == "x += f(a, *b), 2 * 3"
+    assert parse("x += b, *a", "lenient") == "x += (b, *a)"
     return True
 
 
