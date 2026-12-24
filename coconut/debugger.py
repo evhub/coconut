@@ -1707,6 +1707,7 @@ class Target(object):
 
     def compile(self, path):
         """Compile the given Coconut source file or directory the same way that coconut-run does, and get the path to the file to run."""
+        from coconut.command import util
         from coconut.command.command import Command
         from coconut.command.util import proc_run_args
         from coconut.constants import default_use_cache_dir, coconut_cache_dir, fixpath
@@ -1722,6 +1723,8 @@ class Target(object):
             Command().cmd_to_run(args + [path], use_dest=dest, interact=False)
             path = main_path
         compiled_path, = Command().cmd_to_run(args + [path], use_dest=dest, interact=False)
+        # (for any processes that the program starts)
+        util.running_path = compiled_path
         return compiled_path
 
     def find_module(self):

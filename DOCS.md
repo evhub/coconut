@@ -7104,6 +7104,8 @@ Automatic compilation always compiles with `--target sys --line-numbers --keep-l
 
 If Coconut can't write to the directory that the source is in (e.g. since it's installed somewhere that's read-only), it will put the compiled Python in your own cache directory instead: `~/.cache/coconut/compiled` (or `$XDG_CACHE_HOME/coconut/compiled`) on Linux, `~/Library/Caches/coconut/compiled` on macOS, and `%LOCALAPPDATA%\coconut\compiled` on Windows. `__file__` is still the path next to the source. You can delete that directory at any time. Since Python runs the code in it, Coconut makes sure that only you can write to it, and for the same reason Coconut also uses it for code in a directory where anyone can create files, such as `/tmp`, if there's already a `__coconut_cache__` there that somebody else could have written to.
 
+Processes that `multiprocessing` starts, with any start method, also use automatic compilation (with the same compilation options) if the process that starts them does.
+
 Automatic compilation is always available in the Coconut interpreter or when using [`coconut-run`](#coconut-scripts). When using auto compilation through the Coconut interpreter, any compilation options passed in will also be used for auto compilation. Additionally, the interpreter always allows importing from the current working directory, letting you easily compile and play around with a `.coco` file simply by running the Coconut interpreter and importing it.
 
 If using the Coconut interpreter, a `reload` built-in is always provided to easily reload (and thus recompile) imported modules.

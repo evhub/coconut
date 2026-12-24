@@ -9553,6 +9553,65 @@ print(sorted(name for _, name, _ in pkgutil.iter_modules(stale_pkg.__path__)))
                 names = ["in_place"]
                 assert try_import()[0] == "in_place"
 
+    if sys.version_info >= (3, 4):
+        def test_run_multiprocessing(self):
+            # processes that are started without forking run the program's main module again, which has to work for Coconut files too
+            program = """
+import multiprocessing
+import sys
+from {helper} import double
+
+data Point(x)
+
+def work(Point(x), nested, queue):
+    assert __name__ == "__mp_main__"
+    if nested:
+        sys.exit(start("spawn", Point(x), False, queue))
+    queue.put(Point(double(x)))
+
+def start(method, point, nested, queue):
+    process = multiprocessing.get_context(method).Process(target=work, args=(point, nested, queue))
+    process.start()
+    process.join()
+    return process.exitcode
+
+if __name__ == "__main__":
+    for method in multiprocessing.get_all_start_methods() |> filter$(.!="fork"):
+        for nested in False, True:
+            queue = multiprocessing.get_context(method).SimpleQueue()
+            assert start(method, Point(2), nested, queue) == 0, (method, nested)
+            assert queue.get() == Point(4)
+    print("<success>")
+"""
+            with using_temp_files({
+                "main_file.coco": program.format(helper="helper"),
+                "helper.coco": "def double(x) = x * 2\n",
+                "main_dir/__main__.coco": program.format(helper="other_helper"),
+                "main_dir/other_helper.coco": "def double(x) = x * 2\n",
+                "main_pkg/__init__.coco": "",
+                "main_pkg/main_module.coco": program.format(helper="helper"),
+                "from_python.py": (
+                    "import coconut.api, multiprocessing, sys\n"
+                    "if __name__ == '__main__':\n"
+                    "    from helper import double\n"
+                    "    process = multiprocessing.get_context('spawn').Process(target=double, args=(1,))\n"
+                    "    process.start()\n"
+                    "    process.join()\n"
+                    "    assert process.exitcode == 0\n"
+                    "    print('<success>')\n"
+                ),
+            }) as temp_dir:
+                for cmd in [
+                    ["coconut-run", "main_file.coco"],
+                    ["coconut-run", "main_dir"],
+                    ["coconut-run", "-m", "main_file"],
+                    ["coconut-run", "-m", "main_pkg.main_module"],
+                    ["coconut", "--quiet", "--run", "main_file.coco"],
+                    [sys.executable, "from_python.py"],
+                ]:
+                    stdout, stderr, retcode = call_output(cmd, cwd=temp_dir, color=False)
+                    assert retcode == 0 and "".join(stdout).strip() == "<success>", (cmd, stdout, stderr)
+
     if sys.version_info >= (3, 7):
         def test_run_argv(self):
             # as with python, sys.argv[0] is what was run

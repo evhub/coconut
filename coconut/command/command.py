@@ -123,6 +123,7 @@ from coconut.util import (
     can_use_cache_in,
     get_cache_dir,
     without_cache_dir,
+    user_cache_sources,
     write_atomically,
     first_import_time,
     native_filename,
@@ -1702,13 +1703,21 @@ class Command(object):
             env[py_str("PYTHONPATH")] = os.pathsep.join([native_filename(auto_compilation_site_dir)] + ([env["PYTHONPATH"]] if env.get("PYTHONPATH") else []))
         # if automatic compilation is on there (which it also is with --site-install), it should compile whatever else the module
         #  imports the same way, and shouldn't compile what's just been compiled again
-        env[py_str(auto_compilation_env_var)] = py_str(json.dumps({
-            "args": self.settings.get_cli_args() + (["--quiet"] if logger.quiet is True else []) + [
-                "--silence-warnings=" + regex.pattern for regex in logger.silenced_warnings
-            ],
-            "compiled_source": None if source is None else fixpath(source),
-        }))
+        env[py_str(auto_compilation_env_var)] = py_str(json.dumps(self.get_auto_compilation_info(
+            self.settings.get_cli_args(),
+            {} if source is None else {(fixpath(source), True): True},
+        )))
         self.register_exit_code(run_cmd(run_args, raise_errs=False, env=env))
+
+    @staticmethod
+    def get_auto_compilation_info(args, compiled_dirs):
+        """Get what another process needs to know (as something that JSON can have) for automatic compilation to compile with the given
+        command-line arguments there and not compile the given compiled_dirs again."""
+        return {
+            "args": args + (["--quiet"] if logger.quiet is True else []) + ["--silence-warnings=" + regex.pattern for regex in logger.silenced_warnings],
+            "compiled_dirs": [[source, in_place, dest] for (source, in_place), dest in compiled_dirs.items()],
+            "user_cache_sources": user_cache_sources,
+        }
 
     def execute_file(self, destpath):
         """Execute compiled file."""
