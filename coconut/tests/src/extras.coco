@@ -10694,6 +10694,49 @@ def test_formatter() -> bool:
         ("case data E:\n    case A()\n    case data F:\n        case B()\n        y = 1\n", "union E:\n    data A()\n    with:\n        union F:\n            data B()\n            with:\n                y = 1\n"),
         #  (but not in a # fmt: off region)
         ("# fmt: off\ncase data E:\n    case A()\n    x  =  1\n# fmt: on\n", "# fmt: off\ncase data E:\n    case A()\n    x  =  1\n# fmt: on\n"),
+        # (code that Coconut warns about is rewritten when there's a clearer way to write it that it couldn't be a mistake for)
+        #  (?? next to an operator that it'll bind less tightly than in v4 gets parentheses)
+        ("x = d ?? 1 == 1\n", "x = (d ?? 1) == 1\n"),
+        ("x = a ?? b |> f |> g ?? h\n", "x = (\n    (a ?? b)\n    |> f\n    |> (g ?? h)\n)\n"),
+        ("if not a ?? b and (. == a ?? 1)(c): pass\n", "if not (a ?? b) and (. == (a ?? 1))(c): pass\n"),
+        ("x = [(a ??\n  (b ?? c in d)), 2] < y\n", "x = [(a ??\n  ((b ?? c) in d)), 2] < y\n"),
+        ("x = a ?? b + 1 if a ?? b else (a ?? b) == 1\nx ??= a ?? b\n", "x = a ?? b + 1 if a ?? b else (a ?? b) == 1\nx ??= a ?? b\n"),
+        ("x = a ?? 1 == 1  # NOQA\ny = f'{a ?? 1 == 1}'\n", "x = a ?? 1 == 1  # NOQA\ny = f'{a ?? 1 == 1}'\n"),
+        #  (lambdas)
+        ("f = lambda x:x\ng = lambda: lambda x, *a, y=[1][0:1], **kw: y\n", "f = x => x\ng = () => (x, *a, y=[1][0:1], **kw) => y\n"),
+        ("f(key=lambda x, # a\n    y=lambda: 1: y, *z)\n", "f(key=(x,  # a\n    y=() => 1) => y, *z)\n"),
+        #  (backslash continuations)
+        ("x = a and \\\n    b(1, \\\n      2)  # c\n", "x = (\n    a and\n    b(1,\n      2)\n)  # c\n"),
+        ("x = \\\n    a\nassert x, \\\n    'y'\n", "x = a\nassert x, 'y'\n"),
+        ("def f(x):\n    if x \\\n            |> g:\n        return x, \\\n            y\n", "def f(x):\n    if (\n        x\n        |> g\n    ):\n        return (\n            x,\n            y\n        )\n"),
+        ("with a as b, \\\n  c as d:\n  pass\nfrom a import b, \\\n  c\ndef f(x) = \\\n  x + \\\n  1\n", "with (\n    a as b,\n    c as d\n):\n    pass\nfrom a import (\n    b,\n    c\n)\ndef f(x) = (\n    x +\n    1\n)\n"),
+        ("x = xs \\\n    .f() \\\n    |> g \\\n    |> h\n", "x = (\n    xs\n    .f()\n    |> g\n    |> h\n)\n"),
+        #   (but not where there's nothing to put parentheses around, or where it could change what a warning is about)
+        ("import a, \\\n    b\nx = f \\\n    y\nx = a + \\\n    b  # NOQA\n", "import a, \\\n    b\nx = f \\\n    y\nx = a + \\\n    b  # NOQA\n"),
+        #  (what Coconut does automatically)
+        ('"""Doc."""\n\nfrom __future__ import division\nfrom __future__ import (\n  print_function,\n)\n\nimport os\n', '"""Doc."""\n\nimport os\n'),
+        ("#!/usr/bin/env python\nfrom __future__ import division\nimport os\n", "#!/usr/bin/env python\nimport os\n"),
+        ("# a\nfrom __future__ import division\nfrom __future__ import print_function  # b\nfrom __future__ import annotations\n", "# a\nfrom __future__ import division\nfrom __future__ import print_function  # b\nfrom __future__ import annotations\n"),
+        ("class A(object):\n    x = u'a' + U\"b\";\nx = 1 ;  # c\ny\n", "class A:\n    x = 'a' + \"b\"\n\n\nx = 1  # c\ny\n"),
+        ("object = 1\nclass A(object): pass\nclass B(object, C): pass\nx;\n", "object = 1\nclass A(object): pass\nclass B(object, C): pass\nx;\n"),
+        #  (dotted names in patterns)
+        ("match x:\n    case a.b | [a.c, A(d=a.d)]: pass\n", "match x:\n    case ==a.b | [==a.c, A(d=a.d)]: pass\n"),
+        #  (invalid escape sequences, if there are no valid ones)
+        ("x = '\\d+' + u\"\\.\" + '\\d\\n'\ny = '\\d'  # NOQA\n", "x = r'\\d+' + r\"\\.\" + '\\d\\n'\ny = '\\d'  # NOQA\n"),
+        #  (messages split at spaces or newlines, unless there could be a missing comma)
+        ("f('a ' # b\n  'c',\n  x='d\\n'\n    f' {e}'\n    ' f')\n", "f('a '  # b\n  + 'c',\n  x='d\\n'\n    + f' {e}'\n    + ' f')\n"),
+        ("f('a '\n  'b', 'c', x='d'\n  'e', y='f ' 'g')\n", "f('a '\n  'b', 'c', x='d'\n  'e', y='f ' 'g')\n"),
+        ("f('a '\n  'b')  # NOQA\n", "f('a '\n  'b')  # NOQA\n"),
+        ("def f():\n    ('a '\n     'b')\n", "def f():\n    ('a '\n     'b')\n"),
+        #  (old names of built-ins, unless the new name is something else)
+        ("of(f, 1) |> parallel_map$(f)\n", "call(f, 1) |> process_map$(f)\n"),
+        ("call = 1\nof(f, 1)\n", "call = 1\nof(f, 1)\n"),
+        #  (but not where the warning is probably about a mistake)
+        ("(.%2==0)\n", "(. % 2 == 0)\n"),
+        ("x = f . g\ny = xs ++ ys\nz = x <- y\nw = a.b . c\n", "x = f . g\ny = xs ++ ys\nz = x <- y\nw = a.b.c\n"),
+        ("x = f'a'\ny = [def (x) => x, y]\nz = x is 1\n", "x = f'a'\ny = [def (x) => x, y]\nz = x is 1\n"),
+        #  (nor in # fmt: off regions)
+        ("x=lambda x: x  # fmt: skip\ny=lambda x: x\n", "x=lambda x: x  # fmt: skip\ny = x => x\n"),
         # (unions are formatted like the classes and data types in them)
         ("union Tree[ T ]:\n  data Leaf(x:T)\n  class Empty\n  with:\n   def f(self)=1\nz=1\n", "union Tree[T]:\n    data Leaf(x: T)\n    class Empty\n    with:\n        def f(self) = 1\n\n\nz = 1\n"),
     ):
