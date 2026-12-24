@@ -2247,6 +2247,13 @@ def primary_test_2_part_2() -> bool:
     x = 10
     assert 0x == 0 == 0 x
     assert 0xff == 255 == 0x100-1
+    # getting an attribute of a number, which is only different from a composition by where the spaces are
+    assert 1..real == 1.0 == 1.. real == 1.0.real == 1. .real
+    assert 1 .real == 1 == 0x1.real
+    assert -1..real + 2..imag == -1
+    assert [1_0..real for _ in range(2)] == [10.0, 10.0]
+    assert 2..hex() == 2. .hex() == (.hex())(2.)
+    assert f"{1..real}" == "1.0"
     assert 11259375 == 0xabcdef
     assert [[] ;; [] ;;;] == [[[], []]]
     assert (
