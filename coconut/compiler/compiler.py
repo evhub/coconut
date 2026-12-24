@@ -277,6 +277,7 @@ from coconut.compiler.parse_errors import (
     placeholder_lambda_arg,
     other_language_prints,
     elvis_message,
+    with_assign_message,
 )
 from coconut.compiler.util import (
     lineno,
@@ -16689,6 +16690,11 @@ if not TYPE_CHECKING:
     def with_stmt_handle(self, original, loc, tokens):
         """Process with statements."""
         with_items, body = tokens
+        # (an anonymous namedtuple, which can't be used in a 'with', so 'with (f = open(x)):' is always meant as something else)
+        if len(with_items) == 1 and len(with_items[0]) == 1 and with_items[0][0].lstrip("(").startswith("_coconut_mk_anon_namedtuple("):
+            message_and_loc = with_assign_message(original, loc)
+            if message_and_loc is not None:
+                raise self.make_err(CoconutSyntaxError, message_and_loc[0], original, message_and_loc[1])
         withs = []
         out = ""
         num_indents = 0
