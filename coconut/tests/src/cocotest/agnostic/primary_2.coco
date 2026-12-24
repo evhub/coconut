@@ -3,6 +3,7 @@ lazy import collections
 lazy import \collections.abc
 lazy from collections import OrderedDict
 import array
+import platform
 import weakref
 import sys
 import time
@@ -1651,12 +1652,17 @@ def partial_attrs_test() -> bool:
     """Test everything about a partial other than calling it."""
     from copy import copy, deepcopy
     def got(*args, **kwargs) = (args, kwargs)
-    # partials of partials keep the partial that they were made from
     add_1: Any = max$(1)
     nested: Any = add_1$(2)
-    assert nested.func is add_1 and nested.args == (2,) and nested(0) == 2
-    assert repr(nested) == "functools.partial(" + repr(add_1) + ", 2)"
-    assert nested != max$(1, 2) and nested == max$(1)$(2)
+    assert nested(0) == 2 and nested == max$(1)$(2)
+    if platform.python_implementation() == "CPython" or nested.func is add_1:
+        # partials of partials keep the partial that they were made from
+        assert nested.func is add_1 and nested.args == (2,)
+        assert repr(nested) == "functools.partial(" + repr(add_1) + ", 2)"
+        assert nested != max$(1, 2)
+    else:  # (other Pythons, such as GraalPy, can merge them into one)
+        assert nested.func is max and nested.args == (1, 2)
+        assert nested == max$(1, 2)
     keyword: Any = max$(1, key=abs)
     for made in (add_1, nested, keyword):
         assert made.__name__ == "max"
