@@ -104,6 +104,7 @@ from coconut.constants import (
     base_dir,
     fixpath,
     info_tabulation,
+    papermill_engines,
 )
 
 from coconut.api import (
@@ -8946,6 +8947,36 @@ run("%coconut x")
                     assert not os.path.exists(shadow_ran_file)
             finally:
                 shutil.rmtree(temp_dir)
+
+        if sys.version_info >= (3, 7) and not WINDOWS:
+            def test_papermill(self):
+                # papermill should be able to pass parameters to a Coconut notebook
+                cells = [
+                    {"cell_type": "code", "execution_count": None, "metadata": {"tags": tags}, "outputs": [], "source": source}
+                    for tags, source in ((["parameters"], "xs = []"), ([], "xs |> map$(.+1) |> list"))
+                ]
+                kernelspec = {"name": "coconut_papermill_test", "display_name": "Test", "language": "coconut"}
+                with using_temp_files({
+                    "in.ipynb": json.dumps({"cells": cells, "metadata": {"kernelspec": kernelspec}, "nbformat": 4, "nbformat_minor": 4}),
+                    "params.yaml": "xs: [1, 2]\n",
+                    "jupyter/kernels/coconut_papermill_test/kernel.json": json.dumps(dict(kernelspec, argv=get_kernel_argv(sys.executable))),
+                    # (so that this tests the entry point in this version, whether or not it's what's installed)
+                    "path/coconut_papermill_test-1.dist-info/METADATA": "Metadata-Version: 2.1\nName: coconut_papermill_test\nVersion: 1\n",
+                    "path/coconut_papermill_test-1.dist-info/entry_points.txt": "[papermill.engine]\n" + "\n".join(papermill_engines) + "\n",
+                }) as temp_dir:
+                    call_python(
+                        ["-m", "papermill", "in.ipynb", "out.ipynb", "-f", "params.yaml", "--no-progress-bar"],
+                        cwd=temp_dir,
+                        env=dict(
+                            os.environ,
+                            JUPYTER_PATH=os.path.join(temp_dir, "jupyter"),
+                            PYTHONPATH=os.pathsep.join([os.path.join(temp_dir, "path")] + os.environ.get("PYTHONPATH", "").split(os.pathsep)).rstrip(os.pathsep),
+                        ),
+                    )
+                    with univ_open(os.path.join(temp_dir, "out.ipynb"), "r") as out_file:
+                        out_cells = json.load(out_file)["cells"]
+                    assert [cell["execution_count"] for cell in out_cells] == [1, 2, 3], out_cells
+                    assert out_cells[-1]["outputs"][0]["data"]["text/plain"] == ["[2, 3]"], out_cells
 
         if not WINDOWS and not PYPY:
             def test_jupyter_console(self):

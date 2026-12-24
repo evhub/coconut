@@ -92,14 +92,6 @@ try:
 except ImportError:
     _should_be_async = None
 
-try:
-    from papermill.translators import (
-        papermill_translators,
-        PythonTranslator,
-    )
-except ImportError:
-    papermill_translators = None
-
 
 # -----------------------------------------------------------------------------------------------------------------------
 # UTILITIES:
@@ -243,10 +235,6 @@ def filter_kwargs_for(func, kwargs):
 # -----------------------------------------------------------------------------------------------------------------------
 # KERNEL:
 # -----------------------------------------------------------------------------------------------------------------------
-
-if papermill_translators is not None:
-    papermill_translators.register("coconut", PythonTranslator)
-
 
 if LOAD_MODULE:
 
