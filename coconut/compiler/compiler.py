@@ -254,6 +254,7 @@ from coconut.compiler.grammar import (
 from coconut.compiler.parse_errors import (
     char_message,
     diagnose_parse_error,
+    matches_section_re,
     lambda_blocks,
     unclosed_bracket,
     closing_bracket,
@@ -380,6 +381,7 @@ from coconut.compiler.util import (
     move_loc_to_non_whitespace,
     move_endpt_to_non_whitespace,
     move_endpt_before_comments,
+    clip_endpt_to_expr,
     handle_and_manage,
     manage,
     manage_evaluation,
@@ -2754,7 +2756,10 @@ class Compiler(Grammar, CompilerSettings):
             if is_parse_err:
                 endpoint = move_endpt_to_non_whitespace(original, endpoint, backwards=True)
             else:
-                # (leaving out any whitespace, comments, and blank lines that the parser looked ahead to)
+                # (leaving out any whitespace, comments, and blank lines that the parser looked ahead to, and, if we only know
+                #  how far it got, whatever it parsed after the end of what's at loc)
+                if highest_parse_loc is not None:
+                    endpoint = clip_endpt_to_expr(original, loc, endpoint)
                 endpoint = move_endpt_before_comments(original, endpoint)
             endpoint = clip(endpoint, min=loc)
         logger.log_loc("endpoint", original, endpoint)
@@ -3522,7 +3527,7 @@ class Compiler(Grammar, CompilerSettings):
         around it, as in 'f . g' (function composition in Haskell, but attribute access here), and '++' between two
         expressions, as in 'xs ++ ys' (concatenation in Haskell, but '+' followed by unary '+' here), and '<-' between
         two names, as in '[x * 2 | x <- xs]' (iteration in Haskell, but '<' followed by unary '-' here), and Haskell's
-        operator sections '(+ 1)' and '(* 2)'."""
+        operator sections '(+ 1)' and '(* 2)'. Also warn on what looks like an operator section for 'matches'."""
         # (looking for just the operators first is much faster than looking for what's around them too)
         for spaced_dot_match in self.spaced_dot_regex.finditer(original) if re.search(r"[ \t]\.[ \t]", original) else ():
             first, second = spaced_dot_match.group(1), spaced_dot_match.group(3)
@@ -3540,6 +3545,18 @@ class Compiler(Grammar, CompilerSettings):
                 endpoint=dot_loc + 1,
                 suggestion=(".", ".."),
             )
+        # (and '. matches', which looks like an operator section, but is an attribute, as in '(. matches 1)', which is '.matches 1')
+        for section_match in matches_section_re.finditer(original) if ". " in original and "matches" in original else ():
+            if section_match.group(2) and not section_match.group(3):
+                self.strict_err_or_warn(
+                    "found '. matches', which accesses an attribute called 'matches', since there's no operator section for 'matches' (to make"
+                    + " a function that tests a pattern, use a lambda, as in 'x => x matches <pattern>')",
+                    original,
+                    section_match.start(1),
+                    noqa_able=True,
+                    endpoint=section_match.end(1),
+                    suggestion=(section_match.group(1), "x => x matches"),
+                )
         for double_plus_match in self.double_plus_regex.finditer(original) if "++" in original else ():
             plus_loc = double_plus_match.start(2) + double_plus_match.group(2).index("++")
             self.strict_err_or_warn(
@@ -9095,6 +9112,7 @@ if TYPE_CHECKING:
                 elif trailer[0] == "$":
                     out = "_coconut_partial(_coconut_partial, " + out + ")"
                 elif trailer[0] == "[]":
+                    self.check_sequence_type(original, loc, out)
                     out = "_coconut_partial(_coconut.operator.getitem, " + out + ")"
                 elif trailer[0] == ".":
                     self.strict_err_or_warn("'obj.' as a shorthand for 'getattr$(obj)' is deprecated (just use the getattr partial)", original, loc, noqa_able=True)
@@ -11586,6 +11604,29 @@ if not TYPE_CHECKING:
         re.U,
     )
 
+    # a sequence type, and the start of a class, data type, or union (whose base classes class_bases_handle checks)
+    sequence_type_regex = lazy_compile_regex(r"\\?\w+[ \t]*\[\s*\]", re.U)
+    class_line_regex = lazy_compile_regex(r"\W*(?:\w+[ \t]+)*(?:class|data|union)[ \t]", re.U)
+
+    def check_sequence_type(self, original, loc, indexed):
+        """Warn about <indexed>[] if it's a built-in type, and so was probably meant to be the type of a sequence, as in
+        'cast(int[], xs)' or 'IntList = int[]', where it isn't in a type annotation."""
+        if indexed != "object" and indexed not in self_match_types or self.class_line_regex.match(original, original.rfind("\n", 0, loc) + 1):
+            return
+        # (unless something else has that name)
+        info = self.name_info.get(indexed)
+        if info is not None and (info["imported"] or info["assigned"] - info["referenced"]):
+            return
+        sequence_type_match = self.sequence_type_regex.match(original, loc)
+        self.strict_err_or_warn(
+            "'{indexed}[]' is a partial that indexes '{indexed}' rather than a type here, since it isn't in a type annotation (use a type expression, 'type {indexed}[]', for the type of a sequence)".format(indexed=indexed),
+            original,
+            loc,
+            noqa_able=True,
+            endpoint=sequence_type_match.end() if sequence_type_match else True,
+            suggestion=(indexed + "[]", "type " + indexed + "[]"),
+        )
+
     def class_bases_handle(self, original, loc, tokens):
         """Check the base classes of a class or data type for misplaced types."""
         bases, = tokens
@@ -13048,9 +13089,13 @@ if TYPE_CHECKING:
         r"(?P<bracket>[()\[\]{}])|(?P<other>==|[<>!:]=|::)|->|\u2192|=>|\u21d2|=|:|(?P<before_item>\bin\b)|(?P<before_bases>\bfrom\b)",
         re.U,
     )
+    # matches what's in a pattern before the '=' of the deprecated '=<name>' equality patterns
+    before_equality_pattern_regex = lazy_compile_regex(r"(?:.*(?:,|\b(?:match|or|and)))?\s*\Z", re.U | re.S)
     # matches a statement lambda that starts at a loc, up to the end of its def
     lambda_start_regex = lazy_compile_regex(r"(?:\w+\s+)*?def\s*(?=\()", re.U)
     lambda_arrow_regex = lazy_compile_regex(r"\s*(?:->|\u2192|=>|\u21d2)", re.U)
+    # matches the start of a line with a case (after any indentation, which preprocessing puts markers in)
+    case_line_regex = lazy_compile_regex(r"[^\w\n]*case\b")
 
     def find_pattern_end(self, original, loc, endpoint, is_def=False):
         """Find where the pattern, the header of the statement with a pattern, or, if is_def, the parameters (and guard) of the
@@ -13063,7 +13108,10 @@ if TYPE_CHECKING:
                 depth += 1 if end_match.group() in open_chars else -1
                 if depth < 0:
                     return end_match.start()
-            elif depth == 0 and end_match.lastgroup not in ("other", "before_item" if is_def else "before_bases"):
+            elif (
+                depth == 0 and end_match.lastgroup not in ("other", "before_item" if is_def else "before_bases")
+                and not (end_match.group() == "=" and self.before_equality_pattern_regex.match(original, loc, end_match.start()))
+            ):
                 return end_match.start()
         return endpoint
 
@@ -13073,28 +13121,36 @@ if TYPE_CHECKING:
         params_end = None if lambda_start is None else self.bracket_end(original, lambda_start.end())
         return params_end is not None and self.lambda_arrow_regex.match(original, params_end) is not None
 
-    def get_shown_pattern(self, original, loc, is_match_expr=False, is_def=False):
+    def get_shown_pattern(self, original, loc, is_match_expr=False, is_def=False, endpoint=None):
         """Get the source of the pattern at loc, or of the header of the statement at loc with the pattern (or, if is_match_expr, of a
         match expression), to show in an error: the line that it's on, as it would be if it were on one line. If is_def, it's a
         definition with patterns for its parameters, which is only shown up to the end of those, so that it's always shown the same
-        way, whatever comes after them (or before a statement lambda)."""
-        pattern_start = max(original.rfind("\n", 0, loc), original.rfind(non_syntactic_newline, 0, loc)) + 1
-        # (the comments on all of the lines that a line continues onto are at the end of the last one)
-        line_end = original.find("\n", loc)
-        line, comments = split_comment(original[pattern_start:] if line_end == -1 else original[pattern_start:line_end])
-        line_end = pattern_start + len(line)
-        pattern_end = line_end if is_match_expr else self.find_pattern_end(original, loc, line_end, is_def)
-        if is_def:
-            shown = on_one_line(original[loc if self.is_lambda_at(original, loc) else pattern_start:pattern_end])
+        way, whatever comes after them (or before a statement lambda). The cases of match expressions and, if endpoint is given,
+        what's between loc and it (a 'matches' test) are likewise shown without what's around them."""
+        if endpoint is not None:
+            shown = on_one_line(original[loc:endpoint])
         else:
-            shown = original[pattern_start:pattern_end]
-            rest, _, continued = original[pattern_end:line_end].partition(non_syntactic_newline)
-            if not continued:
-                if non_syntactic_newline in shown:
-                    continued_lines = self.continued_lines.get(self.adjust(lineno(loc, original)))
-                    comments = get_comment(continued_lines[-1][1]) if continued_lines else ""
-                rest += comments
-            shown = on_one_line(shown) + rest
+            line_start = original.rfind("\n", 0, loc) + 1
+            if not is_match_expr:
+                line_start = max(line_start, original.rfind(non_syntactic_newline, 0, loc) + 1)
+            # (the comments on all of the lines that a line continues onto are at the end of the last one)
+            line_end = original.find("\n", loc)
+            line, comments = split_comment(original[line_start:] if line_end == -1 else original[line_start:line_end])
+            line_end = line_start + len(line)
+            pattern_end = line_end if is_match_expr else self.find_pattern_end(original, loc, line_end, is_def)
+            if is_def and self.is_lambda_at(original, loc):
+                line_start = loc
+            if is_def or original.startswith("=", pattern_end) and self.case_line_regex.match(original, line_start):
+                shown = on_one_line(original[line_start:pattern_end])
+            else:
+                shown = original[line_start:pattern_end]
+                rest, _, continued = original[pattern_end:line_end].partition(non_syntactic_newline)
+                if not continued:
+                    if non_syntactic_newline in shown:
+                        continued_lines = self.continued_lines.get(self.adjust(lineno(loc, original)))
+                        comments = get_comment(continued_lines[-1][1]) if continued_lines else ""
+                    rest += comments
+                shown = on_one_line(shown) + rest
         shown = self.reformat(shown, ignore_errors=True, for_display=True).strip()
         return shown if len(shown) <= max_shown_pattern_len else shown[:max_shown_pattern_len] + "..."
 
@@ -13805,7 +13861,7 @@ if TYPE_CHECKING:
         matchers = {}
         for case_ind, case_toks in enumerate(cases):
             if "match" in case_toks:
-                matcher = self.get_matcher(original, loc, check_var)
+                matcher = self.get_matcher(original, int(case_toks[1]), check_var)
                 # (the later cases match the same arguments)
                 matcher.shares_subject = True
                 matcher.hidden_from_all_type_checkers = is_typed
@@ -15266,7 +15322,7 @@ if TYPE_CHECKING:
             return
         where, separated, named = self.stmt_lambdef_places[place]
         if name_after is not None and named is not None:
-            self.strict_err_or_warn("found statement lambda in " + where + " with ', " + name_after + " = ...' after it; the comma is inside the lambda, making that part of an assignment in the lambda's body, rather than " + named + " (wrap the lambda in parentheses)", original, loc)
+            self.strict_err_or_warn("found statement lambda in " + where + " with ', " + name_after + " = ...' after it; the comma is inside the lambda, making that part of an assignment in the lambda's body, rather than " + named + " (wrap the lambda in parentheses)", original, loc, endpoint=end_loc)
         elif has_comma:
             self.strict_err_or_warn(
                 "found statement lambda in " + where + " with a comma in its last " + ("expression" if is_expr else "statement")
@@ -15274,6 +15330,7 @@ if TYPE_CHECKING:
                 + separated + " (wrap " + ("just " if place == "parentheses" else "") + "the lambda in parentheses, or the tuple if a tuple is what's intended)",
                 original,
                 loc,
+                endpoint=end_loc,
             )
 
     def is_call_paren(self, text, paren_index):
@@ -15621,6 +15678,7 @@ def {builder_name}({params}):
         check_var = self.get_temp_var("match_check", loc_in_context)
 
         matcher = self.get_matcher(original, loc, check_var)
+        matcher.shown_endpoint = int(pattern_end)
         matcher.match(pattern, match_to_var)
         match_code = matcher.build()
         disallow_yield_and_await(self.with_f_str_exprs(match_code), loc, "a 'matches' pattern", "patterns in expressions are matched in a function of their own")

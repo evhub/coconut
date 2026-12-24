@@ -206,14 +206,18 @@ lower_than_pipe_ops = frozenset((
     "=>", "\u21d2", "->", "\u2192", ":=",
 ))
 # words that bind less tightly than pipes or start something a pipeline can't simply be split out of
-#  (soft keywords included, even though they could also be names, to be safe)
+#  (soft keywords included, unless they can only be names; see LineWrapper.is_name)
 lower_than_pipe_words = frozenset((
     "if", "else", "then", "not", "and", "or", "in", "is", "lambda", "\u03bb", "for", "async", "def", "where",
     "yield", "return", "match", "matches", "case", "cases", "import", "from", "del", "global", "nonlocal",
     "raise", "pass", "break", "continue", "class", "data", "union", "with", "while", "try", "except", "finally",
 ))
-# words that start pattern matching, which shows the line it's on in its errors (soft keywords included, to be safe)
-pattern_matching_words = frozenset(("match", "matches", "case", "cases", "addpattern"))
+# words that start pattern matching, which shows the line it's on in its errors (soft keywords included, unless they can only be names)
+pattern_matching_words = frozenset(("match", "case", "cases", "addpattern"))
+# operators and keywords that a soft keyword right before them has to be a name for (rather than them starting a pattern or value)
+after_name_words = frozenset((
+    "=", "and", "or", "in", "else", "for", "/", "//", "%", "|", "&", "^", "<<", ">>", "??", "::", "$",
+)) | (lower_than_pipe_ops - frozenset(("==",))) | pipe_ops
 # characters that, right after the # that starts a comment, mean it doesn't get a space after the # (as in Black)
 comment_exclusion_chars = " \t!:#'"
 # comments that apply to the line they're on, so the line can't be split without moving them
@@ -240,6 +244,8 @@ starts_with_space_regex = re.compile(r"\w*(?:\"{3}|'{3}|[\"'])(?:\s|\\n)")
 # the parts of the compiler's warnings that depend on the code they're about
 varying_message_regex = re.compile(r"'.*'|\d+", re.S)
 any_whitespace_regex = re.compile(r"\s+", re.U)
+# the messages of the warnings that show just a pattern (see Matcher.old_rules_warning), without their whitespace
+shown_pattern_regex = re.compile(r"founddeprecatednon-Pythonpattern-matchingbehaviorin'(?P<pattern>.*)':astringwasmatchedby", re.S)
 parens_or_commas_regex = re.compile(r"[(),]+")
 
 # -----------------------------------------------------------------------------------------------------------------------
@@ -1449,11 +1455,15 @@ class Formatter(object):
 
     def keep_misread_operators(self):
         """Leave the spacing that shows that an operator is probably another language's as it was: a '.' with spaces around it,
-        as in 'f . g', '++', as in 'xs ++ ys', and '<-', as in 'x <- xs', which mean f.g, xs + +ys, and x < -xs, since
-        the compiler goes by it to warn about them (see Compiler.check_other_language_operators)."""
+        as in 'f . g', '++', as in 'xs ++ ys', and '<-', as in 'x <- xs', which mean f.g, xs + +ys, and x < -xs, and of the
+        '.' of '(. matches x)', which means (.matches x), since the compiler goes by it to warn about them (see
+        Compiler.check_other_language_operators)."""
         for line in self.lines:
             for k in range(1, len(line.tokens) - 1):
                 prev, tok, nxt = line.tokens[k - 1:k + 2]
+                if tok.kind == DOT and nxt.ws and nxt.text == "matches" and prev.kind not in (NAME, CLOSE):
+                    nxt.sep = " "
+                    continue
                 if prev.kind != CLOSE and k > 1 and line.tokens[k - 2].kind == DOT:
                     continue
                 if tok.kind == DOT and tok.ws and nxt.ws and prev.kind in (NAME, CLOSE) and nxt.kind == NAME:
@@ -1492,6 +1502,14 @@ class Formatter(object):
                     break
             opens_block[i] = not line.is_comment and following_code is not None and following_code.depth > line.depth
 
+        # which statements are definitions that take up more than one line, whether because they have a body or because they have
+        #  brackets or a string that spans lines, as in 'def f(x) = ('
+        continued = set(before for before, line in zip(self.lines, self.lines[1:]) if line.tokens and not line.starts_statement)
+        multi_line_def = [
+            self.is_def(line) and (opens_block[i] or line in continued or any("\n" in tok.text for tok in line.tokens))
+            for i, line in enumerate(statements)
+        ]
+
         def is_decorator(line):
             return line.tokens[0].text == "@" and line.tokens[0].role == "unary"
 
@@ -1507,7 +1525,7 @@ class Formatter(object):
         # which statements start a definition's group (its decorators and the comments right before it)
         group_start = set()
         for i, line in enumerate(statements):
-            if self.is_def(line) and opens_block[i]:
+            if multi_line_def[i]:
                 start = i
                 while start > 0:
                     before = statements[start - 1]
@@ -1543,7 +1561,7 @@ class Formatter(object):
                 else:
                     # blank lines after a definition
                     last = last_at_depth.get(depth)
-                    if last is not None and self.is_def(statements[last]) and opens_block[last] and last != prev_i:
+                    if last is not None and multi_line_def[last] and (last != prev_i or not opens_block[last]):
                         blank = wanted
                     # blank lines before a definition
                     if i in group_start and prev.depth >= depth:
@@ -1682,7 +1700,7 @@ class PipelineSplitter(object):
         with enough pipes and nothing that binds less tightly than a pipe, or get None."""
         steps = [[]]
         depth = 0
-        for tok in tokens:
+        for k, tok in enumerate(tokens):
             if tok.kind == OPEN:
                 depth += 1
             elif tok.kind == CLOSE:
@@ -1690,7 +1708,7 @@ class PipelineSplitter(object):
             elif depth == 0:
                 if tok.kind in (COMMA, SEMI, COLON, BACKSLASH, PASSTHROUGH, LINE_PASSTHROUGH, COMMENT):
                     return None
-                if tok.kind in (NAME, KEYWORD) and tok.text in lower_than_pipe_words:
+                if tok.kind in (NAME, KEYWORD) and tok.text in lower_than_pipe_words and not LineWrapper.is_name(tokens, k):
                     return None
                 if tok.kind == CUSTOM_AUGASSIGN:
                     return None
@@ -1944,8 +1962,26 @@ class LineWrapper(object):
     @classmethod
     def shows_its_line(cls, tokens, k):
         """Whether the token at index k starts pattern matching whose errors show the line it's on, so that splitting that line
-        would change them. (Those of definitions, as in match def, only show the parameters, as they'd be on one line.)"""
-        return tokens[k].kind in (NAME, KEYWORD) and tokens[k].text in pattern_matching_words and cls.def_start(tokens[k:]) is None
+        would change them. (Those of definitions, as in match def, only show the parameters, as they'd be on one line, and those of
+        'matches' and of the cases of match expressions, as in case <pattern> = <value>, only show the pattern.)"""
+        return (
+            tokens[k].kind in (NAME, KEYWORD) and tokens[k].text in pattern_matching_words
+            and not cls.is_name(tokens, k)
+            and cls.def_start(tokens[k:]) is None
+            and not (k == 0 and tokens[k].text == "case" and cls.top_level_indices(tokens, lambda tok: tok.text == "="))
+        )
+
+    @staticmethod
+    def is_name(tokens, k):
+        """Whether what's at index k can only be a name even if it's a soft keyword, going by what comes right before and after it."""
+        nxt = tokens[k + 1] if k + 1 < len(tokens) else None
+        return tokens[k].kind == NAME and (
+            k > 0 and tokens[k - 1].kind == DOT and not tokens[k].ws
+            or nxt is None
+            or nxt.kind in (COMMA, CLOSE, COLON, SEMI, COMMENT)
+            or nxt.kind == DOT and not nxt.ws
+            or nxt.text in after_name_words
+        )
 
     @classmethod
     def can_wrap(cls, tokens):
@@ -1969,8 +2005,11 @@ class LineWrapper(object):
                     return False
                 if tok.text == "for" and LineWrapper.is_pattern_target(tokens, k + 1):
                     return False
-                # (other than at the end of a line, which split_line_end keeps where it is)
-                if tok.text == "where" and [other.kind for other in tokens[k + 1:] if other.kind != COMMENT] != [COLON]:
+                # (other than at the end of a line, which split_line_end keeps where it is, or as a name)
+                if (
+                    tok.text == "where" and depth == 0 and k + 1 < len(tokens) and tokens[k + 1].kind == COLON
+                    and any(other.kind != COMMENT for other in tokens[k + 2:])
+                ):
                     return False
         return True
 
@@ -1980,7 +2019,7 @@ class LineWrapper(object):
         rather than names (possibly unpacked from tuples or lists)."""
         depth = 0
         prev = None
-        for tok in tokens[start:]:
+        for k, tok in enumerate(tokens[start:], start):
             if depth == 0 and tok.text == "in":
                 return False
             if tok.kind == OPEN:
@@ -1989,7 +2028,7 @@ class LineWrapper(object):
                 depth += 1
             elif tok.kind == CLOSE:
                 depth -= 1
-            elif tok.kind not in (NAME, COMMA, DOT) and tok.text != "*" or tok.kind == NAME and tok.text in pattern_matching_words:
+            elif tok.kind not in (NAME, COMMA, DOT) and tok.text != "*" or tok.kind == NAME and tok.text in pattern_matching_words and not LineWrapper.is_name(tokens, k):
                 return True
             prev = tok
         return False
@@ -3421,7 +3460,12 @@ class Verifier(object):
 
         def summarize_str(value):
             value = any_whitespace_regex.sub("", value)
-            return "<masked>" if any(text in value for text in masked) else value
+            # (just part of the line is in the messages that only show a pattern or a definition's parameters)
+            shown_pattern = shown_pattern_regex.match(value)
+            shown = value if shown_pattern is None else shown_pattern.group("pattern")
+            shows_part = shown_pattern is not None or shown.endswith(")")
+            return "<masked>" if any(text in value or shows_part and shown in text for text in masked) else value
+
         for node in ast.walk(tree):
             if sys.version_info >= (3, 8):
                 if isinstance(node, ast.Constant) and isinstance(node.value, str):
@@ -3555,6 +3599,9 @@ def format_code(code, verify=True, line_length=None, line_ranges=None):
                         formatted = wrapped
         if wrapper is not None and wrapper.candidates:
             formatted = apply_verified(code, wrapper)
+    if formatted != unsplit:
+        # (there are more blank lines around definitions that have been split)
+        formatted = normalize_blank_lines(formatted)
     if runs is not None:
         formatted = unmark_line_ranges(formatted, runs)
     return formatted.replace("\n", newline) if newline != "\n" else formatted
@@ -3702,6 +3749,17 @@ def apply_verified(code, splitter):
     if works_alone is not None:
         candidates = [k for k in candidates if works_alone(k) is not False]
     return splitter.render(set(keep_working(candidates, works)))
+
+
+def normalize_blank_lines(code):
+    """Format just the blank lines between the statements in some code."""
+    formatter = Formatter(code)
+    formatter.find_statements()
+    formatter.assign_roles()
+    for line in formatter.lines:
+        line.new_indent = line.leading_ws
+    formatter.set_blank_lines()
+    return formatter.render(spacing_lines=())
 
 
 def fallback_format(code, formatter):

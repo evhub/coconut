@@ -129,6 +129,13 @@ def get_compiled_file_source(filename, header_lines=None):
     return "" if is_compiled else None
 
 
+def is_in_coconut_header(filename, lineno):
+    """Whether the given line of the given file is part of the header that Coconut puts at the start of compiled files."""
+    return get_compiled_file_source(filename) is not None and not any(
+        compiled_code_section_regex.match(getline(filename, ln)) for ln in range(1, lineno + 1)
+    )
+
+
 def get_line_number_comment(compiled_line):
     """Get the line of the Coconut source that the comment at the end of the given line of compiled code says that it came from, or
     None if it doesn't have one."""

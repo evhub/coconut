@@ -502,6 +502,87 @@ def test_hover_dollar_operators(client, project):
     assert "range" in result["contents"]["value"], result
 
 
+HOVER = textwrap.dedent('''\
+    from helpers import triple
+
+    type Handler = (int) -> str?
+
+    union Shape:
+        data Circle(r: float)
+        data Square(
+            side: float,
+        )
+        with:
+            case def area(self: Shape) = 1
+
+    class Base[T](list):
+        """A base."""
+        count: int = 0
+
+        def total(self, xs: T[], /, *,
+                  key: int = 3) -> int[]:
+            """Get the total."""
+            return [key]
+
+    case def g:
+        """Doc."""
+        type(x: int, shape: Shape) -> int
+        case(0, _) = 1
+        case(n, Circle(r)) =
+            n + r
+        case(_, _) = 2
+
+    def first(shapes: Shape[], \\id: int) = shapes[0]
+
+    def use(base, thing):
+        try:
+            y = f"some {thing.count} words"
+        except ValueError as err:
+            y = err
+        return thing.nothing, triple(3), base.total, first, g, "str".lstrip, y
+''')
+
+
+def test_hover_coconut_source(client, project):
+    uri = client.open(os.path.join(project, "hover_source.coco"), HOVER)
+    client.diagnostics(uri)
+
+    def hover(line_text, word, nth=0):
+        (line, code), = [(i, code) for i, code in enumerate(HOVER.split("\n")) if line_text in code]
+        col = [match.start() for match in re.finditer(r"\b" + word + r"\b", code)][nth]
+        result = client.request("textDocument/hover", {"textDocument": td(uri), "position": {"line": line, "character": col}})
+        return result and result["contents"]["value"]
+
+    # definitions show what's written in the Coconut source, rather than what it compiles to
+    assert hover("type Handler", "Handler") == "```coconut\ntype Handler = (int) -> str?\n```"
+    union_hover = "```coconut\nunion Shape:\n    data Circle(r: float)\n    data Square(\n        side: float,\n    )\n```"
+    assert hover("union Shape", "Shape") == hover("type(x: int", "Shape") == union_hover
+    assert hover("data Circle", "Circle") == hover("case(n, Circle", "Circle") == "```coconut\ndata Circle(r: float)\n```"
+    assert hover("data Square", "Square") == "```coconut\ndata Square(\n    side: float,\n)\n```"
+    assert hover("side: float", "side") == "```coconut\n(field) side: float\n```"
+    assert hover("class Base", "Base") == "```coconut\nclass Base[T](list)\n```\n\nA base."
+    assert hover("class Base", "T") == "```coconut\n(type parameter) T\n```"
+    assert hover("count: int", "count") == "```coconut\n(variable) count: int\n```"
+    assert hover("def total", "total") == "```coconut\ndef total(self, xs: T[], /, *,\n          key: int = 3) -> int[]\n```\n\nGet the total."
+    assert hover("return [key]", "key") == "```coconut\n(parameter) key: int = 3\n```"
+    assert hover("def first", "id") == "```coconut\n(parameter) id: int\n```"
+    case_def_hover = hover("case def g", "g")
+    assert case_def_hover.startswith("```coconut\ncase def g:\n    type(x: int, shape: Shape) -> int\n    case(0, _) = 1\n    case(n, Circle(r)) =\n    case(_, _) = 2\n```"), case_def_hover
+    assert hover("return thing", "g") == case_def_hover
+    # (including what it knows about a name that a pattern binds)
+    assert hover("case(n, Circle", "r") == "```coconut\n(parameter) r: float\n```"
+    # (and in other files)
+    assert hover("return thing", "triple") == "```coconut\ndef triple(x)\n```"
+    # an attribute of something unknown is what it most likely is, as when finding definitions, and never the documentation of '.'
+    assert hover("return thing", "total") == hover("def total", "total").split("\n\n")[0]
+    assert hover("y = f", "count") == "```coconut\n(variable) count: int\n```"
+    assert hover("return thing", "nothing") is None
+    # (nor what's in a string the documentation of str)
+    assert hover("y = f", "words") is None
+    assert "def lstrip" in hover("return thing", "lstrip")
+    assert "_coconut" not in hover("def use", "use")
+
+
 def test_definition_same_file(client, main_uri):
     result = client.request("textDocument/definition", {"textDocument": td(main_uri), "position": pos(MAIN, 12, "Point", 2)})
     assert result[0]["uri"] == main_uri
@@ -708,6 +789,8 @@ def «matching»(«value»):
             return ‹kv›
         case ty.‹Square›(«sd») as «whole»:
             return ‹sd›, ‹whole›.‹side›
+        case ty.‹Base›(‹size:Base.size›=«bs», ‹limit›=3):
+            return ‹bs›
         case «num» `isinstance` ‹int:!› and (len -> «ln»):
             return ‹num›, ‹ln›
         case ==‹first› or «rest_of»:
@@ -1231,6 +1314,79 @@ def test_completion_while_typing(client, project):
     assert fmap and "Coconut" in fmap[0]["documentation"]["value"]
 
 
+ATTRIBUTE_COMPLETION = textwrap.dedent('''\
+    import io
+    data Point(x: int, y: int = 0):
+        def total(self) -> int = self.¦x + self.y
+        @property
+        def shifted(self) = self |> .¦total()
+    union Shape:
+        data Circle(radius: float)
+        data Dot
+        with:
+            def area(self) = self.¦radius
+            def doubled(self) = match self:
+                case Circle() as c = c.¦radius * 2
+                case Dot() = 0
+    class Failed(Exception):
+        def __init__(self, code: int):
+            self.code = code
+    def by_x(points: Point[], name: str) = points |> map$(.¦x) |> list |> name.¦join
+    def show(named) = [f"{name} {point.¦x}" for name, point in named]
+    def next_x(point: Point) = result where:
+        result = point.¦x + 1
+    def load():
+        try:
+            open("f")
+        except* Failed as group:
+            print(group.¦exceptions)
+        try:
+            open("f")
+        except Failed as err:
+            print(err.¦code)
+    move = p => p |> (.¦x += 1)
+    after = Point(1).¦y; before = "a.¦b" + io.¦StringIO("")  # a comment.¦b
+''')
+
+
+def test_attribute_completion(client, project):
+    # what's after a dot, once there's nothing there yet, wherever in a statement that is
+    uri = client.open(os.path.join(project, "attributes.coco"), ATTRIBUTE_COMPLETION.replace("¦", ""))
+    client.diagnostics(uri)
+    expected = [
+        # (what completion gives, and what it doesn't)
+        ({"x", "y", "total", "shifted"}, {"radius", "print"}),
+        ({"x", "y", "total", "shifted"}, {"radius", "print"}),
+        ({"radius", "area"}, {"x"}),
+        ({"radius", "area"}, {"x"}),
+        ({"x", "radius"}, {"print"}),  # (it isn't known what this is an attribute of)
+        ({"join", "upper"}, {"x"}),
+        ({"x", "radius"}, {"print"}),  # (nor for this one)
+        ({"x", "total"}, {"radius"}),
+        ({"exceptions", "split"}, {"code"}),
+        ({"code", "args"}, {"exceptions"}),
+        ({"x", "radius"}, {"print"}),
+        ({"x", "total"}, {"radius"}),
+        (set(), {"b", "x"}),
+        ({"StringIO"}, {"x"}),
+        (set(), {"b", "x"}),
+    ]
+    places = list(re.finditer(r"¦\w+", ATTRIBUTE_COMPLETION))
+    assert len(places) == len(expected)
+    for version, (place, (included, excluded)) in enumerate(zip(places, expected), 2):
+        before = ATTRIBUTE_COMPLETION[:place.start()].replace("¦", "")
+        client.change(uri, before + ATTRIBUTE_COMPLETION[place.end():].replace("¦", ""), version)
+        line, character = before.count("\n"), len(before) - before.rfind("\n") - 1
+        result = client.request("textDocument/completion", {"textDocument": td(uri), "position": {"line": line, "character": character}})
+        labels = [item["label"] for item in result["items"]]
+        assert included <= set(labels) and not excluded & set(labels) and len(set(labels)) == len(labels), (before.split("\n")[-1], labels)
+    # (including attributes of what's in the files that it imports from)
+    text = "from main import Point\nmove = (.x"
+    client.change(uri, text, len(places) + 2)
+    result = client.request("textDocument/completion", {"textDocument": td(uri), "position": {"line": 1, "character": 10}})
+    assert [item["label"] for item in result["items"]] == ["x"]
+
+
 def test_signature_help(client, main_uri, project):
     path = os.path.join(project, "sig.coco")
     text = "def add(a, b) = a + b\nadd(1, "
@@ -1238,6 +1394,75 @@ def test_signature_help(client, main_uri, project):
     result = client.request("textDocument/signatureHelp", {"textDocument": td(uri), "position": {"line": 1, "character": 7}})
     assert result["signatures"][0]["label"] == "add(a, b)"
     assert result["activeParameter"] == 1
+
+
+SIGNATURES = textwrap.dedent('''\
+    import helpers
+    def pairs[T](xs: T[], key: T -> int, /, by: (int; int) = (1, 2), *, start=0, **rest) -> (T; int)[] = []
+    case def size:
+        """The size of xs."""
+        type(xs: int[], by: int = ...) -> int
+        case([], by=1) = 0
+        case([_] + xs, by=1) = size(xs, by) + 1
+    case def pick:
+        case(int() as n) = n
+        case(
+            x,  # (the bigger one)
+            y if x > y,
+        ) = y
+    match def fact(0) = 1
+    addpattern def fact(n) = n * fact(n - 1)
+    union Shape:
+        data Circle(radius: float, name: str = "a, b")
+        data Dot
+        with:
+            def scaled(self, by: float) -> Shape = self
+    class Loader:
+        def __init__(self, path: str?):
+            self.path = path
+        @staticmethod
+        def open_all(paths: str[]) = paths
+        def load(self) -> str = self.path or ""
+''')
+
+
+def test_signature_help_shows_source(client, project):
+    # signatures are shown the way they're written in the Coconut source, however something is called
+    uri = client.open(os.path.join(project, "signatures.coco"), SIGNATURES)
+    client.diagnostics(uri)
+    pairs = "pairs[T](xs: T[], key: T -> int, /, by: (int; int) = (1, 2), *, start=0, **rest) -> (T; int)[]"
+    for version, (call, signatures, active) in enumerate([
+        ("pairs(", [pairs], "xs: T[]"),
+        ("pairs([1, 2], x => x, ", [pairs], "by: (int; int) = (1, 2)"),
+        ("pairs([1, 2], x => x, start=", [pairs], "start=0"),
+        ("pairs([1, 2], x => x, other=", [pairs], "by: (int; int) = (1, 2)"),
+        ("xs |> pairs$(?, ", [pairs], "key: T -> int"),
+        ("print(pairs(\n    [(1, 2)],  # (a comment\n    [f(')'), ", [pairs], "key: T -> int"),
+        ("size([1], ", ["size(xs: int[], by: int = ...) -> int"], "by: int = ..."),
+        ("pick(1, ", ["pick(int() as n)", "pick(x, y if x > y)"], "y if x > y"),
+        ("fact(", ["fact(0)", "fact(n)"], "0"),
+        ("Circle(1, ", ['Circle(radius: float, name: str = "a, b")'], 'name: str = "a, b"'),
+        ("Dot(", ["Dot()"], None),
+        ("Dot().scaled(", ["scaled(by: float) -> Shape"], "by: float"),
+        ("Loader(", ["Loader(path: str?)"], "path: str?"),
+        ("Loader(None).open_all(", ["open_all(paths: str[])"], "paths: str[]"),
+        ("Loader(None).load(", ["load() -> str"], None),
+        ("helpers.double(", ["double(x)"], "x"),
+        ("safe_call(int, ", ["safe_call(func, /, *args, **kwargs)"], "*args"),
+        ("def as_hex(x: float) = x.hex(", ["hex() -> str"], None),
+        ("def new(x, ", [], None),
+        ("(1, ", [], None),
+    ], 2):
+        text = SIGNATURES + call
+        client.change(uri, text, version)
+        position = {"line": text.count("\n"), "character": len(text) - text.rfind("\n") - 1}
+        result = client.request("textDocument/signatureHelp", {"textDocument": td(uri), "position": position})
+        labels = [signature["label"] for signature in result["signatures"]] if result else []
+        assert labels == signatures, (call, labels)
+        if active is not None:
+            shown = result["signatures"][result["activeSignature"]]
+            assert shown["parameters"][result["activeParameter"]]["label"] == active, (call, result)
+            assert active in shown["label"]
 
 
 def test_compiled_request(client, main_uri):

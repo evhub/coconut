@@ -7192,6 +7192,51 @@ assert not imported, imported
         assert complete("      ", more=True) == ["  "]
         assert complete("    xs.app", more=True)[0] == "append"
 
+    def test_interpreter_values(self):
+        from coconut.command.util import Runner
+        from coconut.compiler import Compiler
+        comp = Compiler(target="sys")
+        runner = Runner(comp)
+
+        def interpret(code):
+            old_stdout, sys.stdout = sys.stdout, LoggingStringIO(sys.stdout)
+            try:
+                runner.run(comp.parse_block(code), use_eval=None)
+                return sys.stdout.getvalue()
+            finally:
+                sys.stdout = old_stdout
+
+        # expressions, including ones that compile to several statements, show their value
+        for code, value in [
+            ("(1, 'a')", "(1, 'a')"),
+            ("(1, 'a') matches (int(), str())", "True"),
+            ("[x for x in range(5) if x matches 1 or x matches 3]", "[1, 3]"),
+            ("a + 1 where:\n    a = 2", "3"),
+            ("x = 1; x + 1", "2"),
+        ]:
+            shown = interpret(code)
+            assert shown == value + "\n", (code, shown)
+        # everything else, and None, doesn't
+        for code in [
+            "x = 1",
+            "None",
+            "def f(x: int) -> int = x",
+            "match def f(1) = 1",
+            "case def f:\n    case(1) = 2",
+            "data A(x)",
+            "union B:\n    data C(x)\n    data D",
+            "class E:\n    '''a docstring'''",
+            "@property\ndef f(self) = 1",
+        ]:
+            shown = interpret(code)
+            assert not shown, (code, shown)
+        if not PY2:
+            # (as in Python's interpreter, without escapes, and with _ as the last value)
+            assert interpret("'\xe9'") == "'\xe9'\n"
+            assert interpret("_ + 'a'") == "'\xe9a'\n"
+            import builtins
+            del builtins._
+
     def test_code_interact(self):
         call(["coconut", "-s", "-c", coconut_snip, "--interact"], assert_output=True, assert_output_only_at_end=False)
 
@@ -7328,22 +7373,55 @@ assert not imported, imported
             plugin_dir = tempfile.mkdtemp()
             try:
                 with open(os.path.join(plugin_dir, "plugin_helpers.coco"), "w") as helper_file:
-                    helper_file.write("def double(x) = x * 2\n")
+                    helper_file.write(
+                        "def double(x) = x * 2\n"
+                        "def area(shape) = match shape:\n"
+                        "    case (w, h) = w * h\n"
+                        "def total_area(shapes) = (\n"
+                        "    shapes\n"
+                        "    |> map$(area)\n"
+                        "    |> sum\n"
+                        ")\n"
+                    )
                 with open(os.path.join(plugin_dir, "test_plugin_example.coco"), "w") as test_file:
                     test_file.write(
-                        "from plugin_helpers import double\n"
+                        "from plugin_helpers import double, total_area\n"
                         "def test_double():\n"
                         "    assert range(3) |> map$(double) |> list == [0, 2, 4]\n"
                         "def test_fails():\n"
                         "    assert double(2) == 5\n"
+                        "def test_no_match():\n"
+                        "    shapes = [(1, 2), 3]\n"
+                        "    shapes |> total_area |> print\n"
                     )
-                call(
-                    [sys.executable, "-m", "pytest", "-p", "coconut.pytest_plugin", "-p", "no:cacheprovider", plugin_dir],
-                    assert_output=("assert 4 == 5", "1 failed, 1 passed"),
-                    assert_output_only_at_end=False,
-                    check_errors=False,
-                    expect_retcode=1,
-                )
+                with open(os.path.join(plugin_dir, "test_plugin_import.coco"), "w") as test_file:
+                    test_file.write("x = 1\nimport nonexistent_module\n")
+                # (failures show the Coconut source, without any of the code that Coconut generated)
+                for extra_args, expect_retcode, expect_output in (
+                    (["test_plugin_example.coco"], 1, (
+                        "\n    def test_fails():\n>       assert double(2) == 5\nE       ",
+                        "assert 4 == 5\n",
+                        "\ntest_plugin_example.coco:5: AssertionError\n",
+                        "\n        shapes = [(1, 2), 3]\n>       shapes |> total_area |> print\n\ntest_plugin_example.coco:8: \n",
+                        "\nplugin_helpers.coco:7: in total_area\n    |> sum\n",
+                        "\nshape = 3\n\n>   def area(shape) = match shape:\nE   ",
+                        "MatchError: pattern-matching failed for 'def area(shape) = match shape:' in 3\n\nplugin_helpers.coco:2: MatchError\n",
+                        "\nFAILED test_plugin_example.coco::test_fails - ",
+                        "2 failed, 1 passed",
+                    )),
+                    (["test_plugin_example.coco::test_fails", "--tb=line"], 1, ("test_plugin_example.coco:5: ", "1 failed")),
+                    (["test_plugin_import.coco"], 2, ("\ntest_plugin_import.coco:2: in <module>\n    import nonexistent_module\n",)),
+                ):
+                    stdout, stderr, retcode = call_output(
+                        [sys.executable, "-m", "pytest", "-p", "coconut.pytest_plugin", "-p", "no:cacheprovider"] + extra_args,
+                        color=False,
+                        cwd=plugin_dir,
+                    )
+                    output = stdout.replace("\r\n", "\n")
+                    assert retcode == expect_retcode, (retcode, stdout, stderr)
+                    for expected in expect_output:
+                        assert expected in output, "{expected!r} not in:\n{output}".format(expected=expected, output=output)
+                    assert "_coconut" not in output, output
             finally:
                 shutil.rmtree(plugin_dir)
 
@@ -7647,7 +7725,15 @@ assert not imported, imported
                     write(new_coco, "new")
                     watch.wait_for("a new file to be compiled", lambda: compiled(new_py, "new"))
 
-                    watch.stop()
+                    # (undoing a mistake shows that the file is fine again, even though it's already been compiled like that)
+                    with univ_open(new_coco, "w") as opened:
+                        opened.write("print((\n")
+                    watch.wait_for("an error", lambda: "unclosed open '('" in watch.read_log())
+                    assert "Left unchanged" not in watch.read_log(), watch.read_log()
+                    write(new_coco, "new")
+                    watch.wait_for("the file to be fine again", lambda: "Left unchanged" in watch.read_log())
+
+                    watch.stop(retcode=1)
 
                 call_python([main_py], assert_output="THIRD", convert_to_import=False)
                 call_python([new_py], assert_output="NEW", convert_to_import=False)

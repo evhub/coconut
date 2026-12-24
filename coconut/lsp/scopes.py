@@ -474,7 +474,7 @@ class Binding(object):
 
 class Use(object):
     """An appearance of a name in the source."""
-    __slots__ = ("name", "kind", "line", "col", "scope", "suite", "info")
+    __slots__ = ("name", "kind", "line", "col", "scope", "suite", "info", "in_pattern")
 
     def __init__(self, name, kind, line, col, scope, suite, info=None):
         self.name = name
@@ -486,6 +486,8 @@ class Use(object):
         # the Binding for a BIND or IMPORTED, the module for a MODULE, or the items of what it's an attribute (or
         #  keyword argument) of for an ATTR (or KEYWORD_ARG)
         self.info = info
+        # (whether a KEYWORD_ARG is in a class pattern, where it's an attribute)
+        self.in_pattern = False
 
     def __repr__(self):
         return "Use({n!r}, {k!r}, {l}, {c})".format(n=self.name, k=self.kind, l=self.line, c=self.col)
@@ -743,7 +745,8 @@ class FileScopes(object):
         if end is None:
             end = len(items)
         header = items[1:end]
-        if header and header[0].is_op("*"):
+        is_star = bool(header) and header[0].is_op("*")
+        if is_star:
             header = header[1:]
         outer_suite = self.suite
         self.suite = Suite(outer_suite, group)
@@ -754,7 +757,8 @@ class FileScopes(object):
             self.expr(header[:as_index], scope)
             if as_index + 1 < len(header) and header[as_index + 1].kind == NAME:
                 binding = self.bind(header[as_index + 1], bind)
-                binding.pattern_class = (header[:as_index], scope)
+                group_class = [Token(NAME, "ExceptionGroup", binding.line, binding.col)]
+                binding.pattern_class = (group_class if is_star else header[:as_index], scope)
             self.expr(header[as_index + 3:], scope)
         if items[end + 1:]:
             self.statement(items[end + 1:], children, scope, bind)
@@ -1658,7 +1662,7 @@ class FileScopes(object):
                 part = part[1:]
             if len(part) > 1 and part[0].kind == NAME and part[1].is_op("="):
                 field = part[0].text
-                self.use(part[0], KEYWORD_ARG, scope, callee)
+                self.use(part[0], KEYWORD_ARG, scope, callee).in_pattern = True
                 if len(part) == 2:
                     # (name=) is short for (name=name)
                     bound_part = [self.bind(part[0], bind, kind, visible=visible)]
