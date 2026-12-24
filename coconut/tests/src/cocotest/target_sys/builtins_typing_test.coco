@@ -301,6 +301,14 @@ class Rows:
     def __iter_getitem__(self, index: int | slice) -> Union[List[int], "Rows"] =
         Rows(self.rows[index]) if isinstance(index, slice) else self.rows[index]
 
+# (the message of an assert doesn't keep MyPy from working out the type of a variable from what's done with it later)
+def assert_unique(xs: Iterable[int]) -> Set[int]:
+    seen = set()
+    for x in xs:
+        assert x not in seen
+        seen.add(x)
+    return seen
+
 # (nothing can come between the overloads of a function for MyPy, such as what makes annotations lazy)
 @overload
 def same_or_none(x: int) -> int: ...
@@ -1624,6 +1632,7 @@ def syntax_typing_test() -> bool:
         assert_type(same_or_none(None), None)
         same_or_none("a")  # type: ignore[call-overload]
     assert same_or_none(1) == 1 and same_or_none(None) is None
+    assert assert_unique([1, 2]) == {1, 2}
     assert repr(ShownRow("a", 1, 2)) == "a: (1, 2)"
 
     # update sections give their results the types of what they update, and type checkers check that each path exists

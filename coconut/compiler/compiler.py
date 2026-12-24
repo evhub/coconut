@@ -16095,7 +16095,7 @@ if TYPE_CHECKING:
         """Add a more informative error message to asserts of simple comparisons.
 
         Compiles assert <left> <op> <right> into
-            assert <left> <op> <right>, _coconut_assert_msg("<left> <op> <right>", "<left>", <left>, ...)
+            assert <left> <op> <right>, TYPE_CHECKING or _coconut_assert_msg("<left> <op> <right>", "<left>", <left>, ...)
         where only operands that aren't literals are shown. Since the operands
         are just names, attributes, and constant subscripts, re-evaluating them
         on failure is safe (and since the condition is left unchanged, type
@@ -16111,7 +16111,9 @@ if TYPE_CHECKING:
         msg_args = [self.wrap_str_of(self.reformat(expr, ignore_errors=True))]
         for operand in shown_operands:
             msg_args += [self.wrap_str_of(self.reformat(operand, ignore_errors=True)), operand]
-        return "assert " + expr + ", _coconut_assert_msg(" + ", ".join(msg_args) + ")"
+        # (type checkers don't see the message, since MyPy can't work out the type of a variable that it's in the message for
+        #  from what's done with it later, as in 'seen = set()', 'assert x not in seen', and then 'seen.add(x)')
+        return "assert " + expr + ", TYPE_CHECKING or _coconut_assert_msg(" + ", ".join(msg_args) + ")"
 
     def match_comp_for_handle(self, original, loc, tokens):
         """Build a pattern-matching comprehension for clause
