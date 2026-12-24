@@ -7701,11 +7701,12 @@ if TYPE_CHECKING:
                 return name
             return "_coconut." + name
 
-        out = self.str_comment_or_exc_group_regex.sub(get_replacement, inputstring)
+        # (looking for a part of what the regexes match first is much faster, and most code has neither)
+        out = self.str_comment_or_exc_group_regex.sub(get_replacement, inputstring) if "ExceptionGroup" in inputstring else inputstring
 
         self.binds_exc_groups = header != "sys" and bool(
             needs_binding
-            or self.uses_globals_regex.search(inputstring)
+            or any(name in inputstring for name in ("exec", "eval", "globals")) and self.uses_globals_regex.search(inputstring)
             or any(
                 self.exc_group_regex.search(self.get_str_ref(index)[0])
                 for refs in (self.f_str_exprs, self.annotation_strs, self.strs_in_annotations, self.exec_str_code)
