@@ -45,7 +45,6 @@ from coconut._pyparsing import (
     hexnums,
     nums,
     originalTextFor,
-    nestedExpr,
     FollowedBy,
     NoMatch,
     restOfLine,
@@ -54,6 +53,7 @@ from coconut._pyparsing import (
 from coconut.util import (
     memoize,
     get_clock_time,
+    disabled_gc,
     keydefaultdict,
     assert_remove_prefix,
     lazy_regex,
@@ -125,6 +125,8 @@ from coconut.compiler.util import (
     base_keyword,
     disallow_keywords,
     regex_item,
+    nested_brackets,
+    nested_brackets_pattern,
     LastIndentedBlock,
     FirstOnLine,
     TypeExprKeyword,
@@ -1215,7 +1217,7 @@ def match_stmt_equals_case_handle(original, loc, tokens):
 class Grammar(object):
     """Coconut grammar specification."""
     grammar_init_time = get_clock_time()
-    with using_fast_grammar_methods():
+    with disabled_gc(), using_fast_grammar_methods():
 
         comma = Literal(",")
         dubstar = Literal("**")
@@ -1369,9 +1371,7 @@ class Grammar(object):
         test_no_chain, dubcolon = disable_unbracketed_inside(test, unsafe_dubcolon, "::")
         test_no_infix, backtick = disable_unbracketed_inside(test, unsafe_backtick, "`")
 
-        base_name_regex = r""
-        for no_kwd in keyword_vars + const_vars:
-            base_name_regex += r"(?!" + no_kwd + r"\b)"
+        base_name_regex = r"(?!(?:" + r"|".join(keyword_vars + const_vars) + r")\b)"
         # we disallow ['"{] after to not match the "b" in b"" or the "s" in s{}
         base_name_regex += r"(?![0-9])\w+\b(?![{" + strwrapper + r"])"
         base_name = regex_item(base_name_regex)
@@ -1609,7 +1609,8 @@ class Grammar(object):
         # whether what's in some brackets, right after they open, could be a comprehension, whether it can't be anything else, and
         #  whether it could be a dictionary comprehension (checking first whether there's a for in the line, or what can come
         #  before it, which there usually isn't)
-        for_in_line = FollowedBy(regex_item(r"[^\n]*\bfor\b"))
+        # (this finds the last "for" before looking at what's around it since that's much faster than looking for a \b first)
+        for_in_line = FollowedBy(regex_item(r"[^\n]*for\b(?<=\bfor)"))
         comp_in_line = FollowedBy(regex_item(r"[^\n]*\b(?:for|async|match)\b"))
         comp_ahead = comp_in_line + CompAhead(incomplete=True)
         only_comp_ahead = for_in_line + CompAhead(only=True)
@@ -4211,9 +4212,9 @@ class Grammar(object):
         star_eval_parser = StartOfStrGrammar(condense(~(star_expr + ZeroOrMore(newline) + end_marker) + testlist_star_expr - ZeroOrMore(newline)) - end_marker)
         some_eval_parser = StartOfStrGrammar(eval_input)
 
-        parens = originalTextFor(nestedExpr("(", ")", ignoreExpr=None))
-        brackets = originalTextFor(nestedExpr("[", "]", ignoreExpr=None))
-        braces = originalTextFor(nestedExpr("{", "}", ignoreExpr=None))
+        parens = nested_brackets("(", ")")
+        brackets = nested_brackets("[", "]")
+        braces = nested_brackets("{", "}")
 
         # both of these pass through raw xonsh code, compiling the Coconut code in any @(...)
         unsafe_anything_stmt = Forward()
@@ -4473,11 +4474,19 @@ class Grammar(object):
             | lambdas
             | ~colon + any_char
         )
-        rest_of_tfpdef = originalTextFor(
+        # (a character where none of the alternatives of rest_of_tfpdef that could capture comma, rparen, or equals can match)
+        simple_tfpdef_char = r"(?:(?!lambda\b)[^,)=(\[{:\u03bb!<>])"
+        rest_of_tfpdef = regex_item(
+            # (almost all types and defaults only have those and brackets in them, followed by a comma, rparen, or equals that
+            #  ends them, which is much faster to find with just a regex)
+            r"(?![,)=])" + simple_tfpdef_char + r"*"
+            + r"(?:(?:" + r"|".join(nested_brackets_pattern(*brackets) for brackets in ("()", "[]", "{}")) + r")" + simple_tfpdef_char + r"*)*"
+            + r"(?<![" + default_whitespace_chars + r"])(?=[" + default_whitespace_chars + r"]*(?:[,)]|=(?![=>])))",
+        ) | originalTextFor(
             ZeroOrMore(
-                # (a run of characters where none of the alternatives below could match but the last, which would parse
-                #  them one at a time, ending right after a character that isn't whitespace, as that would)
-                regex_item(r"(?:(?!lambda\b)[^,)=(\[{:\u03bb!<>])+(?<![" + default_whitespace_chars + "])")
+                # (a run of characters that the last alternative would parse one at a time, ending right after a character
+                #  that isn't whitespace, as that would)
+                regex_item(simple_tfpdef_char + r"+(?<![" + default_whitespace_chars + r"])")
                 # handle anything that could capture comma, rparen, or equals
                 | parens
                 | brackets
@@ -4519,7 +4528,7 @@ class Grammar(object):
         #  which can come after the comma)
         split_typed_params = StartOfStrGrammar(
             Group(ZeroOrMore(Group(
-                FollowedBy(regex_item(r"[*/\w]"))
+                FollowedBy(dubstar | star | slash | unsafe_name)
                 + Optional(dubstar | star | slash, default="")
                 + Optional(unsafe_name, default="")
                 + Optional(colon.suppress() + rest_of_tfpdef, default="")

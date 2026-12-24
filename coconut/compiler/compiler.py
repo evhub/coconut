@@ -88,6 +88,7 @@ from coconut.constants import (
     match_to_kwargs_var,
     new_to_old_stdlib,
     reserved_prefix,
+    anon_namedtuple_type_prefix,
     function_match_error_var,
     legal_indent_chars,
     format_var,
@@ -3487,7 +3488,8 @@ class Compiler(Grammar, CompilerSettings):
         expressions, as in 'xs ++ ys' (concatenation in Haskell, but '+' followed by unary '+' here), and '<-' between
         two names, as in '[x * 2 | x <- xs]' (iteration in Haskell, but '<' followed by unary '-' here), and Haskell's
         operator sections '(+ 1)' and '(* 2)'."""
-        for spaced_dot_match in self.spaced_dot_regex.finditer(original):
+        # (looking for just the operators first is much faster than looking for what's around them too)
+        for spaced_dot_match in self.spaced_dot_regex.finditer(original) if re.search(r"[ \t]\.[ \t]", original) else ():
             first, second = spaced_dot_match.group(1), spaced_dot_match.group(3)
             if first in all_keywords or second in all_keywords:
                 continue
@@ -3503,7 +3505,7 @@ class Compiler(Grammar, CompilerSettings):
                 endpoint=dot_loc + 1,
                 suggestion=(".", ".."),
             )
-        for double_plus_match in self.double_plus_regex.finditer(original):
+        for double_plus_match in self.double_plus_regex.finditer(original) if "++" in original else ():
             plus_loc = double_plus_match.start(2) + double_plus_match.group(2).index("++")
             self.strict_err_or_warn(
                 "found '++', which is '+' followed by unary '+' (to add or concatenate, use '+', as in 'xs + ys')",
@@ -3513,7 +3515,7 @@ class Compiler(Grammar, CompilerSettings):
                 endpoint=plus_loc + 2,
                 suggestion=("++", "+"),
             )
-        for unary_section_match in self.unary_section_regex.finditer(original):
+        for unary_section_match in self.unary_section_regex.finditer(original) if re.search(r"\([ \t]*[+*]", original) else ():
             op, operand = unary_section_match.group(1)[0], unary_section_match.group(1)[1:].strip()
             # ('(+1)' can be a number, as in '(-1) if neg else (+1)', so only where a function goes: as an argument, or
             #  piped into or composed)
@@ -3533,7 +3535,7 @@ class Compiler(Grammar, CompilerSettings):
                 endpoint=unary_section_match.end(),
                 suggestion=(unary_section_match.group(0), "(. " + op + " " + operand + ")"),
             )
-        for left_arrow_match in self.left_arrow_regex.finditer(original):
+        for left_arrow_match in self.left_arrow_regex.finditer(original) if "<-" in original else ():
             first, second = left_arrow_match.group(1), left_arrow_match.group(3)
             if first in all_keywords or second in all_keywords:
                 continue
@@ -4485,6 +4487,9 @@ class Compiler(Grammar, CompilerSettings):
 
     def operator_proc(self, inputstring, keep_state=False, **kwargs):
         """Process custom operator definitions."""
+        if "operator" not in inputstring and not self.operator_repl_table:
+            return inputstring
+
         out = []
         skips = self.copy_skips()
         import_finder = OperatorImportFinder()
@@ -7007,7 +7012,9 @@ if TYPE_CHECKING:
             self.add_code_before_regexes[name] = compile_regex(r"\b%s\b" % (name,))
         return self.add_code_before_regexes[name]
 
-    add_code_before_name_regex = lazy_compile_regex(r"(\w+)(\.result\b)?")
+    # (the names are all of temporary variables (see get_temp_var and none_aware_temp_var), and looking for the underscore that
+    #  they start with before looking at what's around it is much faster than looking for any name)
+    add_code_before_name_regex = lazy_compile_regex(r"(_(?<!\w_)_?coconut_\w*)(\.result\b)?")
 
     def add_code_before_names_in(self, code):
         """Iterate over the add_code_before names in code, in order (with any that are in it more than once repeated)."""
@@ -11590,6 +11597,9 @@ if not TYPE_CHECKING:
         """Make the code of a function, where name_targets is known_import_targets for it, get the fields of the plain data
         types that this module defines from instances of them directly, rather than by calling _coconut_match_data_fields (which
         still handles instances of their subclasses), since that's much faster."""
+        if "_coconut_match_data_fields(" not in func_code:
+            return func_code
+
         def direct_read(call):
             item, name, num_pos = call.groups()
             if self.plain_data_types.get(name) != int(num_pos) or not self.is_known_class(name_targets, name):
@@ -12092,7 +12102,7 @@ __slots__ = ()
 
     def anon_namedtuple_types_code(self, code):
         """Get the definitions of the classes that type checkers see the anonymous namedtuples in code as."""
-        if self.target_info < (3, 6):
+        if self.target_info < (3, 6) or anon_namedtuple_type_prefix not in code:
             return ""
         all_fields = []
         seen = set()
@@ -12130,7 +12140,7 @@ __slots__ = ()
         them, so it would otherwise report the methods' references to them as undefined (and then see the first parameter
         of a pattern-matching method as an instance of its class, rather than as Any, as it's annotated)."""
         names = []
-        for name in self.method_tre_store_regex.findall(code):
+        for name in self.method_tre_store_regex.findall(code) if "_recursive_func_" in code else ():
             if name not in names:
                 names.append(name)
         if not names:
@@ -19636,6 +19646,11 @@ else:
                 kwargs["endpoint"] = loc + kwargs.pop("endpoint_offset")
             self.syntax_warning(message, original, loc + loc_offset, **kwargs)
 
+    def in_del_target(self, original, loc):
+        """Whether the name at loc is being deleted, as in 'del x'."""
+        line_start = original.rfind("\n", 0, loc) + 1
+        return original.find("del", line_start, loc) != -1 and self.del_target_prefix_regex.search(original, line_start, loc) is not None
+
     def base_name_handle(self, original, loc, tokens, assign=False, outer_setname=False, expr_setname=False, classname=False, is_final=False, is_module=False):
         """Handle the given base name."""
         if classname:
@@ -19659,10 +19674,7 @@ else:
         # these are all handled greedily, so they should always be wrapped
         is_greedy = classname or expr_setname or is_final
         # use this for all errors here to make sure we don't raise spurious errors
-        local_raise_or_wrap_error = partial(
-            self.raise_or_wrap_error,
-            always_wrap=is_greedy,
-        )
+        local_raise_or_wrap_error = partial(self.raise_or_wrap_error, always_wrap=True) if is_greedy else self.raise_or_wrap_error
 
         # where the name starts and ends in the source (the loc of a name declared final with 'final <name>' is
         #  that of its 'final')
@@ -19731,29 +19743,30 @@ else:
         # whether this is the first time that a handler that isn't greedy has handled the name here (since the greedy ones
         #  for the same name can also handle it in parses that don't get used, as for the parameters of a lambda that an
         #  assignment expression gets parsed as first, which mustn't keep the warnings about it from being shown)
+        name_info = self.name_info[name]
         handled_key = (assign, loc, self.f_str_expr_key)
-        is_new = handled_key not in self.name_info[name]["handled"]
+        is_new = handled_key not in name_info["handled"]
         if not is_greedy:
-            self.name_info[name]["handled"].add(handled_key)
+            name_info["handled"].add(handled_key)
 
         # track assigned/referenced early so that even if we return early with an
         #  error, the name is marked as used (e.g. for unused import checking)
         #  (what's in an f-string is where the f-string is)
         outer_original, outer_loc = outer_text(original, loc)
         if assign:
-            self.name_info[name]["assigned"].add(outer_loc)
+            name_info["assigned"].add(outer_loc)
             # (the names that the pattern of a comprehension binds are its variables)
             is_expr_assigned = expr_setname or not outer_setname and scope.get("inner_pattern") == "comprehension"
-            self.name_info[name]["expr_assigned" if is_expr_assigned else "stmt_assigned"].add(outer_loc)
+            name_info["expr_assigned" if is_expr_assigned else "stmt_assigned"].add(outer_loc)
             if is_expr_assigned and outer_original is not original:
-                self.name_info[name]["f_str_expr_assigned"].add((outer_loc, loc))
+                name_info["f_str_expr_assigned"].add((outer_loc, loc))
             # (assignments in the module's own scope, rather than to, say, the parameters of a function or lambda defined
             #  in it or the variables of a comprehension in it)
             assigned_scope = scope["parent"] if outer_setname else self.scope_assigned_to(scope)
             if not expr_setname and assigned_scope is not None:
                 self.record_binding(assigned_scope, name, outer_loc)
                 if assigned_scope["parent"] is None:
-                    self.name_info[name]["module_assigned"].add(outer_loc)
+                    name_info["module_assigned"].add(outer_loc)
             if (
                 outer_setname
                 and scope["parent"] is not None
@@ -19767,7 +19780,7 @@ else:
                     assigned_scope = self.scope_assigned_to(assigned_scope["parent"])
                     assigned_scope["matches_vars"].add(name)
         else:
-            self.name_info[name]["referenced"].add(outer_loc)
+            name_info["referenced"].add(outer_loc)
             # globals() and enum.global_enum can define names that undefined name checking can't see
             #  (as in 'globals().update(...)')
             if not escaped and (
@@ -19842,8 +19855,9 @@ else:
             and not escaped
             and not expr_setname
             and (is_final or self.pure and name != wildcard)
+            and self.parsing_context["loop"]
             # (deleting a name, as in 'del x', doesn't bind it)
-            and not self.del_target_prefix_regex.search(original, original.rfind("\n", 0, loc) + 1, loc)
+            and not self.in_del_target(original, loc)
             # (nor does repeating a name in a pattern, as in 'Rect(w, w)', besides the first time)
             and (is_final or not self.repeats_pattern_name(original, loc, name, pattern_start, var_scope["pure_vars"].get(name, ())))
         ) else None
@@ -19862,10 +19876,10 @@ else:
                 return err
 
         # pure variable checking (setting pure_vars happens at the end)
-        if self.pure:
+        if self.pure and assign:
             pure_vars = var_scope["pure_vars"]
             pure_def_locs = var_scope["pure_def_locs"]
-            set_to_module = self.name_info[name]["set_to_module"]
+            set_to_module = name_info["set_to_module"]
             if is_module:
                 set_to_module.add(loc)
             # names bound in different alternatives, such as the patterns of different cases of
@@ -19887,8 +19901,7 @@ else:
                     and self.in_separate_blocks(original, min(prev_loc, loc), max(prev_loc, loc))
                 )
             ] if (
-                assign
-                and not escaped
+                not escaped
                 and not expr_setname
                 and safe_to_show_warnings
                 # (a binding that's been reported for rebinding the name on every iteration of a loop gets just that)
@@ -19918,7 +19931,7 @@ else:
                     if name in self.operators else
                     "disallowed reassignment of variable '{name}' by 'addpattern def' (all variable reassignment is prohibited in --pure mode; {hint})".format(
                         name=name,
-                        hint=self.addpattern_def_case_def_hint(name, imported=bool(self.name_info[name]["imported"])),
+                        hint=self.addpattern_def_case_def_hint(name, imported=bool(name_info["imported"])),
                     )
                     if is_addpattern_def else
                     "disallowed redefinition of '{name}' (all variable reassignment is prohibited in --pure mode, so a later definition of a name can only add to it, with 'addpattern def', '@overload', or a property's '.setter', '.getter', or '.deleter'; or bypass with explicit '\\{name}' syntax if necessary)".format(name=name)
@@ -19985,7 +19998,7 @@ else:
             # if we're creating a class attribute, then we're not actually shadowing anything
             and not is_class_attr
             # nor if we're deleting the name (as in 'del some_import')
-            and not self.del_target_prefix_regex.search(original, original.rfind("\n", 0, loc) + 1, loc)
+            and not self.in_del_target(original, loc)
         ):
             # (importing TYPE_CHECKING from typing, or setting it to False, as is usual in Python, is fine)
             if name in all_builtins and name not in unshadow_checked_builtins and not keeps_type_checking_false:
@@ -20010,7 +20023,7 @@ else:
                 and not same_line(outer_original, outer_loc, imp_loc)
                 and not self.in_separate_blocks(outer_original, imp_loc, outer_loc)
                 and not self.is_same_from_import(outer_original, imp_loc, outer_loc)
-                for imp_loc in self.name_info[name]["imported_not_as_module" if is_module else "imported"]
+                for imp_loc in name_info["imported_not_as_module" if is_module else "imported"]
             ):
                 err = self.strict_err_or_warn(
                     "assignment shadows imported custom operator '{op}' (to redefine it instead, remove the import and declare it with 'operator {op}')".format(op=self.unmangle_custom_ops(name))
