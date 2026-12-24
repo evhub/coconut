@@ -8838,6 +8838,33 @@ except SyntaxError as err:
                 expect_retcode=0 if not WINDOWS else None,
             )
 
+        def test_ipython_extension_magics(self):
+            # %%coconut should only use its arguments for its own cell, and a %coconut or %%coconut cell should fail, once, whenever
+            #  its code doesn't compile or raises an error, so that what's running the notebook stops
+            stdout, stderr, retcode = call_output([sys.executable, "-c", r"""
+from IPython.core.interactiveshell import InteractiveShell
+shell = InteractiveShell.instance(colors="NoColor")
+def run(cell):
+    result = shell.run_cell(cell)
+    err = result.error_before_exec or result.error_in_exec
+    print("[" + ("ok" if err is None else type(err).__name__) + "]")
+run("%load_ext coconut")
+run("%coconut x = 5 |> (.+1)")
+run("x += 1")
+run("%%coconut --strict\nf = lambda x: x")
+run("%%coconut\nf = lambda x: x")
+run("%%coconut --not-an-arg\nprint('not run')")
+run("%%coconut\nx |>")
+run("%%coconut\nx |> print\nx |> (./0)")
+run("%coconut x")
+"""], color=False)
+            results = re.findall(r"^\[(\w+)\]$", stdout, re.M)
+            expected = ["ok", "ok", "ok", "CoconutStyleError", "ok", "UsageError", "CoconutParseError", "ZeroDivisionError", "ok"]
+            assert results == expected, (results, stdout, stderr)
+            assert stdout.count("expected an expression after") == 1, (stdout, stderr)
+            assert stdout.count("ZeroDivisionError: ") == 1, (stdout, stderr)
+            assert "\n7\n" in stdout and "not run" not in stdout, (stdout, stderr)
+
         def test_kernel_run_cell_kwargs(self):
             # newer ipykernels pass extra kwargs (cell_id, cell_meta) that older IPythons don't accept (#908)
             call_python(

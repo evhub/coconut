@@ -273,6 +273,7 @@ class Command(object):
     def cmd(self, args=None, argv=None, interact=True, default_target=None, default_jobs=None, use_dest=None):
         """Process command-line arguments."""
         result = None
+        self.exit_code = 0
         with self.handling_exceptions(exit_on_error=True):
             if args is None:
                 parsed_args = arguments.parse_args()
@@ -289,7 +290,6 @@ class Command(object):
             if use_dest is not None and not parsed_args.no_write:
                 internal_assert(parsed_args.dest is None, "coconut-run got passed a dest", parsed_args)
                 parsed_args.dest = use_dest
-            self.exit_code = 0
             self.stack_size = parsed_args.stack_size
             result = self.run_with_stack_size(self.execute_args, parsed_args, interact, original_args=args)
         return result
@@ -636,7 +636,7 @@ class Command(object):
                 or args.package
                 or args.standalone
                 or args.watch
-                or args.jobs
+                or args.jobs not in (None, "0")  # (which is what cmd_sys defaults to)
             ):
                 raise CoconutException("a source file/folder must be specified when options that depend on the source are enabled")
 

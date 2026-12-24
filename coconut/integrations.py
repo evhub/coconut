@@ -51,9 +51,10 @@ def embed(kernel=False, depth=0, **kwargs):
 def load_ipython_extension(ipython):
     """Loads Coconut as an IPython extension."""
     # import here to avoid circular dependencies
+    from IPython.core.error import UsageError
     from coconut import api
     from coconut.exceptions import CoconutException
-    from coconut.terminal import logger
+    from coconut.terminal import format_error
     from coconut.command.util import import_coconut_header
 
     # add Coconut built-ins
@@ -68,23 +69,49 @@ def load_ipython_extension(ipython):
     api.setup(state=magic_state, **coconut_kernel_kwargs)
     api.warm_up(enable_incremental_mode=True, state=magic_state)
 
+    def raise_with_traceback(err, tb_lines):
+        """Raise the given error, which IPython then shows as the given lines, such that the cell fails."""
+        err._render_traceback_ = lambda *args: tb_lines
+        raise err
+
     # add magic function
     def magic(line, cell=None):
         """Provides %coconut and %%coconut magics."""
-        try:
-            if cell is None:
-                code = line
-            else:
-                # first line in block is cmd, rest is code
-                line = line.strip()
-                if line:
-                    api.cmd_sys(line, state=magic_state)
-                code = cell
-            compiled = api.parse(code, state=magic_state)
-        except CoconutException:
-            logger.print_exc()
+        # any arguments are only for the cell that they're passed for
+        api.setup(state=magic_state, **coconut_kernel_kwargs)
+        if cell is None:
+            code = line
         else:
-            ipython.run_cell(compiled, shell_futures=False)
+            # first line in block is cmd, rest is code
+            line = line.strip()
+            if line:
+                try:
+                    api.cmd_sys(line, state=magic_state)
+                except SystemExit:
+                    raise UsageError("invalid arguments to %%coconut: " + line)
+            code = cell
+        compile_err = None
+        try:
+            compiled = api.parse(code, state=magic_state)
+        except CoconutException as err:
+            compile_err = err
+        # (in the Coconut kernel, which compiles whatever it runs)
+        if getattr(ipython.compile, "compiles_coconut", False):
+            compiled = code
+        if compile_err is not None:
+            raise_with_traceback(compile_err, [format_error(compile_err)])
+
+        # get the traceback of any error rather than showing it, since it'll be shown when raised
+        tracebacks = []
+        show_traceback = ipython._showtraceback
+        ipython._showtraceback = lambda err_type, err, tb_lines: tracebacks.append(tb_lines)
+        try:
+            result = ipython.run_cell(compiled, shell_futures=False)
+        finally:
+            ipython._showtraceback = show_traceback
+        run_err = result.error_before_exec or result.error_in_exec
+        if run_err is not None:
+            raise_with_traceback(run_err, tracebacks[-1] if tracebacks else [format_error(run_err)])
     ipython.register_magic_function(magic, "line_cell", "coconut")
 
 

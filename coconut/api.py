@@ -71,6 +71,7 @@ def cmd(cmd_args, **kwargs):
     """Process command-line arguments."""
     state = kwargs.pop("state", False)
     cmd_func = kwargs.pop("_cmd_func", "cmd")
+    kwargs.setdefault("interact", False)
     if isinstance(cmd_args, (str, bytes)):
         cmd_args = cmd_args.split()
     return getattr(get_state(state), cmd_func)(cmd_args, **kwargs)

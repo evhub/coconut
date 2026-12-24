@@ -215,6 +215,7 @@ if LOAD_MODULE:
 
     class CoconutCompiler(CachingCompiler, object):
         """IPython compiler for Coconut."""
+        compiles_coconut = True
 
         def __init__(self):
             super(CoconutCompiler, self).__init__()

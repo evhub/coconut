@@ -50,6 +50,7 @@ from coconut.convenience import (
     warm_up,
 )
 from coconut.api import (
+    cmd_sys,
     collect_warnings,
     use_incremental_parsing,
 )
@@ -2397,6 +2398,9 @@ def test_api() -> bool:
     assert_raises(-> cmd("-f"), SystemExit)
     assert_raises(-> cmd("-pa ."), SystemExit)
     assert_raises(-> cmd("-n . ."), SystemExit)
+    # (these shouldn't start the interpreter)
+    cmd("--strict", state=None)
+    cmd_sys("--strict", state=None)
 
     setup()
     assert parse_with_state("abc", "lenient") == "abc  #1 (line in Coconut source)"
