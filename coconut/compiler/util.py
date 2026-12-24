@@ -3146,11 +3146,7 @@ stores_loc_item.pureActions = True
 
 def disallow_keywords(kwds, with_suffix=""):
     """Prevent the given kwds from matching."""
-    to_disallow = (
-        k + r"\b" + re.escape(with_suffix)
-        for k in kwds
-    )
-    return regex_item(r"(?!" + "|".join(to_disallow) + r")").suppress()
+    return regex_item(r"(?!(?:" + "|".join(kwds) + r")\b" + re.escape(with_suffix) + r")").suppress()
 
 
 def disambiguate_literal(literal, not_literals, fixesto=None):
@@ -3166,7 +3162,7 @@ def disambiguate_literal(literal, not_literals, fixesto=None):
 
 def any_keyword_in(kwds):
     """Match any of the given keywords."""
-    return regex_item(r"|".join(k + r"\b" for k in kwds))
+    return regex_item(r"(?:" + r"|".join(kwds) + r")\b")
 
 
 def base_keyword(name, explicit_prefix=False, require_whitespace=False):
