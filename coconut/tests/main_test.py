@@ -7204,6 +7204,36 @@ print("<success>")
             finally:
                 shutil.rmtree(run_dir)
 
+    def test_module_arg_with_auto_compilation(self):
+        # what automatic compilation does in the process that runs the module, as with --site-install, has to be the same as what
+        #  -m does, without compiling, or warning about, anything twice
+        with using_temp_files({
+            "site_dir/sitecustomize.py": "import coconut.api\n",
+            "module_arg_pkg/__init__.coco": "",
+            "module_arg_pkg/__main__.coco": "from .mod import f\nimport module_arg_helper\nprint(f(1), module_arg_helper.f(1))\n",
+            "module_arg_pkg/mod.coco": "def f(x) = x\ndef g(x) = undefined_in_mod\n",
+            "module_arg_helper.coco": "def f(x) = g(x)\ndef g(x) = undefined_in_helper if x is None else x\n",
+            "module_arg_single.coco": "import module_arg_helper\nprint(module_arg_helper.f(1))\nif False: undefined_in_single\n",
+        }) as temp_dir:
+            python_path = [os.path.join(temp_dir, "site_dir")] + ([os.environ["PYTHONPATH"]] if os.environ.get("PYTHONPATH") else [])
+            with using_env_vars({"PYTHONPATH": os.pathsep.join(python_path)}):
+                for cmd, warnings, output in (
+                    (["coconut-run", "-m", "module_arg_pkg"], ["undefined_in_mod", "undefined_in_helper"], "1 1"),
+                    (["coconut-run", "-m", "module_arg_pkg"], [], "1 1"),
+                    (["coconut", "--target", "sys", "--jobs", "0", "-m", "module_arg_pkg"], ["undefined_in_mod", "undefined_in_helper"], "1 1"),
+                    (["coconut-run", "--quiet", "--no-tco", "-m", "module_arg_pkg"], [], "1 1"),
+                    (["coconut-run", "--silence-warnings", "helper", "-m", "module_arg_single"], ["undefined_in_single"], "1"),
+                ):
+                    stdout, stderr, retcode = call_output(cmd, cwd=temp_dir, color=False)
+                    stdout, stderr = "".join(stdout), "".join(stderr)
+                    assert retcode == 0, (cmd, stdout, stderr)
+                    assert stdout.splitlines()[-1] == output, (cmd, stdout, stderr)
+                    assert re.findall(r"undefined name '(\w+)'", stderr) == warnings, (cmd, warnings, stdout, stderr)
+                    if "--no-tco" in cmd:
+                        with univ_open(os.path.join(temp_dir, "__coconut_cache__", "module_arg_helper.py"), "r") as compiled_file:
+                            assert "@_coconut_tco" not in compiled_file.read()
+            assert not os.path.exists(os.path.join(temp_dir, "module_arg_pkg", "__coconut_cache__", "mod.py"))
+
     def test_cached_parse_errors(self):
         err_dir = tempfile.mkdtemp()
         try:

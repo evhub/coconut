@@ -1216,6 +1216,9 @@ more_prompt = "    "
 default_use_cache_dir = get_bool_env_var("COCONUT_USE_CACHE_DIR", PY34)
 coconut_cache_dir = "__coconut_cache__"
 
+# how -m/--module, which runs the module in another process, tells automatic compilation there, if it's on, what it compiled
+auto_compilation_env_var = "COCONUT_AUTO_COMPILATION"
+
 mypy_path_env_var = "MYPYPATH"
 
 style_env_var = "COCONUT_STYLE"

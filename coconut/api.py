@@ -21,6 +21,7 @@ from coconut.root import *  # NOQA
 
 import sys
 import os.path
+import json
 import codecs
 from functools import partial
 try:
@@ -46,6 +47,7 @@ from coconut.constants import (
     coconut_kernel_kwargs,
     default_use_cache_dir,
     coconut_cache_dir,
+    auto_compilation_env_var,
 )
 
 # -----------------------------------------------------------------------------------------------------------------------
@@ -345,7 +347,8 @@ class CoconutImporter(object):
     def compile(self, path, package):
         """Compile a path to a file or package, returning the path that the file (or the package's __init__) was compiled to."""
         extra_args = []
-        if self.cache_dir:
+        # (what's already been compiled in-place in order to run it is up to date there)
+        if self.cache_dir and self.get_command().get_compiled_dir(fixpath(path), in_place=True) is None:
             extra_args.append(os.path.join(path if package else os.path.dirname(path), self.cache_dir))
         if package:
             # everything in the package gets compiled the first time that something in it is imported, except for what doesn't
@@ -391,7 +394,7 @@ class CoconutImporter(object):
         """Get a loader for a Coconut module if it exists."""
         destpath = self.find_coconut(fullname, path)
         # return None to let Python do the import when nothing was found or compiling in-place
-        if destpath is None or not self.cache_dir:
+        if destpath is None or without_cache_dir(destpath) == destpath:
             return None
         else:
             return CoconutLoader(fullname, destpath)
@@ -420,6 +423,13 @@ class CoconutImporter(object):
 
 
 coconut_importer = CoconutImporter()
+
+# (when this is running in a process that -m/--module started)
+if os.getenv(auto_compilation_env_var):
+    compiled_info = json.loads(os.getenv(auto_compilation_env_var))
+    coconut_importer.args = compiled_info["args"]
+    if compiled_info["compiled_source"] is not None:
+        Command.compiled_dirs[compiled_info["compiled_source"], True] = True
 
 
 def auto_compilation(on=True, args=None, use_cache_dir=None):

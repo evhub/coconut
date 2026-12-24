@@ -94,6 +94,7 @@ from coconut.constants import (
     create_package_retries,
     default_use_cache_dir,
     coconut_cache_dir,
+    auto_compilation_env_var,
     coconut_sys_kwargs,
     interpreter_uses_incremental,
     pyright_config_file,
@@ -218,7 +219,7 @@ class Command(object):
     force = False  # corresponds to --force flag
     fail_fast = False  # corresponds to --fail-fast flag
     compiles_to_run = False  # whether this only compiles code in order to run it right away (see cmd_to_run)
-    compiled_dirs = {}  # where every directory that's been compiled to run went, by its path and whether that's in-place (shared by every Command)
+    compiled_dirs = {}  # where every directory (or file, with -m) that's been compiled to run went, by its path and whether that's in-place (shared by every Command)
     raise_errors = False  # whether to raise errors rather than showing them and exiting (as for compiling a module when it's imported)
     profile = False  # corresponds to --profile flag
     dest_to_source = {}  # maps compiled file paths to their Coconut source paths
@@ -663,7 +664,7 @@ class Command(object):
 
             # run the module for -m/--module now that it's compiled
             if args.module is not None:
-                self.run_module(args.module)
+                self.run_module(args.module, args.source)
 
             # handle extra cli tasks
             if args.code is not None:
@@ -745,7 +746,7 @@ class Command(object):
         if self.compiles_to_run and not args.no_write:
             in_place = dest is None
             compiled_dir = self.get_compiled_dir(processed_source, in_place)
-            if compiled_dir is not None:
+            if compiled_dir is not None and os.path.isdir(compiled_dir):
                 extra_kwargs["source_dir"] = compiled_dir
                 package = not args.standalone
                 if not in_place:
@@ -797,7 +798,7 @@ class Command(object):
         return main_compilation_tasks, extra_compilation_tasks
 
     def get_compiled_dir(self, path, in_place):
-        """Get the directory that the given path is in, or is, that's already been compiled to run (see compiled_dirs), if any."""
+        """Get the directory (or file) that the given path is in, or is, that's already been compiled to run (see compiled_dirs), if any."""
         directory = path
         while (directory, in_place) not in self.compiled_dirs:
             parent = os.path.dirname(directory)
@@ -1475,13 +1476,22 @@ class Command(object):
 
             self.run_type_checking(code=self.runner.was_run_code())
 
-    def run_module(self, module):
-        """Run the given (compiled) module with python -m, passing it any --argv arguments."""
+    def run_module(self, module, source=None):
+        """Run the given module, whose source (see find_module_source) has been compiled, with python -m, passing it any --argv arguments."""
         # make sure anything we've printed shows up before the module's output
         sys.stdout.flush()
         sys.stderr.flush()
         run_args = [sys.executable, "-m", module] + (self.argv_args or [])
-        self.register_exit_code(run_cmd(run_args, raise_errs=False))
+        # if automatic compilation is on there (as with --site-install), it should compile whatever else the module imports the same
+        #  way, and shouldn't compile what's just been compiled again
+        env = os.environ.copy()
+        env[py_str(auto_compilation_env_var)] = py_str(json.dumps({
+            "args": self.settings.get_cli_args() + (["--quiet"] if logger.quiet is True else []) + [
+                "--silence-warnings=" + regex.pattern for regex in logger.silenced_warnings
+            ],
+            "compiled_source": None if source is None else fixpath(source),
+        }))
+        self.register_exit_code(run_cmd(run_args, raise_errs=False, env=env))
 
     def execute_file(self, destpath, **kwargs):
         """Execute compiled file."""
