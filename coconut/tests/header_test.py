@@ -275,6 +275,49 @@ for target in ("", "2", "35", "sys"):
 print(hashlib.sha256("\\n".join(outputs).encode("utf-8")).hexdigest())
 """.format(sample=determinism_sample)
 
+# Python 2 sets all of a module's variables to None once nothing refers to it, which can't break what the header shares with other
+#  headers or registers with standard classes that everything else uses too
+gone_modules_script = """
+import gc
+import sys
+import types
+try:
+    from collections import abc
+except ImportError:
+    import collections as abc
+from coconut.compiler.header import getheader
+
+header = getheader("code", use_hash=None, target="", no_tco=False, strict=False, no_wrap=False)
+
+def run_header(name):
+    module = sys.modules[name] = types.ModuleType(name)
+    exec(header, module.__dict__)
+    del sys.modules[name]
+    return module
+
+# the first header's MatchError is the one that every other header uses
+assert not hasattr(sys, "_coconut_MatchError")
+MatchError = run_header(str("gone")).MatchError
+gc.collect()
+module = run_header(str("later"))
+assert module.MatchError is MatchError
+message = str(MatchError(1, 2))
+assert message == "pattern-matching failed for 1 in 2", message
+
+# (as Python 2 does)
+values = list(module.__dict__.values())
+for name in list(module.__dict__):
+    if name != "__builtins__":
+        module.__dict__[name] = None
+
+class NewClass(object):
+    pass
+for cls in vars(abc).values():
+    if isinstance(cls, type) and cls is not type(cls):
+        issubclass(NewClass, cls)
+        isinstance(NewClass(), cls)
+"""
+
 
 # -----------------------------------------------------------------------------------------------------------------------
 # TESTS:
@@ -424,23 +467,9 @@ class TestHeader(unittest.TestCase):
         assert namespace["to_built_in"]("1") == 1
         self.assertRaises(ValueError, namespace["to_built_in"], "a")
 
-    def test_cleared_modules(self):
-        # Python 2 sets all of a module's variables to None once nothing refers to it, which can't break what the header registers
-        #  with standard classes that everything else uses too
-        namespace = {py_str("__name__"): py_str("cleared_module")}
-        exec(getheader("code", use_hash=None, target="", no_tco=False, strict=False, no_wrap=False), namespace)
-        values = list(namespace.values())
-        for name in list(namespace):
-            if name != "__builtins__":
-                namespace[name] = None
-
-        class NewClass(object):
-            pass
-        for cls in vars(abc).values():
-            if isinstance(cls, type) and cls is not type(cls):
-                issubclass(NewClass, cls)
-                isinstance(NewClass(), cls)
-        assert values
+    def test_gone_modules(self):
+        # (in its own process, since what it does to the classes that all headers share would break the other tests)
+        subprocess.check_output([sys.executable, "-c", gone_modules_script])
 
     def test_generic_mock(self):
         # what the header uses as typing.Generic on Python 3.4 and earlier when typing_extensions isn't installed

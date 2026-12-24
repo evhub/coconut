@@ -760,9 +760,11 @@ def _coconut_shared_class(name, cls, cached_module=None):
     shared = _coconut_sys.__dict__.get(key)
     if shared is None and cached_module is not None:
         shared = _coconut.getattr(cached_module, name, None)
-    if shared is None:
+    uses_cls = shared is None
+    if uses_cls:
         shared = cls
     elif shared is not cls and _coconut.getattr(shared, "_coconut_shared_version", 1) < cls._coconut_shared_version:
+        uses_cls = True
         for attr, value in _coconut.list(cls.__dict__.items()):
             if attr not in ("__module__", "__qualname__", "__dict__", "__weakref__", "__doc__"):{COMMENT.keeping_the_module_and_name_that_it_pickles_as}
                 try:
@@ -770,6 +772,10 @@ def _coconut_shared_class(name, cls, cached_module=None):
                 except (_coconut.AttributeError, _coconut.TypeError):
                     pass
     shared = _coconut_sys.__dict__.setdefault(key, shared)
+    if uses_cls and _coconut_sys.version_info < (3,):
+        module = _coconut_sys.modules.get(__name__)
+        if _coconut.getattr(module, "_coconut_shared_class", None) is _coconut_shared_class:
+            _coconut_sys.__dict__.setdefault("_coconut_shared_class_modules", []).append(module){COMMENT.since_python_2_sets_the_variables_that_the_methods_of_cls_use_to_None_once_nothing_refers_to_the_module}
     if name == "MatchError" and _coconut_py_str("_coconut_cached__coconut__") not in _coconut_sys.modules:
         cached_holder = _coconut.types.ModuleType(_coconut_py_str("_coconut_cached__coconut__"))
         cached_holder.MatchError = shared
