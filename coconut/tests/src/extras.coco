@@ -4344,7 +4344,7 @@ found undefined name 'न\u094dx' (use explicit '\\न\u094dx' syntax to bypass)
     assert "    @_coconut_def_params(pos_only=1, kwd_only=2, required=(0,), dubstar_arg=True)\n    def f(a, b=1, c=_coconut_sentinel, d=2, kw=_coconut_sentinel):\n" in kwd_only_code, kwd_only_code
     assert "    def f(\n        __a,  # type: int\n" in kwd_only_code, kwd_only_code
     assert "        _coconut_keyword_only=_coconut_sentinel,  # type: _coconut.typing.Never\n" in kwd_only_code, kwd_only_code
-    assert "        c=_coconut_sentinel,  # type: str\n        d=2, **kw):\n# type: (...) -> int\n        a = __a\n" in kwd_only_code, kwd_only_code
+    assert "        c=_coconut_sentinel,  # type: str\n        d=2, **kw):\n        # type: (...) -> int\n        a = __a\n" in kwd_only_code, kwd_only_code
     # (which can't be the same function with a starred parameter)
     star_arg_code = parse("def f(*args: int, b: str) = args, b", "lenient")
     assert "    @_coconut_def_params(kwd_only=1, required=(0,), star_arg=True)\n    def f(b=_coconut_sentinel, args=_coconut_sentinel):\n" in star_arg_code, star_arg_code
@@ -4355,7 +4355,7 @@ found undefined name 'न\u094dx' (use explicit '\\न\u094dx' syntax to bypass)
     for typed_code, in_typed_out in (
         ("x: " + multiline_typedef + " = 1", "x = 1  # type: " + one_line_typedef + "\n"),
         ("def f(x: " + multiline_typedef + "): pass", "    x  # type: " + one_line_typedef + "\n"),
-        ("def f(x) -> " + multiline_typedef + ": pass", "\n# type: (...) -> " + one_line_typedef + "\n"),
+        ("def f(x) -> " + multiline_typedef + ": pass", "\n    # type: (...) -> " + one_line_typedef + "\n"),
     ):
         typed_out = parse("from typing import Annotated\n" + typed_code, "lenient")
         assert in_typed_out in typed_out, typed_out
@@ -5680,11 +5680,11 @@ class Some(_coconut_union_Opt[_coconut_typevar_T_0], _coconut_data_fields_Some[_
     mypy_univ_odd_data = parse(odd_data_src, "lenient")
     assert """            @_coconut.property
             def cls(self):
-# type: (...) -> _coconut_typevar_T_0
+                # type: (...) -> _coconut_typevar_T_0
                 raise _coconut.NotImplementedError()
             @_coconut.property
             def count(self):  # type: ignore
-# type: (...) -> int
+                # type: (...) -> int
                 raise _coconut.NotImplementedError()
 """ in mypy_univ_odd_data, mypy_univ_odd_data
     assert "_coconut.typing.Tuple['_coconut_typevar_T_0', 'int', '_coconut.typing.Any'], _coconut.data_fields, _coconut.typing.Generic[_coconut_typevar_T_0]):" in mypy_univ_odd_data

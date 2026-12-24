@@ -5309,6 +5309,17 @@ class Compiler(Grammar, CompilerSettings):
                     if not ignore_errors:
                         complain(err)
             out_lines.append(line)
+
+        # indent comments on lines of their own like the code after them, since otherwise the source of a function that has one,
+        #  which inspect.getsource gets, couldn't be dedented
+        if not reformatting:
+            indent = ""
+            for i in range(len(out_lines) - 1, -1, -1):
+                line = out_lines[i]
+                if line.startswith("#"):
+                    out_lines[i] = indent + line
+                elif line.strip():
+                    indent = line[:len(line) - len(line.lstrip())]
         return "\n".join(out_lines)
 
     def is_comment_line(self, ln):

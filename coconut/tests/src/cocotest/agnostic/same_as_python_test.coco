@@ -1,8 +1,10 @@
 """Tests that valid Python code means the same thing in Coconut."""
 
 import doctest
+import inspect
 import os.path as imported_path
 import sys
+import textwrap
 import traceback
 import warnings
 from typing import Any, List
@@ -79,6 +81,27 @@ def function_attrs_test() -> bool:
     assert with_defaults((,)) == (1, [2, 3])
     assert with_defaults.__name__ == "with_defaults"
     assert star_exported.__defaults__ is None
+    return True
+
+class HasSource:
+    def method(self, x):
+        # a comment
+        result = x
+        if result:
+            # (another one)
+            result += 1
+        # (a third one)
+        return result
+
+def source_test() -> bool:
+    """Test that the source of functions with comments on lines of their own can be dedented."""
+    source = textwrap.dedent(inspect.getsource(HasSource.method))
+    assert source.startswith("def method(")
+    # (minified code doesn't have comments)
+    if "# a comment" in source:
+        assert "\n    # a comment\n    result = x" in source
+        assert "\n        # (another one)\n        result += 1" in source
+        assert "\n    # (a third one)\n    return result" in source
     return True
 
 
@@ -170,6 +193,7 @@ def same_as_python_test(using_tco: bool) -> bool:
     assert star_import_test() is True
     assert frames_test(using_tco) is True
     assert function_attrs_test() is True
+    assert source_test() is True
     assert metaclass_test() is True
     assert import_as_test() is True
     assert strict_zip_test() is True
