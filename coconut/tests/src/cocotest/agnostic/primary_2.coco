@@ -2201,7 +2201,8 @@ def early_super_test() -> bool:
 data FromMaybeObject(x: int) from MaybeObject
 data FromHasLabel(x: int) from HasLabel:
     def __bool__(self) -> bool = self.x > 0
-data FromBoth(x) from FromHasLabel, MaybeObject
+from_has_label: Any = FromHasLabel  # (MyPy doesn't let a data type inherit from another one)
+data FromBoth(x) from from_has_label, MaybeObject
 data GenericFromMaybeObject[T](x: T, *rest: T) from HasLabel
 union FromObjectUnion from MaybeObject:
     data ObjVariant(x)
