@@ -129,6 +129,8 @@ def thread_safety_test() -> bool:
         assert run_in_threads(_ => copy(zipped) |> list) == [[(i, i) for i in range(100)]] * NUM_THREADS
         filtered = filter((.%2), slow_range(100))
         assert run_in_threads(_ => copy(filtered) |> list) == [list(range(1, 100, 2))] * NUM_THREADS
+        cycled = cycle(slow_range(50), 2)
+        assert run_in_threads(_ => list(cycled)) == [list(range(50)) * 2] * NUM_THREADS
         flattened = flatten(iter([slow_range(50), slow_range(50)]))
         assert run_in_threads(_ => copy(flattened) |> list) == [list(range(50)) * 2] * NUM_THREADS
         assert list(flattened) == list(range(50)) * 2

@@ -5258,7 +5258,7 @@ found undefined name 'न\u094dx' (use explicit '\\न\u094dx' syntax to bypass)
     shared_methods_out = parse("union E from Mixin, make()[int]:\n    data A(x)\n    data B(x):\n        addpattern def __add__(self, (other is int)) = 2\n    with:\n        def __add__(self, other) = 1\n        def __hash__(self) = 1\n", "lenient")
     assert shared_methods_out.count("__add__ = _coconut.data_add  # type: _coconut.typing.Any\n") == 1, shared_methods_out
     assert shared_methods_out.count("__mul__ = _coconut.data_mul  # type: _coconut.typing.Any\n") == 2, shared_methods_out
-    assert shared_methods_out.count("__hash__ = _coconut.union_hash") == 2 and "_coconut.tuple.__hash__" not in shared_methods_out, shared_methods_out
+    assert shared_methods_out.count("__hash__ = _coconut.union_hash") == 2 and "_coconut_fields_hash" not in shared_methods_out, shared_methods_out
     assert "_coconut_union_from_E_1 = make()[int]\nclass _coconut_union_E(_coconut.union_base, Mixin, _coconut_union_from_E_1):" in shared_methods_out, shared_methods_out
     assert 'class A(_coconut_union_E, _coconut.collections.namedtuple("A", (\'x\',)), _coconut.union_variant, Mixin, _coconut_union_from_E_1' in shared_methods_out, shared_methods_out
     # (type checkers see self in the methods of the with: block as the union, so that they can match it exhaustively)

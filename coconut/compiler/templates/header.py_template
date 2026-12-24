@@ -926,6 +926,8 @@ def _coconut_tail_call_of(func):
     return func
 def _coconut_is_reiterable(iterable):
     """Whether iterable is known to give the same items every time it's iterated over."""
+    if _coconut.isinstance(iterable, (_coconut.list, _coconut.tuple)):{COMMENT.much_faster_than_asking_the_abstract_base_classes_in_reiterables}
+        return True
     while _coconut.isinstance(iterable, _coconut_lazy_slice):{COMMENT.slices_of_reiterables_are_reiterable}
         iterable = iterable.iter
     return _coconut.isinstance(iterable, _coconut.reiterables)
@@ -972,7 +974,14 @@ class reiterable(_coconut_has_iter):
     def __new__(cls, iterable):
         # (generators, like the ones that lazy lists and :: make, are neither reiterable nor copyable, which is slow to check for anything else)
         is_generator = _coconut_type(iterable) is _coconut.types.GeneratorType
-        if not is_generator and _coconut_is_reiterable(iterable):
+        if is_generator:
+            if cls is {_coconut_}reiterable:{COMMENT.does_what_everything_below_does_but_faster_which_matters_since_this_runs_for_every_lazy_list_and_chain}
+                self = _coconut.object.__new__(cls)
+                self.iter = self.source = iterable
+                self.lock = _coconut.threading.RLock()
+                self.cache = []
+                return self
+        elif _coconut_is_reiterable(iterable):
             return iterable
         self = _coconut.super({_coconut_}reiterable, cls).__new__(cls, iterable)
         self.lock = _coconut.threading.RLock()
@@ -1101,6 +1110,9 @@ def _coconut_reiterable_attr(obj, attr):
     """Replace the iterable in the given attribute of obj with a reiterable of it, returning that reiterable.
 
     Thread-safe, such that two threads can never wrap the same iterator in two different reiterables."""
+    iterable = _coconut.getattr(obj, attr)
+    if _coconut.isinstance(iterable, (_coconut.list, _coconut.tuple)):{COMMENT.already_its_own_reiterable}
+        return iterable
     with _coconut_reiterable_lock:
         new_iter = {_coconut_}reiterable(_coconut.getattr(obj, attr))
         _coconut.setattr(obj, attr, new_iter)
@@ -1144,6 +1156,8 @@ def _coconut_slice_for_len(index, length):
     return _coconut.slice(positions.start, positions.stop if positions.stop >= 0 else None, positions.step)
 def _coconut_get_len(iterable):
     """Get the length of iterable, or None if it doesn't know its length."""
+    if _coconut_type(iterable) is {_coconut_}reiterable and iterable.cache is not None:{COMMENT.its_len_would_just_raise_a_TypeError_which_is_much_slower}
+        return None
     if not _coconut_is_sized(iterable):
         return None
     try:
@@ -1224,7 +1238,7 @@ def _coconut_iter_getitem(iterable, index):
     Some code taken from more_itertools under the terms of its MIT license.
     """
     iterable_type = _coconut_type(iterable)
-    if iterable_type is _coconut.list or iterable_type is _coconut.tuple:{COMMENT.what_everything_below_does_for_these_but_much_faster}
+    if iterable_type is _coconut.list or iterable_type is _coconut.tuple or iterable_type is _coconut.range:{COMMENT.what_everything_below_does_for_these_but_much_faster}
         try:
             return iterable[index]
         except _coconut.TypeError:
@@ -1232,7 +1246,7 @@ def _coconut_iter_getitem(iterable, index):
                 raise
         return _coconut_iter_getitem_by_iteration(iterable, index)
     obj_iter_getitem = _coconut.getattr(iterable, "__iter_getitem__", None)
-    is_sequence_getitem = obj_iter_getitem is None and (_coconut.isinstance(iterable, (_coconut.tuple, _coconut.list)) or _coconut.isinstance(iterable, _coconut.abc.Sequence))
+    is_sequence_getitem = obj_iter_getitem is None and iterable_type is not _coconut.types.GeneratorType and (_coconut.isinstance(iterable, (_coconut.tuple, _coconut.list)) or _coconut.isinstance(iterable, _coconut.abc.Sequence))
     if is_sequence_getitem:
         obj_iter_getitem = _coconut.getattr(iterable, "__getitem__", None)
     if obj_iter_getitem is not None:
@@ -2044,7 +2058,11 @@ class flatten(_coconut_has_iter):{COMMENT.cant_implement_len_else_list_calls_bec
                 raise _coconut.ValueError("flatten: levels cannot be negative")
             if levels == 0:
                 return iterable
-        self = _coconut.super({_coconut_}flatten, cls).__new__(cls, iterable)
+        if cls is {_coconut_}flatten:{COMMENT.faster_which_matters_since_this_runs_for_every_chain}
+            self = _coconut.object.__new__(cls)
+            self.iter = iterable
+        else:
+            self = _coconut.super({_coconut_}flatten, cls).__new__(cls, iterable)
         self.levels = levels
         self._made_reit = False
         return self
@@ -2059,6 +2077,8 @@ class flatten(_coconut_has_iter):{COMMENT.cant_implement_len_else_list_calls_bec
     def __iter__(self):
         if self.levels is None:
             return self._iter_all_levels()
+        if self.levels == 1:
+            return _coconut.itertools.chain.from_iterable(self.iter)
         new_iter = self.iter
         for _ in _coconut.range(self.levels):
             new_iter = _coconut.itertools.chain.from_iterable(new_iter)
@@ -2231,9 +2251,10 @@ class map(_coconut_baseclass, _coconut.map):
     def _coconut_same_kind(self, function, *iterables):{COMMENT.how_slicing_reversing_copying_and_fmapping_make_their_results__overridden_by_parallel_maps_to_keep_their_options}
         return self.__class__(function, *iterables)
     def __getitem__(self, index):
-        if _coconut.len(self.iters) == 1 and not _coconut.isinstance(index, _coconut.slice):
-            return self.func(_coconut_iter_getitem(self.iters[0], index))
-        if _coconut.len(self.iters) > 1 and (_coconut_slice_needs_len(index) if _coconut.isinstance(index, _coconut.slice) else index < 0):{COMMENT.indexing_each_iterable_separately_from_the_end_would_misalign_them_if_they_have_different_lengths_so_index_their_zip}
+        if _coconut.len(self.iters) == 1:
+            got = _coconut_iter_getitem(self.iters[0], index)
+            return self._coconut_same_kind(self.func, got) if _coconut.isinstance(index, _coconut.slice) else self.func(got)
+        if _coconut_slice_needs_len(index) if _coconut.isinstance(index, _coconut.slice) else index < 0:{COMMENT.indexing_each_iterable_separately_from_the_end_would_misalign_them_if_they_have_different_lengths_so_index_their_zip}
             zipped = {_coconut_}zip(*self.iters)[index]
             if not _coconut.isinstance(index, _coconut.slice):
                 return self.func(*zipped)
@@ -2558,9 +2579,11 @@ class zip(_coconut_baseclass, _coconut.zip):
     def __new__(cls, *iterables, **kwargs):
         self = _coconut.zip.__new__(cls, *iterables)
         self.iters = iterables
-        self.strict = kwargs.pop("strict", False)
+        self.strict = False
         if kwargs:
-            raise _coconut.TypeError(cls.__name__ + "() got unexpected keyword arguments " + _coconut.repr(kwargs))
+            self.strict = kwargs.pop("strict", False)
+            if kwargs:
+                raise _coconut.TypeError(cls.__name__ + "() got unexpected keyword arguments " + _coconut.repr(kwargs))
         return self
     def __getitem__(self, index):
         if _coconut.isinstance(index, _coconut.slice):
@@ -2594,9 +2617,9 @@ class zip(_coconut_baseclass, _coconut.zip):
     def __len__(self):
         iters = self.iters
         for it in iters:
-            if not _coconut_is_sized(it):
+            if not (_coconut.isinstance(it, (_coconut.tuple, _coconut.list)) or _coconut_is_sized(it)):
                 raise _coconut_no_len_error(self)
-        return _coconut.min([_coconut.len(it) for it in iters], default=0)
+        return _coconut.min([_coconut.len(it) for it in iters]) if iters else 0
     def __repr__(self):
         return "zip(%s%s)" % (", ".join((_coconut.repr(it) for it in self.iters)), ", strict=True" if self.strict else "")
     def __reduce__(self):
@@ -2615,7 +2638,7 @@ class zip_longest(zip):
     __slots__ = ("fillvalue",)
     __doc__ = getattr(_coconut.zip_longest, "__doc__", "Version of zip that fills in missing values with fillvalue.")
     def __new__(cls, *iterables, **kwargs):
-        self = _coconut.super({_coconut_}zip_longest, cls).__new__(cls, *iterables, strict=False)
+        self = _coconut.super({_coconut_}zip_longest, cls).__new__(cls, *iterables)
         self.fillvalue = kwargs.pop("fillvalue", None)
         if kwargs:
             raise _coconut.TypeError(cls.__name__ + "() got unexpected keyword arguments " + _coconut.repr(kwargs))
@@ -2659,9 +2682,9 @@ class zip_longest(zip):
     def __len__(self):
         iters = self.iters
         for it in iters:
-            if not _coconut_is_sized(it):
+            if not (_coconut.isinstance(it, (_coconut.tuple, _coconut.list)) or _coconut_is_sized(it)):
                 raise _coconut_no_len_error(self)
-        return _coconut.max([_coconut.len(it) for it in iters], default=0)
+        return _coconut.max([_coconut.len(it) for it in iters]) if iters else 0
     def __repr__(self):
         return "zip_longest(%s, fillvalue=%s)" % (", ".join((_coconut.repr(it) for it in self.iters)), _coconut.repr(self.fillvalue))
     def __reduce__(self):
@@ -3342,6 +3365,7 @@ class groupsof(_coconut_has_iter):
         return (self.__class__, (self.size, self.iter, self.fillvalue))
     def __copy__(self):
         return self.__class__(self.size, self.get_new_iter(), self.fillvalue)
+_coconut_no_kwargs = _coconut.frozenset()
 class recursive_generator(_coconut_base_callable):
     """Decorator that memoizes a generator (or any function that returns an iterator).
     Particularly useful for recursive generators, which may require recursive_generator to function properly."""
@@ -3351,7 +3375,7 @@ class recursive_generator(_coconut_base_callable):
         self.reit_store = {empty_dict}
         _coconut_update_wrapper(self, func)
     def __call__(_coconut_self, *args, **kwargs):
-        key = (0, args, _coconut.frozenset(kwargs.items()))
+        key = (0, args, _coconut.frozenset(kwargs.items()) if kwargs else _coconut_no_kwargs)
         try:
             _coconut.hash(key)
         except _coconut.TypeError:
@@ -4487,6 +4511,10 @@ def fmap(func, obj, **kwargs):
         return obj_type(_coconut_map_iter(func, obj))
     if obj_type is _coconut.dict:
         return obj_type(_coconut.itertools.starmap(func, obj.items()) if starmap_over_mappings else _coconut_map_iter(func, obj.items()))
+    if obj_type is _coconut.types.GeneratorType or obj_type is _coconut.range:
+        return {_coconut_}map(func, obj)
+    if obj_type is _coconut.str:
+        return _coconut_base_makedata(obj_type, _coconut_map_iter(func, obj), from_fmap=True)
     obj_module = _coconut_get_base_module(obj)
     if obj_module in _coconut.xarray_modules:
         return {_coconut_}fmap(func, _coconut_xarray_to_pandas(obj)).to_xarray()
@@ -4756,6 +4784,13 @@ class Expected(_coconut.collections.namedtuple("Expected", ("result", "error")),
     def and_then(self, func):
         """Maps a T -> Expected[U] over an Expected[T] to produce an Expected[U].
         Implements a monadic bind. Equivalent to fmap ..> .join()."""
+        if self.__class__ is {_coconut_}Expected:{COMMENT.what_fmap_and_join_do_but_much_faster}
+            if self.error is not None:
+                return self
+            result = func(self.result)
+            if not _coconut.isinstance(result, {_coconut_}Expected):
+                raise _coconut.TypeError("Expected.join() requires an Expected[Expected[_]]")
+            return result
         return self.__fmap__(func).join()
     def join(self):
         """Monadic join. Converts Expected[Expected[T]] to Expected[T]."""
@@ -5299,6 +5334,7 @@ class dropwhile(_coconut_base_while):
 {def_async_map}
 {def_aliases}
 _coconut_self_match_types = {self_match_types}
+_coconut_fields_eq, _coconut_fields_hash = _coconut.tuple.__eq__, _coconut.tuple.__hash__{COMMENT.what_data_types_compare_and_hash_their_fields_with__each_a_name_of_its_own_since_that_makes_looking_them_up_faster}
 _coconut_tuple_getitem, _coconut_tuple_len, _coconut_all_fields = _coconut.tuple.__getitem__, _coconut.tuple.__len__, _coconut.slice(None){COMMENT.what_data_patterns_read_the_fields_of_data_types_through_since_they_can_define_their_own_getitem_and_len}
 def _coconut_self_match(cls, item):
     """Whether a class pattern for cls matches item itself to its one positional pattern, as int(x) does (as in Python, for _coconut_self_match_types and their subclasses that don't define __match_args__, or, when cls isn't a class, as with a tuple of classes, when item's type is one of _coconut_self_match_types)."""
