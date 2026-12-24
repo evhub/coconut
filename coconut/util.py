@@ -23,6 +23,7 @@ import sys
 import os
 import re
 import errno
+import codecs
 import shutil
 import json
 import traceback
@@ -115,6 +116,37 @@ def univ_open(filename, opentype="r+", encoding=None, **kwargs):
         kwargs["encoding"] = encoding
     # we use io.open from coconut.root here
     return open(filename, opentype, **kwargs)
+
+
+# the lines at the start of a file that can have a coding line (see PEP 263): one of the first two, after nothing but a comment
+coding_line_regex = re.compile(br"[ \t\f]*#.*?coding[:=][ \t]*([-\w.]+)")
+comment_or_blank_line_regex = re.compile(br"[ \t\f]*(?:#|\Z)")
+line_end_regex = re.compile(br"\r\n?|\n")
+
+
+def get_source_encoding(contents):
+    """Get (the encoding that a file with the given contents, which are bytes, is in, the number of the line that says so or None),
+    as Python does for its source files. The encoding might not exist, in which case decoding with it raises a LookupError."""
+    # (which Python takes to mean that it's in UTF-8)
+    if contents.startswith(codecs.BOM_UTF8):
+        return default_encoding, None
+    for i, line in enumerate(line_end_regex.split(contents, 2)[:2]):
+        coding_match = coding_line_regex.match(line)
+        if coding_match:
+            encoding = coding_match.group(1).decode("ascii", "replace")
+            # (these also have names that only Emacs knows, such as latin-1-unix)
+            normalized = encoding.lower().replace("_", "-")
+            if re.match(r"utf-8(?:-|\Z)", normalized):
+                encoding = default_encoding
+            elif re.match(r"(?:latin-1|iso-8859-1|iso-latin-1)(?:-|\Z)", normalized):
+                encoding = "latin-1"
+            # (Coconut's own encoding, for Coconut code in a Python file, compiles what's in it)
+            elif normalized.startswith("coconut"):
+                encoding = default_encoding
+            return encoding, i + 1
+        elif not comment_or_blank_line_regex.match(line):
+            break
+    return default_encoding, None
 
 
 def get_ai_docs():

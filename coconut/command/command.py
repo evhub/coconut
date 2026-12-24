@@ -53,7 +53,7 @@ from coconut.exceptions import (
     CoconutSyntaxError,
     CoconutInternalException,
 )
-from coconut.tracebacks import register_coconut_source
+from coconut.tracebacks import register_coconut_source, read_text
 from coconut.terminal import (
     logger,
     format_error,
@@ -110,6 +110,7 @@ from coconut.util import (
     noop_ctx,
     univ_open,
     get_ai_docs,
+    get_source_encoding,
     ver_tuple_to_str,
     install_custom_kernel,
     update_old_kernel_file,
@@ -911,8 +912,8 @@ class Command(object):
         for source in sources:
             for path in self.coconut_files_in(source):
                 with self.handling_exceptions():
-                    # (newline="" keeps \r\n line endings, which format_code keeps too)
-                    code = self.read_source(path, newline="")
+                    # (with the line endings, which format_code keeps too)
+                    code, encoding = self.read_source_and_encoding(path)
                     try:
                         formatted = format_code(code, line_length=line_length if line_length is not None else configured_line_length(path))
                     except CoconutSyntaxError:
@@ -934,8 +935,9 @@ class Command(object):
                             tofile=showpath(path) + " (formatted)",
                         )).rstrip("\n"))
                     else:
-                        with univ_open(path, "w", newline="") as opened:
-                            opened.write(formatted)
+                        contents = formatted.encode(encoding)
+                        with univ_open(path, "wb") as opened:
+                            opened.write(contents)
                         logger.show_tabulated("Formatted", showpath(path), ".")
         if unformatted:
             self.register_exit_code(errmsg="{n} file{s} would be reformatted".format(n=unformatted, s="s" if unformatted > 1 else ""))
@@ -948,14 +950,14 @@ class Command(object):
         (else it's the current directory's)."""
         from coconut.formatter import format_code, configured_line_length
         # (reading and writing bytes keeps \r\n line endings, which format_code keeps too)
-        code = getattr(sys.stdin, "buffer", sys.stdin).read()
+        code, encoding = getattr(sys.stdin, "buffer", sys.stdin).read(), default_encoding
+        shown_path = showpath(filename) if filename is not None else "<stdin>"
         if isinstance(code, bytes):
-            code = code.decode(default_encoding)
+            code, encoding = self.decode_source(code, shown_path)
         if line_length is None:
             line_length = configured_line_length(filename if filename is not None else os.getcwd())
         formatted = format_code(code, line_length=line_length)
         if check:
-            shown_path = showpath(filename) if filename is not None else "<stdin>"
             if formatted != code:
                 logger.print("".join(difflib.unified_diff(
                     code.splitlines(True),
@@ -967,7 +969,7 @@ class Command(object):
         else:
             with writing_output():
                 if PY2 or hasattr(sys.stdout, "buffer"):
-                    getattr(sys.stdout, "buffer", sys.stdout).write(formatted.encode(default_encoding))
+                    getattr(sys.stdout, "buffer", sys.stdout).write(formatted.encode(encoding))
                 else:
                     sys.stdout.write(formatted)
                 sys.stdout.flush()
@@ -1009,18 +1011,38 @@ class Command(object):
         self.compile(filepath, destpath, package, force=force, **kwargs)
         return destpath
 
-    def read_source(self, path, **kwargs):
+    def read_source(self, path):
         """Read the code in the given Coconut file."""
-        with univ_open(path, "r", **kwargs) as opened:
-            try:
-                return opened.read()
-            except UnicodeDecodeError as err:
-                syntax_err = CoconutSyntaxError(
-                    "found a character that isn't encoded in UTF-8 (save the file as UTF-8 to fix)",
-                    ln=err.object.count(b"\n", 0, err.start) + 1,
-                    filename=showpath(path),
-                )
+        code, _ = self.read_source_and_encoding(path)
+        return code.replace("\r\n", "\n").replace("\r", "\n")
+
+    def read_source_and_encoding(self, path):
+        """Get (the code in the given Coconut file, with its line endings as they are, the encoding that it's in)."""
+        with univ_open(path, "rb") as opened:
+            contents = opened.read()
+        try:
+            return self.decode_source(contents, showpath(path))
+        except CoconutSyntaxError as err:
+            syntax_err = err
         raise syntax_err.python_syntax_err(os.path.abspath(path), "") if self.raise_errors else syntax_err
+
+    def decode_source(self, contents, shown_path):
+        """Decode the contents of the Coconut file shown as shown_path, returning (the code, the encoding that it's in)."""
+        encoding, coding_ln = get_source_encoding(contents)
+        try:
+            return contents.decode(encoding), encoding
+        except LookupError:
+            message, ln = "unknown encoding '" + encoding + "'", coding_ln
+        except UnicodeError as err:
+            if coding_ln is None:
+                message = "found a character that isn't encoded in UTF-8 (save the file as UTF-8 to fix)"
+            else:
+                message = "found a character that isn't encoded in {encoding}, which is what line {coding_ln} says that the file is in".format(
+                    encoding=encoding,
+                    coding_ln=coding_ln,
+                )
+            ln = contents.count(b"\n", 0, getattr(err, "start", 0)) + 1
+        raise CoconutSyntaxError(message, ln=ln, filename=shown_path)
 
     def compile(self, codepath, destpath=None, package=False, run=False, force=False, show_unchanged=True, handling_exceptions_kwargs={}, callback=None, in_package=True, source_dir=None):
         """Compile a source Coconut file to a destination Python file (source_dir is the directory being compiled that it's in, if any)."""
@@ -2001,8 +2023,7 @@ class Command(object):
                 continue
             if source_path not in source_lines_cache:
                 try:
-                    with univ_open(source_path, "r") as source_file:
-                        source_lines_cache[source_path] = source_file.read().splitlines()
+                    source_lines_cache[source_path] = read_text(source_path).splitlines()
                 except IOError:
                     source_lines_cache[source_path] = []
             source_lines = source_lines_cache[source_path]
@@ -2085,8 +2106,7 @@ class Command(object):
         key = ("source", source_path)
         if key not in compiled_lines_cache:
             try:
-                with univ_open(source_path, "r") as source_file:
-                    compiled_lines_cache[key] = source_file.read().splitlines()
+                compiled_lines_cache[key] = read_text(source_path).splitlines()
             except IOError:
                 compiled_lines_cache[key] = []
         return compiled_lines_cache[key]

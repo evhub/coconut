@@ -434,6 +434,8 @@ When Coconut compiles a `.coco` file, it will compile to another file with the s
 
 If an extension other than `.py` is desired for the compiled files, then that extension can be put before `.coco` in the source file name, and it will be used instead of `.py` for the compiled files. For example, `name.coco` will compile to `name.py`, whereas `name.abc.coco` will compile to `name.abc`.
 
+As in Python, source files are in UTF-8 unless one of their first two lines is a comment that [says otherwise](https://peps.python.org/pep-0263/), such as `# -*- coding: latin-1 -*-`. Compiled files are always in UTF-8, and [`--format`](#formatting) keeps files in the encoding that they're in.
+
 #### Compilation Modes
 
 Files compiled by the `coconut` command-line utility will vary based on compilation parameters. If an entire directory of files is compiled (which the compiler will search recursively for any folders containing `.coco` files), a `__coconut__.py` file will be created to house necessary functions (package mode), whereas if only a single file is compiled, that information will be stored within a header inside the file (standalone mode). Standalone mode is better for single files because it gets rid of the overhead involved in importing `__coconut__.py`, but package mode is better for large packages because it gets rid of the need to run the same Coconut header code again in every file, since it can just be imported from `__coconut__.py`.

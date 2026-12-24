@@ -9133,10 +9133,16 @@ if __name__ == "__main__":
         with using_temp_files({"mod.coco": "x = 1\n", "mod.py/file.txt": "", "encoded_pkg/__init__.coco": "x = 1 |> (.+1)\n"}) as temp_dir:
             with open(os.path.join(temp_dir, "encoded_pkg", "latin.coco"), "wb") as latin_file:
                 latin_file.write(b"x = 1\ny = '\xe9'\n")
+            with open(os.path.join(temp_dir, "said.coco"), "wb") as said_file:
+                said_file.write(b"# coding=ascii\ny = '\xe9'\n")
+            with open(os.path.join(temp_dir, "unknown.coco"), "wb") as unknown_file:
+                unknown_file.write(b"#!/usr/bin/env python\n# coding: nothing\n")
             for args, expected in [
                 (["mod.coco"], "mod.py'"),
                 (["mod.coco", os.path.join("mod.coco", "dest")], "mod.coco"),
                 (["encoded_pkg"], "encoded in UTF-8 (save the file as UTF-8 to fix) (line 2 in 'encoded_pkg{sep}latin.coco')".format(sep=os.sep)),
+                (["said.coco"], "found a character that isn't encoded in ascii, which is what line 1 says that the file is in (line 2 in 'said.coco')"),
+                (["unknown.coco"], "unknown encoding 'nothing' (line 2 in 'unknown.coco')"),
                 (["--format-check", "encoded_pkg"], "encoded in UTF-8 (save the file as UTF-8 to fix) (line 2 in 'encoded_pkg{sep}latin.coco')".format(sep=os.sep)),
             ]:
                 stdout, stderr, retcode = call_output(["coconut"] + args, cwd=temp_dir, color=False)
@@ -9146,6 +9152,50 @@ if __name__ == "__main__":
             stdout, stderr, retcode = call_output([sys.executable, "-c", "import coconut.api, encoded_pkg; print(encoded_pkg.x); import encoded_pkg.latin"], cwd=temp_dir, color=False)
             assert retcode == 1 and "".join(stdout).strip() == "2", (stdout, stderr)
             assert "".join(stderr).strip().splitlines()[-1].startswith("SyntaxError: found a character that isn't encoded in UTF-8"), (stdout, stderr)
+
+    def test_source_encodings(self):
+        # as in Python, a file's encoding is what one of its first two lines says it is, while what it's compiled to is in UTF-8
+        with using_temp_files({}) as temp_dir:
+            for i, (coding_line, encoding, text) in enumerate((
+                ("# -*- coding: latin-1 -*-\n", "latin-1", "\xe9"),
+                ("#!/usr/bin/env python\n# vim: set fileencoding=shift_jis :\n", "shift_jis", "\u65e5\u672c"),
+                ("# coding: iso-8859-1-unix\r\n", "latin-1", "\xe9"),
+                ("\ufeff", "utf-8", "\xe9"),
+                # (only one of the first two, with no code before it)
+                ("\n\n# coding: latin-1\n", "utf-8", "\xe9"),
+                ("y = 1\n# coding: latin-1\n", "utf-8", "\xe9"),
+                # (Coconut's own encoding is for Coconut code in Python files)
+                ("# coding: coconut\n", "utf-8", "\xe9"),
+            )):
+                name = "encoded_{i}".format(i=i)
+                path = os.path.join(temp_dir, name + ".coco")
+                code = coding_line + "x  = '{t}'  # {t}\ndef f(y):\n    raise ValueError(x |> len, '{t}')\nif __name__ == '__main__':\n    print(x |> map$(ord) |> list)\n".format(t=text)
+                with open(path, "wb") as source_file:
+                    source_file.write(code.encode(encoding))
+                stdout, stderr, retcode = call_output(["coconut-run", path], cwd=temp_dir, color=False)
+                assert retcode == 0 and "".join(stdout).strip() == str(list(map(ord, text))), (code, stdout, stderr)
+                stdout, stderr, retcode = call_output(["coconut", path, "--quiet"], cwd=temp_dir, color=False)
+                assert retcode == 0, (code, stdout, stderr)
+                stdout, stderr, retcode = call_output([sys.executable, name + ".py"], cwd=temp_dir, color=False)
+                assert retcode == 0 and "".join(stdout).strip() == str(list(map(ord, text))), (code, stdout, stderr)
+                with univ_open(os.path.join(temp_dir, name + ".py"), "r") as compiled_file:
+                    compiled = compiled_file.read()
+                assert compiled.splitlines()[1] == "# -*- coding: utf-8 -*-" and "'{t}'  # {t}".format(t=text) in compiled, compiled[-1000:]
+                # (Python 2 doesn't look for the encodings of the lines in tracebacks, and Python 3 would use Coconut's own encoding)
+                if not PY2 and "coconut" not in coding_line:
+                    os.remove(os.path.join(temp_dir, name + ".py"))
+                    process = subprocess.Popen([sys.executable, "-c", "import coconut.api, {name}\n{name}.f(1)".format(name=name)], cwd=temp_dir, env=dict(os.environ, PYTHONIOENCODING="utf-8"), stderr=subprocess.PIPE)
+                    _, stderr = process.communicate()
+                    assert process.returncode == 1 and "      raise ValueError(x |> len, '{t}')".format(t=text) in stderr.decode("utf-8"), (code, stderr)
+                # (formatting it keeps its encoding)
+                process = subprocess.Popen([sys.executable, "-m", "coconut.formatter", "-"], cwd=temp_dir, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                formatted, stderr = process.communicate(code.encode(encoding))
+                assert process.returncode == 0 and "x = '{t}'  # {t}".format(t=text).encode(encoding) in formatted, (code, formatted, stderr)
+                stdout, stderr, retcode = call_output(["coconut", "--format", path], cwd=temp_dir, color=False)
+                assert retcode == 0, (code, stdout, stderr)
+                with open(path, "rb") as source_file:
+                    contents = source_file.read()
+                assert contents == formatted, (contents, formatted)
 
     def test_import_hook_packages(self):
         with using_temp_files({

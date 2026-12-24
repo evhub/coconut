@@ -42,6 +42,8 @@ import traceback
 import threading
 import warnings
 
+from coconut.util import get_source_encoding
+
 # -----------------------------------------------------------------------------------------------------------------------
 # CONSTANTS:
 # -----------------------------------------------------------------------------------------------------------------------
@@ -248,9 +250,15 @@ def coconut_source_lines_for(filename, lineno):
 
 
 def read_text(path):
-    """Read the given file as text."""
-    with io.open(path, "r", encoding="utf-8", errors="replace") as opened:
-        return opened.read()
+    """Read the given source file as text, in the encoding that it says it's in, if any."""
+    with open(path, "rb") as opened:
+        contents = opened.read()
+    encoding, _ = get_source_encoding(contents)
+    try:
+        text = contents.decode(encoding, "replace")
+    except LookupError:
+        text = contents.decode("utf-8", "replace")
+    return text.replace("\r\n", "\n").replace("\r", "\n")
 
 
 def read_header_lines(path):
