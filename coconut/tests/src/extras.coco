@@ -528,6 +528,7 @@ duplicate data field 'x' (line 1)
         ("print(x for x in xs, 1)", "a generator expression has to be in its own parentheses unless it's a call's only argument (as in 'f((x for x in xs), y)')"),
         ("f(1, x for x in xs)", "a generator expression has to be in its own parentheses"),
         ("x <> y", "use '!=' instead of '<>'"),
+        ("x = f <$> xs", "use 'fmap' instead of '<$>' (as in 'xs |> fmap$(f)', or declare it first with 'operator <$>')"),
         ("raise ValueError, 'x'", "to raise an exception with a message, call the exception ('raise ValueError(...)')"),
         ("def f(x) = x where y = 1", "'where' needs a ':' and then an indented block of statements after it"),
         ('x = {"a": 1 "b": 2}', "expected ',' between the items of a dict"),

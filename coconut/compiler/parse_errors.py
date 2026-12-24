@@ -5116,6 +5116,8 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
         return ("use '==' (or 'is') instead of '==='", False, ("===", "=="))
     if before.endswith("<") and after.startswith(">") and not before.endswith("<<"):
         return ("use '!=' instead of '<>'", False, ("<>", "!="))
+    if before.endswith("<") and after.startswith("$>"):
+        return ("use 'fmap' instead of '<$>' (as in 'xs |> fmap$(f)', or declare it first with 'operator <$>')", False, None)
     # a stray '=' after an operator or a ':', as in 'x = = 1', 'x += = 1', 'x: = 1', or '(n : = 10)'
     if re.match(r"=(?!=)", stripped_after):
         if stripped_before.endswith(":") and not stripped_before.endswith("::"):
