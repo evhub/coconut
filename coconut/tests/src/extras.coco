@@ -10544,6 +10544,74 @@ def outer(xs, y, log):
     return True
 
 
+# modules from the standard library that test_stdlib_asts compiles
+stdlib_modules = (
+    "argparse", "ast", "asyncio.base_events", "calendar", "concurrent.futures.thread", "configparser", "contextlib", "copy", "csv",
+    "difflib", "enum", "fractions", "functools", "inspect", "ipaddress", "json.decoder", "logging", "optparse", "pdb", "pickle",
+    "queue", "random", "shutil", "socketserver", "string", "subprocess", "tempfile", "textwrap", "threading", "tokenize", "types",
+    "unittest.case", "urllib.parse", "uuid", "weakref", "zipfile",
+)
+
+
+def test_stdlib_asts() -> bool:
+    """Test that compiling modules from Python's standard library for the Python that they're from doesn't change them."""
+    # (compiling for older Pythons, or for the ones below this, changes more)
+    if not CPYTHON or sys.version_info < (3, 12):
+        return True
+    import ast
+    from importlib.util import find_spec
+
+    class PlainAST(ast.NodeTransformer):
+        """Undoes, in the syntax tree of compiled code, everything that Coconut is supposed to do to Python code that the version of
+        Python it's compiled for can already run (and splits imports into one for each name in either tree)."""
+
+        def visit_Import(self, node):
+            return [ast.Import([alias]) for alias in node.names]
+
+        def visit_ImportFrom(self, node):
+            if node.module == "__future__":
+                return []
+            # (TYPE_CHECKING is already defined in compiled code)
+            names = [alias for alias in node.names if node.module != "typing" or alias.name != "TYPE_CHECKING"]
+            return [ast.ImportFrom(node.module, [alias], node.level) for alias in names]
+
+        def visit_With(self, node):
+            self.generic_visit(node)
+            return node.body if "_coconut_star_import(" in ast.unparse(node.items[0]) else node
+
+        def visit_If(self, node):
+            self.generic_visit(node)
+            # (typing, which is Coconut's version of it when the code runs, is imported as it is for type checkers)
+            return node.body if ast.unparse(node.test) == "TYPE_CHECKING" and "_coconut" in ast.unparse(node.orelse) else node
+
+        def visit_Assert(self, node):
+            self.generic_visit(node)
+            if node.msg is not None and "_coconut_assert_msg(" in ast.unparse(node.msg):
+                node.msg = None
+            return node
+
+    setup(target="sys", line_numbers=False, no_tco=True, no_wrap=True)
+    try:
+        for module in stdlib_modules:
+            spec = find_spec(module)
+            assert spec is not None and spec.origin is not None, module
+            with open(spec.origin, "rb") as module_file:
+                source = module_file.read().decode("utf-8")
+            with collect_warnings():
+                compiled = parse(source, "lenient")
+            source_tree, compiled_tree = (PlainAST().visit(ast.parse(code)) for code in (source, compiled))
+            assert len(source_tree.body) == len(compiled_tree.body), module
+            for statement, compiled_statement in zip(source_tree.body, compiled_tree.body):
+                expected, got = ast.dump(statement), ast.dump(compiled_statement)
+                # (match statements and tail recursion are always compiled to something else)
+                if "Match(" in expected or "_coconut_recursive_func_" in got:
+                    continue
+                assert got == expected, f"{module} changed from:\n{ast.unparse(statement)}\nto:\n{ast.unparse(compiled_statement)}"
+    finally:
+        setup()
+    return True
+
+
 def test_shown_patterns() -> bool:
     import ast
     import io
@@ -12927,6 +12995,8 @@ def test_extras() -> bool:
         assert test_annotation_typing_forms() is True
         assert test_type_exprs() is True
     assert test_doctest() is True
+    if not SKIP_API_TESTS:
+        assert test_stdlib_asts() is True
     assert test_one_warning_per_mistake() is True
     assert test_interpreter_input() is True
     assert test_interpreter_warnings() is True
