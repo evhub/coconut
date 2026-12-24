@@ -335,7 +335,7 @@ class _coconut{object}:{COMMENT.EVERYTHING_HERE_MUST_BE_COPIED_TO_STUB_FILE}
     def data_fields_repr(self):
         """The __repr__ of a data type, which gets its fields without going through its __len__ and __iter__ (which namedtuple's goes through on PyPy 2)."""
         return self.__class__.__name__ + "(" + ", ".join(_coconut.map("%s=%r".__mod__, _coconut.zip(self._fields, _coconut.tuple.__iter__(self)))) + ")"
-    @staticmethod
+{def_with_cause}{def_imatmul}    @staticmethod
     def with_single_constraint(type_var, constraint):
         """Get the given type variable with the given type as its only constraint, which typing.TypeVar doesn't allow (but type parameters do)."""
         if not _coconut.hasattr(type_var, "__constraints__"):{COMMENT.as_for_the_mock_of_typing_TypeVar_for_when_there_is_no_typing}
@@ -468,6 +468,22 @@ def _coconut_handle_cls_stargs(*args):
     ns = _coconut_py_dict(_coconut.zip(temp_names, args))
     _coconut_exec("class _coconut_cls_stargs_base(" + ", ".join(temp_names) + "): pass", ns)
     return ns["_coconut_cls_stargs_base"]
+def _coconut_unpack(values, before, after, nested=()):
+    """Unpack values for an assignment to starred targets, which Python 2 doesn't have, as in 'a, *b, (c, *d) = values', by giving
+    the number of targets before and after the starred one the values that go in them, and a list of the rest to the starred one.
+
+    nested has the arguments for unpacking what goes in each of the targets that have starred targets in them, which, as in
+    Python, isn't done until the targets before it have been assigned (and before and after are None if none of values's own
+    targets are starred)."""
+    values = _coconut.iter(values)
+    if after is not None:
+        values = _coconut.list(values)
+        rest_end = _coconut.len(values) - after
+        if rest_end < before:
+            raise _coconut.ValueError("not enough values to unpack (expected at least " + _coconut.str(before + after) + ", got " + _coconut.str(_coconut.len(values)) + ")")
+        values[before:rest_end] = [values[before:rest_end]]
+    for i, value in _coconut.enumerate(values):
+        yield _coconut_unpack(value, *nested[i]) if i in nested else value
 def _coconut_parts_hash(parts):{COMMENT.the_hash_that_goes_with_coconut_parts_eq__which_hashes_each_part_exactly_once_so_that_hashing_objects_nested_in_each_other_is_linear}
     hashes = []
     for part in parts:
@@ -745,6 +761,51 @@ def _coconut_tco(func):
         _coconut.functools.update_wrapper(tail_call_optimized_func, func)
     tail_call_optimized_func._coconut_tco_func = func{COMMENT._coconut_tco_func_attr_is_used_in_main_coco}
     return tail_call_optimized_func
+_coconut_has_param_kinds = _coconut_sys.version_info >= (3, 8) and _coconut_sys.implementation.name == "cpython"{COMMENT.other_implementations_might_not_look_at_what_the_code_object_that_replaces_a_functions_says_its_parameters_are}
+def _coconut_def_params(pos_only=0, kwd_only=0, required=(), star_arg=False, dubstar_arg=False):
+    """Make a function with parameters that are all normal ones into one whose first pos_only parameters are positional-only, and whose
+    last ones are, in order, kwd_only keyword-only ones (where the ones whose indices are in required have no default), *args if star_arg,
+    and **kwargs if dubstar_arg (which is the order that Python stores them in), for targets without syntax for all of those kinds of
+    parameters."""
+    def make_params(func):
+        code, defaults = func.__code__, func.__defaults__ or ()
+        num_after_pos = kwd_only + star_arg + dubstar_arg
+        num_pos, num_pos_defaults = code.co_argcount - num_after_pos, _coconut.len(defaults) - num_after_pos
+        pos_names, kwd_names = code.co_varnames[:num_pos], code.co_varnames[num_pos:num_pos + kwd_only]
+        kwd_defaults = _coconut_py_dict((name, defaults[num_pos_defaults + i]) for i, name in _coconut.enumerate(kwd_names) if i not in required)
+        if _coconut_has_param_kinds:
+            func.__code__ = code.replace(co_argcount=num_pos, co_posonlyargcount=pos_only, co_kwonlyargcount=kwd_only, co_flags=code.co_flags | (4 if star_arg else 0) | (8 if dubstar_arg else 0)){COMMENT.co_varargs_and_co_varkeywords}
+            func.__defaults__, func.__kwdefaults__ = defaults[:num_pos_defaults] or None, kwd_defaults or None
+            func_with_params = func
+        else:
+            required_pos_names, by_name = pos_names[:num_pos - num_pos_defaults], _coconut.frozenset(pos_names[pos_only:] + kwd_names)
+            def func_with_params(*args, **kwargs):
+                extra_kwargs = {empty_py_dict}
+                if not by_name.issuperset(kwargs):
+                    for name in _coconut.list(kwargs):
+                        if name not in by_name:
+                            extra_kwargs[name] = kwargs.pop(name)
+                    if not dubstar_arg:
+                        passed_pos_only = [name for name in pos_names[:pos_only] if name in extra_kwargs]
+                        if passed_pos_only:
+                            raise _coconut_params_error(func, "got some positional-only arguments passed as keyword arguments: '" + ", ".join(passed_pos_only) + "'")
+                        raise _coconut_params_error(func, "got an unexpected keyword argument '" + _coconut.next(_coconut.iter(extra_kwargs)) + "'")
+                if _coconut.len(args) > num_pos and not star_arg:
+                    raise _coconut_params_error(func, "takes " + ("from " + _coconut.str(num_pos - num_pos_defaults) + " to " if num_pos_defaults else "") + _coconut.str(num_pos) + " positional argument" + ("s" if num_pos != 1 else "") + " but " + _coconut.str(_coconut.len(args)) + (" were" if _coconut.len(args) != 1 else " was") + " given")
+                for kind, missing in (("positional", [name for name in required_pos_names[_coconut.len(args):] if name not in kwargs]), ("keyword-only", [kwd_names[i] for i in required if kwd_names[i] not in kwargs])):
+                    if missing:
+                        raise _coconut_params_error(func, "missing " + _coconut.str(_coconut.len(missing)) + " required " + kind + " argument" + ("s" if _coconut.len(missing) != 1 else "") + ": " + ", ".join("'" + name + "'" for name in missing))
+                if star_arg:
+                    kwargs[code.co_varnames[num_pos + kwd_only]] = args[num_pos:]
+                if dubstar_arg:
+                    kwargs[code.co_varnames[num_pos + kwd_only + star_arg]] = extra_kwargs
+                return func(*args[:num_pos], **kwargs)
+            _coconut_update_wrapper(func_with_params, func)
+        func_with_params._coconut_param_defaults = defaults{COMMENT.for_tail_recursion_optimization_which_fills_them_in_itself}
+        return func_with_params
+    return make_params
+def _coconut_params_error(func, message):
+    return _coconut.TypeError(_coconut.getattr(func, "__qualname__", func.__name__) + "() " + message)
 _coconut_tco_code = _coconut_tco(lambda: None).__code__{COMMENT.every_tail_call_optimized_function_has_this_code}
 _coconut_tco_tail_caller_cell = _coconut_tco_code.co_freevars.index("tail_caller")
 def _coconut_tail_call_of(func):
@@ -1451,7 +1512,7 @@ def _coconut_raise(exc=None, from_exc=None):
     if exc is None:
         raise
     if from_exc is not None:
-        exc.__cause__ = from_exc
+        {raise_exc_from_exc}
     raise exc
 def _coconut_bool_and(a, b):
     """Boolean and operator (and). Equivalent to (a, b) => a and b."""

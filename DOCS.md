@@ -216,8 +216,8 @@ dest                destination directory for compiled files (defaults to
 -c, --code code       run Coconut passed in as a string (can also be piped into stdin)
 -j, --jobs processes  number of additional processes to use (defaults to 'sys') (0 is no additional
                       processes; 'sys' uses machine default)
--f, --force           force re-compilation even when source code and compilation parameters haven't
-                      changed
+-f, --force           force re-compilation (and, with --pyright, re-checking) even when source code
+                      and compilation parameters haven't changed
 --minify              reduce size of compiled Python
 --jupyter, --ipython ...
                       run Jupyter/IPython with Coconut as the kernel (remaining args passed to
@@ -259,7 +259,8 @@ dest                destination directory for compiled files (defaults to
 --fail-fast           causes the compiler to fail immediately upon encountering a compilation error
                       rather than attempting to continue compiling other files
 --no-cache            disables use of Coconut's parsing cache (caches information about previous
-                      parses in __coconut_cache__ directories)
+                      parses in __coconut_cache__ directories) and of its cache of Pyright's
+                      results for --pyright
 --site-install, --siteinstall
                       set up coconut.api to be imported on Python start
 --site-uninstall, --siteuninstall
@@ -488,20 +489,26 @@ For standard library compatibility, **Coconut automatically maps imports under P
 
 Coconut also supports newer Python syntax on older targets wherever it can, including Python 3.15's [unpacking in comprehensions](https://peps.python.org/pep-0798/): `[*xs for xs in xss]` flattens one level of nesting, `{*xs for xs in xss}` collects the items into a set, `(*xs for xs in xss)` lazily iterates over them, and `{**d for d in ds}` merges dictionaries (later keys winning). These compile to nested comprehensions on targets below `3.15` and to native syntax on `--target 3.15` and above (which Pyright doesn't support yet, so with [`--pyright`](#pyright-integration), use a lower target).
 
+Python 3's starred assignment also works on every target, as in `a, *b = xs`, `for x, *ys in xss:`, or `with ctx as (a, *b):` (on Python 2 targets, including the universal target, a function that does what Python 3 would do unpacks the value being assigned).
+
+So do keyword-only and positional-only parameters, as in `def f(a, /, b, *, c=1)`, including in methods and lambdas: on targets without them (keyword-only parameters below `3`, and positional-only ones below `3.8`), a decorator makes a function that just has normal parameters take its arguments as Python would, with the same errors for the wrong ones. In CPython 3.8 and above, that changes the function itself, so calling it is just as fast as if the target were higher; elsewhere, it wraps the function in another one that checks its arguments. Type checkers see a signature that's as close as the target's syntax allows, which means that, on Python 2 targets, they don't report a call that leaves out a required keyword-only argument, or any wrong keyword arguments for a function that also has `*args`.
+
 Likewise, Coconut supports Python 3.16's [`yield from` and `return` in `async` generators](https://peps.python.org/pep-0828/) on every target that supports `async` generators (`--target 3.5` and above, where `3.5` uses the [`async_generator` backport](#backports)). In an `async` generator, `yield from` delegates to an asynchronous iterable, forwarding values sent in with `asend`, exceptions thrown in with `athrow`, and closing with `aclose`, and evaluates to the value that iterable returns, while `return value` ends the generator with a `StopAsyncIteration` whose `value` attribute is the returned value (on `--target 3.5`, the value is only the exception's first argument). Below Python 3.16, `yield from` in an `async` generator compiles to an explicit delegation loop, and an `async` generator that returns a value is wrapped in an object that forwards everything to the underlying generator (so `inspect.isasyncgen` doesn't recognize it).
 
 Similarly, generators can return values (with `return value`, which `yield from` then evaluates to) on every target, including the universal target: below `--target 3.3`, where Python itself can't return values from generators, `return value` compiles to raising a `StopIteration`, and since that's an error on Python 3.7 and above ([PEP 479](https://peps.python.org/pep-0479/)), generator functions that return values are wrapped so that they still do there (any other `StopIteration` raised in a generator is still an error).
 
 Classes can also take keyword arguments on every target, as in `class A(B, metaclass=M, flag=True)`: on Python 2 targets (including the universal target), the class's metaclass creates it with them, once, as in Python 3 (so on Python 3.6 and above, they also go to the `__init_subclass__` of its base classes). On Python 3.2 through 3.6, though, the base classes after the first can't have a more derived metaclass than the first base class (or the given `metaclass`) does. Starred base classes, as in `class A(B, *mixins)`, likewise work on every target, though on Python 3.6 and below (including Python 2) they're combined into one intermediate base class, which their metaclass creates first, without the class's keyword arguments.
 
-Finally, while Coconut will try to compile Python-3-specific syntax to its universal equivalent, the following constructs have no equivalent in Python 2, and require the specification of a target of at least `3` to be used:
+Finally, while Coconut will try to compile newer Python syntax to an equivalent that every version of Python that the target includes has, the following constructs don't have one, and are errors that say which target they need without the specification of a target of at least `3` (or higher where given):
 
 - the `nonlocal` keyword,
-- keyword-only function parameters (use [pattern-matching function definition](#pattern-matching-functions) for universal code),
-- `async` and `await` statements (requires a specific target; Coconut will attempt different [backports](#backports) based on the targeted version), and `async for` and `await` in comprehensions (requires `--target 3.6`; as on Python 3.11 and above, the comprehensions can be nested in ordinary ones),
-- `:=` assignment expressions (requires `--target 3.8`),
-- positional-only function parameters (use [pattern-matching function definition](#pattern-matching-functions) for universal code) (requires `--target 3.8`),
-- starred subscripts that also contain slices, such as `a[*x, 1:2]` (requires `--target 3.11`; starred subscripts without slices, such as `a[x, *y]`, work on any target, since they're equivalent to `a[(x, *y)]`), and
+- names with characters in them that aren't ASCII (which are only an error on Python 2 targets, such as `--target 2` or `--target 2.7`; the universal target leaves them as they are, so code that uses them only runs on Python 3),
+- a `del` of a variable that a function (or anything else with a scope of its own) in the same function uses,
+- `exec` as the name of a variable, module, keyword argument, or data field, or of an attribute that's assigned to (though getting or calling one, as in `app.exec()`, works on every target),
+- more than 255 parameters, or arguments that aren't positional (requires `--target 3.7`),
+- `continue` in a `finally` block (requires `--target 3.8`), unless it's for a loop in the same block,
+- `async` and `await` statements (requires a specific target; Coconut will attempt different [backports](#backports) based on the targeted version), and `async for` and `await` in comprehensions (requires `--target 3.6`, except that `await` in a list comprehension also works on `--target 2` and `2.7`; as on Python 3.11 and above, the comprehensions can be nested in ordinary ones),
+- `:=` assignment expressions (requires `--target 3.8`), and
 - `except*` multi-except statements (requires `--target 3.11`).
 
 _Note: Coconut also universalizes many magic methods, including making `__bool__` and [`__set_name__`](https://docs.python.org/3/reference/datamodel.html#object.__set_name__) work on any Python version._
@@ -751,6 +758,10 @@ Whichever target you use, type checkers check your code as the newest Python ver
 
 Simply pass `--pyright` to `coconut` to automatically run Pyright on all compiled code. Pyright errors are reported with the file name and line number of the original Coconut source (along with the offending line of Coconut code) rather than the compiled Python. To adjust Pyright options, rather than pass them at the command-line, add your settings to the file `~/.coconut_pyrightconfig.json` (automatically generated the first time `coconut --pyright` is run). As with MyPy, the root of the package each compiled file is in (or its directory, if it isn't in a package) is added to Pyright's import search path, so packages can import their own modules. Since Pyright doesn't support Python 2, `--pyright` is skipped (with a warning) when compiling for a Python 2 target.
 
+Coconut remembers what Pyright said about each file (in `~/.coconut_pyright_cache`), so that running `coconut --pyright` again only checks the files whose errors could be different now, which are the ones that have changed and the ones that import something that has (other than in its comments), directly or not, including any stub files and installed packages (or every file, if Pyright itself or its configuration has changed). The errors in the rest of the files are still shown. To have Pyright check every file anyway, pass `--force`, or pass `--no-cache` to also not use or save any results. Some Pyright options that change where it looks for imports (`extends`, `executionEnvironments`, `stubPath`, `typeshedPath`, `venv`, and `venvPath`) turn this off, so that every file is always checked.
+
+Where modules infer types from each other (such as two modules that import each other, with functions that don't have return types), Pyright's own answers can depend on which files it checks and in what order. In that case, a file that isn't checked again can show the results of an earlier check, which can be different from what checking every file would show. To be sure, pass `--force`, or add type annotations to the functions that the modules use from each other.
+
 Pyright is recommended over MyPy since it supports more of the typing features that Coconut compiles to, such as inferring the variance of [type parameters](#type-parameter-syntax) on targets below 3.12.
 
 You can also run `pyright`—or any other static type checker—directly on the compiled Coconut. If it's unable to find the necessary stub files, however, then you may need to:
@@ -946,7 +957,7 @@ Other than replacing deprecated and discouraged syntax (see below), the formatte
               fifth=fifth_argument,
           )
   ```
-  (only for lines that are a whole statement, or that are inside brackets and have no unclosed brackets, and, as with pipelines, not for lines that use pattern matching, other than the cases of a `case def`, whose errors show the `case def` line).
+  (only for lines that are a whole statement, or that are inside brackets and have no unclosed brackets, and, as with pipelines, not for lines that use pattern matching, other than the definitions of [pattern-matching functions](#pattern-matching-functions) and data types and the cases of a `case def`, whose [errors](#matcherror) show the parameters as they'd be on one line. Since those errors also show what's on the line that the parameters end on, only the parameters of a pattern-matching function defined with `=` get split, even if the value after them is longer).
 
 When the parameters of a definition are already on lines of their own (rather than on the same line as either bracket), each one gets its own line and a trailing comma too, however long those lines are. The formatter doesn't otherwise wrap or join lines (and it can't split lines that have no brackets or operators to split them at), and it leaves the contents of strings, comments (after the space after the `#`), and [passthroughs](#code-passthrough) alone. Since whitespace can matter in Coconut, before writing anything, the formatter checks that the formatted code compiles to the same Python as the original (with the same strings and comments). If changing the spacing of a line would change what the code does, it leaves that line as it was and warns about it. Files that don't compile can't be formatted.
 
@@ -4422,7 +4433,7 @@ That includes type parameters for classes, [`data` types](#data), and [all types
 
 Compiled type parameters need nothing but Python's standard library to run: where the current Python's `typing` module is missing something they use, Coconut falls back to [`typing_extensions`](https://pypi.org/project/typing-extensions/) if it's installed (as it always is alongside Coconut itself) and to simple runtime stand-ins if it isn't. Those stand-ins can't do everything, though, so without `typing_extensions`, defining a class with a variadic type parameter (`class Shape[*Ts]`) fails below Python 3.11, as does evaluating a type that unpacks one (such as `(int; *Ts)`, which uses `typing.Unpack` there, so such an annotation stays a string and a type alias's `__value__` raises), and giving a class's parameter specification a list of types (`Runner[[int, str]]` for a `class Runner[**P]`) fails on Python 3.5 through 3.9.
 
-Coconut also supports [Python 3.13 PEP 696](https://peps.python.org/pep-0696/) type parameter defaults (e.g. `class Box[T = int]`, `class Shape[*Ts = *tuple[int, ...]]`, or `def f[**P = [int]]`), which compile to native syntax on `--target 3.13` and above and to `TypeVar(..., default=...)` (which requires `typing_extensions` to have any effect at runtime) on targets below 3.12. Since Python 3.12 has type parameter syntax but not defaults, type parameter defaults can't be used with `--target 3.12`.
+Coconut also supports [Python 3.13 PEP 696](https://peps.python.org/pep-0696/) type parameter defaults (e.g. `class Box[T = int]`, `class Shape[*Ts = *tuple[int, ...]]`, or `def f[**P = [int]]`), which compile to native syntax on `--target 3.13` and above and to `TypeVar(..., default=...)` (which requires `typing_extensions` to have any effect at runtime) on targets below 3.13. (Since Python 3.12 has type parameter syntax but not defaults, a file with any type parameter defaults has all its type parameters compiled the way they are on lower targets on `--target 3.12`.)
 
 As with Python 3.12's type parameter syntax, a function's type parameters can be used in its body as well as in its signature, including in the body of a method (e.g. `def get[T](self, x) -> T = cast(T, x)`), as can a class's type parameters in the bodies of its methods. On targets below 3.12, where type parameters compile to `TypeVar` assignments, that's done by putting those assignments before the class that the method is in (or before the outermost class, for a class in another class's body), since methods can't see what's defined in their class's body; the exception is a type parameter whose bound, constraints, or default use a name that the class body defines (e.g. `def get[T <: Inner](self, x: T) -> T` after a `class Inner` in the same class body), whose `TypeVar` stays in the class body, where only the method's signature can use it.
 
@@ -5232,7 +5243,7 @@ _Can't be done without a complex `Expected` definition. See the compiled code fo
 
 #### `MatchError`
 
-A `MatchError` is raised when a [destructuring assignment](#destructuring-assignment) or [pattern-matching function](#pattern-matching-functions) fails, and thus `MatchError` is provided as a built-in for catching those errors. `MatchError` objects support three attributes: `pattern`, which is a string describing the failed pattern; `value`, which is the object that failed to match that pattern; and `message` which is the full error message. For a pattern-matching function, `value` is the tuple of the positional arguments that it was called with, and `message` also names any keyword arguments that were left unmatched. To avoid unnecessary `repr` calls, `MatchError` only computes the `message` once it is actually requested.
+A `MatchError` is raised when a [destructuring assignment](#destructuring-assignment) or [pattern-matching function](#pattern-matching-functions) fails, and thus `MatchError` is provided as a built-in for catching those errors. `MatchError` objects support three attributes: `pattern`, which is a string with the source code of the failed pattern (the line that it's on, or, if the pattern, or the definition with it, is on several lines, those lines as they'd be written on one, without any comments between them), shortened if it's very long; `value`, which is the object that failed to match that pattern; and `message` which is the full error message. For a pattern-matching function, `value` is the tuple of the positional arguments that it was called with, and `message` also names any keyword arguments that were left unmatched. To avoid unnecessary `repr` calls, `MatchError` only computes the `message` once it is actually requested.
 
 Additionally, if you are using [view patterns](#match), you might need to raise your own `MatchError` (though you can also just use a destructuring assignment or pattern-matching function definition to do so). To raise your own `MatchError`, just `raise MatchError(pattern, value)` (both arguments are optional).
 

@@ -2837,6 +2837,26 @@ _coconut_handle_cls_kwargs = _Annotated
 def _coconut_handle_cls_stargs(*args: _t.Any) -> _t.Any: ...
 
 
+# (type checkers only see this on lambdas, since they see definitions of functions that don't need it; the lambda's parameters
+#  aren't the ones that it takes)
+def _coconut_def_params(pos_only: int = ..., kwd_only: int = ..., required: _t.Tuple[int, ...] = ..., star_arg: bool = ..., dubstar_arg: bool = ...) -> _t.Callable[[_t.Callable[..., _T]], _t.Callable[..., _T]]: ...
+
+
+# (a tuple's items can have different types, which there's no way to split up into the right types)
+@_t.overload
+def _coconut_unpack(values: _t.Tuple[_t.Any, ...], before: _t.Optional[int], after: _t.Optional[int], nested: _t.Dict[int, _t.Any] = ...) -> _t.Any: ...
+@_t.overload
+def _coconut_unpack(values: _t.Iterable[_T], before: _t.Literal[1], after: _t.Literal[0]) -> _t.Tuple[_T, _t.List[_T]]: ...
+@_t.overload
+def _coconut_unpack(values: _t.Iterable[_T], before: _t.Literal[2], after: _t.Literal[0]) -> _t.Tuple[_T, _T, _t.List[_T]]: ...
+@_t.overload
+def _coconut_unpack(values: _t.Iterable[_T], before: _t.Literal[0], after: _t.Literal[1]) -> _t.Tuple[_t.List[_T], _T]: ...
+@_t.overload
+def _coconut_unpack(values: _t.Iterable[_T], before: _t.Literal[1], after: _t.Literal[1]) -> _t.Tuple[_T, _t.List[_T], _T]: ...
+@_t.overload
+def _coconut_unpack(values: _t.Iterable[_t.Any], before: _t.Optional[int], after: _t.Optional[int], nested: _t.Dict[int, _t.Any] = ...) -> _t.Any: ...
+
+
 _coconut_self_match_types: _t.Tuple[_t.Type[_t.Any], ...] = (bool, bytearray, bytes, dict, float, frozenset, int, py_int, list, set, str, py_str, tuple)
 
 

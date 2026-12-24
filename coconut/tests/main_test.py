@@ -82,6 +82,7 @@ from coconut.constants import (
     incremental_parsing_env_var,
     home_env_var,
     pyright_config_file,
+    pyright_cache_dir,
     extra_pyright_args,
     reverse_any_of_env_var,
     supported_py2_vers,
@@ -1925,10 +1926,7 @@ data Canvas(name: str):
         type(self, s: Shape, scale: float = ...) -> float
         case(self, Circle(r), scale=1.0) = scale * r
         case(self, Square(a), scale) = scale * a
-"""
 
-# (keyword-only parameters, and the self of a union's methods (which MyPy below Python 3 sees as the base class), on Python 3)
-case_def_exhaustiveness_py3_snip = """
 case def area_kwd_complete:
     type(s: Shape, *, scale: float = ...) -> float
     case(Circle(r), *, scale=1.0) = scale * r
@@ -1968,7 +1966,10 @@ case def area_dubstar_kwd_complete:
     type(s: Shape, *, scale: float = ...) -> float
     case(Circle(r), **kwargs) = r
     case(Square(a), **kwargs) = a
+"""
 
+# (the self of a union's methods, which MyPy below Python 3 sees as the base class, on Python 3)
+case_def_exhaustiveness_py3_snip = """
 union Polygon:
     data Tri(base: float, height: float)
     data Quad(w: float, h: float)
@@ -5558,7 +5559,6 @@ print("<success>")
                     # the errors say what's unhandled, rather than talking about the checks Coconut generates
                     assert "(unhandled: " in output and "match_must" not in output and "Unhandled" not in output, output
 
-                # (keyword-only parameters in type signatures need Python 3)
                 for target in ("sys", "3.8", "3.5", "universal"):
                     snip = case_def_exhaustiveness_snip if target == "universal" else case_def_exhaustiveness_snip + case_def_exhaustiveness_py3_snip
                     check_errors(snip, target)
@@ -5822,6 +5822,92 @@ print("<success>")
                 assert retcode == 1 and "missing __init__" not in "".join(stdout + stderr), (stdout, stderr)
             finally:
                 shutil.rmtree(pyright_dir)
+
+        def test_pyright_cache(self):
+            cache_test_dir = tempfile.mkdtemp()
+            try:
+                src_dir = os.path.join(cache_test_dir, "src")
+                dest_dir = os.path.join(cache_test_dir, "dest")
+                # (with a Coconut home of its own, so that nothing is in the cache yet)
+                home = os.path.join(cache_test_dir, "home")
+                env = dict(os.environ)
+                env[home_env_var] = home
+
+                # (with a folder that looks like where packages get installed)
+                site_dir = os.path.join(cache_test_dir, "site-packages")
+                env["PYTHONPATH"] = site_dir + (os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")
+
+                def write(folder, name, contents):
+                    path = os.path.join(folder, name)
+                    if not os.path.isdir(os.path.dirname(path)):
+                        os.makedirs(os.path.dirname(path))
+                    with open(path, "w") as opened:
+                        opened.write(contents)
+                    return path
+
+                def check(expected_errors, expected_checked, *args):
+                    """Check that the right errors are shown, and that Pyright was run on the right number of files."""
+                    stdout, stderr, retcode = call_output(
+                        ["coconut", src_dir, dest_dir, "--target", "sys", "--pyright", "--verbose"] + list(args),
+                        env=env,
+                        color=False,
+                    )
+                    output = "".join(stdout + stderr)
+                    errors = re.findall(r"(\w+\.coco:[0-9]+): error:", output)
+                    checked = [int(num) for num in re.findall("Running Pyright on ([0-9]+) of ", output)]
+                    assert errors == expected_errors, (errors, expected_errors, output)
+                    assert checked == expected_checked, (checked, expected_checked, output)
+                    assert retcode == (1 if errors else 0), (retcode, output)
+
+                write(src_dir, "cache_test_pkg/__init__.coco", "")
+                write(src_dir, "cache_test_pkg/base.coco", "def f(x: int) -> int = x\n")
+                write(src_dir, "cache_test_pkg/middle.coco", "from cache_test_pkg.base import f\ndef g(x: int) = f(x)\n")
+                write(src_dir, "cache_test_pkg/uses.coco", "from cache_test_pkg.middle import g\n\ny: str = g(1)\n")
+                other = write(src_dir, "cache_test_pkg/other.coco", "z: int = 'a'\n")
+                write(site_dir, "cache_test_installed.py", "from cache_test_low import v\n")
+                write(site_dir, "cache_test_low.py", "v = 1\n")
+                write(src_dir, "cache_test_pkg/installed.coco", "from cache_test_installed import v\nw: int = v\n")
+                check(["other.coco:1", "uses.coco:3"], [6])
+                # errors in files that don't have to be checked again are still shown
+                write(src_dir, "cache_test_pkg/other.coco", "\nz: int = 'a'\n")
+                check(["other.coco:2", "uses.coco:3"], [1])
+                # other files don't depend on the comments and the line numbers in what they import
+                write(src_dir, "cache_test_pkg/base.coco", "# a comment\n\ndef f(x: int) -> int = x  # another comment\n")
+                check(["other.coco:2", "uses.coco:3"], [1])
+                # what a file imports can change its errors, even through a file that hasn't changed
+                write(src_dir, "cache_test_pkg/base.coco", "def f(x: int) -> str = str(x)\n")
+                check(["other.coco:2"], [3])
+                # and so can a new stub file, or removing one (without anything that was compiled changing)
+                stub = write(dest_dir, "cache_test_pkg/base.pyi", "def f(x: int) -> int: ...\n")
+                check(["other.coco:2", "uses.coco:3"], [2])
+                os.remove(stub)
+                check(["other.coco:2"], [2])
+                # something new can be found instead of what an installed file imports
+                shadowing = write(dest_dir, "cache_test_low.py", "v = 's'\n")
+                check(["installed.coco:2", "other.coco:2"], [1])
+                os.remove(shadowing)
+                check(["other.coco:2"], [1])
+                # and an installed file can change
+                write(site_dir, "cache_test_low.py", "v = b''\n")
+                check(["installed.coco:2", "other.coco:2"], [1])
+                write(site_dir, "cache_test_low.py", "v = 1\n")
+                # --force and --no-cache check every file
+                check(["other.coco:2"], [6], "--force")
+                check(["other.coco:2"], [], "--no-cache")
+                # a damaged cache is ignored
+                cache_folder = os.path.join(home, os.path.basename(pyright_cache_dir))
+                cache_files = os.listdir(cache_folder)
+                assert len(cache_files) == 1, cache_files
+                with open(os.path.join(cache_folder, cache_files[0]), "r+b") as cache_file:
+                    cache_file.seek(-100, os.SEEK_END)
+                    cache_file.truncate()
+                check(["other.coco:2"], [6])
+                # files that aren't there anymore don't get their errors shown
+                os.remove(other)
+                os.remove(os.path.join(dest_dir, "cache_test_pkg", "other.py"))
+                check([], [0])
+            finally:
+                shutil.rmtree(cache_test_dir)
 
         def test_type_checker_messages(self):
             messages_dir = tempfile.mkdtemp()

@@ -56,7 +56,6 @@ from coconut.constants import (
 )
 from coconut.util import (
     noop_ctx,
-    clean,
     lazy_regex,
 )
 from coconut.compiler.grammar import split_args_list
@@ -72,7 +71,6 @@ from coconut.compiler.util import (
     handle_indentation,
     add_int_and_strs,
     tuple_str_of,
-    getline,
     lazy_compile_regex,
     is_literal_code,
     dont_reuse_failures_over,
@@ -1127,13 +1125,12 @@ class Matcher(object):
 
     def old_rules_warning(self):
         """Get code to issue a deprecation warning for a match that only succeeded due to Coconut's old sequence matching rules."""
-        base_line = clean(self.comp.reformat(getline(self.loc, self.original), ignore_errors=True, for_display=True)).strip()
         message = (
             "found deprecated non-Python pattern-matching behavior in '{line}':"
             " a string was matched by a sequence pattern or a non-sequence iterable was matched by a star or tuple pattern,"
             " which will no longer match in Coconut v4 for consistency with Python pattern-matching"
             " (use a lazy list pattern like '(| x, *xs |)' to match any iterable or a string pattern like 'a + \",\" + b' to match strings)"
-        ).format(line=base_line)
+        ).format(line=self.comp.get_shown_pattern(self.original, self.loc))
         return "_coconut.warnings.warn(" + self.comp.wrap_str_of(message) + ", _coconut_CoconutWarning)"
 
     def set_position(self, position):

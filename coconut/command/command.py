@@ -139,6 +139,7 @@ from coconut.compiler_settings import (
 from coconut.command.cli import arguments, cli_version
 from coconut.project_config import find_project_config_file, load_project_config
 from coconut.typecheck_messages import CopiedErrors, clean_message, is_internal_note, unused_ignore_comment_regex
+from coconut.command.pyright_cache import get_pyright_cache
 
 # matches the location at the start of a MyPy error line (path.py:line: or path.py:line:col:)
 mypy_location_regex = re.compile(r"^(?P<path>[^:\n]+\.pyi?):(?P<ln>\d+)(?::\d+)?(?P<rest>: .*)$")
@@ -200,6 +201,8 @@ class Command(object):
     argv_args = None  # corresponds to --argv flag
     stack_size = 0  # corresponds to --stack-size flag
     use_cache = USE_CACHE  # corresponds to --no-cache flag
+    use_pyright_cache = True  # same as use_cache, but for --pyright, whose cache doesn't depend on which parser is used
+    force = False  # corresponds to --force flag
     fail_fast = False  # corresponds to --fail-fast flag
     profile = False  # corresponds to --profile flag
     dest_to_source = {}  # maps compiled file paths to their Coconut source paths
@@ -478,6 +481,7 @@ class Command(object):
             if args.recursion_limit is not None:
                 set_recursion_limit(args.recursion_limit)
             self.fail_fast = args.fail_fast
+            self.force = args.force
             self.profile = args.profile
             self.display = args.display
             self.prompt.vi_mode = args.vi_mode
@@ -486,7 +490,7 @@ class Command(object):
             if args.argv is not None:
                 self.argv_args = list(args.argv)
             if args.no_cache:
-                self.use_cache = False
+                self.use_cache = self.use_pyright_cache = False
 
             # execute non-compilation tasks
             if args.docs:
@@ -1572,20 +1576,8 @@ class Command(object):
                         "coconut --pyright requires Pyright",
                         extra="run '{python} -m pip install {package}[pyright]' to fix".format(python=sys.executable, package=package_name),
                     )
-                project_file = self.make_pyright_project_file(paths)
-                try:
-                    args = ["--project", project_file, "--pythonversion", self.type_checking_version, "--outputjson"] + list(paths)
-                    result = self.run_pyright(args)
-                finally:
-                    os.remove(project_file)
-                logger.log("[Pyright:out]", result.stdout)
-                try:
-                    diagnostics = json.loads(result.stdout)["generalDiagnostics"]
-                except (ValueError, KeyError, TypeError):
-                    # if we can't parse pyright's output, just show it as-is
-                    logger.printerr((result.stdout or "") + (result.stderr or ""))
-                    self.register_exit_code(result.returncode, errmsg="Pyright error")
-                else:
+                diagnostics = self.get_pyright_diagnostics(paths)
+                if diagnostics is not None:
                     compiled_lines_cache = {}
                     unused_ignore_reports = [
                         (diagnostic.get("file", ""), diagnostic.get("range", {}).get("start", {}).get("line", 0), diagnostic)
@@ -1619,6 +1611,37 @@ class Command(object):
                         else:
                             logger.print(msg)
 
+    def get_pyright_diagnostics(self, paths):
+        """Get Pyright's diagnostics for the given compiled files, or if Pyright fails, just show its output and return None.
+
+        Unless --force or --no-cache was passed, this only runs Pyright on the files whose results could have changed."""
+        config_dir = os.path.dirname(pyright_config_file)
+        config = self.get_pyright_config(paths)
+
+        def check(paths):
+            """Get (the result of running Pyright on the given paths, its diagnostics, or None if it fails)."""
+            # (in the same directory, so that any relative paths in the configuration still work)
+            fd, project_file = tempfile.mkstemp(prefix=".coconut_pyrightconfig_", suffix=".json", dir=config_dir)
+            try:
+                with os.fdopen(fd, "w") as project:
+                    json.dump(config, project, indent=tabideal)
+                result = self.run_pyright(["--project", project_file, "--pythonversion", self.type_checking_version, "--outputjson"] + list(paths))
+            finally:
+                os.remove(project_file)
+            logger.log("[Pyright:out]", result.stdout)
+            try:
+                return result, json.loads(result.stdout)["generalDiagnostics"]
+            except (ValueError, KeyError, TypeError):
+                # if we can't parse pyright's output, just show it as-is
+                logger.printerr((result.stdout or "") + (result.stderr or ""))
+                self.register_exit_code(result.returncode, errmsg="Pyright error")
+                return result, None
+
+        cache = get_pyright_cache(paths, config_dir, config, self.type_checking_version, self.run_pyright) if self.use_pyright_cache else None
+        diagnostics = check(paths)[1] if cache is None else cache.check(paths, check, force=self.force)
+        # (sorted as Pyright sorts them, so that the order is always the same however many files were checked)
+        return None if diagnostics is None else sorted(diagnostics, key=lambda diagnostic: diagnostic.get("file", ""))
+
     def run_pyright(self, args):
         """Run Pyright with the given arguments, adding pyright_node_options to the options that the environment gives to Node."""
         from pyright import run as pyright_run
@@ -1634,8 +1657,8 @@ class Command(object):
                 return result
         return pyright_run(*args, **run_args)
 
-    def make_pyright_project_file(self, paths):
-        """Write a Pyright configuration file for type checking the given paths.
+    def get_pyright_config(self, paths):
+        """Get the Pyright configuration to use for type checking the given paths.
 
         Pyright resolves imports from the directory of its configuration file, so, as MyPy does,
         this adds the root of the package that each path is in (or its directory, if it's not
@@ -1653,11 +1676,7 @@ class Command(object):
             if root not in extra_paths:
                 extra_paths.append(root)
         config["extraPaths"] = extra_paths
-        # (in the same directory, so that any other relative paths in the configuration still work)
-        fd, project_file = tempfile.mkstemp(prefix=".coconut_pyrightconfig_", suffix=".json", dir=config_dir)
-        with os.fdopen(fd, "w") as project:
-            json.dump(config, project, indent=tabideal)
-        return project_file
+        return config
 
     def filter_unused_ignore_reports(self, reports, compiled_lines_cache):
         """Get the type checker reports of unneeded type: ignore and pyright: ignore comments that are worth showing.
