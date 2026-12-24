@@ -971,7 +971,7 @@ Coconut includes a [language server](https://microsoft.github.io/language-server
 - live error and warning diagnostics as you type (using the actual Coconut compiler), plus linting of the compiled code with [`pyflakes`](https://github.com/PyCQA/pyflakes) (undefined names, unused imports and variables, ...) and type checking with [Pyright](#pyright-integration) (or [MyPy](#mypy-integration)), all mapped back to the Coconut source;
 - hover information (types, signatures, and docstrings, plus Coconut's own documentation for built-ins, keywords, and operators like `fmap`, `match`, and `|>`);
 - completions (including while the line being typed doesn't compile yet) and signature help;
-- go to definition (including into other Coconut files, even ones that haven't been compiled), go to type definition, find references, highlighting of other uses of the name under the cursor, and rename;
+- go to definition (including into other Coconut files, even ones that haven't been compiled or that are compiled into another directory), go to type definition, find references, highlighting of other uses of the name under the cursor, and rename;
 - document outlines and workspace symbol search;
 - quick fixes for removing unused imports and unnecessary `from __future__` imports, suppressing warnings with `# NOQA`, and making the changes that Coconut's errors and warnings suggest (e.g. `map(f)` to `map$(f)` in `xs |> map(f)`, `elsif` to `elif`, `"\d"` to `"\\d"`, or removing the `(object)` in `class A(object):`), which can also all be made at once (e.g. on save in VS Code, with `"editor.codeActionsOnSave": {"source.fixAll": "explicit"}`); and
 - [formatting](#formatting).
