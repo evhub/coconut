@@ -785,7 +785,7 @@ def match_comp_scopes_test() -> bool:
     # in any code in the pattern
     assert (c => [a match for (c(), a) in xs])(int) == [2, 3]
     assert (k => [a match for {==k: a} in [{1: 2}]])(1) == [2]
-    assert (k => [a match for (f"{k}", a) in [("1", 2)]])(1) == [2]
+    assert (k => [a match for (==f"{k}", a) in [("1", 2)]])(1) == [2]
     assert (k => [a match for ((x => x + k) -> 2, a) in xs])(1) == [2, 3]
     assert (k => [a match for ((def (x) => x + k) -> 2, a) in xs])(1) == [2, 3]
     assert (n => [n match for ((def (x) => x + n) -> 2, n) in xs])(1) == [2, 3]
@@ -1276,7 +1276,7 @@ def search_split_test() -> bool:
     byte1 + b"," + byte2 + b";" + byte3 = b"1;2,3;4;5"
     assert (byte1, byte2, byte3) == (b"1;2", b"3", b"4;5")
     found_sep = ", "
-    fstr1 + f"{found_sep}" + fstr2 + f"{found_sep}" + fstr3 = "a, b, c, d"
+    fstr1 + ==f"{found_sep}" + fstr2 + ==f"{found_sep}" + fstr3 = "a, b, c, d"
     assert (fstr1, fstr2, fstr3) == ("a", "b", "c, d")
     match [*before, 0, *between, 1, *after] in [1, 0, 0, 1, 1]:
         assert (before, between, after) == ([1], [0], [1])

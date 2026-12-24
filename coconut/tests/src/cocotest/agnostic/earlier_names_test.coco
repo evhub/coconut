@@ -103,7 +103,7 @@ early = 1
 
 match def early_arg(==early, early) = early
 
-match def early_code(Box(k), f"{early}", ((x -> x + k + early) -> early), *_) = (k, early)
+match def early_code(Box(k), ==f"{early}", ((x -> x + k + early) -> early), *_) = (k, early)
 
 match def early_or((early, 0) or (_, ==early), early2, Box(==early) or ==early) = early2
 
@@ -199,7 +199,7 @@ def earlier_names_test() -> bool:
     assert [v matches (n, {==n: _}) for v in [("a", {"a": 5}), ("a", {"b": 5})]] == [True, False]
     assert [v matches {"a": n, "b": ==n} for v in [{"a": 1, "b": 1}, {"a": 1, "b": 2}]] == [True, False]
     assert [v matches (n, s{==n, *_}) for v in [(1, s{1, 2}), (1, s{2, 3})]] == [True, False]
-    assert [v matches (n, f"{n}: " + _) for v in [("a", "a: b"), ("a", "b: a")]] == [True, False]
+    assert [v matches (n, ==f"{n}: " + _) for v in [("a", "a: b"), ("a", "b: a")]] == [True, False]
     assert [v matches (item=n, other=(==n)) for v in [(item=1, other=1), (item=1, other=2)]] == [True, False]
 
     # infix checks can use names from their own pattern
