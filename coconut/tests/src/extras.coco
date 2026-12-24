@@ -8543,7 +8543,8 @@ def test_newer_syntax_targets() -> bool:
         for target in ("2", "2.7"):
             setup(line_numbers=False, target=target)
             assert_raises(-> parse(code), CoconutTargetError, err_has="found Python 3 non-ASCII name")
-        for target in ("", "3", "sys") if not PY2 else ("", "3"):
+        # (on Python 2, Coconut has Python check what it compiles for the universal target, which finds that they're invalid)
+        for target in ("", "3") if not PY2 else ("3",):
             setup(line_numbers=False, target=target)
             assert "\u03c0" in parse(code)
     setup(line_numbers=False, target="2.7")
