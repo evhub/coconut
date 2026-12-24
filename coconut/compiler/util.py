@@ -3205,7 +3205,10 @@ def anchor_col(snippet_line, col, real_line):
     else:
         contents_start = real_line.find(snippet_contents)
         if contents_start == -1:
-            return clip(col, 0, len(real_line))
+            # (what comes later in the line can differ too, such as the spaces before a comment)
+            contents_start = len(real_line) - len(real_line.lstrip())
+            if not real_line.startswith(snippet_contents[:max(col - snippet_indent, 0)], contents_start):
+                return clip(col, 0, len(real_line))
     if col < snippet_indent:
         return clip(col, 0, contents_start)
     return clip(col - snippet_indent + contents_start, 0, len(real_line))

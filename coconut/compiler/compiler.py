@@ -334,6 +334,7 @@ from coconut.compiler.util import (
     cached_does_parse,
     cached_match_in,
     match_in,
+    parse_where,
     get_target_info_smart,
     none_aware_temp_var,
     has_assignment_expr,
@@ -2618,11 +2619,12 @@ class Compiler(Grammar, CompilerSettings):
             self.err_lines_cache = (original, lines, starts)
         return self.err_lines_cache[1:]
 
-    def make_err(self, errtype, message, original, loc=0, ln=None, extra=None, reformat=True, endpoint=None, include_causes=False, use_startpoint=False, suggestion=None, **kwargs):
+    def make_err(self, errtype, message, original, loc=0, ln=None, extra=None, reformat=True, endpoint=None, include_causes=False, use_startpoint=False, suggestion=None, keeps_meaning=False, **kwargs):
         """Generate an error of the specified type.
 
         suggestion, if given, is (old, new), a replacement of the text old at or near the error with new that fixes it
-        (offered by editors as a quick fix)."""
+        (offered by editors as a quick fix), or a function that gets that (or None) for the source that the error is about.
+        keeps_meaning is for when making it can't change what the code does, so that the formatter makes it."""
         logger.log_loc("raw_loc", original, loc)
         logger.log_loc("raw_endpoint", original, endpoint)
         raw_loc = loc
@@ -2767,9 +2769,11 @@ class Compiler(Grammar, CompilerSettings):
             message = self.as_written(message)
         if extra is not None:
             kwargs["extra"] = self.as_written(extra)
-        if suggestion is not None:
-            suggestion = tuple(self.as_written(text) for text in suggestion)
         location = self.get_err_location(snippet, loc_in_snip, endpt_in_snip, ln)
+        if callable(suggestion):
+            suggestion = None if location is None else suggestion(self.get_source_between(*location))
+        elif suggestion is not None:
+            suggestion = tuple(self.as_written(text) for text in suggestion)
         # (ln is the line that loc's logical line starts on, but the error can be on a later line of it, if it's in
         #  brackets that span lines, and the error message shows the line the error starts on)
         if ln_is_loc_line and location is not None:
@@ -2789,7 +2793,15 @@ class Compiler(Grammar, CompilerSettings):
         err.location = location
         if suggestion is not None and suggestion[0] and suggestion[0] != suggestion[1]:
             err.suggestion = tuple(suggestion)
+            err.keeps_meaning = keeps_meaning
         return err
+
+    def get_source_between(self, line, col, end_line, end_col):
+        """Get the original source between the given 0-based lines and columns (see get_err_location)."""
+        lines = list(self.original_lines[line:end_line + 1])
+        lines[-1] = lines[-1][:end_col]
+        lines[0] = lines[0][col:]
+        return "\n".join(lines)
 
     def get_err_location(self, snippet, loc_in_snip, endpt_in_snip, ln):
         """Get the 0-based (line, col, end_line, end_col) of an error in the original source.
@@ -7388,14 +7400,23 @@ if TYPE_CHECKING:
                 tokens[j] for j in (i - 1, i + 1)
                 if 0 <= j < len(tokens) and isinstance(tokens[j], str) and not isinstance(tokens[j], NoneCoalesceResult)
             ]
-            self.strict_err_or_warn(
-                "unparenthesized None-coalescing operator '??' next to '{op}' will group differently in Coconut v4, which, like Python 3.16, gives '??' a lower precedence than 'or' (wrap the '??' expression in parentheses to keep its current meaning)".format(
-                    op=neighbor_ops[0].strip() if neighbor_ops else "an operator",
-                ),
-                original,
-                tok.loc,
-                noqa_able=True,
-            )
+            self.warn_none_coalesce_operand(original, tok.loc, neighbor_ops[0].strip() if neighbor_ops else None)
+
+    def warn_none_coalesce_operand(self, original, loc, op):
+        """Warn about the unparenthesized ?? expression at loc, which is an operand of op (or of an operator that isn't known, if
+        None), suggesting parentheses around it."""
+        _, stop = parse_where(StartOfStrGrammar(self.none_coalesce_expr), original[loc:])
+        self.strict_err_or_warn(
+            "unparenthesized None-coalescing operator '??' next to '{op}' will group differently in Coconut v4, which, like Python 3.16, gives '??' a lower precedence than 'or' (wrap the '??' expression in parentheses to keep its current meaning, which 'coconut --format' does for you)".format(
+                op=op or "an operator",
+            ),
+            original,
+            loc,
+            noqa_able=True,
+            endpoint=None if stop is None else loc + stop,
+            suggestion=None if stop is None else lambda source: (source, "(" + source + ")") if "??" in source else None,
+            keeps_meaning=True,
+        )
 
     def check_pipe_into_call(self, loc, func, composed=False):
         """Note a pipe into a call of a built-in with too few arguments, like xs |> map(f) (where xs |> map$(f) is meant),
@@ -9055,6 +9076,7 @@ if TYPE_CHECKING:
                     endpoint=object_endpoint,
                     noqa_able=True,
                     suggestion=suggestion,
+                    keeps_meaning=True,
                 )
 
             # the base classes of a union's class variant go around its own (except for any that it already has,
@@ -19647,6 +19669,7 @@ else:
             noqa_able=True,
             endpoint=loc + len(name) if original.startswith(name, loc) else False,
             suggestion=suggestion,
+            keeps_meaning=name in deprecated_builtin_aliases and suggestion == (name, deprecated_builtin_replacements[name]),
         )
 
     def previous_def_line(self, original, loc, name):
@@ -19845,7 +19868,7 @@ else:
 # CHECKING HANDLERS:
 # -----------------------------------------------------------------------------------------------------------------------
 
-    def check_strict(self, name, original, loc, tokens=(None,), only_warn=False, always_warn=False, noqa_able=True, suggestion=None, endpoint=None):
+    def check_strict(self, name, original, loc, tokens=(None,), only_warn=False, always_warn=False, noqa_able=True, suggestion=None, keeps_meaning=False, endpoint=None):
         """Check that syntax meets --strict requirements (pointing at original[loc:endpoint], if endpoint is given)."""
         self.internal_assert(len(tokens) == 1, original, loc, "invalid " + name + " tokens", tokens)
         if noqa_able and self.has_noqa_comment(original, loc):
@@ -19853,7 +19876,7 @@ else:
         message = "found " + name
         if noqa_able:
             message += " (add '# NOQA' to suppress)"
-        kwargs = {"suggestion": suggestion}
+        kwargs = {"suggestion": suggestion, "keeps_meaning": keeps_meaning}
         if endpoint is not None:
             kwargs["endpoint"] = endpoint
         if self.strict:
@@ -19873,7 +19896,39 @@ else:
 
     def lambdef_check(self, original, loc, tokens):
         """Check for Python-style lambdas."""
-        return self.check_strict("Python-style lambda", original, loc, tokens, noqa_able=False)
+        # (pointing at just its parameters, and fixed by replacing them, unless a default is another lambda with its own colon)
+        endpoint = None
+        depth = 0
+        for match in self.lambda_params_regex.finditer(original, loc + len("lambda")) if original.startswith("lambda", loc) else ():
+            if match.group(0) in ("(", "[", "{"):
+                depth += 1
+            elif match.group(0) in (")", "]", "}"):
+                depth -= 1
+            elif depth == 0:
+                if match.group(0) == ":":
+                    endpoint = match.end()
+                break
+        return self.check_strict(
+            "Python-style lambda",
+            original,
+            loc,
+            tokens,
+            noqa_able=False,
+            endpoint=endpoint,
+            suggestion=None if endpoint is None else self.arrow_lambda_suggestion,
+            keeps_meaning=True,
+        )
+
+    # what can come before the end of a lambda's parameters or in brackets in them
+    lambda_params_regex = lazy_compile_regex(r"\blambda\b|[:()\[\]{}]")
+
+    @staticmethod
+    def arrow_lambda_suggestion(source):
+        """Get the suggestion for a Python-style lambda with the given source up to and including its colon."""
+        if not (source.startswith("lambda") and source.endswith(":")):
+            return None
+        params = source[len("lambda"):-1].strip()
+        return source, (params if re.match(r"[^\W\d]\w*\Z", params, re.U) else "(" + params + ")") + " =>"
 
     def endline_semicolon_check(self, original, loc, tokens):
         """Check for semicolons at the end of lines."""
@@ -19889,6 +19944,7 @@ else:
             tokens,
             only_warn=True,
             suggestion=(original[spaces_start:loc] + ";", ""),
+            keeps_meaning=True,
             endpoint=loc + 1,
         )
 
@@ -19902,6 +19958,7 @@ else:
             always_warn=True,
             # (fixed by removing the u)
             suggestion=(original[loc], ""),
+            keeps_meaning=True,
             endpoint=loc + 1,
         )
 
@@ -19917,7 +19974,9 @@ else:
                 "found Python-3.10-style dotted name in pattern-matching (Coconut style is to use '=={name}' not '{name}') (add '# NOQA' to suppress)".format(name=name),
                 original,
                 name.loc,
-                suggestion=(name, "==" + name),
+                # (as in Point(x= ==y.z), since === isn't an operator)
+                suggestion=(name, (" ==" if original[:name.loc].endswith("=") else "==") + name),
+                keeps_meaning=not original[:name.loc].endswith("="),
                 endpoint=name.loc + len(name),
             )
 
@@ -19990,6 +20049,9 @@ else:
         if op is not None:
             self.warn_implicit_partial_operand(original, loc, arg.display, op, is_left=is_left, is_comparison=is_comparison, in_section=True)
 
+    # the operator functions of the operators other than comparisons that bind less tightly than ?? (but won't in Coconut v4)
+    looser_than_none_coalesce_regex = lazy_compile_regex(r"_coconut_(?:bool_(?:and|or)|(?:\w+_)?pipe|(?:forward|back)_(?:\w+_)?compose)\Z")
+
     def check_partial_op_precedence(self, original, loc, tok_grp):
         """Check for operator function implicit partials whose operand binds less tightly than their
         operator, such as (.%2==0), which is x => x % (2==0) rather than x => x % 2 == 0."""
@@ -19997,9 +20059,9 @@ else:
         if self.checking_partial_op_precedence:
             return
         if "right partial" in tok_grp:
-            op_start, _, arg_start, _, arg_end = tok_grp
+            op_start, op_func, arg_start, arg, arg_end = tok_grp
         elif "left partial" in tok_grp:
-            arg_start, _, arg_end, _, op_end = tok_grp
+            arg_start, arg, arg_end, op_func, op_end = tok_grp
         else:
             raise CoconutInternalException("invalid operator function implicit partial token group", tok_grp)
         arg_start, arg_end = int(arg_start), int(arg_end)
@@ -20040,6 +20102,11 @@ else:
         if means_code is None:
             return
         if means_code == self.compile_section_check_expr(original, loc, reads_as):
+            # (which it will be for a ?? next to an operator that it won't bind more tightly than anymore)
+            if isinstance(arg, NoneCoalesceResult) and (
+                op_func in self.partial_op_comparison_funcs or self.looser_than_none_coalesce_regex.match(op_func)
+            ):
+                self.warn_none_coalesce_operand(original, arg_start, raw_op.strip())
             return
         self.strict_err_or_warn(
             "ambiguous operator partial '{partial}', which means 'x => {means}', not 'x => {reads_as}', since its operand extends to the closing parenthesis (this will be a syntax error in Coconut v4); write '{explicit}' to keep the current meaning, or use a lambda or function composition instead".format(

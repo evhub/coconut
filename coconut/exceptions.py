@@ -164,6 +164,8 @@ class CoconutSyntaxError(CoconutException):
     # (old, new): a replacement that fixes the error, of the text old at or near its location with new,
     #  set by the compiler when it knows one (see Compiler.make_err); editors offer these as quick fixes
     suggestion = None
+    # whether making that replacement can't change what the code does, in which case the formatter makes it
+    keeps_meaning = False
 
     # the other errors to show along with this one: the rest of the --strict errors in the same code, since only the first
     #  one gets raised (see Compiler.parse)
@@ -192,6 +194,7 @@ class CoconutSyntaxError(CoconutException):
             state["location"] = self.location
         if self.suggestion is not None:
             state["suggestion"] = self.suggestion
+            state["keeps_meaning"] = self.keeps_meaning
         if self.other_errors:
             state["other_errors"] = self.other_errors
             state["__notes__"] = self.__notes__
