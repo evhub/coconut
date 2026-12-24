@@ -1328,11 +1328,19 @@ class Command(object):
                 self.job_futures = []
                 self.broken_jobs = None
                 self.shown_broken_jobs = False
+                self.executor = ProcessPoolExecutor(self.get_max_workers())
+                thread_wakeup = getattr(self.executor, "_queue_management_thread_wakeup", None)
                 try:
-                    with ProcessPoolExecutor(self.get_max_workers()) as self.executor:
+                    with self.executor:
                         yield
                 finally:
+                    # (below Python 3.9, Python still tries to wake up the executor's thread when exiting, after having closed the
+                    #  pipe that it does that with, if anything still refers to the thread, such as the traceback of an error
+                    #  from a callback)
+                    if getattr(getattr(thread_wakeup, "_writer", None), "closed", False):
+                        thread_wakeup.wakeup = lambda: None
                     self.executor = None
+                    self.job_futures = ()
             else:
                 yield
         if self.output_is_closed:

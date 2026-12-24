@@ -393,11 +393,15 @@ def kill_children():
         )
     else:
         parent = psutil.Process()
+        # multiprocessing's resource tracker, which ignores SIGTERM, has to be left alone: it still gets used as what's left of
+        #  multiprocessing's pools is cleaned up, and exits by itself once we have
+        tracker_name = "resource_tracker" if sys.version_info >= (3, 8) else "semaphore_tracker"
+        resource_tracker = getattr(sys.modules.get("multiprocessing." + tracker_name), "_" + tracker_name, None)
+        resource_tracker_pid = getattr(resource_tracker, "_pid", None)
         # keep going for a few rounds in case any children get respawned (e.g. by a
-        #  multiprocessing pool), but don't loop forever, since some children (e.g.
-        #  multiprocessing's resource tracker) ignore SIGTERM
+        #  multiprocessing pool), but don't loop forever, in case that never stops
         for _ in range(kill_children_max_rounds):
-            children = parent.children(recursive=True)
+            children = [child for child in parent.children(recursive=True) if child.pid != resource_tracker_pid]
             if not children:
                 break
             for child in children:

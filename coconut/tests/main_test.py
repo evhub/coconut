@@ -5857,10 +5857,29 @@ print("<success>")
                 stdout, stderr, retcode = call_output(["coconut", strict_dir, "--strict"] + extra_args, color=False)
                 output = "".join(stdout + stderr)
                 assert retcode == 1, output
+                # (including from Python itself, when exiting)
+                assert "Traceback" not in output, (extra_args, output)
                 for message in ("found Python-style lambda", "found unused import 'os'", "found Python-2-style unicode string"):
                     assert output.count(message) == 2, (extra_args, output)
         finally:
             shutil.rmtree(strict_dir)
+
+    if PY38 and not WINDOWS:
+        def test_kill_children(self):
+            # (multiprocessing's resource tracker ignores SIGTERM, so waiting for it to exit would take a while)
+            code = """
+import os, subprocess, sys
+from multiprocessing import resource_tracker
+from coconut.command.util import kill_children
+resource_tracker.ensure_running()
+child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(600)"])
+kill_children()
+assert child.poll() is not None
+os.kill(resource_tracker._resource_tracker._pid, 0)
+print("<success>")
+"""
+            stdout, stderr, retcode = call_output([sys.executable, "-c", code])
+            assert retcode == 0 and "<success>" in "".join(stdout), stdout + stderr
 
     if not PY2:
         def test_broken_process_pool(self):
@@ -8192,7 +8211,9 @@ assert not imported, imported
                         opened.write("print((\n")
                     watch.wait_for("an error", lambda: "unclosed open '('" in watch.read_log())
                     assert "Left unchanged" not in watch.read_log(), watch.read_log()
-                    write(new_coco, "new")
+                    # (renamed so that it can't get compiled while it's still empty)
+                    write(new_coco + ".tmp", "new")
+                    os.rename(new_coco + ".tmp", new_coco)
                     watch.wait_for("the file to be fine again", lambda: "Left unchanged" in watch.read_log())
 
                     # (what it was compiled to is still there)
