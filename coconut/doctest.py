@@ -34,10 +34,17 @@ import doctest as _doctest
 import tokenize
 import inspect
 import importlib
+import linecache
+from contextlib import contextmanager
+from copy import copy
 from io import StringIO
 
 from coconut.constants import custom_op_var
 from coconut.exceptions import CoconutException
+from coconut.tracebacks import (
+    get_coconut_source_line,
+    get_compiled_file_source,
+)
 
 # -----------------------------------------------------------------------------------------------------------------------
 # UTILITIES:
@@ -149,6 +156,7 @@ class DocTestParser(_doctest.DocTestParser, object):
         pieces = super(DocTestParser, self).parse(string, name)
         for piece in pieces:
             if isinstance(piece, _doctest.Example):
+                piece.coconut_source = piece.source
                 piece.source = self.compile_example(compiler, piece.source, name, piece.lineno)
         return pieces
 
@@ -169,6 +177,44 @@ def get_header_object(path):
         if obj is None:
             return None
     return obj
+
+
+def get_module_path(module):
+    """Get the path to the code of the given module, or None if there isn't one. (That isn't its __file__ if it's in __coconut_cache__,
+    since that's then where it would be if it weren't.)"""
+    spec = getattr(module, "__spec__", None)
+    if spec is not None:
+        return spec.origin
+    path = getattr(module, "__file__", None)
+    if path is not None:
+        # (nothing else gives the path to what's being run as __main__)
+        for obj in list(vars(module).values()):
+            if inspect.isfunction(obj) and obj.__module__ == module.__name__:
+                func_path = obj.__code__.co_filename
+                if os.path.basename(func_path) == os.path.basename(path):
+                    return func_path
+    return path
+
+
+def locate_in_source(test, compiled_path, module):
+    """Have the given test from the given module say where it is in the Coconut source, rather than in what that was compiled to."""
+    if compiled_path is None or test.lineno is None:
+        return
+    source = get_coconut_source_line(compiled_path, test.lineno + 1)
+    if source is not None:
+        source_path, source_ind = source[0], source[1] - 1
+    elif test.docstring == getattr(module, "__doc__", None):
+        # (the docstring of a module goes before the header, where there aren't any line numbers)
+        source_path, source_ind = get_compiled_file_source(compiled_path), 0
+    else:
+        return
+    if source_path:
+        test.filename, test.lineno = source_path, source_ind
+        # (the docstring of a case def has the line number of the case def)
+        for i, line in enumerate(linecache.getlines(source_path)[source_ind:]):
+            if re.match(r"(.*:)?\s*\w*[\"']", line):
+                test.lineno += i
+                break
 
 
 class DocTestFinder(_doctest.DocTestFinder, object):
@@ -195,13 +241,65 @@ class DocTestFinder(_doctest.DocTestFinder, object):
         header_obj = get_header_object(path)
         return header_obj is not None and getattr(header_obj, "__doc__", None) == test.docstring
 
-    def find(self, obj, name=None, *args, **kwargs):
-        tests = super(DocTestFinder, self).find(obj, name, *args, **kwargs)
+    def _find_lineno(self, obj, source_lines):
+        try:
+            return super(DocTestFinder, self)._find_lineno(obj, self.module_lines or source_lines)
+        except AttributeError:
+            # (a bug in older versions of Python for functions that wrap ones that aren't written in Python, like the built-in reduce)
+            return None
+
+    def find(self, obj, name=None, module=None, *args, **kwargs):
+        if module is None:
+            module = inspect.getmodule(obj)
+        module_path = get_module_path(module)
+        self.module_lines = [] if module_path is None else linecache.getlines(module_path)
+        tests = super(DocTestFinder, self).find(obj, name, module, *args, **kwargs)
+        for test in tests:
+            if test.examples:
+                locate_in_source(test, module_path, module)
         if name is None:
             name = getattr(obj, "__name__", None)
         if name is None:
             return tests
         return [test for test in tests if not self.is_header_test(test, name)]
+
+
+def with_coconut_source(example):
+    """Get the given example with its Coconut source, rather than what it was compiled to."""
+    if hasattr(example, "coconut_source"):
+        example = copy(example)
+        example.source = example.coconut_source
+    return example
+
+
+class DocTestRunner(_doctest.DocTestRunner, object):
+    """A doctest.DocTestRunner that shows the Coconut source of each example."""
+
+    def report_start(self, out, test, example):
+        super(DocTestRunner, self).report_start(out, test, with_coconut_source(example))
+
+    def report_failure(self, out, test, example, got):
+        super(DocTestRunner, self).report_failure(out, test, with_coconut_source(example), got)
+
+    def report_unexpected_exception(self, out, test, example, exc_info):
+        super(DocTestRunner, self).report_unexpected_exception(out, test, with_coconut_source(example), exc_info)
+
+
+@contextmanager
+def patching_doctest():
+    """Have the functions of Python's doctest module find and run doctests written in Coconut."""
+    old_finder, _doctest.DocTestFinder = _doctest.DocTestFinder, DocTestFinder
+    old_runner, _doctest.DocTestRunner = _doctest.DocTestRunner, DocTestRunner
+    try:
+        yield
+    finally:
+        _doctest.DocTestFinder = old_finder
+        _doctest.DocTestRunner = old_runner
+
+
+def calling_module():
+    """Get the module that called the function that calls this, which is what doctest's functions use if they aren't given a module."""
+    return sys.modules[sys._getframe(2).f_globals["__name__"]]
 
 
 def testmod(m=None, name=None, globs=None, verbose=None, report=True, optionflags=0, extraglobs=None, raise_on_error=False, exclude_empty=False, parser=None):
@@ -216,7 +314,7 @@ def testmod(m=None, name=None, globs=None, verbose=None, report=True, optionflag
     if raise_on_error:
         runner = _doctest.DebugRunner(verbose=verbose, optionflags=optionflags)
     else:
-        runner = _doctest.DocTestRunner(verbose=verbose, optionflags=optionflags)
+        runner = DocTestRunner(verbose=verbose, optionflags=optionflags)
     globs = with_coconut_globals(m.__dict__ if globs is None else globs)
     for test in finder.find(m, name, globs=globs, extraglobs=extraglobs):
         runner.run(test)
@@ -227,20 +325,25 @@ def testmod(m=None, name=None, globs=None, verbose=None, report=True, optionflag
 
 def testfile(filename, module_relative=True, name=None, package=None, globs=None, parser=None, **kwargs):
     """Same as doctest.testfile, but for doctests written in Coconut."""
-    return _doctest.testfile(
-        filename,
-        module_relative=module_relative,
-        name=name,
-        package=package,
-        globs=with_coconut_globals({} if globs is None else globs),
-        parser=DocTestParser() if parser is None else parser,
-        **kwargs
-    )
+    if module_relative and package is None:
+        package = calling_module()
+    with patching_doctest():
+        return _doctest.testfile(
+            filename,
+            module_relative=module_relative,
+            name=name,
+            package=package,
+            globs=with_coconut_globals({} if globs is None else globs),
+            parser=DocTestParser() if parser is None else parser,
+            **kwargs
+        )
 
 
 def DocTestSuite(module=None, globs=None, extraglobs=None, test_finder=None, **options):
-    """Same as doctest.DocTestSuite (for use with unittest and pytest), but for doctests written in Coconut."""
-    if module is not None and globs is None:
+    """Same as doctest.DocTestSuite (for use with unittest), but for doctests written in Coconut."""
+    if module is None:
+        module = calling_module()
+    if globs is None:
         if not inspect.ismodule(module):
             module = importlib.import_module(module)
         globs = with_coconut_globals(module.__dict__)
@@ -254,7 +357,9 @@ def DocTestSuite(module=None, globs=None, extraglobs=None, test_finder=None, **o
 
 
 def DocFileSuite(*paths, **kwargs):
-    """Same as doctest.DocFileSuite (for use with unittest and pytest), but for doctests written in Coconut."""
+    """Same as doctest.DocFileSuite (for use with unittest), but for doctests written in Coconut."""
+    if kwargs.get("module_relative", True) and kwargs.get("package") is None:
+        kwargs["package"] = calling_module()
     kwargs["globs"] = with_coconut_globals(kwargs.get("globs") or {})
     kwargs.setdefault("parser", DocTestParser())
     return _doctest.DocFileSuite(*paths, **kwargs)

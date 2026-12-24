@@ -7413,6 +7413,14 @@ assert not imported, imported
                     )
                 with open(os.path.join(plugin_dir, "test_plugin_import.coco"), "w") as test_file:
                     test_file.write("x = 1\nimport nonexistent_module\n")
+                with open(os.path.join(plugin_dir, "plugin_doctests.coco"), "w") as doctest_file:
+                    doctest_file.write(
+                        '''"""Docs.\n\n>>> 2 |> double\n4\n"""\nfrom plugin_helpers import double\n'''
+                        '''case def fact:\n    """Get the factorial.\n\n    >>> 3 |> fact\n    7\n    """\n    case(0) = 1\n    case(n) = n * fact(n - 1)\n'''
+                    )
+                # (Coconut's own files should never be collected)
+                with open(os.path.join(plugin_dir, "__coconut__.py"), "w") as header_file:
+                    header_file.write("raise RuntimeError('collected')\n")
                 # (failures show the Coconut source, without any of the code that Coconut generated)
                 for extra_args, expect_retcode, expect_output in (
                     (["test_plugin_example.coco"], 1, (
@@ -7428,9 +7436,23 @@ assert not imported, imported
                     )),
                     (["test_plugin_example.coco::test_fails", "--tb=line"], 1, ("test_plugin_example.coco:5: ", "1 failed")),
                     (["test_plugin_import.coco"], 2, ("\ntest_plugin_import.coco:2: in <module>\n    import nonexistent_module\n",)),
+                    # (without --doctest-modules, only test files are collected)
+                    (["--collect-only", "--ignore=test_plugin_import.coco"], 0, ("3 tests collected",)),
+                    (["--doctest-modules", "--ignore=test_plugin_import.coco", "-k", "not test_fails and not test_no_match"], 1, (
+                        ">>> 3 |> fact\nExpected:\n    7\nGot:\n    6\n\n",
+                        "plugin_doctests.coco:10: DocTestFailure\n",
+                        "\nFAILED plugin_doctests.coco::plugin_doctests.fact",
+                        "1 failed, 2 passed",
+                    )),
+                    (None, 1, (
+                        "plugin_doctests.coco\", line 10, in plugin_doctests.fact\nFailed example:\n    3 |> fact\nExpected:\n    7\nGot:\n    6\n",
+                    )),
                 ):
                     stdout, stderr, retcode = call_output(
-                        [sys.executable, "-m", "pytest", "-p", "coconut.pytest_plugin", "-p", "no:cacheprovider"] + extra_args,
+                        [sys.executable, "-m"] + (
+                            ["coconut.doctest", "plugin_doctests.coco"] if extra_args is None
+                            else ["pytest", "-p", "coconut.pytest_plugin", "-p", "no:cacheprovider"] + extra_args
+                        ),
                         color=False,
                         cwd=plugin_dir,
                     )

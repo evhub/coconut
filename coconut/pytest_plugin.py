@@ -31,6 +31,7 @@ from traceback import format_exception_only
 from contextlib import contextmanager
 
 import pytest
+from _pytest.doctest import DoctestItem, DoctestModule
 
 from coconut.constants import (
     code_exts,
@@ -42,6 +43,10 @@ from coconut.api import (
     CoconutImporter,
     coconut_importer,
     auto_compilation,
+)
+from coconut.doctest import (
+    patching_doctest,
+    with_coconut_globals,
 )
 from coconut.tracebacks import (
     get_coconut_source_line,
@@ -138,8 +143,24 @@ def capturing_stderr():
         sys.stderr = old_stderr
 
 
+def has_doctests(file_path, config):
+    """Determine whether to run the doctests of the module at the given path, which pytest's --doctest-modules option turns on."""
+    return file_path.suffix in code_exts and config.getoption("doctestmodules", False) and file_path.stem not in ("__main__", "setup")
+
+
+class CoconutDoctestModule(DoctestModule):
+    """The doctests, written in Coconut, of a compiled Coconut module."""
+
+    def collect(self):
+        with patching_doctest():
+            tests = list(super(CoconutDoctestModule, self).collect())
+        for test in tests:
+            test.dtest.globs = with_coconut_globals(test.dtest.globs)
+        return tests
+
+
 class CoconutTestFile(pytest.File):
-    """A Coconut test file, which collects the in-place compiled Python module."""
+    """A Coconut test file, which collects the in-place compiled Python module (and, with --doctest-modules, its doctests)."""
     module = None
 
     def collect(self):
@@ -151,9 +172,16 @@ class CoconutTestFile(pytest.File):
                 compile_errors.write("".join(format_exception_only(type(err), err)))
         if compiled_path is None:
             raise self.CollectError("failed to compile Coconut test file:\n" + compile_errors.getvalue())
-        # (the tests are directly in this file, so that they have the same ids as they would in a Python file)
-        self.module = pytest.Module.from_parent(self, path=type(self.path)(compiled_path), nodeid=self.nodeid)
-        return self.module.collect()
+        tests = []
+        for module_type, should_collect in (
+            (pytest.Module, is_coconut_test_file(self.path, self.config)),
+            (CoconutDoctestModule, has_doctests(self.path, self.config)),
+        ):
+            if should_collect:
+                # (the tests are directly in this file, so that they have the same ids as they would in a Python file)
+                self.module = module_type.from_parent(self, path=type(self.path)(compiled_path), nodeid=self.nodeid)
+                tests += self.module.collect()
+        return tests
 
     def repr_failure(self, excinfo):
         """Get what to show for an error collecting this file."""
@@ -166,7 +194,7 @@ class CoconutTestFile(pytest.File):
 
 def pytest_collect_file(file_path, parent):
     """Collect Coconut test files."""
-    if is_coconut_test_file(file_path, parent.config):
+    if is_coconut_test_file(file_path, parent.config) or has_doctests(file_path, parent.config):
         return CoconutTestFile.from_parent(parent, path=file_path)
     return None
 
@@ -175,14 +203,18 @@ def pytest_itemcollected(item):
     """Say that the tests in a Coconut test file are in it, rather than in what it was compiled to."""
     if item.getparent(CoconutTestFile) is not None:
         path, lineno, domain = item.location
+        if isinstance(item, DoctestItem):
+            # (which already have where they are in the Coconut source)
+            item.location = os.path.relpath(item.dtest.filename, str(item.config.rootpath)), lineno, domain
+            return
         source = None if lineno is None else get_coconut_source_line(os.path.join(str(item.config.rootpath), path), lineno + 1)
         if source is not None:
             item.location = os.path.relpath(source[0], str(item.config.rootpath)), source[1] - 1, domain
 
 
 def pytest_ignore_collect(collection_path, config):
-    """Don't separately collect compiled Python files for Coconut sources or Coconut cache directories."""
-    if collection_path.name == coconut_cache_dir:
+    """Don't separately collect compiled Python files for Coconut sources, Coconut's headers, or Coconut cache directories."""
+    if collection_path.name in (coconut_cache_dir, "__coconut__.py"):
         return True
     if collection_path.suffix == ".py":
         for ext in code_exts:
