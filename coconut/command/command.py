@@ -764,7 +764,14 @@ class Command(object):
         else:
             # auto-decide package
             if os.path.isfile(processed_source):
-                package = False
+                # (when a file in a package is run, and imports something from that package, automatic compilation compiles the
+                #  package to the same place, which would otherwise change what's running, and have both compiled again every time)
+                package = (
+                    self.compiles_to_run
+                    and not args.no_write
+                    and os.path.isfile(os.path.join(os.path.dirname(processed_source), "__init__" + code_exts[0]))
+                    and self.get_package_level(processed_source, in_package=False) == 0
+                )
             elif os.path.isdir(processed_source):
                 package = True
             else:

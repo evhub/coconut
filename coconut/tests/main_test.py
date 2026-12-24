@@ -9675,6 +9675,22 @@ if __name__ == "__main__":
                     stdout, stderr, retcode = call_output(args, cwd=temp_dir, color=False)
                     assert retcode == 0 and "".join(stdout).strip() == expected, (args, stdout, stderr)
 
+        def test_run_file_in_package(self):
+            # what a file imports from the package that it's in shouldn't change what the file was compiled to while it's running
+            with using_temp_files({
+                "app_pkg/__init__.coco": "from .helper import double  # NOQA\n",
+                "app_pkg/helper.coco": "def double(x) = x |> (.*2)\n",
+                "app_pkg/cli.coco": "import app_pkg\ndef main(x) =\n    print(app_pkg.double(x))\n    x / 0  # fails\nmain(21)\n",
+            }) as temp_dir:
+                compiled_path = os.path.join(temp_dir, "app_pkg", "__coconut_cache__", "cli.py")
+                times = []
+                for _ in range(2):
+                    stdout, stderr, retcode = call_output(["coconut-run", os.path.join("app_pkg", "cli.coco")], cwd=temp_dir, color=False)
+                    assert retcode == 1 and "".join(stdout).strip() == "42", (stdout, stderr)
+                    assert "      x / 0  # fails\nZeroDivisionError: " in "".join(stderr), stderr
+                    times.append(os.stat(compiled_path).st_mtime_ns)
+                assert times[0] == times[1], times
+
     def test_run_from_another_dir(self):
         # a script should be able to import what's next to it from any directory, as with python
         with using_temp_files({
