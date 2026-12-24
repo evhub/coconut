@@ -23,6 +23,7 @@ import ast
 import os
 import re
 
+from coconut.lsp.scopes import Reader, is_import_statement, last_line
 from coconut.lsp.uris import source_encoding
 
 # LSP SymbolKind values
@@ -57,10 +58,10 @@ def _range(line, start, end_line=None, end=None):
     }
 
 
-def document_symbols(doc, line_mapper=None):
+def document_symbols(doc, line_mapper=None, reader=None):
     """Build hierarchical LSP DocumentSymbols for a CompiledDocument.
 
-    line_mapper optionally maps a source line of the compiled document to the current document."""
+    line_mapper optionally maps a source line of the compiled document to the current document, which reader is a Reader for."""
     try:
         tree = ast.parse(doc.compiled)
     except SyntaxError:
@@ -219,7 +220,38 @@ def document_symbols(doc, line_mapper=None):
                 finish_union(sym)
         return symbols
 
-    return visit(tree.body, None, False)
+    return fit_to_source(visit(tree.body, None, False), reader or Reader(doc.source))
+
+
+def fit_to_source(symbols, reader):
+    """Leave out what's only imported (which can be compiled to assignments), and extend symbols to the end of their definitions (since
+    not everything in them, such as the cases of a case def, is compiled to something in them)."""
+    lines = reader.text.split("\n")
+    statements = {}  # line -> the innermost statement on it
+
+    def find(found):
+        for statement in found:
+            for line in range(statement.items[0].line, max(item.end_position() for item in statement.items)[0] + 1):
+                statements[line] = statement
+            find(statement.children)
+
+    def fit(symbols):
+        result = []
+        for sym in symbols:
+            statement = statements.get(sym["selectionRange"]["start"]["line"])
+            if statement is not None:
+                if is_import_statement(statement.items):
+                    continue
+                last = last_line(statement)
+                end = sym["range"]["end"]
+                if last > end["line"] and last < len(lines) and sym["kind"] not in (KIND_VARIABLE, KIND_CONSTANT, KIND_PROPERTY):
+                    end.update(line=last, character=len(lines[last]))
+            sym["children"] = fit(sym["children"])
+            result.append(sym)
+        return result
+
+    find(reader.statements())
+    return fit(symbols)
 
 
 def flatten_symbols(symbols, container=None):

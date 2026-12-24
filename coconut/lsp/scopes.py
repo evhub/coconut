@@ -2186,6 +2186,10 @@ def last_line(statement):
     return line - 1 if col == 0 else line
 
 
+def is_import_statement(items):
+    return items[0].is_name("import", "from") and any(item.is_name("import") for item in items)
+
+
 def last_position(items):
     """The position of the last thing in items."""
     while items and items[-1].items:

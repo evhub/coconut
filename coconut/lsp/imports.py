@@ -105,6 +105,69 @@ def imported_name(part):
     return next((item.text for item in part if item.kind in (NAME, CUSTOM_OP) and not item.is_name("final")), "")
 
 
+def bound_name(part):
+    """What one of the things that an import imports is called in the file (the whole a.b for import a.b)."""
+    as_index = find_name(part, ("as",))
+    if as_index is None:
+        # (operator or final can come before the name)
+        return "".join(item.text for item in (part[1:] if len(part) > 1 and not part[1].is_op(".") else part))
+    target = part[-1]
+    return target.items[0].text if target.is_group("(") and target.items else target.text
+
+
+def remove_import(text, statements, line, col, name):
+    """Get the edit that removes an unused import, given what it's called and where it's reported, or None if it can't be found."""
+
+    def find(statements, is_nested):
+        for statement in statements:
+            if statement.items[0].line <= line <= last_line(statement):
+                items = statement.items
+                if max(item.end_position() for item in items)[0] >= line:
+                    return statement, is_nested and len(statements) == 1
+                return find(statement.children, True)
+        return None, False
+
+    statement, is_alone = find(statements, False)
+    if statement is None or statement.children or find_op(statement.items, (";",)) is not None:
+        return None
+    items = statement.items
+    import_index = next((i for i, item in enumerate(items) if item.is_name("import")), None)
+    if import_index is None or import_index and not items[0].is_name("from"):
+        return None
+    names = items[import_index + 1:]
+    if len(names) == 1 and names[0].is_group("("):
+        names = names[0].items
+    parts = [part for part in ([item for item in part if not item.is_op(":")] for part in split_at(names, ",")) if part]
+    # (if it's imported more than once, it's the one that the position is on)
+    found = [
+        i for i, part in enumerate(parts)
+        if bound_name(part) == name or name.endswith("." + bound_name(part)) or not import_index and bound_name(part).split(".")[0] == name
+    ]
+    index = next((i for i in found if start_of(parts[i], text) <= (line, col) < parts[i][-1].end_position()), found[0] if found else None)
+    if index is None:
+        return None
+    lines = text.split("\n")
+    if len(parts) == 1:
+        first, last = items[0].line, last_line(statement)
+        return first, 0, last + 1, 0, lines[first][:items[0].col] + "pass\n" if is_alone else ""
+    start, end = start_of(parts[index], text), parts[index][-1].end_position()
+    before = parts[index - 1][-1].end_position() if index else None
+    after = start_of(parts[index + 1], text) if index + 1 < len(parts) else None
+    if after is not None and after[0] == end[0]:
+        return start + after + ("",)
+    if before is not None and before[0] == start[0]:
+        return before + end + ("",)
+    if not lines[start[0]][:start[1]].strip() and not lines[end[0]][end[1]:].partition("#")[0].strip(" \t\r,"):
+        return start[0], 0, end[0] + 1, 0, ""
+    return start + (after if after is not None else end) + ("",)
+
+
+def start_of(items, text):
+    """The position that items start at (including the backslash of an escaped name)."""
+    line, col = items[0].line, items[0].col
+    return line, col - 1 if items[0].escaped and text.split("\n")[line][col - 1:col] == "\\" else col
+
+
 def is_sorted(keys):
     return all(keys[i] <= keys[i + 1] for i in range(len(keys) - 1))
 

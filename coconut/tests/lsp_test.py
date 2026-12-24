@@ -334,6 +334,23 @@ def test_lint_diagnostics(client, project):
         })
         remove_op, = [a for a in actions if a["title"] == "Remove unused import of operator '$$'"]
         assert apply_edits(op_text, remove_op["edit"]["changes"][op_uri]) == op_removed
+    # (and one of several imports, or one in brackets, which other lines and comments are left alone around)
+    for i, (import_text, name, removed) in enumerate((
+        ("import sys, json\njson\n", "sys", "import json\njson\n"),
+        ("import json, os.path as p  # both\njson\n", "p", "import json  # both\njson\n"),
+        ("from os import (\n    getcwd,\n    listdir,  # old\n    path,\n)\n(getcwd, path)\n", "listdir", "from os import (\n    getcwd,\n    path,\n)\n(getcwd, path)\n"),
+        ("from os import (getcwd, path as p)\ngetcwd\n", "p", "from os import (getcwd)\ngetcwd\n"),
+        ("from os import (\n    getcwd,\n)\nx = 1\n", "getcwd", "x = 1\n"),
+        ("def f():\n    import sys\nf()\n", "sys", "def f():\n    pass\nf()\n"),
+    )):
+        import_uri = client.open(os.path.join(project, "unused_import_{i}.coco".format(i=i)), import_text)
+        found = [d for d in client.diagnostics(import_uri) if "'" + name + "'" in d["message"] or "as " + name + "'" in d["message"]]
+        assert found, (import_text, client.diagnostics(import_uri))
+        actions = client.request("textDocument/codeAction", {
+            "textDocument": td(import_uri), "range": found[0]["range"], "context": {"diagnostics": found[:1]},
+        })
+        remove, = [a for a in actions if a["title"] == "Remove unused import '" + name + "'"]
+        assert apply_edits(import_text, remove["edit"]["changes"][import_uri]) == removed
     noqa = [d for d in diags if d.get("source") == "coconut" and "NOQA" in d["message"]]
     if noqa:
         actions = client.request("textDocument/codeAction", {
@@ -1453,6 +1470,11 @@ def test_goto_without_compiling(tmp_path):
         # types
         assert goto_locations(client, uri, pos(CIRCLES_MAIN, 4, "square"), "typeDefinition") == [("shapes.coco", 4, 5)]
         assert goto_locations(client, uri, pos(CIRCLES_MAIN, 3, "unit"), "typeDefinition") == [("shapes.coco", 7, 4)]
+        # (also of an attribute of something that isn't known, going by its name)
+        priced = "class Money\ndata Item(price: Money)\nprices = map$(.price)\n"
+        priced_uri = client.open(str(tmp_path / "circles-source" / "priced.coco"), priced)
+        assert goto_locations(client, priced_uri, pos(priced, 2, "price)")) == [("priced.coco", 1, 10)]
+        assert goto_locations(client, priced_uri, pos(priced, 2, "price)"), "typeDefinition") == [("priced.coco", 0, 6)]
         # what a class, and what a method of one, is inherited and overridden by
         shapes_text = CIRCLES["circles-source/shapes.coco"]
         shapes_uri = client.open(str(tmp_path / "circles-source" / "shapes.coco"), shapes_text)
@@ -1618,6 +1640,46 @@ def test_references_stop_when_cancelled(goto_project):
             getattr(analyzer(path), find)(line, start, cancelled=lambda: True, **kwargs)
 
 
+def test_definitions_in_coconut_itself(tmp_path, monkeypatch):
+    # not in the links to Coconut that are made for type checkers
+    import coconut
+    monkeypatch.delenv("VIRTUAL_ENV", raising=False)
+    if not jedi_available():
+        pytest.skip("finding what's in installed packages requires jedi")
+    make_venv(tmp_path / ".venv", {})
+    text = "from coconut.api import parse\nparse('x')\n"
+    locs = Analyzer(str(tmp_path / "main.coco"), text, workspace_roots=[str(tmp_path)]).definitions(1, 1)
+    assert [loc[0] for loc in locs] == [os.path.join(os.path.dirname(os.path.abspath(coconut.__file__)), "api.py")], locs
+
+
+def test_implementations_in_other_files(tmp_path):
+    uses = "from shapes import Shape\n\ndata = Shape()  # a class that Shape: is\ndef area(shape: Shape) = shape.area()\n"
+    files = {
+        "shapes.coco": "class Shape:\n    def area(self) = 0\nclass Square(Shape):\n    def area(self) = 1\n",
+        "names.coco": "from shapes import (  # (everything)\n    \\Shape,  # used :)\n    Square as Sq,\n)\n",
+        "all_names.coco": "from names import *\n",
+        "a.coco": "import shapes as s\n\nclass A(s.Shape): pass\n",
+        "b.coco": "from names import Shape as S\nFigure = S\nclass B(\n    Figure,\n):\n    def area(self) = 2\n",
+        "c.coco": "def make():\n    from all_names import Sq\n    data C(x) from Sq:\n        def area(self) = 3\n    C(1)\n",
+        "d.coco": "if True: from shapes import Shape as D0\nclass D(D0[int], metaclass=type):\n    x = 1\n",
+        "e.coco": "from shapes import operator ++, Shape as Sh\n\nclass E(Sh)\n",
+    }
+    files.update(("uses_{i}.coco".format(i=i), uses) for i in range(3))
+    write_files(tmp_path, files)
+    analyzer = Analyzer(str(tmp_path / "shapes.coco"), files["shapes.coco"], workspace_roots=[str(tmp_path)])
+
+    def found(line, name):
+        locations = analyzer.implementations(line, files["shapes.coco"].split("\n")[line].index(name))
+        return sorted((os.path.basename(loc[0]), loc[1]) for loc in locations)
+
+    assert found(0, "Shape") == [("a.coco", 2), ("b.coco", 2), ("c.coco", 2), ("d.coco", 1), ("e.coco", 2), ("shapes.coco", 2)]
+    assert found(1, "area") == [("b.coco", 5), ("c.coco", 3), ("shapes.coco", 3)]
+    # (going through everything in all of the files that only use a class would take a long time in a big project)
+    assert not any(os.path.basename(path).startswith("uses_") for path in analyzer.files.scopes)
+    references = analyzer.references(0, len("class "), everywhere=True)
+    assert set(os.path.basename(loc[0]) for loc in references) == set(files) - {"c.coco", "all_names.coco"}
+
+
 def test_goto_attributes_in_patterns(tmp_path):
     # (which are checked for, unless they're on the left of an =)
     text = """class Color:
@@ -1737,6 +1799,51 @@ def test_union_document_symbols(client, project):
     num, op, hole, size = expr["children"]
     assert num["detail"] == "data" and op["detail"] == "union"
     assert [c["name"] for c in op["children"]] == ["Add"]
+
+
+def test_symbols_from_source(client, project):
+    text = (
+        "from typing import Iterable, Any as Anything, TypeForm\n"
+        "import os.path\n"
+        "data Vec(x: int, y: int):\n"
+        "    case def scaled:\n"
+        "        case(self, 1) = self\n"
+        "        case(self, by) = (\n"
+        "            Vec(self.x * by, self.y * by)\n"
+        "        )\n"
+        "\n"
+        "# after\n"
+        "case def total:\n"
+        "    type(vecs: Iterable[Vec]) -> Anything\n"
+        "    case([]) = os.path.sep\n"
+        "    case(vecs) = 1\n"
+        "\n"
+        "last = (\n"
+        "    1\n"
+        ")\n"
+    )
+    uri = client.open(os.path.join(project, "symbols_from_source.coco"), text)
+    client.diagnostics(uri)
+    symbols = client.request("textDocument/documentSymbol", {"textDocument": td(uri)})
+    # (what's only imported isn't defined here, whatever imports are compiled to)
+    assert [s["name"] for s in symbols] == ["Vec", "total", "last"]
+    vec, total, last = symbols
+    # (each covers everything in it, for breadcrumbs and sticky scroll, including cases that aren't compiled to anything in it)
+    scaled, = [c for c in vec["children"] if c["name"] == "scaled"]
+    assert (scaled["range"]["start"]["line"], scaled["range"]["end"]["line"]) == (3, 7)
+    assert (vec["range"]["start"]["line"], vec["range"]["end"]) == (2, {"line": 7, "character": 9})
+    assert (total["range"]["start"]["line"], total["range"]["end"]["line"]) == (10, 13)
+    # (also while the file doesn't compile, and if it hasn't ever)
+    broken = text.replace("    case(vecs) = 1\n", "    case([x]) = 1\n    case(vecs) = 1 +\n")
+    for broken_uri, version in ((uri, 2), (os.path.join(project, "symbols_from_broken_source.coco"), 1)):
+        if version == 1:
+            broken_uri = client.open(broken_uri, broken)
+        else:
+            client.change(broken_uri, broken, version)
+        assert any(d["severity"] == 1 for d in client.diagnostics(broken_uri, version=version))
+        symbols = client.request("textDocument/documentSymbol", {"textDocument": td(broken_uri)})
+        total, = [s for s in symbols if s["name"] == "total"]
+        assert (total["range"]["start"]["line"], total["range"]["end"]["line"]) == (10, 14)
 
 
 def test_workspace_symbols(client, main_uri):
@@ -1989,6 +2096,11 @@ def test_settings_change_recompiles(client, project):
     assert any(d["severity"] == 1 for d in diags), diags
     client.notify("workspace/didChangeConfiguration", {"settings": {"coconut": {"target": "sys"}}})
     assert [d for d in client.diagnostics(uri) if d["severity"] == 1] == []
+    # (clearing it in the editor goes back to the default)
+    client.notify("workspace/didChangeConfiguration", {"settings": {"coconut": {"target": "2.7"}}})
+    assert any(d["severity"] == 1 for d in client.diagnostics(uri))
+    client.notify("workspace/didChangeConfiguration", {"settings": {"coconut": {"target": ""}}})
+    assert [d for d in client.diagnostics(uri) if d["severity"] == 1] == []
 
 
 PURE_CODE = textwrap.dedent('''\
@@ -2045,6 +2157,13 @@ def test_project_config(tmp_path):
         uri = c.open(str(impure), PURE_CODE)
         diags = [d for d in c.diagnostics(uri) if "mutating method" in d["message"]]
         assert len(diags) == 1, diags
+        # (the editor's target takes precedence, also if it's the default, until it's cleared)
+        (tmp_path / "pyproject.toml").write_text('[tool.coconut]\npure = true\ntarget = "2.7"\n')
+        uri = c.open(str(tmp_path / "walrus.coco"), "if (n := 10) > 5:\n    print(n)\n")
+        assert any(d["severity"] == 1 for d in c.diagnostics(uri))
+        for target, has_error in (("sys", False), ("", True)):
+            c.notify("workspace/didChangeConfiguration", {"settings": {"coconut": {"target": target}}})
+            assert any(d["severity"] == 1 for d in c.diagnostics(uri)) == has_error, target
     finally:
         c.close()
     code, out, err = run_cli("check", str(impure))
@@ -3549,6 +3668,7 @@ def test_works_without_jedi(monkeypatch):
     analyzer = intel.Analyzer("/tmp/nojedi.coco", src + "fm", doc)
     hover = analyzer.hover(0, src.index("fmap") + 1)
     assert hover and "fmap" in hover[0]
+    assert "[Coconut documentation](" in hover[0], hover
     labels = [i["label"] for i in analyzer.completions(1, 2)]
     assert "fmap" in labels
     assert analyzer.definitions(0, 0) == [] or analyzer.definitions(0, 0)
@@ -3742,6 +3862,16 @@ def test_server_reports_coconut_failing_to_load(tmp_path):
         with pytest.raises(LspError) as err:
             c.request("textDocument/formatting", {"textDocument": td(uri), "options": {"tabSize": 4, "insertSpaces": True}}, timeout=120)
         assert "can't format this file: Coconut is installed for " in str(err.value) and " but failed to load (" in str(err.value), str(err.value)
+    finally:
+        c.close()
+    # (editors that say so themselves, going by coconut/status, don't get the message too)
+    c = LspClient(str(tmp_path), env=env, init_options={"showsStatus": True})
+    try:
+        c.open(str(tmp_path / "a.coco"), "x = 1\n")
+        methods = []
+        while methods.count("coconut/status") < 2:  # (once at the start, and once after what the message would be about)
+            methods.append(c.notifications.get(timeout=120)["method"])
+        assert "window/showMessage" not in methods, methods
     finally:
         c.close()
 

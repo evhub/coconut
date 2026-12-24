@@ -151,15 +151,23 @@ _KEYWORD_ARG = r"[(,](?:\s|\\|\#[^\n]*\n)*{name}\s*=(?![=>])"
 
 _star_import_regex = re.compile(r"\bimport\s*\(?\s*\*")
 _alias_regex = re.compile(r"(?<=\s)as\s+(\w+)", re.U)
+_import_pattern = r"(?:from[ \t]+(?P<module>\.*[ \t]*[\w.]*)[ \t]+import[ \t]*(?:\((?P<group>[^)]*)\)|(?P<names>[^\n(]*))|import[ \t]+(?P<modules>[^\n]*))"
 # imports at the start of a line
-_import_regex = re.compile(
-    r"^(?:from[ \t]+(?P<module>\.*[ \t]*[\w.]*)[ \t]+import[ \t]*(?:\((?P<group>[^)]*)\)|(?P<names>[^\n(]*))|import[ \t]+(?P<modules>[^\n]*))",
-    re.M | re.U,
-)
+_import_regex = re.compile(r"^" + _import_pattern, re.M | re.U)
+_indented_import_regex = re.compile(r"^[ \t]*" + _import_pattern, re.M | re.U)
 _imported_regex = re.compile(r"([\w.]+)(?:\s+as\s+(\w+))?\s*\Z", re.U)
+# (including names like \fmap, and custom operators, as in operator <>)
+_any_imported_regex = re.compile(r":?(?:operator\s+)?\\?([\w.]+|[^\w\s\\()]+)(?:\s+as\s+\\?(\w+))?\s*\Z", re.U)
 _comment_regex = re.compile(r"#[^\n]*")
 _word_regex = re.compile(r"\w+", re.U)
 _from_package_regex = re.compile(r"\b(?:from|import)\s+\.+\s*(?:import|as)\b")
+# imports anywhere that a statement can start (or that a line of a string or of a statement on several lines can)
+_any_import_regex = re.compile(r"(?:^|[:;])[ \t]*(?:from\b[^\n]*?\bimport\b|import\b)", re.M)
+# everything that the header of a class can be in, and what a name could be another name for
+_class_header_regex = re.compile(
+    r"\b(?:class|data|union)[ \t]+\\?\w+[ \t]*(?:[(\[:\\]|from\b).*?(?::[ \t]*(?:#[^\n]*)?$|\Z)|^[ \t]*\w+[ \t]*=[ \t]*[\w.]+[ \t]*(?:[\[#]|$)",
+    re.M | re.S | re.U,
+)
 
 
 def read_text(path):
@@ -174,13 +182,34 @@ def read_text(path):
 def imports_in(text):
     """What's imported at the start of a line in some code, as (module, name, alias)s."""
     found = []
-    for m in _import_regex.finditer(text):
+    for m in _import_regex.finditer(_comment_regex.sub("", text)):
         names = m.group("group") or m.group("names") or m.group("modules") or ""
-        for part in _comment_regex.sub("", names).split(";")[0].split(","):
+        for part in names.split(";")[0].split(","):
             imported = _imported_regex.match(part.strip())
             if imported is not None:
                 name, alias = imported.groups()
                 found.append((name, None, alias) if m.group("module") is None else (m.group("module").replace(" ", ""), name, alias))
+    return found
+
+
+def possible_imports(text):
+    """Everything that's imported in some code, as (module, name (or *), alias)s, along with what looks like it (such as in docstrings),
+    or None if finding that takes more than a quick look."""
+    text = _comment_regex.sub("", text)
+    matches = list(_indented_import_regex.finditer(text))
+    if len(matches) != len(_any_import_regex.findall(text)):
+        return None
+    found = []
+    for m in matches:
+        module = m.group("module")
+        for part in (m.group("group") or m.group("names") or m.group("modules") or "").split(","):
+            if not part.strip():
+                continue
+            imported = _any_imported_regex.match(part.strip())
+            if imported is None:
+                return None
+            name, alias = imported.groups()
+            found.append((name, None, alias) if module is None else (module.replace(" ", "").replace("\t", ""), name, alias))
     return found
 
 
@@ -894,58 +923,72 @@ class Resolver(object):
         imported as there. They're the ones that import it, or import another module that imports it."""
         yielded = {(path, name)}
         yield path, name
-        candidates = {}  # name -> [(path, text, whether the name is in it)]
+        unrelated = {}  # name -> [(path, text, whether the name is in it)] for the files that haven't been found to use any of the modules
+        importers = {}  # (path, name) -> [(path, whether the name is in it, what it's called there, whether it's a global variable there)]
         words = {}  # path -> the words in it
-        imports = {}  # (path, name) -> what self.imports_of gives
         queue = [(path, name)]  # the modules that it can be imported from
         sources = set(queue)
         for source, name in queue:
-            if name not in candidates:
+            if name not in unrelated:
                 pattern = name_regex(name)
-                candidates[name] = []
+                unrelated[name] = []
                 for other in self.files_around(path):
                     text = self.files.text(other)
                     if text is not None:
                         has_name = name in text and pattern.search(text) is not None
                         if has_name or _star_import_regex.search(text):
-                            candidates[name].append((other, text, has_name))
+                            unrelated[name].append((other, text, has_name))
             module_names = self.module_names(source)
             package = os.path.dirname(source) + os.sep if is_init(source) else None
-            for other, text, has_name in candidates[name]:
+            remaining = []
+            for candidate in unrelated[name]:
+                other, text, has_name = candidate
                 self.check()
                 if other == source:
+                    remaining.append(candidate)
                     continue
                 if module_names is not None and not (package is not None and other.startswith(package) and _from_package_regex.search(text)):
-                    if not any(module_name in text for module_name in module_names):
-                        continue
                     if other not in words:
+                        if not any(module_name in text for module_name in module_names):
+                            remaining.append(candidate)
+                            continue
                         words[other] = frozenset(_word_regex.findall(text))
                     if module_names.isdisjoint(words[other]):
+                        remaining.append(candidate)
                         continue
                 if has_name and (other, name) not in yielded:
                     yielded.add((other, name))
                     yield other, name
-                if (other, name) not in imports:
-                    imports[other, name] = self.imports_of(other, name)
-                for imported_from, new_name, is_global in imports[other, name]:
-                    if imported_from == source:
-                        item = (other, new_name)
-                        if has_name and item not in yielded:
-                            yielded.add(item)
-                            yield item
-                        if is_global and item not in sources:
-                            sources.add(item)
-                            queue.append(item)
+                for imported_from, new_name, is_global in self.imports_of(other, name):
+                    importers.setdefault((imported_from, name), []).append((other, has_name, new_name, is_global))
+            unrelated[name] = remaining
+            for other, has_name, new_name, is_global in importers.get((source, name), ()):
+                item = (other, new_name)
+                if has_name and item not in yielded:
+                    yielded.add(item)
+                    yield item
+                if is_global and item not in sources:
+                    sources.add(item)
+                    queue.append(item)
 
     def imports_of(self, path, name):
-        """The imports of a name in the file at path, as the files that it's imported from, what it's called there, and whether it's a
-        global variable."""
-        scopes = self.files.get(path)
-        found = [(self.modules.find(module, path), name, True) for module in scopes.module.stars]
-        found += [
-            (self.modules.find(use.info.module, path), use.info.name, use.info.scope is scopes.module)
-            for use in scopes.all_uses() if use.kind == IMPORTED and use.name == name
-        ]
+        """The imports of a name that the file at path can have, as the files that it's imported from, what it's called there, and whether
+        it can be a global variable."""
+        imports = possible_imports(self.files.text(path) or "")
+        if imports is not None:
+            # (which doesn't need going through everything else in the file)
+            found = [
+                (self.modules.find(module, path), name if imported == "*" else alias or name, True)
+                for module, imported, alias in sorted(imports, key=lambda imported: imported[1] != "*")
+                if imported in ("*", name)
+            ]
+        else:
+            scopes = self.files.get(path)
+            found = [(self.modules.find(module, path), name, True) for module in scopes.module.stars]
+            found += [
+                (self.modules.find(use.info.module, path), use.info.name, use.info.scope is scopes.module)
+                for use in scopes.all_uses() if use.kind == IMPORTED and use.name == name
+            ]
         return list(OrderedDict.fromkeys(item for item in found if item[0] is not None))
 
     def module_names(self, path):
@@ -1013,7 +1056,15 @@ class Resolver(object):
         while queue:
             current = queue.pop(0)
             key = self.variable(Found(current.path, current.binding))
-            for path in OrderedDict.fromkeys(path for path, _ in self.importing_files(current.binding.name, current.path)):
+            names = OrderedDict()  # path -> what the class can be called there
+            for path, name in self.importing_files(current.binding.name, current.path):
+                names.setdefault(path, {current.binding.name}).add(name)
+            for path in names:
+                # (going through everything in every file that uses a class would take a long time)
+                if path != current.path and not any(
+                    not names[path].isdisjoint(_word_regex.findall(m.group(0))) for m in _class_header_regex.finditer(self.files.text(path) or "")
+                ):
+                    continue
                 self.more_time()
                 for binding in self.files.get(path).classes:
                     other = Class(path, binding, {})
@@ -1248,9 +1299,11 @@ class Resolver(object):
                         results.append(attribute)
         return unique(results) or targets
 
-    def type_definitions(self, path, use):
-        """Find the classes that what's at a Use is an instance of."""
-        if use.kind == ATTR:
+    def type_definitions(self, path, use, guess=False):
+        """Find the classes that what's at a Use is an instance of, or, if guess, that the attributes with its name are."""
+        if guess:
+            values = [value for found in self.guesses(path, use.name) for value in self.values(found)]
+        elif use.kind == ATTR:
             values = [value for base in self.infer(use.info, path, use.scope, use.suite) for value in self.member_values(base, use.name)] if use.info else []
         elif use.kind == REF:
             values = self.infer([Token(NAME, use.name, use.line, use.col, escaped=True)], path, use.scope, use.suite)
