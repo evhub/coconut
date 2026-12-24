@@ -85,7 +85,7 @@ total = (
     |> sum
 )
 [first] + rest = shapes
-case total:
+case total:  # NOQA
     case 0:
         print("zero")
     case 42:

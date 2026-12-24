@@ -608,7 +608,7 @@ class HeaderCode(object):
 
 
 def show_warning(message, **kwargs):
-    """Show a warning, even though compiling the program (which is done with --quiet, as in coconut-run) turns warnings off."""
+    """Show a warning, even though compiling the program (as coconut-run does) turns off warnings that aren't about its code."""
     from coconut.terminal import logger
     logger.warn_err(CoconutWarning(message, **kwargs), force=True)
 
@@ -1714,7 +1714,7 @@ class Target(object):
         path = fixpath(path)
         source_dir = path if os.path.isdir(path) else os.path.dirname(path)
         dest = os.path.join(source_dir, coconut_cache_dir) if default_use_cache_dir else None
-        compiled_paths = Command().cmd_sys(proc_run_args(self.compiler_args) + [path], use_dest=dest, interact=False)
+        compiled_paths = Command().cmd_to_run(proc_run_args(self.compiler_args) + [path], use_dest=dest, interact=False)
         if not os.path.isdir(path):
             return compiled_paths[0]
         for compiled_path in compiled_paths:
@@ -1728,7 +1728,7 @@ class Target(object):
         from coconut.command.util import proc_run_args, find_module_source
         source = find_module_source(self.module, [path or os.getcwd() for path in sys.path])
         if source is not None:
-            Command().cmd_sys(proc_run_args(self.compiler_args) + [source], interact=False)
+            Command().cmd_to_run(proc_run_args(self.compiler_args) + [source], interact=False)
         name = self.module
         if PY2:
             import imp

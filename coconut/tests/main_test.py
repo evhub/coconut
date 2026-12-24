@@ -7125,6 +7125,54 @@ print("<success>")
         finally:
             shutil.rmtree(warn_dir)
 
+    def test_run_warnings(self):
+        sources = {
+            ("main.coco",): "import run_warnings_pkg.sub.deep\nfrom run_warnings_mod import f\nimport os\nprint(f(1), run_warnings_pkg.sub.deep.Expected is run_warnings_pkg.Expected)\n",
+            ("run_warnings_mod.coco",): "def f(x) = x\ndef g(x) = undefined_in_mod\n",
+            ("run_warnings_pkg", "__init__.coco"): "def f(x) = undefined_in_init\n",
+            ("run_warnings_pkg", "sibling.coco"): "def f(x) = undefined_in_sibling\n",
+            ("run_warnings_pkg", "sub", "__init__.coco"): "def f(x) = undefined_in_sub\n",
+            ("run_warnings_pkg", "sub", "deep.coco"): "from ..sibling import f as g\ndef f(x) = undefined_in_deep, g\n",
+            ("run_warnings_app", "__main__.coco"): "from app_mod import x\nprint(x)\n",
+            ("run_warnings_app", "app_mod.coco"): "x = 1\nx\n",
+        }
+        pkg_warnings = ["undefined_in_init", "undefined_in_sibling", "undefined_in_sub", "undefined_in_deep"]
+        import_cmd = [sys.executable, "-c", (
+            "import sys, coconut.api\n"
+            "from coconut.terminal import logger\n"
+            "sys.path.insert(0, '')\n"
+            "import run_warnings_pkg.sub.deep\n"
+            "print(logger.quiet)\n"
+        )]
+        for cmd, expected_warnings, expected_output in (
+            # compiling something in order to run it only shows the warnings about its code, and each of them once
+            (["coconut-run", "main.coco"], ["unused import 'os'", "undefined_in_mod"] + pkg_warnings, "1 True"),
+            (["coconut-run", "run_warnings_app"], ["this statement does nothing"], "1"),
+            # (without changing what else gets shown by what's importing it)
+            (import_cmd, pkg_warnings, "False"),
+            (["coconut-run", "--quiet", "main.coco"], [], "1 True"),
+            (["coconut-run", "--silence-warnings", "undefined", "main.coco"], ["unused import 'os'"], "1 True"),
+        ):
+            run_dir = tempfile.mkdtemp()
+            try:
+                for path, code in sources.items():
+                    path = os.path.join(run_dir, *path)
+                    if not os.path.isdir(os.path.dirname(path)):
+                        os.makedirs(os.path.dirname(path))
+                    with open(path, "w") as source_file:
+                        source_file.write(code)
+                # (nothing gets compiled again when it hasn't changed since it was last run)
+                for warnings in (expected_warnings, []):
+                    stdout, stderr, retcode = call_output(cmd, cwd=run_dir, color=False)
+                    stdout, stderr = "".join(stdout), "".join(stderr)
+                    assert retcode == 0, (cmd, stdout, stderr)
+                    assert stdout.strip() == expected_output, (cmd, stdout, stderr)
+                    assert stderr.count("Warning: ") == len(warnings), (cmd, warnings, stderr)
+                    for warning in warnings:
+                        assert warning in stderr, (cmd, warning, stderr)
+            finally:
+                shutil.rmtree(run_dir)
+
     def test_cached_parse_errors(self):
         err_dir = tempfile.mkdtemp()
         try:
@@ -7496,6 +7544,14 @@ assert not imported, imported
                         '''"""Docs.\n\n>>> 2 |> double\n4\n"""\nfrom plugin_helpers import double\n'''
                         '''case def fact:\n    """Get the factorial.\n\n    >>> 3 |> fact\n    7\n    """\n    case(0) = 1\n    case(n) = n * fact(n - 1)\n'''
                     )
+                os.mkdir(os.path.join(plugin_dir, "test_plugin_pkg"))
+                for name, code in (
+                    ("__init__.coco", ""),
+                    ("helper.coco", "def unused(x) = missing\ndef same(x) = x\n"),
+                    ("test_in_pkg.coco", "from test_plugin_pkg.helper import same\ndef test_in_pkg():\n    x = 1\n    x\n    assert same(x) == 1\n"),
+                ):
+                    with open(os.path.join(plugin_dir, "test_plugin_pkg", name), "w") as pkg_file:
+                        pkg_file.write(code)
                 # (Coconut's own files should never be collected)
                 with open(os.path.join(plugin_dir, "__coconut__.py"), "w") as header_file:
                     header_file.write("raise RuntimeError('collected')\n")
@@ -7513,10 +7569,19 @@ assert not imported, imported
                         "2 failed, 1 passed",
                     )),
                     (["test_plugin_example.coco::test_fails", "--tb=line"], 1, ("test_plugin_example.coco:5: ", "1 failed")),
+                    # (what compiling the tests, and what they import, gives warnings about is only in the first run's summary)
+                    (["test_plugin_pkg"], 0, (
+                        "\ntest_plugin_pkg/helper.coco:1\n",
+                        "helper.coco:1: SyntaxWarning: found undefined name 'missing' (",
+                        "\ntest_plugin_pkg/test_in_pkg.coco:4\n",
+                        "test_in_pkg.coco:4: SyntaxWarning: this statement does nothing",
+                        "1 passed, 2 warnings",
+                    )),
+                    (["test_plugin_pkg"], 0, ("1 passed in ",)),
                     (["test_plugin_import.coco"], 2, ("\ntest_plugin_import.coco:2: in <module>\n    import nonexistent_module\n",)),
                     # (without --doctest-modules, only test files are collected)
-                    (["--collect-only", "--ignore=test_plugin_import.coco"], 0, ("3 tests collected",)),
-                    (["--doctest-modules", "--ignore=test_plugin_import.coco", "-k", "not test_fails and not test_no_match"], 1, (
+                    (["--collect-only", "--ignore=test_plugin_import.coco", "--ignore=test_plugin_pkg"], 0, ("3 tests collected",)),
+                    (["--doctest-modules", "--ignore=test_plugin_import.coco", "--ignore=test_plugin_pkg", "-k", "not test_fails and not test_no_match"], 1, (
                         ">>> 3 |> fact\nExpected:\n    7\nGot:\n    6\n\n",
                         "plugin_doctests.coco:10: DocTestFailure\n",
                         "\nFAILED plugin_doctests.coco::plugin_doctests.fact",

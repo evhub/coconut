@@ -66,6 +66,7 @@ from coconut.util import (
 )
 from coconut.exceptions import (
     CoconutWarning,
+    CoconutSyntaxWarning,
     CoconutException,
     CoconutStyleError,
     CoconutInternalException,
@@ -216,6 +217,7 @@ class Logger(object):
     colors_enabled = False
 
     verbose = force_verbose
+    # whether to only show errors (if True), or errors and the warnings about the code that's compiled (if "info")
     quiet = False
     path = None
     name = None
@@ -346,17 +348,17 @@ class Logger(object):
         self.display(messages, level="logging", **kwargs)
 
     def show(self, *messages, **kwargs):
-        """Prints messages if not --quiet."""
+        """Prints messages if not quiet."""
         if not self.quiet:
             self.display(messages, **kwargs)
 
     def show_sig(self, *messages, **kwargs):
-        """Prints messages with main signature if not --quiet."""
+        """Prints messages with main signature if not quiet."""
         if not self.quiet:
             self.display(messages, main_sig, **kwargs)
 
     def show_error(self, *messages, **kwargs):
-        """Prints error messages with main signature if not --quiet."""
+        """Prints error messages with main signature if not quiet."""
         if not self.quiet:
             self.display(messages, main_sig, level="error", **kwargs)
 
@@ -471,7 +473,7 @@ class Logger(object):
             return
         if self.collected_warnings is not None:
             self.collected_warnings.append(warning)
-        elif not self.quiet or force:
+        elif force or not self.quiet or self.quiet == "info" and isinstance(warning, CoconutSyntaxWarning):
             try:
                 raise warning
             except Exception:

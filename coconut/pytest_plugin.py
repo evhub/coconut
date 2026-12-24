@@ -27,6 +27,7 @@ import re
 import sys
 import fnmatch
 import textwrap
+import warnings
 from traceback import format_exception_only
 from contextlib import contextmanager
 
@@ -38,7 +39,8 @@ from coconut.constants import (
     coconut_cache_dir,
     reserved_prefix,
 )
-from coconut.exceptions import CoconutException
+from coconut.exceptions import CoconutException, CoconutSyntaxWarning
+from coconut.terminal import logger
 from coconut.api import (
     CoconutImporter,
     coconut_importer,
@@ -70,6 +72,29 @@ class InPlaceCoconutImporter(CoconutImporter, object):
 
     def __init__(self, *args):
         super(InPlaceCoconutImporter, self).__init__(*(("--no-cache",) + args))
+        self.compiled_packages = set()
+
+    def compile_test_file(self, path):
+        """Compile the given test file, along with the package it's in, if any, since importing the file will import that."""
+        package = None
+        directory = os.path.dirname(path)
+        while os.path.exists(os.path.join(directory, "__init__" + self.ext)):
+            package, directory = directory, os.path.dirname(directory)
+        if package is not None and package not in self.compiled_packages:
+            self.compile(package, package=True)
+            self.compiled_packages.add(package)
+        return self.compile(path, package=False)
+
+    def compile(self, path, package):
+        """Compile a path to a file or package, giving Coconut's warnings as Python ones, so that pytest shows them in its summary."""
+        with logger.collect_warnings() as collected:
+            destpath = super(InPlaceCoconutImporter, self).compile(path, package)
+        for warning in collected:
+            if isinstance(warning, CoconutSyntaxWarning):
+                filename = warning.kwargs.get("filename")
+                source_path = os.path.join(path, filename) if package and filename is not None else path
+                warnings.warn_explicit(warning.bare_message, SyntaxWarning, source_path, warning.kwargs["ln"] or 1)
+        return destpath
 
     def get_spec(self, fullname, path=None):
         """Compile a Coconut module in-place and get a modulespec for it if it exists."""
@@ -166,7 +191,7 @@ class CoconutTestFile(pytest.File):
     def collect(self):
         with capturing_stderr() as compile_errors:
             try:
-                compiled_path = in_place_importer.compile(str(self.path), package=False)
+                compiled_path = in_place_importer.compile_test_file(str(self.path))
             except (CoconutException, SyntaxError) as err:
                 compiled_path = None
                 compile_errors.write("".join(format_exception_only(type(err), err)))

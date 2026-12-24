@@ -213,6 +213,8 @@ class Command(object):
     use_pyright_cache = True  # same as use_cache, but for --pyright, whose cache doesn't depend on which parser is used
     force = False  # corresponds to --force flag
     fail_fast = False  # corresponds to --fail-fast flag
+    compiles_to_run = False  # whether this only compiles code in order to run it right away (see cmd_to_run)
+    compiled_dirs = {}  # where every directory that's been compiled to run went, by its path and whether that's in-place (shared by every Command)
     raise_errors = False  # whether to raise errors rather than showing them and exiting (as for compiling a module when it's imported)
     profile = False  # corresponds to --profile flag
     dest_to_source = {}  # maps compiled file paths to their Coconut source paths
@@ -245,7 +247,7 @@ class Command(object):
             args = proc_run_args(args)
             if module is not None:
                 # -m always runs the module (and is incompatible with --run), so don't add --run
-                self.cmd_sys(args + ["--module", module], argv=argv)
+                self.cmd_to_run(args + ["--module", module], argv=argv)
                 return
             if "--run" in args:
                 logger.warn("extraneous --run argument passed; coconut-run implies --run")
@@ -260,7 +262,7 @@ class Command(object):
                         dest = os.path.join(os.path.dirname(source), coconut_cache_dir)
                     else:
                         dest = os.path.join(source, coconut_cache_dir)
-            self.cmd_sys(args, argv=argv, use_dest=dest)
+            self.cmd_to_run(args, argv=argv, use_dest=dest)
         else:
             self.cmd()
 
@@ -269,6 +271,13 @@ class Command(object):
         out_kwargs = coconut_sys_kwargs.copy()
         out_kwargs.update(in_kwargs)
         return self.cmd(*args, **out_kwargs)
+
+    def cmd_to_run(self, *args, **kwargs):
+        """Same as .cmd_sys(), but for compiling code in order to run it right away, as in coconut-run or when something imports it,
+        where what's shown, without --verbose, is just what Python shows when it does that: errors and, without --quiet (here or in
+        the command that's running the code), warnings about the code."""
+        self.compiles_to_run = True
+        return self.cmd_sys(*args, **kwargs)
 
     # new external parameters should be updated in api.pyi and DOCS
     def cmd(self, args=None, argv=None, interact=True, default_target=None, default_jobs=None, use_dest=None):
@@ -395,10 +404,10 @@ class Command(object):
 
             # set up logger
             logger.setup(
-                quiet=args.quiet,
+                quiet=args.quiet or self.compiles_to_run and not args.verbose and (logger.quiet or "info"),
                 verbose=args.verbose,
                 tracing=args.trace,
-                silence_warnings=args.silence_warnings or (),
+                silence_warnings=args.silence_warnings or (logger.silenced_warnings if self.compiles_to_run else ()),
             )
             if args.trace or args.profile:
                 unset_fast_pyparsing_reprs()
@@ -717,6 +726,21 @@ class Command(object):
             else:
                 raise CoconutException("could not find source path", source)
 
+        # when something in a directory that was already compiled to run is imported, it's already up to date there (unless it's
+        #  changed since), so long as it's compiled the same way
+        source_dir_kwargs = {}
+        if self.compiles_to_run and not args.no_write:
+            in_place = dest is None
+            compiled_dir = self.get_compiled_dir(processed_source, in_place)
+            if compiled_dir is not None:
+                source_dir_kwargs["source_dir"] = compiled_dir
+                package = not args.standalone
+                if not in_place:
+                    rel_source = os.path.relpath(processed_source, compiled_dir)
+                    processed_dest = os.path.join(self.compiled_dirs[compiled_dir, in_place], rel_source if os.path.isdir(processed_source) else os.path.dirname(rel_source))
+            elif os.path.isdir(processed_source):
+                self.compiled_dirs[processed_source, in_place] = processed_dest
+
         # handle running directories
         run = args.run
         extra_compilation_tasks = []
@@ -749,9 +773,21 @@ class Command(object):
                 force=args.force,
                 # (a file on its own that only gets compiled in package mode for type checking doesn't have to be in a package)
                 in_package=args.package or not os.path.isfile(processed_source),
+                **source_dir_kwargs  # no comma for py2
             ),
         ]
         return main_compilation_tasks, extra_compilation_tasks
+
+    def get_compiled_dir(self, path, in_place):
+        """Get the directory that the given path is in, or is, that's already been compiled to run (see compiled_dirs), if any."""
+        directory = path
+        while (directory, in_place) not in self.compiled_dirs:
+            parent = os.path.dirname(directory)
+            # (compile_folder skips hidden directories)
+            if parent == directory or os.path.basename(directory).startswith("."):
+                return None
+            directory = parent
+        return directory
 
     def compile_path(self, source, dest=True, package=True, **kwargs):
         """Compile a path and return paths to compiled files."""
@@ -765,8 +801,8 @@ class Command(object):
         else:
             raise CoconutException("could not find source path", source)
 
-    def compile_folder(self, directory, write=True, package=True, **kwargs):
-        """Compile a directory and return paths to compiled files."""
+    def compile_folder(self, directory, write=True, package=True, source_dir=None, **kwargs):
+        """Compile a directory and return paths to compiled files (source_dir is the directory it's in that was compiled before it, if any)."""
         if not isinstance(write, bool) and os.path.isfile(write):
             raise CoconutException("destination path cannot point to a file when compiling a directory")
         filepaths = []
@@ -778,7 +814,7 @@ class Command(object):
             for filename in filenames:
                 if os.path.splitext(filename)[1] in code_exts:
                     with self.handling_exceptions(**kwargs.get("handling_exceptions_kwargs", {})):
-                        destpath = self.compile_file(os.path.join(dirpath, filename), writedir, package, source_dir=directory, **kwargs)
+                        destpath = self.compile_file(os.path.join(dirpath, filename), writedir, package, source_dir=source_dir or directory, **kwargs)
                         if destpath is not None:
                             filepaths.append(destpath)
             for name in dirnames[:]:

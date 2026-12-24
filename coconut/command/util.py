@@ -830,8 +830,6 @@ def stdin_is_tty():
 def proc_run_args(args=()):
     """Process args to use for coconut-run or the import hook."""
     args = list(args)
-    if "--verbose" not in args and "--quiet" not in args:
-        args.append("--quiet")
     for run_arg in coconut_base_run_args:
         run_arg_name = run_arg.split("=", 1)[0]
         if not any(arg.startswith(run_arg_name) for arg in args):

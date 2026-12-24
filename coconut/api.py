@@ -279,10 +279,14 @@ class CoconutImporter(object):
         if self.command is None:
             self.command = Command()
             self.command.raise_errors = True
+        # (so that what the command sets up doesn't change what's shown by whatever is importing the module, such as the interpreter)
+        old_logger = logger.copy()
         try:
-            return self.command.cmd_sys(list(args) + self.args, interact=False)
+            return self.command.cmd_to_run(list(args) + self.args, interact=False)
         except SystemExit:
             pass
+        finally:
+            logger.copy_from(old_logger)
         # (for errors that have already been shown, such as those with --jobs)
         raise SyntaxError("failed to compile Coconut module due to the above error")
 
@@ -299,9 +303,10 @@ class CoconutImporter(object):
             cache_dir = None
 
         if package:
-            self.cmd(path, *extra_args)
+            destpaths = self.cmd(path, *extra_args)
             if cache_dir:
-                return os.path.join(cache_dir, "__init__.py")
+                # (which isn't in cache_dir if the package is in one that was already compiled)
+                return min((destpath for destpath in destpaths if os.path.basename(destpath) == "__init__.py"), key=len)
             else:
                 return path
         else:
