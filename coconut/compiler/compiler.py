@@ -19525,10 +19525,7 @@ else:
         # these are all handled greedily, so they should always be wrapped
         is_greedy = classname or expr_setname or is_final
         # use this for all errors here to make sure we don't raise spurious errors
-        local_raise_or_wrap_error = partial(
-            self.raise_or_wrap_error,
-            always_wrap=is_greedy,
-        )
+        local_raise_or_wrap_error = partial(self.raise_or_wrap_error, always_wrap=True) if is_greedy else self.raise_or_wrap_error
 
         # where the name starts and ends in the source (the loc of a name declared final with 'final <name>' is
         #  that of its 'final')
@@ -19597,29 +19594,30 @@ else:
         # whether this is the first time that a handler that isn't greedy has handled the name here (since the greedy ones
         #  for the same name can also handle it in parses that don't get used, as for the parameters of a lambda that an
         #  assignment expression gets parsed as first, which mustn't keep the warnings about it from being shown)
+        name_info = self.name_info[name]
         handled_key = (assign, loc, self.f_str_expr_key)
-        is_new = handled_key not in self.name_info[name]["handled"]
+        is_new = handled_key not in name_info["handled"]
         if not is_greedy:
-            self.name_info[name]["handled"].add(handled_key)
+            name_info["handled"].add(handled_key)
 
         # track assigned/referenced early so that even if we return early with an
         #  error, the name is marked as used (e.g. for unused import checking)
         #  (what's in an f-string is where the f-string is)
         outer_original, outer_loc = outer_text(original, loc)
         if assign:
-            self.name_info[name]["assigned"].add(outer_loc)
+            name_info["assigned"].add(outer_loc)
             # (the names that the pattern of a comprehension binds are its variables)
             is_expr_assigned = expr_setname or not outer_setname and scope.get("inner_pattern") == "comprehension"
-            self.name_info[name]["expr_assigned" if is_expr_assigned else "stmt_assigned"].add(outer_loc)
+            name_info["expr_assigned" if is_expr_assigned else "stmt_assigned"].add(outer_loc)
             if is_expr_assigned and outer_original is not original:
-                self.name_info[name]["f_str_expr_assigned"].add((outer_loc, loc))
+                name_info["f_str_expr_assigned"].add((outer_loc, loc))
             # (assignments in the module's own scope, rather than to, say, the parameters of a function or lambda defined
             #  in it or the variables of a comprehension in it)
             assigned_scope = scope["parent"] if outer_setname else self.scope_assigned_to(scope)
             if not expr_setname and assigned_scope is not None:
                 self.record_binding(assigned_scope, name, outer_loc)
                 if assigned_scope["parent"] is None:
-                    self.name_info[name]["module_assigned"].add(outer_loc)
+                    name_info["module_assigned"].add(outer_loc)
             if (
                 outer_setname
                 and scope["parent"] is not None
@@ -19633,7 +19631,7 @@ else:
                     assigned_scope = self.scope_assigned_to(assigned_scope["parent"])
                     assigned_scope["matches_vars"].add(name)
         else:
-            self.name_info[name]["referenced"].add(outer_loc)
+            name_info["referenced"].add(outer_loc)
             # globals() and enum.global_enum can define names that undefined name checking can't see
             #  (as in 'globals().update(...)')
             if not escaped and (
@@ -19708,6 +19706,7 @@ else:
             and not escaped
             and not expr_setname
             and (is_final or self.pure and name != wildcard)
+            and self.parsing_context["loop"]
             # (deleting a name, as in 'del x', doesn't bind it)
             and not self.del_target_prefix_regex.search(original, original.rfind("\n", 0, loc) + 1, loc)
             # (nor does repeating a name in a pattern, as in 'Rect(w, w)', besides the first time)
@@ -19728,10 +19727,10 @@ else:
                 return err
 
         # pure variable checking (setting pure_vars happens at the end)
-        if self.pure:
+        if self.pure and assign:
             pure_vars = var_scope["pure_vars"]
             pure_def_locs = var_scope["pure_def_locs"]
-            set_to_module = self.name_info[name]["set_to_module"]
+            set_to_module = name_info["set_to_module"]
             if is_module:
                 set_to_module.add(loc)
             # names bound in different alternatives, such as the patterns of different cases of
@@ -19753,8 +19752,7 @@ else:
                     and self.in_separate_blocks(original, min(prev_loc, loc), max(prev_loc, loc))
                 )
             ] if (
-                assign
-                and not escaped
+                not escaped
                 and not expr_setname
                 and safe_to_show_warnings
                 # (a binding that's been reported for rebinding the name on every iteration of a loop gets just that)
@@ -19784,7 +19782,7 @@ else:
                     if name in self.operators else
                     "disallowed reassignment of variable '{name}' by 'addpattern def' (all variable reassignment is prohibited in --pure mode; {hint})".format(
                         name=name,
-                        hint=self.addpattern_def_case_def_hint(name, imported=bool(self.name_info[name]["imported"])),
+                        hint=self.addpattern_def_case_def_hint(name, imported=bool(name_info["imported"])),
                     )
                     if is_addpattern_def else
                     "disallowed redefinition of '{name}' (all variable reassignment is prohibited in --pure mode, so a later definition of a name can only add to it, with 'addpattern def', '@overload', or a property's '.setter', '.getter', or '.deleter'; or bypass with explicit '\\{name}' syntax if necessary)".format(name=name)
@@ -19876,7 +19874,7 @@ else:
                 and not same_line(outer_original, outer_loc, imp_loc)
                 and not self.in_separate_blocks(outer_original, imp_loc, outer_loc)
                 and not self.is_same_from_import(outer_original, imp_loc, outer_loc)
-                for imp_loc in self.name_info[name]["imported_not_as_module" if is_module else "imported"]
+                for imp_loc in name_info["imported_not_as_module" if is_module else "imported"]
             ):
                 err = self.strict_err_or_warn(
                     "assignment shadows imported custom operator '{op}' (to redefine it instead, remove the import and declare it with 'operator {op}')".format(op=self.unmangle_custom_ops(name))
