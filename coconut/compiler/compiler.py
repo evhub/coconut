@@ -412,6 +412,7 @@ from coconut.compiler.util import (
     split_comp_targets,
     comp_target_names,
     find_comp_clauses,
+    comp_target_end,
     find_first_comp_iterable,
     free_names_in_expr,
     stored_exprs,
@@ -16220,9 +16221,16 @@ if TYPE_CHECKING:
         #  in the pattern (e.g. the 'Pair' in 'Pair(a, b)') might have been spuriously recorded
         #  as comprehension variables by trying to parse the pattern as a normal for target
         expr_setnames_context = self.current_parsing_context("expr_setnames")
+        other_names = set(iter_identifiers(matches)) - set(bound_names)
         if expr_setnames_context is not None:
-            expr_setnames_context["new_names"] -= set(iter_identifiers(matches)) - set(bound_names)
+            expr_setnames_context["new_names"] -= other_names
             expr_setnames_context["new_names"] |= set(bound_names)
+        # (the whole pattern is before the iterable, and what's in an f-string is all at the same loc)
+        if outer_text(original, loc)[0] is original:
+            pattern_end = comp_target_end(original, loc)
+            for name in other_names:
+                expr_assigned = self.name_info[name]["expr_assigned"]
+                expr_assigned -= set(name_loc for name_loc in expr_assigned if loc <= name_loc < pattern_end)
 
         if bound_names:
             bound_tuple = tuple_str_of(bound_names)

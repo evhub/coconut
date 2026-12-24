@@ -4617,6 +4617,19 @@ def find_first_comp_iterable(own_clauses, code):
     return None
 
 
+def comp_target_end(original, loc):
+    """Get the index of the 'in' after the target (or pattern) of the for clause of a comprehension that starts at loc."""
+    depth = 0
+    for match in re.compile(r"[(\[{)\]}]|\bin\b", re.U).finditer(original, loc):
+        if match.group() in open_chars:
+            depth += 1
+        elif match.group() in close_chars:
+            depth -= 1
+        elif depth == 0:
+            return match.start()
+    return loc
+
+
 def split_comp_targets(comp):
     """Split the given (compiled) clauses of a comprehension into (the targets of its for clauses, the rest of each clause)."""
     own_clauses, _ = find_comp_clauses(comp)

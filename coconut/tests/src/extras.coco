@@ -7444,6 +7444,10 @@ def f[T](x):
         ("print(f'{[a for P(a) in xs]}{[f\"{a}\" for P(a) in xs]}')", []),
         ("print([type a[0] for P(a) in xs], [*(a, a) for P(a) in xs], (|a for P(a) in xs|))", []),
         ("print([a for (a, (=> a) -> b, ==b) in xs])", []),
+        # (and what else is in the pattern isn't bound by it)
+        ("print([a for Undef(a) in [Undef(1)]])", ["Undef"] * 2),
+        ("print([Undef for Undef(a) in xs for b in xs if a == b])", ["Undef"] * 2),
+        ("print([Undef for P(a) in xs for Undef in xs], [P(a) for P(a) in [P(1)]])", []),
     ):
         with collect_warnings() as collected:
             parse(matches_setup + match_comp_code + "\n")
