@@ -403,7 +403,7 @@ Files compiled with `--no-line-numbers` or `--minify` can only be debugged by th
 
 #### Profiling
 
-Python's profilers work on compiled Coconut code, e.g. `python -m cProfile -s cumtime demo.py` after compiling `demo.coco`. Functions are listed by the names they have in the Coconut code, but with their line numbers in the compiled Python. To find out where those are in the Coconut code, look at the `#N (line in Coconut source)` comments at the ends of those lines. Anything in `__coconut__.py` (or in the header, if the code was compiled in [standalone mode](#compilation-modes)) is one of Coconut's built-ins. As when [debugging](#debugging), since [tail calls](#tail-call-optimization) are only run once the function that made them has returned, they're listed as called by `tail_call_optimized_func` rather than by that function. To see which function called what, compile with `--no-tco`.
+Python's profilers work on compiled Coconut code, e.g. `python -m cProfile -s cumtime demo.py` after compiling `demo.coco`. Functions are listed by the names they have in the Coconut code, but with their line numbers in the compiled Python. To find out where those are in the Coconut code, look at the `#N (line in Coconut source)` comments at the ends of those lines. Anything in `__coconut__.py` (or in the header, if the code was compiled in [standalone mode](#compilation-modes)) is one of Coconut's built-ins. As when [debugging](#debugging), since [tail calls](#tail-call-optimization) are only run once the function that made them has returned, that function's cumulative time doesn't include them, and they're shown as called by `tail_call_optimized_func`. To have them counted as part of the function that made them, compile with `--no-tco`.
 
 #### Running Modules
 
