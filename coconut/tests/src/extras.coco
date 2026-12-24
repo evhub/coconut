@@ -10064,6 +10064,58 @@ z = f(x) + (
     return True
 
 
+def test_line_numbers() -> bool:
+    """Check that the code that Coconut adds before and after statements, and the code after that, has the right line numbers."""
+    for target, source, lns in (
+        # (what's before the function in the code for type checkers has the line number of its first line)
+        ("sys", "x = 1\n\ncopyclosure match def f[T](x) = x\ny = 2\n", {"def f": 3, "y = 2": 4}),
+        ("3.8", "x = 1\n\ncopyclosure match def f[T](x) = x\ny = 2\n", {"def f": 3, "y = 2": 4}),
+        # (as does what patterns in it that use its other parameters need)
+        ("sys", "x = 1\n\nmatch def f(x, y=[x]) =\n    x\ny = 2\n", {"def _coconut_match_default": 3, "def f": 3, "return x": 4, "y = 2": 5}),
+        ("sys", "a = 0\ncopyclosure match def f(x, y=[x]) =\n    x\ny = 2\n", {"def _coconut_match_default": 2, "def f": 2, "y = 2": 4}),
+        ("sys", "a = 0\n@dec\nmatch def f(x, y=[x]) =\n    x\n", {"@dec": 2, "def f": 3, "return x": 4}),
+        # code that's added before a statement
+        ("sys", "match def f(\n    (def (x) => x > 1) -> True) =\n    1\n", {"def _coconut_lambda": 2, "return 1": 3}),
+        ("sys", "a = 0\nmatch (def (y) => y + 1) -> z in x:\n    pass\n", {"def _coconut_lambda": 2, "return y": 2}),
+        ("sys", "a = 0\nmatch (def (y: int) => (def (w) => w)(y)) -> z in x:\n    pass\n", {"def _coconut_lambda": 2, "return": 2, "_coconut_match_temp": 2}),
+        ("sys", "x: T = def (y: int) => y\nz = 1\n", {"def _coconut_lambda": 1, "x: T": 1, "z = 1": 2}),
+        ("sys", "@(def (y: int) => y + 1)\n@(def (z: int) => z + 2)\ndef f(x=(def (x: int) => x + 3)) = 4\n", {
+            "return y": 1, "return z": 2, "return x": 3, "def f": 3, "return 4": 3,
+        }),
+        ("sys", "class A:\n\n    f = def (y: int) => y\nx = 1\n", {"if TYPE_CHECKING:": 3, "def _coconut_lambda": 3, "return y": 3, "class A": 1, "x = 1": 4}),
+        ("sys", "if (def (y: int) => y)(0): f()\nx = 1\n", {"def _coconut_lambda": 1, "if (_coconut_lambda": 1, "f()": 1, "x = 1": 2}),
+        # what makes a function a generator, which goes after it
+        ("sys", "yield def f():\n    pass\n\n\nyield def g(): pass\nx = 1\n", {"def f": 1, "def g": 5, "x = 1": 6}),
+        ("sys", "yield def f():\n    pass\n\n# g\ndef g() = 1\n", {"if False": 2, "yield": 2, "def g": 5}),
+        # line breaks in the expressions of f-strings, which aren't in the compiled code
+        ("sys", "x = f'{y\n}'\nz = 1\n", {"x = ": 1, "z = 1": 3}),
+        ("sys", "x = f'{y\n}' + f\"\"\"{\n    f('a',\n\"\"\"b\n\"\"\")\n}\"\"\"; a = 1\nz = 1\n", {"a = 1": 1, "z = 1": 7}),
+        ("sys", "x = f'{y\n}' + \"\"\"a\nb{\"\"\" + f\"\"\"{\n    y\n}\nc{d}\"\"\"; a = 1\nz = 1\n", {"a = 1": 6, "z = 1": 7}),
+        # blocks that start with comments or blank lines
+        ("sys", "match z:\n    case 5:\n        # c\n\n        if x: f()\n        g()\n", {"if x:": 5, "f()": 5, "g()": 6}),
+        ("sys", "match def f(z):\n    # c\n    from a import b, c\n    return z\n", {"def f": 1, "from a import b": 3, "from a import c": 3, "return z": 4}),
+        ("sys", "case def f:\n    case(1) =\n        # c\n        from a import b, c\n        b\n", {"from a import b": 4, "from a import c": 4, "return b": 5}),
+        ("sys", "x = match z:\n    case 1 =\n\n        from a import b, c\n        b\n", {"from a import b": 4, "from a import c": 4}),
+        ("sys", "x = z where:\n    # c\n    from a import b, c\ny = 1\n", {"from a import b": 3, "from a import c": 3, "x = ": 1, "y = 1": 4}),
+        # what goes at the end of a class, whose last line can be in a where block
+        ("sys", "class A:\n    y: int = 1\n    def f(self) = x where:\n        x = self.x\n\ndef g() = 1\n", {"return _coconut_where_x": 3, "if not TYPE_CHECKING: _coconut_lazy": 4, "def g": 6}),
+        # the parameters of functions with type comments, which are on lines of their own
+        ("2.7", "a = 0\ncase def f:\n    type(x: int, y: int) -> int\n    case(x, y) = x\nz = 1\n", {"def f": 2, "x,": 2, "y  #": 2, "):": 2, "z = 1": 5}),
+        ("2.7", "a = 0\ndef f(x, /, *, y: int) -> int:\n\n\n    return x\n", {"def f": 2, "x = ": 2, "return x": 5}),
+    ):
+        setup(line_numbers=True, target=target)
+        out = parse(source, "lenient")
+        for code, ln in lns.items():
+            code_lns = re.findall(r"^[ ]*" + re.escape(code) + r".*  #(\d+) \(line in Coconut source\)$", out, re.M)
+            assert set(code_lns) == {str(ln)}, (target, source, code, code_lns, out)
+
+    # code that's added before an elif or except clause goes before the whole statement, without that changing how what's after it is compiled
+    setup(target="sys")
+    out = parse("def f(x):\n    if x: pass\n    elif x matches (.append(-> 1)) -> None: pass\n    return g(x)\n", "lenient")
+    assert "return _coconut_tail_call_of(g)(x)" in out, out
+    return True
+
+
 def test_typecheck_messages() -> bool:
     from coconut.typecheck_messages import clean_message, is_internal_note, mentions_internals
     def no_match_args(cls) = (
@@ -11461,6 +11513,7 @@ def test_extras() -> bool:
         assert test_annotations_in_threads() is True
         assert test_shown_patterns() is True
         assert test_expression_lines() is True
+        assert test_line_numbers() is True
     assert test_typecheck_messages() is True
     assert test_formatter() is True
     # everything after here uses incremental parsing, so it must come last
