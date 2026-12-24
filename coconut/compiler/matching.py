@@ -722,6 +722,7 @@ class Matcher(object):
         "params",
         "param_ln_markers",
         "guard_ln_marker",
+        "is_def",
     )
     matchers = {
         "dict": lambda self: self.match_dict,
@@ -878,6 +879,8 @@ class Matcher(object):
         self.params = {}
         self.param_ln_markers = []
         self.guard_ln_marker = None
+        # (whether this matches the parameters of a definition)
+        self.is_def = False
         self.increment()
 
     def add_fact_root(self, item):
@@ -1156,7 +1159,7 @@ class Matcher(object):
             " a string was matched by a sequence pattern or a non-sequence iterable was matched by a star or tuple pattern,"
             " which will no longer match in Coconut v4 for consistency with Python pattern-matching"
             " (use a lazy list pattern like '(| x, *xs |)' to match any iterable or a string pattern like 'a + \",\" + b' to match strings)"
-        ).format(line=self.comp.get_shown_pattern(self.original, self.loc))
+        ).format(line=self.comp.get_shown_pattern(self.original, self.loc, is_def=self.is_def))
         return "_coconut.warnings.warn(" + self.comp.wrap_str_of(message) + ", _coconut_CoconutWarning)"
 
     def set_position(self, position):
@@ -1661,7 +1664,7 @@ if not TYPE_CHECKING and {assign_to} is _coconut_sentinel:
         ln_markers=(),
     ):
         """Matches a pattern-matching function. If its parameters are on several lines, ln_markers says which of them each is on."""
-        self.names_are_new = True
+        self.names_are_new = self.is_def = True
         self.set_whole_pattern(list(pos_only_match_args) + list(match_args) + [star_arg] + list(kwd_only_match_args) + [dubstar_arg])
 
         num_pos = len(pos_only_match_args) + len(match_args)

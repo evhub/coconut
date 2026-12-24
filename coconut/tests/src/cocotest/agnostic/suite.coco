@@ -232,7 +232,7 @@ def suite_test() -> bool:
     try:
         strmul("a", "b")  # type: ignore
     except MatchError as err:
-        assert err.pattern == "match def strmul(str() as a, int() as x):"
+        assert err.pattern == "match def strmul(str() as a, int() as x)"
         assert err.value == ("a", "b")
     else:
         assert False

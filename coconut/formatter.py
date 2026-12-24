@@ -1614,10 +1614,6 @@ class PipelineSplitter(object):
         # (assignments, annotated assignments, and assignment functions, but not, e.g., if c: x = ...)
         if first.kind == KEYWORD and first.text not in ("def", "async"):
             return None
-        # (pattern-matching functions show the line that their parameters end on in their errors, so splitting what they
-        #  return would change those)
-        if any(tok.text == "def" for tok in prefix) and PipelineSplitter.is_pattern_matching_def(prefix):
-            return None
         depth = 0
         for tok in prefix:
             if tok.kind == OPEN:
@@ -1629,61 +1625,6 @@ class PipelineSplitter(object):
             elif depth == 0 and tok.kind == COLON and first.kind == KEYWORD:
                 return None
         return assign + 1
-
-    @staticmethod
-    def is_pattern_matching_def(tokens):
-        """Whether the tokens of the start of a function definition (up to its '=') might start a pattern-matching
-        function, rather than one with only plain parameters (names, with annotations or defaults, and *, **, and /)."""
-        tokens = [tok for tok in tokens if tok.kind != COMMENT]
-        i = 0
-        while i < len(tokens) and tokens[i].text != "def":
-            # (match def, addpattern def, and case def, but not async def, recursive def, etc.)
-            if tokens[i].text in pattern_matching_words:
-                return True
-            i += 1
-        i += 1
-        # (def final f(x))
-        if i + 1 < len(tokens) and tokens[i].text == "final" and tokens[i + 1].kind == NAME:
-            i += 1
-        # (statement lambdas, like def (x) => x, have no name)
-        if i < len(tokens) and tokens[i].kind == NAME:
-            i += 1
-        # (type parameters, as in def f[T](x: T) = x)
-        if i < len(tokens) and tokens[i].text == "[":
-            depth = 0
-            while i < len(tokens):
-                if tokens[i].kind == OPEN:
-                    depth += 1
-                elif tokens[i].kind == CLOSE:
-                    depth -= 1
-                    if depth == 0:
-                        break
-                i += 1
-            i += 1
-        if i >= len(tokens) or tokens[i].text != "(":
-            return True
-        params = [[]]
-        depth = 0
-        for tok in tokens[i + 1:]:
-            if tok.kind == OPEN:
-                depth += 1
-            elif tok.kind == CLOSE:
-                if depth == 0:
-                    break
-                depth -= 1
-            elif depth == 0 and tok.kind == COMMA:
-                params.append([])
-                continue
-            params[-1].append(tok)
-        for param in params:
-            if not param or len(param) == 1 and param[0].text in ("*", "/"):
-                continue
-            j = 1 if param[0].text in ("*", "**") else 0
-            if j >= len(param) or param[j].kind != NAME:
-                return True
-            if j + 1 < len(param) and param[j + 1].kind != COLON and param[j + 1].text != "=":
-                return True
-        return False
 
     @staticmethod
     def pipeline_steps(tokens):
@@ -1731,13 +1672,8 @@ class PipelineSplitter(object):
         if start is None or start >= len(tokens):
             return None
         prefix, expr = tokens[:start], tokens[start:]
-        # (pattern matching, including in statement lambdas like def ((i, x)) => x, shows its line in its errors)
-        for k, tok in enumerate(expr):
-            if tok.kind in (NAME, KEYWORD) and (
-                tok.text in pattern_matching_words
-                or tok.text == "def" and self.is_pattern_matching_def(expr[k:])
-            ):
-                return None
+        if any(LineWrapper.shows_its_line(expr, k) for k in range(len(expr))):
+            return None
         # (an already parenthesized pipeline keeps its parentheses, as does one that's the only argument of a call)
         paren = self.call_or_paren_start(expr)
         steps = self.pipeline_steps(expr[paren + 1:-1] if paren is not None else expr)
@@ -1854,9 +1790,9 @@ class LineWrapper(object):
             and second_condition
         ):
 
-    Only single-line statements (other than pattern matching, whose errors show its lines, except for the parameters of
-    pattern-matching functions, whose errors show them on one line) are wrapped, along with the lines of a statement
-    spanning several lines that are inside brackets and have no unclosed brackets."""
+    Only single-line statements (other than pattern matching, whose errors show its lines, except in definitions, whose
+    errors show their parameters on one line) are wrapped, along with the lines of a statement spanning several lines
+    that are inside brackets and have no unclosed brackets."""
 
     def __init__(self, code, line_length=default_line_length):
         self.code = code
@@ -1957,9 +1893,14 @@ class LineWrapper(object):
         self.candidates.append((i, new_lines))
 
     @classmethod
+    def shows_its_line(cls, tokens, k):
+        """Whether the token at index k starts pattern matching whose errors show the line it's on, so that splitting that line
+        would change them. (Those of definitions, as in match def, only show the parameters, as they'd be on one line.)"""
+        return tokens[k].kind in (NAME, KEYWORD) and tokens[k].text in pattern_matching_words and cls.def_start(tokens[k:]) is None
+
+    @classmethod
     def can_wrap(cls, tokens):
         """Whether a statement can be wrapped."""
-        def_start = cls.def_start(tokens)
         depth = 0
         for k, tok in enumerate(tokens):
             if tok.kind == OPEN:
@@ -1975,15 +1916,7 @@ class LineWrapper(object):
             if tok.kind == COMMENT and line_comment_regex.search(tok.text):
                 return False
             if tok.kind in (NAME, KEYWORD) and (k == 0 or tokens[k - 1].kind != DOT):
-                # (match def, addpattern def, etc., whose errors show their parameters as they'd be on one line)
-                if def_start is not None and k <= def_start:
-                    continue
-                # (other pattern matching shows its lines in its errors, so splitting them would change those)
-                if tok.text in pattern_matching_words and not (
-                    k + 1 < len(tokens) and tokens[k + 1].kind == OPEN and not tokens[k + 1].ws
-                ):
-                    return False
-                if tok.text == "def" and PipelineSplitter.is_pattern_matching_def(tokens[k:]):
+                if cls.shows_its_line(tokens, k) and not (k + 1 < len(tokens) and tokens[k + 1].kind == OPEN and not tokens[k + 1].ws):
                     return False
                 if tok.text == "for" and LineWrapper.is_pattern_target(tokens, k + 1):
                     return False
@@ -2241,13 +2174,6 @@ class LineWrapper(object):
             pairs = [(start, end) for start, end in self.bracket_pairs(tokens) if start > k and not self.is_op_name(tokens, k, start, end)]
             pairs.sort(key=lambda pair: tokens[pair[0]].text != "(")
             assign = self.top_level_indices(tokens, lambda tok: tok.kind == OP and tok.text == "=")
-            # (pattern-matching ones show the line that their parameters end on, so only the parameters get split)
-            if assign and pairs and pairs[0][0] < assign[0] and tokens[k].text == "def" and PipelineSplitter.is_pattern_matching_def(tokens[:assign[0]]):
-                start, end = pairs[0]
-                tail = render_tokens(tokens[end:])
-                if self.fits(indent, render_tokens(tokens[:assign[0] + 1])) and not self.fits(indent, tail):
-                    return None
-                return self.bracket_lines(tokens[:end + 2], start, end, indent, explode=True)[:-1] + [indent + tail]
             # (assignment functions, like def f(x) = ..., split their value instead, if the rest fits and the value is
             #  longer than the parameters)
             if assign and self.fits(indent, render_tokens(tokens[:assign[0] + 1])) and (
