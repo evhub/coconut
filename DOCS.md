@@ -7251,7 +7251,7 @@ Version of [`eval`](https://docs.python.org/3/library/functions.html#eval) which
 
 Turns [automatic compilation](#automatic-compilation) on or off. This function is called automatically when `coconut.api` is imported.
 
-If _args_ is passed, it will set the Coconut command-line arguments to use for automatic compilation. Arguments will be processed the same way as with [`coconut-run`](#coconut-scripts) such that `--target sys --keep-lines` will be set by default, and only errors and warnings about the code being compiled will be shown (or just errors with `--quiet`).
+If _args_ is passed, it will set the Coconut command-line arguments to use for automatic compilation. Arguments will be processed the same way as with [`coconut-run`](#coconut-scripts) such that `--target sys --keep-lines` will be set by default, and only errors and warnings about the code being compiled will be shown (or just errors with `--quiet`). On Python 2 and PyPy below 3.10, where it could wait forever for the import that started it, `--jobs` is ignored.
 
 If _use\_cache\_dir_ is passed, it will turn on or off the usage of a `__coconut_cache__` directory to put compile files in rather than compiling them in-place. Note that `__coconut_cache__` will always be removed from `__file__`.
 
