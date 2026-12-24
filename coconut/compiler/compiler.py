@@ -252,6 +252,7 @@ from coconut.compiler.grammar import (
 from coconut.compiler.parse_errors import (
     char_message,
     diagnose_parse_error,
+    matches_section_re,
     lambda_blocks,
     unclosed_bracket,
     closing_bracket,
@@ -3514,7 +3515,7 @@ class Compiler(Grammar, CompilerSettings):
         around it, as in 'f . g' (function composition in Haskell, but attribute access here), and '++' between two
         expressions, as in 'xs ++ ys' (concatenation in Haskell, but '+' followed by unary '+' here), and '<-' between
         two names, as in '[x * 2 | x <- xs]' (iteration in Haskell, but '<' followed by unary '-' here), and Haskell's
-        operator sections '(+ 1)' and '(* 2)'."""
+        operator sections '(+ 1)' and '(* 2)'. Also warn on what looks like an operator section for 'matches'."""
         # (looking for just the operators first is much faster than looking for what's around them too)
         for spaced_dot_match in self.spaced_dot_regex.finditer(original) if re.search(r"[ \t]\.[ \t]", original) else ():
             first, second = spaced_dot_match.group(1), spaced_dot_match.group(3)
@@ -3532,6 +3533,18 @@ class Compiler(Grammar, CompilerSettings):
                 endpoint=dot_loc + 1,
                 suggestion=(".", ".."),
             )
+        # (and '. matches', which looks like an operator section, but is an attribute, as in '(. matches 1)', which is '.matches 1')
+        for section_match in matches_section_re.finditer(original) if ". " in original and "matches" in original else ():
+            if section_match.group(2) and not section_match.group(3):
+                self.strict_err_or_warn(
+                    "found '. matches', which accesses an attribute called 'matches', since there's no operator section for 'matches' (to make"
+                    + " a function that tests a pattern, use a lambda, as in 'x => x matches <pattern>')",
+                    original,
+                    section_match.start(1),
+                    noqa_able=True,
+                    endpoint=section_match.end(1),
+                    suggestion=(section_match.group(1), "x => x matches"),
+                )
         for double_plus_match in self.double_plus_regex.finditer(original) if "++" in original else ():
             plus_loc = double_plus_match.start(2) + double_plus_match.group(2).index("++")
             self.strict_err_or_warn(

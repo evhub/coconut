@@ -678,6 +678,15 @@ duplicate data field 'x' (line 1)
         ("lazy from import name", "expected a module after 'from'"),
         ("union Shape:\n    data Circle(r: )\n    data Square(side: float)", "expected a type annotation after ':' (line 2)"),
         ("squares = [s for s in shapes if s Rect(w, w)]", "expected ',' or an operator between 's' and 'Rect(...)'"),
+        # (what looks like an operator section for 'matches', or can't come after a 'matches' test)
+        ("f = filter$(. matches Rect(*_), shapes)", "there's no operator section for 'matches' (to make a function that tests a pattern, use a lambda, as in 'x => x matches <pattern>')"),
+        ("f = 3 |> . not matches {\"a\": 1}", "there's no operator section for 'not matches' (to make a function that tests a pattern, use a lambda, as in 'x => x not matches <pattern>')"),
+        ("f = map((matches int()), xs)", "expected an expression before 'matches' (to make a function that tests a pattern"),
+        ("{1, 2} matches (1, 2) |> print", "a 'matches' test needs parentheses around it before '|>' (as in '(x matches <pattern>) |> ...')"),
+        ("x = [\n    y matches 1 | 2\n    == True]", "a 'matches' test needs parentheses around it before '=='"),
+        ("x = y matches int() + 1", "a 'matches' test needs parentheses around it before '+'"),
+        ("xs = [x for x in xs if x matches (n if n > 1)]", "or, since the pattern of a 'matches' test can't have a guard, use 'and' (as in 'x matches int() and x > 0')"),
+        ("x = y matches n if n > 1", "or, since the pattern of a 'matches' test can't have a guard, use 'and' (as in 'x matches int() and x > 0')"),
         ("case data Shape\n    case Circle(r: float)", "expected ':' after 'case data Shape'"),
         ("def mapreduce.using_processes(f, xs, *, reduce_func=None ordered=False):\n    pass", "expected ',' between parameters"),
         ("global state_a, state_b 10, 100", "expected '=' after 'global state_a, state_b'"),
@@ -6836,6 +6845,15 @@ def f[T](x):
         parse("xs = ys = [1]\nzs = xs ++ ys\n")
     assert "found '++', which is '+' followed by unary '+'" in collected[0].bare_message, collected
     assert collected[0].suggestion == ("++", "+"), collected
+    # (and what looks like an operator section for 'matches', which there isn't one for)
+    for matches_code in ("f = (. matches 1)", "f = [1] |> filter$(. matches [1, 2])", "f = 3 |> . matches (4)"):
+        with collect_warnings() as collected:
+            parse(matches_code)
+        assert len(collected) == 1 and "found '. matches', which accesses an attribute called 'matches', since there's no operator section for 'matches'" in collected[0].bare_message, collected
+        assert collected[0].suggestion == (". matches", "x => x matches"), collected
+    with collect_warnings() as collected:
+        parse("x = (. matches)\ny = (x\n    . matches (4))\nz = [x[...] matches 4, (.matches 4)]\n")
+    assert not collected, collected
     # (a default in a case def's type(...) signature, which only type checkers see, warns, pointing at the default)
     with collect_warnings() as collected:
         parse("case def g:\n    type(n: int, typ: object = int) -> object\n    case(n, typ=int) = (n, typ)\n")
@@ -11311,7 +11329,7 @@ def test_formatter() -> bool:
         ("call = 1\nof(f, 1)\n", "call = 1\nof(f, 1)\n"),
         #  (but not where the warning is probably about a mistake)
         ("(.%2==0)\n", "(. % 2 == 0)\n"),
-        ("x = f . g\ny = xs ++ ys\nz = x <- y\nw = a.b . c\n", "x = f . g\ny = xs ++ ys\nz = x <- y\nw = a.b.c\n"),
+        ("x = f . g\ny = xs ++ ys\nz = x <- y\nw = a.b . c\nv = (. matches 1)\n", "x = f . g\ny = xs ++ ys\nz = x <- y\nw = a.b.c\nv = (. matches 1)\n"),
         ("x = f'a'\ny = [def (x) => x, y]\nz = x is 1\n", "x = f'a'\ny = [def (x) => x, y]\nz = x is 1\n"),
         #  (nor in # fmt: off regions)
         ("x=lambda x: x  # fmt: skip\ny=lambda x: x\n", "x=lambda x: x  # fmt: skip\ny = x => x\n"),
