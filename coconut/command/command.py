@@ -138,8 +138,6 @@ from coconut.compiler_settings import (
 )
 from coconut.command.cli import arguments, cli_version
 from coconut.project_config import find_project_config_file, load_project_config
-from coconut.typecheck_messages import CopiedErrors, clean_message, is_internal_note, unused_ignore_comment_regex
-from coconut.command.pyright_cache import get_pyright_cache
 
 # matches the location at the start of a MyPy error line (path.py:line: or path.py:line:col:)
 mypy_location_regex = re.compile(r"^(?P<path>[^:\n]+\.pyi?):(?P<ln>\d+)(?::\d+)?(?P<rest>: .*)$")
@@ -1462,6 +1460,10 @@ class Command(object):
 
     def run_type_checking(self, paths=(), code=None):
         """Run type-checking on the given paths / code."""
+        if not self.type_checking:
+            return
+        # (here and below, these are only imported once they're needed, since most uses of Coconut don't do any type-checking)
+        from coconut.typecheck_messages import CopiedErrors, is_internal_note, unused_ignore_comment_regex
         if self.mypy_args is not None:
             set_mypy_path(ensure_stubs=False)
             from coconut.command.mypy import mypy_run
@@ -1637,6 +1639,7 @@ class Command(object):
                 self.register_exit_code(result.returncode, errmsg="Pyright error")
                 return result, None
 
+        from coconut.command.pyright_cache import get_pyright_cache
         cache = get_pyright_cache(paths, config_dir, config, self.type_checking_version, self.run_pyright) if self.use_pyright_cache else None
         diagnostics = check(paths)[1] if cache is None else cache.check(paths, check, force=self.force)
         # (sorted as Pyright sorts them, so that the order is always the same however many files were checked)
@@ -1688,6 +1691,7 @@ class Command(object):
         Takes and returns (compiled path, compiled line index, report) triples, where reports are MyPy's output
         lines or Pyright's diagnostics."""
         from coconut.compiler.util import extract_line_num_from_comment
+        from coconut.typecheck_messages import unused_ignore_comment_regex
         shown = []
         groups = []
         reports_for_group = {}
@@ -1765,6 +1769,7 @@ class Command(object):
 
     def clean_mypy_message(self, msg_lines):
         """Rewrite the message in the lines of a MyPy output line so that it doesn't refer to Coconut's internals."""
+        from coconut.typecheck_messages import clean_message
         end_of_msg_ind = self.mypy_message_end(msg_lines)
         # (unwrapped, since a rewritten message can't keep MyPy's wrapping)
         msg = " ".join(msg_line.strip() for msg_line in msg_lines[:end_of_msg_ind + 1])
@@ -1817,6 +1822,7 @@ class Command(object):
 
     def format_type_checking_diagnostic(self, diagnostic, compiled_lines_cache):
         """Format a pyright JSON diagnostic, pointing to the Coconut source when possible."""
+        from coconut.typecheck_messages import clean_message
         compiled_path = diagnostic.get("file", "")
         start = diagnostic.get("range", {}).get("start", {})
         line_ind = start.get("line", 0)
