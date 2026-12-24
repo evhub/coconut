@@ -10884,9 +10884,11 @@ z = f(x) + (
         setup(line_numbers=True, target="sys")
         with_line_numbers = parse(source, "lenient")
         assert parse(source, "lenient") == with_line_numbers
+        # (comments on lines of their own go before the statement when it isn't split)
+        assert (with_line_numbers.count("# comment"), without_line_numbers.count("# comment")) == (source.count("# comment"),) * 2, with_line_numbers
         assert (
-            re.sub(r"  #\d+$", "", with_line_numbers |> short_line_numbers, flags=re.M).split() |> "".join
-            == without_line_numbers.split() |> "".join
+            re.sub(r"  #\d+$|^ *# comment$", "", with_line_numbers |> short_line_numbers, flags=re.M).split() |> "".join
+            == re.sub(r"^ *# comment$", "", without_line_numbers, flags=re.M).split() |> "".join
         ), with_line_numbers
         if CPYTHON:
             assert with_line_numbers |> ast.parse |> ast.dump == without_line_numbers |> ast.parse |> ast.dump, with_line_numbers
@@ -10976,6 +10978,60 @@ z = f(x) + (
                 assert err_line.endswith("  #{ln} (line in Coconut source)".format(ln=ln)), (source, err_line)
             else:
                 assert False, source
+    return True
+
+
+def test_comments() -> bool:
+    """Check that no comments are lost, and that they stay close to what they're about."""
+    def comments_in(compiled) = re.findall(r"# (c[0-9]+)", compiled)
+    for source in (
+        # in brackets
+        "x = [  # c1\n    # c2\n    1,  # c3\n\n    # c4\n    # c5\n    2  # c6\n    # c7\n]  # c8\n# c9\ny = 1  # c10",
+        "def f(  # c1\n    # c2\n    x,  # c3\n) = (  # c4\n    x  # c5\n    # c6\n    |> print  # c7\n)",
+        "x = {\n    # c1\n    'a': 1,\n}; y = 2  # c2",
+        "x = 1 + \\\n    2 + (\n    # c1\n    3)  # c2",
+        # on lines that don't compile to anything
+        "x = where:  # c1\n    # c2\n    y = 1  # c3\n    # c4\n    y + 1  # c5\n# c6",
+        "x = where:  # c1\n    # c2\n    1  # c3\n    # c4",
+        "x = y + z where:  # c1\n    # c2\n    y = 1  # c3\n    z = 2  # c4",
+        "x = match y:  # c1\n    # c2\n    case 1 =  # c3\n        # c4\n        2  # c5\n    case _ =  # c6\n        # c7\n        3",
+        "match y:  # c1\n    # c2\n    case 1:  # c3\n        pass  # c4\n    # c5\nelse:  # c6\n    pass  # c7",
+        "case def f:  # c1\n    # c2\n    \"\"\"doc\"\"\"  # c3\n    # c4\n    type(x: int) -> int  # c5\n    # c6\n    type(  # c7\n        # c8\n        x: str,  # c9\n    ) -> str  # c10\n    # c11\n    case(1) =  # c12\n        2  # c13\n    # c14\n    case(x) = x  # c15",
+        "operator <+>  # c1\n# c2\ndef x <+> y = (  # c3\n    x  # c4\n)",
+        "data A(\n    # c1\n    x,  # c2\n    # c3\n    y,\n):  # c4\n    # c5\n    def f(self) = 1  # c6",
+        "union A:  # c1\n    # c2\n    data B(x)  # c3\n    # c4\n    data C  # c5\n    with:  # c6\n        # c7\n        def f(self) = 1  # c8",
+        "from a import (\n    # c1\n    b,  # c2\n    # c3\n    c,\n)  # c4",
+        '"""doc"""  # c1\n# c2',
+        # between decorators
+        "@a  # c1\n# c2\n@b(  # c3\n    # c4\n)  # c5\n\n# c6\ndef f.g(x) = x  # c7",
+        "@a  # c1\n# c2\n@b\n# c3\ncopyclosure def f(x) = x  # c4",
+    ):
+        for target in ("sys", "universal"):
+            for line_numbers in (False, True):
+                setup(target=target, line_numbers=line_numbers)
+                compiled = parse(source, "file")
+                assert comments_in(compiled) |> set == comments_in(source) |> set, (source, compiled)
+                assert "\n # c" not in compiled, (source, compiled)
+    # (without line numbers, the lines of a statement all end up on one line, with their comments in order)
+    setup(target="sys", line_numbers=False)
+    assert parse("if a:\n    x = [  # c1\n        # c2\n        1,  # c3\n        2,\n    ]  # c4\n", "block").strip() == "if a:\n    # c2\n    x = [1, 2]  # c1  # c3  # c4"
+    assert parse("x = where:  # c1\n    # c2\n    1  # c3\ny = 2", "block").strip() == "# c1\n# c2\nx = 1  # c3\ny = 2"
+    # comments about a line that other tools read never end up on another line, and MyPy only reads type: ignore comments
+    #  that come before any other ones
+    assert "#" not in parse("x = [\n    # type: ignore\n    1,\n]\ny = where:  # noqa\n    1", "block")
+    for source in ("x = f(  # type: ignore\n    1,\n)  # c1", "x = f(  # c1\n    1,\n)  # type: ignore", "x = f(\n    1,  # type: ignore  # c1\n)"):
+        assert parse(source, "block").strip() == "x = f(1)  # type: ignore  # c1", source
+    # (including when the same comment is on several lines)
+    setup(target="sys")
+    assert parse("x = [\n    1,  # odd\n    # even\n    2,\n    3,  # odd\n]", "block").strip().splitlines() == [
+        "x = [  #1 (line in Coconut source)",
+        "    1,  # odd  #2 (line in Coconut source)",
+        "    # even",
+        "    2,  #4 (line in Coconut source)",
+        "    3]  # odd  #5 (line in Coconut source)",
+    ]
+    assert " TYPE_CHECKING =" not in parse("try:\n    from typing import TYPE_CHECKING\nexcept ImportError:\n    TYPE_CHECKING = False  # comment", "block")
+    setup()
     return True
 
 
@@ -12665,6 +12721,7 @@ def test_extras() -> bool:
         assert test_shown_patterns() is True
         assert test_expression_lines() is True
         assert test_line_numbers() is True
+        assert test_comments() is True
     assert test_typecheck_messages() is True
     assert test_formatter() is True
     # everything after here uses incremental parsing, so it must come last
