@@ -21118,6 +21118,8 @@ else:
             if not (isinstance(callback, partial) and callback.func == self.check_undefined_name):
                 continue
             original, loc, name, scope = callback.args[:4]
+            if not self.is_undefined_name(original, loc, *callback.args[2:5] + callback.args[6:]) or self.has_noqa_comment(original, loc):
+                continue
             misread = self.misread_names(original, loc, name, *callback.args[3:5] + callback.args[6:])
             pattern_end = self.match_list_pattern_end(original, loc, name)
             if misread is not None:
@@ -21131,10 +21133,9 @@ else:
                 names = {name}
             else:
                 continue
-            if self.is_undefined_name(original, loc, *callback.args[2:5] + callback.args[6:]) and not self.has_noqa_comment(original, loc):
-                self.explained_names.append((scope, names))
-                if self.is_missing_def(original, loc, name):
-                    self.missing_defs[id(scope), name].append(loc)
+            self.explained_names.append((scope, names))
+            if self.is_missing_def(original, loc, name):
+                self.missing_defs[id(scope), name].append(loc)
 
     def is_explained_name(self, name, scope):
         """Determine whether the given undefined name is only undefined because of a mistake that gets a warning (see
