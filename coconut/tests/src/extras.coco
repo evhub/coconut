@@ -9631,7 +9631,7 @@ def test_doctest() -> bool:
             runner.run(test, out=(_ => None))
         assert (runner.failures, runner.tries) == (failures, tries), (func, runner.failures, runner.tries)
     # without a module, the tests should be the calling module's
-    suite_module: Any = types.ModuleType("doctest_suite_test")
+    suite_module: Any = types.ModuleType(py_str("doctest_suite_test"))
     sys.modules["doctest_suite_test"] = suite_module
     try:
         exec('def f():\n    """\n    >>> 1 |> (.+1)\n    2\n    """\nfrom coconut.doctest import DocTestSuite\nsuite = DocTestSuite()\n', suite_module.__dict__)
@@ -11137,7 +11137,8 @@ def test_line_numbers() -> bool:
             comment_line = before.rsplit("\n", 1)[-1]
             if not comment_line.strip():
                 assert comment + "\n" not in after, (source, comment, out)
-                comment_line = next(line for line in after.splitlines() if line.strip() and not line.strip().startswith("#"))
+                # (below Python 3.6, the call that sets a class up comes after the comments at the end of the class)
+                comment_line = next(line for line in after.splitlines() if line.strip() and not line.strip().startswith(("#", "_coconut_call_set_names(")))
             assert comment_line.strip().startswith(code), (source, comment, out)
     return True
 
