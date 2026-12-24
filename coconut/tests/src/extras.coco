@@ -9007,6 +9007,41 @@ def test_kernel() -> bool:
     assert fail_result["evalue"] == captured_msg_content["evalue"], fail_result
     assert "expected ',' or an operator" in fail_result["evalue"], fail_result
 
+    # errors should be shown in terms of the Coconut source of the cell that they're in, without any of Coconut's own code
+    def get_traceback(cell):
+        with collect_warnings():
+            result = k.do_execute(cell, False, True, {}, True) |> unwrap_future$(loop)
+        assert result["status"] == "error", (cell, result)
+        return re.sub(r"\x1b\[[\d;]*m", "", "\n".join(result["traceback"]))
+    syntax_err_traceback = get_traceback("x = 1\n\n\ny = x |>")
+    assert "y = x |>\n" in syntax_err_traceback, syntax_err_traceback
+    assert "line 4" in syntax_err_traceback or ":4" in syntax_err_traceback, syntax_err_traceback
+    assert syntax_err_traceback.rstrip().endswith("SyntaxError: expected an expression after '|>'"), syntax_err_traceback
+    for cell, frames in (
+        ("def div_all(xs) =\n    y = 0\n    xs |> map$(./y) |> list", None),
+        ("def not_zero(0) = 1", None),
+        ("z = [1, 2]\nz |> div_all |> print  #7: a", [(2, "z |> div_all |> print  #7: a"), (3, "    xs |> map$(./y) |> list")]),
+        ("not_zero(5)", [(1, "not_zero(5)"), (1, "def not_zero(0) = 1")]),
+    ):
+        if frames is None:
+            assert k.do_execute(cell, False, True, {}, True) |> unwrap_future$(loop) |> .["status"] == "ok", cell
+        else:
+            cell_traceback = get_traceback(cell)
+            shown_frames = re.findall(r"^-+> (\d+) (.*)", cell_traceback, re.M) |> map$(def ((ln, line)) -> (int(ln), line)) |> list
+            # (on PyPy, there are also frames in its standard library)
+            assert all(frame in shown_frames for frame in frames), (shown_frames, cell_traceback)
+            assert "_coconut." not in cell_traceback, cell_traceback
+
+    # running a cell again should compile it again, since what it needs might've been defined since then
+    assert "expected an expression between '%' and '%'" in get_traceback("5 %% 3")
+    assert k.do_execute("operator %%", False, True, {}, True) |> unwrap_future$(loop) |> .["status"] == "ok"
+    assert k.do_execute("(%%) = (,)", False, True, {}, True) |> unwrap_future$(loop) |> .["status"] == "ok"
+    assert k.do_execute("5 %% 3", False, True, {}, True) |> unwrap_future$(loop) |> .["status"] == "ok"
+    for _ in range(2):
+        with collect_warnings() as collected:
+            assert k.do_execute("if 5 is 5: pass", False, True, {}, True) |> unwrap_future$(loop) |> .["status"] == "ok"
+        assert len(collected) == 1, collected
+
     assert k.do_is_complete("if abc:")["status"] == "incomplete"
     assert k.do_is_complete("f(")["status"] == "incomplete"
     assert k.do_is_complete("abc")["status"] == "complete"

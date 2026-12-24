@@ -31,6 +31,7 @@ except ImportError:
 
 from coconut.exceptions import (
     CoconutException,
+    CoconutSyntaxError,
     CoconutInternalException,
 )
 from coconut.constants import (
@@ -48,10 +49,12 @@ from coconut.constants import (
     num_assemble_logical_lines_tries,
 )
 from coconut.terminal import logger
-from coconut.util import override, memoize_with_exceptions, replace_all
+from coconut.util import override, replace_all
 from coconut.compiler import Compiler
 from coconut.compiler.util import should_indent, paren_change, get_comment, rem_comment
 from coconut.command.util import Runner, ignoring_compile_warnings
+from coconut.tracebacks import to_text, is_in_coconut_header
+from coconut.debugger import header_module_name, use_source_line_numbers
 
 try:
     from IPython.core.interactiveshell import InteractiveShell, InteractiveShellABC  # NOQA (InteractiveShell is used in exec'd code)
@@ -102,7 +105,8 @@ except ImportError:
 # UTILITIES:
 # -----------------------------------------------------------------------------------------------------------------------
 
-COMPILER = Compiler(**coconut_kernel_kwargs)
+# (the lines of the Coconut source aren't needed, since it's what gets shown, and could have what looks like a line number in them)
+COMPILER = Compiler(**dict(coconut_kernel_kwargs, keep_lines=False))
 
 RUNNER = Runner(COMPILER)
 
@@ -117,14 +121,32 @@ def shell_namespace():
     return None
 
 
-@memoize_with_exceptions(128)
-def memoized_parse_block(code):
-    # (so that it can warn about undefined names, other than those that earlier cells defined)
-    COMPILER.interpreter_names = shell_namespace()
-    try:
-        return COMPILER.parse_block(code, keep_state=True, python_check=True)
-    finally:
-        COMPILER.interpreter_names = None
+# maps the code of a cell that's about to be run to (compiled code or None, error or None), once it's been compiled to see whether it
+#  needs to be run asynchronously
+compiled_cell = {}
+
+
+def parse_cell(code, run_next=False):
+    """Compile the code of a cell. If run_next, the result is kept for when this is called again to run the cell, such that it's only
+    compiled, and any warnings are only shown, once."""
+    if code in compiled_cell:
+        compiled, err = compiled_cell[code]
+    else:
+        compiled = err = None
+        # (so that it can warn about undefined names, other than those that earlier cells defined)
+        COMPILER.interpreter_names = shell_namespace()
+        try:
+            compiled = COMPILER.parse_block(code, keep_state=True, python_check=True)
+        except CoconutException as parse_err:
+            err = parse_err
+        finally:
+            COMPILER.interpreter_names = None
+    compiled_cell.clear()
+    if run_next:
+        compiled_cell[code] = compiled, err
+    if err is not None:
+        raise err
+    return compiled
 
 
 def should_indent_input(code):
@@ -164,14 +186,31 @@ def check_complete(code):
         return "complete", None
 
 
-def syntaxerr_memoized_parse_block(code):
-    """Version of memoized_parse_block that raises SyntaxError without any __cause__."""
-    syntax_err = None
-    try:
-        return memoized_parse_block(code)
-    except CoconutException as err:
-        syntax_err = err.syntax_err()
-    raise syntax_err
+def is_header_frame(frame):
+    """Determine whether the given frame is of a function in Coconut's header."""
+    module_name = to_text(frame.f_globals.get("__name__") or "")
+    return (
+        module_name.rpartition(".")[-1] == header_module_name
+        or frame.f_globals is RUNNER.vars
+        or frame.f_code.co_name != "<module>" and is_in_coconut_header(to_text(frame.f_code.co_filename), frame.f_code.co_firstlineno)
+    )
+
+
+def hide_header_frames(formatter):
+    """Make the given IPython traceback formatter leave out Coconut's header."""
+    get_records = formatter.get_records
+
+    def get_shown_records(*args, **kwargs):
+        """Version of get_records that leaves out Coconut's header."""
+        records = get_records(*args, **kwargs)
+        shown_records = []
+        for record in records or ():
+            # (a tuple starting with the frame on IPython < 8)
+            frame = record[0] if isinstance(record, tuple) else record.frame
+            if frame is None or not is_header_frame(frame):
+                shown_records.append(record)
+        return shown_records or records
+    formatter.get_records = get_shown_records
 
 
 def filter_kwargs_for(func, kwargs):
@@ -225,33 +264,32 @@ if LOAD_MODULE:
             super(CoconutCompiler, self).__call__(header, "<string>", "exec")
 
         @override
-        def ast_parse(self, source, *args, **kwargs):
-            """Version of ast_parse that compiles Coconut code first."""
-            compiled = syntaxerr_memoized_parse_block(source)
+        def ast_parse(self, source, filename="<unknown>", *args, **kwargs):
+            """Version of ast_parse that compiles Coconut code first, such that what it returns has the line numbers of the Coconut code."""
+            source = to_text(source)
+            syntax_err = None
+            try:
+                compiled = parse_cell(source)
+            except CoconutSyntaxError as err:
+                syntax_err = err.python_syntax_err(filename, source)
+            except CoconutException as err:
+                syntax_err = err.syntax_err()
+            # (raised here so that it doesn't show the error that it was made from too)
+            if syntax_err is not None:
+                raise syntax_err
             # (Coconut already gave the warnings Python's compiler gives for the code it compiled, at the Coconut source)
             with ignoring_compile_warnings(COMPILER.compiled_code_runs_here()):
-                return super(CoconutCompiler, self).ast_parse(compiled, *args, **kwargs)
+                tree = super(CoconutCompiler, self).ast_parse(compiled, filename, *args, **kwargs)
+            use_source_line_numbers(tree, compiled, source)
+            return tree
 
         @override
-        def cache(self, code, *args, **kwargs):
-            """Version of cache that compiles Coconut code first."""
-            try:
-                compiled = memoized_parse_block(code)
-            except CoconutException:
-                logger.print_exc()
-                return None
-            else:
-                return super(CoconutCompiler, self).cache(compiled, *args, **kwargs)
-
-        @override
-        def __call__(self, source, *args, **kwargs):
+        def __call__(self, source, filename, symbol, *args, **kwargs):
             """Version of __call__ that compiles Coconut code first."""
             if isinstance(source, (str, bytes)):
-                compiled = syntaxerr_memoized_parse_block(source)
-            else:
-                compiled = source
+                source = self.ast_parse(source, filename, symbol)
             with ignoring_compile_warnings(COMPILER.compiled_code_runs_here()):
-                return super(CoconutCompiler, self).__call__(compiled, *args, **kwargs)
+                return super(CoconutCompiler, self).__call__(source, filename, symbol, *args, **kwargs)
 
     if TransformerManager is not None:
         class CoconutTransformerManager(TransformerManager, object):
@@ -358,6 +396,12 @@ def init_instance_attrs(self):
     self.compile = CoconutCompiler()
 
 @override
+def init_traceback_handlers(self, *args, **kwargs):
+    """Version of init_traceback_handlers that leaves Coconut's header out of tracebacks."""
+    super({cls}, self).init_traceback_handlers(*args, **kwargs)
+    hide_header_frames(self.InteractiveTB)
+
+@override
 def init_user_ns(self):
     """Version of init_user_ns that adds Coconut built-ins."""
     super({cls}, self).init_user_ns()
@@ -392,7 +436,7 @@ if _should_be_async is not None and hasattr(InteractiveShell, "should_run_async"
         if cell is None:
             cell = self.transform_cell(raw_cell)
         try:
-            compiled = memoized_parse_block(cell)
+            compiled = parse_cell(cell, run_next=True)
         except CoconutException:
             # (the error is shown when the cell is run)
             return False
