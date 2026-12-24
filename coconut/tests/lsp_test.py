@@ -1635,6 +1635,34 @@ def test_references_stop_when_cancelled(goto_project):
             getattr(analyzer(path), find)(line, start, cancelled=lambda: True, **kwargs)
 
 
+def test_implementations_in_other_files(tmp_path):
+    uses = "from shapes import Shape\n\ndata = Shape()  # a class that Shape: is\ndef area(shape: Shape) = shape.area()\n"
+    files = {
+        "shapes.coco": "class Shape:\n    def area(self) = 0\nclass Square(Shape):\n    def area(self) = 1\n",
+        "names.coco": "from shapes import (  # (everything)\n    \\Shape,  # used :)\n    Square as Sq,\n)\n",
+        "all_names.coco": "from names import *\n",
+        "a.coco": "import shapes as s\n\nclass A(s.Shape): pass\n",
+        "b.coco": "from names import Shape as S\nFigure = S\nclass B(\n    Figure,\n):\n    def area(self) = 2\n",
+        "c.coco": "def make():\n    from all_names import Sq\n    data C(x) from Sq:\n        def area(self) = 3\n    C(1)\n",
+        "d.coco": "if True: from shapes import Shape as D0\nclass D(D0[int], metaclass=type):\n    x = 1\n",
+        "e.coco": "from shapes import operator ++, Shape as Sh\n\nclass E(Sh)\n",
+    }
+    files.update(("uses_{i}.coco".format(i=i), uses) for i in range(3))
+    write_files(tmp_path, files)
+    analyzer = Analyzer(str(tmp_path / "shapes.coco"), files["shapes.coco"], workspace_roots=[str(tmp_path)])
+
+    def found(line, name):
+        locations = analyzer.implementations(line, files["shapes.coco"].split("\n")[line].index(name))
+        return sorted((os.path.basename(loc[0]), loc[1]) for loc in locations)
+
+    assert found(0, "Shape") == [("a.coco", 2), ("b.coco", 2), ("c.coco", 2), ("d.coco", 1), ("e.coco", 2), ("shapes.coco", 2)]
+    assert found(1, "area") == [("b.coco", 5), ("c.coco", 3), ("shapes.coco", 3)]
+    # (going through everything in all of the files that only use a class would take a long time in a big project)
+    assert not any(os.path.basename(path).startswith("uses_") for path in analyzer.files.scopes)
+    references = analyzer.references(0, len("class "), everywhere=True)
+    assert set(os.path.basename(loc[0]) for loc in references) == set(files) - {"c.coco", "all_names.coco"}
+
+
 def test_goto_attributes_in_patterns(tmp_path):
     # (which are checked for, unless they're on the left of an =)
     text = """class Color:
