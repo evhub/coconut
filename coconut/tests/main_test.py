@@ -5603,6 +5603,11 @@ print("<success>")
 
     def test_code(self):
         call(["coconut", "-s", "-c", coconut_snip], assert_output=True)
+        # (as in Python, code that isn't from a file doesn't have a __file__, and having one that's None would make inspect raise errors)
+        call(
+            ["coconut", "-c", "import inspect\n('__file__' in globals(), inspect.getmodule(compile('1', 'x', 'exec'))) |> print"],
+            assert_output="(False, None)",
+        )
 
     def test_code_path_order(self):
         # as in Python, the current directory comes first when running code that isn't in a file, but not when running a script

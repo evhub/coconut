@@ -1210,8 +1210,10 @@ class Runner(object):
             "__name__": py_str("__main__"),
             "__package__": None,
             "reload": reload,
-            "__file__": None if path is None else fixpath(path)
         }
+        # (code that isn't from a file doesn't have a __file__ in Python, and inspect can't handle one that's None)
+        if path is not None:
+            init_vars["__file__"] = fixpath(path)
         if init:
             # put reserved_vars in for auto-completion purposes only at the very beginning
             for var in reserved_vars:
