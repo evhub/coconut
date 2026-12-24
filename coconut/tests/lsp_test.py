@@ -1036,16 +1036,16 @@ def test_formatting(client, project):
     assert "can't format" in str(err.value)
 
 
-LONG_LINE = "result = some_function(argument_number_one, argument_number_two, argument_number_three, x)\n"
-LONG_LINE_SPLIT = "result = some_function(\n    argument_number_one, argument_number_two, argument_number_three, x\n)\n"
+LONG_LINE = "value = some_function(argument_number_one, argument_number_two, argument_number_three, x)\n"
+LONG_LINE_SPLIT = "value = some_function(\n    argument_number_one, argument_number_two, argument_number_three, x\n)\n"
 
 
 def test_formatting_line_length(client, project):
     options = {"tabSize": 4, "insertSpaces": True}
-    # lines are split when they're longer than 120 characters by default
+    # lines are split when they're 90 characters or longer by default
     uri = client.open(os.path.join(project, "long_line.coco"), LONG_LINE)
     assert client.request("textDocument/formatting", {"textDocument": td(uri), "options": options}, timeout=120) == []
-    # or than the line-length in the project's [tool.coconut] configuration
+    # or the line-length in the project's [tool.coconut] configuration
     sub_project = os.path.join(project, "short_lines")
     os.mkdir(sub_project)
     with open(os.path.join(sub_project, "pyproject.toml"), "w") as config_file:

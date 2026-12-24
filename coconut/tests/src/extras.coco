@@ -4100,6 +4100,16 @@ found undefined name 'न\u094dx' (use explicit '\\न\u094dx' syntax to bypass)
     assert "a[(*b,)]" in parse("a[*b]")
     assert "@" not in parse("async def f(x): yield x")
 
+    # the comma at the end of a function's parameters is left out, since Python only allows one after *args, **kwargs,
+    #  and keyword-only parameters on 3.6+
+    for trailing_comma_target in ("2.7", "3.5", "3.13"):
+        setup(line_numbers=False, target=trailing_comma_target)
+        assert "def f(a, *args):" in parse("def f(a, *args,): pass")
+        assert "def f(a, **kwargs):" in parse("def f(\n    a,\n    **kwargs,\n): pass")
+        assert "lambda a, *args: a" in parse("lambda a, *args,: a", "lenient")
+    assert "def f(a: int, *args: int, b: int=1) -> int:" in parse("def f(a: int, *args: int, b: int = 1,) -> int: pass")
+    assert "def f(a, *, b):" in parse("def f(a, *, b,): pass") and "def f(a, /):" in parse("def f(a, /,): pass")
+
     setup(line_numbers=False, target="3.8", no_wrap=True)
     # with --no-wrap, an explicit from __future__ import annotations is kept, since it changes what annotations do
     assert "from __future__ import generator_stop, annotations\n" in parse("from __future__ import annotations\nx: int = 1", "file")
@@ -4998,6 +5008,14 @@ found undefined name 'न\u094dx' (use explicit '\\न\u094dx' syntax to bypass)
         setup(line_numbers=False, target=no_wrap_target, no_wrap=True)
         for no_wrap_params in ("(self, x: int)", "(self: E, x: int)"):
             assert "    def f(self: " + no_wrap_self + ", x: int):  # pyright: ignore[reportGeneralTypeIssues]\n" in parse("union E:\n    data A()\n    with:\n        def f" + no_wrap_params + " = x\n", "lenient"), (no_wrap_target, no_wrap_params)
+    #  (which --no-wrap-types never changes, including for the fields of data types, which Python would evaluate right away)
+    no_wrap_code = "from typing import List\ndata Node(num: int, nexts: List[Node])\nunion E:\n    data A(x: E)\n    data B(*xs: E)\n    with:\n        def f(self, e: E) -> E = e\ndef g(x: E) -> Later = x\nclass Later\n"
+    for no_wrap_target, no_wrap_is_same in (("3.8", False), ("3.13", False), ("3.14", True), ("3.15", True)):
+        no_wrap_outs = []
+        for no_wrap in (False, True):
+            setup(line_numbers=False, target=no_wrap_target, no_wrap=no_wrap)
+            no_wrap_outs.append(parse(no_wrap_code, "lenient"))
+        assert (no_wrap_outs[0] == no_wrap_outs[1]) is no_wrap_is_same, no_wrap_target
     setup(line_numbers=False, target="3.8")
     assert 'namedtuple("A", ()), _coconut.union_variant):' in parse("union E from object:\n    data A()\n", "lenient")
     shared_new_out = parse("union E:\n    data A(x=1)\n    data B(*xs)\n    with:\n        def __new__(cls, *args) = makedata(cls, *args)\n        def __repr__(self) = 'E'\n        def _replace(self, **kwds) = self\n", "lenient")
@@ -9497,7 +9515,7 @@ class A(
     1)  #2
 def f(  #4
     x=g(2), *,  #5
-    y=g(3),):  #7
+    y=g(3)):  #7
     return x  #8
 
 class A(  #9
@@ -10678,13 +10696,39 @@ def test_formatter() -> bool:
         ("y = f(first, second, third, fourth, fifth_one)\n", "y = f(\n    first,\n    second,\n    third,\n    fourth,\n    fifth_one,\n)\n"),
         ("if first_cond and second_cond or third_c:\n    pass\n", "if (\n    first_cond\n    and second_cond\n    or third_c\n):\n    pass\n"),
         ("total = first_value + second_value * third\n", "total = (\n    first_value + second_value * third\n)\n"),
+        #  (as is an expression on its own, like the last one in an assignment function)
+        ("def f(x) =\n    first_value + second_value + [x] + third\n", "def f(x) =\n    (\n        first_value\n        + second_value\n        + [x]\n        + third\n    )\n"),
+        ("not first_condition and not second_condition\n", "(\n    not first_condition\n    and not second_condition\n)\n"),
+        ("some_function(first_argument) + other_func(x)\n", "(\n    some_function(first_argument)\n    + other_func(x)\n)\n"),
+        ("some_function(first_argument, second_arg_)\n", "some_function(\n    first_argument, second_arg_\n)\n"),
+        ("variable: SomeGenericType[int, str, float, object]\n", "variable: SomeGenericType[\n    int, str, float, object\n]\n"),
+        #  (with the trailing comma counting toward the length of the last line)
+        ("y = f(first_arg, second_arg, g(third_arg_with_a_name, x))\n", "y = f(\n    first_arg,\n    second_arg,\n    g(third_arg_with_a_name, x),\n)\n"),
+        ("y = f(first_arg, second_arg, gggg(third_arg_with_a_name, firstx))\n", "y = f(\n    first_arg,\n    second_arg,\n    gggg(\n        third_arg_with_a_name, firstx\n    ),\n)\n"),
         ("value = some_value if some_condition else other\n", "value = (\n    some_value\n    if some_condition\n    else other\n)\n"),
-        ("def g(first, second: int, third=None) -> int:\n    return first\n", "def g(\n    first, second: int, third=None\n) -> int:\n    return first\n"),
+        ("def g(first, second: int, third=None) -> int:\n    return first\n", "def g(\n    first,\n    second: int,\n    third=None,\n) -> int:\n    return first\n"),
+        #  (except that the parameters of a function and the fields of a data type always each go on their own line, if
+        #  the definition is split at all, including when it already was, though not the base classes of a class)
+        ("def g(first, second: int) -> int = x\n", "def g(first, second: int) -> int = x\n"),
+        ("def f[T](first, second: T, third) -> T = x\n", "def f[T](\n    first,\n    second: T,\n    third,\n) -> T = x\n"),
+        ("async def f(first, second, *args, **kwargs):\n    pass\n", "async def f(\n    first,\n    second,\n    *args,\n    **kwargs,\n):\n    pass\n"),
+        ("async def f[S](\n    x: int, g: Ev[S, ()] -> S\n) -> IO[S]:\n    pass\n", "async def f[S](\n    x: int,\n    g: Ev[S, ()] -> S,\n) -> IO[S]:\n    pass\n"),
+        ("def f(\n    x, y  # comment\n):\n    pass\n", "def f(\n    x,\n    y,  # comment\n):\n    pass\n"),
+        ("def f(only: Dict[str, int] = default_arg):\n    pass\n", "def f(\n    only: Dict[str, int] = default_arg,\n):\n    pass\n"),
+        ("def f[\n    T\n](\n    x, y,\n    # note\n    *z: T, k=g(\n        1\n    )\n    # last\n) = x\n", "def f[\n    T\n](\n    x,\n    y,\n    # note\n    *z: T, k=g(\n        1\n    ),\n    # last\n) = x\n"),
+        ("def f(x,\n      y):\n    pass\n", "def f(x,\n      y):\n    pass\n"),
+        ("def f(x, y) = g(\n    x, y\n)\n", "def f(x, y) = g(\n    x, y\n)\n"),
+        ("def f(x, y) -> Dict[\n    str, int\n]:\n    pass\n", "def f(x, y) -> Dict[\n    str, int\n]:\n    pass\n"),
+        ("data Point(first: int, second: int, x: str)\n", "data Point(\n    first: int,\n    second: int,\n    x: str,\n)\n"),
+        ("data Point(\n    x, y\n) from Base:\n    z = 1\n", "data Point(\n    x,\n    y,\n) from Base:\n    z = 1\n"),
+        ("union E:\n    data A(first: int, second: int, x: str)\n    data B(first: int)\n", "union E:\n    data A(\n        first: int,\n        second: int,\n        x: str,\n    )\n    data B(first: int)\n"),
+        ("class A(FirstBase, SecondBase, metaclass=M):\n    pass\n", "class A(\n    FirstBase, SecondBase, metaclass=M\n):\n    pass\n"),
+        ("case def f:\n    type(first: int, second: str) -> List[int]\n    case(_, _) = 1\n", "case def f:\n    type(\n        first: int,\n        second: str,\n    ) -> List[int]\n    case(_, _) = 1\n"),
         ("def f(x) = some_function(first_arg, second_arg)\n", "def f(x) = some_function(\n    first_arg, second_arg\n)\n"),
         ("def f(xs) = [x for x in xs if x > limit_value]\n", "def f(xs) = [\n    x for x in xs if x > limit_value\n]\n"),
         # (the cases of a case def split their parameters like a def, rather than a short value after them, with no comma
         #  after a guard, which goes at the end, and a guard that doesn't fit on the line of its pattern on its own line)
-        ("case def f:\n    case(first, rest if rest) = go(first)\n", "case def f:\n    case(\n        first, rest if rest\n    ) = go(first)\n"),
+        ("case def f:\n    case(first, rest if rest) = go(first)\n", "case def f:\n    case(\n        first,\n        rest if rest\n    ) = go(first)\n"),
         ("case def f:\n    case(first, rest if rest and ok(first)):\n        return go(first)\n", "case def f:\n    case(\n        first,\n        rest if rest and ok(first)\n    ):\n        return go(first)\n"),
         ("case def f:\n    case(first, rest if rest and is_ok(first, rest)) = go(first)\n", "case def f:\n    case(\n        first,\n        rest\n        if rest and is_ok(first, rest)\n    ) = go(first)\n"),
         ("case def f:\n    case(xs) = [x for x in xs if x > limit_val]\n", "case def f:\n    case(xs) = [\n        x for x in xs if x > limit_val\n    ]\n"),
@@ -10692,11 +10736,13 @@ def test_formatter() -> bool:
         ("ys = [f(x) for x in some_iterable if pred(x)]\n", "ys = [\n    f(x)\n    for x in some_iterable\n    if pred(x)\n]\n"),
         ("ys = (|f(x) for x in some_iterable if pred(x)|)\n", "ys = (|\n    f(x)\n    for x in some_iterable\n    if pred(x)\n|)\n"),
         ("z = obj.method(first_arg).other(second_arg).third()\n", "z = (\n    obj.method(first_arg)\n    .other(second_arg)\n    .third()\n)\n"),
-        ("y = f(*args, first_argument, **keyword_args)\n", "y = f(\n    *args,\n    first_argument,\n    **keyword_args\n)\n"),
+        ("y = f(*args, first_argument, **keyword_args)\n", "y = f(\n    *args,\n    first_argument,\n    **keyword_args,\n)\n"),
+        ("y = (|first, second, third, fourth, fifth_x|)\n", "y = (|\n    first,\n    second,\n    third,\n    fourth,\n    fifth_x,\n|)\n"),
         ("result = (|first_item, second_item, third_item|)\n", "result = (|\n    first_item, second_item, third_item\n|)\n"),
         # (lines inside brackets are split at their commas, or, if they're all that's in the brackets, their loosest operators)
         ("x = [\n    first_item, call(argument_one, argument_two),\n]\n", "x = [\n    first_item,\n    call(argument_one, argument_two),\n]\n"),
         ("xs = some_function(\n    first_argument_value + second_argument_value\n)\n", "xs = some_function(\n    first_argument_value\n    + second_argument_value\n)\n"),
+        ("y = f(\n    first_argument_value, second_argument_val  # x\n)\n", "y = f(\n    first_argument_value,\n    second_argument_val,  # x\n)\n"),
         # (a comment at the end of a line doesn't count, and goes on the last line)
         ("y = f(first, second, third)  # a comment\n", "y = f(first, second, third)  # a comment\n"),
         ("y = f(first, second, third, fourth_arg_x1)  # note\n", "y = f(\n    first, second, third, fourth_arg_x1\n)  # note\n"),
@@ -10708,18 +10754,20 @@ def test_formatter() -> bool:
     ):
         assert format_code(code, line_length=40) == formatted, (code, format_code(code, line_length=40), formatted)
         assert format_code(formatted, line_length=40) == formatted, (formatted, format_code(formatted, line_length=40))
-    # (lines are split when they're longer than 120 characters by default)
+    # (lines are split when they're 90 characters or longer by default)
     long_call = "result = some_function(argument_number_one, argument_number_two, argument_number_three, x)\n"
-    assert format_code(long_call) == long_call
+    assert format_code(long_call) == format_code(long_call, line_length=90) != long_call == format_code(long_call, line_length=91)
+    assert format_code(long_call.replace("result", "value")) == long_call.replace("result", "value")
     assert format_code(long_call, line_length=88) == "result = some_function(\n    argument_number_one, argument_number_two, argument_number_three, x\n)\n"
     # (lines as long as the line length are split too, so that every line that can be split ends up shorter than it)
     assert format_code(long_call, line_length=90) == "result = some_function(\n    argument_number_one, argument_number_two, argument_number_three, x\n)\n"
     assert format_code(long_call, line_length=91) == long_call
     longer_call = "result = some_function(argument_number_one, argument_number_two, argument_number_three, argument_number_four, argument_five)\n"
-    assert format_code(longer_call) == "result = some_function(\n    argument_number_one, argument_number_two, argument_number_three, argument_number_four, argument_five\n)\n"
+    assert format_code(longer_call) == "result = some_function(\n    argument_number_one,\n    argument_number_two,\n    argument_number_three,\n    argument_number_four,\n    argument_five,\n)\n"
+    assert format_code(longer_call, line_length=120) == "result = some_function(\n    argument_number_one, argument_number_two, argument_number_three, argument_number_four, argument_five\n)\n"
     assert format_code(longer_call, line_length=200) == longer_call
     long_case = "case def rebuild:\n    case(example, ()) = example\n    case(example, xs if len(xs) > 1 and all(isinstance(x, int) for x in xs) and is_sorted_list(xs)) = rebuild(example, ())\n"
-    assert format_code(long_case) == "case def rebuild:\n    case(example, ()) = example\n    case(\n        example, xs if len(xs) > 1 and all(isinstance(x, int) for x in xs) and is_sorted_list(xs)\n    ) = rebuild(example, ())\n"
+    assert format_code(long_case) == "case def rebuild:\n    case(example, ()) = example\n    case(\n        example,\n        xs if len(xs) > 1 and all(isinstance(x, int) for x in xs) and is_sorted_list(xs)\n    ) = rebuild(example, ())\n"
     assert_raises(-> format_code(long_call, line_length=0), CoconutException)
     # lines from a # fmt: off comment to a # fmt: on comment (or the end), and statements with # fmt: skip, are left as they are
     for code, formatted in (

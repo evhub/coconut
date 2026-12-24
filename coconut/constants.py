@@ -1281,7 +1281,7 @@ min_stack_size_kbs = 160
 base_default_jobs = "sys" if not PY26 and not WASM else 0
 
 # the formatter splits lines that are this many characters or longer, unless set with --line-length or [tool.coconut]
-default_format_line_length = 120
+default_format_line_length = 90
 
 high_proc_prio = True
 

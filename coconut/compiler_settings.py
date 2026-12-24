@@ -29,6 +29,7 @@ from coconut.util import (
     pickleable_obj,
     checksum,
     assert_remove_prefix,
+    get_target_info,
 )
 from coconut.constants import (
     specific_targets,
@@ -126,7 +127,8 @@ class CompilerSettings(pickleable_obj):
         self.line_numbers = line_numbers
         self.keep_lines = keep_lines
         self.no_tco = no_tco
-        self.no_wrap = no_wrap
+        # (on 3.14+, Python's own annotations are lazy, so everything else that has types, like the fields of data types, is too)
+        self.no_wrap = no_wrap and get_target_info(target) < (3, 14)
         self.pure = pure
         if infer_variance is not None:
             logger.warn("coconut.api.setup(infer_variance=...) is deprecated; use use_mypy_types=... instead")

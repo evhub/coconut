@@ -243,7 +243,7 @@ dest                destination directory for compiled files (defaults to
                       error if anything would
 --line-length N       with --format or --format-check, split lines that are N characters or longer
                       (default: the line-length in the [tool.coconut] table of the project's
-                      pyproject.toml, or else 120)
+                      pyproject.toml, or else 90)
 --ai-docs             print a condensed guide to writing idiomatic Coconut (intended for AI coding
                       assistants)
 --style name          set Pygments syntax highlighting style (or 'list' to list styles) (defaults
@@ -903,7 +903,7 @@ Passing `--format` when compiling formats the Coconut files in place before comp
 
 To just format files, run `python -m coconut.formatter <files or folders>`, which formats any number of files and folders in place, without writing any compiled Python. Add `--check` to only show what it would change, as a diff, exiting with an error if it would change anything. To use the formatter from an editor, pass `-` instead of files: `python -m coconut.formatter -` formats the code on standard input and writes it to standard output (writing nothing there if the code doesn't compile), and `--stdin-filename <path>` says which file the code is from, so that the project configuration for that file applies.
 
-The formatter splits lines that are 120 characters or longer, so that every line it can split is shorter than that. To use a different line length, set `line-length` in your project's [`[tool.coconut]` configuration](#project-configuration) (e.g. `line-length = 88` for Black's), which `coconut --format`, `python -m coconut.formatter`, the pre-commit hooks below, and the [language server](#language-server) all use, or pass `--line-length N` to `coconut --format` or `python -m coconut.formatter` (or add `args: [--line-length=N]` to a pre-commit hook).
+The formatter splits lines that are 90 characters or longer, so that every line it can split is shorter than that. To use a different line length, set `line-length` in your project's [`[tool.coconut]` configuration](#project-configuration) (e.g. `line-length = 88` for Black's), which `coconut --format`, `python -m coconut.formatter`, the pre-commit hooks below, and the [language server](#language-server) all use, or pass `--line-length N` to `coconut --format` or `python -m coconut.formatter` (or add `args: [--line-length=N]` to a pre-commit hook).
 
 To format your Coconut files with [pre-commit](https://pre-commit.com/), add this to your `.pre-commit-config.yaml` (with `rev` set to a release of Coconut newer than v3.3.1, which `pre-commit autoupdate` can do for you), or use the `coconut-format-check` hook (`python -m coconut.formatter --check`) instead to have pre-commit only show what needs formatting:
 ```yaml
@@ -929,10 +929,14 @@ Other than replacing deprecated syntax (see below), the formatter only changes w
   )
   ```
   (except for pipelines that use pattern matching, which shows the line it's on in its errors, so that splitting it would change those); and
-- lines that are 120 characters or longer (or as long as the [configured](#formatting) line length, not counting a comment at the end) are split the way Black splits them: what's inside a pair of brackets goes on its own lines (all on one line if it fits, or else with each item on its own line and a trailing comma; for a function definition, or a case of a [`case def`](#case-functions), those are its parameters, unless the value after them is longer), and the value of an assignment, `return`, `yield`, or `assert` and the condition of an `if`, `elif`, `while`, or `for` get parentheses around them if that's needed to split them (each split at its loosest operators if it doesn't fit on one line), as in:
+- lines that are 90 characters or longer (or as long as the [configured](#formatting) line length, not counting a comment at the end) are split the way Black splits them: what's inside a pair of brackets goes on its own lines (all on one line if it fits, or else with each item on its own line and a trailing comma; for a function definition, a `case` or `type` line of a [`case def`](#case-functions), or a [`data`](#data) type, those are its parameters, which, unlike in Black, always each go on their own line, unless the value after them is longer, with a trailing comma unless they end with a guard), and the value of an assignment, `return`, `yield`, or `assert`, an expression on its own (like the last one in an [assignment function](#assignment-functions)), and the condition of an `if`, `elif`, `while`, or `for` get parentheses around them if that's needed to split them (each split at its loosest operators if it doesn't fit on one line), as in:
   ```coconut
   def process(
-      first_argument, second_argument, third_argument, fourth_argument, fifth_argument, sixth_argument, seventh_arg
+      first_argument,
+      second_argument,
+      third_argument,
+      fourth_argument,
+      fifth_argument,
   ):
       if (
           first_argument in some_collection
@@ -949,7 +953,7 @@ Other than replacing deprecated syntax (see below), the formatter only changes w
   ```
   (only for lines that are a whole statement, or that are inside brackets and have no unclosed brackets, and, as with pipelines, not for lines that use pattern matching, other than the cases of a `case def`, whose errors show the `case def` line).
 
-The formatter doesn't otherwise wrap or join lines (and it can't split lines that have no brackets or operators to split them at), and it leaves the contents of strings, comments (after the space after the `#`), and [passthroughs](#code-passthrough) alone. Since whitespace can matter in Coconut, before writing anything, the formatter checks that the formatted code compiles to the same Python as the original (with the same strings and comments). If changing the spacing of a line would change what the code does, it leaves that line as it was and warns about it. Files that don't compile can't be formatted.
+When the parameters of a definition are already on lines of their own (rather than on the same line as either bracket), each one gets its own line and a trailing comma too, however long those lines are. The formatter doesn't otherwise wrap or join lines (and it can't split lines that have no brackets or operators to split them at), and it leaves the contents of strings, comments (after the space after the `#`), and [passthroughs](#code-passthrough) alone. Since whitespace can matter in Coconut, before writing anything, the formatter checks that the formatted code compiles to the same Python as the original (with the same strings and comments). If changing the spacing of a line would change what the code does, it leaves that line as it was and warns about it. Files that don't compile can't be formatted.
 
 The formatter also replaces deprecated syntax that has a direct replacement: `f{}` becomes `fs{}`, `...=x` becomes `x=`, equality patterns like `=x` become `==x`, `<=` and `:` for [type parameter](#type-parameter-syntax) bounds become `<:` (`:` stays for constraints), `case x:` blocks with `match` clauses become `match x:` blocks with `case` clauses, the cases of [`match` expressions](#match-expressions) [written with `:`](#old-match-expression-syntax-deprecated) become `case <pattern> = <result>` (and their `else`, a final `case _ = <result>`), and [`case data`](#case-data-deprecated) blocks become [`union`](#union)s (with `data` rather than `case` before each variant, and the other statements in a `with:` block at the end, keeping comments and decorators with what they're on). It only makes each replacement if the result compiles to the same Python as before (apart from messages that show the changed line).
 
@@ -6910,7 +6914,7 @@ for warning in warnings:
 
 **coconut.api.format_code**(_code_, _line\_length_=`None`, _line\_ranges_=`None`)
 
-Returns _code_ [formatted](#formatting) as `coconut --format` would format it, splitting lines that are _line\_length_ characters or longer (`120` if it's `None`, regardless of any [project configuration](#project-configuration)), and raising a `CoconutSyntaxError` if _code_ doesn't compile. For example:
+Returns _code_ [formatted](#formatting) as `coconut --format` would format it, splitting lines that are _line\_length_ characters or longer (`90` if it's `None`, regardless of any [project configuration](#project-configuration)), and raising a `CoconutSyntaxError` if _code_ doesn't compile. For example:
 ```coconut_python
 from coconut.api import format_code
 assert format_code("xs|>map$(x=>x+1)") == "xs |> map$(x => x + 1)\n"

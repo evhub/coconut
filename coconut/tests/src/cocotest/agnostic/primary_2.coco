@@ -1297,6 +1297,27 @@ module_default = 7
 data module_data_default(x, module_default=module_default)
 
 
+def trailing_comma_params_test() -> bool:
+    """Test that parameters can end in a comma after *args and **kwargs, which Python only allows on 3.6+."""
+    def args_fn(x, *args,) = (x, args)
+    def kwargs_fn(
+        x,
+        *args,
+        **kwargs,
+    ):
+        return (x, args, kwargs)
+    def typed_fn(
+        x: int,
+        *args: int,  # comment
+        **kwargs: int,  # comment
+    ) -> int = x + sum(args) + sum(kwargs.values())
+    assert args_fn(1, 2) == (1, (2,))
+    assert kwargs_fn(1, 2, y=3,) == (1, (2,), {"y": 3})
+    assert typed_fn(1, 2, y=3) == 6
+    assert ((x, **kwargs,) => (x, kwargs))(1, y=2) == (1, {"y": 2})
+    assert (def (x, *args,) => (x, args))(1, 2) == (1, (2,))
+    return True
+
 def bracketed_ops_test() -> bool:
     """Tests that backtick calls and :: can be used inside of brackets in operator sections, slices, and backticks."""
     def add(x: int, y: int) -> int = x + y
@@ -4829,5 +4850,6 @@ line""", g=-1 if x) = (a, b, c, d, e, f, g)
     assert typed_match_expr_test()
     assert data_base_ops_test()
     assert bracketed_ops_test()
+    assert trailing_comma_params_test()
 
     return True
