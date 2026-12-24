@@ -1270,6 +1270,9 @@ class Command(object):
         """Start running the Runner. When the interpreter's prompt can come up while the compiler and the Runner are
         still being set up (see can_set_up_in_background), they're set up in the background, and whatever needs them
         waits for them (see finish_background_setup)."""
+        # (as in Python's interpreter, the current directory comes before what's installed)
+        if os.getcwd() not in sys.path:
+            sys.path.insert(0, os.getcwd())
         if self.background_setup is None and self.can_set_up_in_background():
             self.set_sys_vars()
             # (prompt_toolkit is loaded first, so that bringing up the prompt doesn't have to share the CPU with setting up)

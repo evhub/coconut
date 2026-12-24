@@ -648,7 +648,8 @@ class DebugImporter(object):
                 spec = None if find_spec is None else find_spec(fullname, path, target)
                 if spec is not None:
                     from importlib.machinery import SourceFileLoader
-                    if type(spec.loader) is SourceFileLoader:
+                    from coconut.api import CoconutLoader
+                    if type(spec.loader) in (SourceFileLoader, CoconutLoader):
                         mapped = load_mapped_code(spec.loader.path)
                         if mapped is not None:
                             spec.loader = make_mapped_loader(spec.loader, mapped)
@@ -709,10 +710,8 @@ class MappedModuleLoader(object):
 
 
 def make_mapped_loader(loader, mapped):
-    """Make a loader that's the same as the given SourceFileLoader, but runs the given mapped code."""
-    from importlib.machinery import SourceFileLoader
-
-    class MappedSourceFileLoader(SourceFileLoader, object):
+    """Make a loader that's the same as the given SourceFileLoader (or CoconutLoader), but runs the given mapped code."""
+    class MappedSourceFileLoader(type(loader)):
         """Runs a module compiled from Coconut with code objects that refer to its Coconut source."""
 
         def exec_module(self, module):

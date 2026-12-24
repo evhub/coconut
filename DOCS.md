@@ -6968,7 +6968,9 @@ Recommended usage is as a debugging tool, where the code `from coconut import em
 
 Automatic compilation lets you simply import Coconut files directly without having to go through a compilation step first. Automatic compilation can be enabled either by importing [`coconut.api`](#coconut-api) before you import anything else, or by running `coconut --site-install`.
 
-Once automatic compilation is enabled, Coconut will check each of your imports to see if you are attempting to import a `.coco` file and, if so, automatically compile it for you. Note that, for Coconut to know what file you are trying to import, it will need to be accessible via `sys.path`, just like a normal import. If the file doesn't compile, importing it raises a `SyntaxError` that says where in the Coconut source the error is, just like importing a Python file with a syntax error in it.
+Once automatic compilation is enabled, Coconut will check each of your imports to see if you are attempting to import a `.coco` file and, if so, automatically compile it for you. Note that, for Coconut to know what file you are trying to import, it will need to be accessible via `sys.path`, just like a normal import (and, just like a normal import, whichever comes first on `sys.path` is what gets imported, whether it's a Coconut or a Python module). If the file doesn't compile, importing it raises a `SyntaxError` that says where in the Coconut source the error is, just like importing a Python file with a syntax error in it.
+
+The modules of a package can be any mix of Coconut and Python files, which can import each other and use the package's data files as usual.
 
 If automatic compilation is enabled whenever Python starts (by running `coconut --site-install`), it also applies to `python -m`, such that `python -m my_package.my_module` will compile and run `my_package/my_module.coco`, along with anything it imports from `my_package` (including through relative imports). That makes it the recommended way to [run Coconut modules](#running-modules).
 

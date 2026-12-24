@@ -8810,6 +8810,89 @@ except SyntaxError as err:
             assert "unrecognized arguments: --not-an-arg" in stderr, stderr
             assert "expected" not in stderr, stderr
 
+    def test_import_hook_python_modules(self):
+        # the Python modules and data files in a package have to work when its Coconut modules are compiled to __coconut_cache__
+        with using_temp_files({
+            "mixed_pkg/__init__.coco": "from .plain import plus_one\nx = 1 |> plus_one\n",
+            "mixed_pkg/helper.coco": "def helper(x) = x |> (.*2)\n",
+            "mixed_pkg/plain.py": "from .helper import helper\nfrom . import helper as helper_mod\ndef plus_one(x): return x + 1\n",
+            "mixed_pkg/data.txt": "data\n",
+            "mixed_pkg/python_only/__init__.py": "",
+            "mixed_pkg/python_only/mod.py": "from ..helper import helper\nfrom .inner import y\nz = helper(y)\n",
+            "mixed_pkg/python_only/inner.coco": "y = 5 |> (.+1)\n",
+            "mixed_pkg/namespace/coconut_mod.coco": "a = 1 |> (.+1)\n",
+            "mixed_pkg/namespace/python_mod.py": "b = 3\n",
+            "mixed_pkg/sub/__init__.coco": "from . import python_mod  # NOQA\nfrom .. import plain  # NOQA\n",
+            "mixed_pkg/sub/python_mod.py": "",
+            # (this isn't in the package that gets imported, even though it's first on sys.path)
+            "first/mixed_pkg/shadowed.coco": "x = 1\n",
+            "try_import.py": """
+import os
+import sys
+import pkgutil
+sys.path.insert(0, os.path.join(os.getcwd(), "first"))
+import coconut.api
+import mixed_pkg
+from mixed_pkg import plain
+assert mixed_pkg.x == 2 and plain.helper(2) == 4 and plain.helper_mod is sys.modules["mixed_pkg.helper"]
+package_dir = os.path.join(os.path.realpath(os.getcwd()), "mixed_pkg")
+assert mixed_pkg.__file__ == os.path.join(package_dir, "__init__.py"), mixed_pkg.__file__
+assert os.path.realpath(mixed_pkg.__path__[0]) == package_dir, mixed_pkg.__path__
+import mixed_pkg.python_only.mod
+assert mixed_pkg.python_only.mod.z == 12
+import mixed_pkg.sub
+assert mixed_pkg.sub.python_mod is sys.modules["mixed_pkg.sub.python_mod"] and mixed_pkg.sub.plain is plain
+assert pkgutil.get_data("mixed_pkg", "data.txt").strip() == b"data"
+modules = [name for _, name, _ in pkgutil.walk_packages(mixed_pkg.__path__, "mixed_pkg.") if not name.endswith(".__coconut__")]
+assert sorted(modules) == [
+    "mixed_pkg." + name for name in ("helper", "plain", "python_only", "python_only.inner", "python_only.mod", "sub", "sub.python_mod")
+    if coconut.api.coconut_importer.cache_dir is None or name != "python_only.inner"
+], modules
+try:
+    import mixed_pkg.shadowed
+except ImportError:
+    pass
+else:
+    assert False, mixed_pkg.shadowed
+if sys.version_info >= (3, 3):
+    import mixed_pkg.namespace.coconut_mod, mixed_pkg.namespace.python_mod
+    assert mixed_pkg.namespace.coconut_mod.a == 2 and mixed_pkg.namespace.python_mod.b == 3
+if sys.version_info >= (3, 4):
+    from importlib import reload
+if sys.version_info >= (3, 10):
+    from importlib.resources import files
+    assert files("mixed_pkg").joinpath("data.txt").read_text().strip() == "data"
+for module in plain, mixed_pkg.helper, mixed_pkg.sub, mixed_pkg:
+    reload(module)
+print("<success>")
+""",
+        }) as temp_dir:
+            for _ in range(2):
+                call([sys.executable, "try_import.py"], cwd=temp_dir, assert_output=True)
+
+    if sys.version_info >= (3, 4):
+        def test_import_hook_path_order(self):
+            # as in Python, what comes first on sys.path is what gets imported (the current directory, which isn't on it when running
+            #  a script in another one, comes last)
+            with using_temp_files({
+                "scripts/try_import.py": (
+                    "import coconut.api, sys, os\n"
+                    "sys.modules.pop('sched', None)\n"
+                    "import sched, in_both, only_in_cwd\n"
+                    "assert hasattr(sched, 'scheduler') and in_both.x == 'python' and only_in_cwd.x == 'coconut'\n"
+                    "sys.modules.pop('in_both')\n"
+                    "sys.path.insert(0, os.getcwd())\n"
+                    "import in_both\n"
+                    "assert in_both.x == 'coconut'\n"
+                    "print('<success>')\n"
+                ),
+                "scripts/in_both.py": "x = 'python'\n",
+                "in_both.coco": "x = 'coconut'\n",
+                "only_in_cwd.coco": "x = 'coconut'\n",
+                "sched.coco": "x = 'coconut'\n",
+            }) as temp_dir:
+                call([sys.executable, os.path.join("scripts", "try_import.py")], cwd=temp_dir, assert_output=True)
+
     def test_run_from_another_dir(self):
         # a script should be able to import what's next to it from any directory, as with python
         with using_temp_files({

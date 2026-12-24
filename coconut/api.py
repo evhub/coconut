@@ -252,6 +252,42 @@ use_coconut_tracebacks()
 # -----------------------------------------------------------------------------------------------------------------------
 
 
+registered_iter_modules = False
+
+
+def use_coconut_iter_modules():
+    """Keep pkgutil.iter_modules from taking the __coconut_cache__ directory in a package for a package in it."""
+    global registered_iter_modules
+    if registered_iter_modules:
+        return
+    registered_iter_modules = True
+    from pkgutil import iter_importer_modules
+    from importlib.machinery import FileFinder
+    iter_finder_modules = iter_importer_modules.dispatch(FileFinder)
+
+    @iter_importer_modules.register(FileFinder)
+    def iter_finder_modules_outside_cache(finder, prefix=""):
+        for name, is_package in iter_finder_modules(finder, prefix):
+            if name != prefix + coconut_cache_dir:
+                yield name, is_package
+
+
+def without_cache_dir(path):
+    """Get where something in __coconut_cache__ would be if it weren't in there (as compiled code does for __file__)."""
+    return os.path.sep.join(component for component in path.split(os.path.sep) if component != coconut_cache_dir)
+
+
+if PY34:
+    from importlib.machinery import SourceFileLoader, PathFinder
+
+    class CoconutLoader(SourceFileLoader, object):
+        """Loader for a module that's been compiled to __coconut_cache__."""
+
+        def get_resource_reader(self, module=None):
+            """Get what importlib.resources reads the package's data files with, which are next to its source."""
+            return SourceFileLoader(self.name, without_cache_dir(self.path)).get_resource_reader(self.name)
+
+
 class CoconutImporter(object):
     """Finder and loader for compiling Coconut files at import time."""
     ext = code_exts[0]
@@ -314,25 +350,35 @@ class CoconutImporter(object):
             return destpath
 
     def find_coconut(self, fullname, path=None):
-        """Searches for a Coconut file of the given name and compiles it."""
-        basepaths = list(sys.path) + [""]
-        if fullname.startswith("."):
-            if path is None:
-                # we can't do a relative import if there's no package path
-                return None
-            fullname = fullname[1:]
-            basepaths.insert(0, path)
+        """Searches for a Coconut file of the given name (in the __path__ of the package it's in, if given) and compiles it."""
+        if path is None:
+            basepaths = list(sys.path) + [""]
+            path_tail = os.path.join(*fullname.split("."))
+        else:
+            basepaths = list(path)
+            path_tail = fullname.rpartition(".")[-1]
 
-        path_tail = os.path.join(*fullname.split("."))
-        for path_head in basepaths:
+        for i, path_head in enumerate(basepaths):
             path = os.path.join(path_head, path_tail)
             filepath = path + self.ext
             initpath = os.path.join(path, "__init__" + self.ext)
-            if os.path.exists(filepath):
-                return self.compile(filepath, package=False)
-            if os.path.exists(initpath):
-                return self.compile(path, package=True)
+            is_package = os.path.exists(initpath)
+            if is_package or os.path.exists(filepath):
+                # (as in Python, whatever comes first is what gets imported, whether it's Coconut or Python)
+                if i > 0 and self.is_python_module(fullname, basepaths[:i]):
+                    return None
+                return self.compile(path if is_package else filepath, package=is_package)
         return None
+
+    @staticmethod
+    def is_python_module(fullname, basepaths):
+        """Determine if Python would find a module (other than a namespace package) of the given name in the given directories."""
+        if not PY34:
+            return False
+        if fullname in sys.builtin_module_names:
+            return True
+        spec = PathFinder.find_spec(fullname, basepaths)
+        return spec is not None and spec.loader is not None
 
     def find_module(self, fullname, path=None):
         """Get a loader for a Coconut module if it exists."""
@@ -341,8 +387,7 @@ class CoconutImporter(object):
         if destpath is None or not self.cache_dir:
             return None
         else:
-            from importlib.machinery import SourceFileLoader
-            return SourceFileLoader(fullname, destpath)
+            return CoconutLoader(fullname, destpath)
 
     def get_spec(self, fullname, path=None):
         """Compile a Coconut module and get a modulespec for it if it exists."""
@@ -351,7 +396,12 @@ class CoconutImporter(object):
             return None
         else:
             from importlib.util import spec_from_loader
-            return spec_from_loader(fullname, loader)
+            spec = spec_from_loader(fullname, loader)
+            if spec.submodule_search_locations is not None:
+                # (where the package's Python modules, and Python packages in it, are)
+                spec.submodule_search_locations.insert(0, without_cache_dir(os.path.dirname(loader.path)))
+                use_coconut_iter_modules()
+            return spec
 
     def find_spec(self, fullname, path=None, target=None):
         """Get a modulespec for a Coconut module if it exists."""
