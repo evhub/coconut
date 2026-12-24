@@ -2395,11 +2395,13 @@ match <value>:
     case <pattern> [if <cond>] =
         <stmts>
         <expr>
+    case <pattern> [if <cond>] = <expr> where:
+        <body>
     ...
 [where:
     <body>]
 ```
-where `<pattern>` is any [`match` pattern](#match), `<value>` is the item to match against, `<cond>` is an optional additional check, `<expr>` is the result of the `match` expression if that case is the first to match, and `<body>` defines variables for the `match` expression to use. As with [assignment functions](#assignment-functions), a case's result comes after an `=`, and each case can also have a block body that executes `<stmts>` and then ends in its result `<expr>`. A final `case _ = <expr>` gives the result when no other case matches, and a final case that just binds a name, such as `case other = <expr>`, does the same after binding that name to `<value>`. If there's no such case and no case matches, a [`MatchError`](#matcherror) is raised.
+where `<pattern>` is any [`match` pattern](#match), `<value>` is the item to match against, `<cond>` is an optional additional check, `<expr>` is the result of the `match` expression if that case is the first to match, and `<body>` defines variables for the case's `<expr>`, or for the whole `match` expression, to use. As with [assignment functions](#assignment-functions), a case's result comes after an `=`, and each case can also have a block body that executes `<stmts>` and then ends in its result `<expr>`. A final `case _ = <expr>` gives the result when no other case matches, and a final case that just binds a name, such as `case other = <expr>`, does the same after binding that name to `<value>`. If there's no such case and no case matches, a [`MatchError`](#matcherror) is raised.
 
 Since its cases give values rather than run statements, only a `match` expression's cases are written with `=`: the cases of a [`match` statement](#case), whose value isn't used, are still written `case <pattern>:` followed by statements (and `case <pattern> = <expr>` in one is a syntax error).
 
@@ -2420,6 +2422,8 @@ Since its cases give values rather than run statements, only a `match` expressio
 - as the result of a case of another `match` expression (`case <pattern> = match <value>:`), or, as in an assignment function, as the last thing in the block of one, in place of its final `<expr>`. Then, if none of the inner `match` expression's cases match, a `MatchError` is raised, rather than the outer one going on to its next case.
 
 Thus, a `match` expression can't be used inside of a larger expression, in the arguments of a function call, or in a lambda (e.g. `1 + match x:` is a syntax error); assign its result to a variable first instead.
+
+A `where:` after the `<expr>` of a case (including one at the end of a block body) means the same as [`where`](#where) after the `<expr>` of an [assignment function](#assignment-functions) or of a case of a [`case` function](#case-functions): once that case has matched, `<body>` is executed, where it can use what the pattern bound, and then `<expr>` is evaluated. Any new variables defined in `<body>` are available _only_ in that `<expr>`, not in the case's pattern or guard, in the `<stmts>` before it, or in the other cases, which can use the same names for something else.
 
 A `where:` on a line of its own right after a `match` expression, at the same indentation as the line that its `match` is on (which, for the result of a case, is the line of that case), means the same as [`where`](#where) after any other statement: `<body>` is executed first, before `<value>` is evaluated, and any new variables defined in it are available _only_ in the `match` expression, including in its patterns, guards, and results. If a case's pattern binds the same name as `<body>` does, the name refers to what the pattern bound in that case, and to the variable from `<body>` in the others.
 
@@ -2465,6 +2469,12 @@ where:
     rate = 2
     near, far = 5, 10
 
+def spread(xs) = match xs:
+    case [] = 0
+    case [*_] = sum(abs(x - mean) for x in xs) / len(xs) where:
+        mean = sum(xs) / len(xs)
+
+assert spread([1, 2, 6]) == 2
 assert area(Rect(2, 3)) == 6
 assert respond("say hello world") == "hello world"
 assert describe(123) == "a positive number with 3 digits"
@@ -2522,6 +2532,15 @@ def shipping(weight, dest):
                 case _:
                     return weight * rate + far
     raise MatchError(dest)
+
+def spread(xs):
+    match xs:
+        case []:
+            return 0
+        case [*_]:
+            mean = sum(xs) / len(xs)
+            return sum(abs(x - mean) for x in xs) / len(xs)
+    raise MatchError(xs)
 ```
 
 #### Old `match` expression syntax (deprecated)
@@ -3022,10 +3041,12 @@ such that the last statement in the block must be an expression, which is assign
 
 The variables defined in `<body>` are the ones that its own statements assign to, import, or define, other than any that it declares `global` or `nonlocal`. As usual in Python, the parameters and local variables of functions defined in `<body>` are separate variables, even if they have the same names. Since the variables of `<body>` are new variables, they never change ones with the same names outside of the `where` statement. If `<stmt>` is an assignment to such a name, it assigns to the variable outside, though it uses the one from `<body>` everywhere else, so `x = x + 1 where:` with `x = 2` as its `<body>` sets `x` to `3`.
 
-The `where:` for a [`match` expression](#match-expressions) goes on a line of its own after the `match` block instead, at the same indentation as the statement:
+The `where:` for a [`match` expression](#match-expressions) goes on a line of its own after the `match` block instead, at the same indentation as the statement, while one for just one of its cases goes after the case's result:
 ```coconut
 <var> = match <value>:
     case <pattern> = <expr>
+    case <pattern> = <expr> where:
+        <body>
     ...
 where:
     <body>

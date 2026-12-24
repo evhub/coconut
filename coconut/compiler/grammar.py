@@ -3584,6 +3584,8 @@ class Grammar(object):
         #     case <pattern> [if <cond>] =
         #         <stmts>
         #         <result expr>
+        #     case <pattern> [if <cond>] = <result expr> where:
+        #         <stmts>
         # [where:
         #     <stmts>]
         # (only allowed as <lhs>[: <type>] = match ..., return match ..., def f(...) = match ..., the end of the block of
@@ -3593,6 +3595,10 @@ class Grammar(object):
         # (the deprecated 'case <pattern> [if <cond>]: <result>' and 'else: <result>', with either
         #  kind of body, still work, and store where their ':' and 'else' are for the warnings about them)
         match_expr_result = testlist_star_expr + newline
+        # (this has the location of the result, whose code goes after that of the where block)
+        match_expr_result_where = Forward()
+        match_expr_result_where_ref = where_suite
+        match_expr_where_result = labeled_group(stores_loc_item + testlist_star_expr + match_expr_result_where, "where")
         match_expr_tokens = Forward()
         # (the location is that of what comes after the 'match')
         nested_match_expr = labeled_group(stores_loc_item + match_expr_tokens, "match")
@@ -3619,6 +3625,7 @@ class Grammar(object):
                 - (
                     FollowedBy(final_match_expr_shape) + nested_match_expr
                     | match_expr_result
+                    | match_expr_where_result
                     | attach(stmt, match_expr_stmt_handle, ignore_arguments=True)
                 )
                 - dedent.suppress(),
@@ -3626,6 +3633,7 @@ class Grammar(object):
             )
             | labeled_group(nested_match_expr, "expr")
             | labeled_group(match_expr_result, "expr")
+            | labeled_group(match_expr_where_result, "expr")
             | attach(simple_stmt, match_expr_stmt_handle, ignore_arguments=True)
         )
         match_expr_case = Group(

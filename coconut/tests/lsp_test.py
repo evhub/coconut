@@ -804,6 +804,19 @@ def «matching»(«value»):
         case _ = ‹fallback›
     where:
         «fallback» = 0
+def «case_where»(«value:case_where.value») =
+    match ‹value:case_where.value›:
+        case («w1», «w2») = ‹w1› + ‹w3› where:
+            «w3» = ‹w2› + ‹_w5›(1)
+            def «_w5»(«w4») = ‹w4›
+        case «w6» = match ‹w6›:
+            case 1 = ‹w7› where: «w7» = ‹w6› + ‹w8›
+            case _ =
+                «w9» = 1
+                ‹w9› + ‹w7:w7b› where:
+                    «w7:w7b» = ‹w8›
+        where:
+            «w8» = 1
 
 print(value matches («q1», ==‹q1›) for «value:genexp.value» in [(1, 1)])
 print([‹elem› + ‹inner:comp.inner› for «elem» in range(3) if ‹elem› for «inner:comp.inner» in range(‹elem›)])

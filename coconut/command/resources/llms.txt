@@ -336,6 +336,8 @@ reply: str = match "say hi".split():         # match expressions: the first matc
     case ["say", *words] =                   # a case's body can be a block ending in its value
         text = " ".join(words)
         text + "!"
+    case ["add", *nums] = f"total: {total}" where:  # or have a where: block, for just that case, after its value
+        total = nums |> map$(int) |> sum
     case _ = "unknown"                       # with no catch-all case, no match raises MatchError
 assert reply == "hi!"
 

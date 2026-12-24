@@ -1592,6 +1592,12 @@ class Compiler(Grammar, CompilerSettings):
             cls.method("match_expr_where_manage"),
             include_in_packrat_context=False,
         )
+        cls.match_expr_result_where <<= handle_and_manage(
+            cls.match_expr_result_where_ref,
+            cls.method("match_expr_where_handle"),
+            cls.method("match_expr_where_manage"),
+            include_in_packrat_context=False,
+        )
 
         # the warnings for a statement are only shown once it's been evaluated without errors
         cls.stmt <<= final(cls.stmt_ref, manager=cls.method("stmt_warnings_manage"))
@@ -17525,7 +17531,8 @@ if not TYPE_CHECKING:
 
     def split_match_expr_body(self, original, body, set_result, where_names):
         """Split the body of a match expression case into (stmts, result expr, newline), or, if its result is another match
-        expression, (stmts and all the code for that, None, None). See match_expr_handle for set_result and where_names."""
+        expression or has a where block, (stmts and all the code for that, None, None). See match_expr_handle for set_result and
+        where_names."""
         if "block" in body:
             stmts = "".join(body[0])
             result_toks = body[1:]
@@ -17534,11 +17541,26 @@ if not TYPE_CHECKING:
             result_toks = body
         else:
             raise CoconutInternalException("invalid match expression body tokens", body)
-        if len(result_toks) == 1:
-            nested_loc, nested_toks = result_toks[0][0], result_toks[0][1:]
-            return stmts + self.match_expr_handle(original, int(nested_loc), set_result, nested_toks, where_names), None, None
-        result, end = result_toks
-        return stmts, result, end
+        if len(result_toks) == 2:
+            result, end = result_toks
+            return stmts, result, end
+        result_toks, = result_toks
+        result_loc = int(result_toks[0])
+        if "match" in result_toks:
+            result_code = self.match_expr_handle(original, result_loc, set_result, result_toks[1:], where_names)
+        elif "where" in result_toks:
+            _, result, block_names, block = result_toks
+            result_code = self.add_where_block_for(original, result_loc, block_names.split(), block, self.set_match_expr_result(set_result, result))
+        else:
+            raise CoconutInternalException("invalid match expression result tokens", result_toks)
+        return stmts + result_code, None, None
+
+    def set_match_expr_result(self, set_result, result):
+        """Get the code that does set_result (see match_expr_handle) on the given result of a case."""
+        # handle return *a, b the same way normal returns do
+        if set_result == "return ":
+            result = self.new_testlist_star_expr_handle([result])
+        return set_result + result
 
     # (the ':' of a deprecated 'else:' in a match expression, after the 'else')
     match_expr_else_colon_regex = lazy_compile_regex(r"else[ \t]*:")
@@ -17597,16 +17619,18 @@ if not TYPE_CHECKING:
                 default = toks
         return item, cases, default, where
 
-    def nested_match_exprs(self, tokens):
-        """Get the tokens of all the match expressions that are the results of cases in the match expression with the given tokens."""
-        _, cases, default, _ = self.split_match_expr_tokens(tokens)
-        nested = []
+    def match_expr_where_names(self, tokens):
+        """Get the names that all the where blocks for the match expression with the given tokens, or for anything in it, bind."""
+        _, cases, default, where = self.split_match_expr_tokens(tokens)
+        names = set() if where is None else set(where[0].split())
         for _, body in [case[-1] for case in cases] + ([] if default is None else [default]):
             # (see split_match_expr_body)
-            if len(body) == ("block" in body) + 1:
-                nested.append(body[-1][1:])
-                nested += self.nested_match_exprs(nested[-1])
-        return nested
+            result_toks = body[-1]
+            if "match" in result_toks:
+                names |= self.match_expr_where_names(result_toks[1:])
+            elif "where" in result_toks:
+                names.update(result_toks[2].split())
+        return names
 
     def match_expr_handle(self, original, loc, set_result, tokens, outer_where_names=None, first_stmt="", final_stmt="", put_in=None):
         """Compile a match expression into a case block that does set_result (an assignment or a return) on the result of whichever
@@ -17640,11 +17664,10 @@ if not TYPE_CHECKING:
                 return stmts
             # the exhaustiveness check only ever changes a bare assert_never result (by adding a type: ignore comment)
             new_result = result if raw_body is None else raw_body[len(stmts):]
-            # handle return *a, b the same way normal returns do (except around a type: ignore comment)
-            if returns and new_result == result:
-                new_result = self.new_testlist_star_expr_handle([result])
             # (end goes after any type: ignore comment, since end can include comments)
-            return stmts + set_result + new_result + end
+            if new_result != result:
+                return stmts + set_result + new_result + end
+            return stmts + self.set_match_expr_result(set_result, result) + end
 
         cases = [
             list(case[:-1]) + [set_result_in(body)]
@@ -17707,10 +17730,8 @@ if not TYPE_CHECKING:
         final_stmt = ""
         # the left-hand side can assign to a name that a where block also binds (but that only the match expression uses that one
         #  of), so if it uses any of those, it has to come after the match expression
-        all_match_tokens = [match_tokens] + self.nested_match_exprs(match_tokens)
-        where_blocks = [self.split_match_expr_tokens(toks)[-1] for toks in all_match_tokens]
         if (
-            any(where is not None and not names_in_target(self, lhs).isdisjoint(where[0].split()) for where in where_blocks)
+            not names_in_target(self, lhs).isdisjoint(self.match_expr_where_names(match_tokens))
             # (type checkers don't let a member of an enum be assigned in more than one place)
             or enum_class_regex.search(self.enclosing_class_header(original))
             or self.unstar_target(original, loc, lhs)[1] is not None
@@ -19858,6 +19879,10 @@ else:
             if put_in is not None:
                 main_stmt += self.type_ignore_comment()
 
+        return self.add_where_block_for(original, loc, where_assigns, body_stmts, main_stmt, put_in=put_in)
+
+    def add_where_block_for(self, original, loc, where_assigns, body_stmts, main_stmt, put_in=None):
+        """Put body_stmts, the statements of a where block, before main_stmt, the statement at loc that it's for (see add_where_block)."""
         where_init = "".join(body_stmts)
         # the main statement goes after the where block, but still needs the line number of its own line
         #  (unless it already has one, as with the result of a block where statement),

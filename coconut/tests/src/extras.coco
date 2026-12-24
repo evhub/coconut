@@ -1781,23 +1781,39 @@ duplicate data field 'x' (line 1)
         "def f(x):\n    return match x:\n        case 0 = y\n    where:\n        y = 1",
         "case def f:\n    case(x) =\n        match x:\n            case 0 = y\n        where:\n            y = 1",
         "def f(x) = match x:\n    case 0 = match x:\n        case 0 = y\n    where:\n        y = 1",
+        # (or at the end of the line with the result of a case, for just that case)
+        "def f(x) = match x:\n    case 0 = y where:\n        y = 1",
+        "def f(x) = match x:\n    case 0 = y where: y = 1",
+        "def f(x) =\n    match x:\n        case 0 =\n            z = 1\n            y where :  # comment\n\n                # comment\n                y = z\n        case _ = 2",
+        "case def f:\n    case(x) = match x:\n        case 0 = match x:\n            case 0 = y where:\n                y = 1\n        case 1 = 2",
     ):
         assert re.search(r"return _coconut_where_y_\d+\b", parse_with_state(where_code)), where_code
     assert re.search(r"^ *z = _coconut_where_y_\d+\b", parse_with_state("z = match 0:\n    case 0 = y\n\nwhere:\n    y = 1"), re.M)
-    match_where_err = "the 'where:' of a match expression goes after its 'match' block, at the same indentation as the line with its 'match'"
+    match_where_err = (
+        "the 'where:' of a match expression goes after its 'match' block, at the same indentation as the line with its 'match'"
+        + " (and one for just one of its cases goes at the end of the line with the case's result, as in 'case 1 = y where:')"
+    )
     for where_code, where_ln in (
         ("def f(x) = match x:\n    case 0 = y\n    where:\n        y = 1", 3),
         ("class A:\n    def f(self, x) = match x:\n        case 0 = y\n        where:  # comment\n            y = 1\n    z = 1", 4),
         ("def f(x) =\n    z = x\n    match z:\n        case 0 = y\nwhere:\n    y = 1", 5),
     ):
         assert_raises(-> parse_with_state(where_code), CoconutParseError, err_has=f"{match_where_err} (line {where_ln})")
-    # (and a case can't have its own)
-    case_where_err = (
-        "a match expression's case can't have a 'where:' of its own (put its statements before the result, in an indented block after the case's '=',"
-        + " or use a 'where:' for the whole match expression, which goes after its 'match' block, at the same indentation as the line with its 'match')"
-    )
-    assert_raises(-> parse_with_state("x = match z:\n    case 0 = y where:\n        y = 1"), CoconutParseError, err_has=case_where_err + " (line 2)")
-    assert_raises(-> parse_with_state("x = match z:\n    case 0 =\n        y where:\n            y = 1"), CoconutSyntaxError, err_has=case_where_err + " (line 3)")
+    # (and what goes before the where of a case still has to be its result)
+    for case_where_code, case_where_err in (
+        ("x = match z:\n    case 0 = return y where:\n        y = 1", "the result of a match expression's case doesn't need a 'return' (leave it off) (line 2)"),
+        ("x = match z:\n    case 0 = a = y where:\n        y = 1", "the result of a match expression's case has to be an expression, not an assignment (line 2)"),
+        ("x = match z:\n    case 0 = pass where:\n        y = 1", "the result of a match expression's case has to be an expression, not a 'pass' statement (line 2)"),
+        ("x = match z:\n    case 0 = y where:\n    case 1 = 2", "expected an indented block after 'where' on line 2 (line 3)"),
+        ("x = match z:\n    case 0 = y where\n        y = 1", "'where' needs a ':' and then an indented block of statements after it (line 2)"),
+        ("x = match z:\n    case 0 = y + where:\n        y = 1", "expected an expression after '+' (line 2)"),
+        ("case def f:\n    case(x) = y where:\n    case(x) = 1", "expected an indented block after 'where' on line 2 (line 3)"),
+    ) + tuple(
+        (code, f"'= where:' is only for an assignment (for a function or a case, use an indented block right after the '=', which ends with the result too) (line {code.count(chr(10)) - 1})")
+        for code in ("x = match z:\n    case 0 = where:\n        y = 1\n        y", "def f(x) = where:\n    y = 1\n    y", "case def f:\n    case(x) = where:\n        y = 1\n        y")
+    ):
+        assert_raises(-> parse_with_state(case_where_code), CoconutParseError, err_has=case_where_err)
+    assert_raises(-> parse_with_state("x = match z:\n    case 0 =\n        a = y where:\n            y = 1"), CoconutSyntaxError, err_has="the last line of a match expression's case has to be an expression, not an assignment (line 3)")
     for where_code, where_ln in (
         ("match x:\n    case 0:\n        y\nwhere:\n    y = 1", 4),
         ("def f(x) =\n    if x:\n        y = 1\n    y\nwhere:\n    y = 1", 5),
@@ -2484,7 +2500,7 @@ def test_other_language_errors() -> bool:
         ("y = x match:\n    case 1 = 2", 1, 4),
         ("def f(x) = 1 if x > 0", 1, 13),
         ("def f(x) = match x:\n    case 1 =\n        y = a", 3, 8),
-        ("def f(x) = match x:\n    case 1 = a where:\n        a = 1", 2, 15),
+        ("def f(x) = match x:\n    case 1 = a = 1 where:\n        a = 1", 2, 13),
         ("x = list(a) + (y where: y = 2)", 1, 17),
         ("def f(x) =\n    y = 1\n\n\nz = 2", 2, 9),
         ("match x:\n    case n when n > 0: pass", 2, 11),
@@ -6356,6 +6372,12 @@ def f(v):
         ("_coconut_case_match_to_1", "3"),
         ("_coconut_match_result_0", "10"), ("y[a]", "2"), ("z", "13"),
     ], match_expr_line_numbers
+    # (where a case can also have one of its own)
+    case_where_line_numbers_out = parse("def f(b) = match b:\n    case 0 =\n        c = 2\n        a + c where:\n            a = 1\n            a += 1\n    case _ = a where: a = 3\nz = 1\n", "lenient")
+    case_where_line_numbers = re.findall(r"^ *(c =|_coconut_where_a_[01] \+?=|return|z =) .*  #(\d+) \(line in Coconut source\)$", case_where_line_numbers_out, re.M)
+    assert case_where_line_numbers == [
+        ("c =", "3"), ("_coconut_where_a_0 =", "5"), ("_coconut_where_a_0 +=", "6"), ("return", "4"), ("_coconut_where_a_1 =", "7"), ("return", "7"), ("z =", "8"),
+    ], case_where_line_numbers
     # and each case of a case def, as well as the code around them
     case_def_line_numbers_out = parse("case def g:\n    case(0) = 1\n\n    case(_) = 2\nw = [\n    1]\n", "lenient")
     assert "if not _coconut_match_check_0:  #4 (line in Coconut source)" in case_def_line_numbers_out, case_def_line_numbers_out
@@ -12286,6 +12308,9 @@ def test_formatter() -> bool:
         #  (including when it's in a case of another one, and when it has a where block)
         ("x = match y:\n  case 1 = match z:\n    case 2: 3\n    else: 4\n  case 2 =\n    a = 1\n    match z:\n      case 1: a+b\n    where :\n      b=1\nwhere:\n  z=1\n", "x = match y:\n    case 1 = match z:\n        case 2 = 3\n        case _ = 4\n    case 2 =\n        a = 1\n        match z:\n            case 1 = a + b\n        where:\n            b = 1\nwhere:\n    z = 1\n"),
         ("def f(x) =\n    match x:\n        case 1: match y:\n            case 2: z\n    # comment\n    where:\n        y = z = 1\n", "def f(x) =\n    match x:\n        case 1 = match y:\n            case 2 = z\n    # comment\n    where:\n        y = z = 1\n"),
+        ("x = match y:\n  case 1: a+b where :  # c\n    a=1\n    match z:\n      case 1: b=2\n      case 2: b\n  else: a where: a=1\n", "x = match y:\n    case 1 = a + b where:  # c\n        a = 1\n        match z:\n            case 1: b = 2\n            case 2: b\n    case _ = a where: a = 1\n"),
+        #  (which goes with the definition that it's for)
+        ("def f(x) = match x:\n    case 1 = y\n\nwhere:\n    y = 1\nclass A:\n    def g(x) = match x:\n        case 1 = y\n    # c\n    where:\n        y = 1\n    z = 1\n", "def f(x) = match x:\n    case 1 = y\nwhere:\n    y = 1\n\n\nclass A:\n    def g(x) = match x:\n        case 1 = y\n    # c\n    where:\n        y = 1\n\n    z = 1\n"),
         #  (but not in a match statement, where 'case <pattern>: <expr>' is valid Python, even at the end of an assignment
         #  function's block, if it isn't the last thing in it)
         ("match x:\n    case 1: print(1)\n    case _: pass\nelse:\n    pass\n", "match x:\n    case 1: print(1)\n    case _: pass\nelse:\n    pass\n"),
