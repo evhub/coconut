@@ -2009,6 +2009,74 @@ def bracketed_ops_test() -> bool:
     return True
 
 
+# some base classes are only object at runtime (or on some versions of Python)
+MaybeObject: Any = object
+class HasLabel:
+    def label(self) -> str = "base"
+
+def early_super_test() -> bool:
+    """Test super() and __class__ in classes that don't have their names yet, or anymore, or whose names are for something else."""
+    class Outer:
+        class Inner(HasLabel):
+            def __init__(self):
+                super().__init__()
+                self.x = 1
+            def label(self) = "inner of " + super().label()
+            @property
+            def prop(self) = super().label()
+            @classmethod
+            def of_cls(cls) = super().__new__(cls)
+        inner = Inner()
+        labels = inner.label(), inner.prop, isinstance(Inner.of_cls(), Inner)
+    assert Outer.inner.x == 1
+    assert Outer.labels == ("inner of base", "base", True)
+
+    # the decorator makes an instance before there's a Only, and then Only isn't a class
+    @(def (cls) => cls())
+    class Only(HasLabel):
+        def __init__(self):
+            super().__init__()
+            self.first_label = self.label()
+        def label(self) = "only " + super().label()
+    only: Any = Only
+    assert only.first_label == "only base" == only.label()
+
+    def twice_defined() -> HasLabel:
+        class Same(HasLabel):
+            def label(self) = "first " + super().label()
+        First = Same
+        class Same(First):  # type: ignore
+            def label(self) = "second " + super().label()
+        return Same()
+    assert twice_defined().label() == "second first base"
+
+    class Named(HasLabel):
+        def cls_name(self) = __class__.__name__
+        def is_cls(self, cls) = [__class__ is cls for _ in range(1)] == [True]
+        def in_lambda(self) = (def () => super(__class__, self).label())()
+    class SubNamed(Named)
+    assert SubNamed().cls_name() == "Named"
+    assert SubNamed().is_cls(Named) and not SubNamed().is_cls(SubNamed)
+    assert SubNamed().in_lambda() == "base"
+    return True
+
+data FromMaybeObject(x: int) from MaybeObject
+data FromHasLabel(x: int) from HasLabel:
+    def __bool__(self) -> bool = self.x > 0
+data FromBoth(x) from FromHasLabel, MaybeObject
+data GenericFromMaybeObject[T](x: T, *rest: T[]) from HasLabel
+union FromObjectUnion from MaybeObject:
+    data ObjVariant(x)
+    class ObjClassVariant
+
+def object_bases_test() -> bool:
+    assert FromMaybeObject(1) == FromMaybeObject(1) != FromMaybeObject(2)
+    assert FromMaybeObject(0) and FromHasLabel(1) and not FromHasLabel(0)
+    assert FromHasLabel(1).label() == "base" == GenericFromMaybeObject(1, 2).label()
+    assert not FromBoth(-1) and FromBoth(1).label() == "base"
+    assert ObjVariant(1) `isinstance` FromObjectUnion and ObjClassVariant() `isinstance` FromObjectUnion
+    return True
+
 def primary_test_2() -> bool:
     """Basic no-dependency tests (2/2)."""
     recit: int$[] = ([1,2,3] :: recit) |> map$(.+1)
@@ -5552,5 +5620,7 @@ line""", g=-1 if x) = (a, b, c, d, e, f, g)
     assert data_comparisons_test()
     assert shared_laziness_test()
     assert lazy_fmap_and_zip_test()
+    assert early_super_test()
+    assert object_bases_test()
 
     return True

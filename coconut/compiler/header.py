@@ -647,9 +647,10 @@ def process_header_args(which, target, no_tco, strict, no_wrap):
         rstatic=")" if not target.startswith("3") else "",
         all_keys="func_kwargs.keys() | kwargs.keys()" if target_info >= (3,) else "_coconut.set(func_kwargs.keys()) | _coconut.set(kwargs.keys())",
 
-        set_super=(
-            # we have to use _coconut_super even on the universal target, since once we set __class__ it becomes a local variable
-            "super = py_super" if target.startswith("3") else "super = _coconut_super"
+        set_super="super = " + (
+            "py_super" if target.startswith("3")
+            else "_coconut_super" if target.startswith("2")
+            else "py_super if _coconut_sys.version_info >= (3,) else _coconut_super"
         ),
         import_pickle=pycondition(
             (3,),

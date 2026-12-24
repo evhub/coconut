@@ -12214,8 +12214,11 @@ if not TYPE_CHECKING:
     def add_base_classes(self, own_bases, new_bases, is_generic, needs_object=False):
         """Add new_bases, which Coconut gives a class, after own_bases, the base classes that it's written with, but before any
         object at the end of those, since nothing can come after that. is_generic is whether the class has type parameters, and
-        needs_object is whether it has to have Coconut's object as a base class (see root.py for what that's for on Python 2)."""
+        needs_object is whether it has to have Coconut's object as a base class if it isn't written with any (see root.py for
+        what that's for on Python 2)."""
         last_bases = []
+        # (any base class could be object, whatever it's called, which can't be a base class twice)
+        needs_object = needs_object and not own_bases
         if own_bases[-1:] == ["object"]:
             own_bases = own_bases[:-1]
             is_shadowed = self.is_shadowed_in_bases("object")
@@ -12223,8 +12226,6 @@ if not TYPE_CHECKING:
             #  anyway, has to be left out)
             if not is_generic or not self.native_type_params or is_shadowed:
                 last_bases.append("object")
-            # (which can't be a base class twice)
-            needs_object = needs_object and is_shadowed
         if needs_object:
             last_bases.append("_coconut.object")
         return own_bases + new_bases + last_bases
@@ -12610,6 +12611,10 @@ if not TYPE_CHECKING:
                 "if _coconut.namedtuple_fields_use_overrides: "
                 + "(" + ", ".join(getter_names) + ",) = _coconut.data_field_getters(" + str(len(getter_names)) + ")"
             )
+        # (Python 2 calls __bool__ something else, which only Coconut's object knows, and which its base classes might not have; see
+        #  add_base_classes)
+        if own_bases and variant_of is None and not self.target.startswith("3") and is_own("__bool__") and not is_own("__nonzero__"):
+            own_methods.append("def __nonzero__(self): return self.__bool__()")
         # create class
         #  (the generated code before the class body goes with the data line, rather than whatever line comes before it)
         data_ln = lineno(self.get_data_loc(original, loc, decorators), original)
@@ -20988,9 +20993,18 @@ else:
             else:
                 return "_coconut_exec"
         elif not assign and name in super_names and not self.target.startswith("3"):
+            # Python 3 gives any function in a class that uses one of these names the class it's in, even if the class doesn't
+            #  have its name yet or anymore, so only Python 2 looks it up by its name (see _coconut_super in the header)
             if self.in_method:
                 enclosing_cls = cls_context["name_prefix"] + cls_context["name"]
-                return self.add_code_before_marker_with_replacement(name, "__class__ = " + enclosing_cls + "\n", add_spaces=False)
+                if name == "super":
+                    return self.add_code_before_marker_with_replacement(name, "_coconut_get_class = lambda: " + enclosing_cls + "\n", add_spaces=False)
+                # (MyPy doesn't know __class__)
+                return self.add_code_before_marker_with_replacement(
+                    "_coconut_class",
+                    "if TYPE_CHECKING: _coconut_class = {cls}\nelse: _coconut_class = _coconut.get_class(lambda: {name}, lambda: {cls})\n".format(cls=enclosing_cls, name=name),
+                    add_spaces=False,
+                )
             else:
                 return name
         elif not escaped and name.startswith(reserved_prefix) and name not in self.operators:

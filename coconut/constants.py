@@ -782,10 +782,9 @@ coconut_type_syntax_forms = {
     "typing_extensions.Concatenate": "Concatenate",
 }
 
-# names that trigger __class__ to be bound to local vars
+# names that Python 3 gives the class that they're used in, which Python 2 has to be told
 super_names = (
-    # we would include py_super, but it's not helpful, since
-    #  py_super is unsatisfied by a simple local __class__ var
+    # (not py_super, which always has to be given its arguments on Python 2)
     "super",
     "__class__",
 )

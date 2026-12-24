@@ -100,16 +100,30 @@ def _coconut_lazy_get(obj):
     lazy_load = _coconut_type(obj).__dict__.get("_coconut_lazy_load")
     return obj if lazy_load is None else lazy_load(obj)
 @_coconut_wraps(_coconut_py_super)
-def _coconut_super(type=None, object_or_type=None):
+def _coconut_super(type=None, object_or_type=None, _methods=(classmethod, staticmethod, property)):{COMMENT.Python_3s_own_super_knows_what_class_its_used_in_so_only_Python_2_needs_this_and_the_function_that_compiled_code_defines_before_using_super}
     if type is None:
         if object_or_type is not None:
             raise _coconut.TypeError("invalid use of super()")
         frame = _coconut_sys._getframe(1)
-        try:
-            cls = frame.f_locals["__class__"]
-        except _coconut.AttributeError:
-            raise _coconut.RuntimeError("super(): __class__ cell not found"){from_None}
+        get_class = frame.f_locals.get("_coconut_get_class")
+        if get_class is None:
+            raise _coconut.RuntimeError("super(): __class__ cell not found")
         self = frame.f_locals[frame.f_code.co_varnames[0]]
+        classes = []{COMMENT.the_ones_with_this_method_in_them_since_what_the_class_is_called_can_be_something_else_or_not_exist_yet}
+        for cls in _coconut_type(self).__mro__ + (self.__mro__ if _coconut.isinstance(self, _coconut_type) else ()):
+            for func in cls.__dict__.values():
+                if _coconut.isinstance(func, _methods):
+                    func = _coconut.getattr(func, "__func__", None) or func.fget
+                if _coconut.isinstance(func, _coconut.types.FunctionType) and _coconut.getattr(_coconut.getattr(func, "_coconut_tco_func", func), "__code__", None) is frame.f_code:
+                    classes.append(cls)
+        try:
+            cls = get_class()
+        except (_coconut.NameError, _coconut.AttributeError):
+            cls = None
+        if classes and cls not in classes:
+            cls = classes[-1]
+        if cls is None:
+            raise _coconut.RuntimeError("super(): __class__ cell not found")
         return _coconut_py_super(cls, self)
     return _coconut_py_super(type, object_or_type)
 {set_super}
@@ -248,6 +262,10 @@ class _coconut{object}:{COMMENT.EVERYTHING_HERE_MUST_BE_COPIED_TO_STUB_FILE}
     Ellipsis, NotImplemented, NotImplementedError, BaseException, Exception, AttributeError, ImportError, IndexError, KeyError, NameError, TypeError, ValueError, StopIteration, GeneratorExit, RuntimeError, TimeoutError, all, any, bool, bytes, callable, chr, classmethod, complex, dict, dir, enumerate, eval, filter, float, frozenset, getattr, hasattr, hash, id, int, isinstance, issubclass, iter, len, list, locals, globals, map, min, max, next, object, ord, property, range, reversed, set, setattr, slice, sorted, str, sum, super, tuple, vars, zip, repr, ascii, print, bytearray, StopAsyncIteration = Ellipsis, NotImplemented, NotImplementedError, BaseException, Exception, AttributeError, ImportError, IndexError, KeyError, NameError, TypeError, ValueError, StopIteration, GeneratorExit, RuntimeError, TimeoutError, all, any, bool, bytes, callable, chr, classmethod, complex, dict, dir, enumerate, eval, filter, float, frozenset, getattr, hasattr, hash, id, int, isinstance, issubclass, iter, len, list, locals, globals, map, {lstatic}min{rstatic}, {lstatic}max{rstatic}, next, object, ord, property, range, reversed, set, setattr, slice, sorted, str, sum, {lstatic}super{rstatic}, tuple, vars, zip, {lstatic}repr{rstatic}, {lstatic}ascii{rstatic}, {lstatic}print{rstatic}, bytearray, StopAsyncIteration
     str_like_types = str, bytes, bytearray
     at_runtime = True{COMMENT.which_type_checkers_see_as_False}
+    @staticmethod
+    def get_class(get_cell, get_by_name):
+        """Get what __class__ is in a method, which is given both as Python 3 has it and as what the method's class is called, for Python 2."""
+        return (get_cell if _coconut_sys.version_info >= (3,) else get_by_name)()
     class union_base{object}:{COMMENT.base_class_of_the_base_classes_of_all_unions_which_type_checkers_see_as_the_Union_of_their_variants_instead__each_variant_inherits_from_its_unions_base_class_first_and_lists_the_bases_from_the_unions_from_again_after_its_own_bases_and_its_fields_which_puts_those_after_them_in_its_MRO__neither_this_nor_its_methods_have_docstrings_since_inspect_getdoc_and_help_would_show_them_for_unions_and_variants_without_their_own}
         __slots__ = ()
         def __new__(cls, *args, **kwargs):{COMMENT.raises_a_TypeError_for_a_union_itself_whose_variants_are_what_can_be_instantiated_and_otherwise_makes_the_object_with_the_new_after_this_one__for_a_union_variant_whose_init_subclass_below_didnt_give_it_that_new_directly}
