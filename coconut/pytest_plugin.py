@@ -23,8 +23,10 @@ from __future__ import print_function, absolute_import, unicode_literals, divisi
 from coconut.root import *  # NOQA
 
 import os
+import re
 import sys
 import fnmatch
+import textwrap
 from contextlib import contextmanager
 
 import pytest
@@ -32,11 +34,18 @@ import pytest
 from coconut.constants import (
     code_exts,
     coconut_cache_dir,
+    reserved_prefix,
 )
 from coconut.api import (
     CoconutImporter,
     coconut_importer,
     auto_compilation,
+)
+from coconut.tracebacks import (
+    get_coconut_source_line,
+    get_line_number_comment,
+    getline,
+    is_in_coconut_header,
 )
 
 # -----------------------------------------------------------------------------------------------------------------------
@@ -129,6 +138,7 @@ def capturing_stderr():
 
 class CoconutTestFile(pytest.File):
     """A Coconut test file, which collects the in-place compiled Python module."""
+    module = None
 
     def collect(self):
         with capturing_stderr() as compile_errors:
@@ -138,7 +148,17 @@ class CoconutTestFile(pytest.File):
                 compiled_path = None
         if compiled_path is None:
             raise self.CollectError("failed to compile Coconut test file:\n" + compile_errors.getvalue())
-        yield pytest.Module.from_parent(self, path=type(self.path)(compiled_path))
+        # (the tests are directly in this file, so that they have the same ids as they would in a Python file)
+        self.module = pytest.Module.from_parent(self, path=type(self.path)(compiled_path), nodeid=self.nodeid)
+        return self.module.collect()
+
+    def repr_failure(self, excinfo):
+        """Get what to show for an error collecting this file."""
+        if self.module is None:
+            return super(CoconutTestFile, self).repr_failure(excinfo)
+        shown = self.module.repr_failure(excinfo)
+        # (import errors are already formatted)
+        return show_source_in_text(shown) if isinstance(shown, str) else shown
 
 
 def pytest_collect_file(file_path, parent):
@@ -146,6 +166,15 @@ def pytest_collect_file(file_path, parent):
     if is_coconut_test_file(file_path, parent.config):
         return CoconutTestFile.from_parent(parent, path=file_path)
     return None
+
+
+def pytest_itemcollected(item):
+    """Say that the tests in a Coconut test file are in it, rather than in what it was compiled to."""
+    if item.getparent(CoconutTestFile) is not None:
+        path, lineno, domain = item.location
+        source = None if lineno is None else get_coconut_source_line(os.path.join(str(item.config.rootpath), path), lineno + 1)
+        if source is not None:
+            item.location = os.path.relpath(source[0], str(item.config.rootpath)), source[1] - 1, domain
 
 
 def pytest_ignore_collect(collection_path, config):
@@ -157,3 +186,136 @@ def pytest_ignore_collect(collection_path, config):
             if collection_path.with_suffix(ext).exists():
                 return True
     return None
+
+
+@pytest.hookimpl(hookwrapper=True)
+def pytest_runtest_makereport(item, call):
+    """Show failures in terms of the Coconut source."""
+    outcome = yield
+    show_coconut_source(outcome.get_result(), item.config)
+
+
+@pytest.hookimpl(hookwrapper=True)
+def pytest_make_collect_report(collector):
+    """Show errors importing test files in terms of the Coconut source."""
+    outcome = yield
+    show_coconut_source(outcome.get_result(), collector.config)
+
+
+# -----------------------------------------------------------------------------------------------------------------------
+# FAILURES:
+# -----------------------------------------------------------------------------------------------------------------------
+
+# matches an entry of an already formatted pytest traceback in the short style
+text_frame_regex = re.compile(r"^(?P<path>.+):(?P<lineno>\d+): in (?P<name>.+)\n    .+$", re.M)
+# matches a line of the local variables that pytest's --showlocals shows that starts a new variable
+local_var_regex = re.compile(r"(\w+) +=")
+# matches a line with nothing but closing brackets
+closing_line_regex = re.compile(r"\s*[)\]}|]+,?\s*$")
+
+
+def show_coconut_source(report, config):
+    """Change the traceback of the given report to show the Coconut source, rather than what it was compiled to, and to leave
+    out Coconut's own functions (unless there's nothing else in it), except with --full-trace."""
+    # (each is (its traceback, where it was raised, how it's connected to the next one) for an exception)
+    chain = getattr(report.longrepr, "chain", None)
+    if not chain or config.getoption("fulltrace", False):
+        return
+    for traceback, crash, _ in chain:
+        entries = []
+        for entry in traceback.reprentries:
+            loc = getattr(entry, "reprfileloc", None)
+            if loc is None:
+                entries.append((entry, False))
+            else:
+                entries.append((entry, is_in_coconut_header(os.path.abspath(loc.path), loc.lineno)))
+                show_source_in_entry(entry)
+        shown = [entry for entry, in_header in entries if not in_header]
+        if shown:
+            last = entries[-1][0]
+            if shown[-1] is not last:
+                set_error_lines(shown[-1], [line for line in last.lines if line.startswith("E ")])
+                if getattr(shown[-1], "reprfileloc", None) is not None:
+                    shown[-1].reprfileloc.message = last.reprfileloc.message
+            traceback.reprentries = shown
+        if crash is not None:
+            source = get_coconut_source_line(crash.path, crash.lineno)
+            loc = getattr(traceback.reprentries[-1], "reprfileloc", None)
+            if source is not None and source[0]:
+                crash.path, crash.lineno = source[:2]
+            elif loc is not None:
+                crash.path, crash.lineno = os.path.abspath(loc.path), loc.lineno
+
+
+def set_error_lines(entry, error_lines):
+    """Put the given lines, which say what the error was, at the end of an entry of a pytest traceback, lined up with its code."""
+    code_lines = [line for line in entry.lines if not line.startswith("E ")]
+    indent = "   "
+    if entry.style != "short":
+        indent += "".join(re.match(r"\s*", line[4:]).group() for line in code_lines if line.startswith(">"))
+    messages = textwrap.dedent("\n".join(line[1:] for line in error_lines)).split("\n")
+    entry.lines = code_lines + ["E" + indent + line for line in messages if error_lines]
+
+
+def show_source_in_entry(entry):
+    """Change an entry of a pytest traceback to show the Coconut source, if it's in compiled Coconut code."""
+    loc = entry.reprfileloc
+    source = get_coconut_source_line(os.path.abspath(loc.path), loc.lineno)
+    if source is None or not source[0]:
+        return
+    source_path, source_ln, source_line = source
+
+    code_lines = [line for line in entry.lines if not line.startswith("E ")]
+    error_lines = entry.lines[len(code_lines):]
+    if entry.style == "short":
+        entry.lines = ["    " + (source_line or "")]
+    elif code_lines:
+        # (the lines of the function up to the end of the statement with the error, which starts on the line with the '>')
+        lns = [get_line_number_comment(line) for line in code_lines]
+        error_ind = max([i for i, line in enumerate(code_lines) if line.startswith(">")] or [0])
+        first_ln = min([ln for ln in lns if ln is not None] + [source_ln])
+        last_ln = max([ln for ln in lns[error_ind:] if ln is not None] + [source_ln])
+        while closing_line_regex.match(getline(source_path, last_ln + 1)):
+            last_ln += 1
+        shown_lines = textwrap.dedent("".join(getline(source_path, ln) for ln in range(first_ln, last_ln + 1))).splitlines()
+        entry.lines = [
+            (">   " if ln == source_ln else "    ") + line for ln, line in enumerate(shown_lines, first_ln)
+        ]
+    else:
+        entry.lines = []
+    set_error_lines(entry, error_lines)
+
+    # (the variables that Coconut's own code uses aren't shown)
+    if entry.reprfuncargs is not None:
+        entry.reprfuncargs.args = [arg for arg in entry.reprfuncargs.args if not arg[0].startswith(reserved_prefix)]
+    if entry.reprlocals is not None:
+        shown_locals = []
+        is_shown = True
+        for line in entry.reprlocals.lines:
+            local_var = local_var_regex.match(line)
+            if local_var is not None:
+                is_shown = not local_var.group(1).startswith(reserved_prefix)
+            if is_shown:
+                shown_locals.append(line)
+        entry.reprlocals.lines = shown_locals
+
+    loc.path = shown_source_path(source_path, loc.path)
+    loc.lineno = source_ln
+
+
+def shown_source_path(source_path, compiled_path):
+    """Get how to show the given path to Coconut source, given how the path to what it was compiled to is shown."""
+    return source_path if os.path.isabs(compiled_path) else os.path.relpath(source_path)
+
+
+def show_source_in_text(text):
+    """Change an already formatted pytest traceback in the short style to show the Coconut source."""
+    def show_source(match):
+        source = get_coconut_source_line(os.path.abspath(match.group("path")), int(match.group("lineno")))
+        if source is None or not source[0]:
+            return match.group()
+        source_path, source_ln, source_line = source
+        return "{path}:{ln}: in {name}\n    {line}".format(
+            path=shown_source_path(source_path, match.group("path")), ln=source_ln, name=match.group("name"), line=source_line or "",
+        )
+    return text_frame_regex.sub(show_source, text)

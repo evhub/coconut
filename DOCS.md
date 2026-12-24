@@ -1062,7 +1062,7 @@ Coconut includes a [`pytest`](https://docs.pytest.org/) plugin that lets you wri
 ```coconut_python
 pytest_plugins = ["coconut.pytest_plugin"]
 ```
-to your top-level `conftest.py`. With the plugin enabled, `pytest` will collect Coconut test files matching its normal [`python_files`](https://docs.pytest.org/en/stable/reference/reference.html#confval-python_files) patterns (e.g. `test_*.coco` and `*_test.coco`), and any Coconut modules imported during the test session will be compiled automatically. Coconut test files (and any Coconut modules they import) are compiled in-place, such that `pytest` (including its assertion introspection) works on them exactly as it does on Python files. The plugin requires `pytest` 7 or later.
+to your top-level `conftest.py`. With the plugin enabled, `pytest` will collect Coconut test files matching its normal [`python_files`](https://docs.pytest.org/en/stable/reference/reference.html#confval-python_files) patterns (e.g. `test_*.coco` and `*_test.coco`), and any Coconut modules imported during the test session will be compiled automatically. Coconut test files (and any Coconut modules they import) are compiled in-place, such that `pytest` (including its assertion introspection) works on them exactly as it does on Python files, including for running only some of the tests, as in `pytest test_example.coco::test_name`. Failures show the Coconut source and its line numbers rather than the compiled Python, without any of Coconut's own functions, unless you pass `--full-trace` (or `--tb=native`, which shows both). The plugin requires `pytest` 7 or later.
 
 #### `coverage` Support
 

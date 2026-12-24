@@ -7259,22 +7259,55 @@ print("<success>")
             plugin_dir = tempfile.mkdtemp()
             try:
                 with open(os.path.join(plugin_dir, "plugin_helpers.coco"), "w") as helper_file:
-                    helper_file.write("def double(x) = x * 2\n")
+                    helper_file.write(
+                        "def double(x) = x * 2\n"
+                        "def area(shape) = match shape:\n"
+                        "    case (w, h) = w * h\n"
+                        "def total_area(shapes) = (\n"
+                        "    shapes\n"
+                        "    |> map$(area)\n"
+                        "    |> sum\n"
+                        ")\n"
+                    )
                 with open(os.path.join(plugin_dir, "test_plugin_example.coco"), "w") as test_file:
                     test_file.write(
-                        "from plugin_helpers import double\n"
+                        "from plugin_helpers import double, total_area\n"
                         "def test_double():\n"
                         "    assert range(3) |> map$(double) |> list == [0, 2, 4]\n"
                         "def test_fails():\n"
                         "    assert double(2) == 5\n"
+                        "def test_no_match():\n"
+                        "    shapes = [(1, 2), 3]\n"
+                        "    shapes |> total_area |> print\n"
                     )
-                call(
-                    [sys.executable, "-m", "pytest", "-p", "coconut.pytest_plugin", "-p", "no:cacheprovider", plugin_dir],
-                    assert_output=("assert 4 == 5", "1 failed, 1 passed"),
-                    assert_output_only_at_end=False,
-                    check_errors=False,
-                    expect_retcode=1,
-                )
+                with open(os.path.join(plugin_dir, "test_plugin_import.coco"), "w") as test_file:
+                    test_file.write("x = 1\nimport nonexistent_module\n")
+                # (failures show the Coconut source, without any of the code that Coconut generated)
+                for extra_args, expect_retcode, expect_output in (
+                    (["test_plugin_example.coco"], 1, (
+                        "\n    def test_fails():\n>       assert double(2) == 5\nE       ",
+                        "assert 4 == 5\n",
+                        "\ntest_plugin_example.coco:5: AssertionError\n",
+                        "\n        shapes = [(1, 2), 3]\n>       shapes |> total_area |> print\n\ntest_plugin_example.coco:8: \n",
+                        "\nplugin_helpers.coco:7: in total_area\n    |> sum\n",
+                        "\nshape = 3\n\n>   def area(shape) = match shape:\nE   ",
+                        "MatchError: pattern-matching failed for 'def area(shape) = match shape:' in 3\n\nplugin_helpers.coco:2: MatchError\n",
+                        "\nFAILED test_plugin_example.coco::test_fails - ",
+                        "2 failed, 1 passed",
+                    )),
+                    (["test_plugin_example.coco::test_fails", "--tb=line"], 1, ("test_plugin_example.coco:5: ", "1 failed")),
+                    (["test_plugin_import.coco"], 2, ("\ntest_plugin_import.coco:2: in <module>\n    import nonexistent_module\n",)),
+                ):
+                    stdout, stderr, retcode = call_output(
+                        [sys.executable, "-m", "pytest", "-p", "coconut.pytest_plugin", "-p", "no:cacheprovider"] + extra_args,
+                        color=False,
+                        cwd=plugin_dir,
+                    )
+                    output = stdout.replace("\r\n", "\n")
+                    assert retcode == expect_retcode, (retcode, stdout, stderr)
+                    for expected in expect_output:
+                        assert expected in output, "{expected!r} not in:\n{output}".format(expected=expected, output=output)
+                    assert "_coconut" not in output, output
             finally:
                 shutil.rmtree(plugin_dir)
 
