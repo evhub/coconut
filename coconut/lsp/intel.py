@@ -345,17 +345,12 @@ class Analyzer(object):
         if self.overlay is not None and self.overlay.is_mirror_path(module_path):
             real, from_coconut = self.overlay.to_real(module_path)
             if from_coconut:
-                loc = map_into_coconut_file(module_path, real, name.line - 1, name.name)
-                if loc is not None:
-                    return loc
-                return real, 0, 0, 0
+                return map_into_coconut_file(module_path, real, name.line - 1, name.name)
             module_path = real
         if module_path.endswith(".py"):
             coco = coconut_source_for(module_path)
             if coco is not None:
-                loc = map_into_coconut_file(module_path, coco, name.line - 1, name.name)
-                if loc is not None:
-                    return loc
+                return map_into_coconut_file(module_path, coco, name.line - 1, name.name)
         return module_path, name.line - 1, name.column, name.column + len(name.name)
 
     # ------------------------------------------------------------------ features
@@ -752,7 +747,12 @@ def format_jedi_name(n, script=None, line=None, col=None):
 
 
 def coconut_source_for(py_path):
-    """The Coconut source file a compiled .py file came from, if one exists next to it."""
+    """The Coconut source file a compiled .py file came from, if it still exists: the one that the file says it was compiled
+    from, which can be in a different directory, or else one next to it."""
+    from coconut.tracebacks import get_coconut_source_path
+    source_path = get_coconut_source_path(py_path)
+    if source_path is not None:
+        return source_path
     base = os.path.splitext(py_path)[0]
     for ext in COCONUT_EXTENSIONS:
         if os.path.exists(base + ext):
@@ -761,12 +761,12 @@ def coconut_source_for(py_path):
 
 
 def map_into_coconut_file(py_path, coco_path, py_line, name):
-    """Map a line of a compiled .py file to its .coco source: (coco_path, line, start, end) or None."""
+    """Map a line of a compiled .py file to its .coco source: (coco_path, line, start, end)."""
     try:
         with open(coco_path, encoding="utf-8") as f:
             coco_text = f.read()
     except (OSError, UnicodeDecodeError):
-        return None
+        return coco_path, 0, 0, 0
     coco_lines = coco_text.splitlines()
     try:
         with open(py_path, encoding="utf-8") as f:
@@ -775,14 +775,17 @@ def map_into_coconut_file(py_path, coco_path, py_line, name):
     except (OSError, UnicodeDecodeError):
         line_map = []
     src = line_map[py_line] if 0 <= py_line < len(line_map) else None
-    if src is not None and 0 <= src < len(coco_lines):
+    if src is not None and not 0 <= src < len(coco_lines):
+        src = None
+    if src is not None:
         occ = word_occurrences(coco_lines[src], name)
         if occ:
             return coco_path, src, occ[0], occ[0] + len(name)
     defn = find_definition_in_text(coco_text, name)
     if defn is not None:
         return coco_path, defn[0], defn[1], defn[1] + len(name)
-    return None
+    # (such as for a module itself, which starts at the beginning of the file)
+    return coco_path, src or 0, 0, 0
 
 
 def find_definition_in_file(path, name):

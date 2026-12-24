@@ -226,6 +226,8 @@ def suite_test() -> bool:
     assert tuple2(1, 2) == (1, 2) == tuple2_(1, 2)
     assert htsplit([1,2,3]) == [1,[2,3]] == htsplit_([1,2,3])
     assert iadd(1, 2) == 3 == iadd_(1, 2)
+    assert iadd_comma(1, 2) == 3 == 1 `iadd_comma` 2 == typed_iadd_comma(1, 2)
+    assert typed_iadd_comma(1) == 2
     assert strmul("a", 3) == "aaa" == strmul_("a", 3)
     try:
         strmul("a", "b")  # type: ignore

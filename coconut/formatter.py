@@ -1989,8 +1989,16 @@ class LineWrapper(object):
     @staticmethod
     def can_wrap(tokens):
         """Whether a statement can be wrapped."""
+        depth = 0
         for k, tok in enumerate(tokens):
-            if tok.kind in (SEMI, BACKSLASH, PASSTHROUGH, LINE_PASSTHROUGH) or "\n" in tok.text:
+            if tok.kind == OPEN:
+                depth += 1
+            elif tok.kind == CLOSE:
+                depth -= 1
+            # (semicolons in brackets separate the items of a tuple type or the rows of an array, not statements)
+            if tok.kind == SEMI and depth == 0:
+                return False
+            if tok.kind in (BACKSLASH, PASSTHROUGH, LINE_PASSTHROUGH) or "\n" in tok.text:
                 return False
             # (moving these comments could change what they apply to)
             if tok.kind == COMMENT and line_comment_regex.search(tok.text):
@@ -2043,10 +2051,20 @@ class LineWrapper(object):
         if tokens[-1].kind == COLON:
             original.append(indent_unit + "pass")
             wrapped.append(indent_unit + "pass")
+        header = None
         if tokens[0].text in ("return", "yield"):
-            original = ["def _coconut_formatter_check():"] + [indent_unit + text for text in original]
-            wrapped = ["def _coconut_formatter_check():"] + [indent_unit + text for text in wrapped]
-        original, wrapped = "\n".join(original) + "\n", "\n".join(wrapped) + "\n"
+            header = "def formatter_check():"
+        elif self.def_start(tokens) == 0 and tokens[0].text == "case":
+            header = "case def formatter_check:"
+        elif self.def_start(tokens) == 0 and tokens[0].text == "type":
+            # (this only means something before the cases that come after it)
+            return None
+        if header is not None:
+            original = [header] + [indent_unit + text for text in original]
+            wrapped = [header] + [indent_unit + text for text in wrapped]
+        # (custom operators have to be declared for the statements that use them to compile)
+        declarations = ["operator " + tok_text for tok_text in sorted({tok.text for tok in tokens if tok.kind == CUSTOM_OP})]
+        original, wrapped = "\n".join(declarations + original) + "\n", "\n".join(declarations + wrapped) + "\n"
         try:
             isolated_verifier.summarize(original)
         except CoconutException:
@@ -2328,7 +2346,12 @@ class LineWrapper(object):
         delimiters = self.delimiters(value)
         if not delimiters:
             new_lines = self.right_hand_lines(tokens, indent, require_fit=True, min_start=start)
-            if new_lines is None and self.fits(indent + indent_unit, render_tokens(value)):
+            # (if what comes before the value is what's too long, then that gets split instead)
+            if (
+                new_lines is None
+                and self.fits(indent + indent_unit, render_tokens(value))
+                and self.fits(indent, render_tokens(tokens[:start]) + " (")
+            ):
                 new_lines = self.parenthesized_lines(tokens, start, end, indent)
             return new_lines
         max_priority = max(priority for i, priority in delimiters)
@@ -2401,7 +2424,7 @@ class LineWrapper(object):
         """Get the lines to split a line that continues a statement inside brackets into: its items, if it has several
         (or, if it's all that's in the brackets, split at its loosest delimiters, as in body_lines), each split at its
         brackets if it doesn't fit on a line."""
-        if whole_body:
+        if whole_body or self.top_level_indices(tokens, lambda tok: tok.kind == SEMI):
             return self.body_lines(tokens, indent, trailing_comma=trailing_comma)
         return self.comma_item_lines(tokens, indent, trailing_comma=False)
 
@@ -2426,6 +2449,17 @@ class LineWrapper(object):
         text = render_tokens(tokens)
         if tokens[-1].kind != COMMA and self.fits(indent, text):
             return [indent + text]
+        # (the items of a tuple type or the rows of an array, which each go on their own line, split at their commas if
+        #  they don't fit on it)
+        semis = self.top_level_indices(tokens, lambda tok: tok.kind == SEMI)
+        if semis:
+            starts = [0] + [i + 1 for i in semis]
+            new_lines = []
+            for a, b in zip(starts, starts[1:] + [len(tokens)]):
+                if b > a:
+                    row = render_tokens(tokens[a:b])
+                    new_lines.extend([indent + row] if self.fits(indent, row) else self.comma_item_lines(tokens[a:b], indent, trailing_comma=False))
+            return new_lines
         delimiters = self.delimiters(tokens)
         if not delimiters:
             return self.item_lines(tokens, indent)
@@ -3638,37 +3672,47 @@ def unmark_line_ranges(formatted, runs):
     return "\n".join(out)
 
 
+def keep_working(candidates, works):
+    """Get the candidates that work together, according to works (which gets a list of them), leaving out as few of them as
+    it can in max_fallback_attempts calls to it."""
+    kept = list(candidates)
+    # (how many of the first ones in kept are known to work)
+    num_working = 0
+    attempts = 0
+    while num_working < len(kept) and attempts < max_fallback_attempts:
+        attempts += 1
+        if works(kept):
+            return kept
+        # (finding the first one that doesn't work, leaving it out, and then trying all of the others again)
+        num_failing = len(kept)
+        while num_failing - num_working > 1:
+            if attempts >= max_fallback_attempts:
+                return kept[:num_working]
+            attempts += 1
+            middle = (num_working + num_failing) // 2
+            if works(kept[:middle]):
+                num_working = middle
+            else:
+                num_failing = middle
+        del kept[num_working]
+    return kept[:num_working]
+
+
 def apply_verified(code, splitter):
     """Apply the candidates of splitter (a PipelineSplitter or LineWrapper) that don't change what the code does."""
     if not splitter.candidates:
         return splitter.code
+
+    def works(candidates):
+        return verifier.same(code, splitter.render(set(candidates)), added_parens=True)
+
     candidates = list(range(len(splitter.candidates)))
     # (leaving out the candidates that change what their line does on its own first, which is much faster than
     #  checking them in the whole code)
     works_alone = getattr(splitter, "works_alone", None)
     if works_alone is not None:
         candidates = [k for k in candidates if works_alone(k) is not False]
-        if not candidates:
-            return splitter.code
-        if verifier.same(code, splitter.render(set(candidates)), added_parens=True):
-            return splitter.render(set(candidates))
-    attempts = [0]
-
-    def keep(candidates, kept):
-        """Get the candidates that can be applied along with the ones in kept."""
-        if not candidates or attempts[0] >= max_fallback_attempts:
-            return []
-        attempts[0] += 1
-        if verifier.same(code, splitter.render(kept | set(candidates)), added_parens=True):
-            return list(candidates)
-        if len(candidates) == 1:
-            return []
-        half = len(candidates) // 2
-        kept_first = keep(candidates[:half], kept)
-        kept_second = keep(candidates[half:], kept | set(kept_first))
-        return kept_first + kept_second
-
-    return splitter.render(set(keep(candidates, set())))
+    return splitter.render(set(keep_working(candidates, works)))
 
 
 def fallback_format(code, formatter):
@@ -3681,23 +3725,7 @@ def fallback_format(code, formatter):
             "formatting this code would change what it does",
             extra="this is a bug in the formatter; please report it at https://github.com/evhub/coconut/issues/new",
         )
-    attempts = [0]
-
-    def keep(candidates, kept):
-        """Get the lines among candidates whose new spacing can be used along with the lines in kept."""
-        if not candidates or attempts[0] >= max_fallback_attempts:
-            return []
-        attempts[0] += 1
-        if verifier.same(code, formatter.render(spacing_lines=kept | set(candidates))):
-            return list(candidates)
-        if len(candidates) == 1:
-            return []
-        half = len(candidates) // 2
-        kept_first = keep(candidates[:half], kept)
-        kept_second = keep(candidates[half:], kept | set(kept_first))
-        return kept_first + kept_second
-
-    kept = set(keep(respaced, set()))
+    kept = set(keep_working(respaced, lambda lines: verifier.same(code, formatter.render(spacing_lines=set(lines)))))
     skipped = [formatter.lines[i].lineno for i in respaced if i not in kept]
     if skipped:
         logger.warn(
