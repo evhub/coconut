@@ -1937,22 +1937,21 @@ class Grammar(object):
         subscript_star_ref = star
         # (a colon in a slice is always one of the slice's own, as in x[:type(y)] and x[a::await y], even where it could be the colon
         #  that can come before a keyword)
-        slicetest = Optional(~indexing_colon + test_no_chain)
-        sliceop = condense(indexing_colon + slicetest)
+        slicetestgroup = Optional(~indexing_colon + test_no_chain, default="")
+        sliceopgroup = indexing_colon.suppress() + slicetestgroup
         # *Ts in subscripts in type annotations and class bases (compiled to Unpack[Ts] on < 3.11)
         star_subscript_ref = star.suppress() + new_namedexpr_test
-        subscript = condense(
-            slicetest + sliceop + Optional(sliceop)
+        subscript = (
+            # (slices are groups, everything else is a string)
+            Group(slicetestgroup + sliceopgroup + Optional(sliceopgroup))
             | typedef_star_subscript
             | class_star_subscript
-            | Optional(subscript_star) + new_namedexpr_test
+            | condense(Optional(subscript_star) + new_namedexpr_test)
         )
         subscriptlist = Forward()
         subscriptlist_ref = tokenlist(subscript, comma, suppress=False, suppress_trailing=False)
 
         # for .$[]
-        slicetestgroup = Optional(~indexing_colon + test_no_chain, default="")
-        sliceopgroup = indexing_colon.suppress() + slicetestgroup
         subscriptgroup = attach(
             slicetestgroup + sliceopgroup + Optional(sliceopgroup)
             | new_namedexpr_test,

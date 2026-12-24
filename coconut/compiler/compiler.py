@@ -1047,6 +1047,8 @@ class Compiler(Grammar, CompilerSettings):
         self.header_source_path = None
         self.compiling_whole_file = False
         self.parsing_xonsh = False
+        # whether to compile type parameters to type variables even on a target that has type parameters (see has_type_param_defaults)
+        self.backport_type_params = False
         # the locations of the lines that check_expr_stmt has found that look like they were meant to go on with the ones before them
         self.continued_line_locs = set()
         self.outer_ln = None
@@ -2609,6 +2611,11 @@ class Compiler(Grammar, CompilerSettings):
         return get_target_info(self.target)
 
     @property
+    def native_type_params(self):
+        """Whether to compile to Python 3.12's type parameters and type statements (rather than to type variables)."""
+        return self.target_info >= (3, 12) and not self.backport_type_params
+
+    @property
     def lazy_annotations(self):
         """Whether to backport Python 3.14's lazy annotations (rather than leaving them as strings or evaluating them eagerly)."""
         return self.target_info < (3, 14) and not self.no_wrap and not self.explicit_future_annotations
@@ -3941,6 +3948,9 @@ class Compiler(Grammar, CompilerSettings):
                 with logger.gather_parsing_stats():
                     try:
                         pre_procd = self.pre(inputstring, keep_state=keep_state, **preargs)
+                        # (type checkers don't allow using both type parameters and type variables in the same definition, so if
+                        #  one definition needs type variables, everything uses them)
+                        self.backport_type_params = (3, 12) <= self.target_info < (3, 13) and self.has_type_param_defaults(pre_procd)
                         # handle module-level scope
                         with self.add_to_parsing_context({
                             # (where the interpreter, which keeps state, knows the names its earlier input defined)
@@ -9176,7 +9186,7 @@ if TYPE_CHECKING:
         """Process class definitions."""
         decorators, name, paramdefs, classlist_toks, body = tokens
         # (type params on >= 3.12 and type var assignments on < 3.12)
-        typevar_defs = self.class_typevar_defs(lineno(loc, original), "" if self.target_info >= (3, 12) else "".join(paramdefs), body)
+        typevar_defs = self.class_typevar_defs(lineno(loc, original), "" if self.native_type_params else "".join(paramdefs), body)
         body = self.lazy_annotate_class_body(original, loc, classlist_toks, body)
         return typevar_defs + self.make_classdef(original, loc, decorators, name, paramdefs, classlist_toks, body)
 
@@ -9252,7 +9262,7 @@ if TYPE_CHECKING:
         class_name = name
 
         # paramdefs are type params on >= 3.12 and type var assignments on < 3.12
-        if self.target_info >= (3, 12):
+        if self.native_type_params:
             if paramdefs:
                 name += "[" + ", ".join(paramdefs) + "]"
 
@@ -9326,7 +9336,7 @@ if TYPE_CHECKING:
                 # Generic goes after the other base classes but before any keyword arguments
                 #  (after star args natively on 3.5+, otherwise chained onto the one star arg allowed there)
                 generic_args = []
-                if paramdefs and self.target_info < (3, 12):
+                if paramdefs and not self.native_type_params:
                     generic = self.get_generic_for_typevars()
                     if star_args and self.target_info < (3, 5):
                         internal_assert(len(star_args) == 1, "star args not universalized", star_args)
@@ -9335,7 +9345,7 @@ if TYPE_CHECKING:
                         generic_args.append(generic)
                 base_classes.append(join_args(pos_args, star_args, generic_args, kwd_args, dubstar_args))
 
-        if paramdefs and self.target_info < (3, 12) and not (classlist_toks and self.target.startswith("3")):
+        if paramdefs and not self.native_type_params and not (classlist_toks and self.target.startswith("3")):
             base_classes.append(self.get_generic_for_typevars())
 
         if not self.target.startswith("3"):
@@ -9800,7 +9810,7 @@ if not TYPE_CHECKING:
             paramdefs = info["paramdefs"]
             native_params = ""
             own_typevar_defs = ""
-            if self.target_info >= (3, 12):
+            if self.native_type_params:
                 if paramdefs:
                     native_params = "[" + ", ".join(paramdefs) + "]"
             else:
@@ -9858,7 +9868,7 @@ if not TYPE_CHECKING:
                 own_from_bases.append(base)
         if outer is None:
             first_base = "_coconut.union_base"
-            last_bases = [self.get_generic_for_typevars()] if params["paramdefs"] and self.target_info < (3, 12) else []
+            last_bases = [self.get_generic_for_typevars()] if params["paramdefs"] and not self.native_type_params else []
         else:
             # (a union in a union is a variant of it, whose own base classes come after it, and before those of the unions
             #  that it's in, as its variants' own come before them; an object at the end of them stays there)
@@ -9997,7 +10007,7 @@ if not TYPE_CHECKING:
                 variant_bases = [variant_base for variant_base in self.split_base_classes(variant_inherit) if variant_base != "object"]
                 first_bases, last_bases = add_from_bases(variant_bases, variant_loc, variant_decorators, variant_name)
                 variant_inherit = ", ".join(first_bases + last_bases)
-                variant_paramdefs = params["paramdefs"] if self.target_info >= (3, 12) else ()
+                variant_paramdefs = params["paramdefs"] if self.native_type_params else ()
                 variant_of = (base, shared_code, info["kind"] + " variant", union_class["variant_classes"][variant_name])
                 if variant_kind == "data":
                     variant_def = self.make_datadef(original, variant_loc, [
@@ -10018,7 +10028,7 @@ if not TYPE_CHECKING:
                     variant_loc,
                     variant_decorators,
                     variant_name,
-                    params["paramdefs"] if self.target_info >= (3, 12) else (),
+                    params["paramdefs"] if self.native_type_params else (),
                     classlist_toks,
                     body,
                     variant_of=(base, from_bases, partial(add_from_bases, variant_loc=variant_loc, variant_decorators=variant_decorators, variant_name=variant_name)),
@@ -10058,7 +10068,7 @@ if not TYPE_CHECKING:
 
         # while the type checker sees the Union of the variants
         union_members = [variant_name + params_subscript for variant_name in variant_names]
-        if params["paramdefs"] and self.target_info >= (3, 12):
+        if params["paramdefs"] and self.native_type_params:
             # (type checkers don't let the value of a type statement in a class body see the names in the class body,
             #  so there the variants are qualified by the classes they're in)
             type_checking_def = "type " + name + params["native_params"] + " = " + " | ".join(name_prefix + member for member in union_members)
@@ -10734,7 +10744,7 @@ if not TYPE_CHECKING:
         of Anys for each type variable tuple, for type annotations that can't refer to type variables, such as ClassVars."""
         if not paramdefs:
             return []
-        if self.target_info < (3, 12):
+        if not self.native_type_params:
             kinds = [TypeVarFunc for TypeVarFunc, _ in self.current_parsing_context("typevars")["new_typevars"]]
         else:
             kinds = [
@@ -10757,7 +10767,7 @@ if not TYPE_CHECKING:
         """Get the arguments to subscript a generic class with for the given type parameter definitions."""
         if not paramdefs:
             return []
-        if self.target_info < (3, 12):
+        if not self.native_type_params:
             return self.get_typevar_args()
         param_args = []
         for paramdef in paramdefs:
@@ -10783,7 +10793,7 @@ if not TYPE_CHECKING:
             class_name = base_name
             generic = ""
             base = base_name
-        elif self.target_info >= (3, 12):
+        elif self.native_type_params:
             # (the type parameters are the data type's, which are only in scope in its own definition)
             class_name = base_name + "[" + ", ".join(paramdefs) + "]"
             generic = ""
@@ -10822,7 +10832,7 @@ if not TYPE_CHECKING:
         if not is_generic:
             # (without type parameters, what the data type inherits from at runtime doesn't need a class of its own)
             runtime_def = base_name + " = " + self.make_namedtuple_call(name, namedtuple_args, types, duplicate=True) + "\n"
-        elif self.target_info >= (3, 12):
+        elif self.native_type_params:
             runtime_def = self.make_namedtuple_class(class_name, generic, namedtuple_args, field_types) + set_name_stmt
         else:
             # the class syntax only supports generic NamedTuples at runtime on 3.11+, so at runtime
@@ -10991,7 +11001,7 @@ if not TYPE_CHECKING:
         field_types = " ".join(types.values())
         # (a ParamSpec or TypeVarTuple can't be Any, so it's left for type checkers to solve as before)
         not_typevars = set()
-        if self.target_info >= (3, 12):
+        if self.native_type_params:
             not_typevars.update(paramdef.split(":", 1)[0].split("=", 1)[0].strip().lstrip("*") for paramdef in paramdefs if paramdef.startswith("*"))
         else:
             typevar_info = self.current_parsing_context("typevars")
@@ -11313,7 +11323,7 @@ if not TYPE_CHECKING:
             is_shadowed = self.is_shadowed_in_bases("object")
             # (on 3.12+, Python adds Generic after all of the base classes itself, so there, object, which every class ends with
             #  anyway, has to be left out)
-            if not is_generic or self.target_info < (3, 12) or is_shadowed:
+            if not is_generic or not self.native_type_params or is_shadowed:
                 last_bases.append("object")
             # (which can't be a base class twice)
             needs_object = needs_object and is_shadowed
@@ -11640,7 +11650,7 @@ if not TYPE_CHECKING:
         data_ln = lineno(self.get_data_loc(original, loc, decorators), original)
         out = []
         # paramdefs are type params on >= 3.12 and type var assignments on < 3.12
-        if self.target_info >= (3, 12):
+        if self.native_type_params:
             own_typevar_defs = ""
             if paramdefs:
                 name += "[" + ", ".join(paramdefs) + "]"
@@ -11664,7 +11674,7 @@ if not TYPE_CHECKING:
             out += [variant_of[0], ", "]
         out += [", ".join([namedtuple_call] + self.add_base_classes(
             own_bases,
-            [self.get_generic_for_typevars()] if paramdefs and self.target_info < (3, 12) else [],
+            [self.get_generic_for_typevars()] if paramdefs and not self.native_type_params else [],
             is_generic=bool(paramdefs),
             needs_object=not self.target.startswith("3"),
         ))]
@@ -13260,7 +13270,7 @@ raise {raise_from_var}
             name, paramdefs = name_toks
             type_param_names = [self.type_param_name_regex.match(paramdef).group(1) for paramdef in paramdefs]
             # paramdefs are type params on >= 3.12 and type var assignments on < 3.12
-            if self.target_info >= (3, 12):
+            if self.native_type_params:
                 type_params = "[" + ", ".join(paramdefs) + "]"
                 name += type_params
             else:
@@ -16943,16 +16953,19 @@ __annotations__["{name}"] = {annotation}
         else:
             return "_coconut.typing.Union[" + ", ".join(tokens) + "]"
 
-    def subscriptlist_handle(self, original, loc, tokens):
+    def subscriptlist_handle(self, tokens):
         """Handle subscripts, universalizing Python 3.11 starred expressions in them."""
-        items = tokens[::2]
-        out = add_list_spacing(tokens)
+        items = [item if isinstance(item, str) else ":".join(item) for item in tokens[::2]]
         starred = [item.startswith("*") for item in items]
+        if self.target_info < (3, 11) and any(starred):
+            # x[*a, b:c] is equivalent to x[(*a, slice(b, c, None))] (PEP 646)
+            items = [
+                item if isinstance(tok, str) else "_coconut.slice(" + ", ".join(part or "None" for part in list(tok) + [""] * (3 - len(tok))) + ")"
+                for item, tok in zip(items, tokens[::2])
+            ]
+        out = add_list_spacing([items[i // 2] if i % 2 == 0 else tok for i, tok in enumerate(tokens)])
         if self.target_info >= (3, 11) or not any(starred):
             return out
-        # x[*a, b] is equivalent to x[(*a, b)] (PEP 646), but that doesn't work with slices
-        if any(":" in item for item in items):
-            return self.check_py("311", "starred expression in indexing with slices", original, loc, [out])
         if self.target_info >= (3, 5):
             return "(" + out + ("," if len(tokens) == 1 else "") + ")"
         to_chain = [item[1:] if is_star else "(" + item + ",)" for item, is_star in zip(items, starred)]
@@ -17538,7 +17551,7 @@ if False:
         for name, (source_name, TypeVarFunc, param_def) in type_params.items():
             new_name = self.get_temp_var(("typevar", source_name), (loc, "protocol"))
             # (other than as an attribute or, on 3.12+, where we don't rename type parameters, the name of a keyword argument)
-            name_regex = compile_regex(r"(?<![\w.])" + re.escape(name) + (r"(?!\w|\s*=(?!=))" if self.target_info >= (3, 12) else r"(?!\w)"))
+            name_regex = compile_regex(r"(?<![\w.])" + re.escape(name) + (r"(?!\w|\s*=(?!=))" if self.native_type_params else r"(?!\w)"))
             bases = name_regex.sub(new_name, bases)
             param_defs.append(name_regex.sub(new_name, param_def))
             param_args.append(self.get_typevar_arg(TypeVarFunc, name))
@@ -17546,7 +17559,7 @@ if False:
 
         type_param_defs = protocol_subscript = param_code = ""
         if type_params:
-            if self.target_info >= (3, 12):
+            if self.native_type_params:
                 type_param_defs = "[" + ", ".join(param_defs) + "]"
             else:
                 param_code = "".join(param_defs)
@@ -17574,7 +17587,7 @@ if False:
                     bases=replace_names(code_bases, [(name, name + ".__value__") for name, info in zip(needed_code, needed_infos) if info is not None]),
                     params="[" + ", ".join(protocol_params) + "]" if protocol_params else "",
                 )
-                if self.target_info >= (3, 12):
+                if self.native_type_params:
                     later_def = "type " + protocol_var + type_param_defs + " = " + protocol_call
                 else:
                     # (the names of the intersections in it either already have their type arguments or shouldn't have any)
@@ -17841,6 +17854,20 @@ except _coconut.NameError:
                         for callback in popped_ctx["callbacks"]:
                             callback()
 
+    subscript_start_regex = lazy_compile_regex(r"[\w)`]\s*\[")
+    # the start of a type parameter with a default or something else, which could still have a default after it
+    type_param_start_regex = lazy_compile_regex(r"\s*(?:\*\*?\s*)?\w+\s*(=(?![=>])|:(?!=)|<[:=])")
+    type_param_default_regex = lazy_compile_regex(r"[()\[\]{}]|(?<![=!<>:+\-*/%@&|^?~])=(?![=>])")
+
+    def has_type_param_defaults(self, original):
+        """Whether any type parameters in the given preprocessed code have defaults (nothing else looks like one that does)."""
+        for subscript_match in self.subscript_start_regex.finditer(original):
+            for item in split_at_top_level(original, ",", start=subscript_match.end(), stop_at="]")[0]:
+                match = self.type_param_start_regex.match(item)
+                if match and (match.group(1) == "=" or find_at_top_level(self.type_param_default_regex, item[match.end():])):
+                    return True
+        return False
+
     def funcname_typeparams_handle(self, original, loc, tokens):
         """Handle function names with type parameters."""
         if len(tokens) == 1:
@@ -17849,7 +17876,7 @@ except _coconut.NameError:
         else:
             name, paramdefs = tokens
             # paramdefs are type params on >= 3.12 and type var assignments on < 3.12
-            if self.target_info >= (3, 12):
+            if self.native_type_params:
                 return name + "[" + ", ".join(paramdefs) + "]"
             typevar_defs = "".join(paramdefs)
             if self.hoist_method_typevar_defs(original, loc, typevar_defs):
@@ -18002,7 +18029,7 @@ else:
             self.place_protocols,
             part="header" if scope is not None and scope.get("is_class", False) else "signature" if scope is not None and func_context.get("scope") is scope else None,
             # (below 3.12, the bounds, constraints, and defaults of type variables are in strings that nothing evaluates)
-            evaluated=self.target_info >= (3, 12),
+            evaluated=self.native_type_params,
         )
 
         # PEP 696 defaults come last, after an "=" (or "=unstarred" for a TypeVarTuple default that isn't unpacked)
@@ -18077,13 +18104,11 @@ else:
                     )
 
         # on >= 3.12, return a type param
-        if self.target_info >= (3, 12):
+        if self.native_type_params:
             raw_default = ""
             if default is not None:
                 raw_default = " = " + ("*" if TypeVarFunc == "TypeVarTuple" and starred_default else "") + self.wrap_typedef(default, for_py_typedef=True)
-                # 3.12 has type parameter syntax but not defaults, which we can't mix with the TypeVar backport
-                if self.target_info < (3, 13):
-                    return self.check_py("313", "type parameter default (or use a target below 3.12)", original, loc, [""])
+                internal_assert(self.target_info >= (3, 13), "has_type_param_defaults didn't find default for", name)
             typevar_info = self.current_parsing_context("typevars")
             if typevar_info is not None:
                 typevar_info["own_type_params"].append(name)
@@ -18155,7 +18180,7 @@ else:
 
     def get_typevar_args(self):
         """Get the arguments to subscript a generic class with for the current typevars."""
-        internal_assert(self.target_info < (3, 12), "get_typevar_args should only be used on targets < 3.12")
+        internal_assert(not self.native_type_params, "get_typevar_args should only be used on targets < 3.12")
         typevar_info = self.current_parsing_context("typevars")
         internal_assert(typevar_info is not None, "get_typevar_args called with no typevars")
         return [self.get_typevar_arg(TypeVarFunc, name) for TypeVarFunc, name in typevar_info["new_typevars"]]
@@ -18184,7 +18209,7 @@ else:
         typedef = self.place_protocols(typedef)
 
         # paramdefs are type params on >= 3.12 and type var assignments on < 3.12
-        if self.target_info >= (3, 12):
+        if self.native_type_params:
             if paramdefs:
                 name += "[" + ", ".join(paramdefs) + "]"
             return "type " + name + " = " + self.wrap_typedef(typedef, for_py_typedef=True)
@@ -18350,7 +18375,7 @@ else:
             as_lambda, such that those can be found, which they can't be in the string that _coconut_type_alias gets)."""
             args = list(enclosing_names)
             subscript = ""
-            if as_lambda or enclosing_names or self.target_info < (3, 12) and scope_kind != "class":
+            if as_lambda or enclosing_names or not self.native_type_params and scope_kind != "class":
                 args += type_params
                 # (a function can't see the names in a class body that it's in, so it's given the ones that Coconut put there)
                 params = args + ([needed_name + "=" + needed_name for needed_name in needed_names] if scope_kind == "class" else [])
@@ -18358,7 +18383,7 @@ else:
             # (_coconut_type_alias and type statements can see the names in a class body)
             else:
                 param_defs = [typevar_info["own_type_param_stars"][type_param] + type_param for type_param in type_params]
-                if self.target_info < (3, 12):
+                if not self.native_type_params:
                     type_expr_def = name + " = " + self.type_alias_call(name, typedef, scope_kind)
                 elif not param_defs:
                     type_expr_def = "type " + name + " = " + typedef_code
@@ -18369,7 +18394,7 @@ else:
                 # (Python up to at least 3.15 has a bug where a type statement in a class body can't see a variable of the function
                 #  that the class is in if a comprehension before it has one of the same name, unless the class body uses it too)
                 used_names = get_annotation_names(self.reformat(typedef, ignore_errors=True)) if (
-                    self.target_info >= (3, 12) and scope_kind == "class" and self.parsing_context["func"]
+                    self.native_type_params and scope_kind == "class" and self.parsing_context["func"]
                 ) else []
                 if used_names:
                     type_expr_def += "\n    if TYPE_CHECKING: " + ", ".join(used_names)
@@ -19203,14 +19228,17 @@ else:
                                     loc,
                                     endpoint=loc + len(name) if original.startswith(name, loc) else None,
                                 )
-                            # type parameters are renamed on targets below 3.12 (the only targets where they're
-                            #  in typevar_info), so they can't be reassigned (e.g. by a comprehension) there
+                            # type parameters are renamed when they're compiled to type variables (which is the only time
+                            #  that they're in typevar_info), so they can't be reassigned (e.g. by a comprehension) then
                             return local_raise_or_wrap_error(
                                 CoconutTargetError,
-                                "found Python 3.12 reassignment of type parameter '{name}'".format(name=name),
+                                (
+                                    "found reassignment of type parameter '{name}' along with Python 3.13 type parameter defaults" if self.backport_type_params
+                                    else "found Python 3.12 reassignment of type parameter '{name}'"
+                                ).format(name=name),
                                 original,
                                 loc,
-                                target="312",
+                                target="313" if self.backport_type_params else "312",
                                 endpoint=loc + len(name) if original.startswith(name, loc) else None,
                             )
                         # note that this is the one case where we return early that isn't an error

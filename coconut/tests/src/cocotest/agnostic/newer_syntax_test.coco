@@ -356,11 +356,60 @@ def params_test() -> bool:
     return True
 
 
+class Subscripts:
+    """An object whose subscripts are the index they're given."""
+    def __init__(self) -> None:
+        self.log: list = []
+    def __getitem__(self, index: typing.Any) -> typing.Any = index
+    def __setitem__(self, index: typing.Any, value: typing.Any) -> None:
+        self.log.append((index, value))
+    def __delitem__(self, index: typing.Any) -> None:
+        self.log.append(index)
+
+
+def starred_subscript_test() -> bool:
+    s = Subscripts()
+    xs = [1, 2]
+    assert s[*xs] == (1, 2)
+    assert s[0, *xs, 3] == (0, 1, 2, 3)
+    assert s[*xs, 1:2] == (1, 2, slice(1, 2))
+    assert s[::-1, *xs, :, *(x + 1 for x in xs)] == (slice(None, None, -1), 1, 2, slice(None), 2, 3)
+    assert s[*xs, 1:, :2, 1:2:3, {1: 2}, 3 if xs else 4] == (1, 2, slice(1, None), slice(None, 2), slice(1, 2, 3), {1: 2}, 3)
+    s[*xs, 1:len(xs)] = 5
+    del s[1:, *xs]
+    assert s.log == [((1, 2, slice(1, 2)), 5), (slice(1, None), 1, 2)]
+    return True
+
+
+class DefaultBox[T = int, U <: str = str]:
+    def __init__(self, x: T, y: U) -> None:
+        self.x = x
+        self.y = y
+    def get(self) -> T = self.x
+    def with_y[V = None](self, y: V) -> (T; V) = (self.x, y)
+
+
+data DefaultPair[A, B = A](a: A, b: B)
+
+type DefaultList[T = int] = list[T]
+
+
+def type_param_default_test() -> bool:
+    box: DefaultBox = DefaultBox(1, "a")
+    assert box.get() == 1 and box.with_y(2) == (1, 2)
+    assert DefaultPair(1, "a") == DefaultPair(1, "a") != DefaultPair(1, "b")
+    xs: DefaultList = [1]
+    assert xs == [1]
+    return True
+
+
 def newer_syntax_test() -> bool:
     assert starred_assignment_test() is True
     assert starred_loop_test() is True
     assert starred_with_test() is True
     assert params_test() is True
+    assert starred_subscript_test() is True
+    assert type_param_default_test() is True
     return True
 
 

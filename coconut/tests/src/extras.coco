@@ -5594,10 +5594,10 @@ match a.b:
             if sys.version_info >= tuple(int(v) for v in generic_target.split(".")):
                 compile(generic_cls_py, "<generic class>", "exec")
     setup(line_numbers=False, target="3.8")
-    # a[*b] is a[(*b,)] (PEP 646), except with slices
+    # a[*b] is a[(*b,)] (PEP 646), with an explicit slice for any slices
     assert "a[(*b,)]" in parse("a[*b]")
     assert "a[(x, *y)]" in parse("a[x, *y]")
-    assert_raises(-> parse("a[*b, 1:2]"), CoconutTargetError)
+    assert "a[(*b, _coconut.slice(1, 2, None), _coconut.slice(None, None, -1))]" in parse("a[*b, 1:2, ::-1]")
     assert parse("(a := b)")
     assert parse("print(a := 1, b := 2)")
     assert parse("def f(a, /, b) = a, b")
@@ -6601,8 +6601,15 @@ class InheritsDefaults(HasDefaults): pass
     assert "Generic[*Shape]" in parse("class Array(Generic[*Shape]): pass")
 
     setup(line_numbers=False, target="3.12")
-    # 3.12 has type parameter syntax but no PEP 696 defaults
-    assert_raises(-> parse("class Box[T = int]: pass"), CoconutTargetError, err_has="3.13")
+    # 3.12 has type parameter syntax but no PEP 696 defaults, so everything uses type variables if there are any (since type
+    #  checkers don't allow a definition to use both)
+    for has_default in ("[T = int]", "[A, T: (int, str) = int]", "[*T = *tuple[int]]", "[**T = [int]]"):
+        default_code = parse("class Box" + has_default + ":\n    def f[U](self, x: U) = x\ntype Num = int", "lenient")
+        assert "default='" in default_code or "default=_coconut.typing.Unpack['" in default_code, default_code
+        assert "class Box(_coconut.typing.Generic[" in default_code and "def f(self, x: _coconut_typevar_U_0):" in default_code, default_code
+        assert "_coconut_type_alias('Num', 'int', _coconut.globals())" in default_code, default_code
+    assert "class Box[T]():" in parse("class Box[T]: pass\nf(xs[x == 1], xs[y := 2], b=xs[(z=1) => z], *xs[def => z = 1; z])\nxs[f(a=1)] = 2")
+    assert_raises(-> parse("class Box[T = int]: pass\ntype Alias[T] = [T for T in range(3)]"), CoconutTargetError, err_has="--target 3.13")
     assert parse("type Num = int | float", "lenient").strip() == """
 type Num = int | float
 """.strip()
