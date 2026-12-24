@@ -232,14 +232,18 @@ pre.output {
 .status { color: var(--muted); flex: 1; min-width: 10rem; }
 .status.error { color: #cf222e; }
 
+.playground-toolbar .btn {
+  color: var(--text);
+  border-color: var(--border);
+  padding: 0.35rem 1rem;
+}
+
 .playground-toolbar .btn.primary {
   color: #fff;
   background: var(--accent);
   border-color: var(--accent);
-  padding: 0.35rem 1.2rem;
+  min-width: 5rem;
 }
-
-.playground-toolbar .btn.primary:disabled { opacity: 0.5; cursor: progress; }
 
 .playground-panes {
   display: grid;
@@ -257,10 +261,10 @@ pre.output {
   background: var(--bg);
 }
 
-#editor, .editor-highlight {
+#editor, .editor-highlight, .editor-lines {
   margin: 0;
   border: none;
-  padding: 1rem;
+  padding: 1rem 1rem 1rem 3.25rem;
   font-family: var(--mono);
   font-size: 0.9rem;
   font-weight: normal;
@@ -287,7 +291,7 @@ pre.output {
   outline: none;
 }
 
-.editor-highlight {
+.editor-highlight, .editor-lines {
   display: none;
   position: absolute;
   inset: 0;
@@ -297,7 +301,17 @@ pre.output {
   background: none;
 }
 
-.editor-highlight code {
+.editor-lines {
+  display: block;
+  right: auto;
+  width: 2.75rem;
+  padding: 1rem 0.5rem 1rem 0;
+  text-align: right;
+  color: var(--muted);
+  opacity: 0.6;
+}
+
+.editor-highlight code, .editor-lines code {
   display: block;
   padding: 0;
   border: none;
@@ -322,20 +336,44 @@ pre.output {
   .editor.highlighted #editor::selection { background: rgba(88, 166, 255, 0.3); }
 }
 
-.playground-output {
+/* (the results scroll, rather than making the playground taller than the editor) */
+.playground-results {
+  contain: size;
+  overflow: auto;
+  background: var(--code-bg);
+}
+
+.playground-results pre {
   padding: 1rem;
   font-size: 0.9rem;
   white-space: pre-wrap;
   word-break: break-word;
-  background: var(--code-bg);
   color: var(--text);
 }
 
-.playground-output .stderr { color: #cf222e; }
+.playground-output .stderr, .playground-output .error { color: #cf222e; }
+.playground-output .warning { color: #9a6700; }
 .playground-output .note { color: var(--muted); font-style: italic; }
+.playground-output .stdin { color: var(--link); }
+
+.playground-output input {
+  width: 12rem;
+  max-width: 100%;
+  font: inherit;
+  padding: 0 0.3rem;
+  border: 1px solid var(--accent);
+  border-radius: 4px;
+  background: var(--bg);
+  color: var(--text);
+}
+
+.playground-compiled { border-top: 1px solid var(--border); }
+.playground-compiled p { margin: 0; padding: 0.6rem 1rem 0; font-size: 0.85rem; color: var(--muted); }
+.playground-compiled pre { padding-top: 0.4rem; }
 
 @media (prefers-color-scheme: dark) {
-  .playground-output .stderr, .status.error { color: #ff7b72; }
+  .playground-output .stderr, .playground-output .error, .status.error { color: #ff7b72; }
+  .playground-output .warning { color: #d29922; }
 }
 
 /* features */
@@ -456,6 +494,21 @@ pre.output {
   .top-nav { justify-content: center; }
   .playground-panes, .two-col { grid-template-columns: 1fr; }
   .editor { border-right: none; border-bottom: 1px solid var(--border); }
+  .playground-results { contain: none; min-height: 6rem; max-height: 70vh; }
+  #editor, .editor-highlight { padding-left: 2.6rem; }
+  .editor-lines { width: 2.1rem; }
+  /* (rows of the example, then the checkbox and Run, then the status and Share) */
+  .playground-toolbar { gap: 0.6rem; }
+  .playground-toolbar label:first-child { flex: 0 0 100%; min-width: 0; display: flex; align-items: center; }
+  .playground-toolbar select { flex: 1; min-width: 0; max-width: none; }
+  .toggle { flex: 1; }
+  .status { order: 1; }
+  #share { order: 2; }
   .features { grid-template-columns: 1fr; }
   .feature-footer { flex-direction: column; align-items: stretch; }
+}
+
+/* (iOS zooms in on anything with smaller text when it's focused, and doesn't zoom back out) */
+@supports (-webkit-touch-callout: none) {
+  #editor, .editor-highlight, .editor-lines, .playground-output input { font-size: 16px; }
 }

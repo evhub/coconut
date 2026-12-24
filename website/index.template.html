@@ -84,7 +84,7 @@
 
 <section id="playground" class="section">
   <h2>Try Coconut</h2>
-  <p class="section-intro">Coconut runs right here in your browser, compiled and run with <a href="https://pyodide.org">Pyodide</a>. Edit the code and press <kbd>Run</kbd> (or <kbd>Ctrl</kbd>+<kbd>Enter</kbd>).</p>
+  <p class="section-intro">Coconut runs right here in your browser, compiled and run with <a href="https://pyodide.org">Pyodide</a>. Edit the code and press <kbd>Run</kbd> (or <kbd>Ctrl</kbd>+<kbd>Enter</kbd>). New to Coconut? Take the <a href="https://coconut.readthedocs.io/en/master/interactive.html">interactive tutorial</a>.</p>
   <div class="playground">
     <div class="playground-toolbar">
       <label>Example
@@ -92,12 +92,14 @@
       </label>
       <label class="toggle"><input type="checkbox" id="show-python"> Show compiled Python</label>
       <span id="status" class="status" role="status">Python loads when you get here.</span>
-      <button id="run" class="btn primary" type="button" disabled>Run</button>
+      <button id="share" class="btn" type="button" title="Copy a link to this code">Share</button>
+      <button id="run" class="btn primary" type="button">Run</button>
     </div>
     <div class="playground-panes">
       <div class="editor">
         <pre class="highlight editor-highlight" aria-hidden="true"><code id="editor-highlight"></code></pre>
-        <textarea id="editor" wrap="off" spellcheck="false" autocapitalize="off" autocomplete="off" aria-label="Coconut code">
+        <pre class="editor-lines" aria-hidden="true"><code id="editor-lines"></code></pre>
+        <textarea id="editor" wrap="off" spellcheck="false" autocapitalize="off" autocomplete="off" aria-label="Coconut code" aria-description="Tab indents. Press Escape first to use it to move on.">
 # Edit me, then press Run (or Ctrl+Enter)!
 union Shape:
     data Circle(radius: float)
@@ -114,7 +116,13 @@ shapes |> map$(area) |> sorted |> print
 "hello, world!" |> .title() |> print
 </textarea>
       </div>
-      <pre id="output" class="playground-output" aria-live="polite" aria-label="Output"></pre>
+      <div id="results" class="playground-results">
+        <pre id="output" class="playground-output" aria-live="polite" aria-label="Output"></pre>
+        <div class="playground-compiled" hidden>
+          <p>Compiled Python</p>
+          <pre id="compiled" class="highlight" aria-label="Compiled Python"></pre>
+        </div>
+      </div>
     </div>
   </div>
 </section>
