@@ -88,6 +88,9 @@ from coconut.compiler.exhaustiveness import (
 param_prefix = reserved_prefix + "_param_"
 param_regex = lazy_regex(r"\b" + param_prefix + r"(\w+)", re.U)
 
+# one of the arguments that a starred parameter gets, once the parameter has been removed
+starred_index_regex = lazy_regex(r"(?:\[\d+\])?\Z")
+
 # names that the pattern of a case statement uses, rather than binds
 pattern_use_regex = lazy_regex(r"(?<![\w.])[^\W\d]\w*(?=\s*[.(])", re.U)
 
@@ -137,7 +140,25 @@ number_check_regex = lazy_regex(r"[<>]|[=!]=\s*-?[0-9]")
 own_flow_regex = lazy_regex(r"\b(?:def|lambda)\b|^[ \t" + openindent + closeindent + r"]*(?:async[ \t]+)?(?:for|while)\b", re.M)
 
 # a guard that checks that something is an instance of a class
-isinstance_guard_regex = lazy_regex(r"(?:_coconut\.)?\(?isinstance\)?\(([^\W\d]\w*), ([^\W\d][\w.]*)\)(?:\Z| and (?!.*\b(?:or|if|lambda)\b))", re.U)
+isinstance_guard_regex = lazy_regex(r"(?:_coconut\.)?\(?isinstance\)?\(([^\W\d]\w*(?:\.[^\W\d]\w*)?), ([^\W\d][\w.]*)\)(?:\Z| and (?!.*\b(?:or|if|lambda)\b))", re.U)
+
+# what a guard checks what type something is with
+narrowing_regex = lazy_regex(r"\b(?:isinstance|issubclass|callable)\b|\bis (?:not )?None\b", re.U)
+
+# a guard that only checks that something is None
+none_guard_regex = lazy_regex(r"([^\W\d]\w*(?:\.[^\W\d]\w*)?) is None\Z", re.U)
+
+# the same, but for something not being None, or an instance of a class
+not_none_guard_regex = lazy_regex(r"([^\W\d]\w*(?:\.[^\W\d]\w*)?) is not None\Z", re.U)
+not_isinstance_guard_regex = lazy_regex(r"\(?not (?:_coconut\.)?\(?isinstance\)?\(([^\W\d]\w*(?:\.[^\W\d]\w*)?), ([^\W\d][\w.]*)\)\)?\Z", re.U)
+
+# [(regex for a guard that says what something is, whether it says what it isn't instead), ...]
+known_guards = (
+    (isinstance_guard_regex, False),
+    (none_guard_regex, False),
+    (not_isinstance_guard_regex, True),
+    (not_none_guard_regex, True),
+)
 
 # annotations that allow anything, and ones that allow anything for part of what they're for
 any_type_regex = lazy_regex(r"(?:.*\|)?\s*(?:[\w.]+\.)?Any\s*(?:\|.*)?\Z", re.U | re.S)
@@ -149,14 +170,36 @@ simple_type_regex = lazy_regex(
     re.U,
 )
 
-# annotations that aren't for strings, ones that aren't for tuples, and ones that are for any of several types
+# annotations that aren't for strings, and ones that are for any of several types
 not_text_type_regex = lazy_regex(
     r"(?:[\w.]+\.)?(?:[Tt]uple|[Ll]ist|[Dd]ict|(?:[Ff]rozen)?[Ss]et)(?:\[.*\])?\Z|(?:_coconut\.)?(?:None|int|float|bool|complex)\Z", re.U | re.S,
 )
-not_tuple_type_regex = lazy_regex(
-    r"(?:[\w.]+\.)?(?:[Ll]ist|[Dd]ict|(?:[Ff]rozen)?[Ss]et)(?:\[.*\])?\Z|(?:_coconut\.)?(?:None|int|float|bool|complex|str|bytes)\Z", re.U | re.S,
+union_type_regex = lazy_regex(r"(?:[\w.]+\.)?(Union|Optional)\[(.*)\]\Z", re.U | re.S)
+
+# the constants that type checkers can narrow something to not being, and what checking for one of those looks like (see CaseChecks)
+narrowed_consts = ("None", "True", "False")
+none_check = ("value", ("None",))
+
+# the classes that a constant that a check is for could be an instance of, where the last of these is for ones that aren't literals
+literal_classes = (
+    (lazy_regex(r"[bB]'"), ("bytes", "bytearray", "py_bytes")),
+    (lazy_regex(r"[rRuU]*'"), ("str", "py_str")),
+    (lazy_regex(r"-?[0-9.]|(?:True|False)\Z"), ("bool", "int", "py_int", "float")),
+    (lazy_regex(r""), self_match_types),
 )
-union_type_regex = lazy_regex(r"(?:[\w.]+\.)?(?:Union|Optional)\[(.*)\]\Z", re.U | re.S)
+
+# classes for which it doesn't say anything about what type something else is that a case handles only some of their instances
+unnarrowed_classes = ("bool", "bytearray", "bytes", "float", "int", "py_int", "str", "py_str")
+
+# what doesn't say anything about which type an annotation is for, and the names of the types that have another name in typing
+type_module_regex = lazy_regex(r"\A(?:_coconut\.)?(?:typing\.)?(?=\w+\Z)", re.U)
+typing_builtins = {
+    "Dict": "dict",
+    "FrozenSet": "frozenset",
+    "List": "list",
+    "Set": "set",
+    "Tuple": "tuple",
+}
 
 # several classes in parentheses
 class_tuple_regex = lazy_regex(r"\(((?:[^\W\d][\w.]*,\s*)+(?:[^\W\d][\w.]*)?)\)\Z", re.U)
@@ -176,8 +219,11 @@ def bind_case_args(signature, case_args, unpacked, str_of):
     signature is what case_def_exhaustiveness_tree takes, case_args is what split_args_list gives for the case, unpacked is
     whether what's in the signature's *args and **kwargs isn't all of one type, and str_of(name) gets the code for a string.
 
-    Returns ([(pattern, the code for what it matches, or None if that isn't known), ...], whether the case takes every call
-    that the signature allows), or None if it doesn't take any of them."""
+    Returns ([(pattern, the code for what it matches, or None if that isn't known, the same, but only for arguments that are passed
+    by position where they can be), ...], whether the case takes every call that the signature allows, other than in which optional
+    arguments are passed, {the name of an optional parameter: whether the case needs it to be passed, or not to be, or the name of
+    the signature's *args: (the least that have to be passed for it, the most that can be, or None)}, {the code for each argument that the case has a
+    default for and that doesn't have to be passed: that default's tokens}), or None if it doesn't take any of them."""
     sig_pos_params, sig_star_param, sig_kwd_params, sig_dubstar_param = signature
     pos_only_args, req_args, default_args, star_arg, kwd_only_args, dubstar_arg = case_args
     pos_args = pos_only_args + req_args + default_args
@@ -187,6 +233,8 @@ def bind_case_args(signature, case_args, unpacked, str_of):
     left = [name for name, _, _ in sig_pos_params] + [name for name, _ in sig_kwd_params]
     takes_all = True
     bound = []
+    needs_passed = OrderedDict()
+    defaults = OrderedDict()
 
     def take_param(name):
         """Get the code for what a pattern that takes the given parameter matches (assuming that the parameter's type allows any
@@ -201,12 +249,27 @@ def bind_case_args(signature, case_args, unpacked, str_of):
         (get_match_names(match), default)
         for match, default in [arg if isinstance(arg, tuple) else (arg, None) for arg in pos_args[len(sig_pos_params):]] + list(kwd_only_args)
     ] if sig_star_param is None else []
+    # all the names that the case takes arguments passed by keyword for
+    names_taken = [
+        name for match in [arg[0] if isinstance(arg, tuple) else arg for arg in req_args + default_args + list(kwd_only_args)]
+        for name in get_match_names(match)
+    ]
+
+    # the parameters that have to be passed by position for the pattern for them to get anything
+    needed_by_pos = [
+        name for i, ((name, _, _), arg) in enumerate(zip(sig_pos_params, pos_args))
+        if not isinstance(arg, tuple) and (i < len(pos_only_args) or name not in get_match_names(arg))
+    ]
 
     for i, arg in enumerate(pos_args):
+        item_by_pos = None
         match, default = arg if isinstance(arg, tuple) else (arg, None)
         names = [] if i < len(pos_only_args) else get_match_names(match)
         own_name = sig_pos_params[i][0] if i < len(sig_pos_params) else None
-        other_names = [name for name in names if name in kwd_names and name != own_name and (own_name is not None or name in left)]
+        other_names = [
+            name for name in names
+            if name in kwd_names and name != own_name and name not in needed_by_pos and (own_name is not None or name in left)
+        ]
         if own_name is not None:
             # (an argument can only be passed by position or by keyword, so if another pattern gets it when it's passed by
             #  keyword, then only one of the two patterns can get anything)
@@ -215,7 +278,14 @@ def bind_case_args(signature, case_args, unpacked, str_of):
                 if default is None:
                     return None
             else:
-                item = take_param(own_name)
+                item = item_by_pos = take_param(own_name)
+                if default is not None:
+                    defaults[item] = default
+                elif optional_params[own_name]:
+                    needs_passed[own_name] = True
+            # (a pattern named after another parameter can only get that if what's for its own parameter goes somewhere else)
+            if not optional_params[own_name] and own_name not in names_taken and dubstar_arg is None:
+                other_names = []
             if other_names or keyword_defaults:
                 # (passing the arguments by keyword gives the patterns something else than passing them by position does)
                 item = None
@@ -223,7 +293,10 @@ def bind_case_args(signature, case_args, unpacked, str_of):
         elif other_names:
             item = take_param(other_names[0])
         elif sig_star_param is not None:
-            item = None if unpacked or default is not None else param_prefix + sig_star_param + "[" + str(i - len(sig_pos_params)) + "]"
+            item_by_pos = None if unpacked else param_prefix + sig_star_param + "[" + str(i - len(sig_pos_params)) + "]"
+            item = item_by_pos if default is None else None
+            if default is not None and item_by_pos is not None:
+                defaults[item_by_pos] = default
             takes_all = False
         elif default is not None:
             item = None
@@ -232,7 +305,7 @@ def bind_case_args(signature, case_args, unpacked, str_of):
             takes_all = False
         else:
             return None
-        bound.append((match, item))
+        bound.append((match, item, item if item is not None else item_by_pos))
 
     if star_arg is not None:
         rest = [(name, optional) for name, optional, _ in sig_pos_params[len(pos_args):]]
@@ -250,9 +323,12 @@ def bind_case_args(signature, case_args, unpacked, str_of):
             elif not unpacked or not parts[0].endswith("]"):
                 item, = parts
         left = [name for name in left if name in case_kwd_names or name not in [rest_name for rest_name, _ in rest]]
-        bound.append((star_arg, item))
+        bound.append((star_arg, item, item))
     elif sig_star_param is not None:
         takes_all = False
+    if sig_star_param is not None:
+        star_args = pos_args[len(sig_pos_params):]
+        needs_passed[sig_star_param] = len([arg for arg in star_args if not isinstance(arg, tuple)]), len(star_args) if star_arg is None else None
 
     takes_extras = False
     for match, default in kwd_only_args:
@@ -260,7 +336,10 @@ def bind_case_args(signature, case_args, unpacked, str_of):
         param_names = [name for name in names if name in left and name in kwd_names]
         if param_names:
             item = take_param(param_names[0])
-            takes_all = takes_all and (default is not None or not optional_params[param_names[0]])
+            if default is not None:
+                defaults[item] = default
+            elif optional_params[param_names[0]]:
+                needs_passed[param_names[0]] = True
         elif sig_dubstar_param is not None:
             item = None if unpacked or default is not None else param_prefix + sig_dubstar_param + "[" + str_of(names[0]) + "]"
             takes_all = False
@@ -269,17 +348,18 @@ def bind_case_args(signature, case_args, unpacked, str_of):
             item = None
         else:
             return None
-        bound.append((match, item))
+        bound.append((match, item, item))
 
     if dubstar_arg is not None:
-        bound.append((dubstar_arg, param_prefix + sig_dubstar_param if sig_dubstar_param is not None and not left and not takes_extras else None))
+        item = param_prefix + sig_dubstar_param if sig_dubstar_param is not None and not left and not takes_extras else None
+        bound.append((dubstar_arg, item, item))
     elif sig_dubstar_param is not None:
         takes_all = False
     elif not all(optional_params[name] for name in left):
         return None
-    elif left:
-        takes_all = False
-    return bound, takes_all
+    else:
+        needs_passed.update((name, False) for name in left)
+    return bound, takes_all, needs_passed, dict((item, default) for item, default in defaults.items() if optional_params.get(item[len(param_prefix):], True))
 
 
 # -----------------------------------------------------------------------------------------------------------------------
@@ -378,8 +458,12 @@ def only_checks_classes(comp, tokens):
     checks = [strip_parens(match) for match in tokens] if "or" in tokens else [tokens]
     cls_names = []
     for check in checks:
-        if "as" in check:
-            check = strip_parens(check[0])
+        while "as" in check or "and" in check:
+            # (what only binds something doesn't check anything)
+            parts = [part for part in map(strip_parens, check[:1] if "as" in check else check) if "var" not in part]
+            if len(parts) != 1:
+                return False
+            check, = parts
         if "or" in check:
             return only_checks_classes(comp, check)
         elif ("data" in check or "class" in check or "data_or_class" in check) and not check[1]:
@@ -463,8 +547,88 @@ def split_union_type(type_code):
         union = union_type_regex.match(type_code)
         if union is None:
             return [type_code]
-        parts, _ = split_at_top_level(union.group(1), ",")
+        parts, _ = split_at_top_level(union.group(2), ",")
+        if union.group(1) == "Optional":
+            parts.append("None")
     return [sub_part for part in parts if part.strip() for sub_part in split_union_type(part)]
+
+
+class TypePart(object):
+    """One of the types that an annotation is a union of."""
+    __slots__ = ("checks", "fields", "items")
+
+    def __init__(self, checks, fields=(), items=()):
+        # checks (see CaseChecks) that everything that's of the type passes, where ("type", name) is for something that we don't
+        #  know anything else about
+        self.checks = checks
+        # [(name, type), ...] for the fields that it has
+        self.fields = fields
+        # the types of its items, or what the type of all of its items (or, for a dictionary, its values) is
+        self.items = items
+
+    def get_type(self, field):
+        """Get the type of something in this, given as in CaseChecks, or None if we don't know it."""
+        if isinstance(field, int):
+            if not isinstance(self.items, (list, tuple)):
+                return self.items
+            return self.items[field] if -len(self.items) <= field < len(self.items) else None
+        elif field.startswith("["):
+            return None if isinstance(self.items, (list, tuple)) else self.items
+        return dict(self.fields).get(field)
+
+
+def with_type_args(type_text, params, args):
+    """Replace the given names of type parameters in the given annotation with what they are, given the type arguments."""
+    # (without any arguments, or with some that we can't follow, they could be anything)
+    if len(args) != len(params) or any("*" in param or "[" in param for param in params):
+        args = ["Any"] * len(params)
+    replacements = dict(zip(params, args))
+    return name_regex.sub(lambda match: replacements.get(match.group(0), match.group(0)), type_text) if params and type_text else type_text
+
+
+def get_type_parts(comp, type_text, seen=()):
+    """Get a TypePart for each of the types that the given annotation is a union of, as far as we know, where seen has the names
+    of the type aliases that it's from."""
+    parts = []
+    for part in split_union_type(type_text):
+        name, _, args = part.partition("[")
+        name = type_module_regex.sub("", name.strip())
+        args = [arg.strip() for arg in split_at_top_level(args, ",", stop_at="]")[0]] if args else []
+        name = name if name in comp.data_type_fields else typing_builtins.get(name, name)
+        params = comp.generic_type_params.get(name, ())
+        if name == "None":
+            parts.append(TypePart((none_check,)))
+        elif name in comp.data_type_fields:
+            fields = comp.data_type_fields[name]
+            field_types = comp.data_type_field_types.get(name)
+            checks = (("class", name),)
+            if fields is None or field_types is None or any(field.startswith("*") for field in fields):
+                parts.append(TypePart(checks))
+            else:
+                field_types = [with_type_args(field_type, params, args) for field_type in field_types]
+                parts.append(TypePart(checks + (("sequence", (len(fields), True)),), tuple(zip(fields, field_types)), field_types))
+        elif name in comp.union_variant_names:
+            for variant in comp.union_variant_names[name]:
+                parts += get_type_parts(comp, variant + ("[" + ", ".join(args) + "]" if args and params else ""), seen)
+        elif name in comp.type_alias_types and name not in seen:
+            parts += get_type_parts(comp, with_type_args(comp.type_alias_types[name], params, args), seen + (name,))
+        elif name == "tuple":
+            if len(args) == 2 and args[1] == "...":
+                parts.append(TypePart((("class", name),), items=args[0]))
+            elif not args or any("*" in arg or "Unpack[" in arg for arg in args):
+                parts.append(TypePart((("class", name),)))
+            else:
+                items = tuple(arg for arg in args if arg not in ("", "()"))
+                parts.append(TypePart((("class", name), ("sequence", (len(items), True))), items=items))
+        elif name in self_match_types:
+            items = args[0] if name == "list" and args else args[1] if name == "dict" and len(args) == 2 else ()
+            parts.append(TypePart((("class", name),), items=items))
+        else:
+            parts.append(TypePart((("type", name),)))
+    return parts
+
+
+unknown_part = TypePart((("type", None),))
 
 
 def is_not_text_type(type_text, data_type_fields):
@@ -511,48 +675,205 @@ def sequence_parts(tokens):
 # -----------------------------------------------------------------------------------------------------------------------
 
 
+def without_key(dictionary, key):
+    """Copy the given dictionary without the given key."""
+    return dict((other_key, value) for other_key, value in dictionary.items() if other_key != key)
+
+
+def from_start(pos, known):
+    """Get the given thing with any index from the end of something changed to one from the start where the checks in known say
+    how long that is."""
+    new_pos = ()
+    for field in pos:
+        if isinstance(field, int) and field < 0:
+            length = next((value[0] for kind, value in known.get(new_pos, ()) if kind == "sequence" and value[1]), None)
+            if length is not None and length + field >= 0:
+                field += length
+        new_pos += (field,)
+    return new_pos
+
+
+def with_known_lengths(alternative, known):
+    """Get the given alternative of a case with the items that it gives from the end of something given from the start instead where
+    the checks in known say how long that is."""
+    out = OrderedDict()
+    for pos, checks in alternative.items():
+        new_pos = from_start(pos, known)
+        out[new_pos] = out.get(new_pos, []) + checks
+    return out
+
+
 class CaseChecks(object):
     """What a case checks, and what it binds its names to, for working out what the cases after it can't get.
 
     Type checkers only know that about something that a case matches as a whole. If a case handles e.g. every Cons(None) or every
-    (None, None), they'd report that x could still be None in a later Cons(x) or (None, x), so x has to be an Any instead."""
-    __slots__ = ("comp", "checks", "names", "guard", "any_of_checks", "tracked", "unseen")
+    (None, None), they'd report that x could still be None in a later Cons(x) or (None, x), so x has to be an Any instead.
 
-    def __init__(self, comp, case_ind, bound_args, guard):
+    What's checked is given as (what's matched, the field or index of what in that, ...), and each check of it as (kind, value)."""
+    __slots__ = ("comp", "checks", "names", "alternatives", "guard_aliases", "guard_checked", "guard_narrows", "needs_passed", "shown_any", "tracked", "unseen", "arg_types")
+
+    # the most alternatives to keep track of for a case, and the most to try when working out whether cases handle everything
+    max_alternatives = 64
+    max_tries = 256
+
+    def __init__(self, comp, case_ind, bound_args, needs_passed, defaults, guard, arg_types):
         self.comp = comp
-        # {(what's matched, the field or index of what in that, ...): [(kind, value, whether not being it could say what it is), ...]}
+        # {what's matched that's all of an argument: the type of that argument}
+        self.arg_types = arg_types
+        # {what's checked: [check, ...]}
         self.checks = OrderedDict()
-        # [(name, what it's bound to, as above), ...]
+        # the same, but with only what has to be true at the same time for each of the ways that the case can match
+        self.alternatives = [OrderedDict()]
+        # [(name, what it's bound to), ...]
         self.names = []
-        self.guard = guard
-        # the same as checks, but for checks only one of which might be true
-        self.any_of_checks = OrderedDict()
+        # the names that are bound to the same thing as another one that the guard checks
+        self.guard_aliases = set()
+        # what the guard checks the type of
+        self.guard_checked = set()
+        # whether the guard could tell type checkers something about what the next cases get
+        self.guard_narrows = False
+        # the checks for which arguments are passed
+        self.needs_passed = {}
+        # what's all of an argument that type checkers are shown an Any for
+        self.shown_any = set()
         # what's matched that type checkers know what it can't be after this case
         self.tracked = set()
-        # {what's checked in a way that type checkers can't see, as above: whether that stays so if they see that it's of some class}
+        # {what's checked in a way that type checkers can't see: whether that stays so if they see that it's of some class}
         self.unseen = {}
-        for i, (match, item) in enumerate(bound_args):
+        for name, needed in needs_passed.items():
+            if not isinstance(needed, tuple):
+                self.add_check(("?" + name,), "value", (str(needed),))
+                continue
+            least, most = needed
+            self.add_alternatives([
+                lambda name=name, length=length: self.add_check(("?" + name,), "sequence", (length, most is not None))
+                for length in range(least, (least if most is None else most) + 1)
+            ])
+        self.needs_passed = self.alternatives[0].copy()
+        # {a name that isn't bound to part of an argument, but to what something returned for it, for example: that argument}
+        other_names = OrderedDict()
+        for i, (match, item, item_by_pos) in enumerate(bound_args):
             # (what isn't known isn't the same as anything else)
-            self.add_match(match, (item if item is not None else "?" + str(case_ind) + "_" + str(i),))
+            pos = (item_by_pos if item_by_pos is not None else "?" + str(case_ind) + "_" + str(i),)
+            if item is None:
+                self.shown_any.add(pos)
+            self.add_match(match, pos)
+            # (type checkers would think that it could be any of what the pattern checks for)
+            if item is None and len(set(str(alternative.get(pos)) for alternative in self.alternatives)) > 1:
+                self.unseen[pos] = True
+            for name in get_all_match_names(match):
+                if not any(name == other_name for other_name, _ in self.names):
+                    other_names[name] = pos
         if guard is not None:
-            guard_checks = self.any_of_checks if or_regex.search(guard) else self.checks
-            guard_names = [(name, pos) for name, pos in self.names if any(
-                not guard[:mention.start()].endswith("len(") for mention in checked_name_regex(name).finditer(guard)
-            )]
-            for name, pos in guard_names or [(None, ("guard",))]:
-                guard_checks.setdefault(pos, []).append(("other", guard, True))
+            guard_checks = OrderedDict()
+            for guard_regex, is_negated in known_guards:
+                known_match = guard_regex.match(guard)
+                if known_match is not None:
+                    break
+            if known_match is not None:
+                name, _, field = known_match.group(1).partition(".")
+                cls_name = known_match.groups()[1:]
+                for other_name, pos in self.names:
+                    if other_name == name:
+                        check = ("class",) + cls_name if cls_name else none_check
+                        self.add_check(pos + ((field,) if field else ()), *(("not", check) if is_negated else check))
+                        break
+                else:
+                    known_match = None
+            self.guard_narrows = known_match is not None and not field
+            guard_left = guard if known_match is None else guard[known_match.end():]
+            for name, pos in self.names:
+                if any(not guard_left[:mention.start()].endswith("len(") for mention in checked_name_regex(name).finditer(guard_left)):
+                    guard_checks[pos] = ("other", guard_left)
+                for attr, ind in checked_field_regex(name).findall(guard_left):
+                    guard_checks[pos + (attr or int(ind),)] = ("other", guard_left)
+                if checked_name_regex(name).search(guard):
+                    if narrowing_regex.search(guard):
+                        self.guard_checked.add(pos)
+                    self.guard_aliases.update(other_name for other_name, other_pos in self.names if other_pos == pos and other_name != name)
+            for name, pos in other_names.items():
+                if checked_name_regex(name).search(guard_left):
+                    guard_checks[pos] = ("other", guard_left)
+            if guard_left and not guard_checks:
+                guard_checks[("guard",)] = ("other", guard_left)
+            if or_regex.search(guard_left):
+                self.add_alternatives([lambda pos=pos, check=check: self.add_check(pos, *check) for pos, check in guard_checks.items()])
+            else:
+                for pos, check in guard_checks.items():
+                    self.add_check(pos, *check)
         # (a name that's bound more than once has to be bound to the same thing)
         bound_names = [name for name, _ in self.names]
-        for name, pos in self.names:
+        for name in OrderedDict.fromkeys(bound_names):
             if bound_names.count(name) > 1:
-                self.any_of_checks.setdefault(pos, []).append(("other", name, True))
-                self.unseen[pos] = True
+                name_pos = [pos for other_name, pos in self.names if other_name == name]
+                self.add_alternatives([lambda pos=pos, name=name: self.add_check(pos, "other", name) for pos in name_pos])
+                for pos in name_pos:
+                    self.unseen[pos] = True
+        # (each argument that has a default either gets passed or doesn't)
+        for item, default in sorted(defaults.items()):
+            self.add_default(item, default)
 
-    def add_check(self, pos, kind, value, narrows=False, is_seen=True):
+    def add_default(self, item, default):
+        """Add alternatives for the given argument, which has the given default (as its tokens), not being passed."""
+        default, = default
+        name, is_starred, ind = item[len(param_prefix):].partition("[")
+        needs_pos = ("?" + name,)
+        is_known = default in narrowed_consts or is_literal(default)
+        default_checks = (("value", (self.const_value(default),)),) if is_known else ()
+        alternatives = []
+        without_default = []
+        for alternative in self.alternatives:
+            if is_starred:
+                (_, (length, _)), = alternative[needs_pos]
+                if length > int(ind[:-1]):
+                    alternatives.append(alternative)
+                    continue
+            else:
+                alternatives.append(alternative.copy())
+                alternatives[-1][needs_pos] = [("value", ("True",))]
+            left = OrderedDict((pos, checks) for pos, checks in alternative.items() if pos[0] != item)
+            if not is_starred:
+                left[needs_pos] = [("value", ("False",))]
+            for check in alternative.get((item,), ()):
+                result = self.compare_to_check(default_checks, check)
+                if result is None:
+                    break
+                # (assume that the pattern matches the default, but not that what a guard calls on it does)
+                elif result is not True and check[0] in ("other", "not", "view"):
+                    left[("guard",)] = left.get(("guard",), []) + [("other", str(check))]
+            else:
+                without_default.append(left)
+        self.alternatives = (alternatives + without_default)[:self.max_alternatives]
+
+    def add_alternatives(self, add_funcs):
+        """Call each of the given functions to add the checks for one of several alternatives."""
+        old_alternatives = self.alternatives
+        new_alternatives = []
+        for add_func in add_funcs:
+            self.alternatives = [OrderedDict((pos, checks[:]) for pos, checks in alternative.items()) for alternative in old_alternatives]
+            add_func()
+            new_alternatives += [alternative for alternative in self.alternatives if alternative not in new_alternatives]
+        # (if there are too many, assume that one of them always matches)
+        self.alternatives = new_alternatives if len(new_alternatives) <= self.max_alternatives else old_alternatives
+
+    def add_check(self, pos, kind, value, is_seen=True):
         """Add a check for the given thing, where is_seen is whether type checkers see it."""
-        self.checks.setdefault(pos, []).append((kind, value, narrows))
+        for all_checks in [self.checks] + self.alternatives:
+            checks = all_checks.setdefault(pos, [])
+            if (kind, value) not in checks:
+                checks.append((kind, value))
         if not is_seen:
             self.unseen.setdefault(pos, False)
+
+    def add_const_check(self, pos, consts):
+        """Add a check for the given thing being one of the given constants."""
+        is_seen = all(const in narrowed_consts or self.comp.target_info >= (3, 10) and is_literal(const) for const in consts)
+        # (MyPy thinks that data types could be equal to anything, since they have their own __eq__)
+        if self.comp.use_mypy_types and not all(const in narrowed_consts for const in consts) and any(
+            value in self.comp.data_type_fields for part in self.get_parts(pos, self.known_except(pos)) for _, value in part.checks[:1]
+        ):
+            self.unseen[pos] = True
+        self.add_check(pos, "value", tuple(map(self.const_value, consts)), is_seen=is_seen)
 
     def add_match(self, tokens, pos):
         """Add what the given pattern, which matches the given thing, does."""
@@ -565,18 +886,43 @@ class CaseChecks(object):
         elif "as" in tokens:
             self.add_match(tokens[0], pos)
             self.names += [(name, pos) for name in tokens[1:]]
-        elif "and" in tokens or "or" in tokens:
+        elif "and" in tokens:
             for match in tokens:
                 self.add_match(match, pos)
             # (Python patterns only have the first of these that isn't a name)
-            if "and" in tokens and has_match_statement and len([match for match in tokens if "var" not in strip_parens(match)]) > 1:
+            if has_match_statement and len([match for match in tokens if "var" not in strip_parens(match)]) > 1:
                 self.unseen[pos] = True
-            elif "or" in tokens and pos in self.unseen:
+        elif "or" in tokens:
+            # (which of several constants it is doesn't matter)
+            consts = [match[0] for match in map(strip_parens, tokens) if "const" in match]
+            if len(consts) == len(tokens) and not any(const in narrowed_consts for const in consts):
+                self.add_const_check(pos, consts)
+            else:
+                parts = self.get_parts(pos, self.known_except(pos))
+                old_names = self.names
+                self.names = []
+                self.add_alternatives([lambda match=match: self.add_match(match, pos) for match in tokens])
+                self.names = old_names + list(OrderedDict.fromkeys(self.names))
+                # (MyPy, and Pyright without a match statement, think that it could be of a new class that inherits from its type and
+                #  one that it's not supposed to be able to be)
+                if self.comp.use_mypy_types or not has_match_statement:
+                    could_match = [
+                        [all(self.compare_to_check(part.checks, check) in (True, "unsure") for check in alternative.get(pos, ())) for part in parts]
+                        for alternative in self.alternatives
+                    ]
+                    if any(map(any, could_match)) and not all(map(any, could_match)):
+                        self.unseen[pos] = True
+                    # (or, without a match statement, only once the second of several sequence patterns checks it)
+                    elif not has_match_statement and not all(map(any, zip(*could_match))) and len([
+                        alternative for alternative in self.alternatives if any(kind == "sequence" for kind, _ in alternative.get(pos, ()))
+                    ]) > 1:
+                        self.unseen[pos] = True
+            if pos in self.unseen:
                 self.unseen[pos] = True
         elif "infix" in tokens or "isinstance_is" in tokens:
             cls_names = infix_classes(tokens)
             if cls_names is None:
-                self.add_check(pos, "other", str(tokens[1:]), narrows=True, is_seen=False)
+                self.add_check(pos, "other", str(tokens[1:]), is_seen=False)
             else:
                 is_seen = (
                     all(dotted_name_regex.match(cls_name) is not None for cls_name in cls_names)
@@ -584,18 +930,18 @@ class CaseChecks(object):
                 )
                 for cls_name in cls_names:
                     tuple_match = class_tuple_regex.match(cls_name)
-                    for name in tuple_match.group(1).split(",") if tuple_match is not None else [cls_name]:
-                        self.add_check(pos, "class", name.strip(), narrows=True, is_seen=is_seen)
-                    if tuple_match is not None:
+                    if tuple_match is None:
+                        self.add_check(pos, "class", cls_name.strip(), is_seen=is_seen)
+                    else:
+                        names = [name.strip() for name in tuple_match.group(1).split(",") if name.strip()]
+                        self.add_alternatives([lambda name=name: self.add_check(pos, "class", name) for name in names])
                         self.unseen[pos] = True
             self.add_match(tokens[0], pos)
         elif "is" in tokens or "const" in tokens:
-            const, = tokens
-            is_seen = const in ("None", "True", "False") or has_match_statement and is_literal(const)
-            self.add_check(pos, "value", self.comp.case_def_text(const), narrows=const in ("None", "True", "False"), is_seen=is_seen)
+            self.add_const_check(pos, tokens)
         elif "data" in tokens or "class" in tokens or "data_or_class" in tokens:
             cls_name, matches = tokens
-            self.add_check(pos, "class", cls_name, narrows=True, is_seen=dotted_name_regex.match(cls_name) is not None)
+            self.add_check(pos, "class", cls_name, is_seen=dotted_name_regex.match(cls_name) is not None)
             is_data_type = cls_name in self.comp.data_type_fields
             fields = self.comp.data_type_fields.get(cls_name) or ()
             for i, match_arg in enumerate(matches):
@@ -607,34 +953,97 @@ class CaseChecks(object):
                 else:
                     self.names += [(name, pos + ("*",)) for name in get_all_match_names(match_arg[-1])]
         elif "sequence" in tokens or "implicit_tuple" in tokens or "star" in tokens:
-            parts = sequence_parts(tokens)
-            if parts is None:
+            tok_parts = sequence_parts(tokens)
+            if tok_parts is None:
                 self.add_check(pos, "other", str(tokens), is_seen=False)
                 return
-            before, capture, after, _ = parts
+            before, capture, after, _ = tok_parts
             self.add_check(pos, "sequence", (len(before) + len(after), capture is None))
-            for i, match in enumerate(before):
+            parts = self.get_parts(pos, self.known_except(pos))
+            # (type checkers think that an Any that it matches is only a Sequence, rather than e.g. a list)
+            if pos in self.shown_any or any(part.checks[0] in (("type", None), ("type", "Any")) for part in parts):
+                self.unseen[pos] = True
+            # (with a match statement, Pyright, which could be what checks this even if use_mypy_types, thinks that any data type that
+            #  a pattern for all of its fields matches is just a tuple)
+            if has_match_statement and capture is None and any(
+                part.checks[0][1] in self.comp.data_type_fields and self.compare_to_check(part.checks, self.checks[pos][-1]) is not None
+                for part in parts
+            ):
+                self.unseen[pos] = True
+            # (Pyright doesn't narrow data types on how many fields they have)
+            others = [
+                part for part in parts
+                if part.checks[0][1] in self.comp.data_type_fields and self.compare_to_check(part.checks, self.checks[pos][-1]) is None
+            ] if not has_match_statement else []
+            for i, match in [(i, match) for i, match in enumerate(before)] + [(i - len(after), match) for i, match in enumerate(after)]:
                 self.add_match(match, pos + (i,))
-            for i, match in enumerate(after):
-                self.add_match(match, pos + (i - len(after),))
+            for others_pos in list(range(len(before))) + list(range(-len(after), 0)) + ["*"] if any(part.items for part in others) else ():
+                self.unseen[pos + (others_pos,)] = True
+            if others:
+                self.unseen[pos] = True
             if capture is not None:
                 self.add_match(capture, pos + ("*",))
         elif "dict" in tokens:
             keys = [self.comp.case_def_text(key) for key, _ in tokens[0]]
             # (MyPy doesn't narrow what a dictionary pattern matches, and Pyright only if the pattern has any keys)
             is_seen = has_match_statement and not self.comp.use_mypy_types and bool(keys)
-            self.add_check(pos, "dict", ", ".join(keys), narrows=not keys and len(tokens) > 1, is_seen=is_seen)
+            self.add_check(pos, "dict", (tuple(keys), len(tokens) > 1), is_seen=is_seen)
+            # (MyPy thinks that the values could also be what's in anything else in a union, such as a string)
+            parts = self.get_parts(pos, self.known_except(pos)) if self.comp.use_mypy_types else ()
+            has_others = len(parts) > 1 and any(kind == "type" or value in unnarrowed_classes for part in parts for kind, value in part.checks[:1])
             for key, (_, match) in zip(keys, tokens[0]):
-                self.add_match(match, pos + ("[" + key + "]",))
+                key_pos = pos + ("[" + key + "]",)
+                self.add_match(match, key_pos)
+                if has_others:
+                    self.unseen[key_pos] = True
+        elif "view" in tokens:
+            self.add_check(pos, "view", str(tokens), is_seen=False)
+        elif "string_sequence" in tokens:
+            self.add_check(pos, "class", "str")
+            self.add_check(pos, "other", str(tokens))
+            self.unseen[pos] = True
         else:
-            self.add_check(pos, "other", str(tokens), narrows="view" in tokens, is_seen=False)
+            self.add_check(pos, "other", str(tokens), is_seen=False)
+
+    def known_except(self, pos):
+        """Get the checks for everything but the given thing for the first of the alternatives (which is the current one in add_match)."""
+        return without_key(self.alternatives[0], pos)
+
+    def const_value(self, const):
+        """Get what to call the given constant in a check for it."""
+        return self.comp.str_ref_regex.sub(lambda m: "'" + self.comp.get_ref("str", m.group(1))[0], const)
 
     def compare_checks(self, check, other_check):
-        """Get whether passing the given check means that other_check passes, or None if it can't, or "unsure" if it could but
-        doesn't always, assuming that it does if there's no way to tell."""
-        kind, value, _ = check
-        other_kind, other_value, _ = other_check
-        if kind == other_kind == "sequence":
+        """Get whether passing the given check means that other_check passes, or None if it can't, or "unsure" if it could but doesn't
+        have to, or "unknown" if there's no way to tell."""
+        kind, value = check
+        other_kind, other_value = other_check
+        if check == other_check:
+            return True
+        elif "view" in (kind, other_kind):
+            return "unknown"
+        elif other_kind == "not":
+            result = self.compare_checks(check, other_value) if kind != "not" else "unsure"
+            return None if result is True else True if result is None else result
+        elif kind == "not":
+            return None if self.compare_checks(other_check, value) is True else "unsure"
+        elif "other" in (kind, other_kind):
+            return "unsure"
+        elif kind == "type":
+            if other_kind == "class":
+                return True if value == other_value else "unknown"
+            return "unknown" if other_check in (("sequence", (0, False)), ("dict", ((), True))) else "unsure"
+        elif kind == other_kind == "class":
+            return self.compare_classes(value, other_value)
+        elif kind == other_kind == "value":
+            if none_check in (check, other_check):
+                return None
+            # (what isn't a literal could be the same as anything else)
+            if set(value) <= set(other_value):
+                return True
+            is_known = all(any(regex.match(const) for regex, _ in literal_classes[:-1]) for const in value + other_value)
+            return "unsure" if set(value) & set(other_value) or not is_known else None
+        elif kind == other_kind == "sequence":
             length, exact = value
             other_length, other_exact = other_value
             if exact:
@@ -642,27 +1051,206 @@ class CaseChecks(object):
             elif other_exact:
                 return None if length > other_length else "unsure"
             return True if length >= other_length else "unsure"
-        elif value == other_value:
-            return True
-        elif kind == other_kind == "value":
-            return None
-        elif kind == other_kind == "class":
-            # (data types can't have the same instances as each other, and neither can the built-in types, other than bool and int)
-            for unrelated in (self.comp.data_type_fields, self_match_types):
-                if value in unrelated and other_value in unrelated and set((value, other_value)) != set(("int", "bool")):
-                    return None
-            return True
-        elif kind == other_kind or "other" in (kind, other_kind):
-            return True
-        # (other than None, instances of a class could be any of the rest, none of which could be each other)
-        return True if "class" in (kind, other_kind) and "None" not in (value, other_value) else None
-
-    def implies(self, pos, other_checks):
-        """Get what compare_checks does for what this case checks that the given thing is and any of the given checks for it."""
-        results = [self.compare_checks(check, other_check) for check in self.checks.get(pos, ()) for other_check in other_checks]
-        if not results:
+        elif kind == other_kind == "dict":
             return "unsure"
-        return True if True in results else "unsure" if "unsure" in results else None
+        elif "class" not in (kind, other_kind):
+            return None
+        elif other_kind == "class":
+            if check == none_check and other_value == "object" or kind == "dict" and other_value == "dict":
+                return True
+            return None if self.compare_checks(other_check, check) is None else "unsure"
+        # what's left is whether an instance of a class passes some other kind of check
+        fields = self.comp.data_type_fields.get(value)
+        if value in self.comp.data_type_fields:
+            if other_kind == "sequence":
+                is_known = fields is not None and not any(field.startswith("*") for field in fields)
+                return self.compare_checks(("sequence", (len(fields), True)), other_check) if is_known else "unsure"
+            return None
+        elif other_check == none_check:
+            return "unsure" if value == "object" else None
+        elif value not in self_match_types:
+            return "unsure"
+        elif other_kind == "value":
+            could_be = [next(cls_names for regex, cls_names in literal_classes if regex.match(const)) for const in other_value]
+            return "unsure" if any(value in cls_names for cls_names in could_be) else None
+        elif value != "dict" and other_kind == "dict" or value not in ("list", "tuple") and other_kind == "sequence":
+            return None
+        return True if other_value in ((0, False), ((), True)) else "unsure"
+
+    def compare_classes(self, cls_name, other_cls_name):
+        """Get what compare_checks does for whether instances of the first of the given classes are ones of the other one."""
+        data_type_fields = self.comp.data_type_fields
+        cls_names, other_cls_names = [
+            self.comp.union_variant_names.get(name, (name,)) if name not in data_type_fields else (name,)
+            for name in (cls_name, other_cls_name)
+        ]
+        all_results = set()
+        for name in cls_names:
+            results = set()
+            for other_name in other_cls_names:
+                is_known, other_is_known = [any_name in data_type_fields or any_name in self_match_types for any_name in (name, other_name)]
+                if name == other_name or other_name == "object":
+                    results.add(True)
+                elif not is_known or not other_is_known:
+                    results.add("unknown")
+                # (data types can't have the same instances as each other, but they're all tuples)
+                elif name in data_type_fields:
+                    results.add(True if other_name == "tuple" and other_name not in data_type_fields else None)
+                elif other_name in data_type_fields:
+                    results.add("unsure" if name == "tuple" else None)
+                else:
+                    name, other_name = [any_name[len("py_"):] if any_name.startswith("py_") else any_name for any_name in (name, other_name)]
+                    results.add(True if name == other_name or (name, other_name) == ("bool", "int") else "unsure" if (name, other_name) == ("int", "bool") else None)
+            all_results.add(True if True in results else "unknown" if "unknown" in results else "unsure" if "unsure" in results else None)
+        return all_results.pop() if len(all_results) == 1 else "unknown" if "unknown" in all_results else "unsure"
+
+    def compare_to_check(self, checks, other_check):
+        """Get what compare_checks does for whether what passes all of the given checks passes other_check."""
+        results = [self.compare_checks(check, other_check) for check in checks or (("type", None),)]
+        # (nothing but a class says whether it could be of another one)
+        results_order = ("unknown", "unsure") if other_check[0] in ("class", "not") else ("unsure", "unknown")
+        return next(result for result in (None, True) + results_order if result in results)
+
+    def checks_left(self, known, alternative, assume_inherits=True):
+        """Get what's left to check of one of the alternatives of a case for something that's known to pass the checks in known, or
+        None if it can't pass them, where assume_inherits is whether to assume that one of two classes that we don't know anything
+        about inherits from the other if both get checked for."""
+        left = OrderedDict()
+        for pos, checks in alternative.items():
+            for check in checks:
+                result = self.compare_to_check(known.get(pos, ()), check)
+                if result is None:
+                    return None
+                elif result is not True:
+                    # (they don't inherit from each other if its type is a union of both)
+                    known_classes = [
+                        known_check for known_check in known.get(pos, ())
+                        if known_check[0] == "class" and self.compare_checks(known_check, check) == "unknown"
+                    ] if assume_inherits and result == "unknown" and check[0] == "class" else ()
+                    if not known_classes:
+                        left.setdefault(pos, []).append(check)
+                    elif any(
+                        self.compare_to_check(part.checks, check) is True
+                        and not any(self.compare_to_check(part.checks, known_check) is True for known_check in known_classes)
+                        for part in self.get_parts(pos, without_key(known, pos))
+                    ):
+                        return None
+        return left
+
+    def get_parts(self, pos, known):
+        """Get a TypePart for each type that the given thing could be of, given the checks that it and what it's in are known to
+        pass."""
+        if len(pos) == 1:
+            type_text = self.arg_types.get(pos[0])
+            parts = get_type_parts(self.comp, type_text) if type_text is not None else []
+        else:
+            parts = []
+            for parent in self.get_parts(pos[:-1], known):
+                type_text = parent.get_type(pos[-1])
+                parts += get_type_parts(self.comp, type_text) if type_text else [unknown_part]
+        checks = known.get(pos, ())
+        parts = [part for part in parts if not any(self.compare_to_check(part.checks, check) is None for check in checks)]
+        # (if it's checked for a class that it's supposed to be able to be, assume that nothing else inherits from that)
+        for check in checks:
+            if check[0] == "class" and any(self.compare_to_check(part.checks, check) is True for part in parts):
+                parts = [part for part in parts if self.compare_to_check(part.checks, check) != "unknown"]
+        # (MyPy doesn't keep the type arguments of a data type that it's checked whether something is one of)
+        if self.comp.use_mypy_types and any(kind == "class" for kind, _ in checks):
+            parts = [
+                without_args for part in parts for without_args in
+                (get_type_parts(self.comp, part.checks[0][1]) if self.comp.generic_type_params.get(part.checks[0][1]) else [part])
+            ]
+        # (what a class pattern is for says what the types of the fields are, whatever the type is that it's for)
+        for kind, value in checks:
+            if kind == "class" and value in self.comp.data_type_fields and not any(check == (kind, value) for part in parts for check in part.checks):
+                return get_type_parts(self.comp, value)
+        return parts or [unknown_part]
+
+    def can_fail(self, pos, all_checks, known):
+        """Whether the given thing could fail one of the checks in each of the lists in all_checks, given the checks that it and what
+        it's in are known to pass, or, if there's no way to tell, whether it seems like it could."""
+        # (an optional argument is either passed or not)
+        if pos[0].startswith("?") and all(kind == "value" for checks in all_checks for kind, _ in checks):
+            return len(set(value for checks in all_checks for _, value in checks)) < 2
+        for part in self.get_parts(pos, known):
+            checks = tuple(part.checks) + tuple(known.get(pos, ()))
+            # what decides whether it passes each of the lists that it could
+            all_left = []
+            for other_checks in all_checks:
+                results = [(check, self.compare_to_check(checks, check)) for check in other_checks]
+                # (if it's checked for not being of a class that it's supposed to be able to be, nothing else inherits from that)
+                results = [(
+                    (kind, value),
+                    True if kind == "not" and result == "unknown" and any(
+                        self.compare_to_check(other_part.checks, value) is True
+                        for other_part in self.get_parts(pos, without_key(known, pos))
+                    ) else result,
+                ) for (kind, value), result in results]
+                if not any(result is None for _, result in results):
+                    left = [(check, result) for check, result in results if result is not True]
+                    if left not in all_left:
+                        all_left.append(left)
+            if [] in all_left:
+                continue
+            # (there's always something else than some constants, dictionaries with some keys, or, for a type that we know, instances
+            #  of a class that we don't)
+            is_known = part.checks[0][0] != "type"
+            all_left = [left for left in all_left if not any(
+                kind == "value" and value[0] not in narrowed_consts
+                or kind == "dict" and value[0]
+                or is_known and kind == "class" and result == "unknown"
+                for (kind, value), result in left
+            )]
+            if len(all_left) > 1:
+                lengths = [value for left in all_left for (kind, value), _ in left if kind == "sequence"]
+                if len(lengths) == len(all_left) and any(
+                    all(self.compare_checks(("sequence", (length, True)), ("sequence", other)) is None for other in lengths)
+                    for length in range(max(length for length, _ in lengths) + 2)
+                ):
+                    return True
+            # (nobody would check whether an argument is an instance of a class that everything that it could be is an instance of,
+            #  but a pattern for something in it could just be saying what type that is)
+            elif not all_left or any(result == "unsure" or len(pos) == 1 and kind != "view" for (kind, _), result in all_left[0]):
+                return True
+        return False
+
+    def all_handled(self, known, alternatives, assume_inherits=True):
+        """Whether everything that passes the checks in known, or, if there's no way to tell, everything that seems like it could be,
+        matches one of the given alternatives of any cases (see checks_left for assume_inherits)."""
+        all_left = []
+        for alternative in alternatives:
+            alternative = with_known_lengths(alternative, known)
+            left = self.checks_left(known, alternative, assume_inherits)
+            if left is not None:
+                if not left:
+                    return True
+                if (left, alternative) not in all_left:
+                    all_left.append((left, alternative))
+        # look for something that fails one of the checks of each of them
+        tries = [0]
+
+        def can_fail_rest(ind, failed):
+            if ind == len(all_left):
+                return True
+            left, alternative = all_left[ind]
+            for pos, checks in left.items():
+                old_checks = failed.get(pos, [])
+                if checks in old_checks:
+                    return can_fail_rest(ind + 1, failed)
+                tries[0] += 1
+                if tries[0] > self.max_tries:
+                    break
+                # (what it's in has to be what the case needs that to be)
+                others = known.copy()
+                for i in range(1, len(pos)):
+                    others[pos[:i]] = known.get(pos[:i], []) + alternative.get(pos[:i], [])
+                if self.can_fail(pos, old_checks + [checks], others):
+                    new_failed = failed.copy()
+                    new_failed[pos] = old_checks + [checks]
+                    if can_fail_rest(ind + 1, new_failed):
+                        return True
+            return False
+        return not can_fail_rest(0, {})
 
     def names_not_to_check(self, earlier, code, get_type_text):
         """Get the names that this case binds to something that we know more about than type checkers do, since any of the given
@@ -674,11 +1262,46 @@ class CaseChecks(object):
             def uses_field(field):
                 attr = r"\s*\.\s*" + re.escape(field) + r"\b" if isinstance(field, str) and field[:1] not in "*[" else r"\s*[.\[]"
                 return re.search(r"(?<![\w.])" + name + attr, code, re.U) is not None
-            type_text = get_type_text(pos[0]) if len(pos) == 1 else None
+            type_text = get_type_text(pos[0]) if len(pos) == 1 and pos not in self.shown_any else None
             has_simple_type = type_text is not None and simple_type_regex.match(type_text) is not None
-            if self.might_be_handled(pos, earlier, type_text, uses_field, has_simple_type) or self.is_unseen(pos, uses_field, has_simple_type):
+            if (
+                self.might_be_handled(pos, earlier, type_text, uses_field, has_simple_type)
+                or self.is_unseen(pos, uses_field, has_simple_type)
+                or not has_simple_type and name in self.guard_aliases
+                or not has_simple_type and self.excludes_by_items(pos)
+            ):
                 names.append(name)
         return names
+
+    def excludes_by_items(self, pos):
+        """Whether what this case checks about anything in the given thing, or in anything that it's in, says that that isn't of
+        some type that it otherwise could be, as [x, None] does for an (int; int), without type checkers knowing that."""
+        has_match_statement = self.comp.target_info >= (3, 10)
+
+        def excludes(part, item_pos, checks):
+            type_text = part.get_type(item_pos[0])
+            return bool(type_text) and all(
+                excludes(item_part, item_pos[1:], checks) if len(item_pos) > 1
+                else any(self.compare_to_check(item_part.checks, check) is None for check in checks)
+                for item_part in get_type_parts(self.comp, type_text)
+            )
+        for alternative in self.alternatives:
+            for i in range(1, len(pos) + 1):
+                parts = self.get_parts(pos[:i], alternative)
+                for item_pos, checks in alternative.items() if len(parts) > 1 else ():
+                    if len(item_pos) <= i or item_pos[:i] != pos[:i]:
+                        continue
+                    # (a guard that checks what type it is could mean that it's not any of those for which that's different)
+                    elif item_pos in self.guard_checked and len(set(part.get_type(item_pos[i]) for part in parts)) > 1:
+                        return True
+                    # (with a match statement, if they can see what it checks, Pyright does know that, and MyPy does for tuples)
+                    if any(
+                        excludes(part, item_pos[i:], checks) for part in parts
+                        if not has_match_statement or item_pos in self.unseen
+                        or self.comp.use_mypy_types and part.checks[0] == ("class", "list")
+                    ):
+                        return True
+        return False
 
     def is_unseen(self, pos, uses_field, only_fields=False):
         """Whether this case checks the given thing (unless only_fields), or any of its fields that uses_field is true for, for
@@ -692,82 +1315,210 @@ class CaseChecks(object):
             # (type checkers do know what something is if the case also checks for a built-in type like int)
             elif not only_fields and (is_strong or not any(
                 kind == "class" and value in self_match_types and value not in self.comp.data_type_fields
-                for kind, value, _ in self.checks.get(checked_pos, ())
+                for kind, value in self.checks.get(checked_pos, ())
             )):
                 return True
         return False
 
+    def can_match(self):
+        """Whether any of the arguments that the type signature allows could match this case, as far as we know."""
+        def could_be(item, checks):
+            return any(not any(self.compare_to_check(part.checks, check) is None for check in checks) for part in get_type_parts(self.comp, self.arg_types[item]))
+        return any(
+            all(could_be(pos[0], checks) for pos, checks in alternative.items() if len(pos) == 1 and self.arg_types.get(pos[0]) is not None)
+            for alternative in self.alternatives
+        )
+
+    def is_all_handled(self, earlier):
+        """Whether the given CaseChecks of the earlier cases might handle everything that could match this case."""
+        alternatives = [alternative for case in earlier for alternative in case.alternatives]
+        return all(self.all_handled(known, alternatives) for known in self.alternatives)
+
+    def looks_at(self, item):
+        """Whether this case checks something about the given thing that it matches that doesn't say what type it is."""
+        return any(pos == (item,) and kind in ("other", "view") for pos, checks in self.checks.items() for kind, _ in checks)
+
     def checks_inside(self, item):
         """Whether this case checks anything about part of the given thing that it matches."""
-        return any(pos[0] == item and len(pos) > 1 for checks in (self.checks, self.any_of_checks) for pos in checks)
+        return any(pos[0] == item and len(pos) > 1 for pos in self.checks)
+
+    def checked_types(self, pos, checks, known, max_length):
+        """Get what it could say about the type of the given thing if things that pass the given checks for it, which one of the cases
+        has, get handled, given the checks that it and what it's in are known to pass, and the most items that a sequence pattern for
+        it has. Returns [(whether all or only any of these have to be handled, [the checks that it passes for each]), ...]."""
+        parts = self.get_parts(pos, known)
+        out = []
+        # (that something handles some ints, for example, doesn't say anything about the type)
+        if any(kind in ("other", "view") for kind, _ in checks) and not (
+            any(kind == "class" and value in unnarrowed_classes and value not in self.comp.data_type_fields for kind, value in checks)
+            and not any(kind == "type" for part in parts for kind, _ in part.checks)
+        ):
+            out.append((True, [checks]))
+        for kind, value in checks:
+            if kind == "class" or kind == "value" and value[0] in narrowed_consts:
+                out.append((True, [[(kind, value)]]))
+            elif kind == "not":
+                out += [(True, [list(part.checks)]) for part in parts if self.compare_to_check(part.checks, (kind, value)) is not None]
+            elif (kind, value) == ("dict", ((), True)):
+                out.append((True, [[("class", "dict")]]))
+            elif kind == "sequence":
+                for part in parts:
+                    part_checks = list(part.checks)
+                    if self.compare_to_check(part_checks, ("sequence", (0, False))) is None:
+                        continue
+                    elif any(part_kind == "sequence" for part_kind, _ in part_checks):
+                        out.append((True, [part_checks]))
+                    else:
+                        # (what we don't know could be a tuple of some length)
+                        is_known = any(part_kind == "class" for part_kind, _ in part_checks)
+                        out.append((is_known, [
+                            part_checks + [("sequence", (length, True))]
+                            for length in range(0 if is_known else 1, max_length + 2)
+                        ]))
+        return [
+            (needs_all, all_types) for needs_all, all_types in out
+            if any(not any(self.compare_to_check(part.checks, check) is None for check in all_types[0]) for part in parts)
+        ]
+
+    def shows_handled(self, pos, all_types):
+        """Whether type checkers know from just this case that it handles everything that passes any of the lists of checks in
+        all_types for the given argument."""
+        if len(pos) > 1 or pos[0] not in self.tracked:
+            return False
+        for checks in all_types:
+            known = self.needs_passed.copy()
+            known[pos] = checks
+            if not self.all_handled(known, self.alternatives, assume_inherits=False):
+                return False
+        # (they know the length of a tuple, but not that everything that a pattern is for that's longer than some other length is
+        #  handled, or, without a match statement, that its elements are, or what it is if it could also be a string)
+        lengths = [value for kind, value in self.checks.get(pos, ()) if kind == "sequence"]
+        # (and Pyright doesn't know how many fields a data type has without a match statement)
+        if lengths and self.comp.target_info < (3, 10) and any(
+            value in self.comp.data_type_fields for checks in all_types for _, value in checks[:1]
+        ):
+            return False
+        # (and Pyright doesn't take a data type for a tuple if a class pattern for that has anything in it)
+        if ("class", "tuple") in self.checks.get(pos, ()) and any(
+            value in self.comp.data_type_fields for part in self.get_parts(pos, self.known_except(pos)) for _, value in part.checks[:1]
+        ):
+            return False
+        if self.comp.use_mypy_types and any(
+            # (and MyPy doesn't know whether anything handles what's of the type that a type parameter is for)
+            self.compare_to_check(part.checks, check) == "unknown"
+            for other_pos in self.checks if len(other_pos) > 1 and other_pos[:1] == pos
+            for part in self.get_parts(other_pos, self.known_except(other_pos))
+            for check in self.checks[other_pos]
+        ):
+            return False
+        return all(exact or length == 0 for length, exact in lengths) and (
+            not lengths
+            or self.comp.target_info >= (3, 10)
+            or is_not_text_type(self.arg_types.get(pos[0]) or "", self.comp.data_type_fields)
+            and not any(
+                kind != "sequence" and not (kind == "value" and value[0] not in narrowed_consts)
+                for other_pos, checks in self.checks.items() if other_pos != pos and other_pos[:1] == pos
+                for kind, value in checks
+            )
+        )
+
+    def forgets_handled(self, pos):
+        """Whether type checkers no longer know what the cases before this one handle for the given thing in it and after it."""
+        # (without a match statement, MyPy usually goes back to all of a union after a check for whether it's a Sequence)
+        return self.comp.use_mypy_types and self.comp.target_info < (3, 10) and any(kind == "sequence" for kind, _ in self.checks.get(pos, ()))
 
     def might_be_handled(self, pos, earlier, type_text=None, uses_field=lambda field: False, only_fields=False):
         """Whether the given CaseChecks of the earlier cases might handle everything that's of some type for the given thing (unless
-        only_fields), whose type is type_text (or None if it isn't known), or for any of its fields that uses_field is true for,
-        without type checkers knowing that."""
-        could_be_tuple = type_text is None or any(not_tuple_type_regex.match(part) is None for part in split_union_type(type_text))
-        unsure = {}
-        lengths = {}
-        for case in earlier:
-            for all_checks in (case.checks, case.any_of_checks):
-                for checked_pos, checks in all_checks.items():
-                    if checked_pos[:len(pos)] != pos:
-                        continue
-                    narrows = any(narrows for _, _, narrows in checks)
-                    checked_lengths = [value for kind, value, _ in checks if kind == "sequence"]
-                    if not narrows and not checked_lengths:
-                        continue
-                    if checked_pos != pos:
-                        # (what a field of something is only matters if the case uses that)
-                        if not uses_field(checked_pos[len(pos)]):
-                            continue
-                    elif only_fields or narrows and len(pos) == 1 and pos[0] in case.tracked:
-                        continue
-
-                    # what the case needs everything else to be
-                    others = [
-                        (other_pos, other_checks) for other_pos, other_checks in case.checks.items()
-                        if (all_checks is not case.checks or other_pos != checked_pos)
-                        # (using a field of something needs it to be what has that)
-                        and not (len(pos) <= len(other_pos) < len(checked_pos) and checked_pos[:len(other_pos)] == other_pos)
-                    ]
-                    if all_checks is case.checks and case.any_of_checks:
-                        others.append((("guard",), [("other", str(case.any_of_checks), True)]))
-                    results = [(other_pos, tuple(other_checks), self.implies(other_pos, other_checks)) for other_pos, other_checks in others]
-                    if self.implies(checked_pos, checks) is None or any(result is None for _, _, result in results):
-                        continue
-
-                    if narrows:
-                        maybe_not = [(other_pos, other_checks) for other_pos, other_checks, result in results if result == "unsure"]
-                        for other_pos, other_checks in maybe_not:
-                            unsure.setdefault((checked_pos, other_pos), set()).add(other_checks)
-                        # (several cases could handle everything between them)
-                        if not maybe_not or any(len(unsure[checked_pos, other_pos]) > 1 for other_pos, _ in maybe_not):
-                            return True
-                    # (type checkers know the length of a tuple, but not that everything that a pattern is for that's longer than some
-                    #  other length is handled, or, without a match statement, that its elements are)
-                    elif could_be_tuple and (
-                        any(length > 0 and not exact for length, exact in checked_lengths)
-                        or self.comp.target_info < (3, 10) and any(
-                            len(other_pos) > len(checked_pos) and other_pos[:len(checked_pos)] == checked_pos
-                            and any(narrows for _, _, narrows in other_checks)
-                            for other_pos, other_checks in case.checks.items()
-                        )
+        only_fields), whose type is type_text (or None if it isn't known), for something that it's in, or for any of its fields
+        that uses_field is true for, without type checkers knowing that."""
+        def is_shown(shown_pos, known, all_types):
+            # (cases that need other optional parameters to be passed can be in another group; see group_cases)
+            return any(
+                other.shows_handled(shown_pos, all_types)
+                and all(known.get(needs_pos) == needs for needs_pos, needs in other.needs_passed.items() if needs[0][0] == "value")
+                and not any(later.forgets_handled(shown_pos) for later in earlier[i + 1:])
+                for i, other in enumerate(earlier)
+            )
+        all_known = self.alternatives[:]
+        for known in self.alternatives:
+            for checked_pos, checks in known.items():
+                # (what calls a function on another argument could need that to be of any of its types)
+                if checked_pos[0] != pos[0] and any(kind in ("view", "other") for kind, _ in checks):
+                    parts = self.get_parts(checked_pos, known)
+                    for part in parts if len(parts) > 1 else ():
+                        all_known.append(known.copy())
+                        all_known[-1][checked_pos] = list(part.checks) + checks
+        for known in all_known[:self.max_alternatives]:
+            possible = [
+                (case, alternative) for case in earlier
+                for alternative in [with_known_lengths(alternative, known) for alternative in case.alternatives]
+                if self.checks_left(known, alternative) is not None
+            ]
+            for i in range(1, len(pos)):
+                parts = self.get_parts(pos[:i], known)
+                for part in parts if len(parts) > 1 else ():
+                    part_known = known.copy()
+                    part_known[pos[:i]] = list(part.checks) + known.get(pos[:i], [])
+                    if self.all_handled(part_known, [other for _, other in possible]) and (
+                        self.forgets_handled(pos[:i])
+                        or not is_shown(pos[:i], known, [list(part.checks)])
                     ):
                         return True
-                    else:
-                        lengths.setdefault(checked_pos, set()).update(checked_lengths)
-                        other_lengths = [length for length, exact in lengths[checked_pos] if not exact]
-                        if other_lengths and all((length, True) in lengths[checked_pos] for length in range(min(other_lengths))):
+                # (what a function that's called on something that it's in looks at could be this)
+                opaque_checks = [check for _, other in possible for check in other.get(pos[:i], ()) if check[0] in ("other", "view")]
+                parts = self.get_parts(pos, known) if opaque_checks else ()
+                for part in parts if len(parts) > 1 or any(part.checks[0][0] == "type" for part in parts) else ():
+                    part_known = known.copy()
+                    part_known[pos] = list(part.checks) + known.get(pos, [])
+                    for check in opaque_checks:
+                        part_known[pos[:i]] = known.get(pos[:i], []) + [check]
+                        if self.all_handled(part_known, [other for _, other in possible]):
+                            return True
+            done = []
+            for case, alternative in possible:
+                for checked_pos, checks in alternative.items():
+                    # (what a field of something is only matters if the case uses that)
+                    if checked_pos[:len(pos)] != pos or (only_fields if checked_pos == pos else not uses_field(checked_pos[len(pos)])):
+                        continue
+                    # (using a field of something needs it to be what has that)
+                    others = known.copy()
+                    for i in range(len(pos), len(checked_pos)):
+                        others[checked_pos[:i]] = known.get(checked_pos[:i], []) + alternative.get(checked_pos[:i], [])
+                    max_length = max([0] + [value[0] for _, other in possible for kind, value in other.get(checked_pos, ()) if kind == "sequence"])
+                    for needs_all, all_types in self.checked_types(checked_pos, checks, others, max_length):
+                        if (checked_pos, all_types) in done:
+                            continue
+                        done.append((checked_pos, all_types))
+                        handled = []
+                        for type_checks in all_types:
+                            type_known = others.copy()
+                            type_known[checked_pos] = known.get(checked_pos, []) + [check for check in type_checks if check not in known.get(checked_pos, ())]
+                            if self.all_handled(type_known, [other for _, other in possible]):
+                                handled.append(type_checks)
+                        if (len(handled) == len(all_types) if needs_all else handled) and not (
+                            checked_pos == pos and is_shown(pos, known, handled)
+                        ):
                             return True
         return False
+
+
+# regexes for what can't be right before or after a use of a name for it to be able to check for what that is, since they compare it to
+#  something or do something with it
+unchecked_before = r"(?<![\w.])(?<![<>%*/+-] )(?<![=!<>]= )"
+unchecked_after = r"(?!\w)(?!\s*(?:[<>%*/+.\[-]|[=!]=|=(?!=)))"
 
 
 @memoize()
 def checked_name_regex(name):
     """Get a regex for any use of the given name that could check for what it is, other than comparing it to something or doing
     something with it."""
-    return re.compile(r"(?<![\w.])(?<![<>%*/+-] )(?<![=!<>]= )" + name + r"(?!\w)(?!\s*(?:[<>%*/+.\[-]|[=!]=|=(?!=)))", re.U)
+    return re.compile(unchecked_before + name + unchecked_after, re.U)
+
+
+@memoize()
+def checked_field_regex(name):
+    """Get a regex for the same, but for uses of a field, or an item, of what the given name is, with groups for its name or index."""
+    return re.compile(unchecked_before + name + r"(?:\.([^\W\d]\w*)|\[([0-9]+)\])" + unchecked_after + r"(?!\s*\()", re.U)
 
 
 # -----------------------------------------------------------------------------------------------------------------------
@@ -807,14 +1558,27 @@ class CaseCode(object):
         self.checks = None
 
 
-def make_case_code(matcher, bound_args, takes_all, guard, body, param_types, earlier):
+def group_cases(all_needs_passed, optional_params):
+    """Group the cases that a type signature can reach by which of its optional parameters they need to be passed, given {the index of
+    each: what bind_case_args returned for that}, since none of them can handle what's for one in another group. Returns None if
+    any of them take calls with different ones."""
+    groups = OrderedDict()
+    for i, needs_passed in all_needs_passed.items():
+        if not all(name in needs_passed for name in optional_params):
+            return None
+        groups.setdefault(tuple(needs_passed[name] for name in optional_params), []).append(i)
+    return tuple(map(tuple, groups.values()))
+
+
+def make_case_code(matcher, bound_args, takes_all, needs_passed, defaults, guard, body, param_types, earlier):
     """Make the CaseCode for the case with the given matcher, guard, and body whose patterns match what bind_case_args returned,
     where param_types is what Compiler.case_def_param_types returned for the signature, and earlier has the CaseCode for each of the
     cases before it."""
     comp = matcher.comp
     data_type_fields = comp.data_type_fields
     code = CaseCode()
-    bound_args = [(strip_parens(match), item) for match, item in bound_args]
+    args_by_pos = [(strip_parens(match), item, item_by_pos) for match, item, item_by_pos in bound_args]
+    bound_args = [(match, item) for match, item, _ in args_by_pos]
     code.handles_all = (
         takes_all
         # (a case that binds the same name twice only matches when the values it binds are equal, like one with a guard)
@@ -823,11 +1587,16 @@ def make_case_code(matcher, bound_args, takes_all, guard, body, param_types, ear
     )
     # (what the patterns say that something is then doesn't matter for the next cases)
     all_or_nothing = code.handles_all and guard is None and len([match for match, _ in bound_args if "var" not in match]) <= 1
-    code.checks = CaseChecks(comp, len(earlier), bound_args, guard)
+    arg_types = dict(
+        (item, param_types[param_regex.match(item).group(1)][1]) for _, _, item in args_by_pos
+        # (what isn't just a parameter is one of the arguments that a starred one gets)
+        if item is not None and starred_index_regex.match(param_regex.sub("", item, count=1)) is not None
+    )
+    code.checks = CaseChecks(comp, len(earlier), args_by_pos, needs_passed, defaults, guard, arg_types)
     hidden_names = code.checks.names_not_to_check(
         [case_code.checks for case_code in earlier],
         (guard or "") + "\n" + body,
-        lambda item: param_types[param_regex.match(item).group(1)][1] if is_param(item) else None,
+        arg_types.get,
     )
     guard_args = set()
     if guard is not None:
@@ -902,7 +1671,8 @@ def make_case_code(matcher, bound_args, takes_all, guard, body, param_types, ear
     # work out what type checkers know that it can't be after this case
     if code.handles_all and all_or_nothing:
         code.checks.tracked.update(item for match, item in bound_args if "var" not in match)
-    elif guard is not None and all("var" in match for match, _ in bound_args):
+    # (what's in a check for something that type checkers don't know, such as how many arguments there are, doesn't matter after it)
+    elif code.handles_all and guard is not None and all("var" in match for match, _ in bound_args):
         # (type checkers know what isinstance checks for, but not what other functions do)
         guard_args = name_arg_regex.findall(known_check_regex.sub("", guard))
         code.checks.tracked.update(item for match, item in bound_args if item is not None and match[0] not in guard_args)
@@ -1196,6 +1966,10 @@ class SignatureSeparator(object):
             return None, None
         elif is_param(item):
             return types[item[len(param_prefix):]]
+        param_match = param_regex.match(item)
+        # (one of the arguments that a starred parameter gets)
+        if param_match is not None and starred_index_regex.match(item[param_match.end():]) is not None:
+            return types[param_match.group(1)]
         return None, param_regex.sub(lambda match: "(" + str(types[match.group(1)][1]) + ")", item)
 
     def get_items(self, case_ind, sig_ind):
@@ -1214,8 +1988,10 @@ class SignatureSeparator(object):
         return items
 
     def get_checks(self, case_ind, sig_ind):
-        """Get what case_checks_code needs to make the rest of the given case unreachable if it's not for the given signature, or
-        None if we already know that it isn't."""
+        """Get what case_checks_code needs to make the rest of the given case unreachable if it's not for the given signature,
+        None if we already know that it isn't, or False if its guard shouldn't be checked for the signature either."""
+        if not self.sig_codes[sig_ind][case_ind].checks.can_match():
+            return self.never_reached(case_ind, sig_ind)
         items = self.get_items(case_ind, sig_ind)
         checks = []
         for item, (type_code, type_text), needs, _ in items:
@@ -1240,23 +2016,33 @@ class SignatureSeparator(object):
                     checks.append(("match_must_be_first", "_coconut.maybe_fits(" + " and ".join(conds) + ")"))
         return tuple(checks)
 
+    def never_reached(self, case_ind, sig_ind):
+        """Get what get_checks gives for a case that nothing that's for the given signature gets to."""
+        # (a guard that says what something is could be what tells type checkers what's left for the cases after it)
+        return False if self.guards[case_ind] is not None and not self.sig_codes[sig_ind][case_ind].checks.guard_narrows else None
+
     def unsure_conds(self, case_ind, sig_ind, items, other_items):
         """Get the conditions for the given case, which has the given items for the given signature, to be able to get what's for
         another signature, for which it has other_items, if whether it does depends on what's inside of an argument, as in
-        'case([int(x)])' for both a List[int] and a List[str], or 'case([x])' after that, or None if it doesn't. Type checkers can
+        'case([int(x)])' for both a List[int] and a List[str], or 'case([x])' after that, or on what a function that an earlier
+        case calls on it says, as in 'case(list(xs))' after 'case(is_ints -> True)', or None if it doesn't. Type checkers can
         only follow some of that, so they could think that it gets what's only for one of the signatures for the other one too."""
+        earlier = [code.checks for earlier_ind, code in self.sig_codes[sig_ind].items() if earlier_ind < case_ind]
         conds = []
         unsure_conds = []
         is_unsure = False
         for (item, (type_code, type_text), needs, _), (_, (other_type_code, other_type_text), _, _) in zip(items, other_items):
             if type_text == other_type_text:
                 continue
-            elif self.sig_codes[sig_ind][case_ind].checks.checks_inside(item):
+            elif self.sig_codes[sig_ind][case_ind].checks.checks_inside(item) or (
+                needs is not None and item is not None and any(checks.looks_at(item) for checks in earlier)
+                and self.sig_codes[sig_ind][case_ind].checks.might_be_handled((item,), earlier, type_text)
+            ):
                 is_unsure = True
             else:
                 for earlier_ind, code in self.sig_codes[sig_ind].items():
                     if earlier_ind < case_ind and code.checks.checks_inside(item):
-                        earlier_needs = next(earlier_needs for earlier_item, earlier_needs, _ in code.items if earlier_item == item)
+                        earlier_needs = next((earlier_needs for earlier_item, earlier_needs, _ in code.items if earlier_item == item), None)
                         if type_code is None or earlier_needs is None:
                             is_unsure = True
                         else:
@@ -1325,11 +2111,24 @@ class SignatureSeparator(object):
         """Work out which cases are for which signatures. Returns ({(case_ind, sig_ind): what get_checks gives}, [the names that
         each case binds that are the same type for all the signatures that it could be for, or that it already needs to be of
         one that's only for some of them, or None if there's only one signature that it could be for]), where the first has None
-        for any case that we can't tell which of its signatures it's for."""
+        for any case that we can't tell which of its signatures it's for, or that isn't for the signature, or False if its guard
+        isn't either."""
         reach = OrderedDict(((case_ind, sig_ind), self.get_checks(case_ind, sig_ind)) for sig_ind, case_codes in enumerate(self.sig_codes) for case_ind in case_codes)
         all_plain_names = []
         for case_ind in range(len(self.guards)):
-            sig_inds = [sig_ind for sig_ind in range(len(self.sig_codes)) if reach.get((case_ind, sig_ind)) is not None]
+            sig_inds = [sig_ind for sig_ind in range(len(self.sig_codes)) if reach.get((case_ind, sig_ind)) not in (None, False)]
+            if len(sig_inds) > 1:
+                # (if the earlier cases might handle everything for only some of the signatures, this one is for the others)
+                left_inds = [
+                    sig_ind for sig_ind in sig_inds
+                    if not self.sig_codes[sig_ind][case_ind].checks.is_all_handled(
+                        [code.checks for other_ind, code in self.sig_codes[sig_ind].items() if other_ind < case_ind],
+                    )
+                ]
+                for sig_ind in sig_inds if left_inds else ():
+                    if sig_ind not in left_inds:
+                        reach[case_ind, sig_ind] = self.never_reached(case_ind, sig_ind)
+                sig_inds = left_inds or sig_inds
             if len(sig_inds) <= 1:
                 all_plain_names.append(None)
                 continue

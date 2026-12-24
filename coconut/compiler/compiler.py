@@ -482,6 +482,7 @@ from coconut.compiler.case_checks import (
     bind_case_args,
     make_case_code,
     case_code_blocks,
+    group_cases,
     SignatureSeparator,
 )
 from coconut.compiler.header import (
@@ -1144,8 +1145,15 @@ class Compiler(Grammar, CompilerSettings):
         # names of all the fields of the data types defined so far, by data type name, with a * before a starred one (or None if
         #  we don't know them), which pattern-matching uses to tell type checkers how the data types will be matched
         self.data_type_fields = {}
-        # the names of the variants of each of the unions that have type parameters defined so far
+        # the same, but with their types (in the form that get_type_text gives), and the names of the variants of the unions (and
+        #  of only those that have type parameters), and the types that the type aliases are for, defined so far, which say what
+        #  the cases of a typed case def handle
+        self.data_type_field_types = {}
+        self.union_variant_names = {}
         self.generic_unions = {}
+        self.type_alias_types = {}
+        # (and what the type parameters of any of those that have them are called in their types)
+        self.generic_type_params = {}
         # names of the data types defined so far with a starred field, whose data patterns type checkers can't follow
         self.starred_data_type_names = set()
         # names of the classes defined so far (including data types and the base classes of unions) whose instances are known
@@ -9397,6 +9405,7 @@ if not TYPE_CHECKING:
         """Keep track of the names of the fields of the data type with the given name and arguments (see datadef_handle)."""
         fields = tuple(("*" if "star" in arg or "type star" in arg else "") + arg[0] for arg in args)
         self.data_type_fields[name] = fields
+        self.data_type_field_types[name] = tuple(self.get_type_text(arg[1]) if len(arg) > 1 and ("type" in arg or "type default" in arg) else None for arg in args)
         self.data_type_required_fields[name] = tuple(
             field for field, arg in zip(fields, args)
             if "default" not in arg and "type default" not in arg and not field.startswith("*")
@@ -9553,6 +9562,7 @@ if not TYPE_CHECKING:
         base_name = union_base_prefix + name
         endline = self.wrap_loc(original, data_loc) + "\n"
         out = []
+        self.union_variant_names[name] = tuple(self.union_leaf_variant_names(info))
 
         # since the base class has to come before the variants, statements get reordered,
         #  so make sure the first line of each piece has the right line number
@@ -9590,7 +9600,8 @@ if not TYPE_CHECKING:
             outer_shared_code = outer["shared_code"]
         params_subscript = params["subscript"]
         if params["args"]:
-            self.generic_unions[name] = tuple(self.union_leaf_variant_names(info))
+            self.generic_unions[name] = self.union_variant_names[name]
+            self.generic_type_params[name] = params["args"]
 
         # (inside a class body, the union and its variants, as forward references, have to be qualified by the classes they're in)
         cls_context = self.current_parsing_context("class")
@@ -10202,6 +10213,7 @@ def __new__({new_cls}, {all_args}){new_sig_end}
 
         if generic_args is None:
             generic_args = self.get_type_param_args(paramdefs)
+        self.generic_type_params[name] = generic_args
         new_return_type = self.data_new_return_type(name, paramdefs, generic_args, types)
         new_sig_end = self.data_new_sig_end(new_return_type)
 
@@ -13629,32 +13641,45 @@ if TYPE_CHECKING:
         - (the line, the guard, the body, the matcher's data_patterns_to_check, what SignatureSeparator.get_plain_names gives for
           it if it could be for more than one signature, otherwise None, and whether it takes any of the calls of more than one
           of them) for each case, and
-        - (the names of its parameters, those of the type parameters that it doesn't use, (the index of each case that it can reach, and that case's own_names,
-          names, aliases, and what case_code_blocks gives for it, and the statements that check that it's for the signature, or
-          None if it isn't)) for each type signature (see CaseCode), or None for one that nothing can be checked with."""
+        - (the names of its parameters, those of the type parameters that it doesn't use, (the index of each case that it can
+          reach, and that case's own_names, names, aliases, and what case_code_blocks gives for it, and the statements that check
+          that it's for the signature, or None if it isn't, or False if its guard isn't either), the indices of the cases in each
+          of the groups that group_cases gives) for each type signature (see CaseCode), or None for one that nothing can be
+          checked with."""
         sig_codes = []
         sig_types = []
+        sig_groups = []
         for (typed_params, _), signature in zip(all_type_toks, signatures):
             sig_codes.append(OrderedDict())
+            sig_groups.append(())
             sig_types.append(self.case_def_param_types(typed_params))
             if signature is None:
                 continue
-            _, sig_star_param, _, sig_dubstar_param = signature
+            sig_pos_params, sig_star_param, sig_kwd_params, sig_dubstar_param = signature
             unpacked = any(
                 name is not None and unpacked_args_regex.search(sig_types[-1][name][1] or "") is not None
                 for name in (sig_star_param, sig_dubstar_param)
             )
-            for i, (matcher, matches) in enumerate(zip(matchers, all_matches)):
+            all_bound_args = OrderedDict()
+            for i, matches in enumerate(all_matches):
                 bound_args = bind_case_args(signature, split_args_list(matches, loc), unpacked, self.wrap_str_of)
                 if bound_args is not None:
-                    sig_codes[-1][i] = make_case_code(
-                        matcher,
-                        *bound_args,
-                        guard=cases[i][1],
-                        body=cases[i][2],
-                        param_types=sig_types[-1],
-                        earlier=list(sig_codes[-1].values())
-                    )
+                    all_bound_args[i] = bound_args
+            optional_params = [param[0] for param in list(sig_pos_params) + list(sig_kwd_params) if param[1]]
+            groups = group_cases(OrderedDict((i, needs_passed) for i, (_, _, needs_passed, _) in all_bound_args.items()), optional_params)
+            sig_groups[-1] = (tuple(all_bound_args),) if groups is None else groups
+            for i, (bound_args, takes_all, needs_passed, defaults) in all_bound_args.items():
+                sig_codes[-1][i] = make_case_code(
+                    matchers[i],
+                    bound_args,
+                    takes_all and (groups is not None or not any(name in needs_passed for name in optional_params)),
+                    needs_passed,
+                    defaults,
+                    guard=cases[i][1],
+                    body=cases[i][2],
+                    param_types=sig_types[-1],
+                    earlier=list(sig_codes[-1].values()),
+                )
 
         # with several signatures, work out which of the cases are for which of them
         reach_checks = {}
@@ -13672,7 +13697,7 @@ if TYPE_CHECKING:
         ]
 
         all_sig_checks = []
-        for j, (case_codes, param_types, (typed_params, typed_ret)) in enumerate(zip(sig_codes, sig_types, all_type_toks)):
+        for j, (case_codes, param_types, groups, (typed_params, typed_ret)) in enumerate(zip(sig_codes, sig_types, sig_groups, all_type_toks)):
             sig_words = self.word_regex.findall(self.case_def_text(typed_params + typed_ret)) if type_param_names else ()
             unused_type_params = tuple(name for name in type_param_names if name not in sig_words)
             clauses = []
@@ -13684,8 +13709,8 @@ if TYPE_CHECKING:
                     pre, tuple(headers), before, checks,
                 ))
             # (the data patterns are only checked with the first one)
-            has_checks = any(clause[-1] is not None for clause in clauses) or j == 0 and any(data_patterns for _, _, _, data_patterns, _, _ in checked_cases)
-            all_sig_checks.append((tuple(param_types), unused_type_params, tuple(clauses)) if has_checks else None)
+            has_checks = any(clause[-1] not in (None, False) for clause in clauses) or j == 0 and any(data_patterns for _, _, _, data_patterns, _, _ in checked_cases)
+            all_sig_checks.append((tuple(param_types), unused_type_params, tuple(clauses), groups) if has_checks else None)
         return tuple(checked_cases), tuple(all_sig_checks)
 
     case_def_param_regex = lazy_compile_regex(
@@ -13695,13 +13720,21 @@ if TYPE_CHECKING:
 
     trailing_comment_regex = lazy_compile_regex(r"#[0-9]+" + unwrapper + r"\s*\Z")
 
+    def without_type_replacements(self, code):
+        """Get the given code for one or more types on one line and with the final code for what needs code before it."""
+        return self.word_regex.sub(
+            lambda m: str(self.add_code_before_replacements.get(m.group(0), m.group(0))),
+            code,
+        ).replace(non_syntactic_newline, " ").strip()
+
+    def get_type_text(self, typedef):
+        """Get the text of the given code for a type (see case_def_param_types)."""
+        return self.case_def_text(self.without_type_replacements(typedef))
+
     def case_def_param_types(self, typed_params):
         """Get {name: (the code for the type that it's given, the text of that)} for each of the given parameters of a type
         signature of a case def, where both are None for one without a type."""
-        params = self.word_regex.sub(
-            lambda m: str(self.add_code_before_replacements.get(m.group(0), m.group(0))),
-            typed_params,
-        ).replace(non_syntactic_newline, " ").strip()
+        params = self.without_type_replacements(typed_params)
         types = OrderedDict()
         name = None
         for param in split_at_top_level(params[1:-1], ",")[0]:
@@ -13861,9 +13894,9 @@ if TYPE_CHECKING:
                 clause_guard = guard
                 for name, guard_name in guard_names.items():
                     clause_guard = clause_guard.replace(guard_name, aliases.get(name, new_names.get(name, name)))
-                if case_code[i] is None or clause[-1] is None or unused_type_params.intersection(all_sig_checks[j][1]):
+                if case_code[i] is None or clause[-1] in (None, False) or unused_type_params.intersection(all_sig_checks[j][1]):
                     code_for_clause = None
-                    if i in unsure_guards and (clause[-1] is None or check_vars[i] is None):
+                    if clause[-1] is False or i in unsure_guards and (clause[-1] is None or check_vars[i] is None):
                         clause_guard = self.mark_lines_with_ln("if " + unknown_cond + ":", checked_cases[i][0]) + "\n"
                         before = ""
                     # (only the guard could still need these)
@@ -13895,8 +13928,13 @@ if TYPE_CHECKING:
         for j, sig_checks in enumerate(all_sig_checks):
             code = data_checks if j == 0 else ""
             has_checks = bool(code)
-            for clause in sig_checks[2] if sig_checks is not None else ():
-                i = clause[0]
+            groups = sig_checks[3] if sig_checks is not None else ()
+            sig_clauses = dict((clause[0], clause) for clause in sig_checks[2]) if sig_checks is not None else {}
+            for i in [i for group in groups for i in group]:
+                clause = sig_clauses[i]
+                # (what handles all of the calls that one group of cases is for doesn't do anything for those that the others are)
+                if len(groups) > 1 and any(group[0] == i for group in groups[:-1]):
+                    code += self.mark_lines_with_ln("if " + unknown_cond + ":", def_ln) + "\n" + openindent
                 ln = checked_cases[i][0]
                 pre, headers, before, guard, code_for_clause = clause_code[i, j]
                 # (a case that uses something with the name of a parameter would get the parameter instead)
@@ -13916,7 +13954,7 @@ if TYPE_CHECKING:
                 else:
                     has_checks = True
                     code += self.mark_lines_with_ln(code_for_clause[0], ln) + code_for_clause[1]
-                code += closeindent * (len(headers) + (1 if guard else 0))
+                code += closeindent * (len(headers) + (1 if guard else 0) + (1 if any(group[-1] == i for group in groups[:-1]) else 0))
             if not has_checks:
                 out.append(None)
                 continue
@@ -17854,6 +17892,8 @@ else:
         if not paramdefs:
             self.note_protocol_alias(name, typedef)
         typedef = self.place_protocols(typedef)
+        self.type_alias_types[name] = self.get_type_text(typedef)
+        self.generic_type_params[name] = self.get_type_param_args(paramdefs)
 
         # paramdefs are type params on >= 3.12 and type var assignments on < 3.12
         if self.target_info >= (3, 12):
