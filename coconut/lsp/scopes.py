@@ -431,7 +431,7 @@ class Binding(object):
     __slots__ = (
         "name", "kind", "line", "col", "scope", "suite", "inner", "module", "imported", "bases", "annotation", "value",
         "adds", "is_overload", "is_accessor", "is_async", "is_first_param", "decorators", "params", "case_params", "pattern_class", "field_of", "bound_at",
-        "index", "iterates", "is_context", "function", "stars",
+        "index", "iterates", "is_context", "function", "stars", "declared",
     )
 
     def __init__(self, name, kind, line, col, scope, suite):
@@ -464,6 +464,7 @@ class Binding(object):
         self.is_context = False  # what entering it as a context manager gives (for a with statement)
         self.function = None  # for attributes, the name of the method that they're assigned to in
         self.stars = ""  # for parameters, the * or ** before it
+        self.declared = ()  # for parameters of a case def's cases, (items, scope) of the type that each type line gives them
 
     def __repr__(self):
         return "Binding({n!r}, {k!r}, {l}, {c})".format(n=self.name, k=self.kind, l=self.line, c=self.col)
@@ -1272,6 +1273,7 @@ class FileScopes(object):
 
     def function_cases(self, children, type_scope, binding):
         """Go through the body of a case def."""
+        declared = []
         for child in children:
             items = child.items
             if not items or items[0].kind != NAME or len(items) < 2 or not items[1].is_group("("):
@@ -1284,8 +1286,13 @@ class FileScopes(object):
             self.suite = case_scope.suite
             is_method = type_scope.kind == "class" or type_scope.kind == "type params" and type_scope.parent.kind == "class"
             is_type = items[0].is_name("type")
-            params = self.params(items[1].items, case_scope, type_scope, is_method=is_method, patterns=not is_type)
+            params = self.params(items[1].items, case_scope, type_scope, is_method=is_method, patterns=not is_type, declared=declared)
             if is_type:
+                for i, part in enumerate(self.positional_params(items[1].items)):
+                    if i == len(declared):
+                        declared.append([])
+                    if len(part) > 2 and part[1].is_op(":"):
+                        declared[i].append((part[2:find_op(part, ("=",)) or len(part)], type_scope))
                 if binding.params is None:
                     binding.params = params
                 if len(items) > 3 and items[2].is_op(*ARROWS):
@@ -1311,9 +1318,11 @@ class FileScopes(object):
                 self.bind(part[0], scope, TYPE_PARAM)
                 self.expr([item for item in part[1:] if not item.is_op("=", ":", "<:", "<=")], scope, types=True)
 
-    def params(self, items, scope, outer, is_method=False, patterns=False, bind_kind=PARAM, visible=True):
-        """Go through the parameters of a function, returning the Bindings of the ones that are just names."""
+    def params(self, items, scope, outer, is_method=False, patterns=False, bind_kind=PARAM, visible=True, declared=()):
+        """Go through the parameters of a function, returning the Bindings of the ones that are just names, given the types that
+        are declared for each position elsewhere (for a case def's cases)."""
         found = []
+        positional = self.positional_params(items) if declared else []
         earlier = Scope("defaults", outer, self.suite)
         for i, part in enumerate(self.split_params(items)):
             stars = ""
@@ -1340,6 +1349,8 @@ class FileScopes(object):
             if before and before[0].kind == NAME and (len(before) == 1 or colon == 1) and not before[0].is_name(*KEYWORDS):
                 binding = self.bind(before[0], scope, bind_kind, visible=visible)
                 binding.stars = stars
+                if positional:
+                    binding.declared = next((types for types, param in zip(declared, positional) if param[0] is before[0]), ())
                 bound = [binding]
                 if colon is not None:
                     self.expr(before[2:], outer, types=True)
@@ -1360,6 +1371,16 @@ class FileScopes(object):
                 earlier.bindings.setdefault(binding.name, []).append(binding)
             if guard:
                 self.expr(guard, scope if bind_kind is PARAM else earlier)
+        return found
+
+    def positional_params(self, items):
+        """The parameters in items that can be given by position (without the * parameter)."""
+        found = []
+        for part in self.split_params(items):
+            if part and part[0].is_op("*", "**"):
+                break
+            if part and not part[0].is_op("/"):
+                found.append(skip_final(part))
         return found
 
     def split_params(self, items):

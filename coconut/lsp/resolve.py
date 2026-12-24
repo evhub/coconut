@@ -1279,6 +1279,8 @@ class Resolver(object):
         if binding.annotation is not None:
             items, scope = binding.annotation
             return self.typed(items, path, scope, env)
+        if binding.declared:
+            return unique([value for items, scope in binding.declared for value in self.typed(items, path, scope, env)])
         if binding.pattern_class is not None:
             return self.instances_of(binding.pattern_class[0], path, binding.pattern_class[1], binding.suite)
         if binding.field_of is not None:
@@ -1539,8 +1541,8 @@ class Resolver(object):
                     return results
             found = self.named(path, item.text, scope, (item.line, item.col), suite)
             if not found:
-                if item.text in _python_builtins:
-                    return [External("", item.text)]
+                if item.text in _python_builtins or item.text in _BACKPORTED_BUILTINS:
+                    return [external_builtin(item.text)]
                 return self.star_externals(path, scope, item.text)[:1]
             return [value for each in found for value in self.values(each, env)]
         if item.kind == STRING:
@@ -1683,8 +1685,8 @@ class Resolver(object):
         if len(base) == 1:
             found = self.named(path, first.text, scope, position)
             if not found:
-                if first.text in _python_builtins:
-                    found = [External("", first.text)]
+                if first.text in _python_builtins or first.text in _BACKPORTED_BUILTINS:
+                    found = [external_builtin(first.text)]
                 else:
                     found = self.star_externals(path, scope, first.text)[:1]
         else:
@@ -1759,6 +1761,9 @@ try:
 except ImportError:  # pragma: no cover
     import __builtin__ as _builtins
 _python_builtins = frozenset(name for name in dir(_builtins) if not name.startswith("_"))
+
+# where the built-ins that Coconut backports come from on Pythons that don't have them
+_BACKPORTED_BUILTINS = {"ExceptionGroup": "exceptiongroup", "BaseExceptionGroup": "exceptiongroup"}
 
 
 def is_property(decorator):
@@ -1847,6 +1852,13 @@ def external_name(external):
         else:  # _x: <type>
             names["_x"] = full(line.split(None, 1)[1])
     return full(external.expr)
+
+
+def external_builtin(name):
+    """One of Python's built-ins, as an External."""
+    if name in _BACKPORTED_BUILTINS and name not in _python_builtins:
+        return external_import(_BACKPORTED_BUILTINS[name], name)
+    return External("", name)
 
 
 def external_module(module):

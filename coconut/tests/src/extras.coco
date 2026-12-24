@@ -11112,6 +11112,7 @@ def test_annotation_typing_forms() -> bool:
 
 
 def test_type_exprs() -> bool:
+    import types
     # what type checkers see is the type itself, while what's used at runtime is a type alias that evaluates it lazily
     setup(line_numbers=False, target="3.12")
     assert parse("x = type int?", "block") == """
@@ -11700,7 +11701,10 @@ def make():
         #  (including what it only defines after them, and private names, and also for typing.get_type_hints)
         for later_target in (None, "3.7", "sys"):
             setup(line_numbers=False, target=later_target)
-            later_in_body_vars: dict = {"__name__": "later_in_body_mod"}
+            # (typing.get_type_hints only works on classes whose module is in sys.modules below Python 3.10)
+            later_in_body_mod: Any = types.ModuleType("later_in_body_mod")
+            sys.modules["later_in_body_mod"] = later_in_body_mod
+            later_in_body_vars: dict = later_in_body_mod.__dict__
             exec(compile(parse("""
 class A:
     data D(z: Z, d: D, p: __P, q: Q, r: R, s: S, t: T, o: OD, n: int = 0)
@@ -11748,6 +11752,7 @@ def make():
             ):
                 assert dict(cls.__annotations__) == expected, (later_target, cls, cls.__annotations__)
                 assert typing.get_type_hints(cls) == expected, (later_target, cls, typing.get_type_hints(cls))
+            del sys.modules["later_in_body_mod"]
         # with --no-wrap, field types that use the data type that they're in or a later variant of its union, which don't exist yet,
         #  are strings below Python 3.14, where the other types are evaluated right away
         for eager_target in (None, "3.7", "3.12", "sys"):

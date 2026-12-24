@@ -40,9 +40,9 @@ from coconut.lsp.resolve import (
     Found,
     Instance,
     Resolver,
+    external_builtin,
     external_name,
     is_property,
-    last_name,
     likely_attributes,
 )
 from coconut.lsp.scopes import (
@@ -610,7 +610,7 @@ class Analyzer(object):
                 if "_coconut_match_" in formatted or "_coconut_sentinel" in formatted:
                     formatted = self.pattern_function_hover(n, line, col) or formatted
                 else:
-                    formatted = (self.source_hover(found[0], n) if found else None) or formatted
+                    formatted = (self.source_hover(found[0], n, inferred_types(script, jl, jc)) if found else None) or formatted
                     # (the signatures in the type stub can use names that only make sense there)
                     if coconut_builtin and "_coconut" in formatted:
                         continue
@@ -619,7 +619,7 @@ class Analyzer(object):
             for find in (
                 lambda: found,
                 # (as with definitions, a Python built-in, or an attribute of something that isn't known)
-                lambda: [External("", word)] if use.kind == REF else [],
+                lambda: [external_builtin(word)] if use.kind == REF else [],
                 lambda: self.resolver().guesses(self.path, word) if use.kind == ATTR else [],
                 lambda: likely_attributes(word) if use.kind == ATTR else [],
             ):
@@ -637,9 +637,9 @@ class Analyzer(object):
             return None
         return "\n\n---\n\n".join(parts), (line, start, end)
 
-    def source_hover(self, found, n=None):
-        """Hover text for something in the workspace, from how it's written there, given jedi's name for it if jedi knows it (or
-        None if what jedi says about it is better)."""
+    def source_hover(self, found, n=None, types=()):
+        """Hover text for something in the workspace, from how it's written there, given jedi's name for it and the names of its
+        types if jedi knows them (or None if what jedi says about it is better)."""
         if not isinstance(found, Found) or found.binding is None:
             return None
         path, binding = found
@@ -654,13 +654,16 @@ class Analyzer(object):
         if binding.kind in (PARAM, FIELD, TYPE_PARAM, VARIABLE):
             text = code_until(lines, line, col, r",|(?<![=!<>])=(?![=>])" if binding.kind == VARIABLE else r",|=>")
             if binding.kind != FIELD and binding.annotation is None:
-                if n is not None:
+                # (what a name is depends on the source, since for some targets a pattern's names compile to ordinary variables)
+                if n is not None and n.type not in ("instance", "statement", "param"):
                     return None
-                values = [] if binding.kind == TYPE_PARAM else self.resolver().values(found)
-                types = [
-                    value.binding.name if isinstance(value, Instance) else external_name(value) if value.expr.startswith("_x") else last_name(value)
-                    for value in values if isinstance(value, (Instance, External))
-                ]
+                if binding.kind == TYPE_PARAM:
+                    types = []
+                elif not types:
+                    types = [
+                        value.binding.name if isinstance(value, Instance) else external_name(value) if value.expr.startswith("_x") else value.type
+                        for value in self.resolver().values(found) if isinstance(value, (Instance, External))
+                    ]
                 text = binding.name + (": " + " | ".join(OrderedDict.fromkeys(types)) if types and all(types) else "")
             text = "(" + {PARAM: "parameter", FIELD: "field", TYPE_PARAM: "type parameter", VARIABLE: "variable"}[binding.kind] + ") " + text
         elif binding.kind in CLASS_KINDS + (DEF, TYPE):
@@ -1210,6 +1213,14 @@ def without_internal_names(code):
     return re.sub(r"\b_coconut_union_|\b_coconut\.(?:typing\.)?|\b_t\.", "", code)
 
 
+def inferred_types(script, line, col):
+    """The names of the types that jedi thinks what's at the given position can have."""
+    try:
+        return list(OrderedDict.fromkeys(without_internal_names(t.name) for t in script.infer(line, col)[:3]))
+    except Exception:
+        return []
+
+
 def format_jedi_name(n, script=None, line=None, col=None):
     """Markdown hover text for a jedi Name."""
     header = None
@@ -1223,13 +1234,8 @@ def format_jedi_name(n, script=None, line=None, col=None):
             if n.type == "module":
                 header = "module " + (n.full_name or n.name)
             elif n.type in ("instance", "statement", "param"):
-                types = []
-                if script is not None:
-                    try:
-                        types = [t.name for t in script.infer(line, col)][:3]
-                    except Exception:
-                        types = []
-                header = n.name + (": " + " | ".join(dict.fromkeys(types)) if types else "")
+                types = [] if script is None else inferred_types(script, line, col)
+                header = n.name + (": " + " | ".join(types) if types else "")
                 if n.type == "param":
                     header = "(parameter) " + header
                 elif n.type == "statement":

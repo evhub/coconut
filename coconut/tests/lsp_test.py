@@ -571,6 +571,8 @@ def test_hover_coconut_source(client, project):
     assert hover("return thing", "g") == case_def_hover
     # (including what it knows about a name that a pattern binds)
     assert hover("case(n, Circle", "r") == "```coconut\n(parameter) r: float\n```"
+    assert hover("case(n, Circle", "n") == hover("n + r", "n") == "```coconut\n(parameter) n: int\n```"
+    assert hover("as err", "err") == hover("y = err", "err") == "```coconut\n(variable) err: ValueError\n```"
     # (and in other files)
     assert hover("return thing", "triple") == "```coconut\ndef triple(x)\n```"
     # an attribute of something unknown is what it most likely is, as when finding definitions, and never the documentation of '.'
@@ -1346,6 +1348,10 @@ ATTRIBUTE_COMPLETION = textwrap.dedent('''\
             print(err.¦code)
     move = p => p |> (.¦x += 1)
     after = Point(1).¦y; before = "a.¦b" + io.¦StringIO("")  # a comment.¦b
+    case def f:
+        type(self: Point, final shape: Shape, /, n: int = 0, *, key: Point) -> int
+        case(p, Circle(r), n if n.¦real > 3) = p.¦x + n.¦real
+        case(p, s, _, key=k) = s.¦area()
 ''')
 
 
@@ -1370,6 +1376,10 @@ def test_attribute_completion(client, project):
         (set(), {"b", "x"}),
         ({"StringIO"}, {"x"}),
         (set(), {"b", "x"}),
+        ({"real"}, {"x"}),  # (cases' parameters have the types that the case def's type signatures give them)
+        ({"x", "total"}, {"radius"}),
+        ({"real"}, {"x"}),
+        ({"area"}, {"x"}),
     ]
     places = list(re.finditer(r"¦\w+", ATTRIBUTE_COMPLETION))
     assert len(places) == len(expected)
