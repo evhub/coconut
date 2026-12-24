@@ -1770,7 +1770,8 @@ def data_comparisons_test() -> bool:
     # fields are compared as a tuple's items are, i.e. by identity first
     nan = float("nan")
     assert ComparedPair(nan, 1) == ComparedPair(nan, 1) and hash(ComparedPair(nan, 1)) == hash(ComparedPair(nan, 1))
-    assert ComparedPair(nan, 1) != ComparedPair(float("nan"), 1)
+    # (on PyPy and GraalPy, floats with the same value are always the same object, so there these are equal, as tuples)
+    assert (ComparedPair(nan, 1) == ComparedPair(float("nan"), 1)) is ((nan, 1) == (float("nan"), 1))
     nested = ComparedPair(ComparedOther(1, 2), 3)
     assert nested == ComparedPair(ComparedOther(1, 2), 3) and hash(nested) == hash(ComparedPair(ComparedOther(1, 2), 3))
     assert nested != ComparedPair(ComparedPair(1, 2), 3) and nested != ComparedPair((1, 2), 3)
