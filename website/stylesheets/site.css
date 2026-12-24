@@ -236,10 +236,9 @@ pre.output {
   color: #fff;
   background: var(--accent);
   border-color: var(--accent);
-  padding: 0.35rem 1.2rem;
+  padding: 0.35rem 1rem;
+  min-width: 5rem;
 }
-
-.playground-toolbar .btn.primary:disabled { opacity: 0.5; cursor: progress; }
 
 .playground-panes {
   display: grid;
@@ -322,20 +321,44 @@ pre.output {
   .editor.highlighted #editor::selection { background: rgba(88, 166, 255, 0.3); }
 }
 
-.playground-output {
+/* (the results scroll, rather than making the playground taller than the editor) */
+.playground-results {
+  contain: size;
+  overflow: auto;
+  background: var(--code-bg);
+}
+
+.playground-results pre {
   padding: 1rem;
   font-size: 0.9rem;
   white-space: pre-wrap;
   word-break: break-word;
-  background: var(--code-bg);
   color: var(--text);
 }
 
-.playground-output .stderr { color: #cf222e; }
+.playground-output .stderr, .playground-output .error { color: #cf222e; }
+.playground-output .warning { color: #9a6700; }
 .playground-output .note { color: var(--muted); font-style: italic; }
+.playground-output .stdin { color: var(--link); }
+
+.playground-output input {
+  width: 12rem;
+  max-width: 100%;
+  font: inherit;
+  padding: 0 0.3rem;
+  border: 1px solid var(--accent);
+  border-radius: 4px;
+  background: var(--bg);
+  color: var(--text);
+}
+
+.playground-compiled { border-top: 1px solid var(--border); }
+.playground-compiled p { margin: 0; padding: 0.6rem 1rem 0; font-size: 0.85rem; color: var(--muted); }
+.playground-compiled pre { padding-top: 0.4rem; }
 
 @media (prefers-color-scheme: dark) {
-  .playground-output .stderr, .status.error { color: #ff7b72; }
+  .playground-output .stderr, .playground-output .error, .status.error { color: #ff7b72; }
+  .playground-output .warning { color: #d29922; }
 }
 
 /* features */
@@ -456,6 +479,7 @@ pre.output {
   .top-nav { justify-content: center; }
   .playground-panes, .two-col { grid-template-columns: 1fr; }
   .editor { border-right: none; border-bottom: 1px solid var(--border); }
+  .playground-results { contain: none; min-height: 6rem; max-height: 70vh; }
   .features { grid-template-columns: 1fr; }
   .feature-footer { flex-direction: column; align-items: stretch; }
 }

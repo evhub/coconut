@@ -1,4 +1,5 @@
-// Checks that the website's playground highlights code like the examples, loads Coconut in the browser, and runs code.
+// Checks that the website's playground highlights code like the examples, loads Coconut in the browser, and runs code,
+// showing its output, warnings, and errors.
 //
 // Usage: node test_playground.js <url of the built site>
 // (needs Playwright: npm install playwright && npx playwright install chromium)
@@ -25,9 +26,9 @@ const { chromium } = require("playwright");
     const cpyparsingWheel = "next(url for url in " + JSON.stringify(cpyparsingWheels) + ' if "-cp%d%d-" % __import__("sys").version_info[:2] in url)';
     const worker = fs.readFileSync(path.join(__dirname, "scripts", "playground-worker.js"), "utf8")
       .replace(/https:\/\/cdn\.jsdelivr\.net\/pyodide\/v[^/]+\/full\/pyodide\.mjs/, localBase + "/pyodide/pyodide.mjs")
-      .replace('micropip.install("cpyparsing")', "micropip.install(" + cpyparsingWheel + ")")
+      .replace(/micropip\.install\(\[req.*?\]\)/, "micropip.install(" + cpyparsingWheel + ")")
       .replace('micropip.install("pyparsing==2.4.7")', 'micropip.install("' + wheel("pyparsing-2.4.7") + '")')
-      .replace('micropip.install("coconut", deps=False)', 'micropip.install("' + wheel("coconut") + '", deps=False)');
+      .replace('micropip.install("${coconutPackage}", deps=False)', 'micropip.install("' + wheel("coconut") + '", deps=False)');
     await context.route("**/scripts/playground-worker.js", (route) => route.fulfill({ body: worker, contentType: "application/javascript" }));
   }
 
@@ -84,10 +85,27 @@ const { chromium } = require("playwright");
     }
   }
 
+  async function waitForStatus(regex) {
+    await page.waitForFunction((regex) => regex.test(document.getElementById("status").textContent), regex, { timeout: 180000 });
+  }
+
   async function run() {
     await page.click("#run");
-    await page.waitForFunction(() => /Done|error/.test(document.getElementById("status").textContent), null, { timeout: 60000 });
+    await waitForStatus(/^Done|error/);
     return page.textContent("#output");
+  }
+
+  function checkEqual(what, actual, expected) {
+    if (actual !== expected) {
+      throw new Error(what + ": expected " + JSON.stringify(expected) + ", got " + JSON.stringify(actual));
+    }
+  }
+
+  // checks that running code shows exactly the given output and status
+  async function checkRun(code, expected, status) {
+    await page.fill("#editor", code);
+    checkEqual("the output of " + JSON.stringify(code), await run(), expected);
+    checkEqual("the status of " + JSON.stringify(code), await page.textContent("#status"), status || "Done.");
   }
 
   try {
@@ -110,12 +128,13 @@ const { chromium } = require("playwright");
     await page.keyboard.press("Tab");
     await page.keyboard.type('f"{1}"');
     await checkHighlighting("code typed with indentation");
-    await page.selectOption("#example-select", "");
 
-    await page.waitForFunction(() => !document.getElementById("run").disabled, null, { timeout: 180000 });
-    console.log(await page.textContent("#status"));
+    // code can be run before Python has loaded
+    await page.reload({ waitUntil: "load" });
+    await page.click("#run");
 
-    const output = await run();
+    await waitForStatus(/^Done|error|Couldn't/);
+    const output = await page.textContent("#output");
     if (!output.includes("Hello, World!")) {
       throw new Error("unexpected output from the default code: " + JSON.stringify(output));
     }
@@ -136,12 +155,101 @@ const { chromium } = require("playwright");
       console.log("ran", name);
     }
 
-    // compile errors are shown
-    await page.fill("#editor", "x = (1 +\n");
-    const errorOutput = await run();
-    if (!errorOutput.includes("unclosed open")) {
-      throw new Error("expected a syntax error, got: " + JSON.stringify(errorOutput));
+    // errors and warnings are shown as Coconut's own are, with the lines of the Coconut code
+    const failed = "Finished with an error.";
+    await checkRun("x = (1 +\n", "CoconutSyntaxError: unclosed open '(' (line 1)\n  x = (1 +\n      ^\n", failed);
+    await checkRun("def f(x) =\n    1 / x\n\n[1, 0] |> map$(f) |> list\n", `Traceback (most recent call last):
+  File "playground.coco", line 4, in <module>
+    [1, 0] |> map$(f) |> list
+  File "playground.coco", line 2, in f
+    1 / x
+ZeroDivisionError: division by zero
+`, failed);
+    await checkRun("data A(x)\ntry:\n    A(1).y\nexcept AttributeError as err:\n    raise ValueError from err\n", `Traceback (most recent call last):
+  File "playground.coco", line 3, in <module>
+    A(1).y
+AttributeError: 'A' object has no attribute 'y'
+
+The above exception was the direct cause of the following exception:
+
+Traceback (most recent call last):
+  File "playground.coco", line 5, in <module>
+    raise ValueError from err
+ValueError
+`, failed);
+    await checkRun("import warnings\nprint('a', end='')\nwarnings.warn('b')\n", "a\nplayground.coco:3: UserWarning: b\n  warnings.warn('b')\n");
+    await page.fill("#editor", "f = (.%2==0)\n");
+    const warningOutput = await run();
+    if (!/^CoconutSyntaxWarning: .*\(line 1\)\n  f = \(\.%2==0\)\n/.test(warningOutput)) {
+      throw new Error("expected a warning, got: " + JSON.stringify(warningOutput));
     }
+    checkEqual("the class of a warning", await page.locator("#output span").first().getAttribute("class"), "warning");
+
+    // the value of an expression at the end is shown, but not None
+    await checkRun("5 |> (.+1)", "6\n");
+    await checkRun("None", "(no output: print something, or end with an expression, to see its value)\n");
+    await checkRun("(1, 2) |> map$(.+1)", "map(<built-in function add>$(?, 1), (1, 2))\n(this is lazy: add '|> list' to see its items, or '$[:10] |> list' if it's infinite)\n");
+
+    // exiting isn't an error, unless it's with an error code
+    await checkRun("import sys\nprint(1)\nsys.exit(0)\n", "1\n");
+    await checkRun("import sys\nsys.exit(2)\n", "exited with code 2\n", failed);
+
+    // code can wait for things
+    await checkRun("import asyncio\nawait asyncio.sleep(0, 'a')\n", "'a'\n");
+    await checkRun("import asyncio\nasync def f() = await asyncio.sleep(0, 'a')\nasyncio.run(f())\n", "'a'\n");
+    await checkRun("import asyncio\nasync def f() = 1 / 0\nasyncio.run(f())\n", `Traceback (most recent call last):
+  File "playground.coco", line 3, in <module>
+    asyncio.run(f())
+  File "playground.coco", line 2, in f
+    async def f() = 1 / 0
+ZeroDivisionError: division by zero
+`, failed);
+
+    // code can ask for input
+    await page.fill("#editor", "name = input('Name? ')\nf'Hi, {name}!' |> print\n");
+    await page.click("#run");
+    await page.waitForSelector("#output input:focus");
+    await page.keyboard.type("Ada");
+    await page.keyboard.press("Enter");
+    await waitForStatus(/^Done|error/);
+    checkEqual("the output of code that asks for input", await page.textContent("#output"), "Name? Ada\nHi, Ada!\n");
+
+    // importing Pyodide's packages loads them (which needs the network)
+    if (!localBase) {
+      await checkRun("import numpy as np\nnp.array([1, 2]) + 1 |> print\n", "[2 3]\n");
+    }
+    await checkRun("import nonexistent  # NOQA\n", `Traceback (most recent call last):
+  File "playground.coco", line 1, in <module>
+    import nonexistent  # NOQA
+ModuleNotFoundError: No module named 'nonexistent'
+(The playground only has the standard library and the packages that come with Pyodide.)
+`, failed);
+
+    // the compiled code can be shown, without running the code again
+    await checkRun("5 |> print", "5\n");
+    checkEqual("whether compiled code is shown", await page.isVisible("#compiled"), false);
+    await page.check("#show-python");
+    checkEqual("whether compiled code is shown", await page.isVisible("#compiled"), true);
+    checkEqual("the compiled code", await page.textContent("#compiled"), "(print)(5)");
+    await page.uncheck("#show-python");
+
+    // code can be stopped, keeping what it's printed (up to a limit, so that it can't slow down the page)
+    await page.fill("#editor", "while True: print('spam')\n");
+    await page.click("#run");
+    await page.waitForFunction(() => /only the first/.test(document.getElementById("output").textContent));
+    checkEqual("the button while code is running", await page.textContent("#run"), "Stop");
+    await page.click("#run");
+    const stoppedOutput = await page.textContent("#output");
+    if (!/^(spam\n){20000}\(only the first 100,000 characters.*\)\nStopped\.\n$/.test(stoppedOutput)) {
+      throw new Error("unexpected output from stopped code: " + JSON.stringify(stoppedOutput.slice(-200)));
+    }
+    await page.fill("#editor", "input()\n");
+    await page.click("#run");
+    await page.waitForSelector("#output input");
+    await page.click("#run");
+    checkEqual("the output after stopping code that's asked for input", await page.textContent("#output"), "Stopped.\n");
+    checkEqual("how many inputs are left", await page.locator("#output input").count(), 0);
+    await checkRun("1", "1\n");
 
     if (errors.length) {
       throw new Error("errors: " + errors.join("\n"));

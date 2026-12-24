@@ -1,34 +1,49 @@
-// Runs Coconut in the browser: loads Pyodide, installs Coconut from PyPI, then compiles and runs code it's sent.
+// Runs Coconut in the browser: loads Pyodide, installs Coconut from PyPI, then compiles and runs code it's sent (see
+// playground.py).
+//
+// It's sent {type: "run", id, code} to run code and {type: "input", text} to answer an "input" message, and sends:
+// - {type: "status", text}: what it's doing while loading
+// - {type: "ready", version} once it can run code, or {type: "failed", error} if it couldn't load
+// - {type: "output", id, kind, text}: something to show, where kind is "python" for the compiled code, "stdout", "stderr",
+//   "warning", "error", or "note"
+// - {type: "loading", id, text} and {type: "loaded", id} when it starts and finishes downloading packages the code imports
+// - {type: "input", id} when the code asks for a line of input
+// - {type: "result", id, ok} once the code has finished, or {type: "crashed", id, error} if Python itself crashed
 
 // (this is a module worker, since Pyodide doesn't support classic workers)
 import { loadPyodide } from "https://cdn.jsdelivr.net/pyodide/v314.0.8/full/pyodide.mjs";
 
-function status(text) {
-  self.postMessage({ type: "status", text: text });
+// (coconut-develop works too)
+const coconutPackage = "coconut";
+
+let currentId = null;
+let resolveInput = null;
+
+function send(type, data) {
+  self.postMessage(Object.assign({ type: type, id: currentId }, data));
 }
 
 const ready = (async () => {
-  status("Loading Python...");
-  const pyodide = await loadPyodide();
-  status("Installing Coconut...");
-  // Coconut uses its faster parser, cPyparsing, if there's a wheel of it for this Pyodide (having its own name, it doesn't
-  //  conflict with the newer pyparsing that Pyodide's packages use), and otherwise pure-Python pyparsing 2.4.7,
-  //  which has to be installed before any of Pyodide's packages pull in their own (newer) pyparsing
-  await pyodide.loadPackage("micropip");
+  send("status", { text: "Loading Python (about 10 MB the first time)..." });
+  const source = fetch(new URL("playground.py", import.meta.url)).then((response) => response.text());
+  const pyodide = await loadPyodide({ packages: ["micropip", "typing-extensions", "pygments", "prompt-toolkit"] });
+  send("status", { text: "Installing Coconut..." });
+  // Coconut uses its faster parser, cPyparsing, if there's a wheel of the version it needs for this Pyodide,
+  //  and otherwise pure-Python pyparsing 2.4.7
   await pyodide.runPythonAsync(`
 import os, micropip
+from importlib.metadata import requires
+await micropip.install("${coconutPackage}", deps=False)
 try:
-    await micropip.install("cpyparsing")
+    await micropip.install([req.split(";")[0] for req in requires("${coconutPackage}") if req.startswith("cPyparsing")])
     import cPyparsing
 except Exception:
     await micropip.install("pyparsing==2.4.7")
     os.environ["COCONUT_PURE_PYTHON"] = "TRUE"
 `);
-  await pyodide.loadPackage(["setuptools", "typing-extensions", "pygments", "prompt-toolkit"]);
-  await pyodide.runPythonAsync('import micropip; await micropip.install("coconut", deps=False)');
-  status("Preparing the compiler...");
+  send("status", { text: "Preparing the compiler..." });
   pyodide.runPython(`
-import sys, io, traceback, operator
+import operator
 
 # Pyodide crashes when garbage collection finds an operator.methodcaller in a reference cycle
 #  (which Coconut's .method(args) sections compile to), so this replaces it with the pure-Python version
@@ -58,47 +73,57 @@ class methodcaller:
 
 methodcaller.__module__ = "operator"
 operator.methodcaller = methodcaller
-
-from coconut.api import parse, setup, version
-from coconut.exceptions import CoconutException
-
-setup(target="sys", line_numbers=False)
-parse("")  # builds the grammar now, rather than on the first run
-
-HEADER_END = "# Compiled Coconut: "
-
-def run_coconut(code):
-    try:
-        compiled = parse(code, "exec")
-    except CoconutException as err:
-        return {"compiled": None, "stdout": "", "error": str(err)}
-    python = compiled.split(HEADER_END, 1)[-1].split("\\n", 2)[-1] if HEADER_END in compiled else compiled
-    out = io.StringIO()
-    old = sys.stdout, sys.stderr
-    sys.stdout = sys.stderr = out
-    error = None
-    try:
-        exec(compiled, {"__name__": "__main__"})
-    except BaseException:
-        error = traceback.format_exc()
-    finally:
-        sys.stdout, sys.stderr = old
-    return {"compiled": python.strip("\\n"), "stdout": out.getvalue(), "error": error}
 `);
-  const coconutVersion = pyodide.runPython("version('num')");
-  self.postMessage({ type: "ready", version: coconutVersion });
-  return pyodide;
+  // what playground.py uses to talk to the page
+  pyodide.registerJsModule("playground_page", {
+    send: (kind, text) => send("output", { kind: kind, text: text }),
+    askForInput: () => new Promise((resolve) => {
+      resolveInput = resolve;
+      send("input");
+    }),
+    loadPackages: async (code) => {
+      let loading = false;
+      try {
+        await pyodide.loadPackagesFromImports(code, {
+          messageCallback: (text) => {
+            loading = true;
+            send("loading", { text: text });
+          },
+        });
+      } catch (err) {
+        // (importing them will raise an error)
+        console.error(err);
+      }
+      if (loading) {
+        send("loaded");
+      }
+    },
+  });
+  pyodide.runPython(await source, { filename: "playground.py" });
+  send("ready", { version: pyodide.runPython('__import__("coconut.api").api.version("num")') });
+  return pyodide.globals.get("run_coconut");
 })();
 
-ready.catch((err) => {
-  self.postMessage({ type: "failed", error: String(err && err.message || err) });
-});
+ready.catch((err) => send("failed", { error: String(err && err.message || err) }));
+
+// (Python runs the code in a callback, so when Python itself crashes, the promise for the result doesn't finish)
+function checkForCrash(err) {
+  if (err && err.pyodide_fatal_error) {
+    const reason = err instanceof RangeError ? " (the code probably recurses too deeply)" : "";
+    send("crashed", { error: String(err.message || err) + reason });
+  }
+}
+
+self.addEventListener("error", (event) => checkForCrash(event.error));
+self.addEventListener("unhandledrejection", (event) => checkForCrash(event.reason));
 
 self.onmessage = async (event) => {
-  const { id, code } = event.data;
-  const pyodide = await ready;
-  const runCoconut = pyodide.globals.get("run_coconut");
-  const result = runCoconut(code).toJs({ dict_converter: Object.fromEntries });
-  runCoconut.destroy();
-  self.postMessage({ type: "result", id: id, result: result });
+  const message = event.data;
+  if (message.type === "input") {
+    resolveInput(message.text);
+    return;
+  }
+  const runCoconut = await ready;
+  currentId = message.id;
+  send("result", { ok: await runCoconut(message.code) });
 };

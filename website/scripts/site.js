@@ -16,7 +16,9 @@
   });
 
   var editor = document.getElementById("editor");
+  var results = document.getElementById("results");
   var output = document.getElementById("output");
+  var compiled = document.getElementById("compiled");
   var runButton = document.getElementById("run");
   var statusLine = document.getElementById("status");
   var showPython = document.getElementById("show-python");
@@ -35,11 +37,10 @@
   }
 
   function updateHighlight() {
-    if (!highlighter) {
-      return;
+    if (highlighter) {
+      // (the newline gives a final empty line something to take up a line with, as in the textarea)
+      editorHighlight.innerHTML = highlighter.highlight(editor.value) + "\n";
     }
-    // (the newline gives a final empty line something to take up a line with, as in the textarea)
-    editorHighlight.innerHTML = highlighter.highlight(editor.value) + "\n";
     syncScroll();
   }
 
@@ -47,34 +48,29 @@
     editorHighlight.style.transform = "translate(" + -editor.scrollLeft + "px, " + -editor.scrollTop + "px)";
   }
 
-  editor.addEventListener("input", updateHighlight);
   editor.addEventListener("scroll", syncScroll);
 
   // ---------------------------------------------------------------- examples
 
-  var defaultOption = document.createElement("option");
-  defaultOption.value = "";
-  defaultOption.textContent = "Welcome";
-  select.appendChild(defaultOption);
   var defaultCode = editor.value.replace(/^\n/, "");
-  editor.value = defaultCode;
-  updateHighlight();
-  if (highlighter) {
-    editor.parentNode.classList.add("highlighted");
-  }
-  Object.keys(examples).forEach(function (name) {
+
+  function addOption(value, title) {
     var option = document.createElement("option");
-    option.value = name;
-    option.textContent = examples[name].title;
+    option.value = value;
+    option.textContent = title;
     select.appendChild(option);
-  });
+  }
 
   function loadExample(name) {
+    stopRunning();
     editor.value = name ? examples[name].code : defaultCode;
     updateHighlight();
+    editor.scrollTop = editor.scrollLeft = 0;
     select.value = name;
-    output.textContent = "";
+    clearResults();
   }
+
+  editor.addEventListener("input", updateHighlight);
 
   select.addEventListener("change", function () { loadExample(select.value); });
 
@@ -82,7 +78,6 @@
     button.addEventListener("click", function () {
       loadExample(button.dataset.example);
       document.getElementById("playground").scrollIntoView({ behavior: "smooth" });
-      startWorker();
       run();
     });
   });
@@ -121,10 +116,10 @@
   var worker = null;
   var ready = false;
   var nextId = 0;
-  var pendingId = null;
-  var pendingTimer = null;
+  var runningId = null;
   var queuedRun = false;
-  var RUN_TIMEOUT_MS = 15000;
+  var stopTimer = null;
+  var RUN_TIMEOUT_MS = 30000;
 
   function setStatus(text, isError) {
     statusLine.textContent = text;
@@ -136,98 +131,247 @@
       return;
     }
     ready = false;
-    runButton.disabled = true;
     worker = new Worker("scripts/playground-worker.js", { type: "module" });
     worker.onerror = function (event) {
-      setStatus("Couldn't load Python" + (event.message ? ": " + event.message.replace(/\.$/, "") : "") + ". Try reloading the page.", true);
+      loadingFailed(event.message);
     };
     worker.onmessage = function (event) {
       var message = event.data;
       if (message.type === "status") {
-        setStatus(message.text);
+        setStatus(message.text + (queuedRun ? " Then your code will run." : ""));
       } else if (message.type === "ready") {
         ready = true;
-        runButton.disabled = false;
         setStatus("Ready: Coconut v" + message.version + " running in your browser.");
         if (queuedRun) {
-          queuedRun = false;
           run();
         }
       } else if (message.type === "failed") {
-        setStatus("Couldn't load Python: " + message.error, true);
-      } else if (message.type === "result" && message.id === pendingId) {
-        finishRun(message.result);
+        loadingFailed(message.error);
+      } else if (message.id === runningId) {
+        handleRunMessage(message);
       }
     };
+  }
+
+  function loadingFailed(error) {
+    stopWorker();
+    queuedRun = false;
+    // (the last line of a Python error says what went wrong)
+    var reason = (error || "").trim().split("\n").pop().replace(/\.$/, "");
+    console.error(error);
+    setStatus("Couldn't load Python" + (reason ? ": " + reason : "") + ". Press Run to try again.", true);
   }
 
   function stopWorker() {
     if (worker) {
       worker.terminate();
       worker = null;
+      ready = false;
     }
   }
 
   function run() {
-    if (!ready) {
-      queuedRun = true;
+    if (runningId !== null) {
+      return;
+    }
+    queuedRun = !ready;
+    if (queuedRun) {
+      if (worker) {
+        setStatus("Your code will run once Python has loaded.");
+      }
       startWorker();
       return;
     }
-    if (pendingId !== null) {
-      return;
-    }
-    pendingId = nextId++;
-    runButton.disabled = true;
+    runningId = nextId++;
+    runButton.textContent = "Stop";
+    clearResults();
+    worker.postMessage({ type: "run", id: runningId, code: editor.value });
+    setRunning();
+  }
+
+  function setRunning() {
     setStatus("Running...");
-    output.textContent = "";
-    worker.postMessage({ id: pendingId, code: editor.value });
-    pendingTimer = setTimeout(function () {
-      // probably an infinite loop: start over with a fresh Python
-      pendingId = null;
-      stopWorker();
-      appendOutput("Stopped after " + (RUN_TIMEOUT_MS / 1000) + " seconds.\n", "stderr");
-      startWorker();
+    clearTimeout(stopTimer);
+    stopTimer = setTimeout(function () {
+      // probably an infinite loop
+      stopRunning("Stopped after " + (RUN_TIMEOUT_MS / 1000) + " seconds.");
     }, RUN_TIMEOUT_MS);
   }
 
-  function appendOutput(text, className) {
-    var span = document.createElement("span");
-    if (className) {
-      span.className = className;
-    }
-    span.textContent = text;
-    output.appendChild(span);
+  // when code is waiting for something else, rather than running
+  function setWaiting(text) {
+    setStatus(text);
+    clearTimeout(stopTimer);
   }
 
-  function finishRun(result) {
-    clearTimeout(pendingTimer);
-    pendingId = null;
-    runButton.disabled = false;
+  function handleRunMessage(message) {
+    if (message.type === "output" && message.kind === "python") {
+      showCompiled(message.text);
+    } else if (message.type === "output") {
+      showOutput(message.kind, message.text);
+    } else if (message.type === "loading") {
+      setWaiting(message.text + "...");
+    } else if (message.type === "loaded") {
+      setRunning();
+    } else if (message.type === "input") {
+      askForInput();
+    } else if (message.type === "result") {
+      flushOutput();
+      if (message.ok && !output.textContent) {
+        showOutput("note", "(no output: print something, or end with an expression, to see its value)");
+      }
+      finishRunning();
+      setStatus(message.ok ? "Done." : "Finished with an error.", !message.ok);
+    } else if (message.type === "crashed") {
+      stopRunning("Python crashed: " + message.error);
+    }
+  }
+
+  function finishRunning() {
+    clearTimeout(stopTimer);
+    runningId = null;
+    runButton.textContent = "Run";
+    var input = output.querySelector("input");
+    if (input) {
+      input.remove();
+    }
+    flushOutput();
+    showResults();
+  }
+
+  // stops the code that's running, which takes starting over with a fresh Python
+  function stopRunning(reason) {
+    if (runningId === null) {
+      return;
+    }
+    if (reason) {
+      showOutput("error", reason);
+    }
+    finishRunning();
+    stopWorker();
+    setStatus("Restarting Python...");
+    startWorker();
+  }
+
+  runButton.addEventListener("click", function () {
+    if (runningId === null) {
+      run();
+    } else {
+      stopRunning("Stopped.");
+    }
+  });
+
+  // ---------------------------------------------------------------- results
+
+  function clearResults() {
+    newOutput = [];
     output.textContent = "";
-    if (showPython.checked && result.compiled !== null) {
-      appendOutput("# compiled Python:\n", "note");
-      appendOutput(result.compiled + "\n\n");
-      appendOutput("# output:\n", "note");
-    }
-    appendOutput(result.stdout);
-    if (result.error) {
-      appendOutput(result.error, "stderr");
-    }
-    if (!result.stdout && !result.error) {
-      appendOutput("(no output)", "note");
-    }
-    setStatus(result.error ? "Finished with an error." : "Done.", !!result.error);
+    compiled.textContent = "";
+    updateCompiled();
   }
 
-  runButton.addEventListener("click", run);
+  function updateCompiled() {
+    compiled.parentNode.hidden = !(showPython.checked && compiled.textContent);
+  }
+
   showPython.addEventListener("change", function () {
-    if (ready && output.textContent) {
+    updateCompiled();
+    if (showPython.checked && !compiled.textContent) {
       run();
     }
   });
 
-  // only download Python (~15MB) once someone scrolls to the playground
+  function showCompiled(text) {
+    if (highlighter) {
+      compiled.innerHTML = highlighter.highlight(text);
+    } else {
+      compiled.textContent = text;
+    }
+    updateCompiled();
+  }
+
+  // (code can print a lot, so what it prints is only added to the page once per frame)
+  var newOutput = [];
+
+  function showOutput(kind, text) {
+    if (!newOutput.length) {
+      requestAnimationFrame(flushOutput);
+    }
+    newOutput.push([kind, text]);
+  }
+
+  function flushOutput() {
+    if (!newOutput.length) {
+      return;
+    }
+    // (the compiled code, if it's shown, comes after the output)
+    var atEnd = compiled.parentNode.hidden && results.scrollTop + results.clientHeight >= results.scrollHeight - 5;
+    var spans = [];
+    var text = output.textContent;
+    newOutput.forEach(function (item) {
+      var kind = item[0];
+      var newText = item[1];
+      if (kind === "warning" || kind === "error" || kind === "note") {
+        // (what the code printed before this might not end with a newline)
+        newText = (/[^\n]$/.test(text) ? "\n" : "") + newText.replace(/\n*$/, "\n");
+      }
+      if (!spans.length || spans[spans.length - 1].kind !== kind) {
+        spans.push({ kind: kind, text: "" });
+      }
+      spans[spans.length - 1].text += newText;
+      text = newText;
+    });
+    newOutput = [];
+    spans.forEach(function (item) {
+      var span = document.createElement("span");
+      span.className = item.kind;
+      span.textContent = item.text;
+      output.appendChild(span);
+    });
+    if (atEnd) {
+      results.scrollTop = results.scrollHeight;
+    }
+  }
+
+  // shows the results, if they're below the editor (as they are on a phone)
+  function showResults() {
+    if (results.offsetTop > editor.parentNode.offsetTop) {
+      results.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    }
+  }
+
+  function askForInput() {
+    var input = document.createElement("input");
+    input.setAttribute("aria-label", "Input for your code");
+    input.autocapitalize = "off";
+    input.autocomplete = "off";
+    input.addEventListener("keydown", function (event) {
+      if (event.key === "Enter") {
+        input.remove();
+        showOutput("stdin", input.value + "\n");
+        flushOutput();
+        setRunning();
+        worker.postMessage({ type: "input", text: input.value });
+      }
+    });
+    flushOutput();
+    output.appendChild(input);
+    setWaiting("Waiting for input: type it in the output, then press Enter.");
+    showResults();
+    input.focus();
+  }
+
+  // ---------------------------------------------------------------- loading
+
+  addOption("", "Welcome");
+  Object.keys(examples).forEach(function (name) { addOption(name, examples[name].title); });
+
+  loadExample("");
+  if (highlighter) {
+    editor.parentNode.classList.add("highlighted");
+  }
+
+  // only download Python once someone scrolls to the playground
   if ("IntersectionObserver" in window) {
     new IntersectionObserver(function (entries, observer) {
       if (entries.some(function (entry) { return entry.isIntersecting; })) {

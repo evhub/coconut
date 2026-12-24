@@ -92,7 +92,7 @@
       </label>
       <label class="toggle"><input type="checkbox" id="show-python"> Show compiled Python</label>
       <span id="status" class="status" role="status">Python loads when you get here.</span>
-      <button id="run" class="btn primary" type="button" disabled>Run</button>
+      <button id="run" class="btn primary" type="button">Run</button>
     </div>
     <div class="playground-panes">
       <div class="editor">
@@ -114,7 +114,13 @@ shapes |> map$(area) |> sorted |> print
 "hello, world!" |> .title() |> print
 </textarea>
       </div>
-      <pre id="output" class="playground-output" aria-live="polite" aria-label="Output"></pre>
+      <div id="results" class="playground-results">
+        <pre id="output" class="playground-output" aria-live="polite" aria-label="Output"></pre>
+        <div class="playground-compiled" hidden>
+          <p>Compiled Python</p>
+          <pre id="compiled" class="highlight" aria-label="Compiled Python"></pre>
+        </div>
+      </div>
     </div>
   </div>
 </section>
