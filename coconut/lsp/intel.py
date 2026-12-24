@@ -33,6 +33,7 @@ from collections import OrderedDict
 from coconut.constants import base_stub_dir, installed_stub_dir
 from coconut.lsp import docs
 from coconut.lsp.resolve import (
+    FUNCTION_ATTRIBUTES,
     Class,
     External,
     Files,
@@ -679,11 +680,13 @@ class Analyzer(object):
             return None
         code = (external.setup + "\n" if external.setup else "") + external.expr
         lines = code.split("\n")
+        at = len(lines), len(lines[-1])
         try:
-            names = goto(jedi.Script(code, project=self.project()), len(lines), len(lines[-1]))
+            script = jedi.Script(code, project=self.project())
+            names = goto(script, *at)
         except Exception:
             return None
-        return format_jedi_name(names[0]) if names else None
+        return format_jedi_name(names[0], script, *at) if names else None
 
     def pattern_function_hover(self, n, line, col):
         """Hover text for a pattern-matching function: its Coconut definitions instead of the
@@ -749,7 +752,8 @@ class Analyzer(object):
         resolver = self.resolver(files=files)
         # (most attributes are of something in the same file, or one that it imports from)
         nearby = [scopes] + [files.get(path) for path in resolver.imported_files(self.path)]
-        guesses = kinds((name, bindings[0]) for other in reversed(nearby) for name, bindings in other.members().items())
+        guesses = dict.fromkeys(FUNCTION_ATTRIBUTES, KIND_FIELD)
+        guesses.update(kinds((name, bindings[0]) for other in reversed(nearby) for name, bindings in other.members().items()))
         if use.info is None:
             # (an implicit partial like (.name))
             return True, guesses, {}

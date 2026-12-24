@@ -113,6 +113,12 @@ _SPECIAL_ATTRIBUTES = frozenset(name for name in _COMMON_ATTRIBUTES if name.star
     "__cause__", "__context__", "__traceback__", "__matmul__", "__truediv__", "__floordiv__", "__copy__", "__deepcopy__",
 ))
 
+# the attributes that functions have but most other things don't (other than __name__ and those next to it, which classes also have)
+FUNCTION_ATTRIBUTES = (
+    "__name__", "__qualname__", "__module__", "__annotations__",
+    "__code__", "__defaults__", "__kwdefaults__", "__closure__", "__globals__",
+)
+
 # what takes any keyword arguments, but doesn't use them as the parameters of something else
 _NAMING_FUNCTIONS = ("_replace", "format", "dict", "frozendict", "OrderedDict", "Counter")
 
@@ -136,6 +142,9 @@ Function = namedtuple("Function", ("path", "binding", "env"))
 Callable = namedtuple("Callable", ("result",))  # (result is a function that gets the values it returns)
 
 External.__new__.__defaults__ = (None, ())
+
+# any function
+_FUNCTION = External("def _m(): pass", "_m", "function")
 
 _KEYWORD_ARG = r"[(,](?:\s|\\|\#[^\n]*\n)*{name}\s*=(?![=>])"
 
@@ -661,6 +670,8 @@ class Resolver(object):
             if name == "path" and value.setup == "import os as _m" and value.expr == "_m":
                 return [external_module("os.path")]
             return [External(value.setup, value.expr + "." + name)]
+        if isinstance(value, (Function, Callable)) and name in FUNCTION_ATTRIBUTES:
+            return [function_attribute(name)]
         return []
 
     def attributes(self, values):
@@ -679,6 +690,8 @@ class Resolver(object):
                                 found.setdefault(name.lstrip("."), bindings[0])
             elif isinstance(value, External):
                 externals.append(value)
+            elif isinstance(value, (Function, Callable)):
+                externals.append(_FUNCTION)
         return found, externals
 
     def class_member(self, value, name, seen=None):
@@ -1799,8 +1812,15 @@ def typing_name(name):
     return External("import typing as _m", "_m." + name)
 
 
+def function_attribute(name):
+    """One of FUNCTION_ATTRIBUTES, as an External."""
+    return External(_FUNCTION.setup, _FUNCTION.expr + "." + name)
+
+
 def likely_attributes(name):
     """The attributes with a name of the built-in types that something is most likely to have, as Externals."""
+    if name in FUNCTION_ATTRIBUTES:
+        return [function_attribute(name)]
     if name in _SPECIAL_ATTRIBUTES:
         return []
     if name in ("_replace", "_asdict", "_make", "_fields"):
@@ -1822,6 +1842,8 @@ def external_name(external):
             names["_m"] = words[1]
         elif words[0] == "from":
             names["_m"] = words[1] + "." + words[3]
+        elif words[0] == "def":
+            names["_m"] = "function"
         else:  # _x: <type>
             names["_x"] = full(line.split(None, 1)[1])
     return full(external.expr)
