@@ -9672,6 +9672,21 @@ def test_doctest() -> bool:
         for test in DocTestFinder().find(func, func.__name__, globs=globs):
             runner.run(test, out=(_ => None))
         assert (runner.failures, runner.tries) == (failures, tries), (func, runner.failures, runner.tries)
+    # looking for the doctests of Coconut's built-ins doesn't load the lazy imports in its header
+    from coconut.doctest import get_header_object
+    assert get_header_object("missing") is None is get_header_object("_coconut.missing")
+    header: Any = sys.modules["coconut.__coconut__"]
+    class NotInstalled:
+        def __get__(self, obj, objtype=None):
+            raise ImportError("not installed")
+    header._coconut.not_installed = NotInstalled()
+    try:
+        assert get_header_object("_coconut.not_installed") `isinstance` NotInstalled
+    finally:
+        del header._coconut.not_installed
+    for path in ("map", "map.__iter__", "Expected.__fmap__", "_coconut.abc"):
+        assert get_header_object(path) is not None, path
+    assert get_header_object("fmap").__doc__ == header.fmap.__doc__
     # without a module, the tests should be the calling module's
     suite_module: Any = types.ModuleType(py_str("doctest_suite_test"))
     sys.modules["doctest_suite_test"] = suite_module

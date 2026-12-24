@@ -174,7 +174,10 @@ def get_header_object(path):
     from coconut import __coconut__ as header
     obj = header
     for attr in path.split("."):
-        obj = getattr(obj, attr, None)
+        # (getattr would load the lazy imports in the header, whose packages might not be installed)
+        obj = getattr(obj, "__dict__", {}).get(attr)
+        if isinstance(obj, (staticmethod, classmethod)):
+            obj = obj.__func__
         if obj is None:
             return None
     return obj

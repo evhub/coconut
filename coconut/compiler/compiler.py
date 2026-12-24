@@ -10446,7 +10446,8 @@ if not TYPE_CHECKING:
             return None
         optional_fields = set(getattr(cls, "_field_defaults", ()))
         optional_fields.add(getattr(cls, "_coconut_data_star_field", None))
-        return tuple(field for field in cls._fields if field not in optional_fields)
+        # (on Python 2, the names of the fields are byte strings)
+        return tuple(str(field) for field in cls._fields if field not in optional_fields)
 
     def union_class_variant_handle(self, original, loc, tokens):
         """Process the class variants of unions, in their own parsing context, for the handler
