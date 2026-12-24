@@ -19,6 +19,7 @@ from __future__ import print_function, absolute_import, unicode_literals, divisi
 
 from coconut.root import *  # NOQA
 
+import gc
 import sys
 import difflib
 import os
@@ -182,6 +183,7 @@ class Command(object):
     _comp = None  # the current coconut.compiler.Compiler, once it's needed (see comp)
     comp_settings = None  # the CompilerSettings to create the compiler with once it's needed (see comp)
     comp_warm_up_kwargs = None  # how to warm up the compiler once it's created (see warm_up)
+    is_main_program = False  # whether this was started from the command line, rather than by code using coconut.api
     runner = None  # the current Runner
     background_setup = None  # the BackgroundCall setting up the compiler and the Runner, while the interpreter's prompt comes up (see start_running)
     executor = None  # runs --jobs
@@ -209,6 +211,7 @@ class Command(object):
 
     def start(self, run=False):
         """Endpoint for coconut and coconut-run."""
+        self.is_main_program = True
         if run:
             args, argv = [], []
             # for coconut-run, all args beyond the source file (or -m module) should be wrapped in an --argv
@@ -303,6 +306,10 @@ class Command(object):
         self.finish_background_setup()
         if self._comp is None and self.comp_settings is not None:
             from coconut.compiler import Compiler
+            # (the grammar is kept until Python exits, so having the garbage collector go through all of it then, or before
+            #  then, only takes time, but this would also keep any garbage that code that isn't Coconut's has already made)
+            if self.is_main_program and self.runner is None and hasattr(gc, "freeze"):
+                gc.freeze()
             self._comp = Compiler(*self.comp_settings.__reduce__()[1])
             self.comp_settings = None
             if self.comp_warm_up_kwargs is not None:
