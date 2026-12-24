@@ -6495,6 +6495,7 @@ if False:
                     #  since we don't know if func_store will be available at mock definition)
                     # (each default is looked up by its index in __defaults__, or its name in __kwdefaults__ if it's keyword-only)
                     #  (or by its index in what _coconut_def_params stores, which has all of them, if that makes the function)
+                    orig_func = func_store + ("._coconut_tco_func" if tco else "")
                     defaults_attr = "_coconut_param_defaults" if backport_params else "__defaults__"
                     names_with_defaults = []
                     num_pos_defaults = 0
@@ -6521,7 +6522,17 @@ if False:
                             mock_kwd_only_args.append((name, None))
                         else:
                             mock_kwd_only_args.append((name, "_coconut_sentinel"))
-                            names_with_defaults.append((name, defaults_attr + "[" + str(num_pos_defaults + i) + "]" if backport_params else '__kwdefaults__["' + name + '"]'))
+                            if backport_params:
+                                default_lookup = defaults_attr + "[" + str(num_pos_defaults + i) + "]"
+                            elif is_private_name(name):
+                                # (in a class, the argument has a different name at runtime, which is the one that's in the function's code)
+                                num_pos_args = len(pos_only_args) + len(req_args) + len(default_args)
+                                if tre_self_name is not None and not tre_rebinds_self:
+                                    num_pos_args += 1
+                                default_lookup = "__kwdefaults__[" + orig_func + ".__code__.co_varnames[" + str(num_pos_args + i) + "]]"
+                            else:
+                                default_lookup = '__kwdefaults__["' + name + '"]'
+                            names_with_defaults.append((name, default_lookup))
 
                     # create mock def that uses original function defaults
                     mock_paramdef = reconstitute_paramdef(mock_pos_only_args, req_args, mock_default_args, star_arg, mock_kwd_only_args, dubstar_arg)
@@ -6534,7 +6545,7 @@ if False:
                         mock_body_lines.append(
                             "if {name} is _coconut_sentinel: {name} = {orig_func}.{default_lookup} {type_ignore}".format(
                                 name=name,
-                                orig_func=func_store + ("._coconut_tco_func" if tco else ""),
+                                orig_func=orig_func,
                                 default_lookup=default_lookup,
                                 type_ignore=self.type_ignore_comment(),
                             ),
