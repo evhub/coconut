@@ -417,6 +417,19 @@ duplicate data field 'x' (line 1)
     assert_raises(-> parse_with_state("x = 0_7"), CoconutSyntaxError, err_has="leading zeros aren't allowed in integers")
     for ok_num in ("00", "0_0", "0777.5", "0777e1", "0777j", "0o777", "0x0F", "1e07", "0.07"):
         assert parse_with_state("x = " + ok_num)
+    # (as in Python, the first dot in 1..f is part of the number, unless that can't be what it is)
+    for num_code, compiled in (
+        ("1..f", "1. .f"),
+        ("1.. f", "1. .f"),
+        ("1 ..f", "_coconut_forward_compose(f, 1)"),
+        ("1..(f)", "_coconut_forward_compose((f), 1)"),
+        ("1.5..f", "_coconut_forward_compose(f, 1.5)"),
+        ("x1..f", "_coconut_forward_compose(f, x1)"),
+        ("1.f", "(1. * f)"),
+    ):
+        assert parse_with_state(num_code, "eval") == compiled, num_code
+    for bad_num_code in ("x = 1..\ny = 2", "x = 1..", "1..in x"):
+        assert_raises(-> parse_with_state(bad_num_code), CoconutParseError, err_has="expected an expression after '..'")
     # parse errors say what's likely wrong
     for bad_code, expected_msg in (
         ("x = 1 +", "expected an expression after '+'"),

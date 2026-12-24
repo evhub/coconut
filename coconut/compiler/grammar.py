@@ -1443,11 +1443,14 @@ class Grammar(object):
         #  it takes to get there (the empty match after it is tried right where it ends, without skipping whitespace,
         #  as maybe_imag_num's checks for what could continue it are, so that parsing gets exactly as far as before)
         simple_decimal_int = regex_item(r"(?:0+|[1-9][0-9]*)(?![\w.\u23e8])") + Empty().leaveWhitespace()
+        # the first dot in 1..real is part of the number, as in Python (rather than of a .., since numbers can't be composed)
+        num_before_attr = combine(integer + regex_item(r"\.(?=\.)")) + FollowedBy(dot + unsafe_name)
         # (every number starts with a digit or a dot, which is checked first, since numbers are tried before names)
         number = FollowedBy(regex_item(r"[0-9.]")) + (
             simple_decimal_int
             | non_decimal_num
             | leading_zero_int
+            | num_before_attr
             # must come last
             | maybe_imag_num
         )
