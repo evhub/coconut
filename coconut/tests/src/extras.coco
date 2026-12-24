@@ -11143,6 +11143,42 @@ xs = [_coconut.Annotated['t', _coconut_type_expr_0, t] for t in (int, str)]
         assert warnings_of(bad_seq.replace("int[]", "type int[]") if " -> " not in bad_seq else bad_seq + "  # NOQA")[0] == [], bad_seq
     for not_warned in ("type A = int[]", "x: dict[str, int[]] = {}", "data A(x: int[])", "f = def (x: int[]) -> int[] => x", "x = type int[]", "x = (\\int)$[]"):
         assert warnings_of(not_warned)[0] == [], not_warned
+    # (including those that this file only defines as types, wherever it does)
+    for bad_seq in (
+        "data Item(x)\nItems = Item[]",
+        "def f(xs) = (Item[], xs)\nclass Item",
+        "class Base\nclass Item(Base):\n    pass\nItems = Item[]",
+        "from dataclasses import dataclass\n@dataclass(frozen=True)\nclass Item:\n    x: int\nItems = Item[]",
+        "class Item[T]\nItems = [Item[]]",
+        "union Item:\n    data A(x)\n    data B(y)\nItems = Item[]",
+        "union U:\n    data Item(x)\n    data B(y)\nItems = Item[]",
+        "type Item = int | str\nItems = Item[]",
+        'data Item(x)\nItems = f"{Item[]}"',
+    ):
+        assert warnings_of(bad_seq)[0] == [
+            "'Item[]' is a partial that indexes 'Item' rather than a type here, since it isn't in a type annotation (use a type expression, 'type Item[]', for the type of a sequence) (add '# NOQA' to suppress)",
+        ], bad_seq
+        assert warnings_of(bad_seq)[1] == [("Item[]", "type Item[]")], bad_seq
+        assert warnings_of(bad_seq.replace("Item[]", "type Item[]"))[0] == [], bad_seq
+    # (but not where something else could have that name, or where the class could have a metaclass that lets it be indexed)
+    for not_warned in (
+        "Item = {}\nitem = Item[]",
+        "data Item(x)\nItem = {}\nitem = Item[]",
+        "data Item(x)\ndef f(Item) = Item[]",
+        "data Item(x)\nf = Item => Item[]",
+        "data Item(x)\nfs = [Item[] for Item in [{}]]",
+        "data Item(x)\nfor Item in [{}]:\n    f = Item[]",
+        "data Item(x)\ndef f():\n    global Item\n    Item = {}\nf()\nitem = Item[]",
+        "data Item(x)\n[Item, y] = [{}, 2]\nitem = Item[]",
+        "from enum import Enum\nclass Item(Enum):\n    A = 1\nitem = Item[]",
+        "from enum import Enum\nclass Base(Enum)\nclass Item(Base):\n    A = 1\nitem = Item[]",
+        "class Item(metaclass=type)\nitem = Item[]",
+        "def make(cls) = {}\n@make\nclass Item\nitem = Item[]",
+        "class Item:\n    def __class_getitem__(cls, x) = x\nitem = Item[]",
+        "data Item(x)\ntype Items = Item[]\ndef f(xs: Item[]) -> Item[] = xs",
+        "data Item(x)\nitem = Item$[]",
+    ):
+        assert warnings_of(not_warned)[0] == [], not_warned
 
     # the names in a type expression are looked up where it is, including those of comprehensions and lambdas
     for good_code in ("x = [type t? for t in (int, str)]", "x = [def () -> type t for t in (int, str)]", "f = (t) -> type t?", "x = type Later?\nclass Later"):

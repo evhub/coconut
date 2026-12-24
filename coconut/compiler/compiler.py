@@ -1210,6 +1210,12 @@ class Compiler(Grammar, CompilerSettings):
         # the names that are defined as classes so far, for known_import_targets (or None in the interpreter, where later
         #  input can redefine them)
         self.class_names = None if keep_state else set()
+        # the names of the classes that are known not to have a metaclass that lets them be indexed (as enums do), and where such
+        #  an index would go was left out, as in 'Item[]', for check_sequence_type
+        self.unindexable_class_names = set(self_match_types + (
+            "object", "union_base", "union_variant", "Generic", "Protocol", "NamedTuple", "TypedDict", "ABC", "Exception",
+        ))
+        self.possible_sequence_types = []
         # whether everything has been parsed, so that every name that the code defines is known
         self.done_parsing = False
         # need to keep earlier_names in interpreter, since later input uses what earlier input defined
@@ -3402,6 +3408,30 @@ class Compiler(Grammar, CompilerSettings):
                 )
         return self.capwords_name_regex.match(name) is not None and name.split(".")[-1].lstrip("_")[0].isupper()
 
+    type_before_name_regex = lazy_compile_regex(r"\b(?:(class|data)|union|type)[ \t]+\\?\Z")
+
+    def is_defined_as_type(self, original, loc, name):
+        """Whether all that this file defines by the given name, in the code at loc, once everything has been parsed, is type
+        aliases, unions, and classes whose metaclasses don't let them be indexed. This is only good enough for warnings."""
+        original, _ = outer_text(original, loc)
+        info = self.name_info[name]
+        # (names are also recorded as assigned where the parser tried them as, e.g., lambda parameters)
+        defined_locs = info["assigned"] - info["referenced"]
+        if (
+            info["imported"]
+            or not defined_locs
+            or name in self.global_names
+            or name in self.passthrough_names
+            # (which lets a class be indexed too)
+            or "__class_getitem__" in original
+        ):
+            return False
+        for defined_loc in defined_locs:
+            before_match = self.type_before_name_regex.search(original[original.rfind("\n", 0, defined_loc) + 1:defined_loc])
+            if not before_match or before_match.group(1) and name not in self.unindexable_class_names:
+                return False
+        return True
+
     def is_known_no_tco_func(self, name_targets, name, is_module):
         """Whether name is known to be what's meant by it in shadowable_no_tco_funcs, or, if is_module, in untcoable_modules,
         where name_targets is known_import_targets for the function that it's in."""
@@ -3485,6 +3515,9 @@ class Compiler(Grammar, CompilerSettings):
         """Run post-parsing checks to raise any necessary errors/warnings."""
         self.check_other_language_operators(original)
         self.check_annotation_typing_forms(original)
+        for index_original, index_loc, indexed in self.possible_sequence_types:
+            self.check_sequence_type(index_original, index_loc, indexed, done_parsing=True)
+        self.possible_sequence_types = []
         # only check for unused imports/etc. if we're not keeping state accross parses
         if not keep_state:
             # (as with pyflakes, imports of names in __all__ are exports rather than unused, and so are imports
@@ -11613,14 +11646,22 @@ if not TYPE_CHECKING:
     sequence_type_regex = lazy_compile_regex(r"\\?\w+[ \t]*\[\s*\]", re.U)
     class_line_regex = lazy_compile_regex(r"\W*(?:\w+[ \t]+)*(?:class|data|union)[ \t]", re.U)
 
-    def check_sequence_type(self, original, loc, indexed):
-        """Warn about <indexed>[] if it's a built-in type, and so was probably meant to be the type of a sequence, as in
-        'cast(int[], xs)' or 'IntList = int[]', where it isn't in a type annotation."""
-        if indexed != "object" and indexed not in self_match_types or self.class_line_regex.match(original, original.rfind("\n", 0, loc) + 1):
+    def check_sequence_type(self, original, loc, indexed, done_parsing=False):
+        """Warn about <indexed>[] if it's a built-in type or one that this file defines, and so was probably meant to be the type
+        of a sequence, as in 'cast(int[], xs)' or 'Items = Item[]', where it isn't in a type annotation."""
+        if self.class_line_regex.match(original, original.rfind("\n", 0, loc) + 1):
             return
-        # (unless something else has that name)
         info = self.name_info.get(indexed)
-        if info is not None and (info["imported"] or info["assigned"] - info["referenced"]):
+        if indexed == "object" or indexed in self_match_types:
+            # (unless something else has that name)
+            if info is not None and (info["imported"] or info["assigned"] - info["referenced"]):
+                return
+        elif not done_parsing:
+            # (what else this file defines by that name is only known once it's all been parsed)
+            if identifier_regex.match(indexed):
+                self.possible_sequence_types.append((original, loc, indexed))
+            return
+        elif not self.is_defined_as_type(original, loc, indexed):
             return
         sequence_type_match = self.sequence_type_regex.match(original, loc)
         self.strict_err_or_warn(
@@ -11731,11 +11772,25 @@ if not TYPE_CHECKING:
             last_bases.append("_coconut.object")
         return own_bases + new_bases + last_bases
 
+    # decorators that return the class that they're given
+    same_class_decorator_regex = lazy_compile_regex(r"@(?:\w+\.)*(?:dataclass|total_ordering|final|runtime_checkable)\b", re.U)
+
     def note_if_class(self, name, bases, decorators):
         """Keep track of the given name being defined as a class, unless it has decorators or keyword arguments (e.g. a
         metaclass), or bases is None because it might, since those could define it as something else."""
         if self.class_names is not None and not decorators and bases is not None and not any("=" in base or "*" in base for base in bases):
             self.class_names.add(name)
+        if (
+            bases is not None
+            and all(self.same_class_decorator_regex.match(line) for line in (decorators or "").splitlines() if line.startswith("@"))
+            and all(
+                base.startswith(union_base_prefix) or base.split("[")[0].strip().split(".")[-1] in self.unindexable_class_names
+                for base in bases
+            )
+        ):
+            self.unindexable_class_names.add(name)
+        else:
+            self.unindexable_class_names.discard(name)
 
     def note_if_no_dict(self, name, bases, body_code, has_slots=True):
         """Keep track of whether the instances of the class with the given name, base classes, and body are known not to have
