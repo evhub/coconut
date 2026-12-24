@@ -7342,13 +7342,12 @@ def f[T](x):
     assert finally_warnings("def f():\n    try:\n        pass\n    finally:\n        return 1\n") |> .[0] |> .startswith("'return' in a 'finally' block swallows any exception being raised and overrides any value being returned")
     assert finally_warnings("for x in []:\n    try:\n        pass\n    except ValueError:\n        pass\n    finally:\n        if x:\n            break\n") |> .[0] |> .startswith("'break' in a 'finally' block")
     #  (continue isn't allowed there at all before Python 3.8)
-    setup(line_numbers=False, target="3.8")
     continue_in_finally = "while True:\n    try:\n        pass\n    finally:\n        for y in []:\n            pass\n        else:\n            continue\n"
-    if PY38:
-        assert finally_warnings(continue_in_finally) |> .[0] |> .startswith("'continue' in a 'finally' block")
-    else:
-        #  (which Python's own compiler rejects before 3.8)
-        assert "finally" in error_of(continue_in_finally).bare_message
+    for target in ("", "2", "3.7"):
+        setup(line_numbers=False, target=target)
+        assert error_of(continue_in_finally).bare_message |> .startswith("found Python 3.8 'continue' in a 'finally' block"), target
+    setup(line_numbers=False, target="3.8")
+    assert finally_warnings(continue_in_finally) |> .[0] |> .startswith("'continue' in a 'finally' block")
     for not_exiting in (
         "def f():\n    try:\n        return 1\n    finally:\n        pass\n",
         "def f():\n    try:\n        pass\n    finally:\n        for y in []:\n            break\n",

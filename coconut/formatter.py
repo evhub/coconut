@@ -3245,7 +3245,8 @@ class EquivalentCode(ast.NodeTransformer):
     def visit_Name(self, node):
         """of(f, x) -> call(f, x)"""
         if node.id in deprecated_builtin_aliases and not self.bound_names & set((node.id, deprecated_builtin_replacements[node.id])):
-            node.id = deprecated_builtin_replacements[node.id]
+            # (names in syntax trees are byte strings on Python 2, which shows in what ast.dump gives)
+            node.id = py_str(deprecated_builtin_replacements[node.id])
         return node
 
     def visit_Expr(self, node):

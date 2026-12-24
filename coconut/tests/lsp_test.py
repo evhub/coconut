@@ -33,13 +33,14 @@ import pytest
 if sys.version_info < (3, 8):
     pytest.skip("the language server requires Python 3.8+", allow_module_level=True)
 
+import importlib.machinery  # noqa: E402
 import importlib.util  # noqa: E402
 import queue  # noqa: E402
 
 from coconut.lsp import docs  # noqa: E402
 from coconut.lsp.cli import Engine  # noqa: E402
 from coconut.lsp.compiler import compile_coconut, repair_source  # noqa: E402
-from coconut.lsp.intel import jedi_available  # noqa: E402
+from coconut.lsp.intel import Analyzer, jedi_available  # noqa: E402
 from coconut.lsp.resolve import Cancelled  # noqa: E402
 from coconut.lsp.sourcemap import CompiledDocument, LineDiff, blank_strings_and_comments, word_occurrences  # noqa: E402
 from coconut.lsp.uris import path_to_uri, uri_to_path  # noqa: E402
@@ -1036,6 +1037,36 @@ def test_goto_installed_packages(tmp_path):
             client.request("textDocument/rename", {"textDocument": td(uri), "position": pos(main, 2, "Point"), "newName": "P"})
     finally:
         client.close()
+
+
+def test_goto_imported_modules(tmp_path, monkeypatch):
+    # an import of a module only goes to the package that it's in if it could be what that's compiled to
+    from coconut.lsp import resolve
+    main = "import {name}\nprint({name})\n"
+    names = ("json", "typing", "math", "one_file", "one_c_file", "one_package", "not_installed", "circles", "my_project")
+    write_files(tmp_path, {
+        "my-project/circles-source/__init__.coco": "",
+        "packages/one_file.py": "",
+        "packages/one_c_file" + importlib.machinery.EXTENSION_SUFFIXES[0]: "",
+        "packages/one_package/__init__.py": "",
+    })
+    write_files(tmp_path / "my-project" / "circles-source", dict(("use_" + name + ".coco", main.format(name=name)) for name in names))
+    monkeypatch.setattr(Analyzer, "package_dirs", lambda self: [str(tmp_path / "packages")])
+
+    def own_imports():
+        """Which of the names go to the package that they're imported in."""
+        engine = Engine(roots=[str(tmp_path / "my-project")])
+        for name in names:
+            analyzer = engine.analyzer(str(tmp_path / "my-project" / "circles-source" / ("use_" + name + ".coco")), wait=False)
+            if any(os.path.basename(loc[0]) == "__init__.coco" for loc in analyzer.definitions(1, len("print("))):
+                yield name
+
+    assert list(own_imports()) == ["circles", "my_project"]
+    # (what Python 3.8 and 3.9 don't have)
+    monkeypatch.delattr(sys, "stdlib_module_names", raising=False)
+    assert list(own_imports()) == ["circles", "my_project"]
+    assert all(resolve.is_standard_module(name) for name in ("sys", "json", "typing", "math"))
+    assert not any(resolve.is_standard_module(name) for name in ("test", "pytest", "coconut", "not_installed"))
 
 
 def test_goto_builtins(client, project):

@@ -1061,6 +1061,9 @@ class CoconutPdb(pdb.Pdb, object):
     # the (id of the frame, line) last reached
     last_line = None
 
+    # {id of a frame being traced: (the line that it was last at, how far into its bytecode that was), ...}
+    last_traced = {}
+
     def __init__(self, **kwargs):
         for name in list(kwargs):  # (for options that only newer versions of pdb have)
             if name not in pdb.Pdb.__init__.__code__.co_varnames:
@@ -1102,6 +1105,27 @@ class CoconutPdb(pdb.Pdb, object):
             #  line it was last traced at, which would be the wrong one after continue turns off tracing)
             return None if sys.gettrace() is None else dispatch
 
+    def reset(self):
+        """Start tracing something new."""
+        super(CoconutPdb, self).reset()
+        self.last_traced = {}
+
+    def dispatch_call(self, frame, arg):
+        """Handle a function being called."""
+        self.last_traced.pop(id(frame), None)
+        return super(CoconutPdb, self).dispatch_call(frame, arg)
+
+    def dispatch_line(self, frame):
+        """Handle a line being reached."""
+        # (before Python 3.10, and on other implementations of Python, skipping over code from other lines counts as reaching a
+        #  new line, even if it's the same one, as in the code that matches the parameters of a function, where only the code that
+        #  raises the error for each parameter is on the line that it's on)
+        last_ln, last_instr = self.last_traced.get(id(frame), (None, -1))
+        self.last_traced[id(frame)] = (frame.f_lineno, frame.f_lasti)
+        if frame.f_lineno == last_ln and frame.f_lasti > last_instr:
+            return self.trace_dispatch
+        return super(CoconutPdb, self).dispatch_line(frame)
+
     def canonic(self, filename):
         """Get the canonical form of the given filename (resolving symlinks for Coconut files, as compiling them does)."""
         canonical = super(CoconutPdb, self).canonic(filename)
@@ -1124,6 +1148,7 @@ class CoconutPdb(pdb.Pdb, object):
 
     def dispatch_return(self, frame, arg):
         """Handle a function returning."""
+        self.last_traced.pop(id(frame), None)
         dispatch = super(CoconutPdb, self).dispatch_return(frame, arg)
         # if we could stop in what called it, make sure that's being traced (pdb itself only does that for the frame that called it,
         #  which could be an internal one, and only on newer Python versions)

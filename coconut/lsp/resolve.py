@@ -24,6 +24,7 @@ from __future__ import print_function, absolute_import, unicode_literals, divisi
 
 from coconut.root import *  # NOQA
 
+import importlib.machinery
 import os
 import re
 import sys
@@ -422,10 +423,11 @@ class Modules(object):
             if found is not None:
                 return found
         # a package can be compiled from a directory with another name, and not have been compiled yet
-        if is_standard_module(parts[0]) or any(os.path.isdir(os.path.join(base, parts[0])) for base in self.package_dirs):
+        if is_standard_module(parts[0]) or any(has_module(base, parts[0]) for base in self.package_dirs):
             return None
         for base in reversed(ancestors):
-            if self.is_package(base) or len(parts) > 1:
+            # (for an import of only a package, there's nothing but its name to say that it isn't one that isn't installed)
+            if len(parts) > 1 or self.is_package(base) and could_be_compiled_to(base, parts[0]):
                 found = self.source_at(base, parts[1:], only_coconut=True)
                 if found is not None:
                     return found
@@ -446,8 +448,29 @@ def listdir(path):
         return []
 
 
+def has_module(directory, name):
+    """Whether a directory has a module or package called name."""
+    path = os.path.join(directory, name)
+    return os.path.isdir(path) or any(os.path.isfile(path + ext) for ext in importlib.machinery.all_suffixes())
+
+
 def is_standard_module(name):
-    return name in getattr(sys, "stdlib_module_names", ()) or name in sys.builtin_module_names
+    if name in sys.builtin_module_names:
+        return True
+    if hasattr(sys, "stdlib_module_names"):  # Python 3.10+
+        return name in sys.stdlib_module_names
+    stdlib_dir = os.path.dirname(os.__file__)
+    # (the last two are where the modules written in C are, on Windows for the second)
+    stdlib_dirs = (stdlib_dir, os.path.join(stdlib_dir, "lib-dynload"), os.path.join(sys.base_prefix, "DLLs"))
+    return name != "test" and any(has_module(base, name) for base in stdlib_dirs)
+
+
+def could_be_compiled_to(directory, name):
+    """Whether the package in a directory could be compiled to one called name, going by whether they have a word in common, or name
+    has one in common with the directory that it's in (such as for the src of a project)."""
+    parent, directory = os.path.split(directory)
+    words = set(re.findall(r"[^\W_]+", (directory + " " + os.path.basename(parent)).lower()))
+    return not words.isdisjoint(name.lower().split("_"))
 
 
 # -----------------------------------------------------------------------------------------------------------------------
