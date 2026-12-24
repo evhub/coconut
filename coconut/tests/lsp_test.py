@@ -27,6 +27,7 @@ import subprocess
 import sys
 import textwrap
 import threading
+import time
 
 import pytest
 
@@ -53,6 +54,13 @@ from coconut.util import python_module_argv  # noqa: E402
 # -----------------------------------------------------------------------------------------------------------------------
 
 SERVER_CMD = [sys.executable, "-m", "coconut.lsp"]
+
+
+def server_cmd_with_time(seconds):
+    """What starts the server with the given number of seconds for finding what names are, whatever else the computer is doing."""
+    code = "from coconut.lsp import resolve, semantic, server; semantic.MAX_RESOLVE_TIME = resolve.INFER_TIME = {time}; server.main()"
+    return [sys.executable, "-c", code.format(time=seconds)]
+
 
 try:
     import pyflakes  # noqa: F401
@@ -2424,7 +2432,7 @@ def show_tokens(text, data, legend):
 
 
 def test_semantic_tokens(project):
-    client = LspClient(project, capabilities={"workspace": {"semanticTokens": {"refreshSupport": True}}})
+    client = LspClient(project, cmd=server_cmd_with_time(60), capabilities={"workspace": {"semanticTokens": {"refreshSupport": True}}})
     try:
         provider = client.init_result["capabilities"]["semanticTokensProvider"]
         assert provider["full"] == {"delta": True}
@@ -2468,6 +2476,36 @@ def test_semantic_tokens(project):
         uri = client.open(os.path.join(project, "highlighted_emoji.coco"), text)
         shown, _ = tokens(uri, text)
         assert shown == "emoji\u2039variable=\u203a, x\u2039variable=\u203a = '\U0001f600', 1\ny\u2039variable=\u203a = '\U0001f600', x\u2039variable\u203a\n"
+    finally:
+        client.close()
+
+
+def test_running_out_of_time(project):
+    # with too little time to find everything, clients are told to ask again a few times, but not forever
+    names = "semanticTokens", "inlayHint"
+    client = LspClient(project, cmd=server_cmd_with_time(-1), capabilities={"workspace": dict((name, {"refreshSupport": True}) for name in names)})
+    try:
+        text = highlighted_regex.sub(r"\1", HIGHLIGHTED)
+        uri = client.open(os.path.join(project, "highlighted.coco"), text)
+        client.diagnostics(uri)
+        time.sleep(1)
+        while not client.requested.empty():
+            client.requested.get()
+        for version in 1, 2:
+            for method, params in ("semanticTokens/full", {}), ("inlayHint", {"range": rng(0, 0, 1000, 0)}):
+                refresh = "workspace/" + method.split("/")[0] + "/refresh"
+                for _ in range(3):
+                    client.request("textDocument/" + method, dict(textDocument=td(uri), **params))
+                    assert client.requested.get(timeout=30) == refresh
+                client.request("textDocument/" + method, dict(textDocument=td(uri), **params))
+                time.sleep(1)
+                assert client.requested.empty()
+            # (a change starts over)
+            client.change(uri, text + "x = 1\n", 2)
+            client.diagnostics(uri, 2)
+            time.sleep(1)
+            while not client.requested.empty():
+                client.requested.get()
     finally:
         client.close()
 
@@ -2611,7 +2649,7 @@ def show_hints(text, hints):
 
 
 def test_inlay_hints(project):
-    client = LspClient(project, capabilities={"workspace": {"inlayHint": {"refreshSupport": True}}})
+    client = LspClient(project, cmd=server_cmd_with_time(60), capabilities={"workspace": {"inlayHint": {"refreshSupport": True}}})
     try:
         assert client.init_result["capabilities"]["inlayHintProvider"]
 

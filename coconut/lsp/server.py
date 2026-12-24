@@ -61,6 +61,8 @@ FIRST_COMPILE_WAIT = 5.0
 FORMAT_TIMEOUT = 120.0
 REPAIR_TIME_BUDGET = 4.0
 PREPARE_RENAME_TIME = 2.0
+ASK_AGAIN_AFTER = 0.2
+MAX_ASK_AGAIN = 3
 MESSAGE_ERROR = 1
 MESSAGE_WARNING = 2
 MESSAGE_INFO = 3
@@ -105,6 +107,7 @@ class Document(object):
         self.good_marks = {}  # for semanticTokens, inlayHint, and foldingRange, the last text that compiled that they were found for, and what they were
         self.sent_tokens = ("", ())  # the id of the last semantic tokens that were sent, and what they were
         self.outdated_marks = set()  # which of them would be different if the text compiles
+        self.partial_marks = {}  # for each of them, the last text that there wasn't enough time to find everything in, and how often
 
 
 class CoconutLanguageServer(object):
@@ -844,7 +847,20 @@ class CoconutLanguageServer(object):
             doc.outdated_marks.add(name)
         else:
             doc.outdated_marks.discard(name)
+        if is_partial:
+            self.ask_again(doc, name)
         return marks
+
+    def ask_again(self, doc, name):
+        """Have the client soon ask again for something that there wasn't enough time to find everything for, which is mostly because
+        of reading other files, so it's faster once they've been read. (That's only done a few times, in case it never is enough.)"""
+        text, count = doc.partial_marks.get(name, (None, 0))
+        count = count + 1 if text == doc.text else 1
+        doc.partial_marks[name] = doc.text, count
+        if name in self.refreshes and count <= MAX_ASK_AGAIN:
+            timer = threading.Timer(ASK_AGAIN_AFTER, self.conn.request, ["workspace/" + name + "/refresh"])
+            timer.daemon = True
+            timer.start()
 
     def reader(self, doc):
         """The Reader for a document's current text."""
