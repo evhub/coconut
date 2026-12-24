@@ -1299,9 +1299,11 @@ class Resolver(object):
                         results.append(attribute)
         return unique(results) or targets
 
-    def type_definitions(self, path, use):
-        """Find the classes that what's at a Use is an instance of."""
-        if use.kind == ATTR:
+    def type_definitions(self, path, use, guess=False):
+        """Find the classes that what's at a Use is an instance of, or, if guess, that the attributes with its name are."""
+        if guess:
+            values = [value for found in self.guesses(path, use.name) for value in self.values(found)]
+        elif use.kind == ATTR:
             values = [value for base in self.infer(use.info, path, use.scope, use.suite) for value in self.member_values(base, use.name)] if use.info else []
         elif use.kind == REF:
             values = self.infer([Token(NAME, use.name, use.line, use.col, escaped=True)], path, use.scope, use.suite)

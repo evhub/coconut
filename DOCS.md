@@ -1177,8 +1177,9 @@ The server also applies each file's [project configuration](#project-configurati
 - `lint`: pyflakes linting, on by default,
 - `pyright`: type checking with [Pyright](#pyright-integration) on open and save, off by default (requires `pyright`, and is recommended over `mypy`; `"auto"` turns it on only if Pyright is installed),
 - `mypy`: the same with [MyPy](#mypy-integration) (requires `mypy`),
-- `python`: the Python environment your code uses, as described below, and
-- `compileTimeout`: in seconds, default `60`.
+- `python`: the Python environment your code uses, as described below,
+- `compileTimeout`: in seconds, default `60`, and
+- `showsStatus`: for editors that show by themselves that the server can't load Coconut, going by the server's `coconut/status` notifications, so that the server doesn't send a message about it too.
 
 The server analyzes code using the packages installed in your project's Python environment, even if that isn't the environment Coconut is installed in (as when Coconut is installed as a tool, with e.g. `uv tool install "coconut[lsp]"` or `pipx install "coconut[lsp]"`). It uses the first of these that there is:
 - the environment given by the `python` initialization option (an interpreter or an environment directory, relative to the workspace folder, e.g. `".venv/bin/python"`, or the directory that `poetry env info --path` prints),

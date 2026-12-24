@@ -1470,6 +1470,11 @@ def test_goto_without_compiling(tmp_path):
         # types
         assert goto_locations(client, uri, pos(CIRCLES_MAIN, 4, "square"), "typeDefinition") == [("shapes.coco", 4, 5)]
         assert goto_locations(client, uri, pos(CIRCLES_MAIN, 3, "unit"), "typeDefinition") == [("shapes.coco", 7, 4)]
+        # (also of an attribute of something that isn't known, going by its name)
+        priced = "class Money\ndata Item(price: Money)\nprices = map$(.price)\n"
+        priced_uri = client.open(str(tmp_path / "circles-source" / "priced.coco"), priced)
+        assert goto_locations(client, priced_uri, pos(priced, 2, "price)")) == [("priced.coco", 1, 10)]
+        assert goto_locations(client, priced_uri, pos(priced, 2, "price)"), "typeDefinition") == [("priced.coco", 0, 6)]
         # what a class, and what a method of one, is inherited and overridden by
         shapes_text = CIRCLES["circles-source/shapes.coco"]
         shapes_uri = client.open(str(tmp_path / "circles-source" / "shapes.coco"), shapes_text)
@@ -1633,6 +1638,17 @@ def test_references_stop_when_cancelled(goto_project):
         kwargs = {"everywhere": True} if find == "references" else {}
         with pytest.raises(Cancelled):
             getattr(analyzer(path), find)(line, start, cancelled=lambda: True, **kwargs)
+
+
+def test_definitions_in_coconut_itself(tmp_path):
+    # not in the links to Coconut that are made for type checkers
+    import coconut
+    if not jedi_available():
+        pytest.skip("finding what's in installed packages requires jedi")
+    make_venv(tmp_path / ".venv", {})
+    text = "from coconut.api import parse\nparse('x')\n"
+    locs = Analyzer(str(tmp_path / "main.coco"), text, workspace_roots=[str(tmp_path)]).definitions(1, 1)
+    assert [loc[0] for loc in locs] == [os.path.join(os.path.dirname(os.path.abspath(coconut.__file__)), "api.py")], locs
 
 
 def test_implementations_in_other_files(tmp_path):
