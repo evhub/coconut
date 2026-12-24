@@ -1513,6 +1513,50 @@ def fmap_types_test() -> bool:
     return True
 
 
+def iter_getitem_fast_paths_test() -> bool:
+    """Test that iterator slicing does what it should for the types that it has faster paths for and what's similar to them."""
+    class Two:
+        def __index__(self) -> int = 2
+    class SubList(list):
+        def __iter_getitem__(self, index) = ("sub", index)
+    for seq in ([1, 2, 3, 4], (1, 2, 3, 4)):
+        assert seq$[0] == 1 and seq$[-1] == 4 and seq$[Two()] == 3 and seq$[True] == 2
+        for sliced in (seq$[1:3], seq$[-3:-1], seq$[1:-1]):
+            assert type(sliced) is type(seq)
+            assert list(sliced) == [2, 3]
+        assert seq$[:Two()] |> list == [1, 2]
+        assert seq$[::-1] |> list == [4, 3, 2, 1]
+        assert seq$[5:] |> list == []
+        for bad_index in (4, -5):
+            assert_raises(-> seq$[bad_index], IndexError, err_has="index out of range")
+        for not_index in ("a", None, 1.5):
+            assert_raises(-> seq$[not_index], TypeError, err_has="indices must be integers")
+        assert_raises(-> seq$["a":], TypeError)
+        assert_raises(-> seq$[:1.5], TypeError)
+        assert_raises(-> seq$[::0], ValueError)
+    assert SubList([1, 2])$[1] == ("sub", 1)
+
+    # indexing into a map only calls the function on the one item
+    called: list = []
+    def noted(x):
+        called.append(x)
+        return x * 10
+    noted_map = map(noted, [1, 2, 3])
+    assert noted_map$[1] == 20 == noted_map[1]
+    assert noted_map$[-1] == 30 == noted_map[-1]
+    assert called == [2, 2, 3, 3]
+    assert map(noted, iter([1, 2, 3]))$[Two()] == 30
+    assert called == [2, 2, 3, 3, 3]
+    assert_raises(-> noted_map$[3], IndexError)
+    assert_raises(-> map(noted, iter([1, 2]))$[2], IndexError)
+    assert_raises(-> noted_map$["a"], TypeError)
+    assert called == [2, 2, 3, 3, 3]
+    assert map(noted, map(noted, [1, 2]))$[1] == 200
+    assert map((+), [1, 2, 3], [10, 20])$[1] == 22 == map((+), [1, 2, 3], [10, 20])$[-1]
+    assert noted_map$[:2] |> list == [10, 20]
+    return True
+
+
 def trailing_comma_params_test() -> bool:
     """Test that parameters can end in a comma after *args and **kwargs, which Python only allows on 3.6+."""
     def args_fn(x, *args,) = (x, args)
@@ -5104,5 +5148,6 @@ line""", g=-1 if x) = (a, b, c, d, e, f, g)
     assert one_arg_partials_test()
     assert mapped_sections_test()
     assert fmap_types_test()
+    assert iter_getitem_fast_paths_test()
 
     return True

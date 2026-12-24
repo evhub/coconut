@@ -1220,6 +1220,14 @@ def _coconut_iter_getitem(iterable, index):
 
     Some code taken from more_itertools under the terms of its MIT license.
     """
+    iterable_type = _coconut_type(iterable)
+    if iterable_type is _coconut.list or iterable_type is _coconut.tuple:{COMMENT.what_everything_below_does_for_these_but_much_faster}
+        try:
+            return iterable[index]
+        except _coconut.TypeError:
+            if not _coconut.isinstance(index, _coconut.slice):
+                raise
+        return _coconut_iter_getitem_by_iteration(iterable, index)
     obj_iter_getitem = _coconut.getattr(iterable, "__iter_getitem__", None)
     is_sequence_getitem = obj_iter_getitem is None and (_coconut.isinstance(iterable, (_coconut.tuple, _coconut.list)) or _coconut.isinstance(iterable, _coconut.abc.Sequence))
     if is_sequence_getitem:
@@ -2205,6 +2213,8 @@ class map(_coconut_baseclass, _coconut.map):
     def _coconut_same_kind(self, function, *iterables):{COMMENT.how_slicing_reversing_copying_and_fmapping_make_their_results__overridden_by_parallel_maps_to_keep_their_options}
         return self.__class__(function, *iterables)
     def __getitem__(self, index):
+        if _coconut.len(self.iters) == 1 and not _coconut.isinstance(index, _coconut.slice):
+            return self.func(_coconut_iter_getitem(self.iters[0], index))
         if _coconut.len(self.iters) > 1 and (_coconut_slice_needs_len(index) if _coconut.isinstance(index, _coconut.slice) else index < 0):{COMMENT.indexing_each_iterable_separately_from_the_end_would_misalign_them_if_they_have_different_lengths_so_index_their_zip}
             zipped = {_coconut_}zip(*self.iters)[index]
             if not _coconut.isinstance(index, _coconut.slice):
