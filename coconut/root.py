@@ -81,10 +81,14 @@ py_bytes, py_chr, py_dict, py_hex, py_input, py_int, py_map, py_object, py_oct, 
 _coconut_py_str, _coconut_py_super, _coconut_py_dict, _coconut_py_min, _coconut_py_max, _coconut_type = str, super, dict, min, max, type
 exec("_coconut_exec = exec")
 class _coconut_partial(_coconut_functools.partial):
-    def __new__(cls, *args, **kwargs):
-        self = _coconut_functools.partial.__new__(cls, *args, **kwargs)
-        self.__name__ = _coconut.getattr(args[0] if args else self.func, "__name__", None)
-        return self
+    if "__init__" in _coconut_functools.partial.__dict__:  # PyPy's has to be called
+        def __new__(_coconut_cls, *args, **kwargs):
+            self = _coconut_functools.partial.__new__(_coconut_cls, *args, **kwargs)
+            self.__name__ = _coconut.getattr(args[0] if args else self.func, "__name__", None)
+            return self
+    else:  # much faster than overriding __new__
+        def __init__(_coconut_self, *args, **kwargs):
+            _coconut_self.__name__ = _coconut.getattr(args[0], "__name__", None)
     def __get__(self, obj, objtype=None):
         if obj is None:
             return self
@@ -105,10 +109,14 @@ from future_builtins import *
 chr, str = unichr, unicode
 from io import open
 class _coconut_partial(_coconut_functools.partial):
-    def __new__(cls, *args, **kwargs):
-        self = _coconut_functools.partial.__new__(cls, *args, **kwargs)
-        self.__name__ = _coconut.getattr(args[0] if args else self.func, "__name__", None)
-        return self
+    if "__init__" in _coconut_functools.partial.__dict__:  # PyPy's has to be called
+        def __new__(_coconut_cls, *args, **kwargs):
+            self = _coconut_functools.partial.__new__(_coconut_cls, *args, **kwargs)
+            self.__name__ = _coconut.getattr(args[0] if args else self.func, "__name__", None)
+            return self
+    else:  # much faster than overriding __new__
+        def __init__(_coconut_self, *args, **kwargs):
+            _coconut_self.__name__ = _coconut.getattr(args[0], "__name__", None)
     def __get__(self, obj, objtype=None):
         if obj is None:
             return self

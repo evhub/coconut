@@ -6,7 +6,7 @@ import array
 import weakref
 import sys
 import time
-from copy import copy
+from copy import copy, deepcopy
 
 if TYPE_CHECKING or sys.version_info >= (3, 5):
     from typing import Any
@@ -1638,6 +1638,36 @@ def single_updates_test() -> bool:
         original = [1, [2]]
         assert original |> (.[0] = 5) == [5, [2]] and original == [1, [2]]
         assert (original |> (.[0] = 5))[1] is original[1]
+    return True
+
+
+def partial_attrs_test() -> bool:
+    """Test everything about a partial other than calling it."""
+    def got(*args, **kwargs) = (args, kwargs)
+    add_1 = max$(1)
+    assert add_1.__name__ == "max" == add_1$(2).__name__
+    assert (.a)$({}).__name__ is None or isinstance((.a)$({}).__name__, str)
+    # partials of partials keep the partial that they were made from
+    nested = add_1$(2)
+    assert nested.func is add_1 and nested.args == (2,) and nested(0) == 2
+    assert repr(nested) == "functools.partial(" + repr(add_1) + ", 2)"
+    assert nested != max$(1, 2) and nested == max$(1)$(2)
+    for made in (add_1, nested, max$(key=abs), max$(1, key=abs)):
+        for made_again in (pickle_round_trip(made), copy(made), deepcopy(made)):
+            assert type(made_again) is type(made)
+            assert made_again == made and hash(made_again) == hash(made) and repr(made_again) == repr(made)
+            assert made_again.__name__ == "max" and made_again.keywords == made.keywords
+            assert made_again(-5, 3) == made(-5, 3)
+    # any keyword argument can be partially applied
+    assert got$(1, cls=2, func=3, args=4, kwargs=5)(6) == ((1, 6), {"cls": 2, "func": 3, "args": 4, "kwargs": 5})
+    named = max$(1)
+    named.__name__ = "named"  # type: ignore
+    assert named.__name__ == "named" and max$(1).__name__ == "max"
+    assert_raises(-> 5$(1), TypeError)  # type: ignore  # NOQA
+    class HasPartial:
+        meth = got$(1)
+    has_partial = HasPartial()
+    assert has_partial.meth(2) == ((1, has_partial, 2), {})
     return True
 
 
@@ -5234,5 +5264,6 @@ line""", g=-1 if x) = (a, b, c, d, e, f, g)
     assert iter_getitem_fast_paths_test()
     assert safe_call_test()
     assert single_updates_test()
+    assert partial_attrs_test()
 
     return True
