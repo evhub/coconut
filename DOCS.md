@@ -929,7 +929,7 @@ Other than replacing deprecated syntax (see below), the formatter only changes w
   )
   ```
   (except for pipelines that use pattern matching, which shows the line it's on in its errors, so that splitting it would change those); and
-- lines that are 90 characters or longer (or as long as the [configured](#formatting) line length, not counting a comment at the end) are split the way Black splits them: what's inside a pair of brackets goes on its own lines (all on one line if it fits, or else with each item on its own line and a trailing comma; for a function definition, a `case` or `type` line of a [`case def`](#case-functions), or a [`data`](#data) type, those are its parameters, which, unlike in Black, always each go on their own line, unless the value after them is longer, with a trailing comma unless they end with a guard), and the value of an assignment, `return`, `yield`, or `assert`, an expression on its own (like the last one in an [assignment function](#assignment-functions)), and the condition of an `if`, `elif`, `while`, or `for` get parentheses around them if that's needed to split them (each split at its loosest operators if it doesn't fit on one line), as in:
+- lines that are 90 characters or longer (or as long as the [configured](#formatting) line length, not counting a comment at the end) are split the way Black splits them: what's inside a pair of brackets goes on its own lines (all on one line if it fits, or else with each item on its own line and a trailing comma; for a function definition, a `case` or `type` line of a [`case def`](#case-functions), or a [`data`](#data) type, those are its parameters, which, unlike in Black, always each go on their own line, unless the value after them is longer, with a trailing comma unless they end with a guard; for a tuple type like `(int; str)` or an [array](#multidimensional-array-literalconcatenation-syntax) with semicolons, those are its items or rows, which always each go on their own line), and the value of an assignment, `return`, `yield`, or `assert`, an expression on its own (like the last one in an [assignment function](#assignment-functions)), and the condition of an `if`, `elif`, `while`, or `for` get parentheses around them if that's needed to split them (each split at its loosest operators if it doesn't fit on one line), as in:
   ```coconut
   def process(
       first_argument,
@@ -951,7 +951,7 @@ Other than replacing deprecated syntax (see below), the formatter only changes w
               fifth=fifth_argument,
           )
   ```
-  (only for lines that are a whole statement, or that are inside brackets and have no unclosed brackets, and, as with pipelines, not for lines that use pattern matching, other than the cases of a `case def`, whose errors show the `case def` line).
+  (only for lines that are a whole statement, or that are inside brackets and have no unclosed brackets, and, as with pipelines, not for lines that use pattern matching, other than the definitions of [pattern-matching functions](#pattern-matching-functions) and data types and the cases of a `case def`, whose [errors](#matcherror) show the parameters as they'd be on one line. Since those errors also show what's on the line that the parameters end on, only the parameters of a pattern-matching function defined with `=` get split, even if the value after them is longer).
 
 When the parameters of a definition are already on lines of their own (rather than on the same line as either bracket), each one gets its own line and a trailing comma too, however long those lines are. The formatter doesn't otherwise wrap or join lines (and it can't split lines that have no brackets or operators to split them at), and it leaves the contents of strings, comments (after the space after the `#`), and [passthroughs](#code-passthrough) alone. Since whitespace can matter in Coconut, before writing anything, the formatter checks that the formatted code compiles to the same Python as the original (with the same strings and comments). If changing the spacing of a line would change what the code does, it leaves that line as it was and warns about it. Files that don't compile can't be formatted.
 
@@ -976,7 +976,7 @@ Coconut includes a [language server](https://microsoft.github.io/language-server
 - live error and warning diagnostics as you type (using the actual Coconut compiler), plus linting of the compiled code with [`pyflakes`](https://github.com/PyCQA/pyflakes) (undefined names, unused imports and variables, ...) and type checking with [Pyright](#pyright-integration) (or [MyPy](#mypy-integration)), all mapped back to the Coconut source;
 - hover information (types, signatures, and docstrings, plus Coconut's own documentation for built-ins, keywords, and operators like `fmap`, `match`, and `|>`);
 - completions (including while the line being typed doesn't compile yet) and signature help;
-- go to definition (including into other Coconut files, even ones that haven't been compiled), go to type definition, find references, highlighting of other uses of the name under the cursor, and rename;
+- go to definition (including into other Coconut files, even ones that haven't been compiled or that are compiled into another directory), go to type definition, find references, highlighting of other uses of the name under the cursor, and rename;
 - document outlines and workspace symbol search;
 - quick fixes for removing unused imports and unnecessary `from __future__` imports, suppressing warnings with `# NOQA`, and making the changes that Coconut's errors and warnings suggest (e.g. `map(f)` to `map$(f)` in `xs |> map(f)`, `elsif` to `elif`, `"\d"` to `"\\d"`, or removing the `(object)` in `class A(object):`), which can also all be made at once (e.g. on save in VS Code, with `"editor.codeActionsOnSave": {"source.fixAll": "explicit"}`); and
 - [formatting](#formatting).
@@ -1442,7 +1442,7 @@ Coconut also supports infix function definition to make defining functions that 
 def <arg> `<name>` <arg>:
     <body>
 ```
-where `<name>` is the name of the function, the `<arg>`s are the function arguments, and `<body>` is the body of the function. If an `<arg>` includes a default, the `<arg>` must be surrounded in parentheses.
+where `<name>` is the name of the function, the `<arg>`s are the function arguments, and `<body>` is the body of the function. If an `<arg>` includes a default, the `<arg>` must be surrounded in parentheses (which can have a trailing comma before the closing parenthesis, as in any other list of parameters).
 
 _Note: Infix function definition can be combined with assignment and/or pattern-matching function definition._
 
@@ -5223,7 +5223,7 @@ _Can't be done without a complex `Expected` definition. See the compiled code fo
 
 #### `MatchError`
 
-A `MatchError` is raised when a [destructuring assignment](#destructuring-assignment) or [pattern-matching function](#pattern-matching-functions) fails, and thus `MatchError` is provided as a built-in for catching those errors. `MatchError` objects support three attributes: `pattern`, which is a string describing the failed pattern; `value`, which is the object that failed to match that pattern; and `message` which is the full error message. For a pattern-matching function, `value` is the tuple of the positional arguments that it was called with, and `message` also names any keyword arguments that were left unmatched. To avoid unnecessary `repr` calls, `MatchError` only computes the `message` once it is actually requested.
+A `MatchError` is raised when a [destructuring assignment](#destructuring-assignment) or [pattern-matching function](#pattern-matching-functions) fails, and thus `MatchError` is provided as a built-in for catching those errors. `MatchError` objects support three attributes: `pattern`, which is a string with the source code of the failed pattern (the line that it's on, or, if the pattern, or the definition with it, is on several lines, those lines as they'd be written on one, without any comments between them), shortened if it's very long; `value`, which is the object that failed to match that pattern; and `message` which is the full error message. For a pattern-matching function, `value` is the tuple of the positional arguments that it was called with, and `message` also names any keyword arguments that were left unmatched. To avoid unnecessary `repr` calls, `MatchError` only computes the `message` once it is actually requested.
 
 Additionally, if you are using [view patterns](#match), you might need to raise your own `MatchError` (though you can also just use a destructuring assignment or pattern-matching function definition to do so). To raise your own `MatchError`, just `raise MatchError(pattern, value)` (both arguments are optional).
 

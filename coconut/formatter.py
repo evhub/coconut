@@ -189,7 +189,7 @@ max_top_level_blank_lines = 2
 max_nested_blank_lines = 1
 
 # the most times to compile partially formatted code while looking for the lines whose spacing can't be changed
-max_fallback_attempts = 16
+max_fallback_attempts = 48
 
 # pipelines with at least this many pipes get each step on its own line
 min_pipes_to_split = 2
@@ -1614,7 +1614,8 @@ class PipelineSplitter(object):
         # (assignments, annotated assignments, and assignment functions, but not, e.g., if c: x = ...)
         if first.kind == KEYWORD and first.text not in ("def", "async"):
             return None
-        # (pattern-matching functions show their first line in their errors, so splitting them would change those)
+        # (pattern-matching functions show the line that their parameters end on in their errors, so splitting what they
+        #  return would change those)
         if any(tok.text == "def" for tok in prefix) and PipelineSplitter.is_pattern_matching_def(prefix):
             return None
         depth = 0
@@ -1636,11 +1637,14 @@ class PipelineSplitter(object):
         tokens = [tok for tok in tokens if tok.kind != COMMENT]
         i = 0
         while i < len(tokens) and tokens[i].text != "def":
-            if tokens[i].text != "async":
-                # (match def, addpattern def, case def, ...)
+            # (match def, addpattern def, and case def, but not async def, recursive def, etc.)
+            if tokens[i].text in pattern_matching_words:
                 return True
             i += 1
         i += 1
+        # (def final f(x))
+        if i + 1 < len(tokens) and tokens[i].text == "final" and tokens[i + 1].kind == NAME:
+            i += 1
         # (statement lambdas, like def (x) => x, have no name)
         if i < len(tokens) and tokens[i].kind == NAME:
             i += 1
@@ -1850,8 +1854,9 @@ class LineWrapper(object):
             and second_condition
         ):
 
-    Only single-line statements (other than pattern matching, whose errors show its lines) are wrapped, along with
-    the lines of a statement spanning several lines that are inside brackets and have no unclosed brackets."""
+    Only single-line statements (other than pattern matching, whose errors show its lines, except for the parameters of
+    pattern-matching functions, whose errors show them on one line) are wrapped, along with the lines of a statement
+    spanning several lines that are inside brackets and have no unclosed brackets."""
 
     def __init__(self, code, line_length=default_line_length):
         self.code = code
@@ -1880,6 +1885,10 @@ class LineWrapper(object):
                     self.add_candidate(statement[0], self.statement_lines)
                 continue
             params_start, params_end = self.param_lines(statement)
+            # (a guard can be on several lines itself)
+            has_guard = self.has_guard([
+                tok for i in statement[params_start + 1:params_end] for tok in self.lines[i].tokens if tok.kind != COMMENT
+            ])
             depth = 0
             # (the last token before the line, other than comments)
             prev = None
@@ -1889,7 +1898,8 @@ class LineWrapper(object):
                 if params_start < k < params_end and tokens:
                     # (whether the line has the last parameter)
                     is_last = all(tok.kind == COMMENT for i2 in statement[k + 1:params_end] for tok in self.lines[i2].tokens)
-                    self.add_params_candidate(i, tokens, starts_param=depth == 1 and prev.kind in (OPEN, COMMA), is_last=is_last)
+                    needs_comma = is_last and tokens[-1].kind != COMMA and not has_guard
+                    self.add_params_candidate(i, tokens, starts_param=depth == 1 and prev.kind in (OPEN, COMMA), needs_comma=needs_comma)
                 elif depth > 0 and tokens and self.is_balanced(tokens) and self.too_long(line):
                     # (whether the line is all that's in a pair of brackets)
                     next_tokens = self.lines[statement[k + 1]].tokens if k + 1 < len(statement) else []
@@ -1920,11 +1930,10 @@ class LineWrapper(object):
                 break
         return -1, -1
 
-    def add_params_candidate(self, i, tokens, starts_param, is_last):
+    def add_params_candidate(self, i, tokens, starts_param, needs_comma):
         """Add a candidate to put each of the parameters on the line at index i, which has the given tokens, on its own
-        line, with a comma after the last one (is_last), if they aren't yet."""
+        line, with a comma after the last one if needs_comma, if they aren't yet."""
         is_balanced = self.is_balanced(tokens)
-        needs_comma = is_last and tokens[-1].kind != COMMA and not self.has_guard(tokens)
         if is_balanced and starts_param:
             self.add_candidate(i, lambda tokens, indent: self.comma_item_lines(tokens, indent, trailing_comma=needs_comma))
         elif needs_comma:
@@ -1947,17 +1956,29 @@ class LineWrapper(object):
         new_lines[-1] += comment
         self.candidates.append((i, new_lines))
 
-    @staticmethod
-    def can_wrap(tokens):
+    @classmethod
+    def can_wrap(cls, tokens):
         """Whether a statement can be wrapped."""
+        def_start = cls.def_start(tokens)
+        depth = 0
         for k, tok in enumerate(tokens):
-            if tok.kind in (SEMI, BACKSLASH, PASSTHROUGH, LINE_PASSTHROUGH) or "\n" in tok.text:
+            if tok.kind == OPEN:
+                depth += 1
+            elif tok.kind == CLOSE:
+                depth -= 1
+            # (semicolons in brackets separate the items of a tuple type or the rows of an array, not statements)
+            if tok.kind == SEMI and depth == 0:
+                return False
+            if tok.kind in (BACKSLASH, PASSTHROUGH, LINE_PASSTHROUGH) or "\n" in tok.text:
                 return False
             # (moving these comments could change what they apply to)
             if tok.kind == COMMENT and line_comment_regex.search(tok.text):
                 return False
             if tok.kind in (NAME, KEYWORD) and (k == 0 or tokens[k - 1].kind != DOT):
-                # (pattern matching shows its lines in its errors, so splitting them would change those)
+                # (match def, addpattern def, etc., whose errors show their parameters as they'd be on one line)
+                if def_start is not None and k <= def_start:
+                    continue
+                # (other pattern matching shows its lines in its errors, so splitting them would change those)
                 if tok.text in pattern_matching_words and not (
                     k + 1 < len(tokens) and tokens[k + 1].kind == OPEN and not tokens[k + 1].ws
                 ):
@@ -2004,10 +2025,20 @@ class LineWrapper(object):
         if tokens[-1].kind == COLON:
             original.append(indent_unit + "pass")
             wrapped.append(indent_unit + "pass")
+        header = None
         if tokens[0].text in ("return", "yield"):
-            original = ["def _coconut_formatter_check():"] + [indent_unit + text for text in original]
-            wrapped = ["def _coconut_formatter_check():"] + [indent_unit + text for text in wrapped]
-        original, wrapped = "\n".join(original) + "\n", "\n".join(wrapped) + "\n"
+            header = "def formatter_check():"
+        elif self.def_start(tokens) == 0 and tokens[0].text == "case":
+            header = "case def formatter_check:"
+        elif self.def_start(tokens) == 0 and tokens[0].text == "type":
+            # (this only means something before the cases that come after it)
+            return None
+        if header is not None:
+            original = [header] + [indent_unit + text for text in original]
+            wrapped = [header] + [indent_unit + text for text in wrapped]
+        # (custom operators have to be declared for the statements that use them to compile)
+        declarations = ["operator " + tok_text for tok_text in sorted({tok.text for tok in tokens if tok.kind == CUSTOM_OP})]
+        original, wrapped = "\n".join(declarations + original) + "\n", "\n".join(declarations + wrapped) + "\n"
         try:
             isolated_verifier.summarize(original)
         except CoconutException:
@@ -2065,7 +2096,7 @@ class LineWrapper(object):
         """Get the index that the parameters of the definition that tokens are (of a function, class, or data type, or a
         line of a case def, like case(x, xs if cond) = ... or type(x: int) -> str) come after, or None if they aren't one."""
         k = 0
-        while k < len(tokens) and tokens[k].text == "async":
+        while k < len(tokens) and tokens[k].text in def_modifiers:
             k += 1
         if k < len(tokens) and tokens[k].text in def_keywords and (
             tokens[k].kind == KEYWORD or k + 1 < len(tokens) and tokens[k + 1].kind == NAME
@@ -2080,6 +2111,12 @@ class LineWrapper(object):
                     return 0
         return None
 
+    @staticmethod
+    def is_op_name(tokens, k, start, end):
+        """Whether the brackets at tokens[start] and tokens[end] have the operator that the definition at tokens[k] defines in
+        them, as in def (+)(self, other)."""
+        return start == k + 1 and end + 1 < len(tokens) and tokens[end + 1].kind == OPEN
+
     def splits_params(self, tokens, start, end):
         """Whether the brackets at tokens[start] and tokens[end] have the parameters of a function or the fields of a data
         type in them, which each go on their own line if they're split, rather than, e.g., the base classes of a class."""
@@ -2087,7 +2124,11 @@ class LineWrapper(object):
         return (
             k is not None and tokens[k].text != "class" and tokens[start].text == "("
             and not self.top_level_indices(tokens[:start], lambda tok: tok.text == "=")
-            and all(tokens[k + i].text != "(" for i, _ in self.bracket_pairs(tokens[k:start]))
+            and not self.is_op_name(tokens, k, start, end)
+            and all(
+                tokens[k + i].text != "(" or self.is_op_name(tokens, k, k + i, k + j)
+                for i, j in self.bracket_pairs(tokens[k:start])
+            )
         )
 
     @classmethod
@@ -2197,9 +2238,16 @@ class LineWrapper(object):
         k = self.def_start(tokens)
         if k is not None:
             # (splitting the parameters, rather than the type parameters, if there are any)
-            pairs = [(start, end) for start, end in self.bracket_pairs(tokens) if start > k]
+            pairs = [(start, end) for start, end in self.bracket_pairs(tokens) if start > k and not self.is_op_name(tokens, k, start, end)]
             pairs.sort(key=lambda pair: tokens[pair[0]].text != "(")
             assign = self.top_level_indices(tokens, lambda tok: tok.kind == OP and tok.text == "=")
+            # (pattern-matching ones show the line that their parameters end on, so only the parameters get split)
+            if assign and pairs and pairs[0][0] < assign[0] and tokens[k].text == "def" and PipelineSplitter.is_pattern_matching_def(tokens[:assign[0]]):
+                start, end = pairs[0]
+                tail = render_tokens(tokens[end:])
+                if self.fits(indent, render_tokens(tokens[:assign[0] + 1])) and not self.fits(indent, tail):
+                    return None
+                return self.bracket_lines(tokens[:end + 2], start, end, indent, explode=True)[:-1] + [indent + tail]
             # (assignment functions, like def f(x) = ..., split their value instead, if the rest fits and the value is
             #  longer than the parameters)
             if assign and self.fits(indent, render_tokens(tokens[:assign[0] + 1])) and (
@@ -2288,7 +2336,12 @@ class LineWrapper(object):
         delimiters = self.delimiters(value)
         if not delimiters:
             new_lines = self.right_hand_lines(tokens, indent, require_fit=True, min_start=start)
-            if new_lines is None and self.fits(indent + indent_unit, render_tokens(value)):
+            # (if what comes before the value is what's too long, then that gets split instead)
+            if (
+                new_lines is None
+                and self.fits(indent + indent_unit, render_tokens(value))
+                and self.fits(indent, render_tokens(tokens[:start]) + " (")
+            ):
                 new_lines = self.parenthesized_lines(tokens, start, end, indent)
             return new_lines
         max_priority = max(priority for i, priority in delimiters)
@@ -2361,7 +2414,7 @@ class LineWrapper(object):
         """Get the lines to split a line that continues a statement inside brackets into: its items, if it has several
         (or, if it's all that's in the brackets, split at its loosest delimiters, as in body_lines), each split at its
         brackets if it doesn't fit on a line."""
-        if whole_body:
+        if whole_body or self.top_level_indices(tokens, lambda tok: tok.kind == SEMI):
             return self.body_lines(tokens, indent, trailing_comma=trailing_comma)
         return self.comma_item_lines(tokens, indent, trailing_comma=False)
 
@@ -2386,6 +2439,17 @@ class LineWrapper(object):
         text = render_tokens(tokens)
         if tokens[-1].kind != COMMA and self.fits(indent, text):
             return [indent + text]
+        # (the items of a tuple type or the rows of an array, which each go on their own line, split at their commas if
+        #  they don't fit on it)
+        semis = self.top_level_indices(tokens, lambda tok: tok.kind == SEMI)
+        if semis:
+            starts = [0] + [i + 1 for i in semis]
+            new_lines = []
+            for a, b in zip(starts, starts[1:] + [len(tokens)]):
+                if b > a:
+                    row = render_tokens(tokens[a:b])
+                    new_lines.extend([indent + row] if self.fits(indent, row) else self.comma_item_lines(tokens[a:b], indent, trailing_comma=False))
+            return new_lines
         delimiters = self.delimiters(tokens)
         if not delimiters:
             return self.item_lines(tokens, indent)
@@ -3204,37 +3268,47 @@ def unmark_line_ranges(formatted, runs):
     return "\n".join(out)
 
 
+def keep_working(candidates, works):
+    """Get the candidates that work together, according to works (which gets a list of them), leaving out as few of them as
+    it can in max_fallback_attempts calls to it."""
+    kept = list(candidates)
+    # (how many of the first ones in kept are known to work)
+    num_working = 0
+    attempts = 0
+    while num_working < len(kept) and attempts < max_fallback_attempts:
+        attempts += 1
+        if works(kept):
+            return kept
+        # (finding the first one that doesn't work, leaving it out, and then trying all of the others again)
+        num_failing = len(kept)
+        while num_failing - num_working > 1:
+            if attempts >= max_fallback_attempts:
+                return kept[:num_working]
+            attempts += 1
+            middle = (num_working + num_failing) // 2
+            if works(kept[:middle]):
+                num_working = middle
+            else:
+                num_failing = middle
+        del kept[num_working]
+    return kept[:num_working]
+
+
 def apply_verified(code, splitter):
     """Apply the candidates of splitter (a PipelineSplitter or LineWrapper) that don't change what the code does."""
     if not splitter.candidates:
         return splitter.code
+
+    def works(candidates):
+        return verifier.same(code, splitter.render(set(candidates)), added_parens=True)
+
     candidates = list(range(len(splitter.candidates)))
     # (leaving out the candidates that change what their line does on its own first, which is much faster than
     #  checking them in the whole code)
     works_alone = getattr(splitter, "works_alone", None)
     if works_alone is not None:
         candidates = [k for k in candidates if works_alone(k) is not False]
-        if not candidates:
-            return splitter.code
-        if verifier.same(code, splitter.render(set(candidates)), added_parens=True):
-            return splitter.render(set(candidates))
-    attempts = [0]
-
-    def keep(candidates, kept):
-        """Get the candidates that can be applied along with the ones in kept."""
-        if not candidates or attempts[0] >= max_fallback_attempts:
-            return []
-        attempts[0] += 1
-        if verifier.same(code, splitter.render(kept | set(candidates)), added_parens=True):
-            return list(candidates)
-        if len(candidates) == 1:
-            return []
-        half = len(candidates) // 2
-        kept_first = keep(candidates[:half], kept)
-        kept_second = keep(candidates[half:], kept | set(kept_first))
-        return kept_first + kept_second
-
-    return splitter.render(set(keep(candidates, set())))
+    return splitter.render(set(keep_working(candidates, works)))
 
 
 def fallback_format(code, formatter):
@@ -3247,23 +3321,7 @@ def fallback_format(code, formatter):
             "formatting this code would change what it does",
             extra="this is a bug in the formatter; please report it at https://github.com/evhub/coconut/issues/new",
         )
-    attempts = [0]
-
-    def keep(candidates, kept):
-        """Get the lines among candidates whose new spacing can be used along with the lines in kept."""
-        if not candidates or attempts[0] >= max_fallback_attempts:
-            return []
-        attempts[0] += 1
-        if verifier.same(code, formatter.render(spacing_lines=kept | set(candidates))):
-            return list(candidates)
-        if len(candidates) == 1:
-            return []
-        half = len(candidates) // 2
-        kept_first = keep(candidates[:half], kept)
-        kept_second = keep(candidates[half:], kept | set(kept_first))
-        return kept_first + kept_second
-
-    kept = set(keep(respaced, set()))
+    kept = set(keep_working(respaced, lambda lines: verifier.same(code, formatter.render(spacing_lines=set(lines)))))
     skipped = [formatter.lines[i].lineno for i in respaced if i not in kept]
     if skipped:
         logger.warn(

@@ -9235,6 +9235,70 @@ def outer(xs, y, log):
     return True
 
 
+def test_shown_patterns() -> bool:
+    import ast
+    import io
+    def shown_patterns(code: str) -> list[str]:
+        # (nothing here is about the names that these use)
+        with collect_warnings():
+            compiled = parse(code, "lenient")
+        return [
+            ast.literal_eval(shown)
+            for shown in re.findall(r"raise _coconut_\w*MatchError\(('(?:[^'\\]|\\.)*'|\"(?:[^\"\\]|\\.)*\"), ", compiled)
+        ]
+    # MatchErrors show patterns that are on several lines, and the headers of definitions with them, as they'd be on one line
+    for code, shown in (
+        ("match def f(\n    int(x),\n    y,\n) = x + y", "match def f(int(x), y) = x + y"),
+        ("match def f(\n    int(x), y\n):\n    return x", "match def f(int(x), y):"),
+        ("def f(int(x),\n      [y,\n       z], *xs) -> dict[\n    int,\n    int,\n] = x", "def f(int(x), [y, z], *xs) -> dict[int, int] = x"),
+        ("match def f(\n    x,\n    y if (\n        x > y\n        and y > 0\n    )\n) = x", "match def f(x, y if (x > y and y > 0)) = x"),
+        ("match def f(int(x)) \\\n    -> int = x", "match def f(int(x)) -> int = x"),
+        ("match def (\n    int(x),\n) `f` (\n    str(y),\n) = x", "match def (int(x)) `f` (str(y)) = x"),
+        ("case def f[\n    T,\n]:\n    type(\n        x: T,\n    ) -> T\n    case(\n        x,\n    ) = x", "case def f[T]:"),
+        ("g = def (\n    int(x),\n    y,\n) => (\n    x\n)", "g = def (int(x), y) => ("),
+        ("g = print(\n    1,\n    def (\n        int(x),\n    ) -> x,\n)", "def (int(x)) -> x,"),
+        ("match data A(\n    int(x),\n    y,\n) from object:\n    pass", "match data A(int(x), y) from object:"),
+        ("data A(\n    int(x),\n    *ys,\n)", "data A(int(x), *ys)"),
+        ("[\n    int(x),\n    *ys,\n] = foo(\n    1,\n)", "[int(x), *ys] = foo("),
+        (":match [\n    x,\n    y,\n] = foo(1)", ":match [x, y] = foo(1)"),
+        ("match for (\n    int(x),\n    y,\n) in foo(\n    1,\n):\n    pass", "match for (int(x), y) in foo("),
+        ("zs = [x for [\n    int(x),\n    y,\n] in xs]", "zs = [x for [int(x), y] in xs]"),
+        ("zs = [\n    x\n    for [\n        int(x),\n        y,\n    ] in xs\n    if x\n]", "for [int(x), y] in xs"),
+        ("y = match foo(\n    1,\n    x,\n):\n    case 1 = 2", "y = match foo(1, x):"),
+        ("def f(x) = match foo(\n    x\n):\n    case 1 = 2", "def f(x) = match foo(x):"),
+        # (without what's only there because they're on several lines, but not the commas that make tuples)
+        ("match def f(\n\n    # one\n    (\n        x,\n    ),  # two\n    [\n        y,\n    ],\n    d is dict[\n        z,\n    ],\n) = x", "match def f((x,), [y], d is dict[z,]) = x"),
+        ("{\n    'a, \\n(  b': x,  # an a\n    'c': 'd' | 'e',\n} = foo(1)", "{'a, \\n(  b': x, 'c': 'd' | 'e'} = foo(1)"),
+        ("(|\n    int(x),\n    y,\n|) = foo(1)", "(| int(x), y |) = foo(1)"),
+        # (comments are part of the line, unless they're on one of the ones before the last)
+        ("match def f(  # one\n    int(x),  # two\n    y,\n) = x  # three", "match def f(int(x), y) = x  # three"),
+    ):
+        assert shown_patterns(code) == [shown], (code, shown, shown_patterns(code))
+        #  (which is what's shown for them if they really are on one)
+        if shown.endswith((" = x", "# three", "foo(1)", "in xs]", "*ys)")):
+            assert shown_patterns(shown) == [shown], (shown, shown_patterns(shown))
+    #  (the lines after a pattern aren't shown, whatever's on them)
+    for shown in ("match def f(int(x)) = foo(", "match def f(int(x), y=1) -> int = foo(", "int() as x = foo(", "for_, [in_, int(x)] = foo("):
+        assert shown_patterns(shown + "\n    1,  # one\n    [\n        2,\n    ],\n)  # two") == [shown]
+    #  (or the end of a very long pattern)
+    long_pattern, = shown_patterns("match def f(\n" + "".join("    int(x{}),\n".format(i) for i in range(1000)) + ") = 1")
+    assert long_pattern.startswith("match def f(int(x0), int(x1), ") and long_pattern.endswith("...") and len(long_pattern) == 503, long_pattern
+    #  (and compiled code doesn't depend on what the terminal can show)
+    stdout = sys.stdout
+    try:
+        for encoding in ("ascii", "utf-8"):
+            sys.stdout = io.TextIOWrapper(io.BytesIO(), encoding=encoding)
+            assert shown_patterns("match def f('\u2295') = 1") == ["match def f('\u2295') = 1"], encoding
+    finally:
+        sys.stdout = stdout
+    # the warning about old sequence matching rules shows them the same way
+    with collect_warnings():
+        old_rules_code = parse("match def f(\n    [\n        x,\n        y,\n    ],\n) = x\nmatch [\n    x,\n    y,\n] in foo(\n    1,\n):\n    pass", "lenient")
+    for shown in ("match def f([x, y]) = x", "match [x, y] in foo("):
+        assert "matching behavior in \\'" + shown + "\\': a string" in old_rules_code, (shown, old_rules_code)
+    return True
+
+
 def test_lazy_regex() -> bool:
     import copy
     import threading
@@ -10590,6 +10654,7 @@ def test_formatter() -> bool:
         ("y = a \u21a6 b \u21a6 c\n", "y = (\n    a\n    \u21a6 b\n    \u21a6 c\n)\n"),
         ("z: int = await a |> b |> c\n", "z: int = (\n    await a\n    |> b\n    |> c\n)\n"),
         ("y = xs |> (x => x) |> h\n", "y = (\n    xs\n    |> (x => x)\n    |> h\n)\n"),
+        ("recursive def f(xs) = xs |> g |> f\n", "recursive def f(xs) = (\n    xs\n    |> g\n    |> f\n)\n"),
         ("xs |> map$(def (x) => x) |> list\n", "(\n    xs\n    |> map$(def (x) => x)\n    |> list\n)\n"),
         #  (but not ones with only one pipe, ones that are part of a bigger expression or statement, ones with comments
         #   that apply to their line, or ones that use pattern matching, which shows the line it's on in its errors)
@@ -10725,6 +10790,7 @@ def test_formatter() -> bool:
         ("class A(FirstBase, SecondBase, metaclass=M):\n    pass\n", "class A(\n    FirstBase, SecondBase, metaclass=M\n):\n    pass\n"),
         ("case def f:\n    type(first: int, second: str) -> List[int]\n    case(_, _) = 1\n", "case def f:\n    type(\n        first: int,\n        second: str,\n    ) -> List[int]\n    case(_, _) = 1\n"),
         ("def f(x) = some_function(first_arg, second_arg)\n", "def f(x) = some_function(\n    first_arg, second_arg\n)\n"),
+        ("recursive def final f(n, m=0) = f(n - 1, n + m) if n else m\n", "recursive def final f(n, m=0) = (\n    f(n - 1, n + m) if n else m\n)\n"),
         ("def f(xs) = [x for x in xs if x > limit_value]\n", "def f(xs) = [\n    x for x in xs if x > limit_value\n]\n"),
         # (the cases of a case def split their parameters like a def, rather than a short value after them, with no comma
         #  after a guard, which goes at the end, and a guard that doesn't fit on the line of its pattern on its own line)
@@ -10732,6 +10798,27 @@ def test_formatter() -> bool:
         ("case def f:\n    case(first, rest if rest and ok(first)):\n        return go(first)\n", "case def f:\n    case(\n        first,\n        rest if rest and ok(first)\n    ):\n        return go(first)\n"),
         ("case def f:\n    case(first, rest if rest and is_ok(first, rest)) = go(first)\n", "case def f:\n    case(\n        first,\n        rest\n        if rest and is_ok(first, rest)\n    ) = go(first)\n"),
         ("case def f:\n    case(xs) = [x for x in xs if x > limit_val]\n", "case def f:\n    case(xs) = [\n        x for x in xs if x > limit_val\n    ]\n"),
+        # (pattern-matching functions and data types always split their parameters, since their errors show the line that
+        #  those end on, whether or not they're already on lines of their own)
+        ("match def f(int(first), (second,), *rest) = 1\n", "match def f(\n    int(first),\n    (second,),\n    *rest,\n) = 1\n"),
+        ("def f(int(first), [second], *args, **kws):\n    pass\n", "def f(\n    int(first),\n    [second],\n    *args,\n    **kws,\n):\n    pass\n"),
+        ("def f(0) = 1\naddpattern def f(\n    int(x), y\n) = x  # note\n", "def f(0) = 1\naddpattern def f(\n    int(x),\n    y,\n) = x  # note\n"),
+        ("async match def f(int(x), y, z if x > y) = z\n", "async match def f(\n    int(x),\n    y,\n    z if x > y\n) = z\n"),
+        ("match def f(\n    int(x), y if x > y\n):\n    pass\n", "match def f(\n    int(x),\n    y if x > y\n):\n    pass\n"),
+        ("match def f(int(x), y if x > y and f(x) > some_value and x) = 1\n", "match def f(\n    int(x),\n    y\n    if x > y\n    and f(x) > some_value\n    and x\n) = 1\n"),
+        ("match def f({'kind': kind, 'width': w}, h) = w * h\n", "match def f(\n    {'kind': kind, 'width': w},\n    h,\n) = w * h\n"),
+        ("match def f({'kind': kind, 'widths': [w, *_], **rest}) = w\n", "match def f(\n    {\n        'kind': kind,\n        'widths': [w, *_],\n        **rest,\n    },\n) = w\n"),
+        ("match def f(int(x)) = go(x, some_arg)  # note\n", "match def f(int(x)) = go(x, some_arg)  # note\n"),
+        ("match def f(int(x)) = go(x, some_argument_)  # note\n", "match def f(\n    int(x),\n) = go(x, some_argument_)  # note\n"),
+        ("match def (int(first)) `func` ([second, *_]) = 1\n", "match def (\n    int(first),\n) `func` ([second, *_]) = 1\n"),
+        ("match def first `func` ([second, third, *_]) = 1\n", "match def first `func` (\n    [second, third, *_],\n) = 1\n"),
+        ("class A:\n    match def (+)(self, A(first, second)) = 1\n", "class A:\n    match def (+)(\n        self,\n        A(first, second),\n    ) = 1\n"),
+        ("match data Point(int(x), int(y), str(name)):\n    z = 1\n", "match data Point(\n    int(x),\n    int(y),\n    str(name),\n):\n    z = 1\n"),
+        ("data Point(int(x), int(y), str(name)) from A\n", "data Point(\n    int(x),\n    int(y),\n    str(name),\n) from A\n"),
+        #  (but not what they return, which those errors show the first line of, even if it's what's too long)
+        ("match def f(int(x)) = some_function(x, some_long_argument)\n", "match def f(int(x)) = some_function(x, some_long_argument)\n"),
+        ("match def f(int(x)) = xs |> g |> list\n", "match def f(int(x)) = xs |> g |> list\n"),
+        ("match def f(int(x)) = go(\n    first_argument_value, second_argument_val\n)\n", "match def f(int(x)) = go(\n    first_argument_value,\n    second_argument_val,\n)\n"),
         ("from some.module import first, second, third\n", "from some.module import (\n    first,\n    second,\n    third,\n)\n"),
         ("ys = [f(x) for x in some_iterable if pred(x)]\n", "ys = [\n    f(x)\n    for x in some_iterable\n    if pred(x)\n]\n"),
         ("ys = (|f(x) for x in some_iterable if pred(x)|)\n", "ys = (|\n    f(x)\n    for x in some_iterable\n    if pred(x)\n|)\n"),
@@ -10743,17 +10830,56 @@ def test_formatter() -> bool:
         ("x = [\n    first_item, call(argument_one, argument_two),\n]\n", "x = [\n    first_item,\n    call(argument_one, argument_two),\n]\n"),
         ("xs = some_function(\n    first_argument_value + second_argument_value\n)\n", "xs = some_function(\n    first_argument_value\n    + second_argument_value\n)\n"),
         ("y = f(\n    first_argument_value, second_argument_val  # x\n)\n", "y = f(\n    first_argument_value,\n    second_argument_val,  # x\n)\n"),
+        # (the items of a tuple type and the rows of an array each go on their own line)
+        ("def f(x: List[int], y: str) -> (int; str) = x\n", "def f(\n    x: List[int],\n    y: str,\n) -> (int; str) = x\n"),
+        ("def f(x) -> (List[int]; Dict[str, int]) = x\n", "def f(\n    x,\n) -> (List[int]; Dict[str, int]) = x\n"),
+        ("x: (List[int]; Dict[str, int]; Set[float]) = y\n", "x: (\n    List[int];\n    Dict[str, int];\n    Set[float]\n) = y\n"),
+        ("x = [first, second; third, fourth; fifth, sixth]\n", "x = [\n    first, second;\n    third, fourth;\n    fifth, sixth\n]\n"),
+        ("x = [first_value, second_value, third_value, a ;; b, c, d, e]\n", "x = [\n    first_value,\n    second_value,\n    third_value,\n    a ;;\n    b, c, d, e\n]\n"),
+        ("x = [\n    first, second; third, fourth; fifth, sixth\n]\n", "x = [\n    first, second;\n    third, fourth;\n    fifth, sixth\n]\n"),
+        ("first = second; third = f(fourth, fifth, sixth)\n", "first = second; third = f(fourth, fifth, sixth)\n"),
+        # (infix definitions can have a trailing comma too)
+        ("def (first_arg: int) `f` (second_arg: int) = x\n", "def (\n    first_arg: int,\n) `f` (second_arg: int) = x\n"),
         # (a comment at the end of a line doesn't count, and goes on the last line)
         ("y = f(first, second, third)  # a comment\n", "y = f(first, second, third)  # a comment\n"),
         ("y = f(first, second, third, fourth_arg_x1)  # note\n", "y = f(\n    first, second, third, fourth_arg_x1\n)  # note\n"),
-        # (lines with nothing to split them at, pattern matching, and the parameters of lambdas aren't split)
+        # (lines with nothing to split them at, other pattern matching, and the parameters of lambdas aren't split)
         ("some_long_name_that_wont_fit_anywhere_at_all\n", "some_long_name_that_wont_fit_anywhere_at_all\n"),
         ("match [first, second] in some_long_value_x:\n    pass\n", "match [first, second] in some_long_value_x:\n    pass\n"),
+        ("[int(first), int(second)] = some_long_value\n", "[int(first), int(second)] = some_long_value\n"),
+        ("g = def (int(first), second) => first + second\n", "g = def (int(first), second) => first + second\n"),
         ("y = (first_argument, second_arg) => first_argument\n", "y = (first_argument, second_arg) => first_argument\n"),
         ("y = f(first, second, third, fourth_arg_x1)  # type: ignore\n", "y = f(first, second, third, fourth_arg_x1)  # type: ignore\n"),
     ):
         assert format_code(code, line_length=40) == formatted, (code, format_code(code, line_length=40), formatted)
         assert format_code(formatted, line_length=40) == formatted, (formatted, format_code(formatted, line_length=40))
+    # (when some splits can't be used, all of the others still are, so that formatting again doesn't change anything)
+    from coconut.formatter import apply_verified, LineWrapper
+    class FakeSplitter:
+        candidates = list(range(64))
+        code = "".join("x" + str(i) + " = " + str(i) + "\n" for i in range(64))
+        def __init__(self, broken) =
+            self.broken = broken
+            None
+        def render(self, which) = (
+            "".join(
+                "x" + str(i) + " = " + ("(\n    " + str(-i if i in self.broken else i) + "\n)" if i in which else str(i)) + "\n"
+                for i in range(64)
+            )
+        )
+    for broken in ({5}, {63}, {1, 60}, {30, 33}, {1, 21, 22, 50}, {7, 8, 40, 41, 62}):
+        splitter = FakeSplitter(broken)
+        assert apply_verified(splitter.code, splitter) == splitter.render(set(range(64)) - broken), broken
+    # (each split is first checked on its own, including when it uses custom operators or is a case of a case def)
+    wrapper = LineWrapper("""operator <$>
+def (first_arg: int) <$> (second_arg: int) = x
+case def f:
+    case([first, second], third) = first <$> second
+    type(first: List[int], second: int) -> int
+def f(first_arg, x):
+    return some_function(first_arg, second)
+""", 40)
+    assert [wrapper.works_alone(k) for k in range(len(wrapper.candidates))] == [True, True, None, True]
     # (lines are split when they're 90 characters or longer by default)
     long_call = "result = some_function(argument_number_one, argument_number_two, argument_number_three, x)\n"
     assert format_code(long_call) == format_code(long_call, line_length=90) != long_call == format_code(long_call, line_length=91)
@@ -10972,6 +11098,7 @@ def test_extras() -> bool:
         assert test_f_strings() is True
         assert test_f_string_exprs() is True
         assert test_annotations_in_threads() is True
+        assert test_shown_patterns() is True
         assert test_expression_lines() is True
     assert test_typecheck_messages() is True
     assert test_formatter() is True
