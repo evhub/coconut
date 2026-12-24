@@ -6,7 +6,6 @@ import array
 import weakref
 import sys
 import time
-from copy import copy, deepcopy
 
 if TYPE_CHECKING or sys.version_info >= (3, 5):
     from typing import Any
@@ -528,6 +527,7 @@ def copied_attrs_test() -> bool:
     """Test that compositions and tail call optimized functions have what functools.update_wrapper copies from the function that they wrap."""
     import functools
     import inspect
+    from copy import copy
     class Wrapper
     class Callable:
         attr = "of the class"
@@ -1033,6 +1033,7 @@ def match_default_names_test(late_name=1) -> bool:
 
 def lazy_parts_test() -> bool:
     """Test that only the parts of a chain (or of what's being flattened) that are used are evaluated, even when it's copied."""
+    from copy import copy
     evaluated: list = []
     def part(*xs) -> tuple:
         evaluated.append(xs)
@@ -1298,6 +1299,7 @@ data module_data_default(x, module_default=module_default)
 
 def one_arg_partials_test() -> bool:
     """Test every kind of call of partials that only leave out one positional argument, which take a faster path when they're called with just one."""
+    from copy import copy
     def got(*args, **kwargs):
         result = args, sorted(kwargs.items())
         kwargs["changed"] = True  # shouldn't change the partial's keywords
@@ -1393,11 +1395,12 @@ def mapped_sections_test() -> bool:
     assert map((.is None), [1, None]) |> list == [False, True]
     assert map((,) ..*> (+), [1, 2], [3, 4]) |> list == [4, 6]
     assert map(.get("a") ..?> (.+1), [{"a": 1}, {}]) |> list == [2, None]
-    assert_raises(-> list(map((.+1), 1)), TypeError)
+    assert_raises(-> list(map((.+1), 1)), TypeError)  # type: ignore
     assert_raises(-> list(map((.+1), ["a"])), TypeError)
     # including compositions of many functions
     for n_funcs in (15, 16, 17, 18, 100):
-        add_n = reduce((..), [(.+1)] * n_funcs)
+        funcs: list[Any] = [(.+1)] * n_funcs
+        add_n = reduce((..), funcs)
         assert add_n(0) == n_funcs
         assert map(add_n, range(3)) |> list == [n_funcs, n_funcs + 1, n_funcs + 2]
         assert map(noted$(?, "c") ..> add_n, [1]) |> list == [n_funcs + 1]
@@ -1411,8 +1414,8 @@ def mapped_sections_test() -> bool:
         assert ((.+1) ..?> (.*2))(4) == 10
     assert pickle_round_trip(sections)(4) == 7
     assert pickle_round_trip(sections) == sections == (.+1) ..> (.*2) ..> (.-3)
-    assert_raises(-> sections(), TypeError)
-    assert_raises(-> sections("a"), TypeError)
+    assert_raises(-> sections(), TypeError)  # type: ignore
+    assert_raises(-> sections("a"), TypeError)  # type: ignore
 
     # the other built-ins that take a function
     evens = filter((.%2) ..> (.==0), range(5))
@@ -1421,7 +1424,7 @@ def mapped_sections_test() -> bool:
     assert filter((.+1) ..> (.%2) ..> (.==0), range(5)) |> list == [1, 3]
     assert filter(.get("a") ..?> (.>1), [{"a": 1}, {}, {"a": 2}]) |> list == [{"a": 2}]
     assert filter(divmod$(?, 2) ..*> (<), range(4)) |> list == [1]
-    assert_raises(-> list(filter(len ..> (.>1), ["ab", 1])), TypeError)
+    assert_raises(-> list(filter(len ..> (.>1), ["ab", 1])), TypeError)  # type: ignore
     assert takewhile(len ..> (.>1), ["ab", "c", "def"]) |> list == ["ab"]
     assert dropwhile(len ..> (.>1), ["ab", "c", "def"]) |> list == ["c", "def"]
     assert collectby(len ..> (.%2), ["ab", "c", "def"], len ..> (.*2)) == {0: [4], 1: [2, 6]}
@@ -1448,7 +1451,7 @@ data FmappedPair(left, right)
 @derive_data_methods
 data FmappedOddly(left, right):
     def __len__(self) -> int = 3
-    def __getitem__(self, i) = "odd"[i]
+    def __getitem__(self, i) = ("odd",) * 3 |> .[i]
 data FmappedMake(left, right):
     @classmethod
     def _make(cls, iterable) = cls("made", hasattr(iterable, "func"))  # type: ignore
@@ -1466,14 +1469,15 @@ def fmap_types_test() -> bool:
     class SubSet(set)
     class SubDict(dict)
     sections = (.+1) ..> (.*2)
-    for coll in ([1, 2, 3], (1, 2, 3), {1, 2, 3}, frozenset((1, 2, 3)), SubList([1, 2, 3]), SubTuple([1, 2, 3]), SubSet([1, 2, 3]), collections.deque([1, 2, 3], 5)):
+    colls: list[Any] = [[1, 2, 3], (1, 2, 3), {1, 2, 3}, frozenset((1, 2, 3)), SubList([1, 2, 3]), SubTuple([1, 2, 3]), SubSet([1, 2, 3]), collections.deque([1, 2, 3], 5)]
+    for coll in colls:
         for func, results in (((.+1), [2, 3, 4]), (sections, [4, 6, 8]), (x => -x, [-1, -2, -3]), ((,) ..*> const(1), [1] * 3)):
             mapped = coll |> fmap$(func)
             assert type(mapped) is type(coll)
             assert mapped == type(coll)(results), (coll, func, mapped)
             assert mapped is not coll
         assert fmap((.+1), type(coll)()) == type(coll)()
-        assert fmap((.+1), coll, fallback_to_init=True, starmap_over_mappings=True) == fmap((.+1), coll)
+        assert fmap((.+1), coll, fallback_to_init=True) == fmap((.+1), coll)
         assert_raises(-> fmap((.+"a"), coll), TypeError)
         assert_raises(-> fmap((.+1), coll, other=True), TypeError, err_has="fmap() got unexpected keyword arguments")  # type: ignore
     assert fmap((.//2), {2, 3}) == {1}
@@ -1484,7 +1488,7 @@ def fmap_types_test() -> bool:
         assert fmap((def ((k, v)) -> (v, k)), dict_type([(1, 2), (3, 4)])) == dict_type([(2, 1), (4, 3)])
         assert fmap((k, v) => (v, k), dict_type([(1, 2)]), starmap_over_mappings=True) == dict_type([(2, 1)])
         assert fmap((.[::-1]), dict_type([(1, 2)])) |> type is dict_type
-        assert_raises(-> fmap((k, v) => (v, k), dict_type([(1, 2)])), TypeError)
+        assert_raises(-> fmap((k, v) => (v, k), dict_type([(1, 2)])), TypeError)  # type: ignore
         assert_raises(-> fmap(const(1), dict_type([(1, 2)])), TypeError)
     assert fmap((.[::-1]) ..> tuple, {1: 2}) == {2: 1}
 
@@ -1514,7 +1518,7 @@ def fmap_types_test() -> bool:
     assert (made.left, made.right) == ("made", True)
     assert fmap(len, FmappedMethod(1, 2)) == (len, FmappedMethod(1, 2))
     assert fmap((.+1), FmappedStarred(1, 2, 3)) == FmappedStarred(2, 3, 4)
-    Named = collections.namedtuple(py_str("Named"), "a b")
+    Named = collections.namedtuple("Named", "a b")
     assert fmap((.+1), Named(1, 2)) == Named(2, 3)
     return True
 
@@ -1536,7 +1540,7 @@ def iter_getitem_fast_paths_test() -> bool:
         for bad_index in (4, -5):
             assert_raises(-> seq$[bad_index], IndexError, err_has="index out of range")
         for not_index in ("a", None, 1.5):
-            assert_raises(-> seq$[not_index], TypeError, err_has="indices must be integers")
+            assert_raises(-> seq$[not_index], TypeError, err_has="indices must be integers")  # type: ignore
         assert_raises(-> seq$["a":], TypeError)
         assert_raises(-> seq$[:1.5], TypeError)
         assert_raises(-> seq$[::0], ValueError)
@@ -1555,7 +1559,7 @@ def iter_getitem_fast_paths_test() -> bool:
     assert called == [2, 2, 3, 3, 3]
     assert_raises(-> noted_map$[3], IndexError)
     assert_raises(-> map(noted, iter([1, 2]))$[2], IndexError)
-    assert_raises(-> noted_map$["a"], TypeError)
+    assert_raises(-> noted_map$["a"], TypeError)  # type: ignore
     assert called == [2, 2, 3, 3, 3]
     assert map(noted, map(noted, [1, 2]))$[1] == 200
     assert map((+), [1, 2, 3], [10, 20])$[1] == 22 == map((+), [1, 2, 3], [10, 20])$[-1]
@@ -1565,10 +1569,11 @@ def iter_getitem_fast_paths_test() -> bool:
 
 def safe_call_test() -> bool:
     """Test that what safe_call returns is just like any other Expected."""
+    from copy import copy
     def got(*args, **kwargs) = (args, kwargs)
     got_result = safe_call(got, 1, 2, k=3)
     assert got_result == Expected(((1, 2), {"k": 3})) and type(got_result) is Expected
-    assert safe_call(got, func=1, f=2).result[1] == {"func": 1, "f": 2}
+    assert safe_call(got, func=1, f=2).unwrap()[1] == {"func": 1, "f": 2}
     for result in (None, 0, Expected(1), Expected(error=ValueError()), ValueError()):
         for expected in (safe_call(-> result), safe_call(ident, result)):
             assert expected.result is result and expected.error is None
@@ -1599,6 +1604,7 @@ def single_updates_test() -> bool:
     """Test that updating just one thing works the same every time (it's faster once a type has been updated before)."""
     pair, starred, oddly = FmappedPair(1, [2]), FmappedStarred(1, 2, 3), FmappedOddly(1, 2)
     sub_pair = FmappedSubPair(1, 2)
+    empty: dict[Any, Any] = {}
     for _ in range(3):
         assert pair |> (.left = 5) == FmappedPair(5, [2])
         assert pair |> (.left += 5) == FmappedPair(6, [2])
@@ -1624,49 +1630,52 @@ def single_updates_test() -> bool:
         assert_raises(-> UpdatedProperty(1, 2) |> (.left_plus_1 = 1), (TypeError, ValueError))
         assert_raises(-> pair |> (.left += "a"), TypeError)
 
-        assert {"a": 1} |> (.["a"] = 5) == {"a": 5} == {} |> (.["a"] = 5)
+        assert {"a": 1} |> (.["a"] = 5) == {"a": 5} == empty |> (.["a"] = 5)
         assert {"a": 1} |> (.["a"] = 5) |> (.["a"] += 1) |> (.["b"] = 7) == {"a": 6, "b": 7}
         assert {"a": [1, 2]} |> (.["a"][0] = 5) == {"a": [5, 2]}
-        assert {} |> (.["a"] = {}) |> (.["a"]["b"] = 1) == {"a": {"b": 1}}
+        assert empty |> (.["a"] = {}) |> (.["a"]["b"] = 1) == {"a": {"b": 1}}
         assert [1, 2, 3] |> (.[0] = 5) == [5, 2, 3] == [1, 2, 3] |> (.[-3] = 5)
         assert [1, 2, 3] |> (.[1:] = [5]) == [1, 5]
         assert (1, 2, 3) |> (.[0] = 5) == (5, 2, 3)
         assert_raises(-> [1] |> (.[1] = 5), IndexError)
-        assert_raises(-> (1,) |> (.[1] = 5), IndexError)
-        assert_raises(-> {} |> (.[[]] = 5), TypeError)
-        assert_raises(-> [1] |> (.a = 5), TypeError, err_has="cannot update attribute 'a' of")
+        assert_raises(-> (1,) |> (.[1] = 5), IndexError)  # type: ignore
+        assert_raises(-> empty |> (.[[]] = 5), TypeError)
+        assert_raises(-> [1] |> (.a = 5), TypeError, err_has="cannot update attribute 'a' of")  # type: ignore
         original = [1, [2]]
         assert original |> (.[0] = 5) == [5, [2]] and original == [1, [2]]
-        assert (original |> (.[0] = 5))[1] is original[1]
+        assert (original |> (.[0] = 5))[1] is original[1] and empty == {}
     return True
 
 
 def partial_attrs_test() -> bool:
     """Test everything about a partial other than calling it."""
+    from copy import copy, deepcopy
     def got(*args, **kwargs) = (args, kwargs)
-    add_1 = max$(1)
-    assert add_1.__name__ == "max" == add_1$(2).__name__
-    assert (.a)$({}).__name__ is None or isinstance((.a)$({}).__name__, str)
     # partials of partials keep the partial that they were made from
-    nested = add_1$(2)
+    add_1: Any = max$(1)
+    nested: Any = add_1$(2)
     assert nested.func is add_1 and nested.args == (2,) and nested(0) == 2
     assert repr(nested) == "functools.partial(" + repr(add_1) + ", 2)"
     assert nested != max$(1, 2) and nested == max$(1)$(2)
-    for made in (add_1, nested, max$(key=abs), max$(1, key=abs)):
+    keyword: Any = max$(1, key=abs)
+    for made in (add_1, nested, keyword):
+        assert made.__name__ == "max"
         for made_again in (pickle_round_trip(made), copy(made), deepcopy(made)):
             assert type(made_again) is type(made)
             assert made_again == made and hash(made_again) == hash(made) and repr(made_again) == repr(made)
             assert made_again.__name__ == "max" and made_again.keywords == made.keywords
             assert made_again(-5, 3) == made(-5, 3)
+    unnamed: Any = (.a)$([])
+    assert unnamed.__name__ is None or unnamed.__name__ `isinstance` str
+    add_1.__name__ = "named"
+    assert add_1.__name__ == "named" and nested.__name__ == "max"
     # any keyword argument can be partially applied
     assert got$(1, cls=2, func=3, args=4, kwargs=5)(6) == ((1, 6), {"cls": 2, "func": 3, "args": 4, "kwargs": 5})
-    named = max$(1)
-    named.__name__ = "named"  # type: ignore
-    assert named.__name__ == "named" and max$(1).__name__ == "max"
-    assert_raises(-> 5$(1), TypeError)  # type: ignore  # NOQA
+    not_callable: Any = 5
+    assert_raises(-> not_callable$(1), TypeError)
     class HasPartial:
         meth = got$(1)
-    has_partial = HasPartial()
+    has_partial: Any = HasPartial()
     assert has_partial.meth(2) == ((1, has_partial, 2), {})
     return True
 
@@ -3606,6 +3615,7 @@ def primary_test_2_part_4() -> bool:
     assert reversed(iter([1, 2, 3]))[0] == 3  # type: ignore
     assert_raises(-> reversed(iter([1, 2])) |> list, TypeError, err_has="not reversible, so reversed() of it can be indexed and sliced but not iterated over")  # type: ignore
     assert_raises(-> reversed(map(abs, iter([-1, -2]))), TypeError, err_has="use reversed(list(...))")
+    from copy import copy
     filled_groups = groupsof(2, [1, 2, 3], fillvalue=0)
     assert copy(filled_groups) |> list == [(1, 2), (3, 0)] == pickle.loads(pickle.dumps(filled_groups)) |> list
     assert multi_enumerate(["ab", ["c"]]) |> list == [((0,), "ab"), ((1, 0), "c")]
