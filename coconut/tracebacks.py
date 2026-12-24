@@ -241,6 +241,42 @@ def get_compiled_line_map(compiled_code):
     return line_map
 
 
+# matches where the code that matches the parameters of a pattern-matching function starts, raises an error, or sets a variable, and the
+#  line before where it starts for a case def, which only raises one error, after all of its cases
+match_params_regex = re.compile(r"(_coconut_FunctionMatchError = )|(raise _coconut_FunctionMatchError\()|\w+ = _coconut_match_set_name_", re.U)
+case_def_check_var_regex = re.compile(r"\s*_coconut_match_check_\d+ = False")
+
+
+def join_param_lines(compiled_code, line_map, join_errors=True):
+    """Change the given get_compiled_line_map such that the code that matches the parameters of a function is all on the line that its
+    definition starts on (other than, unless join_errors, the errors for when they don't match), even if they're on lines of their own,
+    as in Python, where calling a function doesn't run the lines that its parameters are on."""
+    lines = compiled_code.split("\n")
+    # [[its indentation, the first of its lines that isn't done, the line of its definition or None for a case def], ...] for the
+    #  functions that a line is in
+    funcs = []
+    for i, line in enumerate(lines):
+        code = line.lstrip()
+        if not code or code.startswith("#"):
+            continue
+        indent = len(line) - len(code)
+        while funcs and funcs[-1][0] > indent:
+            funcs.pop()
+        match = match_params_regex.match(code)
+        if match is None:
+            continue
+        is_start, is_error = match.groups()
+        if is_start:
+            funcs.append([indent, i + 1, None if case_def_check_var_regex.match(lines[i - 1]) else line_map.get(i + 1)])
+        elif funcs and funcs[-1][2] is not None and (is_error or funcs[-1][0] == indent):
+            _, start, def_ln = funcs[-1]
+            for ln in range(start, i + 2):
+                if ln in line_map and (join_errors or not is_error or ln <= i):
+                    line_map[ln] = def_ln
+            funcs[-1][1] = i + 2
+    return line_map
+
+
 def has_code_without_line_numbers(compiled_code, line_map):
     """Whether the given compiled Coconut code (with the given line map) has code that doesn't say what line of the Coconut
     source it came from, i.e. whether it was compiled with --no-line-numbers (and without --keep-lines)."""

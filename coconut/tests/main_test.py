@@ -362,6 +362,16 @@ def scale(xs, by):
             |> list
         )
     return xs
+
+match def join(
+    str(x),
+    {"y": str(y)} or str(y),
+    sep="-",
+    *,
+    end=""
+    if sep
+) =
+    x + sep + y + end
 """
 
 pickle_main_snip = """
@@ -5530,19 +5540,20 @@ print("<success>")
                 assert retcode == 0, report
                 assert "never.coco " in report and "funcs.py" not in report, report
                 # (branch coverage counts the branches of the Coconut source, so the only partial branch here is the if that
-                #  only ever ran its body, not the code Coconut generates for pattern-matching, tail recursion elimination,
-                #  data types, or destructuring assignments)
+                #  only ever ran its body, not the code Coconut generates for pattern-matching (even for parameters that are on
+                #  lines of their own), tail recursion elimination, data types, or destructuring assignments)
                 with univ_open(os.path.join(temp_dir, ".coveragerc"), "w") as opened:
                     opened.write("[run]\nplugins = coconut.coverage_plugin\nsource = coverage_test_pkg\nbranch = True\n")
                 with univ_open(os.path.join(temp_dir, "run_branch_coverage_test.py"), "w") as opened:
                     opened.write(
-                        "from coverage_test_pkg.branches import clamp, describe, total, Point, get_x, scale\n"
+                        "from coverage_test_pkg.branches import clamp, describe, total, Point, get_x, scale, join\n"
                         + "assert clamp(20) == 10\n"
                         + "assert [describe(p) for p in ((0, 0), (1, 0), (1, 1))] == ['origin', 'x-axis', 'other']\n"
                         + "assert total(3) == 6\n"
                         + "assert Point(1, 2).y == 2\n"
                         + "assert get_x({'x': 1}) == 1\n"
                         + "assert [scale([1, 2], 3), scale([], 3)] == [[3, 6], []]\n"
+                        + "assert join('a', 'b', end='!') == 'a-b!'\n"
                     )
                 stdout, stderr, retcode = call_output([sys.executable, "-m", "coverage", "run", "run_branch_coverage_test.py"], cwd=temp_dir, color=False)
                 assert retcode == 0, "".join(stdout + stderr)
@@ -5551,7 +5562,7 @@ print("<success>")
                 assert retcode == 0, report
                 branch_rows = [line.split() for line in report.splitlines() if "branches.coco " in line]
                 # (columns: name, statements, missed, branches, partial branches, cover, missing)
-                assert len(branch_rows) == 1 and branch_rows[0][2] == "0" and branch_rows[0][4] == "1" and branch_rows[0][6:] == ["3->5"], report
+                assert len(branch_rows) == 1 and branch_rows[0][1:3] == ["26", "0"] and branch_rows[0][4] == "1" and branch_rows[0][6:] == ["3->5"], report
             finally:
                 shutil.rmtree(temp_dir)
 
