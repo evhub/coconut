@@ -180,6 +180,7 @@ from coconut.util import (
     lazy_regex,
     OperatorImportFinder,
     is_nonword_name_char,
+    is_non_ascii_name_char,
     nonword_name_start_chars,
 )
 from coconut.exceptions import (
@@ -4522,11 +4523,32 @@ class Compiler(Grammar, CompilerSettings):
         """Replace the characters in names that \\w doesn't match (such as the vowel signs of Hindi and Thai, or a combining
         accent) with letters that aren't used in the source until name_chars_repl, so that \\w matches every character of a
         name. Each is replaced with a single letter, so locations stay the same."""
+        # (xonsh commands can have any words in them)
+        if not self.target.startswith("3") and not self.parsing_xonsh:
+            self.check_ascii_names(inputstring)
         name_chars = "".join(sorted(c for c in set(inputstring) if is_nonword_name_char(c)))
         if not name_chars:
             return inputstring
         name_chars_regex = compile_regex(r"(?:(?<=\w)|(?=[" + nonword_name_start_chars + r"]))[" + name_chars + r"]+")
         return name_chars_regex.sub(lambda match: "".join(self.get_name_char_sub(c) for c in match.group()), inputstring)
+
+    def check_ascii_names(self, inputstring):
+        """Raise an error for the first name in the given code with characters in it that names can't have in them on Python 2."""
+        chars = "".join(sorted(c for c in set(inputstring) if is_non_ascii_name_char(c)))
+        if not chars:
+            return
+        for match in compile_regex(r"\w*[" + chars + r"][\w" + chars + r"]*").finditer(inputstring):
+            # (which is what Coconut also lets lambda be written as)
+            if match.group() != "\u03bb":
+                raise self.make_err(
+                    CoconutTargetError,
+                    "found Python 3 non-ASCII name '" + match.group() + "'",
+                    inputstring,
+                    match.start(),
+                    ln=self.adjust(lineno(match.start(), inputstring)),
+                    target="3",
+                    endpoint=match.end(),
+                )
 
     def restore_name_chars(self, code):
         """Turn what name_chars_proc replaced characters in names with back into those characters."""

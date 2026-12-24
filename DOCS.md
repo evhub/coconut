@@ -501,6 +501,7 @@ Classes can also take keyword arguments on every target, as in `class A(B, metac
 Finally, while Coconut will try to compile newer Python syntax to an equivalent that every version of Python that the target includes has, the following constructs don't have one, and are errors that say which target they need without the specification of a target of at least `3` (or higher where given):
 
 - the `nonlocal` keyword,
+- names with characters in them that aren't ASCII,
 - a `del` of a variable that a function (or anything else with a scope of its own) in the same function uses,
 - `exec` as the name of a variable, module, keyword argument, or data field, or of an attribute that's assigned to (though getting or calling one, as in `app.exec()`, works on every target),
 - more than 255 parameters, or arguments that aren't positional (requires `--target 3.7`),

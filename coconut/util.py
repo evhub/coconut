@@ -211,6 +211,11 @@ def is_nonword_name_char(c):
     return c > "\x7f" and (unicodedata.category(c) in ("Mn", "Mc", "Pc") or c in other_nonword_name_chars)
 
 
+def is_non_ascii_name_char(c):
+    """Whether c is a character that names can have in them on Python 3 but not on Python 2."""
+    return is_nonword_name_char(c) or c > "\x7f" and unicodedata.category(c) in ("Lu", "Ll", "Lt", "Lm", "Lo", "Nl", "Nd")
+
+
 class OperatorImportFinder(object):
     """Finds each 'operator <op>' in the names of the from imports in lines of code that are given to it in order,
     without their comments (and with any strings in them replaced), including in parentheses that go over multiple lines."""
