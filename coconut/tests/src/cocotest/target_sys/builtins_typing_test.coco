@@ -46,6 +46,7 @@ from typing import (
 
 if TYPE_CHECKING:
     from contextlib import AbstractContextManager
+    from typing import Sequence
     from typing_extensions import assert_type
 
 # helpers with precise types (since lambda arguments are untyped)
@@ -299,6 +300,34 @@ class Rows:
     def __iter_getitem__(self, index: slice) -> "Rows": ...
     def __iter_getitem__(self, index: int | slice) -> Union[List[int], "Rows"] =
         Rows(self.rows[index]) if isinstance(index, slice) else self.rows[index]
+
+# (nothing can come between the overloads of a function for MyPy, such as what makes annotations lazy)
+@overload
+def same_or_none(x: int) -> int: ...
+@overload  # (with a comment)
+def same_or_none(x: None) -> None: ...
+def same_or_none(x: int?) -> int? = x
+
+# (a data type can replace the methods that Coconut makes for a starred field)
+data ShownRow(name: str, *cells: int):
+    def __repr__(self) -> str = f"{self.name}: {self.cells}"
+
+# (anything with these and __matconcat__ can be concatenated with [a ; b])
+class PyMatrix:
+    """An array type, which is concatenated as numpy's are."""
+    def __init__(self, rows: List[List[int]]) -> None:
+        self.rows = rows
+    @property
+    def ndim(self) -> int = 2
+    def __len__(self) -> int = len(self.rows)
+    def reshape(self, *shape: Any) -> "PyMatrix" = self
+    @classmethod
+    def __matconcat__(cls, arrs: List["PyMatrix"], axis: int) -> "PyMatrix" =
+        cls(
+            sum(arrs |> map$(.rows), [])
+            if axis == 0 else
+            zip(*(arrs |> map$(.rows))) |> starmap$((*rows) => sum(rows, [])) |> list
+        )
 
 # a final case of a match that just binds a name gets the type of what the match matched, whatever the cases before it matched
 #  (which MyPy also sees; see test_pyright_match_cases in main_test.py for the types of the names that other cases bind, which
@@ -1577,6 +1606,25 @@ def syntax_typing_test() -> bool:
     assert (1 < .)(2) and (10 - .)(3) == 7 and (1 / .)(2) == 0.5 and [1, 2] |> map$(10 - .) |> list == [9, 8]
     assert [1, 2] |> filter$(1 < .) |> list == [2] and (1 < .) `isinstance` functools.partial
     assert pickle.loads(pickle.dumps((10 - .)))(3) == 7
+
+    # array concatenation gives lists of lists for anything but arrays, which it gives an array for (of any type, since the
+    #  type of an array can depend on its dimensions)
+    mat = PyMatrix([[1], [2]])
+    if TYPE_CHECKING:
+        assert_type([1, 2 ;; 3, 4], Sequence[Sequence[int]])
+        assert_type([1 ; 2], Sequence[int])
+        assert_type([[1, 2] ; [3]], Sequence[int])
+        assert_type([mat ; mat], Any)
+        assert_type([mat ;; mat], Any)
+    assert [1, 2 ;; 3, 4] == [[1, 2], [3, 4]] and [mat ; mat].rows == [[1, 1], [2, 2]] and [mat ;; mat].rows == [[1], [2], [1], [2]]
+
+    # overloads
+    if TYPE_CHECKING:
+        assert_type(same_or_none(1), int)
+        assert_type(same_or_none(None), None)
+        same_or_none("a")  # type: ignore[call-overload]
+    assert same_or_none(1) == 1 and same_or_none(None) is None
+    assert repr(ShownRow("a", 1, 2)) == "a: (1, 2)"
 
     # update sections give their results the types of what they update, and type checkers check that each path exists
     #  and that each new value has the type of what it replaces (for update sections that are the only argument to

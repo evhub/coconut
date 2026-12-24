@@ -7037,7 +7037,9 @@ else:
         #  this has to be after decorating and not a decorator itself, since type checkers treat decorated methods differently)
         lazy_annotate_stmt = ""
         in_class_body, in_function = annotation_scope
-        lazy_annotations = None if is_match_func or in_class_body or func_name is None else self.def_lazy_annotations(def_stmt)
+        # (MyPy needs the overloads of a function to come right after each other, and typing.overload doesn't return the function anyway)
+        is_overload = any(self.overload_decorator_regex.match(split_comment(line)[0]) for line in decorators.splitlines())
+        lazy_annotations = None if is_match_func or in_class_body or func_name is None or is_overload else self.def_lazy_annotations(def_stmt)
         if lazy_annotations is not None:
             closure_names = self.annotation_closure_names(lazy_annotations) if in_function else []
             # (the closure dictionary is only made if the annotations are accessed, since this runs for every function that a
@@ -11239,11 +11241,11 @@ def __new__({new_cls}, {all_args}){new_sig_end}
                 extra_stmts += self.data_star_methods(
                     shared_overrides,
                     starred_arg,
-                    '''
+                    ("__repr__", '''
 def __repr__(self):
     _coconut_fields = _coconut_tuple_getitem(self, _coconut_all_fields)
     return "{name}({repr_format})" % ({repr_fields},)
-                    ''',
+                    '''),
                     ("_make", '''
 @_coconut.classmethod
 def _make(cls, iterable, {kwd_only}new=_coconut.tuple.__new__, len={tuple_len}):
@@ -11293,10 +11295,10 @@ def __new__({new_cls}, {all_args}){new_sig_end}
                 extra_stmts += self.data_star_methods(
                     shared_overrides,
                     starred_arg,
-                    '''
+                    ("__repr__", '''
 def __repr__(self):
     return "{name}(*{arg}=%r)" % ({self_items},)
-                    ''',
+                    '''),
                     ("_make", '''
 @_coconut.classmethod
 def _make(cls, iterable, {kwd_only}new=_coconut.tuple.__new__, len=None):
@@ -12497,14 +12499,12 @@ if not TYPE_CHECKING:
             return self.add_comment_to_first_line(method_def, " type: ignore[no-untyped-def, unused-ignore]")
         return method_def
 
-    def data_star_methods(self, shared_overrides, starred_arg, repr_def, *runtime_defs):
+    def data_star_methods(self, shared_overrides, starred_arg, *runtime_defs):
         """Get the template for the methods of a data type with a starred field, leaving out those that
         the with: block of its union replaces (according to shared_overrides).
 
         runtime_defs are (name, definition) for the methods that are only for runtime."""
         out = '_coconut_data_star_field = "' + starred_arg + '"\n'
-        if not shared_overrides("__repr__"):
-            out += self.ignore_untyped_def(handle_indentation(repr_def, add_newline=True))
         runtime_code = "\n".join(method_def for method_name, method_def in runtime_defs if not shared_overrides(method_name))
         if runtime_code:
             out += "if not TYPE_CHECKING:\n" + handle_indentation(runtime_code, add_newline=True, extra_indent=1)

@@ -6090,7 +6090,8 @@ class C(_coconut_data_fields_C, _coconut.object):
     # the methods that handle starred data fields are only for runtime, as type checkers get them from _coconut.data_fields
     starred_data = parse("data S(*xs)", "lenient")
     assert "    if TYPE_CHECKING:\n        _coconut_data_starred = True\n    else:\n        __match_args__ = ()\n" in starred_data
-    assert "    if not TYPE_CHECKING:\n        @_coconut.classmethod\n        def _make(" in starred_data
+    assert "    if not TYPE_CHECKING:\n        def __repr__(self):\n            return " in starred_data
+    assert "\n        @_coconut.classmethod\n        def _make(" in starred_data
     # type checkers can't tell that pattern-matching always binds its names when it succeeds, so for them they start out bound
     assert "if TYPE_CHECKING:\n        _coconut_match_set_name_x = _coconut_sentinel\n        x = _coconut_sentinel\n" in parse("match def f(x) = x", "lenient")
     assert parse("match def f(x) = x", "lenient").count("_coconut_match_set_name_x = ") == 2
