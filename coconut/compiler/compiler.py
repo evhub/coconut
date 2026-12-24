@@ -12852,44 +12852,59 @@ if TYPE_CHECKING:
         unpack_comp = comp + " for " + map_var + " in (" + item + ",) for " + key_var + " in " + map_var + ".keys()"
         return self.normal_dict_comp_handle(original, loc, [key_var, map_var + "[" + key_var + "]", unpack_comp])
 
-    # what can end a pattern, or the header of a definition or statement with one, other than what's in brackets
-    pattern_end_regex = lazy_compile_regex(r"(?P<bracket>[()\[\]{}])|(?P<other>==|[<>!:]=|::)|(?P<arrow>->|\u2192)|=>|\u21d2|=|:|\bin\b", re.U)
-    lambda_start_regex = lazy_compile_regex(r"def\s*\(")
+    # what can end a pattern, the header of a statement with one, or the parameters of a definition, other than what's in brackets
+    pattern_end_regex = lazy_compile_regex(
+        r"(?P<bracket>[()\[\]{}])|(?P<other>==|[<>!:]=|::)|->|\u2192|=>|\u21d2|=|:|(?P<before_item>\bin\b)|(?P<before_bases>\bfrom\b)",
+        re.U,
+    )
+    # matches a statement lambda that starts at a loc, up to the end of its def
+    lambda_start_regex = lazy_compile_regex(r"(?:\w+\s+)*?def\s*(?=\()", re.U)
+    lambda_arrow_regex = lazy_compile_regex(r"\s*(?:->|\u2192|=>|\u21d2)", re.U)
 
-    def find_pattern_end(self, original, loc, endpoint):
-        """Find where the pattern, or the header of the definition or statement with a pattern, that starts at loc ends, before
-        endpoint."""
+    def find_pattern_end(self, original, loc, endpoint, is_def=False):
+        """Find where the pattern, the header of the statement with a pattern, or, if is_def, the parameters (and guard) of the
+        definition that starts at loc ends, before endpoint."""
         # (for destructuring assignments that start with :match)
         loc += original.startswith(":", loc)
-        # (in a function definition, an arrow comes before the type it returns, but in a lambda, it can come before the body)
-        ends_at_arrow = self.lambda_start_regex.match(original, loc) or not original.startswith("def", loc)
         depth = 0
         for end_match in self.pattern_end_regex.finditer(original, loc, endpoint):
             if end_match.lastgroup == "bracket":
                 depth += 1 if end_match.group() in open_chars else -1
                 if depth < 0:
                     return end_match.start()
-            elif depth == 0 and end_match.lastgroup != "other" and (end_match.lastgroup != "arrow" or ends_at_arrow):
+            elif depth == 0 and end_match.lastgroup not in ("other", "before_item" if is_def else "before_bases"):
                 return end_match.start()
         return endpoint
 
-    def get_shown_pattern(self, original, loc, is_match_expr=False):
-        """Get the source of the pattern at loc, or of the header of the definition or statement at loc with the pattern (or, if
-        is_match_expr, of a match expression), to show in an error: the line that it's on, as it would be if it were on one line."""
+    def is_lambda_at(self, original, loc):
+        """Determine whether the pattern-matching definition at loc is of a statement lambda, rather than of a function or operator."""
+        lambda_start = self.lambda_start_regex.match(original, loc)
+        params_end = None if lambda_start is None else self.bracket_end(original, lambda_start.end())
+        return params_end is not None and self.lambda_arrow_regex.match(original, params_end) is not None
+
+    def get_shown_pattern(self, original, loc, is_match_expr=False, is_def=False):
+        """Get the source of the pattern at loc, or of the header of the statement at loc with the pattern (or, if is_match_expr, of a
+        match expression), to show in an error: the line that it's on, as it would be if it were on one line. If is_def, it's a
+        definition with patterns for its parameters, which is only shown up to the end of those, so that it's always shown the same
+        way, whatever comes after them (or before a statement lambda)."""
         pattern_start = max(original.rfind("\n", 0, loc), original.rfind(non_syntactic_newline, 0, loc)) + 1
         # (the comments on all of the lines that a line continues onto are at the end of the last one)
         line_end = original.find("\n", loc)
         line, comments = split_comment(original[pattern_start:] if line_end == -1 else original[pattern_start:line_end])
         line_end = pattern_start + len(line)
-        pattern_end = line_end if is_match_expr else self.find_pattern_end(original, loc, line_end)
-        shown = original[pattern_start:pattern_end]
-        rest, _, continued = original[pattern_end:line_end].partition(non_syntactic_newline)
-        if not continued:
-            if non_syntactic_newline in shown:
-                continued_lines = self.continued_lines.get(self.adjust(lineno(loc, original)))
-                comments = get_comment(continued_lines[-1][1]) if continued_lines else ""
-            rest += comments
-        shown = self.reformat(on_one_line(shown) + rest, ignore_errors=True, for_display=True).strip()
+        pattern_end = line_end if is_match_expr else self.find_pattern_end(original, loc, line_end, is_def)
+        if is_def:
+            shown = on_one_line(original[loc if self.is_lambda_at(original, loc) else pattern_start:pattern_end])
+        else:
+            shown = original[pattern_start:pattern_end]
+            rest, _, continued = original[pattern_end:line_end].partition(non_syntactic_newline)
+            if not continued:
+                if non_syntactic_newline in shown:
+                    continued_lines = self.continued_lines.get(self.adjust(lineno(loc, original)))
+                    comments = get_comment(continued_lines[-1][1]) if continued_lines else ""
+                rest += comments
+            shown = on_one_line(shown) + rest
+        shown = self.reformat(shown, ignore_errors=True, for_display=True).strip()
         return shown if len(shown) <= max_shown_pattern_len else shown[:max_shown_pattern_len] + "..."
 
     # what comes before the parameters of a definition, other than the name of an operator and any type parameters
@@ -12944,9 +12959,9 @@ if TYPE_CHECKING:
             start = next_start
         return markers, guard_marker
 
-    def pattern_error(self, original, loc, value_var, check_var, match_error_class='_coconut_MatchError', ln_marker="", is_match_expr=False):
+    def pattern_error(self, original, loc, value_var, check_var, match_error_class='_coconut_MatchError', ln_marker="", is_match_expr=False, is_def=False):
         """Construct a pattern-matching error message (raised unconditionally if check_var is None)."""
-        line_wrap = self.wrap_str_of(self.get_shown_pattern(original, loc, is_match_expr))
+        line_wrap = self.wrap_str_of(self.get_shown_pattern(original, loc, is_match_expr, is_def))
         raise_stmt = "raise {match_error_class}({line_wrap}, {value_var}){ln_marker}\n".format(
             value_var=value_var,
             match_error_class=match_error_class,
@@ -12964,7 +12979,7 @@ if TYPE_CHECKING:
         #  have, or all of them if the pattern has any required arguments that weren't given)
         if not last_matcher.kwargs_bound:
             value += ", " + match_to_kwargs_var
-        return self.pattern_error(original, loc, value, check_var, function_match_error_var)
+        return self.pattern_error(original, loc, value, check_var, function_match_error_var, is_def=True)
 
     def full_match_handle(self, original, loc, tokens):
         """Process match blocks (or destructuring statements, whose stmts are None)."""

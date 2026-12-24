@@ -4293,7 +4293,7 @@ cd' == b"abcd"
     addpattern def fme_f(int(x)) = "int"
     assert fme_f(0) == "zero" and fme_f(3) == "int"
     # (a float, since Python 2 shows the repr of a string with a u prefix)
-    assert_raises(-> fme_f(1.5), MatchError, err_has="pattern-matching failed for 'addpattern def fme_f(int(x)) = \"int\"' in (1.5,)")
+    assert_raises(-> fme_f(1.5), MatchError, err_has="pattern-matching failed for 'addpattern def fme_f(int(x))' in (1.5,)")
     # (the message, but not .value, has any keyword arguments that the pattern doesn't)
     any_fme_f: Any = fme_f
     assert_raises(-> any_fme_f(1.5, fme_y=2), MatchError, err_has="in (1.5,) (unmatched keyword arguments: fme_y)")
@@ -4308,7 +4308,7 @@ cd' == b"abcd"
             assert pickle_round_trip(err).message == err.message
         else:
             assert False, fme_kwargs
-    # (patterns that are on several lines are shown as they'd be on one)
+    # (patterns that are on several lines are shown as they'd be on one, and definitions only up to the end of their parameters)
     match def fme_many(
         {"kind": "rect", "width": int(width)},  # a comment
         (scale,),
@@ -4322,7 +4322,7 @@ cd' == b"abcd"
         try:
             any_fme_many(*fme_args)
         except MatchError as err:
-            assert err.pattern == 'match def fme_many({"kind": "rect", "width": int(width)}, (scale,), *_) = (', err
+            assert err.pattern == 'match def fme_many({"kind": "rect", "width": int(width)}, (scale,), *_)', err
             assert err.value == fme_args
         else:
             assert False, fme_args
