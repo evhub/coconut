@@ -23,6 +23,7 @@ import ast
 import os
 import re
 
+from coconut.lsp.uris import source_encoding
 
 # LSP SymbolKind values
 KIND_FILE = 1
@@ -305,7 +306,7 @@ class WorkspaceIndex(object):
         if cached is not None and cached[0] == mtime:
             return cached[1]
         try:
-            with open(path, encoding="utf-8") as f:
+            with open(path, encoding=source_encoding(path)) as f:
                 text = f.read()
         except (OSError, UnicodeDecodeError):
             text = ""

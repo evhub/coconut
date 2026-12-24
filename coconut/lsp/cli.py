@@ -26,6 +26,8 @@ import json
 import os
 import sys
 
+from coconut.lsp.uris import source_encoding
+
 
 USAGE = """\
 examples:
@@ -51,7 +53,7 @@ SEVERITY_NAMES = {1: "error", 2: "warning", 3: "info", 4: "hint"}
 
 
 def read_file(path):
-    with io.open(path, encoding="utf-8") as f:
+    with io.open(path, encoding=source_encoding(path)) as f:
         return f.read()
 
 
@@ -74,7 +76,8 @@ def format_files(paths, check=False):
     from coconut.lsp.compiler import format_document
     results = []
     for path in collect_files(paths):
-        with io.open(path, encoding="utf-8", newline="") as f:
+        encoding = source_encoding(path)
+        with io.open(path, encoding=encoding, newline="") as f:
             text = f.read()
         result = format_document(text, path)
         if "error" in result:
@@ -83,7 +86,7 @@ def format_files(paths, check=False):
             results.append((path, "unchanged", result["warnings"]))
         else:
             if not check:
-                with io.open(path, "w", encoding="utf-8", newline="") as f:
+                with io.open(path, "w", encoding=encoding, newline="") as f:
                     f.write(result["formatted"])
             results.append((path, "formatted", result["warnings"]))
     return results

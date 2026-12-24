@@ -34,6 +34,7 @@ import tempfile
 import threading
 
 from coconut.lsp.symbols import COCONUT_EXTENSIONS
+from coconut.lsp.uris import source_encoding
 
 MAX_MODULES = 40
 MAX_DEPTH = 2
@@ -192,7 +193,7 @@ class Overlay(object):
                             self._compile_into_mirror(target, roots)
                             if depth + 1 < MAX_DEPTH:
                                 try:
-                                    with open(target, encoding="utf-8") as f:
+                                    with open(target, encoding=source_encoding(target)) as f:
                                         queue.append((target, f.read(), depth + 1))
                                 except (OSError, UnicodeDecodeError):
                                     pass
@@ -221,7 +222,7 @@ class Overlay(object):
         if cached is not None and cached[1] == mtime and os.path.exists(mirror):
             return
         try:
-            with open(real, encoding="utf-8") as f:
+            with open(real, encoding=source_encoding(real)) as f:
                 text = f.read()
         except (OSError, UnicodeDecodeError):
             return

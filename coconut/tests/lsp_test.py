@@ -3093,6 +3093,42 @@ def test_cli_check(coco_file, tmp_path):
     assert diag["severity"] == "error" and "'break'" in diag["message"] and "loop" in diag["message"] and diag["line"] == 3, diag
 
 
+def test_redefined_builtins(client, project):
+    # (the header lists the built-ins that it imports in files that redefine some of them)
+    text = """from itertools import \\count
+\\map = 5
+def total(xs):
+    from functools import \\reduce
+    return reduce((+), xs)
+for \\takewhile in (count(map), total([])):
+    print(takewhile)
+data Point(first_coord, second_coord)
+points = [Point(1, 2)]
+"""
+    uri = client.open(os.path.join(project, "redefined.coco"), text)
+    assert client.diagnostics(uri) == []
+    client.change(uri, text + "points[0].", 2)
+    items = client.request("textDocument/completion", {"textDocument": td(uri), "position": {"line": 9, "character": 10}})
+    assert "first_coord" in [item["label"] for item in items["items"]]
+
+
+def test_source_encodings(tmp_path):
+    from coconut.lsp.uris import source_encoding
+    path = tmp_path / "module.coco"
+    for first_line, encoding in (
+        (b"x = 1", "utf-8"), (b"# -*- coding: latin-1 -*-", "iso-8859-1"), (b"#!/usr/bin/env coconut-run\n# vim: set fileencoding=cp1252 :", "cp1252"),
+        (b"\xef\xbb\xbfx = 1", "utf-8-sig"), (b"# coding: nonexistent", "utf-8"), (b"# coding: rot13", "utf-8"), (b"# coding: coconut", "utf-8"), (b"", "utf-8"),
+    ):
+        path.write_bytes(first_line + b"\n")
+        assert source_encoding(str(path)) == encoding, first_line
+    # names in files in other encodings can be found
+    (tmp_path / "accents.coco").write_bytes("# coding: latin-1\ndef caf\xe9() = '\xe9'\n".encode("latin-1"))
+    main = tmp_path / "main.coco"
+    main.write_text("from accents import caf\xe9\ncaf\xe9()\n", encoding="utf-8")
+    code, out, err = run_cli("definition", str(main), "2", "2")
+    assert code == 0 and "accents.coco:2:5:" in out, out + err
+
+
 def test_cli_check_pure(tmp_path):
     impure = tmp_path / "impure.coco"
     impure.write_text(PURE_CODE)
@@ -3127,6 +3163,11 @@ def test_cli_format(tmp_path):
     # (the file's line endings are kept)
     assert messy.read_bytes() == FORMATTED.replace("\n", "\r\n").encode("utf-8")
     assert run_cli("format", "--check", str(tmp_path))[0] == 0
+    # (and its encoding, if it has a coding line)
+    latin = tmp_path / "latin.coco"
+    latin.write_bytes("# coding: latin-1\nx='\xe9'\n".encode("latin-1"))
+    assert run_cli("format", str(latin))[0] == 0
+    assert latin.read_bytes() == "# coding: latin-1\nx = '\xe9'\n".encode("latin-1")
     broken = tmp_path / "broken.coco"
     broken.write_text("x = (\n")
     code, out, err = run_cli("format", str(broken))

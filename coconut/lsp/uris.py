@@ -8,7 +8,7 @@
 """
 Authors: Evan Hubinger, Claude
 License: Apache 2.0
-Description: Conversion between file paths and file:// URIs.
+Description: Conversion between file paths and file:// URIs, and which encoding a file is in.
 """
 
 # -----------------------------------------------------------------------------------------------------------------------
@@ -19,9 +19,11 @@ from __future__ import print_function, absolute_import, unicode_literals, divisi
 
 from coconut.root import *  # NOQA
 
+import io
 import os
 import re
 import sys
+import tokenize
 
 try:
     from urllib.parse import quote, unquote, urlparse
@@ -30,6 +32,19 @@ except ImportError:  # pragma: no cover
     from urlparse import urlparse
 
 IS_WINDOWS = sys.platform == "win32"
+
+
+def source_encoding(path):
+    """What encoding the source file at the given path is in, which is UTF-8 unless a comment on one of its first two lines says
+    something else, as in Python (see PEP 263). Raises an OSError if it can't be read."""
+    with open(path, "rb") as f:
+        try:
+            encoding = tokenize.detect_encoding(f.readline)[0]
+            io.TextIOWrapper(f, encoding=encoding)
+        except (SyntaxError, LookupError):  # (if it doesn't exist or isn't for text, which is an error once it's compiled)
+            return "utf-8"
+    # (Coconut's own encoding, for Coconut code in a Python file, compiles what's in it)
+    return "utf-8" if encoding.startswith("coconut") else encoding
 
 
 def uri_to_path(uri):

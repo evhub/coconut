@@ -65,6 +65,7 @@ from coconut.lsp.scopes import (
     split_at,
 )
 from coconut.lsp.symbols import COCONUT_EXTENSIONS, SKIP_DIRS
+from coconut.lsp.uris import source_encoding
 
 # -----------------------------------------------------------------------------------------------------------------------
 # CONSTANTS:
@@ -164,7 +165,7 @@ _from_package_regex = re.compile(r"\b(?:from|import)\s+\.+\s*(?:import|as)\b")
 def read_text(path):
     """The text of a file, or None if it can't be read."""
     try:
-        with open(path, "r", encoding="utf-8") as f:
+        with open(path, "r", encoding=source_encoding(path)) as f:
             return f.read()
     except (OSError, IOError, UnicodeDecodeError):
         return None
@@ -317,7 +318,7 @@ class Files(object):
         cached = self.compiled.get(path)
         if cached is None or cached[0] != stamp:
             try:
-                with open(path, "r", encoding="utf-8") as f:
+                with open(path, "r", encoding=source_encoding(path)) as f:
                     head = f.read(1000)
             except (OSError, IOError, UnicodeDecodeError):
                 head = ""

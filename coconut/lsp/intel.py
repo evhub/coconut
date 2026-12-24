@@ -70,6 +70,7 @@ from coconut.lsp.sourcemap import (
     word_occurrences,
 )
 from coconut.lsp.symbols import COCONUT_EXTENSIONS, find_definition_in_text
+from coconut.lsp.uris import source_encoding
 
 try:
     import jedi
@@ -753,7 +754,7 @@ class Analyzer(object):
             lines = self.lines
         else:
             try:
-                with open(path, encoding="utf-8") as f:
+                with open(path, encoding=source_encoding(path)) as f:
                     lines = f.read().splitlines()
             except (OSError, UnicodeDecodeError):
                 return None
@@ -1219,7 +1220,7 @@ def describe_uses(uses, limit=3):
     return ", ".join(places[:limit]) + (" and {n} more".format(n=len(places) - limit) if len(places) > limit else "")
 
 
-_HEADER_IMPORT = "\nfrom coconut.__coconut__ import *"  # (followed by a pyright: ignore comment in newer versions)
+_HEADER_IMPORT = "\nfrom coconut.__coconut__ import _coconut"  # (the one before it can be in an 'if TYPE_CHECKING:')
 _TYPED_DATA_RE = re.compile(r'_coconut\.NamedTuple\("(\w+)", \[(.*)\]\)\)')
 
 
@@ -1229,7 +1230,7 @@ def jedi_friendly(code):
     alias or the functional NamedTuple form used for 'data' types."""
     if _HEADER_IMPORT not in code:
         return code
-    code = code.replace(_HEADER_IMPORT, _HEADER_IMPORT + "; import collections as _coconut_ls_collections", 1)
+    code = code.replace(_HEADER_IMPORT, "\nimport collections as _coconut_ls_collections; " + _HEADER_IMPORT.lstrip(), 1)
     code = code.replace("_coconut.collections.namedtuple(", "_coconut_ls_collections.namedtuple(")
 
     def typed(m):
@@ -1333,7 +1334,7 @@ def coconut_source_for(py_path):
 def map_into_coconut_file(py_path, coco_path, py_line, name):
     """Map a line of a compiled .py file to its .coco source: (coco_path, line, start, end)."""
     try:
-        with open(coco_path, encoding="utf-8") as f:
+        with open(coco_path, encoding=source_encoding(coco_path)) as f:
             coco_text = f.read()
     except (OSError, UnicodeDecodeError):
         return coco_path, 0, 0, 0

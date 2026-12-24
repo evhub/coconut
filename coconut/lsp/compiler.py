@@ -577,7 +577,9 @@ def _coconut_star_names():
     return _star_import_names
 
 
-STAR_IMPORT_RE = re.compile(r"^from coconut\.__coconut__ import \*\s*$", re.MULTILINE)
+# (from 3.4.0 on, the header has a comment after this, and Coconut itself warns about undefined names, so pyflakes shouldn't: it would
+#  only add names that it can't tell are defined, such as those in strings that aren't annotations)
+OLD_STAR_IMPORT_RE = re.compile(r"^from coconut\.__coconut__ import \*\s*$", re.MULTILINE)
 
 # pyflakes message classes we never report, since they're artifacts of compilation
 IGNORED_PYFLAKES = (
@@ -611,10 +613,12 @@ def lint_compiled(source, compiled):
         return []
     import ast
 
-    # make the header's star import explicit so pyflakes can detect undefined names
-    names = _coconut_star_names()
-    explicit = "from coconut.__coconut__ import " + ", ".join(names) if names else "pass"
-    checked = STAR_IMPORT_RE.sub(lambda m: explicit, compiled, count=1)
+    # make the header's star import explicit so pyflakes can detect undefined names, if Coconut is too old to do that itself
+    checked = OLD_STAR_IMPORT_RE.sub(
+        lambda m: "from coconut.__coconut__ import " + ", ".join(_coconut_star_names()) if _coconut_star_names() else "pass",
+        compiled,
+        count=1,
+    )
     import warnings
     try:
         with warnings.catch_warnings():
@@ -634,6 +638,12 @@ def lint_compiled(source, compiled):
         src = doc.line_map[line] if 0 <= line < len(doc.line_map) else None
         if src is None:
             continue
+        # (what's imported by the header, which lists the built-ins it imports in files that redefine some of them, is meant to
+        #  be redefined)
+        if kind in ("RedefinedWhileUnused", "ImportShadowedByLoopVar"):
+            earlier_line = message.message_args[1].lineno - 1 if hasattr(message.message_args[1], "lineno") else message.message_args[1] - 1
+            if 0 <= earlier_line < len(doc.line_map) and doc.line_map[earlier_line] is None:
+                continue
         args = [a for a in getattr(message, "message_args", ()) if isinstance(a, str)]
         if any("_coconut" in a for a in args):
             continue
