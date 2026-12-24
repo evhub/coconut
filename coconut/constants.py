@@ -1239,6 +1239,7 @@ more_prompt = "    "
 
 default_use_cache_dir = get_bool_env_var("COCONUT_USE_CACHE_DIR", PY34)
 coconut_cache_dir = "__coconut_cache__"
+recorded_err_ext = ".err"  # added to the name of what a file in there would be compiled to for the error in it, if it has one
 # where, in the folder that the operating system has for each user's caches, the compiled code that can't go next to its source goes
 user_cache_subdirs = ("coconut", "compiled")
 

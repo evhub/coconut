@@ -9261,6 +9261,47 @@ if __name__ == "__main__":
             assert "".join(stdout).splitlines()[:1] == ["2"], (stdout, stderr)
             assert "broken.coco" in "".join(stderr) and "Coconut exiting" not in "".join(stdout), (stdout, stderr)
 
+    if sys.version_info >= (3, 4):
+        def test_import_hook_recorded_errors(self):
+            # a file that doesn't compile is only parsed again (even in another process) once it or how it's compiled changes
+            with using_temp_files({
+                "recorded_pkg/__init__.coco": "x = 1\n",
+                "recorded_pkg/broken.coco": "# comment\nx = 5 5  # π\n",
+                "try_import.py": """
+import sys
+import coconut.api
+from coconut.compiler import Compiler
+parse_package, parsed = Compiler.parse_package, []
+def noting_parse_package(self, code, **kwargs):
+    parsed.append(kwargs["codepath"].rpartition("recorded_pkg")[-1][1:])
+    return parse_package(self, code, **kwargs)
+Compiler.parse_package = noting_parse_package
+coconut.api.auto_compilation(args=sys.argv[1:])
+import recorded_pkg
+try:
+    import recorded_pkg.broken as broken
+except SyntaxError as err:
+    print(ascii((err.msg, err.lineno, err.offset, err.text, err.args)) + " " + str("bytes" in err.filename))
+else:
+    print("imported " + str(broken.x))
+print(" ".join(sorted(parsed)))
+""",
+            }) as temp_dir:
+                def try_import(*args):
+                    stdout, stderr, retcode = call_output([sys.executable, "try_import.py"] + list(args), cwd=temp_dir, color=False)
+                    assert retcode == 0, (stdout, stderr)
+                    return "".join(stdout).splitlines()
+                first_err, first_parsed = try_import()
+                assert "expected ',' or an operator" in first_err and "\\u03c0" in first_err and first_parsed == "__init__.coco broken.coco", (first_err, first_parsed)
+                assert try_import() == [first_err, ""]
+                assert try_import("--strict") == [first_err, "__init__.coco broken.coco"]
+                assert try_import("--strict", "--no-cache") == [first_err, "broken.coco broken.coco"]
+                with univ_open(os.path.join(temp_dir, "recorded_pkg", "broken.coco"), "w") as broken_file:
+                    broken_file.write("x = 5\n")
+                assert try_import("--strict") == ["imported 5", "broken.coco"]
+                assert try_import("--strict") == ["imported 5", ""]
+                assert not any(name.endswith(".err") for name in os.listdir(os.path.join(temp_dir, "recorded_pkg", "__coconut_cache__")))
+
     if sys.version_info >= (3, 7) and not WINDOWS:
         def test_unwritable_cache(self):
             # where __coconut_cache__ can't be used, what's compiled goes in a directory that only the user can write to instead

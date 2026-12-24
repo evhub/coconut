@@ -387,6 +387,9 @@ class CoconutSyntaxError(CoconutException):
             err.__notes__ = self.__notes__
         return err
 
+    # the attributes of what python_syntax_err returns, other than its filename, that say what the error is
+    python_syntax_err_attrs = ("msg", "lineno", "offset", "text", "end_lineno", "end_offset", "__notes__")
+
 
 class CoconutStyleError(CoconutSyntaxError):
     """Coconut --strict error."""

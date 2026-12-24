@@ -97,6 +97,7 @@ from coconut.constants import (
     create_package_retries,
     default_use_cache_dir,
     coconut_cache_dir,
+    recorded_err_ext,
     auto_compilation_env_var,
     auto_compilation_site_dir,
     coconut_sys_kwargs,
@@ -854,7 +855,7 @@ class Command(object):
             destdir = True if dest is True else os.path.join(dest, os.path.relpath(os.path.dirname(path), source_dir))
             package_level = self.get_package_level(path, source_dir=source_dir) if package else -1
             code, destpath = self.read_source(path), self.get_destpath(path, destdir)
-            if not self.has_hash_of(destpath, code, package_level):
+            if not self.has_hash_of(destpath, code, package_level) and self.get_recorded_err(destpath, code, package_level) is None:
                 return False
         return True
 
@@ -1114,13 +1115,27 @@ class Command(object):
                 callback(destpath)
 
         else:
+            # (what doesn't compile is only compiled again once it's changed)
+            recorded_err = None if force or not self.use_cache else self.get_recorded_err(destpath, code, package_level)
+            if recorded_err is not None:
+                if handling_exceptions_kwargs.get("skip_errors"):
+                    logger.log("Skipped " + repr(codepath) + ", since it hasn't changed since it didn't compile.")
+                    return
+                if self.raise_errors:
+                    recorded_err.filename = os.path.abspath(codepath)
+                    raise recorded_err
+
             logger.show_tabulated("Compiling", showpath(codepath), "...")
+
+            def syntax_err_callback(err):
+                self.record_err(err, codepath, destpath, code, package_level)
 
             def inner_callback(compiled):
                 if destpath is None:
                     logger.show_tabulated("Compiled", showpath(codepath), "without writing to file.")
                 else:
                     write_atomically(destpath, compiled)
+                    self.remove_recorded_err(destpath)
                     logger.show_tabulated("Compiled to", showpath(destpath), ".")
                 if self.display:
                     logger.print(compiled)
@@ -1140,9 +1155,9 @@ class Command(object):
                 use_cache=self.use_cache,
             )
             if package is True:
-                self.submit_comp_job(codepath, inner_callback, handling_exceptions_kwargs, "parse_package", code, package_level=package_level, **parse_kwargs)
+                self.submit_comp_job(codepath, inner_callback, syntax_err_callback, handling_exceptions_kwargs, "parse_package", code, package_level=package_level, **parse_kwargs)
             elif package is False:
-                self.submit_comp_job(codepath, inner_callback, handling_exceptions_kwargs, "parse_file", code, **parse_kwargs)
+                self.submit_comp_job(codepath, inner_callback, syntax_err_callback, handling_exceptions_kwargs, "parse_file", code, **parse_kwargs)
             else:
                 raise CoconutInternalException("invalid value for package", package)
 
@@ -1195,7 +1210,7 @@ class Command(object):
                 time.sleep(random.random() / 10)
                 self.create_package(dirpath, retries_left - 1)
 
-    def submit_comp_job(self, path, callback, handling_exceptions_kwargs, method, *args, **kwargs):
+    def submit_comp_job(self, path, callback, syntax_err_callback, handling_exceptions_kwargs, method, *args, **kwargs):
         """Submits a job on self.comp to be run in parallel."""
         if self.executor is None:
             with self.handling_exceptions(**handling_exceptions_kwargs):
@@ -1205,6 +1220,7 @@ class Command(object):
                     with logger.collect_warnings() if handling_exceptions_kwargs.get("skip_errors") else noop_ctx() as collected_warnings:
                         compiled = getattr(self.comp, method)(*args, **kwargs)
                 except CoconutSyntaxError as err:
+                    syntax_err_callback(err)
                     if not self.raise_errors:
                         raise
                     syntax_err = err.python_syntax_err(os.path.abspath(path), args[0])
@@ -1228,7 +1244,11 @@ class Command(object):
                         return
                     with logger.in_path(path):  # handle errors in the path context
                         with self.handling_exceptions(**handling_exceptions_kwargs):
-                            result = completed_future.result()
+                            try:
+                                result = completed_future.result()
+                            except CoconutSyntaxError as err:
+                                syntax_err_callback(err)
+                                raise
                             callback(result)
                     self.unfinished_jobs.remove(path)
                 future.add_done_callback(callback_wrapper)
@@ -1406,6 +1426,63 @@ class Command(object):
                     return True
                 logger.log("old __coconut_hash__", hashash, "!= new __coconut_hash__", newhash)
         return False
+
+    @staticmethod
+    def get_err_path(destpath):
+        """Get the path to record the error in what would be compiled to destpath at (see record_err), or None if it shouldn't be recorded,
+        which it only is in __coconut_cache__."""
+        if destpath is None or coconut_cache_dir not in os.path.dirname(destpath).split(os.path.sep):
+            return None
+        return destpath + recorded_err_ext
+
+    def get_err_hash(self, code, package_level):
+        """Get a hash of what the errors in the given code depend on."""
+        # (including the version of Python, which can have errors of its own for what the code compiles to)
+        return self.settings.genhash(code, package_level) + " " + ver_tuple_to_str(sys.version_info[:3])
+
+    def record_err(self, err, codepath, destpath, code, package_level):
+        """Record the given CoconutSyntaxError in the given code, so that no other process that imports the package that it's in has to
+        parse it again to find that it's still there."""
+        err_path = self.get_err_path(destpath)
+        # (an error in Coconut itself could be from anything)
+        if err_path is None or isinstance(err, CoconutInternalException):
+            return
+        python_err = err.python_syntax_err(os.path.abspath(codepath), code)
+        try:
+            write_atomically(err_path, json.dumps({
+                "hash": self.get_err_hash(code, package_level),
+                "err": {attr: getattr(python_err, attr, None) for attr in err.python_syntax_err_attrs},
+            }))
+        except (OSError, IOError):
+            logger.log_exc()
+
+    def remove_recorded_err(self, destpath):
+        """Delete what record_err recorded for what's now been compiled to destpath, if anything."""
+        err_path = self.get_err_path(destpath)
+        if err_path is not None and os.path.isfile(err_path):
+            try:
+                os.remove(err_path)
+            except OSError:
+                logger.log_exc()
+
+    def get_recorded_err(self, destpath, code, package_level):
+        """Get the SyntaxError (without its filename) that record_err recorded for the given code, or None if there isn't one."""
+        err_path = self.get_err_path(destpath)
+        if err_path is None or not os.path.isfile(err_path):
+            return None
+        try:
+            with univ_open(err_path, "r") as opened:
+                recorded = json.loads(opened.read())
+            if recorded["hash"] != self.get_err_hash(code, package_level):
+                return None
+            err = SyntaxError(recorded["err"]["msg"])
+            for attr, val in recorded["err"].items():
+                if val is not None:
+                    setattr(err, attr, val)
+            return err
+        except Exception:
+            logger.log_exc()
+            return None
 
     def get_input(self, more=False):
         """Prompt for code input."""
