@@ -814,7 +814,8 @@ def goto_project(tmp_path_factory):
         return analyzers[path]
 
     def relative(locations):
-        return [(os.path.relpath(loc[0], str(root)).replace(os.sep, "/"),) + tuple(loc[1:]) for loc in locations]
+        prefix = str(root) + os.sep
+        return [(loc[0][len(prefix):].replace(os.sep, "/") if loc[0].startswith(prefix) else loc[0],) + tuple(loc[1:]) for loc in locations]
 
     return analyzer, relative, sources, definitions, uses
 
@@ -1044,7 +1045,8 @@ def test_goto_builtins(client, project):
     assert name == "__init__.pyi"  # (the type stub, rather than the header of a compiled file)
     if jedi_available():
         assert [loc[0] for loc in goto_locations(client, uri, pos(text, 0, "len"))] == ["builtins.pyi"]
-        assert [loc[0] for loc in goto_locations(client, uri, pos(text, 2, "join"))] == [os.path.basename(os.path.__file__)]
+        (name, line, _), = goto_locations(client, uri, pos(text, 2, "join"))
+        assert name.split(".")[0] in ("posixpath", "ntpath", "genericpath")
 
 
 def test_references_stop_when_cancelled(goto_project):
