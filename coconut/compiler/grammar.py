@@ -1370,9 +1370,7 @@ class Grammar(object):
         test_no_chain, dubcolon = disable_unbracketed_inside(test, unsafe_dubcolon, "::")
         test_no_infix, backtick = disable_unbracketed_inside(test, unsafe_backtick, "`")
 
-        base_name_regex = r""
-        for no_kwd in keyword_vars + const_vars:
-            base_name_regex += r"(?!" + no_kwd + r"\b)"
+        base_name_regex = r"(?!(?:" + r"|".join(keyword_vars + const_vars) + r")\b)"
         # we disallow ['"{] after to not match the "b" in b"" or the "s" in s{}
         base_name_regex += r"(?![0-9])\w+\b(?![{" + strwrapper + r"])"
         base_name = regex_item(base_name_regex)
@@ -1607,7 +1605,8 @@ class Grammar(object):
         # whether what's in some brackets, right after they open, could be a comprehension, whether it can't be anything else, and
         #  whether it could be a dictionary comprehension (checking first whether there's a for in the line, or what can come
         #  before it, which there usually isn't)
-        for_in_line = FollowedBy(regex_item(r"[^\n]*\bfor\b"))
+        # (this finds the last "for" before looking at what's around it since that's much faster than looking for a \b first)
+        for_in_line = FollowedBy(regex_item(r"[^\n]*for\b(?<=\bfor)"))
         comp_in_line = FollowedBy(regex_item(r"[^\n]*\b(?:for|async|match)\b"))
         comp_ahead = comp_in_line + CompAhead(incomplete=True)
         only_comp_ahead = for_in_line + CompAhead(only=True)
