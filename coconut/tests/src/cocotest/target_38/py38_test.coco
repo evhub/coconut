@@ -1,6 +1,6 @@
 from dataclasses import dataclass
 from enum import Enum
-from typing import NamedTuple, Protocol, TypedDict, cast, get_type_hints, runtime_checkable
+from typing import Any, NamedTuple, Protocol, TypedDict, cast, get_type_hints, runtime_checkable
 if TYPE_CHECKING:
     from typing_extensions import assert_type
 
@@ -116,7 +116,9 @@ def intersections_in_classes_test() -> bool:
 
 
 def operator_intersections_test() -> bool:
-    for alias in (HasAreaThenAdd, HasAddThenArea):
+    aliases: Any = (HasAreaThenAdd, HasAddThenArea)
+    for alias in aliases:
+        # (with --no-wrap, there's no alias object)
         has_both = runtime_checkable(getattr(alias, "__value__", alias))
         assert isinstance(AddableArea(), has_both), has_both.__mro__
         assert not isinstance(Picture(), has_both) and not isinstance(1, has_both), has_both.__mro__
