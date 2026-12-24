@@ -2496,6 +2496,24 @@ class Compiler(Grammar, CompilerSettings):
             out += "\n"
         return out
 
+    prefixed_str_ref_regex = lazy_compile_regex(r"(?:(?<!\w)([rRbBuU]+))?" + strwrapper + r"(\d+)" + unwrapper)
+    str_newline_regex = lazy_compile_regex(r"\\.|\n", re.S)
+
+    def put_strs_on_one_line(self, code):
+        """Rewrite any wrapped strings that have line breaks in them in the given code, so that it can go in a comment."""
+        def one_line_str(match):
+            prefix, index = match.group(1) or "", match.group(2)
+            text, strchar = self.get_ref("str", index)
+            if "\n" not in text:
+                return match.group(0)
+            if "r" in prefix.lower():
+                prefix = re.sub("[rR]", "", prefix)
+                text = re.sub(r"([\\'\"])", r"\\\1", text)
+            # (a line break after a backslash isn't part of the string)
+            text = self.str_newline_regex.sub(lambda m: "\\n" if m.group(0) == "\n" else "" if m.group(0) == "\\\n" else m.group(0), text)
+            return prefix + self.wrap_str(text, strchar)
+        return self.prefixed_str_ref_regex.sub(one_line_str, code)
+
     def wrap_comment(self, text):
         """Wrap a comment."""
         return "#" + self.add_ref("comment", text) + unwrapper
@@ -16791,7 +16809,7 @@ def {func_name}({params}):{type_comment}
 
     def wrap_type_comment(self, typedef, is_return=False, add_newline=False, duplicate=False):
         """Put a type definition in a type comment (duplicate is the same as for wrap_typedef)."""
-        typedef = self.rename_typevars_in_str_typedef(typedef)
+        typedef = self.put_strs_on_one_line(self.rename_typevars_in_str_typedef(typedef))
         reformatted_typedef, ignore_names, add_code_before_list = self.reformat_without_adding_code_before(typedef, ignore_errors=False)
         if is_return:
             type_comment = " type: (...) -> " + reformatted_typedef

@@ -4349,6 +4349,16 @@ found undefined name 'न\u094dx' (use explicit '\\न\u094dx' syntax to bypass)
     star_arg_code = parse("def f(*args: int, b: str) = args, b", "lenient")
     assert "    @_coconut_def_params(kwd_only=1, required=(0,), star_arg=True)\n    def f(b=_coconut_sentinel, args=_coconut_sentinel):\n" in star_arg_code, star_arg_code
     assert '        b = _coconut_kwargs["b"]  # type: str\n' in star_arg_code, star_arg_code
+    # type comments are always on one line, even if there are strings on several lines in the type
+    multiline_typedef = '\n'.join(('Annotated[int, """a\\\\', '"b"\\n', '\\', 'c""", r"""\\d\'', '"""]'))
+    one_line_typedef = 'Annotated[int, """a\\\\\\n"b"\\n\\nc""", """\\\\d\\\'\\n"""]'
+    for typed_code, in_typed_out in (
+        ("x: " + multiline_typedef + " = 1", "x = 1  # type: " + one_line_typedef + "\n"),
+        ("def f(x: " + multiline_typedef + "): pass", "    x  # type: " + one_line_typedef + "\n"),
+        ("def f(x) -> " + multiline_typedef + ": pass", "\n# type: (...) -> " + one_line_typedef + "\n"),
+    ):
+        typed_out = parse("from typing import Annotated\n" + typed_code, "lenient")
+        assert in_typed_out in typed_out, typed_out
     # (parameters that aren't valid Python are errors on every target)
     for bad_params, err_has in (
         ("*, **kw", "star separator must come before keyword-only arguments"),
