@@ -674,12 +674,12 @@ class Resolver(object):
             if binding.imported is None:
                 return self.module(binding.module, path) or [found]
             source = self.modules.find(binding.module, path)
-            separator = "" if binding.module.endswith(".") else "."
-            submodule = self.modules.find(binding.module + separator + binding.imported, path)
             if source is not None:
                 results = self.exported(source, binding.imported)
                 if results:
                     return results
+            separator = "" if binding.module.endswith(".") else "."
+            submodule = self.modules.find(binding.module + separator + binding.imported, path)
             if submodule is not None:
                 return [Found(submodule, None)]
             if source is None and not binding.module.startswith("."):

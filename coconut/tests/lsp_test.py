@@ -64,7 +64,8 @@ else:
 
 class LspClient(object):
 
-    def __init__(self, root, init_options=None, cmd=None, cwd=None, env=None):
+    def __init__(self, root, init_options=None, cmd=None, cwd=None, env=None, capabilities=None):
+        self.requested = queue.Queue()  # the methods of the requests that the server has made
         self.proc = subprocess.Popen(
             cmd or SERVER_CMD,
             cwd=cwd,
@@ -89,7 +90,7 @@ class LspClient(object):
             "processId": os.getpid(),
             "rootUri": self.uri(root),
             "workspaceFolders": [{"uri": self.uri(root), "name": "root"}],
-            "capabilities": {},
+            "capabilities": capabilities or {},
             "initializationOptions": init_options or {},
         })
         self.notify("initialized", {})
@@ -125,6 +126,7 @@ class LspClient(object):
             elif "id" in msg:
                 # server -> client request: answer with null
                 self._send({"jsonrpc": "2.0", "id": msg["id"], "result": None})
+                self.requested.put(msg["method"])
             else:
                 self.notifications.put(msg)
 
@@ -1569,6 +1571,26 @@ def test_references_stop_when_cancelled(goto_project):
             getattr(analyzer(path), find)(line, start, cancelled=lambda: True, **kwargs)
 
 
+def test_goto_attributes_in_patterns(tmp_path):
+    # (which are checked for, unless they're on the left of an =)
+    text = """class Color:
+    RED = 1
+    def __init__(self, xs):
+        self.first, self.rest = xs
+
+def is_red(color) = match color:
+    case Color.RED = True
+    case _ = False
+
+case def is_red2:
+    case(Color.RED) = True
+"""
+    analyzer = Analyzer(str(tmp_path / "colors.coco"), text, workspace_roots=[str(tmp_path)])
+    for line in (6, 10):
+        assert [loc[1:] for loc in analyzer.definitions(line, text.split("\n")[line].index("RED"))] == [(1, 4, 7)]
+    assert [loc[1:] for loc in analyzer.definitions(3, 13)] == [(3, 13, 18)]
+
+
 def test_goto_unknown_types(tmp_path):
     # attributes (and keyword arguments) of what isn't known go to the only things that have them
     text = textwrap.dedent('''\
@@ -2300,6 +2322,144 @@ def test_no_diagnostics_after_close(client, project):
     while not client.notifications.empty():
         msg = client.notifications.get()
         assert not (msg["method"] == "textDocument/publishDiagnostics" and msg["params"]["uri"] == uri), msg
+
+
+# (each name with its type after it, where = is a declaration, ! is readonly, ~ is async, and * is one of the default library's)
+HIGHLIGHTED = """
+import os‹namespace›.path‹namespace› as osp‹namespace›, abc‹namespace›
+from collections‹namespace› import OrderedDict‹class›
+from enum‹namespace› import Enum‹class›
+from helpers‹namespace› import double‹function›, no_such_name
+
+type‹keyword› Num‹type=› = int‹class*› | float‹class*›
+
+union‹keyword› Shape‹enum=›[T‹typeParameter=›]:
+    data‹keyword› Circle‹struct=›(radius‹property=›: T‹typeParameter›)
+    data‹keyword› Rect‹struct=›(w‹property=›, h‹property=›)
+
+class Color‹enum=›(Enum‹class›):
+    RED‹enumMember=!› = 1
+
+class Counter‹class=›:
+    start‹property=› = 0
+
+    def __init__‹method=›(self):
+        self.count‹property=› = 0
+
+    @property‹class*›
+    def twice‹property=›(self) = double‹function›(self.count‹property›)
+
+    async def tick‹method=~›(self):
+        self.tick‹method~›()
+
+data‹variable=› = 1
+type‹variable=› = data‹variable›.real‹property›
+match‹variable=› = [data‹variable›, type‹variable›]
+MAX_SIZE‹variable=!› = len‹function*›(match‹variable›)
+
+operator‹keyword› <+>‹operator›
+def a‹parameter=› <+>‹operator› b‹parameter=› = a‹parameter› + b‹parameter›
+
+def area‹function=›(shape‹parameter=›: Shape‹enum›[Num‹type›], *, scale‹parameter=›=1) = match‹keyword› shape‹parameter›:
+    case‹keyword› Circle‹struct›(r‹variable=›) = 3 <+>‹operator› r‹variable›
+    case‹keyword› Rect‹struct›(_, h‹property›=_) = fmap‹function*›(double‹function›, [scale‹parameter›])
+
+case‹keyword› def size‹function=›:
+    type‹keyword›(color‹parameter=›: Color‹enum›) -> int‹class*›
+    case‹keyword›(Color‹enum›.RED‹enumMember!›) = where‹variable› where‹keyword›:
+        where‹variable=› = area‹function›(Circle‹struct›(1), scale‹parameter›=2)
+
+def shadowing‹function=›(len‹parameter=›, range‹parameter=›) = f"{len‹parameter›} {range‹parameter›} {osp‹namespace›.join‹function›('a')}" + "".join‹method›([])
+"""
+
+highlighted_regex = re.compile("(\\w+|<\\+>)\u2039([^\u203a]*)\u203a", re.U)
+
+
+def show_tokens(text, data, legend):
+    """Mark the semantic tokens in some code, like in HIGHLIGHTED."""
+    lines = [line.encode("utf-16-le") for line in text.split("\n")]
+    marks = {}
+    line = col = 0
+    for i in range(0, len(data), 5):
+        line_delta, col_delta, length, kind, modifiers = data[i:i + 5]
+        assert line_delta or col_delta or not i
+        line, col = line + line_delta, col_delta if line_delta else col + col_delta
+        names = [name for j, name in enumerate(legend["tokenModifiers"]) if modifiers & 1 << j]
+        mark = "\u2039" + legend["tokenTypes"][kind] + "".join({"declaration": "=", "readonly": "!", "async": "~", "defaultLibrary": "*"}[name] for name in names) + "\u203a"
+        marks.setdefault(line, []).append((2 * (col + length), mark))
+    for line, found in marks.items():
+        for end, mark in reversed(found):
+            lines[line] = lines[line][:end] + mark.encode("utf-16-le") + lines[line][end:]
+    return "\n".join(line.decode("utf-16-le") for line in lines)
+
+
+def test_semantic_tokens(project):
+    client = LspClient(project, capabilities={"workspace": {"semanticTokens": {"refreshSupport": True}}})
+    try:
+        provider = client.init_result["capabilities"]["semanticTokensProvider"]
+        assert provider["full"] == {"delta": True}
+
+        def tokens(uri, text, method="full", **params):
+            result = client.request("textDocument/semanticTokens/" + method, dict(textDocument=td(uri), **params))
+            if "edits" in result:
+                for edit in result["edits"]:
+                    data[edit["start"]:edit["start"] + edit["deleteCount"]] = edit["data"]
+            else:
+                data[:] = result["data"]
+            return show_tokens(text, data, provider["legend"]), result["resultId"]
+
+        data = []
+        text = highlighted_regex.sub(r"\1", HIGHLIGHTED)
+        uri = client.open(os.path.join(project, "highlighted.coco"), text)
+        assert [diag for diag in client.diagnostics(uri) if diag["severity"] == 1] == []
+        shown, result_id = tokens(uri, text)
+        assert shown == HIGHLIGHTED
+        # nothing else changes while something halfway written makes the rest of the file look like something else
+        for version, broken in enumerate((
+            text.replace("MAX_SIZE = len", "MAX_SIZE = (len"), text.replace("type = data.real", 'type = """data.real'), text.replace("from helpers import", "from helpers impor"),
+        ), 2):
+            client.change(uri, broken, version)
+            shown, result_id = tokens(uri, broken, "full/delta", previousResultId=result_id)
+            changed = [line for line, old in zip(shown.split("\n"), HIGHLIGHTED.split("\n")) if line != old]
+            assert len(changed) == 1
+            assert any(diag["severity"] == 1 for diag in client.diagnostics(uri, version))
+        # but once it compiles, the client is told to ask for what isn't the same anymore
+        fixed = text.replace("class Color(Enum):", "class Color:")
+        while not client.requested.empty():
+            client.requested.get()
+        client.change(uri, fixed, 5)
+        shown, result_id = tokens(uri, fixed, "full/delta", previousResultId=result_id)
+        client.diagnostics(uri, 5)
+        assert client.requested.get(timeout=30) == "workspace/semanticTokens/refresh"
+        shown, _ = tokens(uri, fixed, "full/delta", previousResultId=result_id)
+        assert shown == HIGHLIGHTED.replace("(Enum\u2039class\u203a)", "").replace("Color\u2039enum", "Color\u2039class").replace("RED\u2039enumMember=!", "RED\u2039property=").replace("RED\u2039enumMember!", "RED\u2039property")
+        # (columns are in UTF-16)
+        text = "emoji, x = '\U0001f600', 1\ny = '\U0001f600', x\n"
+        uri = client.open(os.path.join(project, "highlighted_emoji.coco"), text)
+        shown, _ = tokens(uri, text)
+        assert shown == "emoji\u2039variable=\u203a, x\u2039variable=\u203a = '\U0001f600', 1\ny\u2039variable=\u203a = '\U0001f600', x\u2039variable\u203a\n"
+    finally:
+        client.close()
+
+
+def test_semantic_tokens_in_tests():
+    """Every token is a name, operator, or keyword, and none of them overlap, in code that has everything in it."""
+    from coconut.lsp.semantic import TOKEN_TYPES, Highlighter
+    directory = os.path.join(os.path.dirname(os.path.abspath(__file__)), "src")
+    count = 0
+    for dirpath, _, names in os.walk(directory):
+        for name in names:
+            if name.endswith(".coco"):
+                text = Path(dirpath, name).read_text(encoding="utf-8")
+                lines = text.split("\n")
+                end = (0, 0)
+                for line, col, length, kind, _ in Highlighter(Analyzer(os.path.join(dirpath, name), text, workspace_roots=[directory]).resolver(), os.path.join(dirpath, name)).tokens():
+                    assert (line, col) >= end, (name, line, col)
+                    end = line, col + length
+                    text = lines[line][col:col + length]
+                    assert text.isidentifier() or TOKEN_TYPES[kind] == "operator", (name, line, col, text)
+                    count += 1
+    assert count > 50000
 
 
 UNFORMATTED = "def f( x ) = x+1\nclass A:\n\n    y=[1,2]\nprint(f(1) , A.y)\n"

@@ -44,6 +44,7 @@ from coconut.lsp.protocol import (
     stdio_connection,
 )
 from coconut.lsp.resolve import Cancelled, Files
+from coconut.lsp.semantic import TOKEN_MODIFIERS, TOKEN_TYPES, Highlighter, encode_tokens, merged_tokens, token_edits
 from coconut.lsp.sourcemap import CompiledDocument, LineDiff, word_at
 from coconut.lsp.symbols import WorkspaceIndex, document_symbols, flatten_symbols
 from coconut.lsp.overlay import Overlay
@@ -99,6 +100,9 @@ class Document(object):
         self.compiled_event = threading.Event()
         self.mypy_diagnostics = []
         self.mypy_source = None  # the text mypy_diagnostics were computed for
+        self.good_tokens = None  # the last text that compiled that semantic tokens were found for, and what they were
+        self.sent_tokens = ("", ())  # the id of the last semantic tokens that were sent, and what they were
+        self.has_other_tokens = False  # whether they'd be different if the text compiles
 
 
 class CoconutLanguageServer(object):
@@ -131,6 +135,8 @@ class CoconutLanguageServer(object):
         self.mypy_thread.daemon = True
         self.reported_no_mypy = set()  # the type checkers we've told the user aren't installed
         self.utf32 = False  # whether the client accepted UTF-32 (code point) positions
+        self.refreshes_tokens = False  # whether the client can be told to ask for semantic tokens again
+        self.token_cache = {}  # what's been found out about other files for semantic tokens
         self.initialized_event = threading.Event()
         self.handlers = {
             "initialize": self.on_initialize,
@@ -160,6 +166,8 @@ class CoconutLanguageServer(object):
             "textDocument/prepareRename": self.on_prepare_rename,
             "textDocument/rename": self.on_rename,
             "textDocument/codeAction": self.on_code_action,
+            "textDocument/semanticTokens/full": self.on_semantic_tokens,
+            "textDocument/semanticTokens/full/delta": self.on_semantic_tokens,
             "textDocument/formatting": self.on_formatting,
             "textDocument/rangeFormatting": self.on_range_formatting,
             "textDocument/rangesFormatting": self.on_ranges_formatting,
@@ -258,8 +266,10 @@ class CoconutLanguageServer(object):
                 roots.append(params["rootPath"])
         self.roots = [r for r in roots if r]
         self.update_settings(params.get("initializationOptions"))
-        encodings = ((params.get("capabilities") or {}).get("general") or {}).get("positionEncodings") or []
+        capabilities = params.get("capabilities") or {}
+        encodings = (capabilities.get("general") or {}).get("positionEncodings") or []
         self.utf32 = "utf-32" in encodings
+        self.refreshes_tokens = bool(((capabilities.get("workspace") or {}).get("semanticTokens") or {}).get("refreshSupport"))
         return {
             "capabilities": {
                 "positionEncoding": "utf-32" if self.utf32 else "utf-16",
@@ -277,6 +287,10 @@ class CoconutLanguageServer(object):
                 "workspaceSymbolProvider": True,
                 "renameProvider": {"prepareProvider": True},
                 "codeActionProvider": {"codeActionKinds": ["quickfix", "refactor.rewrite", "source.fixAll"]},
+                "semanticTokensProvider": {
+                    "legend": {"tokenTypes": list(TOKEN_TYPES), "tokenModifiers": list(TOKEN_MODIFIERS)},
+                    "full": {"delta": True},
+                },
                 "documentFormattingProvider": True,
                 "documentRangeFormattingProvider": {"rangesSupport": True},
                 "workspace": {"workspaceFolders": {"supported": True, "changeNotifications": True}},
@@ -480,6 +494,9 @@ class CoconutLanguageServer(object):
         if current:
             self.publish(doc)
             self.conn.notify("coconut/compiled", {"uri": doc.uri, "version": version, "success": result.get("compiled") is not None})
+            if doc.has_other_tokens and doc.good_version == version and self.refreshes_tokens:
+                doc.has_other_tokens = False
+                self.conn.request("workspace/semanticTokens/refresh")
         if jedi_available() and good_compiled is not None:
             try:
                 self.overlay.prepare(doc.path, text, self.roots)
@@ -802,6 +819,25 @@ class CoconutLanguageServer(object):
                 info["containerName"] = container
             results.append(info)
         return results
+
+    def on_semantic_tokens(self, params):
+        doc = self.get_doc(params)
+        analyzer = self.analyzer(doc, wait=False)
+        text = doc.text
+        highlighter = Highlighter(analyzer.resolver(), doc.path, self.token_cache)
+        tokens = found = highlighter.tokens()
+        if doc.good is not None and doc.good.source == text:
+            doc.good_tokens = text, found
+        elif doc.good_tokens is not None:
+            tokens = merged_tokens(doc.good_tokens[0], doc.good_tokens[1], text, found)
+        doc.has_other_tokens = tokens != found or highlighter.is_partial
+        data = encode_tokens(tokens, text, not self.utf32)
+        last_id, last_data = doc.sent_tokens
+        result_id = str(int(last_id or 0) + 1)
+        doc.sent_tokens = result_id, data
+        if last_id and params.get("previousResultId") == last_id:
+            return {"resultId": result_id, "edits": token_edits(last_data, data)}
+        return {"resultId": result_id, "data": data}
 
     def check_rename_safe(self, doc):
         """Raise an error if the document's current text hasn't compiled, after giving it a moment to if it's still compiling."""

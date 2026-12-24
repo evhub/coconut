@@ -575,6 +575,7 @@ class FileScopes(object):
         self.class_members = None  # (made by members)
         self.all_strings = []  # the strings in __all__
         self.custom_ops = set()
+        self.is_checking = False  # whether what's being gone through is a pattern that checks attributes rather than assigning to them
         if reader is None:
             reader = Reader(text)
         self.custom_ops = reader.custom_ops
@@ -872,7 +873,7 @@ class FileScopes(object):
             self.expr(value, scope)
             outer_suite = self.suite
             self.suite = Suite(outer_suite)
-            for binding in self.pattern(pattern_items, bind, scope):
+            for binding in self.checking_pattern(pattern_items, bind, scope):
                 binding.value = (value, scope)
             self.expr(guard, scope)
             if items[end + 1:]:
@@ -912,7 +913,7 @@ class FileScopes(object):
                     end = len(items)
                 outer_suite = self.suite
                 self.suite = Suite(outer_suite, group)
-                for binding in self.pattern(items[1:end], bind, scope, guard=True):
+                for binding in self.checking_pattern(items[1:end], bind, scope, guard=True):
                     binding.value = (value, scope)
                 guard_index = find_name(items[1:end], ("if",))
                 self.suite.narrowed.update(narrowing(value + [Token(NAME, "matches", 0, 0)] + items[1:end][:guard_index], scope))
@@ -1377,7 +1378,7 @@ class FileScopes(object):
                 pass
             else:
                 patterns = True
-                bound = self.pattern(before, scope, scope, kind=bind_kind, visible=visible)
+                bound = self.checking_pattern(before, scope, scope, kind=bind_kind, visible=visible)
             found += bound
             if default:
                 self.expr(default, earlier if patterns else outer)
@@ -1541,6 +1542,13 @@ class FileScopes(object):
             self.expr(guard_items, scope)
         return whole
 
+    def checking_pattern(self, *args, **kwargs):
+        """Go through a pattern that isn't what's on the left of an = (so that attributes in it are values to check for)."""
+        was_checking, self.is_checking = self.is_checking, True
+        found = self.pattern(*args, **kwargs)
+        self.is_checking = was_checking
+        return found
+
     def pattern_part(self, items, bind, scope, kind, visible):
         """Go through a pattern without any commas (outside of brackets)."""
         whole = []
@@ -1661,7 +1669,7 @@ class FileScopes(object):
                     base = items[i:end - 2]
                     binding = Binding(attribute.text, VARIABLE, attribute.line, attribute.col, scope, self.suite)
                     use = self.use(attribute, ATTR, scope, base)
-                    if len(base) == 1 and self.is_owner(base[0].text, scope):
+                    if len(base) == 1 and not self.is_checking and self.is_owner(base[0].text, scope):
                         use.kind = BIND
                         use.info = binding
                         self.assign_attribute(base, binding, scope)

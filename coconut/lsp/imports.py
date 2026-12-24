@@ -22,6 +22,7 @@ from coconut.root import *  # NOQA
 import ast
 import importlib
 import importlib.util
+import inspect
 import os
 import re
 import sys
@@ -333,41 +334,54 @@ WELL_KNOWN_NAMES = {
 
 _test_path_regex = re.compile(r"(?:^|[/\\])(?:tests?[/\\]|test_[^/\\]*\Z|[^/\\]*_test\.\w+\Z|conftest\.\w+\Z)")
 
-_standard_names = {}  # standard library module -> the names in it
+_standard_kinds = {}  # standard library module -> the names in it, with what they are
 
 
-def standard_names(module):
-    """The names in a module of the standard library, without running it if it hasn't already been imported here."""
-    if module not in _standard_names:
-        names = frozenset()
+def standard_kinds(module):
+    """The names in a module of the standard library, with what each one is (as the type of a semantic token), without running it if it
+    hasn't already been imported here."""
+    if module not in _standard_kinds:
+        kinds = {}
         try:
             loaded = sys.modules.get(module)
             spec = importlib.util.find_spec(module) if loaded is None else None
             if spec is not None and not (spec.origin or "").endswith(".py"):
                 loaded = importlib.import_module(module)  # (it's written in C)
             if loaded is not None:
-                names = frozenset(dir(loaded))
+                kinds = dict((name, value_kind(getattr(loaded, name, None))) for name in dir(loaded))
             elif spec is not None:
-                names = frozenset(names_in_python(read_text(spec.origin) or ""))
+                kinds = dict(names_in_python(read_text(spec.origin) or ""))
         except Exception:
             pass
-        _standard_names[module] = names
-    return _standard_names[module]
+        _standard_kinds[module] = kinds
+    return _standard_kinds[module]
+
+
+def value_kind(value):
+    """What something is, as the type of a semantic token."""
+    if inspect.isclass(value):
+        return "class"
+    if inspect.ismodule(value):
+        return "namespace"
+    return "function" if callable(value) and hasattr(value, "__name__") else "variable"
 
 
 def names_in_python(code):
-    """The names that some Python code defines at the top level."""
+    """The names that some Python code defines at the top level, as (name, kind)s."""
     todo = list(ast.parse(code).body)
     while todo:
         node = todo.pop()
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-            yield node.name
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            yield node.name, "function"
+            continue
+        if isinstance(node, ast.ClassDef):
+            yield node.name, "class"
             continue
         if isinstance(node, (ast.Import, ast.ImportFrom)):
             for alias in node.names:
-                yield alias.asname or alias.name.split(".")[0]
+                yield alias.asname or alias.name.split(".")[0], "namespace" if isinstance(node, ast.Import) else None
         elif isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store):
-            yield node.id
+            yield node.id, "variable"
         todo += ast.iter_child_nodes(node)
 
 
@@ -382,7 +396,7 @@ def standard_module(name, attributes):
         except Exception:
             is_module = False
         if not is_module:
-            return module if attribute in standard_names(module) else None
+            return module if attribute in standard_kinds(module) else None
         module += "." + attribute
     return module
 
