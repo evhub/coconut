@@ -428,6 +428,39 @@ class Analyzer(object):
         resolver.has_parameter = lambda external, name: bool(self.external_parameters(external, name))
         return resolver
 
+    def missing_cases(self, first=0, last=None):
+        """Find the cases that are missing from the match blocks and case defs with a line of their own (rather than of what's in their
+        cases) from first to last, as (title, lines, edits)s: the (first, last) lines of the block's own, and what adds the cases, as
+        (start line, start column, end line, end column, new text)s."""
+        from coconut.lsp.cases import CannotWrite, CaseFinder, CaseWriter, blocks, describe_cases
+        from coconut.lsp.imports import ImportFinder
+        resolver = self.resolver()
+        finder = CaseFinder(resolver, self.path)
+        source_lines = self.text.split("\n")
+        found = []
+        for block in blocks(self.files.statements(self.path)):
+            lines = block.header_lines()
+            if not any(start <= (last if last is not None else end) and first <= end for start, end in lines):
+                continue
+            missing = finder.missing_cases(block)
+            if not missing:
+                continue
+            writer = CaseWriter(finder, block, source_lines)
+            try:
+                patterns, code, line = writer.write(missing)
+            except CannotWrite:
+                continue
+            if line < len(source_lines):
+                edits = [(line, 0, line, 0, code)]
+            else:
+                col = len(source_lines[-1])
+                edits = [(line - 1, col, line - 1, col, "\n" + code.rstrip("\n"))]
+            if writer.imports:
+                adder = ImportFinder(resolver, self.path).adder()
+                edits = adder.add_all(writer.imports) + edits
+            found.append((describe_cases(block, patterns), lines, edits))
+        return found
+
     def imports_for(self, line, col, name):
         """Find what could be imported for a name that isn't defined, as (title, edits)s."""
         from coconut.lsp.imports import ImportFinder, attributes_after, describe_import

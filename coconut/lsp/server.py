@@ -276,7 +276,7 @@ class CoconutLanguageServer(object):
                 "documentSymbolProvider": True,
                 "workspaceSymbolProvider": True,
                 "renameProvider": {"prepareProvider": True},
-                "codeActionProvider": {"codeActionKinds": ["quickfix", "source.fixAll"]},
+                "codeActionProvider": {"codeActionKinds": ["quickfix", "refactor.rewrite", "source.fixAll"]},
                 "documentFormattingProvider": True,
                 "documentRangeFormattingProvider": {"rangesSupport": True},
                 "workspace": {"workspaceFolders": {"supported": True, "changeNotifications": True}},
@@ -860,6 +860,7 @@ class CoconutLanguageServer(object):
             if action is not None:
                 actions.append(action)
         diagnostics = context.get("diagnostics", [])
+        actions += self.missing_case_actions(doc, params, diagnostics, only)
         if only is not None and "quickfix" not in only:
             return actions
         actions += self.import_actions(doc, diagnostics)
@@ -905,6 +906,32 @@ class CoconutLanguageServer(object):
                         "diagnostics": [diag],
                         "edit": {"changes": {doc.uri: [{"range": make_range(line, end, line, end), "newText": "  # NOQA"}]}},
                     })
+        return actions
+
+    def missing_case_actions(self, doc, params, diagnostics, only=None):
+        """Actions that add the cases that are missing from what the request's range is on (which are quick fixes if a type checker
+        has said that they're missing)."""
+        is_wanted = dict((kind, only is None or any(kind == other or kind.startswith(other + ".") for other in only)) for kind in ("quickfix", "refactor.rewrite"))
+        if not any(is_wanted.values()) or "case" not in doc.text:
+            return []
+        first, last = params["range"]["start"]["line"], params["range"]["end"]["line"]
+        actions = []
+        try:
+            found = self.analyzer(doc, wait=False).missing_cases(first, last)
+        except Exception:
+            log("finding missing cases failed:", traceback.format_exc())
+            return []
+        for title, lines, edits in found:
+            reported = [
+                diag for diag in diagnostics
+                if missing_case_regex.search(diag.get("message", "")) and any(start <= diag["range"]["start"]["line"] <= end for start, end in lines)
+            ]
+            kind = "quickfix" if reported else "refactor.rewrite"
+            if is_wanted[kind]:
+                action = {"title": title, "kind": kind, "edit": {"changes": {doc.uri: to_text_edits(edits)}}}
+                if reported:
+                    action.update(diagnostics=reported, isPreferred=True)
+                actions.append(action)
         return actions
 
     def import_actions(self, doc, diagnostics):
@@ -1099,6 +1126,10 @@ def utf16_to_index(line, char):
 
 # what diagnostics about names that aren't defined say (Coconut's and pyflakes's, Pyright's, and MyPy's)
 undefined_name_regex = re.compile(r"undefined name '(\w+)'|^[\"'](\w+)[\"'] is not defined|^Name \"(\w+)\" is not defined", re.U)
+
+
+# what type checkers say (see typecheck_messages.py) when there are missing cases
+missing_case_regex = re.compile(r"\bnot every (?:union variant|case data variant|possible value) is handled\b")
 
 
 # a whole line of just a from __future__ import (and maybe a comment)

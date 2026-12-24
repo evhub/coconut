@@ -36,6 +36,7 @@ if sys.version_info < (3, 8):
 import importlib.machinery  # noqa: E402
 import importlib.util  # noqa: E402
 import queue  # noqa: E402
+from pathlib import Path  # noqa: E402
 
 from coconut.lsp import docs  # noqa: E402
 from coconut.lsp.cli import Engine  # noqa: E402
@@ -336,6 +337,248 @@ def text_edits(edits):
     return [{"range": rng(*edit[:4]), "newText": edit[4]} for edit in edits]
 
 
+SHAPES = """from dataclasses import dataclass
+from enum import Enum
+
+union Shape:
+    data Circle(radius: float)
+    data Rect(width: float, height: float)
+    data Poly(*points)
+
+match data Pair([a, b], int(c))
+
+union Tree[T]:
+    data Leaf(value: T)
+    data Node(left: Tree[T], right: Tree[T])
+    data Empty()
+
+class Color(Enum):
+    RED = 1
+    GREEN = 2
+
+type Token = Leaf[int] | Pair | None
+"""
+
+# (code after SHAPES, what each action is called, and what the cases that they add are, each going at the ¦ in the code)
+MISSING_CASES = (
+    # match statements, whose new cases are like the others
+    ("""def area(shape: Shape) -> float:
+    match shape:
+        case Circle(r):
+            return 3 * r
+        case Rect(0, _):
+            return 0
+¦    return 1
+""", "Add the missing cases Rect(width, height) and Poly(*points)", """        case Rect(width, height):
+            raise NotImplementedError
+        case Poly(*points):
+            raise NotImplementedError
+"""),
+    ("""def name(tree):
+    match tree:
+        case Leaf(_): return "leaf"
+
+        case Node(_, _): return "node"
+            # (with a comment)
+¦
+
+x = 1
+""", "Add the missing case Empty()", """
+        case Empty(): raise NotImplementedError
+"""),
+    # match expressions
+    ("""def name(tree: Tree[int]) = match tree:
+    case Leaf(0) = "zero"
+    case Node(Leaf(_), right) = "node"
+    case Empty() = "empty"
+¦""", "Add the missing cases Leaf(value), Node(Node(left, right), right2) and Node(Empty(), right)", """    case Leaf(value) = ...
+    case Node(Node(left, right), right2) = ...
+    case Node(Empty(), right) = ...
+"""),
+    # case defs
+    ("""case def scale:
+    type(shape: Shape, by: float) -> Shape
+    case(Circle(r), by) = Circle(r * by)
+    case(Rect(w, h), by) =
+        Rect(w * by, h * by)
+¦
+x = 1
+""", "Add the missing case(Poly(*points), by)", """    case(Poly(*points), by) =
+        ...
+"""),
+    ("""class Painter:
+    case def paint:
+        type(self, color: Color, shape: Shape?) -> None
+
+        case(self, Color.RED, Circle(r)):
+            print(r)
+
+        case(self, Color.GREEN, _):
+            pass
+¦""", "Add the missing case(self, Color.RED, Rect(width, height)), case(self, Color.RED, Poly(*points)) and case(self, Color.RED, None)", """
+        case(self, Color.RED, Rect(width, height)):
+            raise NotImplementedError
+
+        case(self, Color.RED, Poly(*points)):
+            raise NotImplementedError
+
+        case(self, Color.RED, None):
+            raise NotImplementedError
+"""),
+    # (without a type, only what the cases have in common says what it is)
+    ("""case def is_red:
+    case(Color.RED) = True
+¦""", "Add the missing case(Color.GREEN)", """    case(Color.GREEN) = ...
+"""),
+    # type aliases, and data types with patterns
+    ("""def describe(token: Token):
+    match token:
+        case Leaf(n): print(n)
+¦""", "Add the missing cases Pair(a, b, c) and None", """        case Pair(a, b, c): raise NotImplementedError
+        case None: raise NotImplementedError
+"""),
+    # several things at once, and a last case that's only there for type checkers
+    ("""from typing import Literal, assert_never
+
+def both(left: Literal["a", "b"], right: bool):
+    match left, right:
+        case 'a', True:
+            print(1)
+        case 'b', _:
+            print(2)
+¦        case unreachable:
+            assert_never(unreachable)
+""", "Add the missing case 'a', False", """        case 'a', False:
+            raise NotImplementedError
+"""),
+    # names that something else uses aren't bound
+    ("""def area(shape: Shape, width: int):
+    match shape:
+        case Circle(_) | Poly(*_):
+            pass
+¦    print(width)
+""", "Add the missing case Rect(width2, height)", """        case Rect(width2, height):
+            raise NotImplementedError
+"""),
+    # nothing is missing, or it can't be known
+    ("""def area(shape: Shape):
+    match shape:
+        case Circle(_) | Poly(*_):
+            pass
+        case Rect(_, _):
+            pass
+""", None, None),
+    ("""def area(shape: Shape):
+    match shape:
+        case Circle(_):
+            pass
+        case other if other:
+            pass
+        case _:
+            pass
+""", None, None),
+    ("""def area(shape):
+    match shape:
+        case Circle(_):
+            pass
+    else:
+        pass
+""", None, None),
+    ("""def area(shape: Shape):
+    if shape `isinstance` Circle:
+        return 1
+    match shape:
+        case Rect(_, _):
+            return 2
+        case Poly(_, *_) | Poly():
+            return 3
+""", None, None),
+    ("""def first(xs):
+    match xs:
+        case [x, *_]:
+            return x
+""", None, None),
+    ("""def first(value: Shape | list[int], unknown: Missing):
+    match value:
+        case Circle(_) | Poly(*_) | Rect(_, _) | list():
+            return value
+    match unknown:
+        case 1:
+            return value
+""", None, None),
+)
+
+
+@pytest.mark.parametrize("code,title,added", MISSING_CASES)
+def test_missing_cases(tmp_path, code, title, added):
+    path = str(tmp_path / "shapes.coco")
+    text = SHAPES + "\n" + code.replace("¦", "")
+    found = Analyzer(path, text, workspace_roots=[str(tmp_path)]).missing_cases()
+    if title is None:
+        assert found == []
+        return
+    (found_title, _, edits), = found
+    assert found_title == title
+    fixed = apply_edits(text, text_edits(edits))
+    assert fixed == SHAPES + "\n" + code.replace("¦", added)
+    # the result compiles, and nothing's missing from it
+    assert compile_coconut(fixed)["compiled"] is not None
+    assert Analyzer(path, fixed, workspace_roots=[str(tmp_path)]).missing_cases() == []
+
+
+def test_missing_case_actions(client, project):
+    write_files(Path(project), {
+        "geometry/__init__.coco": "", "geometry/shapes.coco": SHAPES, "geometry/colors.coco": "from geometry.shapes import Color as Colour\n",
+    })
+    text = """from geometry.shapes import Circle, Shape
+from geometry.colors import Colour
+import geometry.shapes as shapes
+
+def area(😀: Shape) -> float:
+    match 😀:
+        case Circle(r):
+            return 3 * r
+
+case def is_red:
+    type(color: Colour) -> bool
+    case(Colour.RED) = True
+
+def size(tree: shapes.Tree) = match tree:
+    case shapes.Leaf(_) = 1
+    case shapes.Node(l, r) = size(l) + size(r)""".replace("😀", "shape")
+    uri = client.open(os.path.join(project, "imported_shapes.coco"), text)
+
+    def actions(line, diagnostics=(), **context):
+        found = client.request("textDocument/codeAction", {
+            "textDocument": td(uri), "range": rng(line, 4, line, 4), "context": dict(context, diagnostics=list(diagnostics)),
+        })
+        return [action for action in found if action["title"].startswith("Add the missing")]
+
+    assert "refactor.rewrite" in client.init_result["capabilities"]["codeActionProvider"]["codeActionKinds"]
+    # (from the first line of the block or of one of its cases, but not from what's in them, and importing what isn't yet)
+    for line in (5, 6):
+        action, = actions(line)
+        assert action["title"] == "Add the missing cases Rect(width, height) and Poly(*points)" and action["kind"] == "refactor.rewrite"
+        assert apply_edits(text, action["edit"]["changes"][uri]) == text.replace("import Circle, Shape", "import Circle, Poly, Rect, Shape").replace("return 3 * r\n", """return 3 * r
+        case Rect(width, height):
+            raise NotImplementedError
+        case Poly(*points):
+            raise NotImplementedError
+""")
+    assert actions(4) == actions(7) == []
+    action, = actions(10)
+    assert apply_edits(text, action["edit"]["changes"][uri]) == text.replace("= True\n", "= True\n    case(Colour.GREEN) = ...\n")
+    # (at the end of a file, without a newline)
+    action, = actions(13)
+    assert apply_edits(text, action["edit"]["changes"][uri]) == text + "\n    case shapes.Empty() = ..."
+    # it's a quick fix if a type checker says that they're missing
+    diagnostic = {"range": rng(5, 4, 5, 9), "severity": 1, "source": "pyright", "message": "not every union variant is handled (unhandled: Poly | Rect)"}
+    action, = actions(5, [diagnostic])
+    assert action["kind"] == "quickfix" and action["diagnostics"] == [diagnostic]
+    assert actions(5, only=["source.organizeImports"]) == actions(5, only=["quickfix"]) == []
+    assert len(actions(5, only=["refactor"])) == len(actions(5, [diagnostic], only=["quickfix"])) == 1
+
+
 IMPORTABLE = {
     "app/__init__.coco": "",
     "app/models/__init__.coco": "from app.models.users import User\n",
@@ -378,6 +621,32 @@ def import_code(edits):
     """What a single edit that adds an import to a file without any adds."""
     (_, _, _, _, code), = edits
     return code.strip()
+
+
+def test_missing_cases_command(tmp_path, monkeypatch, capsys):
+    monkeypatch.chdir(tmp_path)
+    write_files(tmp_path, {"shapes.coco": SHAPES, "area.coco": """from shapes import *
+
+def area(shape: Shape) -> float:
+    match shape:
+        case Circle(r):
+            return 3 * r
+        case Poly(*_):
+            return 0
+"""})
+    code = "        case Rect(width, height):\n            raise NotImplementedError\n"
+    expected = "area.coco:4:5: missing case Rect(width, height) (to add before line 9)\n" + code
+    from coconut.lsp.cli import main
+    from coconut.lsp.mcp import McpServer
+    assert main(["missing-cases", "."]) == 0
+    assert capsys.readouterr().out == os.path.join(".", expected)
+    assert main(["missing-cases", "area.coco", "--json"]) == 0
+    assert json.loads(capsys.readouterr().out) == [
+        {"file": "area.coco", "line": 4, "column": 5, "message": "missing case Rect(width, height)", "edits": [{"line": 9, "column": 1, "text": code}]},
+    ]
+    server = McpServer()
+    assert server.call_tool("coconut_missing_cases", {"path": str(tmp_path)}) == {"content": [{"type": "text", "text": expected}], "isError": False}
+    assert "shapes.coco: " not in server.call_tool("coconut_missing_cases", {"path": str(tmp_path / "shapes.coco")})["content"][0]["text"]
 
 
 def test_find_imports(tmp_path):
@@ -2188,7 +2457,7 @@ def tool(mcp, name, **args):
 def test_mcp_tools_list(mcp):
     names = [t["name"] for t in mcp("tools/list")["result"]["tools"]]
     assert names == ["coconut_check", "coconut_compile", "coconut_format", "coconut_docs", "coconut_hover",
-                     "coconut_definition", "coconut_references", "coconut_symbols"]
+                     "coconut_definition", "coconut_references", "coconut_symbols", "coconut_missing_cases"]
 
 
 def test_mcp_format(mcp, tmp_path):

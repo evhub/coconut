@@ -131,6 +131,18 @@ TOOLS = [
         "inputSchema": {"type": "object", "properties": {"path": POSITION_PROPS["path"]}, "required": ["path"], "additionalProperties": False},
         "annotations": {"readOnlyHint": True, "openWorldHint": False},
     },
+    {
+        "name": "coconut_missing_cases",
+        "description": (
+            "Find the match blocks and case defs in a Coconut file or directory that don't handle everything that they could be given "
+            "(such as every variant of a union, member of an enum, or None), with the code of the cases to add to each. Compiling "
+            "doesn't check this. Use it e.g. after adding a variant to a union, to find everywhere that needs a case for it."
+        ),
+        "inputSchema": {"type": "object", "properties": {
+            "path": {"type": "string", "description": "Path to a Coconut file or directory"},
+        }, "required": ["path"], "additionalProperties": False},
+        "annotations": {"readOnlyHint": True, "openWorldHint": False},
+    },
 ]
 
 
@@ -385,6 +397,12 @@ class McpServer(object):
                 n=sym["name"], p=(" (in " + container + ")") if container else "",
             ))
         return "\n".join(out) or "(no symbols)"
+
+    def tool_missing_cases(self, args):
+        from coconut.lsp.cli import find_missing_cases, format_missing_cases
+        path, _ = self._source({"path": args.get("path")})
+        found = [format_missing_cases(result, _display_path(result["file"])) for result in find_missing_cases(self.engine(), [path])]
+        return "".join(found) or "(no missing cases found)"
 
 
 def serve_mcp():
