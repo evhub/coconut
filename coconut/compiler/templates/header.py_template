@@ -335,7 +335,7 @@ class _coconut{object}:{COMMENT.EVERYTHING_HERE_MUST_BE_COPIED_TO_STUB_FILE}
     def data_fields_repr(self):
         """The __repr__ of a data type, which gets its fields without going through its __len__ and __iter__ (which namedtuple's goes through on PyPy 2)."""
         return self.__class__.__name__ + "(" + ", ".join(_coconut.map("%s=%r".__mod__, _coconut.zip(self._fields, _coconut.tuple.__iter__(self)))) + ")"
-    @staticmethod
+{def_with_cause}{def_imatmul}    @staticmethod
     def with_single_constraint(type_var, constraint):
         """Get the given type variable with the given type as its only constraint, which typing.TypeVar doesn't allow (but type parameters do)."""
         if not _coconut.hasattr(type_var, "__constraints__"):{COMMENT.as_for_the_mock_of_typing_TypeVar_for_when_there_is_no_typing}
@@ -1512,7 +1512,7 @@ def _coconut_raise(exc=None, from_exc=None):
     if exc is None:
         raise
     if from_exc is not None:
-        exc.__cause__ = from_exc
+        {raise_exc_from_exc}
     raise exc
 def _coconut_bool_and(a, b):
     """Boolean and operator (and). Equivalent to (a, b) => a and b."""

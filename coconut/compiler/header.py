@@ -940,6 +940,38 @@ def _coconut_matmul(a, b, **kwargs):
     raise _coconut.TypeError("unsupported operand type(s) for @: " + _coconut.repr(_coconut_type(a)) + " and " + _coconut.repr(_coconut_type(b)))
             ''',
         ),
+        raise_exc_from_exc="raise exc from from_exc" if target.startswith("3") else "raise _coconut.with_cause(exc, from_exc)",
+        # (what raise exc from cause compiles to for targets that include Python 2; see Compiler.complex_raise_stmt_handle)
+        def_with_cause="" if target.startswith("3") else prepare(
+            '''
+@staticmethod
+def with_cause(exc, cause):
+    """Get the exception that raise exc from cause raises."""
+    if _coconut.isinstance(exc, _coconut_type):
+        exc = exc()
+    if _coconut.isinstance(cause, _coconut_type):
+        cause = cause()
+    if cause is not None and not _coconut.isinstance(cause, _coconut.BaseException):
+        raise _coconut.TypeError("exception causes must derive from BaseException")
+    if _coconut.isinstance(exc, _coconut.BaseException):
+        exc.__cause__ = cause
+    return exc
+            ''',
+            indent=1,
+            newline=True,
+        ),
+        # (what a @= b compiles to below 3.5; see Compiler.augassign_stmt_handle)
+        def_imatmul="" if target_info >= (3, 5) else pycondition(
+            (3, 5),
+            if_ge="imatmul = operator.imatmul",
+            if_lt='''
+@staticmethod
+def imatmul(a, b):
+    return _coconut_matmul(a, b, in_place=True)
+            ''',
+            indent=1,
+            newline=True,
+        ),
         def_total_and_comparisons=pycondition(
             (3, 10),
             if_lt='''

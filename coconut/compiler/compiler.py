@@ -38,6 +38,7 @@ import __future__
 import warnings
 from contextlib import contextmanager
 from functools import update_wrapper
+from itertools import chain, groupby
 from collections import OrderedDict, defaultdict
 from threading import Lock
 from copy import copy
@@ -1683,6 +1684,7 @@ class Compiler(Grammar, CompilerSettings):
         # handle all atom + trailers constructs with item_handle
         cls.trailer_atom <<= attach(cls.trailer_atom_ref, cls.method("item_handle"))
         cls.no_partial_trailer_atom <<= attach(cls.no_partial_trailer_atom_ref, cls.method("item_handle"))
+        cls.empty_del_item <<= attach(cls.empty_del_item_ref, cls.method("empty_del_item_handle"))
         cls.simple_assign <<= attach(cls.simple_assign_ref, cls.method("simple_assign_handle"))
         cls.expr_simple_assign <<= attach(cls.expr_simple_assign_ref, cls.method("simple_assign_handle"))
         cls.unsafe_simple_assign <<= attach(cls.unsafe_simple_assign_ref, cls.method("simple_assign_handle"))
@@ -1823,6 +1825,8 @@ class Compiler(Grammar, CompilerSettings):
         cls.simple_assert_stmt <<= attach(cls.simple_assert_stmt_ref, cls.method("simple_assert_stmt_handle"))
         cls.namedexpr <<= attach(cls.namedexpr_ref, cls.method("namedexpr_check"))
         cls.new_namedexpr <<= attach(cls.new_namedexpr_ref, cls.method("new_namedexpr_check"))
+        cls.dotted_refname <<= attach(cls.dotted_refname_ref, cls.method("dotted_refname_handle"))
+        cls.must_be_dotted_name <<= attach(cls.must_be_dotted_name_ref, cls.method("dotted_refname_handle"))
         cls.match_dotted_name_const <<= attach(cls.match_dotted_name_const_ref, cls.method("match_dotted_name_const_handle"))
         cls.except_types <<= attach(cls.except_types_ref, cls.method("except_types_handle"))
         cls.except_guard_clause <<= attach(cls.except_guard_clause_ref, cls.method("except_guard_clause_handle"))
@@ -2331,12 +2335,20 @@ class Compiler(Grammar, CompilerSettings):
                 kind = "f-string"
                 kept = marker.group()
                 text = "{" + "}{".join(exprs) + "}"
+            # (what an await compiles to on some targets; see await_expr_handle)
+            elif ref == "yield from" and self.target_info in ((3, 3), (3, 4)):
+                kind = "passthrough"
+                kept = ""
+                text = "await"
             elif reftype == "passthrough":
                 kind = "f-string" if self.format_arg_regex.search(code[:marker.start()]) else "passthrough"
                 if only_f_strs and kind != "f-string":
                     continue
                 kept = ""
                 text = ref[0] if isinstance(ref, tuple) else ref
+                if only_f_strs:
+                    # (before post-processing, which shows what an await compiles to instead)
+                    text = self.passthrough_exprs.get(index, text)
             else:
                 continue
             text, hidden_in_text = self.unhide_code(text, only_f_strs)
@@ -2355,7 +2367,7 @@ class Compiler(Grammar, CompilerSettings):
     def with_f_str_exprs(self, code):
         """Put back the expressions of any f-strings in the given compiled code, so that it can be checked for what only means
         the same thing in some places (such as yield, await, and :=, which are part of the function that they're in)."""
-        if not self.f_str_exprs and not self.passthrough_exprs:
+        if not self.f_str_exprs and not self.passthrough_exprs and self.target_info not in ((3, 3), (3, 4)):
             return code
         return self.unhide_code(code, only_f_strs=True)[0]
 
@@ -4958,8 +4970,22 @@ class Compiler(Grammar, CompilerSettings):
     #  targets below 3.12), but anything other than a string marker after a strwrapper is an error)
     str_or_comment_marker_regex = lazy_compile_regex(r"#([0-9]+)" + unwrapper + "|" + strwrapper + r"([0-9]*)(" + unwrapper + ")?")
 
-    def str_repl(self, inputstring, reformatting=False, ignore_errors=False, **kwargs):
-        """Add back strings and comments."""
+    unicode_escape_regex = lazy_compile_regex(r"\\[uU]")
+    raw_prefix_regex = lazy_compile_regex(r"(?<!\w)[rR]\Z")
+    escape_seq_regex = lazy_compile_regex(r"\\(.|\n)")
+
+    def escape_raw_str(self, text, strchar):
+        """Get the text of an ordinary string equivalent to a raw string with the given text, for raw strings with \\u in them, which
+        is still an escape sequence in raw unicode strings on Python 2."""
+        def escape(match):
+            char = match.group(1)
+            if char == "\n" and len(strchar) == 1:
+                return "\\\\\\n\\\n"
+            return "\\\\" + ("\\" if char in "\\'\"" else "") + char
+        return self.escape_seq_regex.sub(escape, text)
+
+    def str_repl(self, inputstring, reformatting=False, ignore_errors=False, show_passthroughs=False, **kwargs):
+        """Add back strings and comments (strings as they were written if show_passthroughs)."""
         out = []
         loc = 0
         while True:
@@ -4983,6 +5009,15 @@ class Compiler(Grammar, CompilerSettings):
                     out += ["#", ref]
                 elif string and end:
                     text, strchar = self.get_str_ref(string)
+                    if (
+                        out
+                        and not self.target.startswith("3")
+                        and not show_passthroughs
+                        and self.unicode_escape_regex.search(text)
+                        and self.raw_prefix_regex.search(out[-1])
+                    ):
+                        out[-1] = out[-1][:-1]
+                        text = self.escape_raw_str(text, strchar)
                     out += [strchar, text, strchar]
                 else:
                     loc = marker.end(2)
@@ -6119,6 +6154,8 @@ else:
         if func_name is not None:
             # raises DeferredSyntaxErrors which shouldn't be complained
             pos_only_args, req_args, default_args, star_arg, kwd_only_args, dubstar_arg = split_args_list(func_arg_tokens, loc, check_star_sep=True)
+            if self.target_info < (3, 7) and len(func_arg_tokens) > 255:
+                raise self.make_too_many_args_err("parameters", original, loc)
             backport_params = bool(pos_only_args) and self.target_info < (3, 8) or bool(kwd_only_args) and self.target_info < (3,)
         else:
             backport_params = False
@@ -6925,6 +6962,8 @@ if TYPE_CHECKING:
             out += [bef_ind, line, aft_ind]
         return "".join(out)
 
+    del_regex = lazy_compile_regex(r"\bdel\b")
+
     def deferred_funcdef_proc(self, func_id, **kwargs):
         """Get the code of the deferred function definition with the given reference. The keyword arguments are those of deferred_code_proc."""
         original, loc, decorators, funcdef, is_async, in_method, is_stmt_lambda, annotation_scope, func_scope, ignore_override = self.get_ref("func", func_id)
@@ -6958,6 +6997,17 @@ if TYPE_CHECKING:
         # (the code of where statements is only hidden so that it doesn't get processed again, but proc_funcdef needs
         #  to see all of the function's code)
         func_code = self.base_passthrough_repl(func_code, wrap_char=early_passthrough_wrapper)
+
+        if not self.target.startswith("3") and self.del_regex.search(func_code):
+            deleted_var = Renamer(self, None).get_deleted_closure_var(func_code)
+            if deleted_var is not None:
+                raise self.make_err(
+                    CoconutTargetError,
+                    "found Python-3-only del of variable '" + deleted_var + "' that a nested scope uses",
+                    original,
+                    loc,
+                    target="3",
+                )
 
         try:
             func_code = self.proc_funcdef(original, loc, decorators, func_code, is_async, in_method, is_stmt_lambda, annotation_scope, func_scope, ignore_override)
@@ -7474,19 +7524,21 @@ if TYPE_CHECKING:
             lambda_loc, message = blocks[kwd_names[0]]
             raise CoconutDeferredSyntaxError(message, lambda_loc, r"[^\x0c]*?=>")
 
+    def make_too_many_args_err(self, kind, original, loc):
+        """Make the error for more than the 255 arguments or parameters that Python allowed before Python 3.7."""
+        return self.make_err(CoconutTargetError, "found Python 3.7 use of more than 255 " + kind, original, loc, target="37")
+
     def split_function_call(self, original, loc, tokens, keep_order=False):
         """Split into positional arguments and keyword arguments.
 
-        With keep_order, keyword arguments after double star unpacking stay after it (in dubstar_args) when the target
-        supports that (3.5+), since moving them would change the order they're evaluated in and the order of the **kwargs
-        the function gets (PEP 468)."""
+        With keep_order, keyword arguments after double star unpacking stay after it (in dubstar_args), since moving them
+        would change the order they're evaluated in and the order of the **kwargs the function gets (PEP 468)."""
         pos_args = []
         star_args = []
         kwd_args = []
         dubstar_args = []
-        keep_kwd_order = keep_order and self.target_info >= (3, 5)
         for arg in tokens:
-            kwd_dest = dubstar_args if keep_kwd_order and dubstar_args else kwd_args
+            kwd_dest = dubstar_args if keep_order and dubstar_args else kwd_args
             argstr = "".join(arg)
             if len(arg) == 1:
                 if kwd_args or dubstar_args:
@@ -7537,12 +7589,25 @@ if TYPE_CHECKING:
             else:
                 raise CoconutInternalException("invalid function call argument", arg)
 
+        if not self.target.startswith("3") and any(arg.startswith("exec=") for arg in kwd_args + dubstar_args):
+            raise self.make_exec_err("keyword argument named", original, loc)
+        # (a call could only have 255 arguments before Python 3.7)
+        if self.target_info < (3, 7) and len(tokens) > 255:
+            if pos_args:
+                star_args.insert(0, "*(" + ", ".join(pos_args) + ",)")
+                pos_args = []
+            if len(star_args) + len(kwd_args) + len(dubstar_args) > 255:
+                raise self.make_too_many_args_err("arguments", original, loc)
         # universalize multiple unpackings
         if self.target_info < (3, 5):
             if len(star_args) > 1:
                 star_args = ["*_coconut.itertools.chain(" + ", ".join(arg.lstrip("*") for arg in star_args) + ")"]
             if len(dubstar_args) > 1:
-                dubstar_args = ["**_coconut_dict_merge(" + ", ".join(arg.lstrip("*") for arg in dubstar_args) + ", for_func=True)"]
+                dicts = [
+                    ", ".join(arg.lstrip("*") for arg in args) if are_dicts else "_coconut.dict(" + ", ".join(args) + ")"
+                    for are_dicts, args in groupby(dubstar_args, key=lambda arg: arg.startswith("**"))
+                ]
+                dubstar_args = ["**_coconut_dict_merge(" + ", ".join(dicts) + ", for_func=True)"]
 
         return pos_args, star_args, kwd_args, dubstar_args
 
@@ -8220,7 +8285,7 @@ if TYPE_CHECKING:
                             loc,
                         )
                     # (applied to what's piped in directly, e.g. (x).a[0].b(y), rather than by making a function and calling it)
-                    return implicit_partial_apply("(" + subexpr + ")", split_item)
+                    return implicit_partial_apply("(" + subexpr + ")", split_item, get_attr=self.get_attr_code)
                 elif name == "right op partial":
                     if stars:
                         raise CoconutDeferredSyntaxError("cannot star pipe into operator partial", loc)
@@ -8263,6 +8328,11 @@ if TYPE_CHECKING:
             else:
                 raise CoconutInternalException("invalid pipe operator direction", direction)
 
+    def empty_del_item_handle(self, tokens):
+        """Universalize del (), which wasn't allowed before Python 3.8."""
+        empty_tuple, = tokens
+        return empty_tuple if self.target_info >= (3, 8) else "[]"
+
     def simple_assign_handle(self, original, loc, tokens):
         """Process assignment targets, checking for mutation in --pure mode."""
         for trailer in tokens[1:]:
@@ -8294,6 +8364,8 @@ if TYPE_CHECKING:
                 )
                 if err is not None:
                     return err
+        if tokens[-1] == ".exec" and not self.target.startswith("3"):
+            raise self.make_exec_err("assignment to an attribute named", original, loc)
         return self.item_handle(original, loc, tokens)
 
     def param_default_handle(self, original, loc, tokens):
@@ -8757,6 +8829,18 @@ if TYPE_CHECKING:
             noqa_able=True,
         )
 
+    def get_attr_code(self, obj, attr):
+        """Get the code that gets the given attribute of the given object."""
+        # (exec is a keyword on Python 2)
+        if attr == "exec" and not self.target.startswith("3"):
+            return "_coconut.getattr(" + obj + ', "exec")'
+        return obj + "." + attr
+
+    def make_exec_err(self, kind, original, loc):
+        """Make the error for a use of 'exec' as a name that Python 2, where it's a keyword, doesn't allow."""
+        exec_loc, endpoint = self.find_span(original, loc, r"\bexec\b")
+        return self.make_err(CoconutTargetError, "found Python-3-only " + kind + " 'exec'", original, exec_loc, target="3", endpoint=endpoint)
+
     def item_handle(self, original, loc, tokens):
         """Process trailers."""
         # (subscripted dotted names in type annotations, as in 'typing.Optional[int]', are checked for the forms of typing
@@ -8780,7 +8864,10 @@ if TYPE_CHECKING:
                     and self.target_info < (3, 10)
                 ):
                     self.check_type_union_call(original, loc, out, trailer, tokens[:i])
-                out += trailer
+                if trailer == ".exec":
+                    out = self.get_attr_code(out, "exec")
+                else:
+                    out += trailer
             elif len(trailer) == 1:
                 if trailer[0].startswith("type:"):
                     self.check_empty_tuple_types(original, loc, [out])
@@ -9067,12 +9154,18 @@ while True:
                 ichain_var + " = " + name + "\n"
                 + name + " = _coconut_flatten(" + make_lazy_list(loc, [ichain_var, "(" + item + ")"], self.with_f_str_exprs) + ")"
             )
+        elif op == "@=" and self.target_info < (3, 5):
+            setup, target = self.split_augassign_target(loc, name)
+            return setup + target + " = _coconut.imatmul(" + target + ", (" + item + "))"
         else:
+            # (an unparenthesized tuple with starred items in it is only allowed here since Python 3.9)
+            if "*" in item and self.target_info < (3, 9) and any(part.lstrip().startswith("*") for part in split_at_top_level(item, ",")[0]):
+                item = "(" + item + ")"
             return name + " " + op + " " + item
 
-    def none_coalesce_augassign_code(self, loc, name, item):
-        """Compile name ??= item, which only evaluates item and assigns it if name is None
-        (evaluating name's object, and its index if it's subscripted, only once)."""
+    def split_augassign_target(self, loc, name):
+        """Split the target of an augmented assignment such that it can be used more than once while only evaluating its object,
+        and its index if it's subscripted, once. Returns (code to put before it, what to use instead of it)."""
         setup = []
         target = name
         if not plain_name_regex.match(name):
@@ -9092,11 +9185,13 @@ while True:
                                 obj, index = name[:i], name[i + 1:-1]
                                 if plain_name_regex.match(index) or self.simple_index_regex.match(index):
                                     trailer = "[" + index + "]"
+                                # (a slice or starred index can't be put in a variable)
                                 elif not has_top_level_char(index, ":*"):
-                                    # (not a slice or starred index, so it can be put in a variable)
                                     index_var = self.get_temp_var("none_coalesce_index", loc)
                                     setup.append(index_var + " = " + index)
                                     trailer = "[" + index_var + "]"
+                                else:
+                                    trailer = "[" + index + "]"
                             break
             if trailer is not None:
                 if plain_name_regex.match(obj):
@@ -9105,7 +9200,12 @@ while True:
                     obj_var = self.get_temp_var("none_coalesce_obj", loc)
                     setup.insert(0, obj_var + " = " + obj)
                     target = obj_var + trailer
-        return "".join(line + "\n" for line in setup) + handle_indentation("""
+        return "".join(line + "\n" for line in setup), target
+
+    def none_coalesce_augassign_code(self, loc, name, item):
+        """Compile name ??= item, which only evaluates item and assigns it if name is None."""
+        setup, target = self.split_augassign_target(loc, name)
+        return setup + handle_indentation("""
 if {target} is None:
     {target} = {item}
         """).format(target=target, item=item)
@@ -10362,6 +10462,8 @@ if not TYPE_CHECKING:
 
             if argname.startswith("_"):
                 raise CoconutDeferredSyntaxError("data fields cannot start with an underscore", loc, arg_span_regex(r"\*?", argname))
+            if argname == "exec" and not self.target.startswith("3"):
+                raise self.make_exec_err("data field named", original, loc)
             if argname in base_args:
                 # (pointing at the second one)
                 span_regex = arg_span_regex(r"\*?", argname)
@@ -12141,6 +12243,8 @@ else:
             return ""
 
         imports = list(imports)
+        if not self.target.startswith("3") and any("exec" in imp.split(".") for imp in chain([imp_from or ""], (imp[0] for imp in imports))):
+            raise self.make_exec_err("import of a module or name named", original, loc)
         imported_names, star_import = get_imported_names(imports)
         self.star_import = self.star_import or star_import
         if star_import:
@@ -12249,23 +12353,13 @@ if TYPE_CHECKING:
             ),
         )
 
-    def complex_raise_stmt_handle(self, loc, tokens):
+    def complex_raise_stmt_handle(self, tokens):
         """Process Python 3 raise from statement."""
         raise_expr, from_expr = tokens
         if self.target.startswith("3"):
             return "raise " + raise_expr + " from " + from_expr
         else:
-            return handle_indentation(
-                '''
-{raise_from_var} = {raise_expr}
-{raise_from_var}.__cause__ = {from_expr}
-raise {raise_from_var}
-                ''',
-            ).format(
-                raise_from_var=self.get_temp_var("raise_from", loc),
-                raise_expr=raise_expr,
-                from_expr=from_expr,
-            )
+            return "raise _coconut.with_cause(" + raise_expr + ", " + from_expr + ")"
 
     # a star that starts one of the items of an assignment target
     starred_target_regex = lazy_compile_regex(r"(?:\A|[,(\[])\s*\*")
@@ -12347,7 +12441,21 @@ raise {raise_from_var}
     def check_await_in_comp(self, original, loc, elem, comp):
         """Check for an await in the scope of the comprehension with the given (compiled) element and clauses (Python 3.6).
         Returns an error to return if there is one, otherwise None."""
-        if self.target_info == (3, 5) and get_comp_async_kind(self.with_f_str_exprs(elem + " " + comp)) == "own":
+        if self.target_info >= (3, 6) or not self.target:
+            return None
+        # (see await_expr_handle)
+        code = self.with_f_str_exprs(elem + " " + comp).replace("yield _coconut.asyncio_From", "await")
+        async_kind = get_comp_async_kind(code)
+        if async_kind is None:
+            return None
+        before_comp = original[:loc].rstrip()
+        # (Python 2 runs list comprehensions in the scope that they're in, so an await in those works, but not in others around them)
+        if not self.target.startswith("3"):
+            is_allowed = before_comp.endswith("[")
+        else:
+            is_allowed = async_kind == "nested"
+        # (lazy lists can't have an await in them on any target, which is an error of its own)
+        if not is_allowed and not before_comp.endswith(("(|", "\u2987")):
             return self.raise_or_wrap_error(
                 CoconutTargetError,
                 "found Python 3.6 await in a comprehension",
@@ -15627,6 +15735,9 @@ if TYPE_CHECKING:
         typedef = self.place_protocols(typedef, evaluated=evaluated)
 
         if self.target_info >= (3, 6) and not is_where_var:
+            # (the value has to be in parentheses if it's an unparenthesized tuple or yield before Python 3.8)
+            if value is not None and self.target_info < (3, 8) and (has_top_level_char(value, ",") or self.yield_start_regex.match(value)):
+                value = "(" + value + ")"
             out = name + ": " + self.wrap_typedef(typedef, for_py_typedef=True, evaluated=evaluated) + ("" if value is None else " = " + value)
         else:
             if name.startswith("(") and name.endswith(")"):
@@ -17330,7 +17441,8 @@ async with {iter_item} as {temp_var}:
                     endpoint=strings_match.end() if strings_match else None,
                     noqa_able=True,
                 )
-            has_f_str = any(s.startswith("f") for s in tokens)
+            # (or t-strings, on targets that have them)
+            has_f_str = any(s.startswith(("f", "t")) for s in tokens)
             # (before Python 3.9, what's in any of several f-strings is on the line that the first one is on)
             if any(s.endswith(")") for s in tokens) or has_f_str and self.target_info < (3, 9):  # has .format() calls
                 # parens are necessary for string_atom_handle
@@ -20267,6 +20379,12 @@ else:
             endpoint=loc + 1,
         )
 
+    def dotted_refname_handle(self, original, loc, tokens):
+        """Process a dotted name somewhere that has to be one, such as in a pattern or decorator."""
+        if "exec" in tokens[2:] and not self.target.startswith("3"):
+            raise self.make_exec_err("dotted name with an attribute named", original, loc)
+        return "".join(tokens)
+
     def match_dotted_name_const_handle(self, loc, tokens):
         """Keep track of where the dotted names in patterns are, for match_dotted_name_const_check."""
         name, = tokens
@@ -20535,16 +20653,30 @@ else:
     def finally_clause_check(self, original, loc, tokens):
         """Check for return, break, and continue statements that exit finally blocks (PEP 765)."""
         code = "".join(tokens)
+
+        def find_exiting_stmt(exiting_stmt):
+            """Get the start and end of the given statement's keyword, which is the first one in the block, unless there's a
+            function or class before it, which could have its own, or else of the 'finally'."""
+            stmt_match = compile_regex(r"\b" + exiting_stmt + r"\b").search(original, loc)
+            if stmt_match is not None and not compile_regex(r"\b(?:def|class)\b").search(original, loc, stmt_match.start()):
+                return stmt_match.span()
+            else:
+                return loc, loc + len("finally") if original.startswith("finally", loc) else None
+
+        if self.target_info < (3, 8) and "continue" in code and self.finally_exiting_stmt(code, (ast.Continue,)) is not None:
+            stmt_loc, stmt_endpoint = find_exiting_stmt("continue")
+            return self.raise_or_wrap_error(
+                CoconutTargetError,
+                "found Python 3.8 'continue' in a 'finally' block",
+                original,
+                stmt_loc,
+                target="38",
+                endpoint=stmt_endpoint,
+            )
         exiting_stmt = self.finally_exiting_stmt(code)
         # (a NOQA comment on the 'finally' line or on the statement's line suppresses it)
         if exiting_stmt is not None and not self.has_noqa_comment(original, loc):
-            # (pointing at the statement's keyword, which is the first one in the block, unless there's a function
-            #  or class before it, which could have its own, or else at the 'finally')
-            stmt_match = compile_regex(r"\b" + exiting_stmt + r"\b").search(original, loc)
-            if stmt_match is not None and not compile_regex(r"\b(?:def|class)\b").search(original, loc, stmt_match.start()):
-                stmt_loc, stmt_endpoint = stmt_match.start(), stmt_match.end()
-            else:
-                stmt_loc, stmt_endpoint = loc, loc + len("finally") if original.startswith("finally", loc) else None
+            stmt_loc, stmt_endpoint = find_exiting_stmt(exiting_stmt)
             self.strict_err_or_warn(
                 "'{stmt}' in a 'finally' block swallows any exception being raised{and_return} (Python 3.14 warns about this, per PEP 765); move it out of the 'finally' block".format(
                     stmt=exiting_stmt,
@@ -20557,8 +20689,8 @@ else:
             )
         return code
 
-    def finally_exiting_stmt(self, finally_code):
-        """Find a return, break, or continue statement that would exit the given compiled finally clause, if any."""
+    def finally_exiting_stmt(self, finally_code, stmts=(ast.Return, ast.Break, ast.Continue)):
+        """Find a statement of the given kinds that would exit the given compiled finally clause, if any."""
         try:
             py_code = self.reformat(finally_code, ignore_errors=True)
             finally_body = ast.parse("try:\n    pass\n" + py_code).body[0].finalbody
@@ -20570,10 +20702,8 @@ else:
         def find(node, in_loop):
             if isinstance(node, self.new_scope_ast_nodes):
                 return None
-            if isinstance(node, ast.Return):
-                return "return"
-            if not in_loop and isinstance(node, (ast.Break, ast.Continue)):
-                return "break" if isinstance(node, ast.Break) else "continue"
+            if isinstance(node, stmts) and not (in_loop and isinstance(node, (ast.Break, ast.Continue))):
+                return node.__class__.__name__.lower()
             # (a break or continue in a loop's else clause exits the enclosing loop)
             if isinstance(node, self.loop_ast_nodes):
                 for child in node.body:

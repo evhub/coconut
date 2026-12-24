@@ -240,6 +240,7 @@ class NameUse(object):
         #    other_tok is that last part)
         # - "definition": the name of a function or class in its definition (where other_tok is what that starts with, after
         #    any decorators), unless only type checkers see it
+        # - "deleted": a name that a del deletes
         # - "string": a name in a string that Coconut made
         # - "annotation": a name in an annotation
         self.kind = kind
@@ -332,6 +333,26 @@ class Renamer(object):
             if closed_over and scope.kind == "comprehension" and scope.parent.kind == "root":
                 names.add(use.name)
         return names
+
+    def get_deleted_closure_var(self, funcdef):
+        """Get the first name that a function in the given compiled code deletes even though a scope inside of that function uses
+        it (which wasn't allowed before Python 3.2), or None if there isn't one."""
+        self.go_through(funcdef, Scope("root"))
+        for deleted in self.uses:
+            if deleted.kind != "deleted" or deleted.scope.kind != "function" or deleted.name in deleted.scope.declared:
+                continue
+            for use in self.uses:
+                in_closure = False
+                scope = use.scope
+                while use.name == deleted.name and scope is not None and scope is not deleted.scope:
+                    if scope.kind != "class" and use.name in scope.bound or use.name in scope.declared:
+                        break
+                    # (in Python 2, a list comprehension doesn't have a scope of its own)
+                    in_closure = in_closure or scope.leaky_brackets is None
+                    scope = scope.parent
+                if in_closure and scope is deleted.scope:
+                    return deleted.name
+        return None
 
     def is_leaked_var(self, use):
         """Determine whether the given use of a name refers to a variable of a list comprehension that Python 2 gives to the
@@ -870,7 +891,7 @@ class CodeWalker(object):
         elif word in ("global", "nonlocal"):
             return self.declaration(i, stmt_end, scope)
         elif word == "del":
-            return self.target(i + 1, stmt_end, scope)
+            return self.target(i + 1, stmt_end, scope, kind="deleted")
         elif word == "type" and next_is_name:
             return self.type_alias(i + 1, stmt_end, scope)
         else:
@@ -936,7 +957,7 @@ class CodeWalker(object):
                 self.target(start, target_end, scope)
         return end
 
-    def target(self, i, end, scope):
+    def target(self, i, end, scope, **kwargs):
         """Go through the target between i and end of an assignment (or of a del)."""
         toks = self.toks
         while i < end:
@@ -944,9 +965,9 @@ class CodeWalker(object):
             if toks[i].text == "*":
                 i += 1
             if toks[i].kind == NAME and i + 1 == item_end:
-                self.bind(i, scope)
+                self.bind(i, scope, **kwargs)
             elif toks[i].text in ("(", "[") and toks[i].close == item_end - 1:
-                self.target(i + 1, item_end - 1, scope)
+                self.target(i + 1, item_end - 1, scope, **kwargs)
             else:
                 self.expr(i, item_end, scope)
             i = item_end + 1
@@ -1345,7 +1366,7 @@ def names_always_used(comp, code, is_expr=False):
         walker.code(root)
         finder.stmts(0, walker.end)
     own_names = set(root.bound).union(tok.text for _, stmt_toks in renamer.declaration_stmts for tok in stmt_toks)
-    uses = dict([(use.tok, use) for use in renamer.uses if use.kind == "name"])
+    uses = dict([(use.tok, use) for use in renamer.uses if use.kind in ("name", "deleted")])
     names = []
     for tok in finder.toks:
         if tok in uses:

@@ -498,10 +498,14 @@ Similarly, generators can return values (with `return value`, which `yield from`
 
 Classes can also take keyword arguments on every target, as in `class A(B, metaclass=M, flag=True)`: on Python 2 targets (including the universal target), the class's metaclass creates it with them, once, as in Python 3 (so on Python 3.6 and above, they also go to the `__init_subclass__` of its base classes). On Python 3.2 through 3.6, though, the base classes after the first can't have a more derived metaclass than the first base class (or the given `metaclass`) does. Starred base classes, as in `class A(B, *mixins)`, likewise work on every target, though on Python 3.6 and below (including Python 2) they're combined into one intermediate base class, which their metaclass creates first, without the class's keyword arguments.
 
-Finally, while Coconut will try to compile Python-3-specific syntax to its universal equivalent, the following constructs have no equivalent in Python 2, and require the specification of a target of at least `3` to be used:
+Finally, while Coconut will try to compile newer Python syntax to an equivalent that every version of Python that the target includes has, the following constructs don't have one, and are errors that say which target they need without the specification of a target of at least `3` (or higher where given):
 
 - the `nonlocal` keyword,
-- `async` and `await` statements (requires a specific target; Coconut will attempt different [backports](#backports) based on the targeted version), and `async for` and `await` in comprehensions (requires `--target 3.6`; as on Python 3.11 and above, the comprehensions can be nested in ordinary ones),
+- a `del` of a variable that a function (or anything else with a scope of its own) in the same function uses,
+- `exec` as the name of a variable, module, keyword argument, or data field, or of an attribute that's assigned to (though getting or calling one, as in `app.exec()`, works on every target),
+- more than 255 parameters, or arguments that aren't positional (requires `--target 3.7`),
+- `continue` in a `finally` block (requires `--target 3.8`), unless it's for a loop in the same block,
+- `async` and `await` statements (requires a specific target; Coconut will attempt different [backports](#backports) based on the targeted version), and `async for` and `await` in comprehensions (requires `--target 3.6`, except that `await` in a list comprehension also works on `--target 2` and `2.7`; as on Python 3.11 and above, the comprehensions can be nested in ordinary ones),
 - `:=` assignment expressions (requires `--target 3.8`), and
 - `except*` multi-except statements (requires `--target 3.11`).
 

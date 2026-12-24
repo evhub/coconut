@@ -225,15 +225,15 @@ def implicit_partial_pieces(steps):
     return pieces
 
 
-def implicit_partial_apply(obj, steps):
+def implicit_partial_apply(obj, steps, get_attr="{obj}.{attr}".format):
     """Get the code that applies the steps of an implicit partial (see implicit_partial_split) to the object that
     the code obj evaluates to."""
     out = obj
     for step in steps:
         if step[0] == "attr":
-            out += "." + step[1]
+            out = get_attr(obj=out, attr=step[1])
         elif step[0] == "call":
-            out += "." + step[1] + "(" + step[2] + ")"
+            out = get_attr(obj=out, attr=step[1]) + "(" + step[2] + ")"
         elif step[1] == "[":
             out += "[" + step[2] + "]"
         elif step[1] == "$[":
@@ -1400,11 +1400,13 @@ class Grammar(object):
         unsafe_name = base_name | combine(backslash.suppress() + base_name)
 
         # use unsafe_name for dotted components since name should only be used for base names
-        dotted_refname = condense(refname + ZeroOrMore(dot + unsafe_name))
+        dotted_refname = Forward()
+        dotted_refname_ref = refname + ZeroOrMore(dot + unsafe_name)
         dotted_module_setname = condense(module_setname + ZeroOrMore(dot + unsafe_name))
         dotted_outer_setname = condense(outer_setname + ZeroOrMore(dot + unsafe_name))
         unsafe_dotted_name = condense(unsafe_name + ZeroOrMore(dot + unsafe_name))
-        must_be_dotted_name = condense(refname + OneOrMore(dot + unsafe_name))
+        must_be_dotted_name = Forward()
+        must_be_dotted_name_ref = refname + OneOrMore(dot + unsafe_name)
 
         integer = combine(Word(nums) + ZeroOrMore(underscore.suppress() + Word(nums)))
         binint = combine(Word("01") + ZeroOrMore(underscore.suppress() + Word("01")))
@@ -2290,10 +2292,14 @@ class Grammar(object):
 
         # (for del, so it can have parenthesized and bracketed groups of targets, as in Python)
         simple_assignlist = Forward()
+        empty_del_item = Forward()
+        empty_del_item_ref = condense(lparen + rparen)
         simple_assignlist_item = condense(
             simple_assign
-            | lparen + Optional(simple_assignlist) + rparen
-            | lbrack + Optional(simple_assignlist) + rbrack
+            | lparen + simple_assignlist + rparen
+            | lbrack + simple_assignlist + rbrack
+            | empty_del_item
+            | condense(lbrack + rbrack)
         )
         simple_assignlist <<= itemlist(simple_assignlist_item, comma, suppress_trailing=False)
         typed_assign_stmt = Forward()

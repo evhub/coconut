@@ -1,5 +1,6 @@
 """Tests that the syntax that only newer Python versions have works, and does what it does there, on every target."""
 
+import sys
 import typing
 
 from .util import assert_raises
@@ -391,7 +392,7 @@ class DefaultBox[T = int, U <: str = str]:
 
 data DefaultPair[A, B = A](a: A, b: B)
 
-type DefaultList[T = int] = list[T]
+type DefaultList[T = int] = typing.List[T]
 
 
 def type_param_default_test() -> bool:
@@ -403,6 +404,148 @@ def type_param_default_test() -> bool:
     return True
 
 
+class MatrixLike:
+    """An object that logs what it's multiplied by."""
+    def __init__(self, log: list) -> None:
+        self.log = log
+    def __matmul__(self, other: typing.Any) -> "MatrixLike" = MatrixLike(self.log + [other])
+
+class InPlaceMatrixLike(MatrixLike):
+    def __imatmul__(self, other: typing.Any) -> "InPlaceMatrixLike":
+        self.log.append(other)
+        return self
+
+
+def assignment_test() -> bool:
+    xs = [1, 2]
+    ys: list = [1]
+    ys += *xs, 3
+    assert ys == [1, 1, 2, 3]
+    ys += *xs,
+    assert ys == [1, 1, 2, 3, 1, 2]
+    zs: tuple = *xs, 3
+    assert zs == (1, 2, 3)
+    pair: tuple = 1, 2
+    assert pair == (1, 2)
+    def typed_yield() -> typing.Iterator[typing.Any]:
+        x: typing.Any = yield 1
+        y: typing.Any = yield x, 2
+        z: list = [x, y]
+        yield z
+    gen: typing.Any = typed_yield()
+    assert (next(gen), gen.send(3), gen.send(4)) == (1, (3, 2), [3, 4])
+
+    m: MatrixLike = MatrixLike([1])
+    old_m = m
+    m @= 2
+    m @= 3, 4
+    assert m.log == [1, 2, (3, 4)] and old_m.log == [1]
+    in_place: MatrixLike = InPlaceMatrixLike([1])
+    old_in_place = in_place
+    in_place @= 2
+    assert in_place is old_in_place and in_place.log == [1, 2]
+    log: list = []
+    def logged[T](x: T) -> T:
+        log.append(x)
+        return x
+    ms: list[MatrixLike] = [MatrixLike([]), old_m]
+    logged(ms)[logged(0)] @= logged(5)
+    assert log == [ms, 0, 5] and ms[0].log == [5]
+    with_attr = Subscripts()
+    with_attr.log = [m]
+    with_attr.log[0] @= 5
+    assert with_attr.log[0].log == [1, 2, (3, 4), 5]
+    return True
+
+
+def call_order_test() -> bool:
+    log: list = []
+    def logged[T](x: T) -> T:
+        log.append(x)
+        return x
+    def get_kwargs(*args: typing.Any, **kwargs: typing.Any) -> (tuple; list) = args, list(kwargs.items())
+    assert get_kwargs(1, **logged({"b": 1}), a=logged(2), **logged({"d": 3}), c=logged(4))[0] == (1,)
+    assert log == [{"b": 1}, 2, {"d": 3}, 4]
+    assert get_kwargs(**{"b": 1}, a=2)[1] |> sorted == [("a", 2), ("b", 1)]
+    if sys.version_info >= (3, 6):
+        assert get_kwargs(z=0, **{"b": 1}, a=2, **{"d": 3}, c=4) == ((), [("z", 0), ("b", 1), ("a", 2), ("d", 3), ("c", 4)])
+    b: dict = {"b": 1}
+    assert_raises(-> get_kwargs(**b, **b), TypeError)
+    assert_raises(-> get_kwargs(**b, **{}, b=2), TypeError)
+    # (more arguments than any call could have before Python 3.7)
+    many_args = get_kwargs(
+        0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9,
+        0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9,
+        0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9,
+        0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9,
+        0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9,
+        0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9,
+        0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9,
+        a=1,
+    )
+    assert many_args == (tuple(range(10)) * 26, [("a", 1)])
+    return True
+
+
+def raise_from_test() -> bool:
+    def raised_by(func: () -> typing.Any) -> typing.Any:
+        try:
+            func()
+        except BaseException as err:
+            return err
+    def raise_from_class():
+        raise ValueError from KeyError
+    def raise_from_none():
+        try:
+            raise KeyError(1)
+        except KeyError:
+            raise ValueError(2) from None
+    not_an_exception: typing.Any = 5
+    def raise_from_non_exception():
+        raise ValueError from not_an_exception
+    def raise_non_exception():
+        raise not_an_exception from None
+    err = raised_by(raise_from_class)
+    assert err `isinstance` ValueError and err.__cause__ `isinstance` KeyError
+    # (it's the instance that gets raised that has a cause, rather than the class)
+    assert getattr(ValueError(), "__cause__", None) is None
+    err = raised_by(raise_from_none)
+    assert err `isinstance` ValueError and err.args == (2,) and err.__cause__ is None
+    if sys.version_info >= (3, 3):
+        assert err.__suppress_context__
+    assert raised_by(raise_from_non_exception) `isinstance` TypeError
+    assert raised_by(raise_non_exception) `isinstance` TypeError
+    return True
+
+
+def raw_string_test(path: str = r"C:\users") -> bool:
+    r"""\users"""
+    backslash = chr(92)
+    assert r"\u0041" == backslash + "u0041" != "\u0041" == "A"
+    assert path == "C:" + backslash + "users"
+    assert r"\Users\"\\\u" == "".join([backslash, "Users", backslash, '"', backslash * 3, "u"])
+    assert r'''\u'\'''' == backslash + "u'" + backslash + "'"
+    assert r"""\u
+\
+""" == "".join([backslash, "u\n", backslash, "\n"])
+    assert (r"\u" + "a", rf"\u{path}\U", R"\u") == (backslash + "ua", backslash + "u" + path + backslash + "U", backslash + "u")
+    assert br"\u" == b"\\u"
+    assert raw_string_test.__doc__ == backslash + "users"
+    return True
+
+
+class HasExec:
+    """An object with a method whose name is a keyword on Python 2, as Qt's applications have."""
+    def __getattr__(self, name: str) -> typing.Any = (*args) => (name, args)
+
+
+def exec_attr_test() -> bool:
+    obj = HasExec()
+    assert obj.exec(1) == ("exec", (1,)) == (obj |> .exec(1)) == (.exec(1))(obj)
+    assert [obj][0].exec() == ("exec", ()) == (obj if obj.exec else None)?.exec()
+    return True
+
+
 def newer_syntax_test() -> bool:
     assert starred_assignment_test() is True
     assert starred_loop_test() is True
@@ -410,6 +553,11 @@ def newer_syntax_test() -> bool:
     assert params_test() is True
     assert starred_subscript_test() is True
     assert type_param_default_test() is True
+    assert assignment_test() is True
+    assert call_order_test() is True
+    assert raise_from_test() is True
+    assert raw_string_test() is True
+    assert exec_attr_test() is True
     return True
 
 
