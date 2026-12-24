@@ -11803,6 +11803,15 @@ def test_formatter() -> bool:
         ("ys = [x for x in some_iterable if x matches [_, _]]\n", "ys = [\n    x\n    for x in some_iterable\n    if x matches [_, _]\n]\n"),
         ("y = match x:\n    case [a, *_] = go(a, some_long_argument)\n    case _ = first_value or second_value\n", "y = match x:\n    case [a, *_] = go(\n        a, some_long_argument\n    )\n    case _ = (\n        first_value or second_value\n    )\n"),
         ("y = match x:\n    case [a] if a > 0 = first_value_x + a\n", "y = match x:\n    case [a] if a > 0 = (\n        first_value_x + a\n    )\n"),
+        # (what a comprehension loops over gets parentheses if it doesn't fit, as does any other condition than an 'and' or 'or', and
+        #  commas between its variables aren't split at)
+        ("ys = f(x for x in xs |> filter$(pred) |> list if x)\n", "ys = f(\n    x\n    for x in (\n        xs |> filter$(pred) |> list\n    )\n    if x\n)\n"),
+        ("ys = [x for x in xs |> map$(function) |> filter$(some_pred) |> list]\n", "ys = [\n    x\n    for x in (\n        xs\n        |> map$(function)\n        |> filter$(some_pred)\n        |> list\n    )\n]\n"),
+        ("ys = [x for x in xs if x |> some_function |> some_pred |> bool]\n", "ys = [\n    x\n    for x in xs\n    if (\n        x\n        |> some_function\n        |> some_pred\n        |> bool\n    )\n]\n"),
+        ("ys = [x for x in xs if some_function(x) and some_pred(x)]\n", "ys = [\n    x\n    for x in xs\n    if some_function(x)\n    and some_pred(x)\n]\n"),
+        ("ys = {k: v for k, v in items if some_pred(k)}\n", "ys = {\n    k: v\n    for k, v in items\n    if some_pred(k)\n}\n"),
+        ("ys = dict((k, v) for k, v in some_function(first, second, third))\n", "ys = dict(\n    (k, v)\n    for k, v in some_function(\n        first, second, third\n    )\n)\n"),
+        ("ys = [\n    x\n    for x in xs |> filter$(pred) |> sorted\n]\n", "ys = [\n    x\n    for x in (\n        xs |> filter$(pred) |> sorted\n    )\n]\n"),
         # (and soft keywords don't matter where they can only be names)
         ("def f(match, case: str, where: int = 1) = x\n", "def f(\n    match,\n    case: str,\n    where: int = 1,\n) = x\n"),
         ("if match and call(match.group(1), data=case):\n    pass\n", "if match and call(\n    match.group(1), data=case\n):\n    pass\n"),
