@@ -13236,7 +13236,7 @@ else:
                 )
         return "\n".join(stmts)
 
-    def star_import_code(self, imp_from, import_code):
+    def star_import_code(self, loc, imp_from, import_code):
         """Get the code for the given compiled 'from imp_from import *' at module level, which doesn't import the built-ins that
         the header puts in compiled modules."""
         mod_name = imp_from.lstrip(".")
@@ -13245,10 +13245,17 @@ else:
         if any(".".join(mod_name.split(".")[:i + 1]) in new_to_old_stdlib for i in range(mod_name.count(".") + 1)) or mod_name.split(".")[-1] == "__coconut__":
             return import_code
         num_dots = len(imp_from) - len(mod_name)
-        return "with _coconut_star_import(_coconut.globals(), {mod_name}{level}):\n".format(
+        # (this isn't a with statement since Pyright thinks that nothing a star import in one imports is defined)
+        return """
+{star_import_var} = _coconut_star_import(_coconut.globals(), {mod_name}{level})
+{import_code}
+{star_import_var}.finish()
+        """.strip().format(
+            star_import_var=self.get_temp_var("star_import", loc),
             mod_name='"' + mod_name + '"',
             level=", level=" + str(num_dots) if num_dots else "",
-        ) + openindent + import_code + "\n" + closeindent
+            import_code=import_code,
+        )
 
     def stmt_at_top_level(self, original, loc):
         """Determine whether the statement starting at loc is unindented."""
@@ -13353,7 +13360,7 @@ else:
         import_code = self.universal_import(loc, imports, imp_from=imp_from, lazy=lazy)
         # (elsewhere, this is an error on Python 3)
         if star_import and imp_from not in star_importable_modules and self.at_module_level(original, loc):
-            import_code = self.star_import_code(imp_from, import_code)
+            import_code = self.star_import_code(loc, imp_from, import_code)
         submodules_code = self.renamed_submodules_code(loc, imports) if imp_from is None else None
         if submodules_code is not None:
             import_code = self.mark_lines_with_ln(import_code + "\n" + submodules_code, lineno(loc, original))

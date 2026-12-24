@@ -9,7 +9,11 @@ import traceback
 import warnings
 from typing import Any, List
 
-from .star_exports import *  # NOQA
+if TYPE_CHECKING:
+    # (type checkers don't know that a module can use the names of built-ins for something else)
+    from .star_exports import star_exported
+else:
+    from .star_exports import *  # NOQA
 # (this has the same built-ins as every other compiled module, and nothing else by the names of the functions above)
 from .util import *  # NOQA
 
@@ -19,7 +23,7 @@ from .util import *  # NOQA
 def star_import_test() -> bool:
     """Test that a star import of a compiled module only imports what the module defines, not its built-ins."""
     assert flatten([[1], [2]]) == "star_exports.flatten"
-    assert scan([1, 2]) == "star_exports.scan"
+    assert scan((+), [1, 2]) == "star_exports.scan"
     assert star_exported() == 1
     assert map is \map and reduce((+), [1, 2]) == 3
     return True
@@ -75,9 +79,10 @@ def with_defaults(func, x=1, y=[2]):
 
 def function_attrs_test() -> bool:
     """Test that tail call optimized functions have the attributes that they would otherwise."""
-    assert with_defaults.__defaults__ == (1, [2])
+    defaults: Any = with_defaults.__defaults__
+    assert defaults == (1, [2])
     # (which Python makes once, so that changing them changes every call that uses them)
-    with_defaults.__defaults__[1].append(3)
+    defaults[1].append(3)
     assert with_defaults((,)) == (1, [2, 3])
     assert with_defaults.__name__ == "with_defaults"
     assert star_exported.__defaults__ is None
@@ -109,12 +114,12 @@ def source_test() -> bool:
 
 namespaces: List[List[str]] = []
 
-class Meta(type):
+class NamespaceMeta(type):
     def __new__(cls, name, bases, namespace):
         namespaces.append([attr for attr in namespace if not attr.startswith("__")])
         return super().__new__(cls, name, bases, namespace)
 
-class Countdown(metaclass=Meta):
+class Countdown(metaclass=NamespaceMeta):
     start = 5
     def count(self, n):
         if n == 0:

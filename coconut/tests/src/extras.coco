@@ -3294,10 +3294,10 @@ found undefined name 'न\u094dx' (use explicit '\\न\u094dx' syntax to bypass)
     assert_raises(-> parse_with_state('["abc", "def" "ghi"]'), CoconutStyleError, err_has="implicit string concatenation")
 
     # a star import doesn't also import the built-ins that the header puts in a compiled module, unless that's what it's for
-    star_import_out = "with _coconut_star_import(_coconut.globals(), \"{}\"{}):\n    from {} import *"
+    star_import_out = "_coconut_star_import_0 = _coconut_star_import(_coconut.globals(), \"{}\"{})\nfrom {} import *\n_coconut_star_import_0.finish()\n"
     for star_imported, mod_name, level in (("foo", "foo", ""), ("foo.bar", "foo.bar", ""), (".", "", ", level=1"), ("..foo", "foo", ", level=2")):
         assert star_import_out.format(mod_name, level, star_imported) in parse("from " + star_imported + " import *  # NOQA", "block").replace("  # NOQA", "")
-        assert "    with _coconut_star_import(" in parse("if x: from " + star_imported + " import *  # NOQA", "block")
+        assert "\n    _coconut_star_import_0.finish()" in parse("if x: from " + star_imported + " import *  # NOQA", "block")
     for star_imported in ("typing", "__coconut__", "coconut.__coconut__", "queue", "xmlrpc.client"):
         assert "_coconut_star_import" not in parse("from " + star_imported + " import *  # NOQA", "block")
 
@@ -10585,14 +10585,18 @@ def test_stdlib_asts() -> bool:
             names = [alias for alias in node.names if node.module != "typing" or alias.name != "TYPE_CHECKING"]
             return [ast.ImportFrom(node.module, [alias], node.level) for alias in names]
 
-        def visit_With(self, node):
+        def visit_Assign(self, node: Any):
             self.generic_visit(node)
-            return node.body if "_coconut_star_import(" in ast.unparse(node.items[0]) else node
+            # (what's before and after each star import)
+            return [] if isinstance(node.value, ast.Call) and ast.unparse(node.value.func).startswith("_coconut_star_import") else node
+
+        visit_Expr = visit_Assign
 
         def visit_If(self, node):
             self.generic_visit(node)
             # (typing, which is Coconut's version of it when the code runs, is imported as it is for type checkers)
-            return node.body if ast.unparse(node.test) == "TYPE_CHECKING" and "_coconut" in ast.unparse(node.orelse) else node
+            for_runtime = "\n".join(ast.unparse(stmt) for stmt in node.orelse)
+            return node.body if ast.unparse(node.test) == "TYPE_CHECKING" and "_coconut" in for_runtime else node
 
         def visit_Assert(self, node):
             self.generic_visit(node)

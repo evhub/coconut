@@ -5568,23 +5568,20 @@ def _coconut_match_fields(item, cls, cls_name, num_pos, names=(), star=False, du
         fields.append(field)
     return _coconut.tuple(fields)
 class _coconut_star_import{object}:
-    """Context manager for 'from name import *' in compiled code, which keeps it from also importing the built-ins that Coconut's header put in the given module if it's compiled Coconut code without an __all__, since those would replace anything with the same names that's already in namespace."""
+    """Made before, and finished after, 'from name import *' in compiled code, to keep it from also importing the built-ins that Coconut's header put in the given module if it's compiled Coconut code without an __all__, since those would replace anything with the same names that's already in namespace."""
     __slots__ = ("namespace", "name", "level", "old_vars")
     def __init__(self, namespace, name, level=0):
-        self.namespace, self.name, self.level = namespace, name, level
-    def __enter__(self):
-        self.old_vars = _coconut_py_dict(self.namespace)
-    def __exit__(self, err_type, err, traceback):
-        if err_type is not None:
-            return
+        self.namespace, self.name, self.level, self.old_vars = namespace, name, level, _coconut_py_dict(namespace)
+    def finish(self):
+        old_vars, self.old_vars = self.old_vars, None
         mod = _coconut.__import__(self.name, self.namespace, None, (_coconut_py_str("__name__"),), self.level)
         mod_vars = _coconut.getattr(mod, "__dict__", ())
         if "_coconut_header_vars" not in mod_vars or _coconut.hasattr(mod, "__all__"):
             return
         for name, value in mod_vars["_coconut_header_vars"].items():
             if mod_vars.get(name, _coconut_sentinel) is value:{COMMENT.otherwise_the_module_defines_something_else_by_that_name}
-                if name in self.old_vars:
-                    self.namespace[name] = self.old_vars[name]
+                if name in old_vars:
+                    self.namespace[name] = old_vars[name]
                 else:
                     self.namespace.pop(name, None)
 _coconut_match_data_fields = _coconut_match_fields{COMMENT.what_patterns_for_data_types_defined_in_the_same_file_use_which_type_checkers_see_as_returning_the_item}
