@@ -8009,6 +8009,8 @@ assert not imported, imported
             + " assert type(point).__module__ == sys.argv[1] and (point.x, point.y) == (1, 2);"
             + " assert type(expected).__module__ == sys.argv[1] + '.__coconut__' and expected.result == 3, type(expected).__module__;"
             + " assert square(3) == 9 and counts['a'] == 2 and [p.y for p in points] == [4, 5];"
+            # (documentation generators document what says that it's from the module that it's found in, or doesn't say where it's from)
+            + " assert sys.modules[sys.argv[1]].async_map.__module__ == sys.argv[1] + '.__coconut__';"
             + " print('<success>')"
         )
         with using_temp_files({

@@ -192,7 +192,7 @@ else:
 def def_in_exec(name, code, needs_vars={}, decorator=None):
     """Get code that runs code in an exec and extracts name."""
     return '''
-_coconut_{name}_ns = {lbrace}"_coconut": _coconut{needs_vars}{rbrace}
+_coconut_{name}_ns = {lbrace}"__name__": __name__, "_coconut": _coconut{needs_vars}{rbrace}
 _coconut_exec({code}, _coconut_{name}_ns)
 {name} = {open_decorator}_coconut_{name}_ns["{name}"]{close_decorator}
     '''.format(
