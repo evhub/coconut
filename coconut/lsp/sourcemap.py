@@ -27,6 +27,8 @@ from coconut.root import *  # NOQA
 import difflib
 import re
 
+from coconut.tracebacks import get_uncommented_source_line
+
 LINE_COMMENT_RE = re.compile(r"\s*#(\d+) \(line in Coconut source\)\s*$")
 IDENT_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 STRING_PREFIX_CHARS = "rRbBuUfFtT"
@@ -191,7 +193,10 @@ class CompiledDocument(object):
             return None
         src = self.line_map[line]
         if src is None:
-            return None
+            src_ln = get_uncommented_source_line(self.compiled_lines, self.source_lines, line + 1)
+            if src_ln is None:
+                return None
+            src = src_ln - 1
         src_line = self.source_line(src)
         if word is None and col is not None:
             found = word_at(self.compiled_line(line), col)
@@ -200,7 +205,7 @@ class CompiledDocument(object):
         if word:
             # find which occurrence of word (across all compiled lines from this source line) this is
             index = 0
-            for ci in self.src_to_compiled.get(src, []):
+            for ci in [line] if self.line_map[line] is None else self.src_to_compiled.get(src, []):
                 occ = word_occurrences(self.compiled_line(ci), word)
                 if ci == line:
                     if col is not None:

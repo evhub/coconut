@@ -61,6 +61,7 @@ from coconut.tracebacks import (
     get_compiled_file_source,
     get_coconut_source_path,
     get_compiled_line_map,
+    get_source_line_before,
     join_param_lines,
     has_code_without_line_numbers,
     compile_coconut_source,
@@ -155,21 +156,7 @@ def make_source_line_finder(compiled_lines, line_map, source_lines):
         if i >= len(commented_lines):
             return line_map[commented_lines[-1]] if commented_lines else 1
         end_ln = commented_lines[i]
-        source_ln = line_map[end_ln]
-        # Coconut's line number for the statement is the line the string ends on, unless the statement is in parentheses
-        end_of_string = re.match(r'.*?("""|\'\'\')', compiled_lines[end_ln - 1])
-        if (
-            end_of_string is not None
-            and 1 <= source_ln <= len(source_lines)
-            and source_lines[source_ln - 1].startswith(end_of_string.group(0))
-        ):
-            start_ln = max(1, source_ln - (end_ln - ln))
-            # (the expressions in an f-string can be on more lines in the source than in the compiled code)
-            for i in range(start_ln, 0, -1):
-                if '"""' in source_lines[i - 1] or "'''" in source_lines[i - 1]:
-                    return i
-            return start_ln
-        return source_ln
+        return get_source_line_before(compiled_lines, source_lines, ln, end_ln, line_map[end_ln])
     return get_source_line
 
 

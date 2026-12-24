@@ -5496,6 +5496,18 @@ print("<success>")
                         assert_output=expected,
                         assert_output_only_at_end=False,
                     )
+                # (and the first line of a statement with a multi-line string in it, which only has its line number after that)
+                string_file = os.path.join(temp_dir, "string_test.coco")
+                with univ_open(string_file, "w") as opened:
+                    opened.write("def f(x):\n    raise ValueError(\"\"\"a\nb\"\"\" + x)\n\nf('c')\n")
+                call_coconut([string_file, dest_dir, "--force"])
+                call_python(
+                    ["-c", "import coconut.api, runpy; runpy.run_path(" + repr(os.path.join(dest_dir, "string_test.py")) + ", run_name='__main__')"],
+                    check_errors=False,
+                    expect_retcode=1,
+                    assert_output='compiled from "' + string_file + '", line 2:',
+                    assert_output_only_at_end=False,
+                )
             # (and the same for warnings, which the warnings module formats differently below Python 3.6)
             warning_file = os.path.join(temp_dir, "warning_test.coco")
             with univ_open(warning_file, "w") as opened:
@@ -6233,6 +6245,14 @@ print("<success>")
                     check_errors=False,
                     expect_retcode=1,
                 )
+                # (even in a statement with a multi-line string in it, which only has its line number after that)
+                string_coco = os.path.join(pyright_dir, "pyright_string_test.coco")
+                with open(string_coco, "w") as string_file:
+                    string_file.write('def f(x: int) -> str:\n    return """a\nb""" + x\n\ny: int = """\nc\nd"""\n')
+                stdout, stderr, retcode = call_output(["coconut", string_coco, "--pyright"], color=False)
+                output = "".join(stdout + stderr)
+                assert "pyright_string_test.coco:2: error:" in output and "pyright_string_test.coco:5: error:" in output, output
+                assert "pyright_string_test.py:" not in output, output
                 # (and --strict doesn't want a file on its own to be in a package just because type checking it needs package mode)
                 stdout, stderr, retcode = call_output(["coconut", pyright_coco, "--pyright", "--strict"], color=False)
                 assert retcode == 1 and "missing __init__" not in "".join(stdout + stderr), (stdout, stderr)

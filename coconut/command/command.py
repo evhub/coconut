@@ -1856,7 +1856,10 @@ class Command(object):
             return None, None
         coconut_ln = extract_line_num_from_comment(compiled_lines[line_ind])
         if coconut_ln is None:
-            return None, None
+            from coconut.tracebacks import get_uncommented_source_line
+            coconut_ln = get_uncommented_source_line(compiled_lines, self.source_lines_for(source_path, compiled_lines_cache), line_ind + 1)
+            if coconut_ln is None:
+                return None, None
         return source_path, coconut_ln
 
     def mypy_message_end(self, msg_lines):

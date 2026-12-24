@@ -129,20 +129,60 @@ def get_compiled_file_source(filename, header_lines=None):
     return "" if is_compiled else None
 
 
+def get_line_number_comment(compiled_line):
+    """Get the line of the Coconut source that the comment at the end of the given line of compiled code says that it came from, or
+    None if it doesn't have one."""
+    match = line_number_comment_regex.search(compiled_line)
+    if match is None:
+        match = keep_lines_comment_regex.search(compiled_line)
+    return None if match is None else int(match.group(1))
+
+
+def get_source_line_before(compiled_lines, source_lines, ln, end_ln, source_ln):
+    """Get the line of the Coconut source that line ln of the given lines of compiled code came from, where it's part of a statement
+    that ends on line end_ln, whose comment says that it came from source_ln."""
+    # Coconut's line number for the statement is the line the string ends on, unless the statement is in parentheses
+    end_of_string = re.match(r'.*?("""|\'\'\')', compiled_lines[end_ln - 1])
+    if (
+        end_of_string is None
+        or not 1 <= source_ln <= len(source_lines)
+        or not source_lines[source_ln - 1].startswith(end_of_string.group(0))
+    ):
+        return source_ln
+    start_ln = max(1, source_ln - (end_ln - ln))
+    # (the expressions in an f-string can be on more lines in the source than in the compiled code)
+    for i in range(start_ln, 0, -1):
+        if '"""' in source_lines[i - 1] or "'''" in source_lines[i - 1]:
+            return i
+    return start_ln
+
+
+def get_uncommented_source_line(compiled_lines, source_lines, ln):
+    """Get the line of the Coconut source that line ln of the given lines of compiled code, which doesn't have a comment giving it, came
+    from. Since only the last line of a statement with a multi-line string in it can have a comment, that depends on the next one that
+    does. Returns None if there isn't one or ln is in the header."""
+    for end_ln in range(ln + 1, len(compiled_lines) + 1):
+        compiled_line = compiled_lines[end_ln - 1]
+        if compiled_code_section_regex.match(compiled_line):
+            return None
+        source_ln = get_line_number_comment(compiled_line)
+        if source_ln is not None:
+            return get_source_line_before(compiled_lines, source_lines, ln, end_ln, source_ln)
+    return None
+
+
 def get_coconut_source_line(filename, lineno):
     """Get (path or name of the Coconut source, line number in it, that line of it or None) for where the given line of
     compiled code came from in the Coconut source, or None if it isn't a line of compiled Coconut code."""
     compiled_line = getline(filename, lineno)
     if not compiled_line:
         return None
+    source_ln = get_line_number_comment(compiled_line)
     kept_line = None
-    match = line_number_comment_regex.search(compiled_line)
-    if match is None:
+    if line_number_comment_regex.search(compiled_line) is None:
         match = keep_lines_comment_regex.search(compiled_line)
-        if match is None:
-            return None
-        kept_line = match.group(2).strip() or None
-    source_ln = int(match.group(1))
+        if match is not None:
+            kept_line = match.group(2).strip() or None
 
     source_lines = None
     if filename in unwritten_sources:
@@ -150,6 +190,15 @@ def get_coconut_source_line(filename, lineno):
     else:
         source_name = get_compiled_file_source(filename)
         if source_name is None:
+            return None
+
+    if source_ln is None:
+        source_ln = get_uncommented_source_line(
+            [to_text(line).rstrip("\r\n") for line in linecache.getlines(filename)],
+            [to_text(line).rstrip("\r\n") for line in linecache.getlines(source_name)] if source_lines is None else source_lines,
+            lineno,
+        )
+        if source_ln is None:
             return None
 
     source_line = None
@@ -233,11 +282,9 @@ def get_compiled_line_map(compiled_code):
     line_map = {}
     # (not splitlines, which also splits lines on characters that Python doesn't, such as form feeds)
     for i, line in enumerate(compiled_code.split("\n")):
-        match = line_number_comment_regex.search(line)
-        if match is None:
-            match = keep_lines_comment_regex.search(line)
-        if match is not None:
-            line_map[i + 1] = int(match.group(1))
+        source_ln = get_line_number_comment(line)
+        if source_ln is not None:
+            line_map[i + 1] = source_ln
     return line_map
 
 

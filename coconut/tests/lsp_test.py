@@ -2017,6 +2017,19 @@ def test_source_mapping_in_multi_line_expressions():
     assert len(set(compiled_lns)) == 4, compiled_lns
 
 
+def test_source_mapping_in_multi_line_strings():
+    src = 'def f(x):\n    return """a\nb""" + x\n\ny = """\nc\nd"""\nz = f(\n    """e\nf""",\n)\n'
+    doc = CompiledDocument(src, compile_coconut(src)["compiled"])
+    # (only the last line of these statements says which line it came from, but type checkers report errors on the first one)
+    for ln, code in ((1, 'return """a'), (4, 'y = """'), (7, 'z = f(')):
+        compiled_ln, = [i for i, line in enumerate(doc.compiled_lines) if line.strip().startswith(code)]
+        assert doc.line_map[compiled_ln] is None or ln == 7, doc.compiled_lines[compiled_ln]
+        src_ln, start, end = doc.compiled_to_source(compiled_ln)
+        assert src_ln == ln and src.splitlines()[ln][start:end] == code, (src_ln, start, end)
+    # (what's in the header didn't come from anywhere)
+    assert doc.compiled_to_source(5) is None
+
+
 def test_reexports_not_unused():
     # imports like 'from os import path as path' are explicit re-exports (PEP 484), as are imports of names in __all__
     result = compile_coconut("from os import path as path\nimport sys as sys\nfrom os import sep\n__all__ = ['sep']\nimport json\n")
