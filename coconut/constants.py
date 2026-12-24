@@ -1114,9 +1114,9 @@ external_packages = {
     "concurrent.futures": ("futures", "concurrent.futures needs", ((2, 6), (3,)), (3, 2)),
 }
 
+# modules that compiled code gets from the header instead of importing them
 import_existing = {
     "typing": "_coconut.typing",
-    "numpy": "_coconut.numpy",
 }
 
 self_match_types = (

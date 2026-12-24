@@ -231,7 +231,7 @@ class _coconut{object}:{COMMENT.EVERYTHING_HERE_MUST_BE_COPIED_TO_STUB_FILE}
         return typing
 {def_NamedTuple}
 {set_zip_longest}
-    numpy = _coconut_lazy_module("numpy", on_import=lambda np: _coconut.abc.Sequence.register(np.ndarray), external=())
+    numpy = _coconut_lazy_module("numpy", external=())
     numpy_modules = {numpy_modules}
     xarray_modules = {xarray_modules}
     pandas_modules = {pandas_modules}
@@ -447,6 +447,13 @@ class _coconut{object}:{COMMENT.EVERYTHING_HERE_MUST_BE_COPIED_TO_STUB_FILE}
     def match_class(cls, cls_again):
         """Only ever used by type checkers, for checking the types of the names patterns bind."""
         return cls
+class _coconut_numpy_array_meta(_coconut_type):
+    """Metaclass of a class that every numpy array type is a subclass of, which, once registered as a Sequence, makes numpy arrays Sequences without having to import numpy, whatever imports it."""
+    def __subclasscheck__(cls, subcls):
+        ndarray = _coconut.getattr(_coconut_sys.modules.get("numpy"), "ndarray", None)
+        return ndarray is not None and _coconut.issubclass(subcls, ndarray)
+_coconut_numpy_array = _coconut_numpy_array_meta({py_str_numpy_array}, (_coconut.object,), {{}})
+_coconut.abc.Sequence.register(_coconut_numpy_array)
 class _coconut_cls_bases{object}:
     """Stand-in for base classes of a class compiled for Python 2 with keyword arguments or starred base classes, which makes the class's metaclass create it from its real base classes, with its keyword arguments, once, as Python 3 does. Some code taken from six under the terms of its MIT license."""
     __slots__ = ("bases", "kwargs")

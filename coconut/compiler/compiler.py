@@ -12249,8 +12249,7 @@ else:
             "\"{name} needs\", {version}".format(name=backport_of[0], version=backport_of[1])
         )
         if not raw and imp != "*":
-            module_path = (imp if imp_from is None else imp_from).split(".", 1)
-            existing_imp = import_existing.get(module_path[0])
+            existing_imp = import_existing.get(imp if imp_from is None else imp_from)
             if existing_imp is not None:
                 # (the header defines TYPE_CHECKING, and pyright only recognizes the bare name, not _coconut.typing.TYPE_CHECKING)
                 return handle_indentation(
@@ -12266,7 +12265,7 @@ else:
                 ).format(
                     raw_import=self.make_import_stmt(imp_from, imp, imp_as, raw=True),
                     imp_name=imp_as if imp_as is not None else imp,
-                    imp_lookup=".".join([existing_imp] + module_path[1:] + ([imp] if imp_from is not None else [])),
+                    imp_lookup=existing_imp + ("." + imp if imp_from is not None else ""),
                 )
         if lazy == "emulated":
             out_lines = [

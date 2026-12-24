@@ -3,6 +3,7 @@ import re
 import sys
 import pickle
 import shutil
+import subprocess
 import tempfile
 from collections.abc import Sequence
 from typing import Any
@@ -8641,7 +8642,8 @@ def test_external_packages() -> bool:
         ("tstr", "def needs(): from string.templatelib import Template  # NOQA", [(3, 14)], "string.templatelib needs", "tstr"),
         ("tstr", "def needs(): import string.templatelib  # NOQA", [(3, 14)], "string.templatelib needs", "tstr"),
         ("aenum", "def needs(): from enum import Enum  # NOQA", [(3, 4)], "enum needs", "aenum"),
-        ("numpy", "import numpy as np\ndef needs() = np.zeros(1)", [], "Coconut's support for arrays needs", "numpy"),
+        # (since arrays from elsewhere can be there without numpy)
+        ("numpy", "class Tensor\nTensor.__module__ = 'torch'\ndef needs() = fmap(ident, Tensor())", [], "Coconut's support for arrays needs", "numpy"),
     ]
     if PY36:
         cases.append(("anyio", "def needs() = async_map(ident, [1]).send(None)", [], "async_map needs", "anyio"))
@@ -8660,6 +8662,10 @@ def test_external_packages() -> bool:
             assert err.__cause__ is None, (code, err.__cause__)  # (since there's nothing to try to import)
         else:
             assert err.__cause__ `isinstance` ImportError and name in str(err.__cause__), (code, err.__cause__)
+
+    # code that imports one of them itself gets Python's own error, right away
+    for code in ("import numpy as np", "from numpy import ndarray", "import numpy.linalg"):
+        assert without_module("numpy", get_needs(f"def needs():\n    try:\n        {code}\n    except ImportError:\n        return 'missing'", [])) == "missing", code
 
     # there might not be a version of the package for the current Python
     if not PY2:
@@ -9013,8 +9019,44 @@ def test_kernel() -> bool:
     return True
 
 
+def test_numpy_imports() -> None:
+    """Test that importing (part of) numpy does what it does in Python, and that numpy arrays match sequence patterns no matter
+    what imported numpy."""
+    def norm():
+        import numpy.linalg
+        return numpy.linalg.norm([3, 4])
+    assert norm() == 5
+    import numpy.lib.recfunctions as rfn
+    from numpy.lib import recfunctions
+    from numpy.lib.recfunctions import merge_arrays
+    assert rfn is recfunctions is sys.modules["numpy.lib.recfunctions"] and rfn.merge_arrays is merge_arrays
+    lazy import numpy.linalg as la
+    assert la.norm([3, 4]) == 5
+    import_dir = tempfile.mkdtemp()
+    try:
+        with open(os.path.join(import_dir, "makes_arrays.py"), "w") as arrays_file:
+            arrays_file.write("def make_array(*items):\n    import numpy\n    return numpy.array(items)\n")
+        with open(os.path.join(import_dir, "matches_arrays.py"), "w") as match_file:
+            setup(line_numbers=False, target="sys")
+            match_file.write(parse("""
+from makes_arrays import make_array  # type: ignore
+def first([x, *_]) = x
+import sys
+assert "numpy" not in sys.modules
+assert first(make_array(1, 2)) == 1
+assert not (make_array(1, 2) matches [_])
+print("<success>")
+            """, "file"))
+        assert subprocess.check_output([sys.executable, os.path.join(import_dir, "matches_arrays.py")]).strip() == b"<success>"
+    finally:
+        setup()
+        shutil.rmtree(import_dir)
+
+
 def test_numpy() -> bool:
     import numpy as np
+    assert np is sys.modules["numpy"]
+    test_numpy_imports()
     A = np.array([1, 2;; 3, 4])
     B = np.array([5, 6;; 7, 8])
     C = np.array([19, 22;; 43, 50])

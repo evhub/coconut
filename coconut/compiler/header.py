@@ -621,6 +621,7 @@ def process_header_args(which, target, no_tco, strict, no_wrap):
         _coconut_cached__coconut__=make_py_str("_coconut_cached__coconut__", target, after_py_str_defined=False),
         coconut_cache_dir=make_py_str(coconut_cache_dir, target, after_py_str_defined=False),
         py_str_typing=make_py_str("typing", target, after_py_str_defined=True),
+        py_str_numpy_array=make_py_str("_coconut_numpy_array", target, after_py_str_defined=True),
         py_str_MatchError=make_py_str("MatchError", target, after_py_str_defined=True),
         object="" if target.startswith("3") else "(object)",
         comma_object="" if target.startswith("3") else ", object",
