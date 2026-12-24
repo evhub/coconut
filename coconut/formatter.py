@@ -192,7 +192,7 @@ max_top_level_blank_lines = 2
 max_nested_blank_lines = 1
 
 # the most times to compile partially formatted code while looking for the lines whose spacing can't be changed
-max_fallback_attempts = 16
+max_fallback_attempts = 48
 
 # pipelines with at least this many pipes get each step on its own line
 min_pipes_to_split = 2
