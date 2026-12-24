@@ -1957,6 +1957,7 @@ def test_attribute_completion(client, project):
     ]
     places = list(re.finditer(r"¦\w+", ATTRIBUTE_COMPLETION))
     assert len(places) == len(expected)
+    tuples_checked = 0
     for version, (place, (included, excluded)) in enumerate(zip(places, expected), 2):
         before = ATTRIBUTE_COMPLETION[:place.start()].replace("¦", "")
         client.change(uri, before + ATTRIBUTE_COMPLETION[place.end():].replace("¦", ""), version)
@@ -1964,6 +1965,12 @@ def test_attribute_completion(client, project):
         result = client.request("textDocument/completion", {"textDocument": td(uri), "position": {"line": line, "character": character}})
         labels = [item["label"] for item in result["items"]]
         assert included <= set(labels) and not excluded & set(labels) and len(set(labels)) == len(labels), (before.split("\n")[-1], labels)
+        if {"total", "count"} <= set(labels):
+            # (a data type's own fields and methods come before the ones it only has since it's a tuple, which jedi gives)
+            tuples_checked += 1
+            shown = [item["label"] for item in sorted(result["items"], key=lambda item: item["sortText"])]
+            assert max(shown.index(name) for name in ("x", "total")) < min(shown.index(name) for name in ("count", "index")), shown
+    assert tuples_checked or not jedi_available()
     # (including attributes of what's in the files that it imports from)
     text = "from main import Point\nmove = (.x"
     client.change(uri, text, len(places) + 2)
