@@ -1925,10 +1925,7 @@ data Canvas(name: str):
         type(self, s: Shape, scale: float = ...) -> float
         case(self, Circle(r), scale=1.0) = scale * r
         case(self, Square(a), scale) = scale * a
-"""
 
-# (keyword-only parameters, and the self of a union's methods (which MyPy below Python 3 sees as the base class), on Python 3)
-case_def_exhaustiveness_py3_snip = """
 case def area_kwd_complete:
     type(s: Shape, *, scale: float = ...) -> float
     case(Circle(r), *, scale=1.0) = scale * r
@@ -1968,7 +1965,10 @@ case def area_dubstar_kwd_complete:
     type(s: Shape, *, scale: float = ...) -> float
     case(Circle(r), **kwargs) = r
     case(Square(a), **kwargs) = a
+"""
 
+# (the self of a union's methods, which MyPy below Python 3 sees as the base class, on Python 3)
+case_def_exhaustiveness_py3_snip = """
 union Polygon:
     data Tri(base: float, height: float)
     data Quad(w: float, h: float)
@@ -5500,7 +5500,6 @@ class TestShell(unittest.TestCase):
                     # the errors say what's unhandled, rather than talking about the checks Coconut generates
                     assert "(unhandled: " in output and "match_must" not in output and "Unhandled" not in output, output
 
-                # (keyword-only parameters in type signatures need Python 3)
                 for target in ("sys", "3.8", "3.5", "universal"):
                     snip = case_def_exhaustiveness_snip if target == "universal" else case_def_exhaustiveness_snip + case_def_exhaustiveness_py3_snip
                     check_errors(snip, target)

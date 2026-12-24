@@ -1060,8 +1060,8 @@ class Compiler(Grammar, CompilerSettings):
         # the lines of each statement that spans several, by the number of its first one: [(line number, preprocessed line), ...]
         self.continued_lines = {}
         self.wrapped_type_ignore = None
-        # who the code of typed case defs is only made for, if anyone (see typed_case_defs_only_for)
-        self.typed_case_def_reader = None
+        # who the code of the functions that type checkers see differently is only made for, if anyone (see code_only_for)
+        self.code_reader = None
         # every reference added, in order, and each reference by its identifier (see add_ref)
         self.refs = []
         self.refs_by_index = {}
@@ -1804,6 +1804,8 @@ class Compiler(Grammar, CompilerSettings):
         cls.varargs_typedef <<= attach(cls.varargs_typedef_ref, cls.method("typedef_handle"))
         cls.kwargs_typedef <<= attach(cls.kwargs_typedef_ref, cls.method("typedef_handle"))
         cls.impl_call <<= attach(cls.impl_call_ref, cls.method("impl_call_handle"))
+        cls.basic_lambdef <<= attach(cls.basic_lambdef_ref, cls.method("basic_lambdef_handle"))
+        cls.basic_lambdef_no_cond <<= attach(cls.basic_lambdef_no_cond_ref, cls.method("basic_lambdef_handle"))
         cls.protocol_intersect_expr <<= attach(cls.protocol_intersect_expr_ref, cls.method("protocol_intersect_expr_handle"))
 
         # these handlers just do strict/target checking
@@ -1811,11 +1813,6 @@ class Compiler(Grammar, CompilerSettings):
         cls.global_stmt <<= attach(cls.global_stmt_ref, cls.method("global_check"))
         cls.nonlocal_stmt <<= attach(cls.nonlocal_stmt_ref, cls.method("nonlocal_check"))
         cls.keyword_lambdef <<= attach(cls.keyword_lambdef_ref, cls.method("lambdef_check"))
-        cls.star_sep_arg <<= attach(cls.star_sep_arg_ref, cls.method("star_sep_check"))
-        cls.star_sep_setarg <<= attach(cls.star_sep_setarg_ref, cls.method("star_sep_check"))
-        cls.kwd_only_setarg <<= attach(cls.kwd_only_setarg_ref, cls.method("kwd_only_setarg_check"))
-        cls.slash_sep_arg <<= attach(cls.slash_sep_arg_ref, cls.method("slash_sep_check"))
-        cls.slash_sep_setarg <<= attach(cls.slash_sep_setarg_ref, cls.method("slash_sep_check"))
         cls.endline_semicolon <<= attach(cls.endline_semicolon_ref, cls.method("endline_semicolon_check"))
         cls.async_stmt <<= attach(cls.async_stmt_ref, cls.method("async_stmt_check"))
         cls.async_comp_for <<= attach(cls.async_comp_for_ref, cls.method("async_comp_check"))
@@ -2549,6 +2546,19 @@ class Compiler(Grammar, CompilerSettings):
             #  but marking the line before (which ends up blank) sets the line number for them
             return self.wrap_line_number(ln - 1) + "\n" + code
         return first_line + self.wrap_line_number(ln) + sep + rest
+
+    def mark_start_with_ln(self, code, ln):
+        """Give the lines of the given code up to the first one that has a line number, including the lines that one is split into at
+        each non_syntactic_newline, the given line number."""
+        marker = self.wrap_line_number(ln)
+        lines = code.split("\n")
+        for i, line in enumerate(lines):
+            if line.strip(openindent + closeindent + default_whitespace_chars):
+                has_ln = lnwrapper in line
+                lines[i] = line.replace(non_syntactic_newline, marker + non_syntactic_newline) + ("" if has_ln else marker)
+                if has_ln:
+                    break
+        return "\n".join(lines)
 
     def apply_procs(self, procs, inputstring, log=True, **kwargs):
         """Apply processors to inputstring."""
@@ -5812,6 +5822,197 @@ else:
             scope = scope["parent"]
         return sorted(outer_names)
 
+    def need_def_param_backport(self, funcdef):
+        """Determine whether the target doesn't have all of the kinds of parameters that the given function definition has."""
+        if self.target_info >= (3, 8):
+            return False
+        def_line = funcdef.split("\n", 1)[0]
+        # (most functions don't have any, which is much faster to check for than parsing the parameters)
+        if "*" not in def_line and "/" not in def_line:
+            return False
+        return self.need_params_backport(self.put_in_type_comments(self.split_params_of(def_line)[1]))
+
+    def need_params_backport(self, params):
+        """Determine whether the target doesn't have all of the kinds of parameters that are in the given (compiled) parameters."""
+        # (the first check, which doesn't have to parse the parameters, can have false positives, such as from the parameters of a lambda
+        #  that's a default, but not false negatives)
+        return (
+            self.has_params_to_backport([
+                (param[:len(param) - len(param.lstrip("*/"))], param.lstrip("*/"))
+                for param in (param.strip(default_whitespace_chars) for param in self.comment_ref_regex.sub("", params).split(","))
+            ])
+            and self.has_params_to_backport([(stars, name) for stars, name, _, _, _ in self.parse_params(params)])
+        )
+
+    def has_params_to_backport(self, params):
+        """Determine whether the target doesn't have all of the kinds of parameters in the given [(any stars (or a slash), name), ...]."""
+        saw_star = False
+        for stars, name in params:
+            if stars == "/" and self.target_info < (3, 8):
+                return True
+            if saw_star and name and not stars and self.target_info < (3,):
+                return True
+            saw_star = saw_star or stars == "*"
+        return False
+
+    def split_params_of(self, def_line):
+        """Split the first line of a function definition into everything before its parameters, its parameters, and everything after them."""
+        _, params_start = split_at_top_level(def_line, (), stop_at="(")
+        params_start += 1
+        _, params_end = split_at_top_level(def_line, (), start=params_start, stop_at=")")
+        internal_assert(params_end < len(def_line), "invalid function definition line", def_line)
+        return def_line[:params_start], def_line[params_start:params_end], def_line[params_end:]
+
+    def parse_params(self, params):
+        """Parse the (compiled) parameters of a function into [(any stars (or a slash), name, type, default or None, any type comment), ...]."""
+        out = []
+        for stars, name, typedef, default, comments in self.cached_parse("parse_params", self.split_typed_params, params):
+            default = default[1] if default else None
+            # (a type comment that isn't after a comma ends up as part of the default)
+            if default is not None:
+                default, default_comment = split_comment(default)
+                comments = [default_comment] + list(comments)
+            comment, = [comment for comment in comments if comment] or [""]
+            out.append((stars, name, typedef, default, comment))
+        return out
+
+    def params_at_runtime(self, params):
+        """Get what the given (compiled) parameters are for a function that doesn't have any positional-only, keyword-only, or starred ones,
+        and the decorator that makes the function take the arguments that it would with the given parameters."""
+        pos_params, kwd_params, star_params = [], [], []
+        num_pos_only = 0
+        required = []
+        in_kwds = False
+        for stars, name, typedef, default, _ in self.parse_params(params):
+            if stars == "/":
+                num_pos_only = len(pos_params)
+            elif stars:
+                in_kwds = True
+            if not name:
+                continue
+            if stars or in_kwds and default is None:
+                if not stars:
+                    # (not its name, since Python changes the names of private parameters in classes)
+                    required.append(str(len(kwd_params)))
+                default = "_coconut_sentinel"
+            param = name
+            if typedef:
+                param += ": " + typedef
+            if default is not None:
+                param += "=" + default
+            (star_params if stars else kwd_params if in_kwds else pos_params).append((stars, param))
+        args = []
+        if num_pos_only:
+            args.append("pos_only=" + str(num_pos_only))
+        if kwd_params:
+            args.append("kwd_only=" + str(len(kwd_params)))
+        if required:
+            args.append("required=" + tuple_str_of(required))
+        for stars, _ in star_params:
+            args.append({"*": "star_arg", "**": "dubstar_arg"}[stars] + "=True")
+        # (in the order in which Python stores the values of parameters; see _coconut_def_params in the header)
+        return (
+            ", ".join(param for _, param in pos_params + kwd_params + star_params),
+            "_coconut_def_params(" + ", ".join(args) + ")",
+        )
+
+    def params_for_type_checkers(self, params, first_is_self):
+        """Get the closest thing to the given (compiled) parameters that type checkers can see on the target, and [(name, value), ...] for the
+        ones that then need to be assigned at the start of the function."""
+        parsed_params = self.parse_params(params)
+        kwd_only_start, dubstar_name = None, None
+        num_pos_only = 0
+        for i, (stars, name, _, _, _) in enumerate(parsed_params):
+            if stars == "/":
+                num_pos_only = i
+            elif stars == "*":
+                kwd_only_start = i + 1
+            elif stars == "**":
+                dubstar_name = name
+        num_kwd_only = 0 if kwd_only_start is None else len(parsed_params) - kwd_only_start - (dubstar_name is not None)
+        # (Python 2 can only have keyword-only parameters after *args as part of **kwargs)
+        in_kwargs = self.target_info < (3,) and num_kwd_only and parsed_params[kwd_only_start - 1][1]
+        kwargs_name = dubstar_name or "_coconut_kwargs"
+        any_comment = self.wrap_comment(" type: _coconut.typing.Any")
+
+        new_params = []
+        preamble = []
+        for i, (stars, name, typedef, default, comment) in enumerate(parsed_params):
+            if stars == "/":
+                continue
+            elif i < num_pos_only and not (i == 0 and first_is_self):
+                # (type checkers see parameters whose names start with two underscores as positional-only)
+                if not (name.startswith("__") or name.endswith("__") or name == wildcard):
+                    preamble.append((name, "__" + name))
+                    name = "__" + name
+            elif in_kwargs and i >= kwd_only_start:
+                if not stars:
+                    preamble.append((name, kwargs_name + '["' + name + '"]' + ("  " + comment if comment else "")))
+                continue
+            elif self.target_info < (3,) and kwd_only_start is not None and i >= kwd_only_start - 1:
+                if stars == "*":
+                    if name or not num_kwd_only:
+                        pass
+                    else:
+                        # (nothing can be passed for this, so nothing can be passed positionally for what's after it)
+                        stars, name, default, comment = "", "_coconut_keyword_only", "_coconut_sentinel", self.wrap_comment(" type: _coconut.typing.Never")
+                elif not stars and default is None:
+                    default = "_coconut_sentinel"
+            new_params.append((stars, name, typedef, default, comment))
+        if in_kwargs:
+            new_params.append(("**", kwargs_name, "", None, any_comment))
+
+        params_code = []
+        for i, (stars, name, typedef, default, comment) in enumerate(new_params):
+            params_code += [
+                non_syntactic_newline if comment else "",
+                stars,
+                name,
+                ": " + typedef if typedef else "",
+                "=" + default if default is not None else "",
+                ", " if i < len(new_params) - 1 else "",
+                comment + non_syntactic_newline if comment else "",
+            ]
+        return "".join(params_code), preamble
+
+    def backport_def_params(self, def_line, for_type_checkers, first_is_self):
+        """Get the given first line of a function definition without any kinds of parameters that the target doesn't have, along with
+        the line for the decorator that it then needs at runtime and [(name, value), ...] for the parameters that then need to be
+        assigned at the start of the function for type checkers."""
+        before_params, params, after_params = self.split_params_of(def_line)
+        if for_type_checkers:
+            params, preamble = self.params_for_type_checkers(params, first_is_self)
+            return before_params + params + after_params, "", preamble
+        else:
+            params, decorator = self.params_at_runtime(params)
+            return before_params + params + after_params, "@" + decorator + "\n", []
+
+    def add_to_start_of_def(self, func_code, code_to_add):
+        """Add the given code to the start of the given body of a function definition (but after its docstring)."""
+        comment, rest = split_leading_comments(func_code)
+        indent, body = split_leading_indent(rest, max_indents=1)
+        docstring, body = self.split_docstring(body)
+        return comment + indent + (docstring + "\n" if docstring is not None else "") + code_to_add + body
+
+    def basic_lambdef_handle(self, loc, tokens):
+        """Process lambdas."""
+        params, body = tokens
+        # (most lambdas just have parameters that are names, which there's nothing to check or do about)
+        if "*" in params or "/" in params or "=" in params:
+            internal_assert(params.startswith("lambda") and params.endswith(":"), "invalid lambda parameters", params)
+            params_code = params[len("lambda"):-1]
+            split_args_list([
+                [part for part in (stars, name) if part] + ([default] if default is not None else [])
+                for stars, name, _, default, _ in self.parse_params(params_code)
+            ], loc, check_star_sep=True)
+            if self.need_params_backport(params_code):
+                params_code, decorator = self.params_at_runtime(params_code)
+                return decorator + "(lambda " + params_code + ": " + body + ")"
+        return params + " " + body
+
+    # (whether a function is a static method doesn't change anything other than what type checkers see)
+    staticmethod_decorator_regex = lazy_compile_regex(r"@[ \t]*(?:\w+\.)*staticmethod\b", re.U)
+
     def proc_funcdef(self, original, loc, decorators, funcdef, is_async, in_method, is_stmt_lambda, annotation_scope=(False, False), func_scope=None, ignore_override=False):
         """Determines if TCO or TRE can be done and if so does it,
         handles dotted function names, and universalizes async functions.
@@ -5907,27 +6108,21 @@ else:
         # run target checks if func info extraction succeeded
         if func_name is not None:
             # raises DeferredSyntaxErrors which shouldn't be complained
-            pos_only_args, req_args, default_args, star_arg, kwd_only_args, dubstar_arg = split_args_list(func_arg_tokens, loc)
-            if pos_only_args and self.target_info < (3, 8):
-                raise self.make_err(
-                    CoconutTargetError,
-                    "found Python 3.8 positional-only argument{s} (use 'match def' to produce universal code)".format(
-                        s="s" if len(pos_only_args) > 1 else "",
-                    ),
-                    original,
-                    loc,
-                    target="38",
-                )
-            if kwd_only_args and self.target_info < (3,):
-                raise self.make_err(
-                    CoconutTargetError,
-                    "found Python 3 keyword-only argument{s} (use 'match def' to produce universal code)".format(
-                        s="s" if len(kwd_only_args) > 1 else "",
-                    ),
-                    original,
-                    loc,
-                    target="3",
-                )
+            pos_only_args, req_args, default_args, star_arg, kwd_only_args, dubstar_arg = split_args_list(func_arg_tokens, loc, check_star_sep=True)
+            backport_params = bool(pos_only_args) and self.target_info < (3, 8) or bool(kwd_only_args) and self.target_info < (3,)
+        else:
+            backport_params = False
+        # (when they need to be, deferred_funcdef_proc has this make the function that type checkers see, which doesn't have to be a loop,
+        #  separately from the one that runs)
+        backport_for_type_checkers = backport_params and self.code_reader == "type checkers"
+        if backport_for_type_checkers:
+            is_recursive = False
+        param_decorator, params_preamble = "", []
+        if backport_params:
+            internal_assert(self.code_reader is not None, "failed to detect that a function's parameters need to be backported", def_stmt)
+            # (what type checkers see doesn't change what the function does, so this can go by the name of the decorator)
+            first_is_self = in_method and not self.staticmethod_decorator_regex.search(decorators)
+            def_stmt, param_decorator, params_preamble = self.backport_def_params(def_stmt, backport_for_type_checkers, first_is_self)
 
         def_name = func_name  # the name used when defining the function
 
@@ -6075,6 +6270,7 @@ if False:
                 and not is_gen
                 and not is_stmt_lambda
                 and not decorators
+                and not backport_for_type_checkers
             )
             # in a method, TRE turns tail calls of the method on its first argument (self.method(...)) into a loop,
             #  as long as self.method is still that method, bound to self; this needs a global to store the method in,
@@ -6228,6 +6424,8 @@ if False:
                     #  (note that we can't put the original defaults in the actual defaults here,
                     #  since we don't know if func_store will be available at mock definition)
                     # (each default is looked up by its index in __defaults__, or its name in __kwdefaults__ if it's keyword-only)
+                    #  (or by its index in what _coconut_def_params stores, which has all of them, if that makes the function)
+                    defaults_attr = "_coconut_param_defaults" if backport_params else "__defaults__"
                     names_with_defaults = []
                     num_pos_defaults = 0
                     mock_pos_only_args = []
@@ -6235,7 +6433,7 @@ if False:
                         if has_default(arg):
                             name, default = arg
                             mock_pos_only_args.append((name, "_coconut_sentinel"))
-                            names_with_defaults.append((name, "__defaults__[" + str(num_pos_defaults) + "]"))
+                            names_with_defaults.append((name, defaults_attr + "[" + str(num_pos_defaults) + "]"))
                             num_pos_defaults += 1
                         else:
                             mock_pos_only_args.append(arg)
@@ -6245,18 +6443,22 @@ if False:
                         # (the default of a pattern-matching function's first parameter is _coconut_sentinel, which is the
                         #  mock's default already)
                         if not (is_match_func and name in (match_first_arg_var, match_cls_arg_var)):
-                            names_with_defaults.append((name, "__defaults__[" + str(num_pos_defaults) + "]"))
+                            names_with_defaults.append((name, defaults_attr + "[" + str(num_pos_defaults) + "]"))
                         num_pos_defaults += 1
                     mock_kwd_only_args = []
-                    for name, default in kwd_only_args:
+                    for i, (name, default) in enumerate(kwd_only_args):
                         if default is None:
                             mock_kwd_only_args.append((name, None))
                         else:
                             mock_kwd_only_args.append((name, "_coconut_sentinel"))
-                            names_with_defaults.append((name, '__kwdefaults__["' + name + '"]'))
+                            names_with_defaults.append((name, defaults_attr + "[" + str(num_pos_defaults + i) + "]" if backport_params else '__kwdefaults__["' + name + '"]'))
 
                     # create mock def that uses original function defaults
                     mock_paramdef = reconstitute_paramdef(mock_pos_only_args, req_args, mock_default_args, star_arg, mock_kwd_only_args, dubstar_arg)
+                    mock_decorator = ""
+                    if backport_params:
+                        mock_paramdef, mock_decorator = self.params_at_runtime(mock_paramdef)
+                        mock_decorator = "@" + mock_decorator + "\n"
                     mock_body_lines = []
                     for name, default_lookup in names_with_defaults:
                         mock_body_lines.append(
@@ -6272,11 +6474,12 @@ if False:
                     #  arguments it rebinds, rather than inferring its return type from each call, as Pyright does)
                     mock_def = handle_indentation(
                         """
-def {mock_var}({mock_paramdef}):{return_type_comment}
+{mock_decorator}def {mock_var}({mock_paramdef}):{return_type_comment}
     {mock_body}
                         """,
                         add_newline=True,
                     ).format(
+                        mock_decorator=mock_decorator,
                         mock_var=mock_var,
                         mock_paramdef=mock_paramdef,
                         return_type_comment=self.wrap_comment(" type: (...) -> _coconut.typing.Any"),
@@ -6370,7 +6573,7 @@ def {mock_var}({mock_paramdef}):{return_type_comment}
         type_code = None
         type_checks_code = {}
         type_needed_code = {}
-        if typed_case_def and self.typed_case_def_reader != "runtime":
+        if typed_case_def and self.code_reader != "runtime":
             internal_assert(len(all_type_defs) not in (0, 2), "invalid typed case def all_type_defs", all_type_defs)
             if undotted_name is not None:
                 all_type_defs = [
@@ -6405,6 +6608,12 @@ def {mock_var}({mock_paramdef}):{return_type_comment}
                 type_def = self.case_def_type_def_kind(type_def, is_impl, decl_async, decl_gen, checks)
                 # (what the types need, e.g. for &:, goes before the whole case def, since its annotations use it at runtime too)
                 type_def = self.deferred_code_proc(type_def, put_code_to_add_before_in=type_needed_code)
+                if self.need_def_param_backport(type_def):
+                    type_def_line, newline, type_def_body = type_def.partition("\n")
+                    type_def_line, _, type_def_preamble = self.backport_def_params(type_def_line, True, first_is_self=in_method)
+                    if checks is not None:
+                        type_def_body = self.add_to_start_of_def(type_def_body, "".join(name + " = " + value + "\n" for name, value in type_def_preamble))
+                    type_def = type_def_line + newline + type_def_body
                 # (pyright doesn't report redefining overloads)
                 if redefined_by_addpattern and not is_overload:
                     type_def = self.add_comment_to_first_line(type_def, " pyright: ignore[reportRedeclaration]")
@@ -6438,6 +6647,17 @@ def {mock_var}({mock_paramdef}):{return_type_comment}
                     + self.match_params_args(match_params, def_stmt if annotated else None, annotation_scope)
                     + ")\n"  # binds most tightly
                 )
+
+        # handle keyword-only and positional-only parameters that the target doesn't have (see backport_def_params)
+        def_stmt = param_decorator + def_stmt
+        if params_preamble:
+            # (a body like ... has to be all that there is, for type checkers to not check it against the return type)
+            func_names = self.get_code_names(func_code)
+            params_preamble = "".join(name + " = " + value + "\n" for name, value in params_preamble if name in func_names)
+        if params_preamble:
+            if lnwrapper in def_stmt:
+                params_preamble = self.mark_lines_with_ln(params_preamble, self.last_ln_in(def_stmt, 0))
+            func_code = self.add_to_start_of_def(func_code, params_preamble)
 
         # handle dotted function definition
         dotted_assign_comment = ""
@@ -6567,7 +6787,7 @@ else:
                     loc,
                 ),
             ]
-        elif type_code and self.typed_case_def_reader == "type checkers":
+        elif type_code and self.code_reader == "type checkers":
             out = [self.mark_lines_with_ln(type_code, lineno(loc, original)) + "\n"]
         elif type_code:
             # the type checking code goes with the first line of the function
@@ -6695,6 +6915,50 @@ if TYPE_CHECKING:
             out += [bef_ind, line, aft_ind]
         return "".join(out)
 
+    def deferred_funcdef_proc(self, func_id, **kwargs):
+        """Get the code of the deferred function definition with the given reference. The keyword arguments are those of deferred_code_proc."""
+        original, loc, decorators, funcdef, is_async, in_method, is_stmt_lambda, annotation_scope, func_scope, ignore_override = self.get_ref("func", func_id)
+
+        # type checkers see a different definition of a function with parameters that the target doesn't have (each definition only
+        #  has what's for who it's for in it, so that nested functions don't make for twice as much code at every level)
+        if self.code_reader is None and self.need_def_param_backport(funcdef):
+            with self.code_only_for("runtime"):
+                runtime_code = self.deferred_funcdef_proc(func_id, **kwargs)
+            with self.code_only_for("type checkers"):
+                type_checkers_code = self.deferred_funcdef_proc(func_id, **kwargs)
+            # (the definition that runs comes last, so that the lines after it get the right line numbers)
+            ln_marker = self.wrap_loc(original, loc)
+            return "".join([
+                "if TYPE_CHECKING:", ln_marker, "\n",
+                openindent, self.mark_start_with_ln(type_checkers_code, lineno(loc, original)), "\n",
+                closeindent, "else:", ln_marker, "\n",
+                openindent, self.mark_start_with_ln(runtime_code, lineno(loc, original)), "\n",
+                closeindent,
+            ])
+
+        # process inner code (we use tempsep to tell what was newly added before the funcdef)
+        decorators = self.deferred_code_proc(decorators, add_code_at_start=True, **kwargs)
+        # (type checkers don't see the code of a typed case def that runs)
+        with self.code_only_for("runtime") if self.case_def_prefix_regex.match(funcdef) else noop_ctx():
+            raw_funcdef = self.deferred_code_proc(tempsep + funcdef, **kwargs)
+
+        pre_funcdef, post_funcdef = raw_funcdef.split(tempsep)
+        func_indent, func_code, func_dedent = split_leading_trailing_indent(post_funcdef, symmetric=True)
+
+        # (the code of where statements is only hidden so that it doesn't get processed again, but proc_funcdef needs
+        #  to see all of the function's code)
+        func_code = self.base_passthrough_repl(func_code, wrap_char=early_passthrough_wrapper)
+
+        try:
+            func_code = self.proc_funcdef(original, loc, decorators, func_code, is_async, in_method, is_stmt_lambda, annotation_scope, func_scope, ignore_override)
+        except CoconutDeferredSyntaxError as err:
+            if not isinstance(original, InnerText):
+                raise
+            # (its location is one in the f-string's expression that the function is in)
+            raise self.make_syntax_err(err, original, after_parsing=True)
+
+        return pre_funcdef + func_indent + func_code + func_dedent
+
     def deferred_code_proc(self, inputstring, add_code_at_start=False, ignore_names=(), ignore_errors=False, no_replace_names=(), **kwargs):
         """Process all forms of previously deferred code. All such deferred code needs to be handled here so we can properly handle nested deferred code.
 
@@ -6732,35 +6996,9 @@ if TYPE_CHECKING:
             # look for functions
             if line.startswith(funcwrapper):
                 func_id = int(assert_remove_prefix(line, funcwrapper))
-                original, loc, decorators, funcdef, is_async, in_method, is_stmt_lambda, annotation_scope, func_scope, ignore_override = self.get_ref("func", func_id)
-
-                # process inner code (we use tempsep to tell what was newly added before the funcdef)
-                decorators = self.deferred_code_proc(decorators, add_code_at_start=True, ignore_names=ignore_names, no_replace_names=no_replace_names, **kwargs)
-                # (type checkers don't see the code of a typed case def that runs)
-                with self.typed_case_defs_only_for("runtime") if self.case_def_prefix_regex.match(funcdef) else noop_ctx():
-                    raw_funcdef = self.deferred_code_proc(tempsep + funcdef, ignore_names=ignore_names, no_replace_names=no_replace_names, **kwargs)
-
-                pre_funcdef, post_funcdef = raw_funcdef.split(tempsep)
-                func_indent, func_code, func_dedent = split_leading_trailing_indent(post_funcdef, symmetric=True)
-
-                # (the code of where statements is only hidden so that it doesn't get processed again, but proc_funcdef needs
-                #  to see all of the function's code)
-                func_code = self.base_passthrough_repl(func_code, wrap_char=early_passthrough_wrapper)
-
-                try:
-                    func_code = self.proc_funcdef(original, loc, decorators, func_code, is_async, in_method, is_stmt_lambda, annotation_scope, func_scope, ignore_override)
-                except CoconutDeferredSyntaxError as err:
-                    if not isinstance(original, InnerText):
-                        raise
-                    # (its location is one in the f-string's expression that the function is in)
-                    raise self.make_syntax_err(err, original, after_parsing=True)
-
                 out += [
                     bef_ind,
-                    pre_funcdef,
-                    func_indent,
-                    func_code,
-                    func_dedent,
+                    self.deferred_funcdef_proc(func_id, ignore_names=ignore_names, no_replace_names=no_replace_names, **kwargs),
                     aft_ind,
                 ]
 
@@ -13760,19 +13998,21 @@ if TYPE_CHECKING:
         return tuple(checked_cases), tuple(all_sig_checks)
 
     case_def_param_regex = lazy_compile_regex(
-        r"\s*(?:#([0-9]+)" + unwrapper + r")?\s*(?:(\*{0,2})([^\W\d]\w*)\s*(?::(.*?))?\s*(?:#([0-9]+)" + unwrapper + r")?)?\s*\Z",
+        r"\s*(?:#([0-9]+)" + unwrapper + r")?\s*(?:(\*{0,2})([^\W\d]\w*)\s*(?::(.*?))?\s*(?:#([0-9]+)" + unwrapper + r")?|[*/])?\s*\Z",
         re.U,
     )
 
     trailing_comment_regex = lazy_compile_regex(r"#[0-9]+" + unwrapper + r"\s*\Z")
 
+    def put_in_type_comments(self, params):
+        """Replace the names that stand for the type comments of the given (compiled) parameters until the code that the types need gets
+        added (see add_code_before_marker_with_replacement) with those type comments."""
+        return self.word_regex.sub(lambda m: str(self.add_code_before_replacements.get(m.group(0), m.group(0))), params)
+
     def case_def_param_types(self, typed_params):
         """Get {name: (the code for the type that it's given, the text of that)} for each of the given parameters of a type
         signature of a case def, where both are None for one without a type."""
-        params = self.word_regex.sub(
-            lambda m: str(self.add_code_before_replacements.get(m.group(0), m.group(0))),
-            typed_params,
-        ).replace(non_syntactic_newline, " ").strip()
+        params = self.put_in_type_comments(typed_params).replace(non_syntactic_newline, " ").strip()
         types = OrderedDict()
         name = None
         for param in split_at_top_level(params[1:-1], ",")[0]:
@@ -13781,7 +14021,6 @@ if TYPE_CHECKING:
                 default_comment = self.trailing_comment_regex.search(param[assign_ind:])
                 param = param[:assign_ind] + (default_comment.group(0) if default_comment is not None else "")
             param_match = self.case_def_param_regex.match(param)
-            # ('*' and '/')
             if param_match is None:
                 continue
             last_comment, _, new_name, type_code, comment = param_match.groups()
@@ -13823,7 +14062,7 @@ if TYPE_CHECKING:
         # get the code of the cases, in which what's nested in them only has to be there for type checkers
         case_code = {}
         guard_code = {}
-        with self.typed_case_defs_only_for("type checkers"):
+        with self.code_only_for("type checkers"):
             for i in clauses:
                 ln, cond, body, _, plain_names, _ = checked_cases[i]
                 case_code[i] = self.process_deferred_code(body).strip("\n") + "\n"
@@ -14006,13 +14245,14 @@ if TYPE_CHECKING:
         return out
 
     @contextmanager
-    def typed_case_defs_only_for(self, reader):
-        """Only make the code of typed case defs that "type checkers" see, or only the one that's run at "runtime"."""
-        old_reader, self.typed_case_def_reader = self.typed_case_def_reader, reader
+    def code_only_for(self, reader):
+        """Only make the code that "type checkers" see, or only the one that's run at "runtime", of the functions that they see
+        differently (typed case defs, and the ones that need_def_param_backport)."""
+        old_reader, self.code_reader = self.code_reader, reader
         try:
             yield
         finally:
-            self.typed_case_def_reader = old_reader
+            self.code_reader = old_reader
 
     def case_def_exhaustiveness_check(self, original, loc, sig_index, signature, case_params):
         """Get the definition of a function checking that the cases of a case def handle every call that the given type
@@ -14514,6 +14754,9 @@ if TYPE_CHECKING:
             internal_assert(params.startswith("(") and params.endswith(")"), "invalid statement lambda params", params)
             param_str = params[1:-1]
             if not all(self.plain_lambda_param_regex.match(param) for param in split_at_top_level(param_str, ",")[0]):
+                return None
+            # (what type checkers see has to be syntax that the target has too)
+            if self.need_params_backport(param_str):
                 return None
             return "(lambda " + param_str + ": (" + body + "))"
         # pattern-matching statement lambdas: just positional arguments that are names or sequences of names, which a
@@ -20221,18 +20464,6 @@ else:
                 for name in names_match.group(1).replace(",", " ").split():
                     self.record_binding(scope, name, loc)
         return self.check_py("3", "nonlocal statement", original, loc, tokens, syntax_regex=compile_regex(r"nonlocal\b"))
-
-    def star_sep_check(self, original, loc, tokens):
-        """Check for Python 3 keyword-only argument separator."""
-        return self.check_py("3", "keyword-only argument separator (use a pattern-matching function, 'match def', for universal code)", original, loc, tokens, syntax_regex=compile_regex(r"\*"))
-
-    def kwd_only_setarg_check(self, original, loc, tokens):
-        """Check for Python 3 keyword-only arguments after the *args of a lambda (proc_funcdef checks those of other functions)."""
-        return self.check_py("3", "keyword-only argument (use a pattern-matching function, 'match def', for universal code)", original, loc, tokens, syntax_regex=compile_regex(r"\w+", re.U))
-
-    def slash_sep_check(self, original, loc, tokens):
-        """Check for Python 3.8 positional-only arguments."""
-        return self.check_py("38", "positional-only argument separator (use a pattern-matching function, 'match def', for universal code)", original, loc, tokens, syntax_regex=compile_regex(r"/"))
 
     def async_stmt_check(self, original, loc, tokens):
         """Check for Python 3.5 async for/with."""

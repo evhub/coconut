@@ -302,11 +302,13 @@ def arg_span_regex(arg_regex, name=None):
     return r"[(,][ \t\f]*(" + arg_regex + r")(?![\w.])"
 
 
-def split_args_list(tokens, loc):
+def split_args_list(tokens, loc, check_star_sep=False):
     """Splits function definition arguments.
 
     Positional-only arguments with default values are included in pos_only_args
-    as (arg, default) tuples, the same way they're included in default_args."""
+    as (arg, default) tuples, the same way they're included in default_args.
+
+    If check_star_sep, a star separator has to have keyword-only arguments after it, as in Python."""
     pos_only_args = []
     req_args = []
     default_args = []
@@ -315,6 +317,7 @@ def split_args_list(tokens, loc):
     dubstar_arg = None
     pos = 0
     saw_slash = False
+    saw_star_sep = False
     slash_span_regex = arg_span_regex("/")
     for arg in tokens:
         # only the first two components matter; if there's a third it's a typedef
@@ -331,6 +334,7 @@ def split_args_list(tokens, loc):
                         r"\*.*?[(,][ \t\f]*(\*)(?=[ \t\f]*[,)])",
                     )
                 pos = 2
+                saw_star_sep = True
             elif arg[0] == "/":
                 # slash sep (pos = 0, or pos = 1 after positional-only arguments with defaults)
                 if pos > 1:
@@ -392,6 +396,9 @@ def split_args_list(tokens, loc):
                     kwd_only_args.append((arg[0], arg[1]))
                 else:
                     raise CoconutDeferredSyntaxError("invalid default argument in function definition", loc)
+
+    if check_star_sep and saw_star_sep and not kwd_only_args:
+        raise CoconutDeferredSyntaxError("star separator must come before keyword-only arguments in function definition", loc, arg_span_regex(r"\*"))
 
     return pos_only_args, req_args, default_args, star_arg, kwd_only_args, dubstar_arg
 
@@ -1821,16 +1828,6 @@ class Grammar(object):
         tfpdef = condense(setname + arg_comma) | typedef
         tfpdef_default = condense(setname + Optional(param_default) + arg_comma) | typedef_default
 
-        star_sep_arg = Forward()
-        star_sep_arg_ref = condense(star + arg_comma)
-        star_sep_setarg = Forward()
-        star_sep_setarg_ref = condense(star + setarg_comma)
-
-        slash_sep_arg = Forward()
-        slash_sep_arg_ref = condense(slash + arg_comma)
-        slash_sep_setarg = Forward()
-        slash_sep_setarg_ref = condense(slash + setarg_comma)
-
         just_star = star + rparen
         just_slash = slash + rparen
         just_op = just_star | just_slash
@@ -1851,26 +1848,24 @@ class Grammar(object):
                         | varargs_typedef
                         | dubstar + condense(setname + arg_comma)
                         | kwargs_typedef
-                        | star_sep_arg
-                        | slash_sep_arg
+                        | star + arg_comma
+                        | slash + arg_comma
                     )
                 )
             )
         )
         parameters = condense(lparen + args_list + rparen)
-        kwd_only_setarg = Forward()
-        kwd_only_setarg_ref = condense(expr_setname + Optional(lambda_param_default) + setarg_comma)
         set_args_list = (
             ~just_op
             + addspace(
                 ZeroOrMore(
-                    # everything here must end with setarg_comma
-                    condense(star + expr_setname + setarg_comma) + Optional(kwd_only_setarg)
-                    | condense(
-                        expr_setname + Optional(lambda_param_default) + setarg_comma
+                    condense(
+                        # everything here must end with setarg_comma
+                        star + expr_setname + setarg_comma
+                        | expr_setname + Optional(lambda_param_default) + setarg_comma
                         | dubstar + expr_setname + setarg_comma
-                        | star_sep_setarg
-                        | slash_sep_setarg
+                        | star + setarg_comma
+                        | slash + setarg_comma
                     )
                 )
             )
@@ -1886,8 +1881,8 @@ class Grammar(object):
             tokenlist(
                 Group(
                     (star | dubstar) + match
-                    | star  # not star_sep because pattern-matching can handle star separators on any Python version
-                    | slash  # not slash_sep as above
+                    | star
+                    | slash
                     | match + Optional(equals.suppress() + match_arg_default)
                 ),
                 comma,
@@ -2691,15 +2686,20 @@ class Grammar(object):
             + ~NamedTupleAhead()
         )
 
+        basic_lambdef = Forward()
+        basic_lambdef_ref = lambdef_base + test
+        basic_lambdef_no_cond = Forward()
+        basic_lambdef_no_cond_ref = lambdef_base + test_no_cond
+
         # (implicit lambdas, (=> <body>), are handled with their bodies, since type checkers see them differently)
         expr_lambdef_ref = (
             attach(lambda_arrow.suppress() + test, implicit_lambdef_handle)
-            | addspace(lambdef_base + test)
+            | basic_lambdef
         )
         lambdef_no_cond = Forward()
         lambdef_no_cond_ref = (
             attach(lambda_arrow.suppress() + test_no_cond, implicit_lambdef_handle)
-            | addspace(lambdef_base + test_no_cond)
+            | basic_lambdef_no_cond
         )
 
         typedef_callable_arg = Group(
@@ -4495,6 +4495,20 @@ class Grammar(object):
             - lparen.suppress()
             - parameters_tokens
             - rparen.suppress()
+        )
+
+        # (for each parameter, any stars before it, its name, its type, its default (after an equals sign), and its type comment,
+        #  which can come after the comma)
+        split_typed_params = StartOfStrGrammar(
+            Group(ZeroOrMore(Group(
+                FollowedBy(regex_item(r"[*/\w]"))
+                + Optional(dubstar | star | slash, default="")
+                + Optional(unsafe_name, default="")
+                + Optional(colon.suppress() + rest_of_tfpdef, default="")
+                + Group(Optional(equals + rest_of_tfpdef))
+                + Group(Optional(comment_tokens) + Optional(comma.suppress() + Optional(comment_tokens)))
+            )))
+            + end_marker
         )
 
         # (which isn't an f-string, since those have to go on being evaluated where they are)

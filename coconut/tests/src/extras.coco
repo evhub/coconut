@@ -2934,8 +2934,6 @@ found undefined name 'न\u094dx' (use explicit '\\न\u094dx' syntax to bypass)
     assert error_span("y = .m(x=1, 2)\n") == (1, "2")
     assert error_span("if True:\n\tx = 1\n        y = 2\n")[0] == 3
     # (and so do target errors)
-    assert error_span("def f(*, x) = x\n") == (1, "*")
-    assert error_span("def f(x, /) = x\n") == (1, "/")
     assert error_span("print(y := 1)\n") == (1, "y :=")
     assert error_span("def f():\n    x = 1\n    def g():\n        nonlocal x\n") == (4, "nonlocal")
     assert error_span("async def f(xs):\n    async for x in xs:\n        pass\n") == (2, "async for")
@@ -3997,11 +3995,37 @@ found undefined name 'न\u094dx' (use explicit '\\न\u094dx' syntax to bypass)
     assert "typ=_coconut.typing.cast(_coconut.typing.Any, _coconut.Ellipsis)  # type: type" in ellipsis_default_27, ellipsis_default_27
     assert "a[_coconut.tuple(_coconut.itertools.chain((x,), y))]" in parse("a[x, *y]")
     assert parse("from io import BytesIO", mode="lenient") == "from io import BytesIO"
-    assert_raises(-> parse("def f(*, x=None) = x"), CoconutTargetError, err_has="\n        ^")
-    # (nor can lambdas have keyword-only parameters on a Python 2 target, unless they're pattern-matching ones)
-    for kwd_only_lambda in ("(*args, y=1) => 10", "(x, *args, y) => 10", "lambda *args, y=1: 10", "(*, y) => 10"):
-        assert_raises(-> parse("f = " + kwd_only_lambda), CoconutTargetError, err_has="found Python 3 keyword-only argument")
+    # keyword-only and positional-only parameters are normal ones in the function that runs there, which gets made into one with
+    #  the right parameters, while type checkers see a function whose signature is as close to it as Python 2 allows
+    kwd_only_code = parse("def f(a: int, /, b=1, *, c: str, d=2, **kw) -> int = a", "lenient")
+    assert "    @_coconut_def_params(pos_only=1, kwd_only=2, required=(0,), dubstar_arg=True)\n    def f(a, b=1, c=_coconut_sentinel, d=2, kw=_coconut_sentinel):\n" in kwd_only_code, kwd_only_code
+    assert "    def f(\n        __a,  # type: int\n" in kwd_only_code, kwd_only_code
+    assert "        _coconut_keyword_only=_coconut_sentinel,  # type: _coconut.typing.Never\n" in kwd_only_code, kwd_only_code
+    assert "        c=_coconut_sentinel,  # type: str\n        d=2, **kw):\n# type: (...) -> int\n        a = __a\n" in kwd_only_code, kwd_only_code
+    # (which can't be the same function with a starred parameter)
+    star_arg_code = parse("def f(*args: int, b: str) = args, b", "lenient")
+    assert "    @_coconut_def_params(kwd_only=1, required=(0,), star_arg=True)\n    def f(b=_coconut_sentinel, args=_coconut_sentinel):\n" in star_arg_code, star_arg_code
+    assert '        b = _coconut_kwargs["b"]  # type: str\n' in star_arg_code, star_arg_code
+    # (parameters that aren't valid Python are errors on every target)
+    for bad_params, err_has in (
+        ("*, **kw", "star separator must come before keyword-only arguments"),
+        ("*args, *, a", "star separator at invalid position"),
+        ("a, *args, /", "slash separator at invalid position"),
+        ("/, a", "slash separator must come after arguments"),
+        ("a=1, b", "non-default arguments must come first"),
+        ("**kw, a", "non-default arguments must come first"),
+    ):
+        for params_target in ("2.7", "3.5", "3.13"):
+            setup(line_numbers=False, target=params_target)
+            assert_raises(-> parse("def f(" + bad_params + "): pass"), CoconutSyntaxError, err_has=err_has)
+            assert_raises(-> parse("lambda " + bad_params + ": 1"), CoconutSyntaxError, err_has=err_has)
+    setup(line_numbers=False, target="2.7")
+    # (each version of a function only has the same version of the functions in it)
+    nested_params_code = parse("def f(*, a):\n    def g(*, b):\n        def h(*, c) = c\n", "lenient")
+    assert nested_params_code.count("if TYPE_CHECKING:") == 1 and nested_params_code.count("def h(") == 2, nested_params_code
+    assert parse("f = (*args, y=1) => 10", "lenient") == "f = _coconut_def_params(kwd_only=1, star_arg=True)(lambda y=1, args=_coconut_sentinel: 10)"
     assert "lambda *args, **kwargs: args" in parse("f = (*args, **kwargs) => args")
+    assert parse("f = lambda x, y=2: x", "lenient") == "f = lambda x, y=2: x"
     assert parse("f = match def (*args, y=1) => y")
     # starred assignment targets get unpacked by a function there, but the ones that aren't valid Python are still errors
     assert parse("a, *b = c", "lenient") == "a, b = _coconut_unpack(c, 1, 0)"
@@ -4021,6 +4045,10 @@ found undefined name 'न\u094dx' (use explicit '\\न\u094dx' syntax to bypass)
     assert '__all__ = ["plus", "_coconut_op_U3c_U2b_U3e"]' in parse('operator <+>\n__all__ = ["plus", (<+>).__name__]\n', "block")
 
     setup(line_numbers=False, target="3")
+    # (only positional-only parameters are newer than this)
+    assert parse("def f(a, *, b) = a", "lenient") == "def f(a, *, b):\n    return a", parse("def f(a, *, b) = a", "lenient")
+    pos_only_code = parse("def f(a, /, *, b: int) = a", "lenient")
+    assert "def f(__a, *, b: 'int'):" in pos_only_code and "def f(a, b: 'int'=_coconut_sentinel):" in pos_only_code, pos_only_code
     assert '__all__ = ["plus", "_coconut_op_U3c_U2b_U3e"]' in parse('operator <+>\n__all__ = ["plus", (<+>).__name__]\n', "block")
     assert parse(d"""
     async def async_map_test() =

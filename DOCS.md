@@ -490,6 +490,8 @@ Coconut also supports newer Python syntax on older targets wherever it can, incl
 
 Python 3's starred assignment also works on every target, as in `a, *b = xs`, `for x, *ys in xss:`, or `with ctx as (a, *b):` (on Python 2 targets, including the universal target, a function that does what Python 3 would do unpacks the value being assigned).
 
+So do keyword-only and positional-only parameters, as in `def f(a, /, b, *, c=1)`, including in methods and lambdas: on targets without them (keyword-only parameters below `3`, and positional-only ones below `3.8`), a decorator makes a function that just has normal parameters take its arguments as Python would, with the same errors for the wrong ones. In CPython 3.8 and above, that changes the function itself, so calling it is just as fast as if the target were higher; elsewhere, it wraps the function in another one that checks its arguments. Type checkers see a signature that's as close as the target's syntax allows, which means that, on Python 2 targets, they don't report a call that leaves out a required keyword-only argument, or any wrong keyword arguments for a function that also has `*args`.
+
 Likewise, Coconut supports Python 3.16's [`yield from` and `return` in `async` generators](https://peps.python.org/pep-0828/) on every target that supports `async` generators (`--target 3.5` and above, where `3.5` uses the [`async_generator` backport](#backports)). In an `async` generator, `yield from` delegates to an asynchronous iterable, forwarding values sent in with `asend`, exceptions thrown in with `athrow`, and closing with `aclose`, and evaluates to the value that iterable returns, while `return value` ends the generator with a `StopAsyncIteration` whose `value` attribute is the returned value (on `--target 3.5`, the value is only the exception's first argument). Below Python 3.16, `yield from` in an `async` generator compiles to an explicit delegation loop, and an `async` generator that returns a value is wrapped in an object that forwards everything to the underlying generator (so `inspect.isasyncgen` doesn't recognize it).
 
 Similarly, generators can return values (with `return value`, which `yield from` then evaluates to) on every target, including the universal target: below `--target 3.3`, where Python itself can't return values from generators, `return value` compiles to raising a `StopIteration`, and since that's an error on Python 3.7 and above ([PEP 479](https://peps.python.org/pep-0479/)), generator functions that return values are wrapped so that they still do there (any other `StopIteration` raised in a generator is still an error).
@@ -499,10 +501,8 @@ Classes can also take keyword arguments on every target, as in `class A(B, metac
 Finally, while Coconut will try to compile Python-3-specific syntax to its universal equivalent, the following constructs have no equivalent in Python 2, and require the specification of a target of at least `3` to be used:
 
 - the `nonlocal` keyword,
-- keyword-only function parameters (use [pattern-matching function definition](#pattern-matching-functions) for universal code),
 - `async` and `await` statements (requires a specific target; Coconut will attempt different [backports](#backports) based on the targeted version), and `async for` and `await` in comprehensions (requires `--target 3.6`; as on Python 3.11 and above, the comprehensions can be nested in ordinary ones),
 - `:=` assignment expressions (requires `--target 3.8`),
-- positional-only function parameters (use [pattern-matching function definition](#pattern-matching-functions) for universal code) (requires `--target 3.8`),
 - starred subscripts that also contain slices, such as `a[*x, 1:2]` (requires `--target 3.11`; starred subscripts without slices, such as `a[x, *y]`, work on any target, since they're equivalent to `a[(x, *y)]`), and
 - `except*` multi-except statements (requires `--target 3.11`).
 
