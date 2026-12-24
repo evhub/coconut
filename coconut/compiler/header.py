@@ -1064,15 +1064,18 @@ def __call__(self, *args, **kwargs):
                     ''',
                     decorator="_coconut.asyncio.coroutine",
                 ),
+                # (this only applies the decorator once it's called, since it's trollius's, which not every program needs)
                 if_lt='''
-@_coconut.asyncio.coroutine
 def __call__(self, *args, **kwargs):
-    arg = yield _coconut.asyncio.From(self._coconut_func(*args, **kwargs))
-    for f, await_f in self._coconut_func_infos:
-        arg = f(arg)
-        if await_f:
-            arg = yield _coconut.asyncio.From(arg)
-    raise _coconut.asyncio_Return(arg)
+    @_coconut.asyncio.coroutine
+    def call_async():
+        arg = yield _coconut.asyncio.From(self._coconut_func(*args, **kwargs))
+        for f, await_f in self._coconut_func_infos:
+            arg = f(arg)
+            if await_f:
+                arg = yield _coconut.asyncio.From(arg)
+        raise _coconut.asyncio_Return(arg)
+    return call_async()
                     ''',
             ),
             indent=1

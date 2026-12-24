@@ -32,6 +32,7 @@ from coconut.constants import external_packages
 # -----------------------------------------------------------------------------------------------------------------------
 
 hidden_modules_env_var = "COCONUT_TEST_HIDDEN_MODULES"
+hidden_module_refs = []
 
 
 def get_external_modules():
@@ -73,7 +74,8 @@ def hide_packages():
         try:
             finder.check(name)
         except ImportError:
-            del sys.modules[name]
+            # (what the module defined can still be in use, and Python 2 clears a module's variables once nothing has the module)
+            hidden_module_refs.append(sys.modules.pop(name))
     sys.meta_path.insert(0, finder)
     os.environ[str(hidden_modules_env_var)] = str(",".join(hidden_modules))
 

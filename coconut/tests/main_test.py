@@ -7303,7 +7303,8 @@ assert not imported, imported
 
         # expressions, including ones that compile to several statements, show their value
         for code, value in [
-            ("(1, 'a')", "(1, 'a')"),
+            # (Python 2 uses its own repr for what's in a tuple)
+            ("(1, 'a')", "(1, u'a')" if PY2 else "(1, 'a')"),
             ("(1, 'a') matches (int(), str())", "True"),
             ("[x for x in range(5) if x matches 1 or x matches 3]", "[1, 3]"),
             ("a + 1 where:\n    a = 2", "3"),
