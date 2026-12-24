@@ -184,6 +184,7 @@ class Reader(object):
         self.custom_ops = set()
         self.token_regex = _plain_token_regex
         self.top = None  # the Statement with everything that's been read in it
+        self.comments = []  # the (line, column, text) of each comment
 
     def newlines(self, start, end):
         """Keep track of the line number when moving from start to end."""
@@ -251,6 +252,8 @@ class Reader(object):
                     m, kind = op, "op"
             self.pos = m.end()
             if kind == "comment":
+                if text[start] == "#":
+                    self.comments.append((self.line, start - self.line_start, text[start:self.pos]))
                 self.newlines(start, self.pos)
                 continue
             if kind == "newline":
@@ -341,7 +344,8 @@ class Reader(object):
         line, col = self.line, self.pos - self.line_start
         self.pos += 1
         field_items = self.read_items("}", field=True)
-        items.append(Token(GROUP, "{f", line, col, field_items, end=(self.line, self.pos - self.line_start)))
+        field = Token(GROUP, "{f", line, col, field_items, end=(self.line, self.pos - self.line_start))
+        items.append(field)
         field_open, self.field_open = self.field_open, False
         if self.unclosed or not field_open:
             return
@@ -361,6 +365,7 @@ class Reader(object):
                 return
             self.pos += 1
             if c == "}":
+                field.end = (self.line, self.pos - self.line_start)
                 return
 
 

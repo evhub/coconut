@@ -31,6 +31,7 @@ from collections import OrderedDict
 
 from coconut.lsp import docs
 from coconut.lsp.compiler import DEFAULT_SETTINGS, SEVERITY_ERROR, coconut_install_info, first_error_line, make_range, project_settings, repair_source
+from coconut.lsp.folding import folding_ranges, merged_folds, selection_range
 from coconut.lsp.hints import HintFinder
 from coconut.lsp.intel import ANALYSIS_LOCK, Analyzer, coconut_source_for, jedi_available
 from coconut.lsp.protocol import (
@@ -101,7 +102,7 @@ class Document(object):
         self.compiled_event = threading.Event()
         self.mypy_diagnostics = []
         self.mypy_source = None  # the text mypy_diagnostics were computed for
-        self.good_marks = {}  # for semanticTokens and inlayHint, the last text that compiled that they were found for, and what they were
+        self.good_marks = {}  # for semanticTokens, inlayHint, and foldingRange, the last text that compiled that they were found for, and what they were
         self.sent_tokens = ("", ())  # the id of the last semantic tokens that were sent, and what they were
         self.outdated_marks = set()  # which of them would be different if the text compiles
 
@@ -136,7 +137,7 @@ class CoconutLanguageServer(object):
         self.mypy_thread.daemon = True
         self.reported_no_mypy = set()  # the type checkers we've told the user aren't installed
         self.utf32 = False  # whether the client accepted UTF-32 (code point) positions
-        self.refreshes = set()  # which of semanticTokens and inlayHint the client can be told to ask for again
+        self.refreshes = set()  # which of semanticTokens, inlayHint, and foldingRange the client can be told to ask for again
         self.token_cache = {}  # what's been found out about other files for semantic tokens
         self.initialized_event = threading.Event()
         self.handlers = {
@@ -167,6 +168,8 @@ class CoconutLanguageServer(object):
             "textDocument/prepareRename": self.on_prepare_rename,
             "textDocument/rename": self.on_rename,
             "textDocument/codeAction": self.on_code_action,
+            "textDocument/foldingRange": self.on_folding_range,
+            "textDocument/selectionRange": self.on_selection_range,
             "textDocument/inlayHint": self.on_inlay_hint,
             "textDocument/semanticTokens/full": self.on_semantic_tokens,
             "textDocument/semanticTokens/full/delta": self.on_semantic_tokens,
@@ -272,7 +275,7 @@ class CoconutLanguageServer(object):
         encodings = (capabilities.get("general") or {}).get("positionEncodings") or []
         self.utf32 = "utf-32" in encodings
         self.refreshes = set(
-            name for name in ("semanticTokens", "inlayHint")
+            name for name in ("semanticTokens", "inlayHint", "foldingRange")
             if ((capabilities.get("workspace") or {}).get(name) or {}).get("refreshSupport")
         )
         return {
@@ -292,6 +295,8 @@ class CoconutLanguageServer(object):
                 "workspaceSymbolProvider": True,
                 "renameProvider": {"prepareProvider": True},
                 "codeActionProvider": {"codeActionKinds": ["quickfix", "refactor.rewrite", "source.fixAll"]},
+                "foldingRangeProvider": True,
+                "selectionRangeProvider": True,
                 "inlayHintProvider": True,
                 "semanticTokensProvider": {
                     "legend": {"tokenTypes": list(TOKEN_TYPES), "tokenModifiers": list(TOKEN_MODIFIERS)},
@@ -827,19 +832,44 @@ class CoconutLanguageServer(object):
             results.append(info)
         return results
 
-    def stable_marks(self, doc, name, found, is_partial=False):
+    def stable_marks(self, doc, name, found, is_partial=False, merge=merged_marks):
         """What to show on the lines of a document (as tuples that start with their line), given what was found for its current text.
         If that doesn't compile (or hasn't yet), it's what was there when it last did for the lines that haven't changed since."""
         marks = found
         if doc.good is not None and doc.good.source == doc.text:
             doc.good_marks[name] = doc.text, found
         elif name in doc.good_marks:
-            marks = merged_marks(doc.good_marks[name][0], doc.good_marks[name][1], doc.text, found)
+            marks = merge(doc.good_marks[name][0], doc.good_marks[name][1], doc.text, found)
         if marks != found or is_partial:
             doc.outdated_marks.add(name)
         else:
             doc.outdated_marks.discard(name)
         return marks
+
+    def reader(self, doc):
+        """The Reader for a document's current text."""
+        files = self.analyzer(doc, wait=False).files
+        files.statements(doc.path)
+        return files.reader(doc.text)
+
+    def on_folding_range(self, params):
+        doc = self.get_doc(params)
+        folds = self.stable_marks(doc, "foldingRange", folding_ranges(self.reader(doc)), merge=merged_folds)
+        return [
+            dict({"startLine": first, "endLine": last}, **({"kind": kind} if kind is not None else {}))
+            for first, last, kind in folds
+        ]
+
+    def on_selection_range(self, params):
+        doc = self.get_doc(params)
+        reader = self.reader(doc)
+        results = []
+        for position in params["positions"]:
+            result = None
+            for start, end in reversed(selection_range(reader, position["line"], position["character"])):
+                result = dict({"range": make_range(*start + end)}, **({"parent": result} if result is not None else {}))
+            results.append(result)
+        return results
 
     def on_inlay_hint(self, params):
         doc = self.get_doc(params)

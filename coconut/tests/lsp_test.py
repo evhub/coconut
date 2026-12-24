@@ -2616,6 +2616,125 @@ def test_inlay_hints(project):
         client.close()
 
 
+# (the comments say what can be folded there: what kind of thing up to which line)
+FOLDED = """\"\"\"A docstring  # comment to 2
+that goes on.\"\"\"
+
+# a comment  # comment to 6
+#
+# that goes on
+
+import os  # imports to 12
+import sys
+from collections import (  # None to 12
+    OrderedDict,
+    defaultdict)
+
+# region Shapes  # region to 39
+union Shape:  # None to 21
+    data Circle(r: float)
+    data Rect(w: float, h: float):  # None to 21
+        def area(self) =  # None to 19
+            self.w * self.h
+
+        square = False
+
+case def area:  # None to 27
+    type(shape: Shape) -> float
+    case(Circle(r)) = 3 * r ** 2
+    case(Rect(w, h)):  # None to 27
+        return w * h
+
+def perimeter(  # None to 31
+    shape,
+    scale=1,
+):  # None to 37
+    # not a block of comments
+    return match shape:  # None to 37
+        case Circle(r) = 6 * r
+        case _ = \"\"\"  # None to 37
+        text\"\"\"
+
+# endregion
+
+if sys.argv:  # None to 42
+    print(os)
+else:  # None to 47
+    x = [  # None to 46
+        1,
+        2,
+    ]
+"""
+
+
+def test_folding_ranges(project):
+    client = LspClient(project)
+    try:
+        assert client.init_result["capabilities"]["foldingRangeProvider"]
+
+        def folds(uri):
+            return [(fold["startLine"] + 1, fold.get("kind"), fold["endLine"] + 1) for fold in client.request("textDocument/foldingRange", {"textDocument": td(uri)})]
+
+        expected = []
+        lines = FOLDED.split("\n")
+        for i, line in enumerate(lines):
+            m = re.search(r"  # (\w+) to (\d+)$", line)
+            if m is not None:
+                expected.append((i + 1, m.group(1) if m.group(1) != "None" else None, int(m.group(2))))
+                lines[i] = line[:m.start()]
+        uri = client.open(os.path.join(project, "folded.coco"), "\n".join(lines))
+        assert [diag for diag in client.diagnostics(uri) if diag["severity"] == 1] == []
+        assert folds(uri) == expected
+        # what's folded stays that way while something's halfway written
+        broken = lines[:22] + ["", "x = '''", ""] + lines[22:]
+        client.change(uri, "\n".join(broken), 2)
+        assert folds(uri) == [(first + 3 * (first > 22), kind, last + 3 * (last > 22)) for first, kind, last in expected]
+        assert any(diag["severity"] == 1 for diag in client.diagnostics(uri, 2))
+    finally:
+        client.close()
+
+
+# (what expanding the selection from the | selects)
+SELECTIONS = [
+    ("total = scale * area(sh|ape, by=2) + 1", ["shape", "shape, by=2", "(shape, by=2)", "area(shape, by=2)", "scale * area(shape, by=2)", "scale * area(shape, by=2) + 1"]),
+    ("xs |> map$(f|n) |> list", ["fn", "(fn)", "map$(fn)"]),
+    ("return [x.na|me for x in xs if x]", ["name", "x.name", "x.name for x in xs if x", "[x.name for x in xs if x]"]),
+    ("print('it is | big', y)", ["it is  big", "'it is  big'", "'it is  big', y", "('it is  big', y)"]),
+    ("x = 1  # so|me words", ["some", "some words", "# some words"]),
+    ("case def f:\n    type(x: int) -> int\n    case(0|) = 1\n    case(x) = x", ["0", "(0)", "case(0)", "case(0) = 1", "type(x: int) -> int\n    case(0) = 1\n    case(x) = x"]),
+    ("@wraps(g)\ndef f(x, y) = (x + y|)", ["y", "x + y", "(x + y)", "def f(x, y) = (x + y)", "@wraps(g)\ndef f(x, y) = (x + y)"]),
+    ("if a:\n    b\nelse:\n    c|c()", ["cc", "cc()", "else:\n    cc()", "if a:\n    b\nelse:\n    cc()"]),
+    ("f\"{na|me!r} is\"", ["name", "{name!r}", "f\"{name!r} is\""]),
+    ("s = '\U0001f600', wo|rd", ["word", "'\U0001f600', word"]),
+]
+
+
+def test_selection_ranges(project):
+    client = LspClient(project)
+    try:
+        assert client.init_result["capabilities"]["selectionRangeProvider"]
+        for i, (text, expected) in enumerate(SELECTIONS):
+            before, after = text.split("|", 1) if "xs |>" not in text else ("xs |> map$(f", "n) |> list")
+            text = before + after
+            uri = client.open(os.path.join(project, "selected{i}.coco".format(i=i)), text)
+            lines = before.split("\n")
+            result, = client.request("textDocument/selectionRange", {"textDocument": td(uri), "positions": [
+                {"line": len(lines) - 1, "character": len(lines[-1].encode("utf-16-le")) // 2},
+            ]})
+            found = []
+            while result is not None:
+                (start_line, start), (end_line, end) = [(result["range"][name]["line"], result["range"][name]["character"]) for name in ("start", "end")]
+                selected = [line.encode("utf-16-le") for line in text.split("\n")[start_line:end_line + 1]]
+                selected[-1] = selected[-1][:2 * end]
+                selected[0] = selected[0][2 * start:]
+                found.append("\n".join(line.decode("utf-16-le") for line in selected))
+                result = result.get("parent")
+            assert found[:len(expected)] == expected
+            assert found[-1] == text
+    finally:
+        client.close()
+
+
 UNFORMATTED = "def f( x ) = x+1\nclass A:\n\n    y=[1,2]\nprint(f(1) , A.y)\n"
 FORMATTED = "def f(x) = x + 1\n\n\nclass A:\n    y = [1, 2]\n\n\nprint(f(1), A.y)\n"
 
