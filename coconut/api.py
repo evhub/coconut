@@ -189,13 +189,10 @@ def coconut_base_exec(exec_func, mode, expression, globals=None, locals=None, st
     # (so that it doesn't warn about the names in globals and locals being undefined)
     names = dict(globals)
     names.update(locals or {})
-    command.comp.interpreter_names = names
     if kwargs.get("keep_internal_state") is None:
         kwargs["keep_internal_state"] = bool(state)
-    try:
+    with command.comp.interactive(names):
         compiled_python = parse(expression, mode, command, **kwargs)
-    finally:
-        command.comp.interpreter_names = None
     return exec_func(compiled_python, globals, locals)
 
 

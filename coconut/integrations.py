@@ -48,6 +48,15 @@ def embed(kernel=False, depth=0, **kwargs):
         embed(stack_depth=3 + depth, **kwargs)
 
 
+def compiling_cells_of(shell, comp):
+    """While in this, the given compiler compiles code as cells for the given IPython shell (or None if there isn't one)."""
+    return comp.interactive(
+        getattr(shell, "user_ns", None),
+        # (by default, IPython only shows the value of the last statement)
+        shows_all_values=getattr(shell, "ast_node_interactivity", None) in ("all", "last"),
+    )
+
+
 def load_ipython_extension(ipython):
     """Loads Coconut as an IPython extension."""
     # import here to avoid circular dependencies
@@ -92,7 +101,8 @@ def load_ipython_extension(ipython):
             code = cell
         compile_err = None
         try:
-            compiled = api.parse(code, state=magic_state)
+            with compiling_cells_of(ipython, magic_state.comp):
+                compiled = api.parse(code, state=magic_state)
         except CoconutException as err:
             compile_err = err
         # (in the Coconut kernel, which compiles whatever it runs)

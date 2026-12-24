@@ -9107,6 +9107,25 @@ def test_kernel() -> bool:
     assert exec_result["status"] == "ok", exec_result
     assert exec_result["user_expressions"]["two"]["data"]["text/plain"] == "2", exec_result
 
+    # cells get the same warnings as files, unless an earlier cell defined the names that they're about
+    for cell, num_warnings in (
+        ("piped = [1] |> map$(str) |> list\nmapped = => [1] |> map(str)", 1),
+        ("import os\npiped", 0),
+        ("piped\nlen(piped)", 1),
+        ("%%time\npiped", 0),
+        ("\\map = (f) => (xs) => [f(x) for x in xs]", 0),
+        ("[1] |> map(str)", 0),
+        ("del map", 0),
+    ):
+        with collect_warnings() as collected:
+            assert k.do_execute(cell, False, True, {}, True) |> unwrap_future$(loop) |> .["status"] == "ok", cell
+        assert len(collected) == num_warnings, (cell, collected)
+    k.shell.ast_node_interactivity = "all"
+    with collect_warnings() as collected:
+        assert k.do_execute("piped\npiped", False, True, {}, True) |> unwrap_future$(loop) |> .["status"] == "ok"
+    assert not collected, collected
+    k.shell.ast_node_interactivity = "last_expr"
+
     # undefined names that there's more to say about get warnings, unless an earlier cell defined them
     with collect_warnings() as collected:
         assert k.do_execute("cube(n) = n ** 3", False, True, {}, True) |> unwrap_future$(loop) |> .["status"] == "error"
@@ -9616,16 +9635,97 @@ def test_interpreter_input() -> bool:
     finally:
         delattr(logger, "printerr")
     # undefined names that there's more to say about get warnings in the interpreter, unless earlier input defined them
-    command.execute(command.parse_block("def square(n) = n * n\nto = 5"), allow_show=False)
+    command.execute(command.parse_block("data square(n)\nto = 5"), allow_show=False)
     with collect_warnings() as collected:
         command.parse_block("cube(n) = n ** 3")
     assert len(collected) == 1 and "to define a function, use 'def cube(...) = ...'" in collected[0].bare_message, collected
     assert collected[0].suggestion == ("cube", "def cube"), collected
-    for defined_code in ("square(0) = 0", "x = 1 to 10", "print(undefined_name)"):
+    for defined_code in ("square(0) = square(0)", "x = 1 to 10", "print(undefined_name)"):
         with collect_warnings() as collected:
             command.parse_block(defined_code)
         assert not collected, (defined_code, collected)
     assert command.comp.interpreter_names is None
+    return True
+
+
+def test_interpreter_warnings() -> bool:
+    from coconut.command import Command
+    command = Command()
+    command.setup(target="sys")
+    def get_warnings(session):
+        """Get the warnings for each of the given inputs in a new session of the interpreter."""
+        command.comp.reset()
+        command.runner = None
+        command.check_runner(set_sys_vars=False)
+        warnings = []
+        for code in session:
+            with collect_warnings() as collected:
+                compiled = command.parse_block(code)
+            warnings.append([warning.bare_message for warning in collected])
+            command.execute(compiled, allow_show=False)
+        return warnings
+    # what's a mistake in a file is one at the interpreter too, including when it's only a mistake because of earlier input
+    for session, expected in (
+        (["xs = [1, 2]", "f = => _ |> map(.+1) |> list"], "use partial application ('map$(.+1)')"),
+        (["f = => list .. map(str)"], "use partial application ('map$(str)')"),
+        (["xs = [1, 2]\nxs\nf = xs"], "this statement does nothing"),
+        (["for x in [1]:\n    x"], "this statement does nothing"),
+        (["1; 2"], "this statement does nothing"),
+        (["def fact(0) = 1", "def fact(n) = n * fact(n - 1)"], "use 'addpattern def fact(...)'"),
+        (["def name(0) = 'zero'", "def name(1) = 'one'"], "use 'addpattern def name(...)'"),
+        (["def fact(0) = 1", "def f():\n    fact(n) = 1"], "'fact' is a function (to add a pattern to it, use 'addpattern def fact(...) = ...'"),
+        (["data Pair(a, b)", "f = x => x matches Pair(1)"], "leaves out the required field 'b' of 'Pair'"),
+        (["data Pair(a, b)", "f = x => x matches Pair()"], "'Pair' data types always have fields"),
+        (["data Item(x)", "Items = Item[]"], "use a type expression, 'type Item[]'"),
+        (["f = => list[]"], "use a type expression, 'type list[]'"),
+        (["[1] matches [x]", "f = => x"], "a 'matches' pattern only tests a value"),
+        (["def f():\n    match [a, b] = [1, 2]"], "use ':match [...] = ...'"),
+        (["f = => recursive"], "found undefined name 'recursive'"),
+        (["f = => of"], "found deprecated Coconut built-in 'of' (use 'call' instead)"),
+        (["class Io:\n    def __init__(self, f): pass", "ios = [Io(=> x) for x in range(3)]"], "every lambda that this comprehension makes"),
+    ):
+        warnings = get_warnings(session)
+        assert not any(warnings[:-1]), (session, warnings)
+        assert len(warnings[-1]) == 1 and expected in warnings[-1][0], (session, warnings)
+    # but it isn't a mistake to use or redefine what earlier input defined, or not to use yet what this one does
+    for session in (
+        ["import os\nimport functools as ft", "def later(x) = not_defined_yet(x)"],
+        ["\\map = f => xs => [f(x) for x in xs]", "[1] |> map(str)"],
+        ["def f(x) =\n    \\list = => len\n    x |> list()", "[1, 2] |> f"],
+        ["\\list = [1, 2]", "f = list[]"],
+        ["xs = [1, 2]\nxs", "xs;", "x = 1; x", "1  # (comment)\n\n# another"],
+        ["def f(1) = 1", "def f(1) = 2", "def f(x) = 1 if x == 1 else x * f(x - 1)", "def f([x]) = x", "def f([x] + _) = x", "f = 1", "def f(2) = 2"],
+        ["def fact(0) = 1", "def fact(n):\n    if n == 0:\n        return 1\n    return n * fact(n - 1)"],
+        ["def fact(0) = 1", "fact(0)", "def fact(n) = n * fact(n - 1)"],
+        ["def same(f) = f", "@same\ndef f(0) = 1", "def f(1) = 1"],
+        ["data Pair(a, b=2, *c)", "Pair(1) matches Pair(1)", "data Pair(a)", "Pair(1) matches Pair(1)", "Pair = [1]", "Pair[]"],
+        ["import collections", "Counter = collections.Counter", "Counter(a=1) matches Counter()"],
+        ["data Item(x)", "Item = [1]", "item = Item[]"],
+        ["def IO(f) = f()", "[IO(=> x) for x in range(3)]"],
+        ["[1] matches [x]", "x = 1", "x"],
+    ):
+        warnings = get_warnings(session)
+        assert not any(warnings), (session, warnings)
+    # --strict makes the same warnings errors, and input with an error doesn't count as having defined anything
+    command.setup(target="sys", strict=True)
+    command.comp.reset()
+    assert_raises(-> command.parse_block("def fact(0) = 1\n[1] |> map(str)"), CoconutStyleError, err_has="use partial application ('map$(str)')")
+    command.parse_block("def fact(n) = n * fact(n - 1)")
+    # interpreters that show the value of every statement get no warnings for the ones that aren't last
+    comp = command.comp
+    comp.setup(target="sys")
+    for shows_all_values, num_warnings in ((False, 1), (True, 0)):
+        with collect_warnings() as collected:
+            with comp.interactive({}, shows_all_values=shows_all_values):
+                comp.parse_block("'a'\n1\n2", keep_state=True)
+        assert len(collected) == num_warnings, collected
+    assert comp.interpreter_names is None
+    # code that something else runs with coconut_exec can define names for it
+    exec_vars: dict = {}
+    with collect_warnings() as collected:
+        coconut_exec("import os\nxs = [1, 2] |> map$(.+1) |> list", exec_vars)
+    assert not collected, collected
+    assert exec_vars["xs"] == [2, 3]
     return True
 
 
@@ -12363,6 +12463,7 @@ def test_extras() -> bool:
         assert test_type_exprs() is True
     assert test_doctest() is True
     assert test_interpreter_input() is True
+    assert test_interpreter_warnings() is True
     assert test_parse_in_threads() is True
     assert test_first_match_closes() is True
     assert test_lazy_regex() is True

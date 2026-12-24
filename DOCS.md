@@ -272,6 +272,8 @@ dest                destination directory for compiled files (defaults to
 
 In the interpreter, as in Python's, `_` is the value of the last expression you entered, and Tab completes the name before the cursor: a variable you've defined, a built-in, a keyword, or an attribute, as in `xs.app` for `xs.append`. Attributes are only completed when finding them doesn't run any of your code, so not for what a function call or a property returns, or for a [lazy import](#lazy-import) that hasn't been used yet. At the start of a line in an indented block, Tab indents instead.
 
+What you enter gets the same warnings as it would in a file (and errors, with `--strict`), taking into account what you've entered before, except for the ones about names that aren't used yet or that you haven't defined yet (since using an undefined name raises a `NameError` anyway) and about redefining things. The same goes for [Jupyter notebooks](#ipythonjupyter-support).
+
 #### Coconut Scripts
 
 To run a Coconut file as a script, Coconut provides the command
