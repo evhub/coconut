@@ -111,6 +111,13 @@ def intersections_in_classes_test() -> bool:
 
 def py38_test() -> bool:
     """Performs Python-3.8-specific tests."""
+    # assignment expressions in the places that need parentheses around them below Python 3.10
+    nums = [1, 2, 3]
+    assert nums[index := 1] == 2 and index == 1
+    assert {0: 5, (0, 1): 6}[0, index := 1] == 6
+    assert {first := 5, 6, *nums, last := 7} == {1, 2, 3, 5, 6, 7} and (first, last) == (5, 7)
+    assert {only := 8} == {8} == {only}
+    assert {squared := x ** 2 for x in nums if x > 1} == {4, 9} and squared == 9
     a = 1
     assert (a := 2) == 2
     b = a

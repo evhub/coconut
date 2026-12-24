@@ -1,3 +1,5 @@
+import sys
+import asyncio
 from typing import Literal, get_type_hints
 
 # where statements at the top level of a module, whose variables nonlocal reaches as it does in functions, unlike global
@@ -26,8 +28,200 @@ where_annotated, where_annotated_cls, where_annotated_data = func, Annotated, An
         a: T
     data AnnotatedData(a: T)
 
+def all_args(exc: BaseException) =
+    """Get the arguments of the given exception and, if it's a group, of all the exceptions in it."""
+    exc.args if not exc `isinstance` BaseExceptionGroup else (exc.args[0], *map(all_args, exc.exceptions))
+
+class SubGroup(ExceptionGroup):
+    """An exception group whose parts are also SubGroups."""
+    def derive(self, excs) = SubGroup(self.message, excs)
+
+async def handle_async(exc):
+    handled = []
+    async def handle(exc) = handled.append(all_args(exc))
+    try:
+        raise exc
+    except* ValueError as err:
+        await handle(err)
+    except* KeyError as err:
+        await handle(err)
+        handled.append(sys.exc_info()[1] is err)
+    return handled
+
+def except_star_test() -> bool:
+    """Test except* clauses, which work everywhere that has exception groups."""
+    exc: BaseException? = None
+
+    # each clause gets a group of the exceptions that it handles, which keeps the structure of the original group
+    log: list = []
+    def new_group() = ExceptionGroup("a", [ValueError(1), ExceptionGroup("b", [KeyError(2), ValueError(3)]), OSError(4)])
+    def handle(exc: BaseException?) -> str:
+        try:
+            if exc is not None:
+                raise exc
+        except* ValueError as err:
+            value_errs: ExceptionGroup[ValueError] = err
+            log.append(all_args(value_errs))
+            assert sys.exc_info()[1] is err
+        except* (KeyError, IndexError) as err:
+            log.append(all_args(err))
+            first_err: KeyError | IndexError | ExceptionGroup[KeyError | IndexError] = err.exceptions[0]
+            assert first_err `isinstance` (KeyError, IndexError, ExceptionGroup)
+        except* KeyboardInterrupt:
+            log.append("interrupted")
+        else:
+            log.append("else")
+        finally:
+            log.append("finally")
+        assert "err" not in locals()
+        assert sys.exc_info()[1] is None
+        return "done"
+    assert handle(None) == "done"
+    assert log == ["else", "finally"]
+    log.clear()
+    try:
+        handle(new_group())
+    except ExceptionGroup as err:
+        exc = err
+    assert log == [("a", (1,), ("b", (3,))), ("a", ("b", (2,))), "finally"], log
+    # (what no clause handles is raised again)
+    assert exc is not None and all_args(exc) == ("a", (4,)) and exc.__context__ is None, exc
+    log.clear()
+    # (an exception that isn't in a group gets put in one)
+    assert handle(IndexError(5)) == "done"
+    assert handle(KeyboardInterrupt()) == "done"
+    assert log == [("", (5,)), "finally", "interrupted", "finally"], log
+    not_handled = OSError(6)
+    try:
+        handle(not_handled)
+    except OSError as err:
+        assert err is not_handled and err.__context__ is None
+    else:
+        assert False
+
+    # any exceptions that the clauses raise are raised together after all of them
+    def reraise(exc: BaseException, new_exc: BaseException? = None, cause: BaseException? = None) -> None:
+        try:
+            raise exc
+        except* ValueError as err:
+            assert err.__context__ is None
+            raise
+        except* KeyError as err:
+            if new_exc is not None:
+                raise new_exc from cause
+            raise err.exceptions[0]
+        except* OSError:
+            pass
+    try:
+        reraise(ExceptionGroup("c", [ValueError(1), OSError(2)]))
+    except ExceptionGroup as err:
+        assert all_args(err) == ("c", (1,))
+    new_exc = TypeError(5)
+    try:
+        reraise(new_group(), new_exc, new_exc)
+    except ExceptionGroup as err:
+        # (first what was raised, and then the part of the original group that was raised again)
+        assert all_args(err) == ("", (5,), ("a", (1,), ("b", (3,)))), err
+        assert err.exceptions[0] is new_exc is new_exc.__cause__
+        assert new_exc.__context__ is not None and all_args(new_exc.__context__) == ("a", ("b", (2,)))
+    try:
+        reraise(KeyError(7), new_exc)
+    except TypeError as err:
+        assert err is new_exc and err.__cause__ is None
+    else:
+        assert False
+
+    # the parts of a group are made by its derive method, and keep its notes
+    noted = SubGroup("d", [KeyError(1), OSError(2)])
+    noted.add_note("note")
+    try:
+        try:
+            raise noted from new_exc
+        except* OSError as err:
+            assert err `isinstance` SubGroup and err.__notes__ == ["note"] and err.__cause__ is new_exc
+    except SubGroup as err:
+        assert all_args(err) == ("d", (1,)) and err.__notes__ == ["note"] and err.__cause__ is new_exc
+    else:
+        assert False
+
+    # except* clauses in except* clauses, loops, and generators
+    nested = []
+    for exc in (new_group(), ValueError(8), None):
+        try:
+            if exc is None:
+                break
+            raise exc
+        except* ValueError as err:
+            try:
+                raise err
+            except* ValueError as inner_err:
+                nested.append(all_args(inner_err))
+                for _ in range(2):
+                    break
+            try:
+                raise KeyError(9)
+            except KeyError:
+                pass
+            assert sys.exc_info()[1] is err
+        except* Exception:
+            nested.append(None)
+            continue_ = [x for x in range(3) if x]
+            assert continue_ == [1, 2]
+    assert nested == [("a", (1,), ("b", (3,))), None, ("", (8,))], nested
+    def handling_gen():
+        try:
+            yield 1
+            raise new_group()
+        except* ValueError as err:
+            yield all_args(err)
+        except* Exception as err:
+            yield from all_args(err)
+    assert list(handling_gen()) == [1, ("a", (1,), ("b", (3,))), "a", ("b", (2,)), (4,)]
+
+    # what follows except* has to be the types of exceptions that aren't groups
+    def handle_types(exc: Exception, types) -> bool:
+        try:
+            raise exc
+        except* types:
+            return_ = True
+        return return_
+    for bad_types, bad_types_err in (
+        (ExceptionGroup, "catching ExceptionGroup with except* is not allowed. Use except instead."),
+        ((ValueError, BaseExceptionGroup), "catching ExceptionGroup with except* is not allowed. Use except instead."),
+        (int, "catching classes that do not inherit from BaseException is not allowed"),
+        (ValueError(1), "catching classes that do not inherit from BaseException is not allowed"),
+    ):
+        try:
+            handle_types(ValueError(1), bad_types)
+        except TypeError as err:
+            assert str(err) == bad_types_err and err.__context__ `isinstance` ValueError, err
+        else:
+            assert False, bad_types
+    assert handle_types(ValueError(1), (OSError, ValueError))
+
+    # tail recursion elimination and async functions
+    def count_errors(n, acc=0):
+        try:
+            if n % 2:
+                raise ValueError(n)
+        except* ValueError:
+            acc += 1
+        if not n:
+            return acc
+        return count_errors(n - 1, acc)
+    assert count_errors(5000) == 2500
+    loop = asyncio.new_event_loop()
+    try:
+        assert loop.run_until_complete(handle_async(ExceptionGroup("e", [KeyError(1), ValueError(2)]))) == [("e", (2,)), ("e", (1,)), True]
+    finally:
+        loop.close()
+    return True
+
 def py3_test() -> bool:
     """Performs Python-3-specific tests."""
+    # (nothing backports exception groups below 3.7)
+    if sys.version_info >= (3, 7):
+        assert except_star_test() is True
     five: Literal[5] = 5
     assert five == 5
     x: int = five
@@ -149,7 +343,6 @@ def py3_test() -> bool:
     with mock.patch("builtins.open", mock.mock_open(read_data="first\nsecond\n")):
         assert first_line("some_file.txt") == "first\n"
     # async functions compiled for targets below 3.5 run as native coroutines on Python 3.5+
-    import asyncio
     async def async_double(n):
         await asyncio.sleep(0)
         return n * 2

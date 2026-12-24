@@ -1598,7 +1598,7 @@ class Grammar(object):
         test_no_cond = Forward()
         infix_op = Forward()
         namedexpr_test = Forward()
-        # for namedexpr locations only supported in Python 3.10
+        # for namedexpr locations that need parentheses below Python 3.10
         new_namedexpr_test = Forward()
         comp_for = Forward()
         first_comp_for = Forward()
@@ -2005,7 +2005,7 @@ class Grammar(object):
         list_expr = Forward()
         list_expr_ref = testlist_star_namedexpr_tokens
         set_star_expr = Forward()
-        set_star_expr_ref = testlist_star_namedexpr_tokens
+        set_star_expr_ref = tokenlist(Group(new_namedexpr_test) | star_expr, comma, suppress=False)
         array_literal_item = (
             attach(comprehension_expr, add_bracks_handle)
             | ~only_comp_ahead + (namedexpr_test + ~comma | list_expr)
@@ -3362,11 +3362,18 @@ class Grammar(object):
             )
         )
         except_star_clause = Forward()
-        except_star_clause_ref = attach(except_star_kwd + except_item, except_handle)
+        except_star_clause_ref = (
+            except_star_kwd.suppress()
+            + except_types
+            + Optional(keyword("as").suppress() - setname, default="")
+            - (colon.suppress() + nocolon_suite)
+        )
         except_star_guard_clause = invalid_syntax(
             except_star_kwd + except_item + keyword("if"),
             "'except*' clauses can't have guards, since they handle groups of exceptions (put the check inside of the clause instead)",
         )
+        except_star_clauses = Forward()
+        except_star_clauses_ref = OneOrMore(except_star_guard_clause | except_star_clause)
         finally_clause = Forward()
         finally_clause_ref = keyword("finally") - suite
         try_stmt = condense(
@@ -3375,7 +3382,7 @@ class Grammar(object):
                 | (
                     OneOrMore(any_except_clause) - Optional(keyword("except") - suite)
                     | keyword("except") - suite
-                    | OneOrMore(except_star_guard_clause | except_star_clause - suite)
+                    | except_star_clauses
                 ) - Optional(else_stmt) - Optional(finally_clause)
             )
         )
