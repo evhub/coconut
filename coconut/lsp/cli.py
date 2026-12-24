@@ -36,6 +36,7 @@ examples:
     python -m coconut.lsp hover a.coco 12 5      # type/doc info at line 12, column 5 (1-based)
     python -m coconut.lsp definition a.coco 12 5
     python -m coconut.lsp references a.coco 12 5
+    python -m coconut.lsp implementations a.coco 12 5
     python -m coconut.lsp symbols a.coco         # outline of a file
     python -m coconut.lsp docs "|>"              # Coconut documentation for a built-in/keyword/operator
     python -m coconut.lsp format src/ a.coco     # format files in place (--check: just list what would change)
@@ -96,7 +97,10 @@ class Engine(object):
         self.compiler = InProcessCompiler()
         self.roots = roots or [os.getcwd()]
         self.cache = {}
+        from coconut.lsp.intel import coconut_source_for
         from coconut.lsp.overlay import Overlay
+        from coconut.lsp.resolve import Files
+        self.files = Files(coconut_source_for)
         self.overlay = Overlay(lambda text: self.compiler.call("compile", {"code": text, "settings": dict(self.settings, lint=False)}).get("compiled"))
 
     def compile(self, path, text=None):
@@ -128,19 +132,24 @@ class Engine(object):
             self.cache[key] = (result, good)
         return self.cache[key]
 
-    def analyzer(self, path, text=None):
-        from coconut.lsp.intel import Analyzer
+    def analyzer(self, path, text=None, wait=True):
+        """An Analyzer for a file, compiling it first (or only once it needs the compiled code, if not wait)."""
+        from coconut.lsp.intel import Analyzer, jedi_available
         path = os.path.abspath(path)
         if text is None:
             text = read_file(path)
-        result, good = self.compile(path, text)
-        from coconut.lsp.intel import jedi_available
-        if jedi_available():
-            try:
-                self.overlay.prepare(path, text, self.roots)
-            except Exception:
-                pass
-        return Analyzer(path, text, good, self.roots, self.overlay)
+
+        def compiled():
+            result, good = self.compile(path, text)
+            if jedi_available():
+                try:
+                    self.overlay.prepare(path, text, self.roots)
+                except Exception:
+                    pass
+            return good
+
+        good = compiled() if wait else None
+        return Analyzer(path, text, good, self.roots, self.overlay, files=self.files, wait_for_compile=compiled)
 
     def check(self, path, text=None):
         result, good = self.compile(path, text)
@@ -234,7 +243,8 @@ def make_parser():
     for name, help_text in (
         ("hover", "show type/documentation information at a position"),
         ("definition", "find where the symbol at a position is defined"),
-        ("references", "find references to the symbol at a position (within its file)"),
+        ("references", "find references to the symbol at a position (in the Coconut and Python files under the current directory)"),
+        ("implementations", "find the classes that inherit from the class at a position, or the methods that override the one at it"),
         ("complete", "list completions at a position"),
         ("signature", "show the signature of the call at a position"),
     ):
@@ -378,7 +388,12 @@ def check_command(engine, args):
 
 
 def position_command(engine, command, args):
-    analyzer = engine.analyzer(args.file)
+    finders = {
+        "definition": lambda line, col: analyzer.definitions(line, col),
+        "references": lambda line, col: analyzer.references(line, col, everywhere=True),
+        "implementations": lambda line, col: analyzer.implementations(line, col),
+    }
+    analyzer = engine.analyzer(args.file, wait=command not in finders)
     if command == "symbols":
         from coconut.lsp.symbols import document_symbols, flatten_symbols
         syms = document_symbols(analyzer.good) if analyzer.good is not None else []
@@ -405,8 +420,8 @@ def position_command(engine, command, args):
         else:
             print(result[0] if result else "(no information)")
         return 0 if result else 1
-    if command in ("definition", "references"):
-        locs = analyzer.definitions(line, col) if command == "definition" else analyzer.references(line, col)
+    if command in finders:
+        locs = finders[command](line, col)
         if args.json:
             print(json.dumps([loc_to_json(loc) for loc in locs], indent=2))
         else:

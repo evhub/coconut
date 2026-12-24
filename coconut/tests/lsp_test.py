@@ -21,6 +21,7 @@ from coconut.root import *  # NOQA
 
 import json
 import os
+import re
 import warnings
 import subprocess
 import sys
@@ -36,7 +37,10 @@ import importlib.util  # noqa: E402
 import queue  # noqa: E402
 
 from coconut.lsp import docs  # noqa: E402
+from coconut.lsp.cli import Engine  # noqa: E402
 from coconut.lsp.compiler import compile_coconut, repair_source  # noqa: E402
+from coconut.lsp.intel import jedi_available  # noqa: E402
+from coconut.lsp.resolve import Cancelled  # noqa: E402
 from coconut.lsp.sourcemap import CompiledDocument, LineDiff, blank_strings_and_comments, word_occurrences  # noqa: E402
 from coconut.lsp.uris import path_to_uri, uri_to_path  # noqa: E402
 from coconut.util import python_module_argv  # noqa: E402
@@ -258,7 +262,8 @@ def rng(start_line, start_col, end_line, end_col):
 def test_capabilities(client):
     caps = client.init_result["capabilities"]
     for cap in ("hoverProvider", "completionProvider", "definitionProvider", "referencesProvider",
-                "documentSymbolProvider", "workspaceSymbolProvider", "renameProvider", "signatureHelpProvider"):
+                "documentSymbolProvider", "workspaceSymbolProvider", "renameProvider", "signatureHelpProvider",
+                "declarationProvider", "typeDefinitionProvider", "implementationProvider"):
         assert caps[cap]
 
 
@@ -538,6 +543,563 @@ def test_definition_compiled_elsewhere(tmp_path):
         check(area=5, Circle=3, shapes=0)
     finally:
         client.close()
+
+
+# A project for testing where names are found to be defined: «name:label» is where a name is defined and ‹name:label› is a use of the name
+#  with that label (which is the name itself if left out, @ and a path for a whole file, or ! for what isn't in any of these files).
+#  A name can have several labels, and a definition that's one of several has the labels it goes to after a second !.
+GOTO_PROJECT = {
+    "shapes/__init__.coco": '''\
+"""Shapes."""
+from .types import *
+from .types import ‹Circle› as ‹Round:Circle›
+from .ops import (
+    ‹area›,
+    ‹total› as final_total,
+)
+import shapes.‹ops:@shapes/ops.coco› as shape_ops
+
+__all__ = ["‹area›", "‹Round:Circle›", "‹shape_ops:@shapes/ops.coco›"]
+''',
+    "shapes/types.coco": '''\
+import typing as ‹T:!›
+
+union «Shape»:
+    data «Circle»(«r»: ‹float:!›)
+    data «Square»(«side»: float):
+        def «double:Square.double»(self) = ‹Square›(self.‹side› * 2)
+    data «Empty»
+    with:
+        """A shape."""
+        «kind» = "shape"
+        def «describe»(self) -> str = f"{self.‹kind›} {‹area_of›(self)}"
+        def «double:Shape.double»(self) = self
+
+type «Pair»[«A:Pair.A»] = (‹A:Pair.A›; ‹A:Pair.A›)
+
+data «Point»[«N»: (int, float) = float](«x:Point.x»: ‹N›, «y:Point.y»: ‹N› = 0) from T.Generic[‹N›]:
+    def «plus»(self, «other»: ‹Point›[‹N›]) -> ‹Point›[‹N›]:
+        return ‹Point›(self.‹x:Point.x› + ‹other›.‹x:Point.x›, self.‹y:Point.y› + ‹other›.‹y:Point.y›)
+
+    @property
+    def «swapped»(self) -> "‹Point›" = ‹Point›(self.y, self.x)
+
+match data «Pos»(«n:Pos.n» if ‹n:Pos.n› > 0)
+
+case def «area_of»:
+    """The area of a shape."""
+    type(«shape:area_of.shape»: ‹Shape›) -> float
+    case(‹Circle›(«r:area_of.r»)) = 3 * ‹r:area_of.r› ** 2
+    case(‹Square›(‹side›=«s:area_of.s»)) = ‹s:area_of.s› ** 2
+    case(‹Empty›()) = 0
+
+def «origin»() -> ‹Point›[int] = ‹Point›(0, 0)
+
+class «Base»:
+    «limit»: int = 3
+    def «__init__:Base.__init__»(self, «size»: int):
+        self.«size:Base.size» = ‹size›
+        self.«_hidden» = [‹size›]
+
+    def «grow:Base.grow»(self, by=1) -> "‹Base›":
+        self.‹size:Base.size› += by
+        return self
+
+    @‹classmethod:!›
+    def «make»(«cls», «size:make.size»=1) = ‹cls›(‹size:make.size›)
+
+class «Derived»(‹Base›):
+    def «grow:Derived.grow»(self, by=2) = super().‹grow:Base.grow›(by).‹size:Base.size›
+''',
+    "shapes/ops.coco": '''\
+from .types import ‹Shape›, ‹Circle›, ‹Pos›, ‹area_of›, ‹origin›, ‹Base›, Derived, Point, Empty
+from . import ‹types:@shapes/types.coco›
+import collections.abc
+
+operator ‹<+>:<+>›
+
+def («<+>»)(«a:op.a», «b:op.b») = ‹a:op.a› + ‹b:op.b›
+
+def «area»(«shape»: ‹Shape›) -> float = ‹area_of›(‹shape›)
+
+def «total»(*«shapes») = sum(map(‹area›, ‹shapes›))
+
+«uses_op» = 1 ‹<+>› 2
+
+def «pt»() = ‹origin›().‹plus›(‹origin›()).‹x:Point.x›
+
+«base» = ‹Base›(‹size›=2).‹grow:Base.grow›(3)
+print(‹base›.‹size:Base.size›, ‹base›.‹limit›, ‹Base›.‹make›().‹_hidden›, types.‹Circle›(1).‹r›, ‹types:@shapes/types.coco›.‹Pair›)
+print(‹Circle›(1).‹describe›() |> .‹upper:!›(), (Circle(2) |> area_of), ‹origin›() |> .‹swapped› |> .‹y:Point.y›)
+''',
+    "main.coco": '''\
+import shapes
+import shapes.‹types:@shapes/types.coco› as ‹ty:@shapes/types.coco›
+from shapes import ‹Round:Circle› as ‹Disc:Circle›, ‹area›, ‹Square›, shape_ops
+from ‹helpers:@helpers.py› import ‹helper›, ‹Helper›
+from ‹missing_module:!› import «missing_name»
+from functools import ‹reduce:!›
+
+print(‹shapes:@shapes/__init__.coco›.‹Round:Circle›(1), ‹Disc:Circle›(1).‹r›, ‹area›(Disc(2)), ‹ty:@shapes/types.coco›.‹Shape›, ‹shape_ops:@shapes/ops.coco›.‹total›())
+print(‹helper›(1), ‹Helper›().‹value:Helper.value›, shapes.‹types:@shapes/types.coco›.‹Base›)
+print(‹missing_name›)
+
+# functions with several cases
+match def «fact:fact!fact,fact2»(0) = 1
+addpattern def «fact:fact2!fact,fact2»(«n:fact2.n») = ‹n:fact2.n› * ‹fact:fact,fact2›(n - 1)
+print(‹fact:fact,fact2›(5))
+
+if len("a") > 1:
+    def «either»() = 1
+else:
+    def «either:either2»() = 2
+print(‹either:either,either2›())
+
+«again» = 1
+‹again› += 1
+«again:again2» = ‹again› + 1
+print(‹again:again2›)
+
+try:
+    import nonexistent as «maybe»
+except ImportError:
+    maybe = None
+print(‹maybe›)
+
+# assignment functions, defaults, and annotations
+def «scale»[«X»](«xs»: ‹X›[], «by»: int = 2, *, «key»: (‹X› -> int)? = None) -> ‹X›[] = [‹x:scale.x› for «x:scale.x» in ‹xs›] * ‹by›
+print(scale([1], ‹by›=3, ‹key›=None))
+
+def «outer»(«p»):
+    «count:outer.count» = 0
+    def «bump»():
+        nonlocal ‹count:outer.count› += 1
+        return ‹count:outer.count› + ‹p›
+    return ‹bump›
+
+# where
+def «clamp»(«low», «high») = ‹middle› if ‹middle› > ‹low› else ‹_nested›(‹high›) where:
+    «middle» = (low + ‹high›) / 2
+    def «_nested»(«v:nested.v») = ‹v:nested.v› + ‹extra› where:
+        «extra» = 1
+
+class «WithWhere»:
+    «scaled» = ‹factor› * 2 where:
+        «factor» = 3
+
+# destructuring
+«first», [«second», *«others»] = 1, [2, 3, 4]
+{"a": «from_dict», **«left»} = {"a": 1, "b": 2}
+‹Square›(«sq») = Square(3)
+(«aa», «bb») = («cc», «dd») = (1, 2)
+print(‹first›, ‹second›, ‹others›, ‹from_dict›, ‹left›, ‹sq›, ‹aa›, ‹bb›, ‹cc›, ‹dd›)
+for «i:for.i», («j:for.j», _) in [(1, (2, 3))]:
+    print(‹i:for.i›, ‹j:for.j›)
+with open(__file__) as «f:with.f», open(__file__) as («g:with.g»):
+    print(‹f:with.f›, ‹g:with.g›)
+
+# match statements and expressions
+def «matching»(«value»):
+    match ‹value›:
+        case [«h», *«t»] if ‹h› > 1:
+            return ‹h›, ‹t›
+        case {"k": «kv»}:
+            return ‹kv›
+        case ty.‹Square›(«sd») as «whole»:
+            return ‹sd›, ‹whole›.‹side›
+        case «num» `isinstance` ‹int:!› and (len -> «ln»):
+            return ‹num›, ‹ln›
+        case ==‹first› or «rest_of»:
+            return ‹rest_of›
+    match «m1» in ‹value›:
+        print(‹m1›)
+    return match ‹value›:
+        case («c1», ==‹c1›) = ‹c1›
+        case _ = ‹fallback›
+    where:
+        «fallback» = 0
+
+print(value matches («q1», ==‹q1›) for «value:genexp.value» in [(1, 1)])
+print([‹elem› + ‹inner:comp.inner› for «elem» in range(3) if ‹elem› for «inner:comp.inner» in range(‹elem›)])
+print([«got» := 3, ‹got›], {‹kk›: ‹vv› for «kk», «vv» in {}.items()})
+
+# lambdas
+print((«l1», «l2»=1) => ‹l1› + ‹l2›, («l3») -> ‹l3›, «l4» => «l5» => ‹l4› + ‹l5›, lambda «l6»: ‹l6›)
+print(def ([«d1», «d2»]) => ‹d1› + ‹d2›)
+print(match def («d3», ==‹d3›) => «d4» = ‹d3›; ‹d4›)
+«composed» = ‹area› ..> (. + ‹first›) ..> («l7» => ‹l7›)
+print(‹composed›, ‹area›$(?), 5 `‹scale›` 6, ‹first› |> ‹composed›)
+
+# escaped names, and Python's keywords as names
+\\«data» = 5
+print(\\‹data›)
+«match» = [1]
+print(‹match›[0], ‹match›)
+
+# classes
+class «Node»(‹Helper›):
+    «children»: ‹Node›[]
+    def «walk»(self, «depth»=0):
+        for «child» in self.‹children›:
+            yield from ‹child›.‹walk›(‹depth› + 1)
+        print(self.‹value:Helper.value›, self.‹children›[0].‹children›)
+
+«node»: ‹Node›? = Node()
+if ‹node› is not None:
+    ‹node›.‹walk›(‹depth›=1)
+«unknown» = eval("1")
+print(‹unknown›.‹children›, (‹node› `isinstance` Node and ‹node›.‹children›))
+print(f"{‹first›:>{‹second›}} {‹node›.‹children›!r}", fmap, ‹fmap:!›)
+''',
+    "helpers.py": '''\
+from typing import Any
+
+
+class «Helper»:
+    def __init__(self) -> None:
+        self.«value:Helper.value» = 1
+
+
+def «helper»(«arg»: Any) -> "‹Helper›":
+    return ‹arg›
+''',
+}
+
+# definitions of the same thing, which has all of their uses
+GOTO_SAME = [
+    ("fact", "fact2"), ("either", "either2"), ("again", "again2"), ("Square.double", "Shape.double"), ("Base.grow", "Derived.grow"),
+]
+
+
+def parse_goto_project():
+    """Returns {path: source}, {label: location}, and a (location, name, labels) for each marked name, where a location is a
+    (path, line, start, end)."""
+    mark_regex = re.compile(r"([«‹])([^:!»›]+)(?::([^!»›]+|!))?(?:!([^»›]+))?[»›]")
+    sources, definitions, uses = {}, {}, []
+    for path, marked in GOTO_PROJECT.items():
+        lines = []
+        definitions["@" + path] = (path, 0, 0, 0)
+        for line, text in enumerate(marked.split("\n")):
+            result, last = "", 0
+            for m in mark_regex.finditer(text):
+                result += text[last:m.start()]
+                last = m.end()
+                kind, name, label, goes_to = m.groups()
+                location = (path, line, len(result), len(result) + len(name))
+                result += name
+                if kind == "«":
+                    assert (label or name) not in definitions, label or name
+                    definitions[label or name] = location
+                uses.append((location, name, (goes_to or label or name).split(",")))
+            lines.append(result + text[last:])
+        sources[path] = "\n".join(lines)
+    return sources, definitions, uses
+
+
+@pytest.fixture(scope="module")
+def goto_project(tmp_path_factory):
+    """Writes the project (without ever compiling it), and returns a function that gets an Analyzer for a file in it and one
+    that converts locations, along with what parse_goto_project does."""
+    root = tmp_path_factory.mktemp("goto")
+    sources, definitions, uses = parse_goto_project()
+    for path, source in sources.items():
+        (root / path).parent.mkdir(exist_ok=True)
+        (root / path).write_text(source, encoding="utf-8")
+    engine = Engine(roots=[str(root)])
+    analyzers = {}
+
+    def analyzer(path):
+        if path not in analyzers:
+            analyzers[path] = engine.analyzer(str(root / path), wait=False)
+        return analyzers[path]
+
+    def relative(locations):
+        prefix = str(root) + os.sep
+        return [(loc[0][len(prefix):].replace(os.sep, "/") if loc[0].startswith(prefix) else loc[0],) + tuple(loc[1:]) for loc in locations]
+
+    return analyzer, relative, sources, definitions, uses
+
+
+def test_goto_project_compiles():
+    for path, source in parse_goto_project()[0].items():
+        if path.endswith(".coco"):
+            errors = [d for d in compile_coconut(source)["diagnostics"] if d["severity"] == 1]
+            assert errors == [], path
+
+
+def test_goto_definitions(goto_project):
+    analyzer, relative, sources, definitions, uses = goto_project
+    for (path, line, start, end), name, labels in uses:
+        found = relative(analyzer(path).definitions(line, start))
+        where = "{p}:{l}:{c} {n}: {t}".format(p=path, l=line + 1, c=start + 1, n=name, t=sources[path].splitlines()[line].strip())
+        if labels == ["!"]:
+            assert not jedi_available() or not [loc for loc in found if loc[0].endswith(".coco")], where
+        else:
+            assert sorted(found) == sorted(definitions[label] for label in labels), where
+
+
+def test_goto_references(goto_project):
+    analyzer, relative, sources, definitions, uses = goto_project
+    for label, (path, line, start, end) in definitions.items():
+        if not path.endswith(".coco") or label.startswith("@"):
+            continue
+        same = [group for group in GOTO_SAME if label in group]
+        same = set(same[0] if same else [label])
+        expected = set(location for location, name, labels in uses if same & set(labels))
+        found = relative(analyzer(path).references(line, start, everywhere=True))
+        assert len(set(found)) == len(found), label
+        # (some of the uses aren't marked)
+        marked = set(location for location, name, labels in uses)
+        assert set(found) & marked == expected, label
+        name = sources[path].splitlines()[line][start:end]
+        for other_path, other_line, other_start, other_end in found:
+            other_name = sources[other_path].splitlines()[other_line][other_start:other_end]
+            assert other_name == name or (label, other_name) in (("Circle", "Round"), ("Circle", "Disc"), ("total", "final_total")), (label, other_name)
+        in_file = relative(analyzer(path).references(line, start))
+        assert set(in_file) <= set(found) and set(loc[0] for loc in in_file) == {path}, label
+        # renaming changes all of them that have the same name, or none if there's no way to tell whether something is one of them
+        if label in ("Base.__init__", "<+>", "missing_name", "children"):
+            with pytest.raises(ValueError):
+                analyzer(path).rename_locations(line, start)
+        else:
+            new_name, renamed = analyzer(path).rename_locations(line, start)
+            assert new_name == name
+            assert set(relative(renamed)) == set(loc for loc in found if sources[loc[0]].splitlines()[loc[1]][loc[2]:loc[3]] == name), label
+
+
+def goto_locations(client, uri, position, request="definition", **params):
+    """The (file name, line, character)s that a request about a position gives."""
+    result = client.request("textDocument/" + request, dict({"textDocument": td(uri), "position": position}, **params))
+    return [(os.path.basename(loc["uri"]), loc["range"]["start"]["line"], loc["range"]["start"]["character"]) for loc in result]
+
+
+def write_files(directory, files):
+    for path, text in files.items():
+        (directory / path).parent.mkdir(parents=True, exist_ok=True)
+        (directory / path).write_text(text, encoding="utf-8")
+
+
+CIRCLES = {
+    "circles-source/__init__.coco": "",
+    "circles-source/shapes.coco": textwrap.dedent('''\
+        class Shape:
+            def grow(self, by) = self
+
+        data Circle(r) from Shape
+        data Square(side) from Shape:
+            def grow(self, by) = Square(self.side + by)
+
+        def unit() -> Shape = Circle(1)
+    '''),
+    "circles-source/other.coco": textwrap.dedent('''\
+        from circles import shapes
+        from circles.shapes import *
+        bigger = Square(2).grow(by=3).grow(1)
+        also = shapes.unit().grow(4)
+    '''),
+}
+CIRCLES_MAIN = textwrap.dedent('''\
+    from circles.shapes import Square, unit
+    from .other import bigger
+    square = Square(1).grow(2)
+    grown = unit().grow(1)
+    x = (square
+''')
+
+
+def test_goto_without_compiling(tmp_path):
+    # in a package that's compiled into a directory with another name but hasn't been compiled yet, in a file with an error in it
+    write_files(tmp_path, CIRCLES)
+    client = LspClient(str(tmp_path))
+    try:
+        # (without waiting for it to compile)
+        uri = client.open(str(tmp_path / "circles-source" / "main.coco"), CIRCLES_MAIN)
+        assert goto_locations(client, uri, pos(CIRCLES_MAIN, 2, "Square")) == [("shapes.coco", 4, 5)]
+        assert goto_locations(client, uri, pos(CIRCLES_MAIN, 0, "Square")) == [("shapes.coco", 4, 5)]
+        assert goto_locations(client, uri, pos(CIRCLES_MAIN, 0, "shapes"), "declaration") == [("shapes.coco", 0, 0)]
+        assert goto_locations(client, uri, pos(CIRCLES_MAIN, 2, "grow")) == [("shapes.coco", 5, 8)]
+        assert goto_locations(client, uri, pos(CIRCLES_MAIN, 3, "grow(")) == [("shapes.coco", 1, 8)]
+        assert goto_locations(client, uri, pos(CIRCLES_MAIN, 4, "square")) == [("main.coco", 2, 0)]
+        # types
+        assert goto_locations(client, uri, pos(CIRCLES_MAIN, 4, "square"), "typeDefinition") == [("shapes.coco", 4, 5)]
+        assert goto_locations(client, uri, pos(CIRCLES_MAIN, 3, "unit"), "typeDefinition") == [("shapes.coco", 7, 4)]
+        # what a class, and what a method of one, is inherited and overridden by
+        shapes_text = CIRCLES["circles-source/shapes.coco"]
+        shapes_uri = client.open(str(tmp_path / "circles-source" / "shapes.coco"), shapes_text)
+        assert goto_locations(client, shapes_uri, pos(shapes_text, 0, "Shape"), "implementation") == [("shapes.coco", 3, 5), ("shapes.coco", 4, 5)]
+        assert goto_locations(client, uri, pos(CIRCLES_MAIN, 3, "grow("), "implementation") == [("shapes.coco", 5, 8)]
+        # references, in the files that are open and the ones that aren't
+        everywhere = [("shapes.coco", 4, 5), ("shapes.coco", 5, 25), ("main.coco", 0, 27), ("main.coco", 2, 9), ("other.coco", 2, 9)]
+        result = goto_locations(client, shapes_uri, pos(shapes_text, 4, "Square"), "references", context={"includeDeclaration": True})
+        assert sorted(result) == sorted(everywhere)
+        result = goto_locations(client, uri, pos(CIRCLES_MAIN, 2, "Square"), "references", context={"includeDeclaration": False})
+        assert sorted(result) == sorted(everywhere[1:])
+        # (open files are looked through as they are, rather than as they were saved)
+        client.change(shapes_uri, "\n" + shapes_text, 2)
+        assert goto_locations(client, uri, pos(CIRCLES_MAIN, 2, "Square")) == [("shapes.coco", 5, 5)]
+        highlights = client.request("textDocument/documentHighlight", {"textDocument": td(uri), "position": pos(CIRCLES_MAIN, 2, "Square")})
+        assert [(h["range"]["start"]["line"], h["range"]["start"]["character"]) for h in highlights] == [(0, 27), (2, 9)]
+    finally:
+        client.close()
+
+
+def test_rename_in_other_files(tmp_path):
+    directory = tmp_path / "circles-source"
+    main = CIRCLES_MAIN.replace("x = (square\n", "print(square, bigger, grown, len([]))\n")
+    files = dict((os.path.basename(path), text) for path, text in CIRCLES.items())
+    files["main.coco"] = main
+    write_files(directory, files)
+    client = LspClient(str(tmp_path))
+    try:
+        uri = client.open(str(directory / "main.coco"), main)
+
+        def rename(line, name, new_name):
+            position = {"textDocument": td(uri), "position": pos(main, line, name)}
+            prepared = client.request("textDocument/prepareRename", position)
+            assert prepared["placeholder"] == name and prepared["range"]["start"] == position["position"]
+            changes = client.request("textDocument/rename", dict(position, newName=new_name))["changes"]
+            changes = dict((os.path.basename(changed), edits) for changed, edits in changes.items())
+            return dict((name, apply_edits(files[name], edits)) for name, edits in changes.items())
+
+        def renamed(old, new, names):
+            return dict((name, files[name].replace(old, new)) for name in names)
+
+        assert rename(0, "Square", "Box") == renamed("Square", "Box", ("main.coco", "shapes.coco", "other.coco"))
+        assert rename(1, "bigger", "biggest") == renamed("bigger", "biggest", ("main.coco", "other.coco"))
+        # (a method, along with the one that it overrides)
+        assert rename(2, "grow", "enlarge") == renamed("grow(", "enlarge(", ("main.coco", "shapes.coco", "other.coco"))
+        # but not what isn't defined in the workspace, or when there's no way to tell what something else is
+        write_files(directory, {"unknown.coco": "def grown(x) = x.grow(1)\n"})
+        for line, name, message in (
+            (4, "len", "isn't defined in this workspace"),
+            (0, "shapes", "can't rename modules"),
+            (2, "grow", "there's no way to tell whether it's the same one in unknown.coco:1"),
+        ):
+            for request in ("prepareRename", "rename"):
+                with pytest.raises(LspError, match=message):
+                    client.request("textDocument/" + request, {"textDocument": td(uri), "position": pos(main, line, name), "newName": "x"})
+    finally:
+        client.close()
+
+
+def test_goto_outside_workspace(tmp_path):
+    # a file that isn't in any workspace folder can still import what's next to it, and be in a package
+    main = "from .b import f\nprint(f(1))\n"
+    write_files(tmp_path, {
+        "workspace/x.coco": "",
+        "lone/helpers.coco": "def double(x) = x * 2\n",
+        "lone/pkg/__init__.coco": "",
+        "lone/pkg/a.coco": main,
+        "lone/pkg/b.coco": "from helpers import double\ndef f(x) = double(x)\n",
+    })
+    client = LspClient(str(tmp_path / "workspace"))
+    try:
+        uri = client.open(str(tmp_path / "lone" / "pkg" / "a.coco"), main)
+        assert goto_locations(client, uri, pos(main, 1, "f(")) == [("b.coco", 1, 4)]
+        references = goto_locations(client, uri, pos(main, 1, "f("), "references", context={"includeDeclaration": True})
+        assert sorted(references) == [("a.coco", 0, 15), ("a.coco", 1, 6), ("b.coco", 1, 4)]
+        with pytest.raises(LspError, match="defined outside of this workspace"):
+            client.request("textDocument/rename", {"textDocument": td(uri), "position": pos(main, 1, "f("), "newName": "g"})
+        # and one that was never saved
+        text = "def g(x) = x\nprint(g(1))\n"
+        client.notify("textDocument/didOpen", {"textDocument": {"uri": "untitled:Untitled-1", "languageId": "coconut", "version": 1, "text": text}})
+        result = client.request("textDocument/definition", {"textDocument": td("untitled:Untitled-1"), "position": pos(text, 1, "g(")})
+        assert [(loc["uri"], loc["range"]["start"]) for loc in result] == [("untitled:Untitled-1", pos(text, 0, "g"))]
+    finally:
+        client.close()
+
+
+def test_goto_installed_packages(tmp_path):
+    # packages in the project's environment, with their Coconut source, or with only what it was compiled to
+    if not jedi_available():
+        pytest.skip("finding compiled Python requires jedi")
+    source = "\ndata Point(x, y)\n"
+    write_files(tmp_path, {"sources/with_source.coco": source, "sources/without_source.coco": source})
+    subprocess.check_call([sys.executable, "-m", "coconut", "sources", "compiled", "--package", "--quiet"], cwd=str(tmp_path))
+    site_dir = make_venv(tmp_path / "project" / ".venv", {})
+    for name in ("__coconut__.py", "with_source.py", "without_source.py"):
+        os.rename(str(tmp_path / "compiled" / name), os.path.join(site_dir, name))
+    os.rename(str(tmp_path / "sources" / "with_source.coco"), os.path.join(site_dir, "with_source.coco"))
+    os.remove(str(tmp_path / "sources" / "without_source.coco"))
+    main = "from with_source import Point\nfrom without_source import Point as Other\nprint(Point(1, 2).x, Other(1, 2))\n"
+    write_files(tmp_path / "project", {"main.coco": main})
+    client = LspClient(str(tmp_path / "project"), env=without_virtual_env())
+    try:
+        uri = client.open(str(tmp_path / "project" / "main.coco"), main)
+        assert goto_locations(client, uri, pos(main, 2, "Point")) == [("with_source.coco", 1, 5)]
+        assert goto_locations(client, uri, pos(main, 2, "x")) == [("with_source.coco", 1, 11)]
+        (name, line, _), = goto_locations(client, uri, pos(main, 2, "Other"))
+        with open(os.path.join(site_dir, name), encoding="utf-8") as f:
+            assert name == "without_source.py" and "class Point" in f.read().splitlines()[line]
+        # (which aren't the project's own to change, even though they're in its directory)
+        with pytest.raises(LspError, match="defined outside of this workspace"):
+            client.request("textDocument/rename", {"textDocument": td(uri), "position": pos(main, 2, "Point"), "newName": "P"})
+    finally:
+        client.close()
+
+
+def test_goto_builtins(client, project):
+    text = "print([1] |> fmap$((.+1)), len('a'))\nimport os.path\nos.path.join('a', 'b')\n"
+    uri = client.open(os.path.join(project, "uses_builtins.coco"), text)
+    (name, line, _), = goto_locations(client, uri, pos(text, 0, "fmap"))
+    assert name == "__init__.pyi"  # (the type stub, rather than the header of a compiled file)
+    if jedi_available():
+        assert [loc[0] for loc in goto_locations(client, uri, pos(text, 0, "len"))] == ["builtins.pyi"]
+        (name, line, _), = goto_locations(client, uri, pos(text, 2, "join"))
+        assert name.split(".")[0] in ("posixpath", "ntpath", "genericpath")
+
+
+def test_references_stop_when_cancelled(goto_project):
+    analyzer, relative, sources, definitions, uses = goto_project
+    path, line, start, end = definitions["Base"]
+    for find in ("references", "rename_locations", "implementations"):
+        kwargs = {"everywhere": True} if find == "references" else {}
+        with pytest.raises(Cancelled):
+            getattr(analyzer(path), find)(line, start, cancelled=lambda: True, **kwargs)
+
+
+def test_goto_unknown_types(tmp_path):
+    # attributes (and keyword arguments) of what isn't known go to the only things that have them
+    text = textwrap.dedent('''\
+        data Settings(width, height):
+            def scaled(self, factor) = self._replace(width=self.width * factor)
+
+        def wider(settings) = settings.scaled(factor=2).width
+        def shorter(settings) = settings._replace(height=1)
+        def shout(text) = text.upper()
+    ''')
+    write_files(tmp_path, {"settings.coco": text})
+    analyzer = Engine(roots=[str(tmp_path)]).analyzer(str(tmp_path / "settings.coco"), wait=False)
+
+    def goto(line, name):
+        start = pos(text, line, name)
+        return [(os.path.basename(loc[0]),) + tuple(loc[1:3]) for loc in analyzer.definitions(start["line"], start["character"])]
+
+    assert goto(3, "scaled") == [("settings.coco", 1, 8)]
+    assert goto(3, "factor") == [("settings.coco", 1, 21)]
+    assert goto(3, "width") == [("settings.coco", 0, 14)]
+    assert goto(4, "height") == [("settings.coco", 0, 21)]
+    if jedi_available():
+        assert [loc[0] for loc in goto(5, "upper")] == ["builtins.pyi"]
+
+
+def test_rename_with_modules_as_values(tmp_path):
+    # the functions of a module that's used as a value can be used by anything that isn't known
+    text = "def run(x) = x\n"
+    write_files(tmp_path, {
+        "first.coco": text,
+        "second.coco": text,
+        "either.coco": "import first\nimport second\nprint([module.run(1) for module in (first, second)])\n",
+    })
+    analyzer = Engine(roots=[str(tmp_path)]).analyzer(str(tmp_path / "first.coco"), wait=False)
+    with pytest.raises(ValueError, match="it could also be something else in either.coco:3"):
+        analyzer.rename_locations(0, 4)
+    write_files(tmp_path, {"either.coco": "import first\ndef run_in(module) = module.run(1)\nrun_in(first)\n"})
+    with pytest.raises(ValueError, match="there's no way to tell whether it's the same one in either.coco:2"):
+        analyzer.rename_locations(0, 4)
+    write_files(tmp_path, {"either.coco": "import first\ndef run_it(thing) = thing.run(1)\nfirst.run(1)\n"})
+    name, locations = analyzer.rename_locations(0, 4)
+    assert name == "run" and [loc[1:] for loc in locations] == [(0, 4, 7), (2, 6, 9)]
 
 
 def test_references_and_highlight(client, main_uri):
