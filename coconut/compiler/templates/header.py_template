@@ -1724,6 +1724,10 @@ def _coconut_update_copy(obj, new_obj, updates, items_only=False):
         is_item = _coconut.isinstance(step, _coconut.list)
         if items_only and not is_item:
             raise _coconut_update_error(obj, step, " (only the items of lists, dicts, and tuples can be updated)")
+        if is_item and _coconut.len(updates[i][0]) == 1 and updates[i][1] == "=":{COMMENT.the_common_case_of_just_setting_an_item}
+            new_obj[step[0]] = updates[i][2]
+            i += 1
+            continue
         j = i + 1
         if j < _coconut.len(updates) and _coconut_same_update_step(updates[j][0][0], step) and _coconut_update_round_trips(new_obj, step):
             while j < _coconut.len(updates) and _coconut_same_update_step(updates[j][0][0], step):
@@ -1824,6 +1828,11 @@ def _coconut_update(obj, *updates, **kwargs):
         new_items = _coconut.list(obj)
         _coconut_update_copy(obj, new_items, updates, items_only=True)
         return _coconut.tuple(new_items)
+    if _coconut.len(updates) == 1:{COMMENT.the_common_case_of_updating_one_field_of_a_data_type_that_has_been_updated_before}
+        plain_fields = _coconut_update_plain_fields_cache.get(_coconut.weakref.ref(cls))
+        (path, op, value), = updates
+        if plain_fields and _coconut.len(path) == 1 and not _coconut.isinstance(path[0], _coconut.list) and path[0] in plain_fields:
+            return obj._replace(**{lbrace}path[0]: value if op == "=" else _coconut_update_op_funcs[op](_coconut.getattr(obj, path[0]), value){rbrace})
     if _coconut.isinstance(obj, (_coconut.list, _coconut.dict)):
         kind = "copy"
     elif _coconut.isinstance(obj, _coconut.tuple) and _coconut.hasattr(cls, "_fields") and _coconut.hasattr(cls, "_replace"):
