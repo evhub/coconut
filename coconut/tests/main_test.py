@@ -3588,6 +3588,38 @@ case def by_type_in_rest:
     case(x) = x
     case(x, _) = x
     case(x, _, _, *_) = x
+# (Pyright checks functions even in what the signature never gets to)
+case def in_function:
+    type(x: int) -> List[int]
+    type(x: List[int], y: Optional[str]) -> List[int]
+    case(int(x)):
+        func = -> [y + x for y in range(x)]
+        return func()
+    case(x, "a" as y):
+        def func() -> List[int]:
+            z: Literal["a"] = y
+            first = [c for c in z][0]
+            return [n + len(first) for n in x]
+        return func()
+    case(x, y):
+        def func() -> List[int] = [*x, *x] if y is None else [len(c) for c in y]
+        return func()
+case def in_function_err:
+    type(x: int) -> List[int]
+    type(x: List[int], y: Optional[str]) -> List[int]
+    case(int(x)):
+        func = -> [y for y in x]  # ERR
+        return func()
+    case(x, y):
+        def func() -> List[int] = [len(c) for c in y]  # ERR
+        return func()
+class InMethod:
+    xs: List[int]
+    case def get:
+        type(self, x: int) -> int
+        type(self, x: str) -> str
+        case(self, int(x)) = (-> [y + x for y in self.xs])()[0]
+        case(self, str(x)) = (-> [x for _ in self.xs])()[0]
 case def for_all_err:
     type(x: int) -> int
     type(x: str) -> str

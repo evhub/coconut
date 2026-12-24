@@ -136,6 +136,9 @@ if_line_regex = lazy_regex(r"^[ \t" + openindent + closeindent + r"]*(?:if|elif)
 name_regex = lazy_regex(r"(?<![\w.])[^\W\d]\w*", re.U)
 number_check_regex = lazy_regex(r"[<>]|[=!]=\s*-?[0-9]")
 
+# functions in code, which type checkers could see the types of what's outside of them differently in (see any_if_misfit_code)
+own_scope_regex = lazy_regex(r"\b(?:def|lambda)\b")
+
 # code that could still be checked when it's unreachable (see case_checks_code)
 own_flow_regex = lazy_regex(r"\b(?:def|lambda)\b|^[ \t" + openindent + closeindent + r"]*(?:async[ \t]+)?(?:for|while)\b", re.M)
 
@@ -2170,8 +2173,9 @@ def case_checks_code(checks, check_var, type_ignore):
     """Get the code that makes what's after it unreachable if any of the given checks (from SignatureSeparator.get_checks) says
     that the case isn't for the signature.
 
-    Pyright still checks functions, and sometimes loops, in code that's only unreachable since a call never returns, but not after
-    a match statement that nothing gets past, so that gets used if check_var, the name for a variable to match, is given.
+    Pyright still checks functions, and sometimes loops, in code that's only unreachable since a call never returns, with the types
+    that the names that they use would have if it did return, but not after a match statement that nothing gets past, so that gets
+    used if check_var, the name for a variable to match, is given.
     type_ignore is a comment for errors about the types on these lines, since those of another signature could have type variables
     that this one doesn't, and a class doesn't always have to be something that type checkers accept as a type."""
     if check_var is None:
@@ -2186,6 +2190,18 @@ def case_checks_code(checks, check_var, type_ignore):
         check_var + " = " + " or ".join(conds).replace("_coconut.match_must_fit(", "_coconut.misfit(") + "  " + type_ignore + "\n"
         + "match " + check_var + ":\n" + openindent + "case _coconut.fits():\n" + openindent + unchecked_body + "\n" + closeindent + closeindent
     )
+
+
+def any_if_misfit_code(names, check_var):
+    """Get the code that goes after what case_checks_code gave for the given check_var to give the given names the type Any if that
+    makes it unreachable, and otherwise leave the types that they have alone. Otherwise, they'd be of type Never, but Pyright still
+    checks any functions that use them, in which it doesn't allow doing everything with a Never (such as iterating over it)."""
+    return (
+        "if " + unknown_cond + ":\n" + openindent
+        + " = ".join(names) + " = " + any_value + "\n"
+        # (this has to come last for Pyright to see that it never returns)
+        + "_coconut.only_for_never(" + check_var + ")\n" + closeindent
+    ) if names else ""
 
 
 def checks_other_names(code, plain_names, all_names):

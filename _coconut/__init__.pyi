@@ -433,6 +433,11 @@ def nothing_left(unhandled: _t.NoReturn) -> fits:  # type: ignore[overload-overl
     """Whether the cases before have handled everything that the given argument could be."""
 @_t.overload
 def nothing_left(unhandled: object) -> doesnt_fit: ...
+@_t.overload
+def only_for_never(unhandled: _t.NoReturn) -> None:  # type: ignore[overload-overlap]
+    """Marks what's after it as unreachable unless what it's given is."""
+@_t.overload
+def only_for_never(unhandled: object) -> _t.NoReturn: ...
 
 Ellipsis = _builtins.Ellipsis
 NotImplemented = _builtins.NotImplemented

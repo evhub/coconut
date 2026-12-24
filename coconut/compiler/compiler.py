@@ -473,9 +473,11 @@ from coconut.compiler.case_checks import (
     unknown_cond,
     unchecked_body,
     type_ignore_pyright,
+    any_if_misfit_code,
     case_checks_code,
     checks_other_names,
     own_flow_regex,
+    own_scope_regex,
     may_check_for_all,
     pattern_use_regex,
     unpacked_args_regex,
@@ -13797,6 +13799,7 @@ if TYPE_CHECKING:
         # work out how to tell type checkers which signatures the cases aren't for (see case_checks_code)
         type_ignore = self.wrap_comment(" type: ignore[name-defined, valid-type, type-arg, misc, unused-ignore]" if self.use_mypy_types else type_ignore_pyright)
         check_vars = {}
+        any_if_misfit = set()
         unsure_guards = set()
         for i in clauses:
             check_vars[i] = None
@@ -13805,6 +13808,8 @@ if TYPE_CHECKING:
                 if self.target_info >= (3, 10):
                     if own_flow_regex.search(guard_code[i] + (case_code[i] or "")):
                         check_vars[i] = self.get_temp_var("case_misfit")
+                        if own_scope_regex.search(case_code[i] or ""):
+                            any_if_misfit.add(i)
                 elif case_code[i] is not None and own_flow_regex.search(guard_code[i] + case_code[i]):
                     case_code[i] = None
                 if own_flow_regex.search(guard_code[i]):
@@ -13842,8 +13847,9 @@ if TYPE_CHECKING:
             shared_names = set(name for _, clause in case_clauses for name in clause[2] if name not in clause[1])
             new_names = dict(
                 (name, self.get_temp_var(("case", name)))
-                for name in sorted((assigned | pattern_names[i]) & other_names)
-                if name in assigned or name in shared_names
+                for name in sorted(assigned | pattern_names[i])
+                # (names that any_if_misfit_code assigns to can't be ones that are already declared to be of some type)
+                if name in other_names and (name in assigned or name in shared_names) or i in any_if_misfit and name in pattern_names[i]
             )
             bound_names.update(name for name in pattern_names[i] | set(renamer.root.bound) if name not in new_names)
             # (what the code for the patterns uses is from outside of the case, even if the case gives it another value after that)
@@ -13859,13 +13865,14 @@ if TYPE_CHECKING:
                 for name in sorted(assigned & pattern_names[i]):
                     first_lines[new_names.get(name, name) + " = " + any_value] = None
             all_aliases = []
-            for _, (_, own_names, _, aliases, pre, headers, before, checks) in case_clauses:
+            for _, (_, own_names, names, aliases, pre, headers, before, checks) in case_clauses:
                 binds = [(name, param_prefix + name) for name in own_names if name in new_names] + list(aliases)
                 all_aliases.append(dict(binds))
                 tok_lists += [renamer.add_code(code) for code in (
                     pre,
                     case_checks_code(checks or (), check_vars[i], type_ignore) + before + "".join(name + " = " + item + "\n" for name, item in binds if name not in guard_names),
-                    "".join(name + " = " + item + "\n" for name, item in binds if name in guard_names),
+                    "".join(name + " = " + item + "\n" for name, item in binds if name in guard_names)
+                    + (any_if_misfit_code(names, check_vars[i]) if checks and i in any_if_misfit else ""),
                 ) + headers]
             renamed = iter(renamer.rename(new_names, guard_names, tok_lists))
             guard, code = next(renamed), next(renamed)
