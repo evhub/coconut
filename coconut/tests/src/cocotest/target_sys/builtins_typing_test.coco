@@ -302,7 +302,7 @@ class Rows:
         Rows(self.rows[index]) if isinstance(index, slice) else self.rows[index]
 
 # (the message of an assert doesn't keep MyPy from working out the type of a variable from what's done with it later)
-def assert_unique(xs: Iterable[int]) -> Set[int]:
+def assert_unique(xs: int$[]) -> Set[int]:
     seen = set()
     for x in xs:
         assert x not in seen

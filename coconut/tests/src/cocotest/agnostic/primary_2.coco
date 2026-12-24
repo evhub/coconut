@@ -2179,14 +2179,14 @@ def early_super_test() -> bool:
     only: Any = Only
     assert only.first_label == "only base" == only.label()
 
-    def twice_defined() -> HasLabel:
-        class Same(HasLabel):
-            def label(self) = "first " + super().label()
-        First = Same
-        class Same(First):  # type: ignore
-            def label(self) = "second " + super().label()
-        return Same()
-    assert twice_defined().label() == "second first base"
+    # both of these are called Same, but only the second one still is when the first one's method runs
+    same_base: Any = HasLabel
+    for which_same in ("first ", "second "):
+        class Same(same_base):
+            which = which_same
+            def label(self) = Same.which + super().label()
+        same_base = Same
+    assert same_base().label() == "second second base"
 
     class Named(HasLabel):
         def cls_name(self) = __class__.__name__
@@ -2202,7 +2202,7 @@ data FromMaybeObject(x: int) from MaybeObject
 data FromHasLabel(x: int) from HasLabel:
     def __bool__(self) -> bool = self.x > 0
 data FromBoth(x) from FromHasLabel, MaybeObject
-data GenericFromMaybeObject[T](x: T, *rest: T[]) from HasLabel
+data GenericFromMaybeObject[T](x: T, *rest: T) from HasLabel
 union FromObjectUnion from MaybeObject:
     data ObjVariant(x)
     class ObjClassVariant
