@@ -4336,7 +4336,7 @@ class Compiler(Grammar, CompilerSettings):
                             # (a backslash right before the linebreak continues the string onto the next line)
                             contents = self.str_hold_contents(hold)
                             if not contents.endswith("\n") or count_end(contents[:-1], "\\") % 2 != 1:
-                                raise self.make_err(CoconutSyntaxError, "linebreak in non-multi-line string", inputstring, i, reformat=False)
+                                raise self.make_err(CoconutSyntaxError, "unclosed string (a string has to end on the line that it starts on, unless its quotes are tripled)", inputstring, i, reformat=False)
                         # (the line break gets compiled to one, after which comes the next line, unless it's in an f string expr,
                         #  in which case what's on the next line gets compiled to part of the last line that isn't skipped)
                         skip = self.adjust(lineno(i, inputstring))
@@ -8343,10 +8343,22 @@ if TYPE_CHECKING:
         with too few arguments."""
         if len(tokens) == 2 and all(re.match(r"\d[\d_]*\Z", func) for func in tokens):
             start, stop = tokens
+            # (or with a step, as in '[1, 3..10]')
+            step_match = re.search(r"(?<![\w)\]])\[\s*(\d+)\s*,\s*\Z", original[:loc], re.U)
+            start_num, stop_num = int(start.replace("_", "")), int(stop.replace("_", ""))
+            step = start_num - int(step_match.group(1)) if step_match else 0
+            first = step_match.group(1) if step else start
+            step = step or (1 if stop_num >= start_num else -1)
             if re.search(r"[\w)\]]\[\s*\Z", original[:loc], re.U):
                 instead = "for a slice, use ':', as in 'xs[" + start + ":" + stop + "]'"
             else:
-                instead = "for the numbers from " + start + " to " + stop + ", use 'range(" + start + ", " + str(int(stop.replace("_", "")) + 1) + ")'"
+                instead = "for the numbers from {first} to {stop}{by}, use 'range({first}, {end}{step})'".format(
+                    first=first,
+                    stop=stop,
+                    by=" by " + str(step) if abs(step) != 1 else "",
+                    end=stop_num + (1 if step > 0 else -1),
+                    step=", " + str(step) if step != 1 else "",
+                )
             raise CoconutDeferredSyntaxError(
                 "'..' composes functions, so '" + start + ".." + stop + "' isn't a range (" + instead + ")",
                 loc,

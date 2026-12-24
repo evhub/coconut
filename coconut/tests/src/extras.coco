@@ -184,6 +184,13 @@ def test_setup_none() -> bool:
     assert_raises(-> parse_with_state("def f(x) =\n return x"), CoconutSyntaxError, err_has="an assignment function returns its last expression without 'return'")
     assert_raises(-> parse_with_state("10 20"), CoconutSyntaxError, err_has="expected ',' or an operator between '10' and '20'")
     assert_raises(-> parse_with_state("xs = [1..10]"), CoconutSyntaxError, err_has="'..' composes functions, so '1..10' isn't a range (for the numbers from 1 to 10, use 'range(1, 11)')")
+    for step_range, step_hint in (
+        ("[1, 3 .. 9]", "for the numbers from 1 to 9 by 2, use 'range(1, 10, 2)'"),
+        ("[10, 9 .. 1]", "for the numbers from 10 to 1, use 'range(10, 0, -1)'"),
+        ("[5..1]", "for the numbers from 5 to 1, use 'range(5, 0, -1)'"),
+    ):
+        assert_raises(-> parse_with_state("xs = " + step_range), CoconutSyntaxError, err_has=step_hint)
+    assert_raises(-> parse_with_state("x = 'it's'"), CoconutSyntaxError, err_has="unclosed string (a string has to end on the line that it starts on, unless its quotes are tripled)")
     assert_raises(-> parse_with_state("x = [1 2, 3]"), CoconutSyntaxError, err_has="expected ',' or an operator between '1' and '2' (multiplying two or more numeric literals with implicit coefficient syntax is prohibited)")
     assert_raises(-> parse_with_state("f = 1 (.x) 2"), CoconutSyntaxError, err_has="expected ',' or an operator between '...' and '2'")
     assert_raises(-> parse_with_state(r'd"\n    hello"'), CoconutSyntaxError)
@@ -581,6 +588,33 @@ duplicate data field 'x' (line 1)
         ("def h(A(a) + rest) = a", "so a pattern for one item needs brackets around it (as in '[A(a)] + rest')"),
         ("match x :: rest = xs", "the patterns on both sides of '::' are names, but one of them has to be a sequence pattern in brackets (to match the first item, use '[x] :: rest')"),
         ("f(x) + y = 5", "misplaced assignment (maybe should be '==')"),
+        # (Haskell's '$', ranges, and lambdas)
+        ("x = f $ g $ y", "'$' is for partial application, as in 'f$(x)' (to call a function with what comes after it, use '<|', as in 'f <| (g <| x)')"),
+        ("x = [1..]", "for all of the numbers from 1 on, use 'count(1)'"),
+        ("x = [1, 3 ..]", "for all of the numbers from 1 on, use 'count(1, 2)'"),
+        ("x = [1...5]", "for the numbers from 1 to 5, use 'range(1, 6)'"),
+        ("for i in 0..<n:\n    pass", "unknown operator '..<' (for the numbers from a up to b, use 'range(a, b)')"),
+        ("x = xs$[1..]", "use ':' instead of '..' for a slice (as in 'xs[1:]')"),
+        ("f = \\(x, y) -> x + y", "lambdas don't start with a '\\' (use '(x) => x' instead of '\\(x) -> x')"),
+        # (other things that go somewhere else, or are written some other way)
+        ("x = xs.[0]", "to get an item, leave off the '.' (as in 'xs[0]')"),
+        ("if x =< 2:\n    pass", "use '<=' instead of '=<'"),
+        ("x = y =< 2", "use '<=' instead of '=<'"),
+        ("with f = open(x):\n    pass", "'with' gives what it opens a name with 'as' (as in 'with open(x) as f:')"),
+        ("x = [*a, **b]", "'**' can only unpack into a call or a dict (to unpack the items of something, use '*')"),
+        ("x = (**a, 1)", "'**' can only unpack into a call or a dict"),
+        ("f$(*?)", "'?' stands for one argument, so it can't be unpacked with '*' (a partial already takes any other arguments after the ones that it has)"),
+        ("x = head:tail", "to put an item at the start of a list, use '[head] + tail' (or '::', for any iterable)"),
+        ("f = x: x + 1", "expected '=>' rather than ':' after a lambda's parameters (as in 'x => x + 1')"),
+        ("x = f(y):\n    pass", "an assignment doesn't end with a ':'"),
+        ("def f 0 = 1", "a function's parameters go in parentheses after its name (as in 'def f(0)')"),
+        ("def f [] = 0", "a function's parameters go in parentheses after its name (as in 'def f([])')"),
+        ("match [x, y] = z:\n    pass", "to run a block if a pattern matches, use 'in' instead of '=' (as in 'match [x, y] in z:')"),
+        ("def f(z):\n    match [x, y] = z else:\n        return", "to run a block if a pattern matches, use 'in' instead of '=' (as in 'match [x, y] in z:') (line 2)"),
+        ("match x:\n    case else:\n        pass", "for a case that matches anything, use 'case _' (line 2)"),
+        ("x = async f(x)", "'async' goes before a 'def', 'for', or 'with' (to wait for what an async function returns, use 'await')"),
+        ("x = y if z then w", "use 'if cond then a else b' or 'a if cond else b'"),
+        ("for (int i = 0; i < 5; i++) print(i)", "use 'for i in range(start, stop):' instead of a C-style 'for (...; ...; ...)' loop"),
         ("raise ValueError, 'x'", "to raise an exception with a message, call the exception ('raise ValueError(...)')"),
         ("def f(x) = x where y = 1", "'where' needs a ':' and then an indented block of statements after it"),
         ('x = {"a": 1 "b": 2}', "expected ',' between the items of a dict"),

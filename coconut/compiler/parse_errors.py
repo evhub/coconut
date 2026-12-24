@@ -112,6 +112,7 @@ other_language_op_hints = {
     "&&&": "to call two functions on the same value, use 'lift(,)(f, g)'",
     "<|>": "to use another value when the first is None, use '??', as in 'x ?? y'",
     "<&>": "to call a function on what's in something, use 'fmap', as in 'xs |> fmap$(f)'",
+    "..<": "for the numbers from a up to b, use 'range(a, b)'",
     "<*>": None,
     "***": None,
 }
@@ -2568,6 +2569,8 @@ def case_def_block_message(original, endpoint):
         typed_match = re.match(r"([^\W\d][\w.]*)[ \t]+([^\W\d]\w*)\Z", patterns, re.U)
         if typed_match and not any(word in hard_keywords for word in typed_match.groups()):
             patterns = class_instance_pattern(*typed_match.groups())
+        elif patterns in ("else", "otherwise", "default"):
+            patterns = "_"
         patterns = re.sub(r"[ \t]when[ \t]+", " if ", patterns)
         if (
             not patterns
@@ -3912,13 +3915,139 @@ def foreign_block_message(original, endpoint):
 def range_slice_message(original, endpoint):
     """Get (message, where it points) for a range as an index, as in Rust's 'xs[1..]' or 'xs[..2]', or None."""
     open_index = unclosed_bracket(original, endpoint)
-    if open_index is None or not re.search(r"[\w)\]]\[\Z", original[:open_index + 1], re.U):
+    if open_index is None or not re.search(r"[\w)\]]\$?\[\Z", original[:open_index + 1], re.U):
         return None
     found = re.compile(r"\[[ \t]*(-?\w*)[ \t]*\.\.[ \t]*(-?\w*)[ \t]*\]", re.U).match(original, open_index)
     if not found:
         return None
     start, stop = found.groups()
     return ("use ':' instead of '..' for a slice (as in 'xs[" + (start or ("" if stop else "1")) + ":" + stop + "]')", found.end(1))
+
+
+# what's likely a loop up to a number or variable with Haskell's syntax for infinite ranges, as in '[1..]' or '[1, 3 ..]'
+infinite_range_re = lazy_regex(r"(?<![\w)\]])\[[ \t]*(-?\d+)[ \t]*(?:,[ \t]*(-?\d+)[ \t]*)?\.\.+[ \t]*\]", re.U)
+# something in brackets that isn't in parentheses where the parameters of a function go, as in 'def f 0 = 1' or 'def f [] = 0'
+def_literal_re = lazy_regex(
+    r"((?:(?:" + "|".join(def_modifiers) + r")[ \t]+)*def[ \t]+[^\W\d]\w*)[ \t]+"
+    r"((?:\d[\w.]*|" + strwrapper + r"[^" + unwrapper + r"]*" + unwrapper + r"|\[[^\[\]]*\])(?:[ \t]+[^\W\d]\w*)*)[ \t]*(?:=(?![=>])|:(?!=))",
+    re.U,
+)
+with_assign_re = lazy_regex(r"(?:async[ \t]+)?with[ \t]+([^\W\d]\w*)[ \t]*:?=[ \t]*([^:]+?)[ \t]*:", re.U)
+match_assign_block_re = lazy_regex(r"match[ \t]+([^=\n]*[^=\s!<>])[ \t]*=[ \t]*([^=\n>][^\n]*?)(?:[ \t]+else)?[ \t]*:", re.U)
+
+
+def misread_syntax_message(original, endpoint):
+    """Get (message, where it points[, suggestion]) for code that uses another language's meaning for something, or puts something
+    where only something similar can go, as in '[1..]', 'xs.[0]', 'with f = open(x):', or 'x = head:tail', or None."""
+    before, after = original[:endpoint], original[endpoint:]
+    code_start, code = code_line_at(original, endpoint)
+    stripped_before, stripped_after = before.rstrip(" \t\x0c"), after.lstrip(" \t\x0c")
+    after_loc = len(original) - len(stripped_after)
+    open_index = unclosed_bracket(original, endpoint)
+    can_quote = not any(c in code for c in unquotable_chars)
+
+    if c_for_re.match(code):
+        return ("use 'for i in range(start, stop):' instead of a C-style 'for (...; ...; ...)' loop", False)
+    # '<=' written backwards
+    backwards_match = re.compile(r"(?<![=!<>:+*/%|&^@~.?-])=<(?![<=|.*?$:])").search(original, max(endpoint - 1, 0), endpoint + 2)
+    if backwards_match:
+        return ("use '<=' instead of '=<'", backwards_match.start(), ("=<", "<="))
+    # Haskell's 'f $ g $ x'
+    spaced_partial_match = re.compile(r"[\w)\]}][ \t]+(\$)[ \t]+[^\s)\]},]", re.U).search(original, code_start, code_start + len(code))
+    if spaced_partial_match and spaced_partial_match.start() < endpoint and re.match(r"\$(?!\w)|[ \t]*\$[ \t]", before[-1:] + after):
+        return (
+            "'$' is for partial application, as in 'f$(x)' (to call a function with what comes after it, use '<|', as in 'f <| (g <| x)')",
+            spaced_partial_match.start(1),
+        )
+    # ranges
+    range_match = infinite_range_re.match(original, open_index) if open_index is not None and original[open_index] == "[" else None
+    if range_match:
+        start, second = range_match.groups()
+        step = "" if second is None else ", " + str(int(second) - int(start))
+        return ("for all of the numbers from " + start + " on, use 'count(" + start + step + ")'", open_index)
+    range_match = re.compile(r"(?<![\w.])(\d+)[ \t]*\.\.\.[ \t]*(\d+)(?![\w.])").search(original, code_start, code_start + len(code))
+    if range_match and range_match.start() <= endpoint <= range_match.end():
+        start, stop = range_match.groups()
+        return ("for the numbers from " + start + " to " + stop + ", use 'range(" + start + ", " + str(int(stop) + 1) + ")'", range_match.start())
+    # an item, as in F#'s 'xs.[0]'
+    if stripped_after.startswith("[") and re.search(
+        r"(?<![\w.)\]}])[^\W\d]\w*(?:\.\w+|\[[^\[\]]*\]|\([^()]*\))*\.\Z", original[code_start:len(stripped_before)], re.U,
+    ):
+        return ("to get an item, leave off the '.' (as in 'xs[0]')", len(stripped_before) - 1, (".[", "["))
+    # unpacking, as in '[*x, **y]' or 'f$(*?)'
+    if open_index is not None and original[open_index] in "[(" and not re.search(r"[\w)\]}$" + unwrapper + r"][ \t]*\Z", original[:open_index], re.U):
+        items = top_level_text(original[open_index + 1:endpoint] + after[:len(after) - len(stripped_after) + 2])
+        unpack_match = re.search(r"(?:\A|,)[ \t\x0c]*\*\*", items)
+        #  (while something like '(** 2)' is more likely to be an operator section)
+        if unpack_match and (original[open_index] == "[" or "," in items):
+            return (
+                "'**' can only unpack into a call or a dict (to unpack the items of something, use '*')",
+                open_index + unpack_match.end() - 1,
+            )
+    placeholder_match = re.search(r"(\*\*?)[ \t]*\?\Z", before + after[:re.match(r"[*? \t]*", after).end()])
+    if placeholder_match and open_index is not None and original[open_index - 1:open_index] == "$":
+        return ("'?' stands for one argument, so it can't be unpacked with '" + placeholder_match.group(1) + "' (a partial already takes any other arguments after the ones that it has)", placeholder_match.start(1))
+    # lambdas in Haskell's '\(x, y) -> x + y', where '\(...)' is a passthrough (while the '\x' in '\x -> x' is an escaped name)
+    if re.match(r"(?:->|=>)", stripped_after) and re.search(r"\\\d+" + unwrapper + r"\Z", stripped_before):
+        return ("lambdas don't start with a '\\' (use '(x) => x' instead of '\\(x) -> x')", stripped_before.rindex("\\"))
+    # 'async' where there's no function, as in 'x = async f(x)'
+    async_match = re.search(r"(?<![\w.])async[ \t]+\Z", before + after[:len(after) - len(after.lstrip(" \t"))], re.U)
+    if async_match and re.match(r"(?!(?:def|for|with|match|copyclosure|addpattern|recursive|yield|case)\b)[^\W\d][\w.]*[ \t]*\(", stripped_after, re.U):
+        return ("'async' goes before a 'def', 'for', or 'with' (to wait for what an async function returns, use 'await')", async_match.start(), ("async ", "await "))
+    # assignments in headers
+    with_match = with_assign_re.match(code)
+    if with_match:
+        name, value = with_match.groups()
+        fixed = value + " as " + name
+        return (
+            "'with' gives what it opens a name with 'as' (as in 'with " + (fixed if can_quote else "open(path) as " + name) + ":')",
+            code_start + with_match.start(1),
+        )
+    match_match = match_assign_block_re.match(code)
+    if match_match and code_start + match_match.end() > endpoint - 1:
+        pattern, value = match_match.groups()
+        return (
+            "to run a block if a pattern matches, use 'in' instead of '=' (as in 'match "
+            + (pattern + " in " + value if can_quote else "<pattern> in <value>") + ":')",
+            code_start + match_match.end(1),
+        )
+    # a last case, as in 'case else:'
+    else_match = re.match(r"case[ \t]+(else|otherwise|default)[ \t]*[:=]", code)
+    if else_match and code_start + else_match.start(1) <= endpoint + 1:
+        return ("for a case that matches anything, use 'case _'", code_start + else_match.start(1), ("case " + else_match.group(1), "case _"))
+    # parameters that aren't names, as in 'def f 0 = 1'
+    def_match = def_literal_re.match(code)
+    if def_match:
+        fixed = def_match.group(1) + "(" + def_match.group(2) + ")" if can_quote and " " not in def_match.group(2) else "def f(0)"
+        return ("a function's parameters go in parentheses after its name (as in '" + fixed + "')", code_start + def_match.start(2))
+    # an assignment with a ':' at the end, as in 'x = f(y):'
+    assign_match = re.match(r"([^\W\d][\w.]*)[ \t]*=(?![=>])[ \t]*([^\s:](?:[^\n]*[\w)\]}])?)[ \t]*:[ \t]*\Z", strip_comment(code), re.U)
+    if (
+        assign_match and open_index is None
+        and assign_match.group(1) not in hard_keywords + reserved_vars
+        and not re.search(r"(?<![\w.])(?:lambda|def|match|where|if)\b|=>|->", assign_match.group(2), re.U)
+    ):
+        return ("an assignment doesn't end with a ':'", code_start + assign_match.end(2))
+    # a conditional expression with both kinds of syntax, as in 'x if y then z'
+    if re.match(r"then\b", stripped_after) and re.search(r"[^\s=(,\[{][ \t]+if[ \t][^,;=]*\Z", before[code_start if open_index is None else open_index + 1:], re.U):
+        return ("use 'if cond then a else b' or 'a if cond else b'", after_loc)
+    # a ':' in a value, as in Haskell's 'x = head:tail', or for a lambda, as in 'f = x: x + 1'
+    value_match = re.match(
+        r"(?:[^\W\d][\w.]*[ \t]*=|return\b)[ \t]*(\(?)([^\W\d]\w*)(\)?)[ \t]*(:)(?![:=])[ \t]*(\S.*)",
+        strip_comment(code),
+        re.U | re.S,
+    )
+    if value_match and bool(value_match.group(1)) == bool(value_match.group(3)) and value_match.start(4) <= endpoint - code_start <= value_match.start(5):
+        name, rest = value_match.group(2), value_match.group(5).rstrip()
+        after_loc = code_start + value_match.start(4)
+        if re.search(r"(?<![\w.])" + name + r"\b", rest, re.U):
+            return (
+                "expected '=>' rather than ':' after a lambda's parameters (as in '" + name + " => " + (rest if not any(c in rest for c in unquotable_chars) else "...") + "')",
+                after_loc,
+            )
+        elif re.match(r"(?:[^\W\d]\w*|\[[^\[\]]*\])\Z", rest, re.U) and not is_class_name(rest):
+            return ("to put an item at the start of a list, use '[" + name + "] + " + rest + "' (or '::', for any iterable)", after_loc)
+    return None
 
 
 # a statement lambda without its '=>' (as group 1, with group 2 being its parameters or name)
@@ -4323,7 +4452,11 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
 
     # the body of a function or the first line of a block written as in another language, as in 'x => { return x }' or
     #  'if x then:'
-    message = foreign_block_message(original, endpoint) or range_slice_message(original, endpoint)
+    message = (
+        foreign_block_message(original, endpoint)
+        or range_slice_message(original, endpoint)
+        or misread_syntax_message(original, endpoint)
+    )
     if message is not None:
         return message
 
