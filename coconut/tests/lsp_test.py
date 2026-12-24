@@ -2190,6 +2190,32 @@ def test_cross_module_intelligence(client, project):
     assert result[0]["range"]["start"] == {"line": 0, "character": 4}
 
 
+@pytest.mark.skipif(not hasattr(os, "getuid"), reason="needs POSIX permissions")
+def test_overlay_dir(tmp_path, monkeypatch):
+    from coconut.lsp import overlay
+    monkeypatch.setattr(overlay.sys, "platform", "linux")
+    monkeypatch.setattr(overlay.tempfile, "mkdtemp", lambda prefix: "temporary")
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "caches"))
+    mirror = tmp_path / "caches" / "coconut-language-server" / "mirror"
+    old_umask = os.umask(0o002)
+    try:
+        # the same directory every time, even if new directories can be written to by the user's group
+        for _ in range(2):
+            assert overlay.default_base_dir() == str(mirror)
+            assert not mirror.stat().st_mode & 0o077 and not mirror.parent.stat().st_mode & 0o077
+        mirror.parent.chmod(0o775)
+        assert overlay.default_base_dir() == str(mirror)
+        # but never one that others could have put something in
+        mirror.chmod(0o777)
+        assert overlay.default_base_dir() == "temporary"
+        monkeypatch.setenv("XDG_CACHE_HOME", "relative")
+        monkeypatch.chdir(tmp_path)
+        assert overlay.default_base_dir() == "temporary"
+        assert not (tmp_path / "relative").exists()
+    finally:
+        os.umask(old_umask)
+
+
 def test_mypy_type_checking(project):
     pytest.importorskip("mypy")
     client = LspClient(project, init_options={"mypy": True})
