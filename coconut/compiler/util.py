@@ -4424,6 +4424,28 @@ def move_endpt_before_comments(original, endpoint):
     return endpoint
 
 
+def clip_endpt_to_expr(original, loc, endpoint):
+    """If the given endpoint is past the end of the logical line that loc is in, or of the innermost brackets around it, move
+    it back to the end of that line, or to the comma or line break after what's at loc in those brackets (or their end)."""
+    item_end = None
+    level = 0
+    for i in range(loc, endpoint):
+        c = original[i]
+        if c in "([{":
+            level += 1
+        elif c in ")]}":
+            level -= 1
+            if level < 0:
+                return i if item_end is None else item_end
+        elif level == 0:
+            if c == "\n":
+                return i
+            # (a line break in brackets is a \x0c)
+            elif c in ",\x0c" and item_end is None and i > loc:
+                item_end = i
+    return endpoint
+
+
 def sub_all(inputstr, regexes, replacements):
     """Sub all regexes for replacements in inputstr."""
     for key, regex in regexes.items():

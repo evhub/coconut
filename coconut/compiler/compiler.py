@@ -378,6 +378,7 @@ from coconut.compiler.util import (
     move_loc_to_non_whitespace,
     move_endpt_to_non_whitespace,
     move_endpt_before_comments,
+    clip_endpt_to_expr,
     handle_and_manage,
     manage,
     manage_evaluation,
@@ -2742,7 +2743,10 @@ class Compiler(Grammar, CompilerSettings):
             if is_parse_err:
                 endpoint = move_endpt_to_non_whitespace(original, endpoint, backwards=True)
             else:
-                # (leaving out any whitespace, comments, and blank lines that the parser looked ahead to)
+                # (leaving out any whitespace, comments, and blank lines that the parser looked ahead to, and, if we only know
+                #  how far it got, whatever it parsed after the end of what's at loc)
+                if highest_parse_loc is not None:
+                    endpoint = clip_endpt_to_expr(original, loc, endpoint)
                 endpoint = move_endpt_before_comments(original, endpoint)
             endpoint = clip(endpoint, min=loc)
         logger.log_loc("endpoint", original, endpoint)
@@ -13704,7 +13708,7 @@ if TYPE_CHECKING:
         matchers = {}
         for case_ind, case_toks in enumerate(cases):
             if "match" in case_toks:
-                matcher = self.get_matcher(original, loc, check_var)
+                matcher = self.get_matcher(original, int(case_toks[1]), check_var)
                 # (the later cases match the same arguments)
                 matcher.shares_subject = True
                 matcher.hidden_from_all_type_checkers = is_typed
@@ -15165,7 +15169,7 @@ if TYPE_CHECKING:
             return
         where, separated, named = self.stmt_lambdef_places[place]
         if name_after is not None and named is not None:
-            self.strict_err_or_warn("found statement lambda in " + where + " with ', " + name_after + " = ...' after it; the comma is inside the lambda, making that part of an assignment in the lambda's body, rather than " + named + " (wrap the lambda in parentheses)", original, loc)
+            self.strict_err_or_warn("found statement lambda in " + where + " with ', " + name_after + " = ...' after it; the comma is inside the lambda, making that part of an assignment in the lambda's body, rather than " + named + " (wrap the lambda in parentheses)", original, loc, endpoint=end_loc)
         elif has_comma:
             self.strict_err_or_warn(
                 "found statement lambda in " + where + " with a comma in its last " + ("expression" if is_expr else "statement")
@@ -15173,6 +15177,7 @@ if TYPE_CHECKING:
                 + separated + " (wrap " + ("just " if place == "parentheses" else "") + "the lambda in parentheses, or the tuple if a tuple is what's intended)",
                 original,
                 loc,
+                endpoint=end_loc,
             )
 
     def is_call_paren(self, text, paren_index):
