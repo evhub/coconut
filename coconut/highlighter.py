@@ -28,6 +28,7 @@ from pygments.formatters import Terminal256Formatter
 
 from coconut.constants import (
     highlight_builtins,
+    keyword_vars,
     new_operators,
     tabideal,
     default_encoding,
@@ -85,18 +86,30 @@ class CoconutLexer(Python3Lexer):
     aliases = ["coconut", "coco", "coc"]
     filenames = ["*" + ext for ext in code_exts]
 
-    tokens = Python3Lexer.tokens.copy()
+    # (copying the lists too, so that this doesn't change Python3Lexer)
+    tokens = dict((state, rules[:]) for state, rules in Python3Lexer.tokens.items())
     tokens["root"] = [
         (main_prompt.strip(), Operator),
         (r"|".join(new_operators), Operator),
+        # (what's after data or union is only a name being defined if it's a name on the same line, as opposed to when data
+        #  is a variable, as in 'data if data else []'; and the website runs these patterns in JavaScript, whose \w is ASCII)
         (
-            r'(?<!\\)(:?match)?((?:\s|\\\s)+)(:?data)((?:\s|\\\s)+)',
+            r'(?<![\\.\w])(?:(:?match)((?:[^\S\n]|\\\s)+))?(:?data|:?union)((?:[^\S\n]|\\\s)+)(?=[^\W\d]|[^\x00-\x7f])(?!(?:' + r"|".join(keyword_vars + reserved_vars) + r')\b)',
             bygroups(Keyword, Text, Keyword, Text), py_str("classname"),
         ),
         (r'def(?=\s*\()', Keyword),
     ] + tokens["root"]
+    # (this is what root and the expressions in f-strings use, but the versions of Pygments for old Pythons don't have it)
+    tokens["expr"] = [
+        (r"|".join(new_operators), Operator),
+    ] + tokens.get("expr", [])
+    # (custom operators can have these in them)
+    tokens["expr" if "expr" in Python3Lexer.tokens else "root"] += [
+        (r"[!?$]", Operator),
+    ]
     tokens["keywords"] += [
-        (words(reserved_vars, prefix=r"(?<!\\):?", suffix=r"\b"), Keyword),
+        # (neither escaped names nor attributes are keywords)
+        (words(reserved_vars, prefix=r"(?<![\\.]):?", suffix=r"\b"), Keyword),
     ]
     tokens["builtins"] += [
         (words(highlight_builtins, suffix=r"\b"), Name.Builtin),

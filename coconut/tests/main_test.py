@@ -7333,6 +7333,32 @@ assert not imported, imported
             import builtins
             del builtins._
 
+    def test_highlighter(self):
+        from pygments.lexers import Python3Lexer
+        from pygments.token import Name, Keyword, Error
+        from coconut.highlighter import CoconutLexer
+        for code, class_names, keywords in [
+            ("data Point(x)", ["Point"], ["data"]),
+            ("match data Point(x)", ["Point"], ["match", "data"]),
+            (">>> data Point(x)", ["Point"], ["data"]),
+            ("union Shape:\n    data Circle(r)\n    data Empty", ["Shape", "Circle", "Empty"], ["union", "data", "data"]),
+            ("data Node[T](x: T) from Tree", ["Node"], ["data", "from"]),
+            # (data and union can also be variables or attributes)
+            ("x = data\nprint(x)", [], ["data"]),
+            ("x = data + 1", [], ["data"]),
+            ("x = data if data else union", [], ["data", "if", "data", "else", "union"]),
+            ("x.data = x.match", [], []),
+            ("f'{xs |> map$(f) |> list ?? 1 `op` 2:>10} {x!r} {y=}'", [], []),
+            ("operator !!\nx !! y", [], ["operator"]),
+        ]:
+            tokens = list(CoconutLexer().get_tokens(code))
+            assert "".join(text for _, text in tokens) == code + "\n", tokens
+            assert [text for kind, text in tokens if kind is Name.Class] == class_names, tokens
+            assert [text for kind, text in tokens if kind in Keyword and text.strip()] == keywords, tokens
+            assert not [text for kind, text in tokens if kind is Error], tokens
+        # (highlighting Coconut mustn't change how Python is highlighted)
+        assert (Name, "data") in Python3Lexer().get_tokens("data = 1")
+
     def test_code_interact(self):
         call(["coconut", "-s", "-c", coconut_snip, "--interact"], assert_output=True, assert_output_only_at_end=False)
 
