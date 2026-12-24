@@ -1,0 +1,11 @@
+# title: More pattern matching
+# blurb: Besides Python's <code>match</code> statement (on any Python version), you can match in assignments, loops, and function arguments, with more kinds of patterns, such as ones that split strings.
+player = {"name": "Ada", "scores": [9, 7, 4]}
+{"name": name, "scores": [best] + rest} = player
+f"{name}: {best}, then {rest}" |> print
+
+case def parse:
+    case(key + "=" + value) = (key, value)
+    case("--" + flag) = (flag, True)
+
+["--fast", "n=3"] |> map$(parse) |> dict |> print

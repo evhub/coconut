@@ -1,0 +1,37 @@
+# title: Updating immutable data
+# blurb: <code>(.pos.x -= 1)</code> is a function that makes an updated copy, however deeply nested what it updates is.
+data Point(x: int, y: int)
+data Player(name: str, pos: Point, health: int)
+
+def knock_back(player: Player, damage: int) -> Player = (
+    player
+    |> (.pos.x -= 1)
+    |> (.health -= damage)
+)
+
+ada = Player("Ada", Point(3, 4), health=100)
+ada |> knock_back$(damage=10) |> print
+
+# python:
+from dataclasses import dataclass, replace
+
+@dataclass(frozen=True, slots=True)
+class Point:
+    x: int
+    y: int
+
+@dataclass(frozen=True, slots=True)
+class Player:
+    name: str
+    pos: Point
+    health: int
+
+def knock_back(player: Player, damage: int) -> Player:
+    return replace(
+        player,
+        pos=replace(player.pos, x=player.pos.x - 1),
+        health=player.health - damage,
+    )
+
+ada = Player("Ada", Point(3, 4), health=100)
+print(knock_back(ada, damage=10))

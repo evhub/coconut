@@ -35,9 +35,11 @@
     <a href="https://github.com/evhub/coconut">GitHub</a>
   </nav>
   <div class="hero-body">
-    <img class="logo" src="coconut.png" alt="Coconut logo" width="181" height="177">
     <div class="hero-text">
-      <h1>Coconut</h1>
+      <div class="hero-title">
+        <img class="logo" src="coconut.png" alt="Coconut logo" width="181" height="177">
+        <h1>Coconut</h1>
+      </div>
       <p class="tagline">Simple, elegant, Pythonic functional programming.</p>
       <div class="hero-buttons">
         <a class="btn" href="#playground">Try It</a>
@@ -46,6 +48,7 @@
         <a class="btn" href="https://github.com/evhub/coconut">GitHub</a>
       </div>
     </div>
+<!-- WELCOME -->
   </div>
 </header>
 
@@ -74,12 +77,27 @@
   </div>
 </section>
 
+<section id="comparison" class="section">
+  <h2>Coconut next to Python</h2>
+  <p class="section-intro">The same programs in Coconut and in Python (3.12 or later), which print the same output.</p>
+  <div class="comparisons">
+<!-- COMPARISONS -->
+  </div>
+</section>
+
 <section id="features" class="section">
   <h2>What Coconut adds to Python</h2>
   <div class="features">
 <!-- FEATURES -->
   </div>
-  <p class="more">And much more: see the <a href="https://coconut.readthedocs.io/en/master/DOCS.html">documentation</a> for everything Coconut can do.</p>
+  <p class="more">And much more, such as:</p>
+  <ul class="links">
+    <li><a href="https://coconut.readthedocs.io/en/master/DOCS.html#enhanced-type-annotation"><strong>Concise types</strong></a>: <code>int -> str</code>, <code>int[]</code>, and <code>int?</code> compile to standard Python types that type checkers understand.</li>
+    <li><a href="https://coconut.readthedocs.io/en/master/DOCS.html#custom-operators"><strong>Custom operators</strong></a>: declare your own with <code>operator &lt;+></code>, or put a function between its arguments with backticks, as in <code>x `f` y</code>.</li>
+    <li><a href="https://coconut.readthedocs.io/en/master/DOCS.html#fmap"><strong>Mapping over containers</strong></a>: <code>fmap</code> gives back the type it was given, so mapping over a tuple makes a tuple, and over a string a string.</li>
+    <li><a href="https://coconut.readthedocs.io/en/master/DOCS.html#process-map-and-thread-map"><strong>Parallelism</strong></a>: <code>process_map</code> and <code>thread_map</code> are <code>map</code>, but run in parallel.</li>
+  </ul>
+  <p>See the <a href="https://coconut.readthedocs.io/en/master/DOCS.html">documentation</a> for everything Coconut can do.</p>
 </section>
 
 <section id="playground" class="section">
@@ -99,22 +117,7 @@
       <div class="editor">
         <pre class="highlight editor-highlight" aria-hidden="true"><code id="editor-highlight"></code></pre>
         <pre class="editor-lines" aria-hidden="true"><code id="editor-lines"></code></pre>
-        <textarea id="editor" wrap="off" spellcheck="false" autocapitalize="off" autocomplete="off" aria-label="Coconut code" aria-description="Tab indents. Press Escape first to use it to move on.">
-# Edit me, then press Run (or Ctrl+Enter)!
-union Shape:
-    data Circle(radius: float)
-    data Rect(width: float, height: float)
-
-case def area:
-    type(shape: Shape) -> float
-    case(Circle(r)) = 3.14159 * r ** 2
-    case(Rect(w, h)) = w * h
-
-shapes = [Circle(1), Rect(2, 3), Circle(0.5)]
-shapes |> map$(area) |> sorted |> print
-
-"hello, world!" |> .title() |> print
-</textarea>
+        <textarea id="editor" wrap="off" spellcheck="false" autocapitalize="off" autocomplete="off" aria-label="Coconut code" aria-description="Tab indents. Press Escape first to use it to move on."></textarea>
       </div>
       <div id="results" class="playground-results">
         <pre id="output" class="playground-output" aria-live="polite" aria-label="Output"></pre>
@@ -132,17 +135,25 @@ shapes |> map$(area) |> sorted |> print
   <div class="cards">
     <div class="card">
       <h3>Type checking</h3>
-      <p>Coconut's built-ins are fully typed, and <code>coconut --pyright</code> (or <code>--mypy</code>) type checks your code with errors pointing at your Coconut source, including <a href="https://coconut.readthedocs.io/en/master/DOCS.html#exhaustiveness-checking">exhaustiveness checking</a> for <code>case def</code> and <code>match</code>:</p>
-      <pre class="output">shapes.coco:5: error: not every union
-variant is handled (unhandled: Rect)</pre>
+      <p>Coconut's built-ins are fully typed, and <code>coconut --pyright</code> (or <code>--mypy</code>) type checks your code with errors pointing at your Coconut source, including <a href="https://coconut.readthedocs.io/en/master/DOCS.html#exhaustiveness-checking">exhaustiveness checking</a> for <code>case def</code> and <code>match</code>. If <code>area</code> at the top of this page had no case for <code>Rect</code>:</p>
+      <pre class="output">shapes.coco:5: error: not every union variant is handled (unhandled: Rect) [reportArgumentType]
+    case def area:</pre>
     </div>
     <div class="card">
       <h3>Editors</h3>
-      <p>Coconut's <a href="https://coconut.readthedocs.io/en/master/DOCS.html#language-server">language server</a> (<code>coconut --lsp</code>) gives you errors as you type, completions, hover documentation, go to definition, and renaming. Get it with the <a href="https://marketplace.visualstudio.com/items?itemName=evhub.coconut">VS Code extension</a>, the <a href="https://packagecontrol.io/packages/Coconut">Sublime Text package</a>, or any editor with LSP support, like Neovim.</p>
+      <p>Coconut's <a href="https://coconut.readthedocs.io/en/master/DOCS.html#language-server">language server</a> (<code>coconut --lsp</code>) gives you errors as you type, completions, hover documentation, go to definition, renaming, and formatting. Install it with <code>pip install "coconut[lsp]"</code>, and use it with the <a href="https://marketplace.visualstudio.com/items?itemName=evhub.coconut">VS Code extension</a>, the <a href="https://packagecontrol.io/packages/Coconut">Sublime Text package</a>, or any editor with LSP support, like Neovim.</p>
+    </div>
+    <div class="card">
+      <h3>Formatting and debugging</h3>
+      <p><code>coconut --format</code> <a href="https://coconut.readthedocs.io/en/master/DOCS.html#formatting">formats</a> your code before compiling it. <code>python -m coconut.debugger</code> is Python's <code>pdb</code> for Coconut: it <a href="https://coconut.readthedocs.io/en/master/DOCS.html#debugging">steps through</a> the lines of your Coconut source, and evaluates Coconut expressions.</p>
+    </div>
+    <div class="card">
+      <h3>Testing</h3>
+      <p>Coconut's <a href="https://coconut.readthedocs.io/en/master/DOCS.html#pytest-support">pytest plugin</a> runs tests written in Coconut, and its <a href="https://coconut.readthedocs.io/en/master/DOCS.html#coverage-support">coverage.py plugin</a> reports which lines of your Coconut source they ran.</p>
     </div>
     <div class="card">
       <h3>Jupyter and the REPL</h3>
-      <p>Run <code>coconut</code> for an interactive interpreter with syntax highlighting, or <code>coconut --jupyter notebook</code> for Coconut in <a href="https://coconut.readthedocs.io/en/master/DOCS.html#kernel">Jupyter</a>. Coconut also works with IPython, xonsh, and pytest.</p>
+      <p>Run <code>coconut</code> for an interactive interpreter with syntax highlighting, or <code>coconut --jupyter notebook</code> for Coconut in <a href="https://coconut.readthedocs.io/en/master/DOCS.html#kernel">Jupyter</a>. Coconut also works with IPython and xonsh.</p>
     </div>
     <div class="card">
       <h3>AI coding assistants</h3>

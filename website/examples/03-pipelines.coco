@@ -1,0 +1,12 @@
+# title: Pipelines and partial application
+# blurb: Write what happens to your data in the order it happens in. <code>$</code> fills in some of a function's arguments, with <code>?</code> for any to fill in later, and <code>(.**2)</code> is short for <code>x => x**2</code>.
+def clamp(x, low, high) = max(low, min(x, high))
+
+(
+    range(8)
+    |> filter$(x => x % 2 == 0)
+    |> map$(.**2)
+    |> map$(clamp$(?, 1, 20))
+    |> list
+    |> print
+)

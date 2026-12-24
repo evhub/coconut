@@ -1,5 +1,6 @@
 // Checks that the website's playground highlights code like the examples, loads Coconut in the browser, and runs code,
-// showing its output, warnings, and errors, and that its editor, menu of examples, and links to code work.
+// showing its output, warnings, and errors, and that its editor, menu of examples, and links to code work. Also checks
+// that the examples give the output that the page shows, and that the page never scrolls sideways.
 //
 // Usage: node test_playground.js <url of the built site>
 // (needs Playwright: npm install playwright && npx playwright install chromium)
@@ -117,10 +118,14 @@ const { chromium } = require("playwright");
     await page.goto(url, { waitUntil: "load" });
     await page.locator("#playground").scrollIntoViewIfNeeded();
 
+    // the playground opens with the example at the top of the page, and each example has a button
+    const examples = await page.locator(".try-it").evaluateAll((buttons) => buttons.map((button) => button.dataset.example));
+    checkEqual("the examples in the menu", (await page.locator("#example-select option").evaluateAll((options) => options.map((option) => option.value))).join(), examples.join());
+    checkEqual("the example at first", await page.inputValue("#example-select"), examples[0]);
+
     // the editor is highlighted like the examples, as it's loaded and as it's edited (which doesn't need Python)
-    await checkHighlighting("the default code");
-    for (const button of await page.locator(".try-it").all()) {
-      const name = await button.getAttribute("data-example");
+    await checkHighlighting("the code at first", examples[0]);
+    for (const name of examples) {
       await page.selectOption("#example-select", name);
       await checkHighlighting(name, name);
     }
@@ -152,7 +157,7 @@ const { chromium } = require("playwright");
 
     // what's been typed stays in the menu, including after reloading the page
     const own = await page.inputValue("#editor");
-    await page.selectOption("#example-select", "");
+    await page.selectOption("#example-select", examples[0]);
     await page.selectOption("#example-select", { label: "Your code" });
     await checkEditor("going back to your code", own);
     await page.reload({ waitUntil: "load" });
@@ -172,9 +177,10 @@ const { chromium } = require("playwright");
     await page.fill("#editor", own);
     checkEqual("whether the URL still has the code after editing it", page.url().includes("#code="), false);
 
-    // nothing in the toolbar gets cut off, however narrow the window is
+    // the page never scrolls sideways, and nothing in the toolbar gets cut off, however narrow the window is
     for (const width of [320, 390, 600, 800, 1280]) {
       await page.setViewportSize({ width: width, height: 800 });
+      checkEqual("how wide the page is in a window " + width + " pixels wide", await page.evaluate(() => document.documentElement.scrollWidth), width);
       const cutOff = await page.evaluate(() => {
         const toolbar = document.querySelector(".playground-toolbar").getBoundingClientRect();
         return Array.from(document.querySelectorAll(".playground-toolbar *")).filter((element) => {
@@ -185,31 +191,27 @@ const { chromium } = require("playwright");
       checkEqual("what's cut off in a window " + width + " pixels wide", cutOff, "");
     }
 
-    // code can be run before Python has loaded
+    // examples' buttons run them in the playground, even before Python has loaded, giving the output that the page shows
+    async function checkExample(name) {
+      checkEqual("the example in the editor", await page.inputValue("#example-select"), name);
+      checkEqual("the output of " + name, (await page.textContent("#output")).trimEnd(), await page.textContent('[id="' + name + '"] .output'));
+      checkEqual("the status of " + name, await page.textContent("#status"), "Done.");
+      console.log("ran", name);
+    }
     await page.evaluate(() => sessionStorage.clear());
     await page.reload({ waitUntil: "load" });
-    await page.click("#run");
-
+    await page.click(".try-it");
     await waitForStatus(/^Done|error|Couldn't/);
-    const output = await page.textContent("#output");
-    if (!output.includes("Hello, World!")) {
-      throw new Error("unexpected output from the default code: " + JSON.stringify(output));
-    }
+    await checkExample(examples[0]);
 
     // (Coconut uses cPyparsing if there's a wheel of it for this Pyodide, and pure-Python pyparsing otherwise)
     await page.fill("#editor", "from coconut._pyparsing import PYPARSING_INFO\nprint(PYPARSING_INFO)\n");
     console.log("using", (await run()).trim());
 
-    // every example with a Try it button runs without errors
-    for (const button of await page.locator(".try-it").all()) {
-      const name = await button.getAttribute("data-example");
+    for (const name of examples.slice(1)) {
       await page.selectOption("#example-select", name);
-      const exampleOutput = await run();
-      const status = await page.textContent("#status");
-      if (status.includes("error")) {
-        throw new Error("example " + name + " failed: " + exampleOutput);
-      }
-      console.log("ran", name);
+      await run();
+      await checkExample(name);
     }
 
     // errors and warnings are shown as Coconut's own are, with the lines of the Coconut code
