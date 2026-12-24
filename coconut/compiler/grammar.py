@@ -53,6 +53,7 @@ from coconut._pyparsing import (
 from coconut.util import (
     memoize,
     get_clock_time,
+    disabled_gc,
     keydefaultdict,
     assert_remove_prefix,
     lazy_regex,
@@ -1216,7 +1217,7 @@ def match_stmt_equals_case_handle(original, loc, tokens):
 class Grammar(object):
     """Coconut grammar specification."""
     grammar_init_time = get_clock_time()
-    with using_fast_grammar_methods():
+    with disabled_gc(), using_fast_grammar_methods():
 
         comma = Literal(",")
         dubstar = Literal("**")

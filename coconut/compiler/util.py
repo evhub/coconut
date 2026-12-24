@@ -36,6 +36,7 @@ import __future__
 import itertools
 import weakref
 import warnings
+from types import CodeType
 from functools import reduce
 from operator import itemgetter
 from collections import defaultdict, OrderedDict
@@ -723,7 +724,10 @@ def add_action(item, action, make_copy=None):
 
 def get_func_args(func):
     """Inspect a function to determine its argument names."""
-    if PY2:
+    code = getattr(func, "__code__", None)
+    if isinstance(code, CodeType):  # (which is much faster than using inspect)
+        return list(code.co_varnames[:code.co_argcount])
+    elif PY2:
         return inspect.getargspec(func)[0]
     else:
         return inspect.getfullargspec(func)[0]
@@ -2943,9 +2947,14 @@ def fixto(item, output):
     return attach(item, const([output]), ignore_arguments=True)
 
 
+def addspace_handle(original, loc, tokens):
+    """Join the given tokens into one with spaces between them."""
+    return " ".join(tokens)
+
+
 def addspace(item):
     """Condense and adds space to the tokenized output."""
-    return attach(item, " ".join, ignore_no_tokens=True, ignore_one_token=True)
+    return attach(item, addspace_handle, ignore_no_tokens=True, ignore_one_token=True)
 
 
 def condense_handle(original, loc, tokens):
@@ -3127,18 +3136,18 @@ boundary = regex_item(r"\b")
 def any_len_perm_with_one_of_each_group(*groups_and_elems):
     """Matches any len permutation of elems that contains at least one of each group."""
     elems = []
-    groups = defaultdict(list)
+    groups = defaultdict(set)
     for item in groups_and_elems:
         if isinstance(item, tuple):
             g, e = item
         else:
             g, e = None, item
         if g is not None:
-            groups[g].append(len(elems))
+            groups[g].add(len(elems))
         elems.append(e)
 
     def has_all_groups(used):
-        return all(any(i in used for i in grp) for grp in groups.values())
+        return all(used & grp for grp in groups.values())
 
     # The elems are always mutually exclusive (distinct keywords or prefixes), so this matches one elem at a time,
     # each followed by what can come after it, rather than trying one alternative for each ordering of each subset
@@ -3151,7 +3160,7 @@ def any_len_perm_with_one_of_each_group(*groups_and_elems):
         Matching as many as possible comes before stopping, so that a prefix is only matched last."""
         if used in continuations:
             return continuations[used]
-        out = None
+        alts = []
         for i, elem in enumerate(elems):
             if i in used:
                 continue
@@ -3163,9 +3172,9 @@ def any_len_perm_with_one_of_each_group(*groups_and_elems):
                 alt = elem + rest
             else:
                 continue
-            out = alt if out is None else out | alt
-        continuations[used] = out
-        return out
+            alts.append(alt)
+        continuations[used] = MatchFirst(alts) if len(alts) > 1 else alts[0] if alts else None
+        return continuations[used]
 
     out = continuation(frozenset())
     if has_all_groups(frozenset()):
