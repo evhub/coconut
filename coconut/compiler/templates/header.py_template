@@ -5140,7 +5140,7 @@ class dropwhile(_coconut_base_while):
         return _coconut.itertools.dropwhile(self.func, self.iter)
 {def_async_map}
 {def_aliases}
-{def_except_star}_coconut_self_match_types = {self_match_types}
+_coconut_self_match_types = {self_match_types}
 _coconut_tuple_getitem, _coconut_tuple_len, _coconut_all_fields = _coconut.tuple.__getitem__, _coconut.tuple.__len__, _coconut.slice(None){COMMENT.what_data_patterns_read_the_fields_of_data_types_through_since_they_can_define_their_own_getitem_and_len}
 def _coconut_self_match(cls, item):
     """Whether a class pattern for cls matches item itself to its one positional pattern, as int(x) does (as in Python, for _coconut_self_match_types and their subclasses that don't define __match_args__, or, when cls isn't a class, as with a tuple of classes, when item's type is one of _coconut_self_match_types)."""
@@ -5159,6 +5159,101 @@ def _coconut_except_if(caught, guard=None):
         if exc[1] if guard is None else guard(exc):
             return _coconut_sys.exc_info()[0]
     return ()
+{set_exc_group}
+class _coconut_except_star{object}:{COMMENT.what_except_star_clauses_compile_to_below_Python_3_11}
+    """Goes through the num_clauses except* clauses that handle the given exception, as a context manager for each clause that collects any
+    exception raised in it.
+
+    clause(i) is whether it's the turn of clause i, which raises matched, the part of the exception that has the types it gives to split (if
+    there is one), and catches it with group, so that it's the exception being handled in the clause, and done() then goes on to the next one.
+    What's left to raise after all of them is result, or, if unhandled, the original exception, which can just be reraised."""
+    exc = _coconut.BaseException
+    def __init__(self, exc, num_clauses):
+        self.orig = self.rest = exc
+        self.is_group = _coconut_exc_group is not None and _coconut.isinstance(exc, _coconut_exc_group)
+        self.num_clauses = num_clauses
+        self.clause_num = 0
+        self.raised = []
+        self.matched = self.result = None
+        self.in_clause = self.unhandled = False
+    @staticmethod
+    def get_info(exc):
+        """What raising an exception changes (and what the parts of an exception group get from it)."""
+        return _coconut.getattr(exc, "__traceback__", None), _coconut.getattr(exc, "__context__", None), _coconut.getattr(exc, "__cause__", None)
+    def clause(self, num):
+        return self.clause_num == num
+    def split(self, types):
+        exc_clses = types if _coconut.isinstance(types, _coconut.tuple) else (types,)
+        if not _coconut.all(_coconut.isinstance(cls, _coconut_type) and _coconut.issubclass(cls, _coconut.BaseException) for cls in exc_clses):
+            raise _coconut.TypeError("catching classes that do not inherit from BaseException is not allowed")
+        if _coconut_exc_group is not None and _coconut.any(_coconut.issubclass(cls, _coconut_exc_group) for cls in exc_clses):
+            raise _coconut.TypeError("catching ExceptionGroup with except* is not allowed. Use except instead.")
+        self.matched = None
+        if self.rest is not None:
+            if _coconut.any(_coconut_type.__subclasscheck__(cls, _coconut_type(self.rest)) for cls in exc_clses):
+                self.matched, self.rest = self.rest, None
+                if not self.is_group:
+                    if _coconut_exc_group is None:
+                        raise _coconut.ImportError("an except* clause that handles an exception needs ExceptionGroup, which " + ("needs the exceptiongroup package below Python 3.11 (run 'pip install exceptiongroup' to fix)" if _coconut_sys.version_info >= (3, 7) else "isn't available below Python 3.7"))
+                    self.matched = _coconut_exc_group("", (self.matched,))
+            elif self.is_group:
+                self.matched, self.rest = self.rest.split(types)
+        self.matched_info = self.get_info(self.matched)
+    @property
+    def group(self):
+        """The class of the group that was just raised for a clause, after undoing what raising it changed."""
+        exc = _coconut_sys.exc_info()[1]
+        if exc is not self.matched:
+            return ()
+        self.in_clause = True
+        self.caught_traceback = exc.__traceback__
+        exc.__context__ = self.matched_info[1]
+        if self.is_group:
+            exc.__traceback__ = self.matched_info[0]
+        return _coconut_type(exc)
+    @group.setter
+    def group(self, group):
+        pass{COMMENT.only_type_checkers_need_what_split_returns}
+    def __enter__(self):
+        return self
+    def __exit__(self, exc_type, exc, exc_tb):
+        if self.in_clause:
+            if exc is not None:
+                if exc is self.matched and self.is_group and exc.__traceback__ is self.caught_traceback:{COMMENT.it_was_reraised_with_just_raise}
+                    exc.__traceback__ = self.matched_info[0]
+                self.raised.append(exc)
+            return True
+        if exc is not None and exc is self.result and not self.unhandled:
+            exc.__traceback__, exc.__context__ = self.result_info[:2]
+        return False
+    def done(self):
+        self.in_clause = False
+        self.clause_num += 1
+        if self.clause_num < self.num_clauses:
+            return False
+        excs = self.raised + ([self.rest] if self.rest is not None else [])
+        if self.is_group and excs:
+            raised, reraised, orig_info = [], _coconut.set(), self.get_info(self.orig)
+            for exc in excs:
+                if _coconut.all(info is orig for info, orig in _coconut.zip(self.get_info(exc), orig_info)):
+                    self.add_leaves(exc, reraised)
+                else:
+                    raised.append(exc)
+            if reraised:
+                raised.append(self.orig if self.rest is self.orig else self.orig.split(lambda exc: _coconut.id(exc) in reraised)[0])
+            self.result = raised[0] if _coconut.len(raised) == 1 else _coconut_exc_group("", raised)
+        elif excs:
+            self.result = excs[0]
+        self.unhandled = self.result is not None and self.result is self.orig
+        self.result_info = self.get_info(self.result)
+        return self.result is None
+    def add_leaves(self, exc, leaves):
+        """Add the ids of all the exceptions in the given exception that aren't groups to leaves."""
+        if _coconut.isinstance(exc, _coconut_exc_group):
+            for sub_exc in exc.exceptions:
+                self.add_leaves(sub_exc, leaves)
+        else:
+            leaves.add(_coconut.id(exc))
 def _coconut_is_data_type(cls):
     """Whether cls is a data type (or a tuple of them)."""
     return _coconut.getattr(cls, "{is_data_var}", False) or _coconut.isinstance(cls, _coconut.tuple) and _coconut.all(_coconut.getattr(c, "{is_data_var}", False) for c in cls)

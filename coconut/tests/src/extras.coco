@@ -2973,9 +2973,9 @@ found undefined name 'न\u094dx' (use explicit '\\न\u094dx' syntax to bypass)
     assert error_span("print(y := 1)\n") == (1, "y :=")
     assert error_span("def f():\n    x = 1\n    def g():\n        nonlocal x\n") == (4, "nonlocal")
     assert error_span("async def f(xs):\n    async for x in xs:\n        pass\n") == (2, "async for")
-    setup(line_numbers=False, target="2")
+    setup(line_numbers=False, strict=True, target="2")
     assert error_span("try:\n    pass\nexcept* ValueError:\n    pass\n") == (3, "except*")
-    setup(line_numbers=False)
+    setup(line_numbers=False, strict=True)
     # (and so do errors about misplaced arguments and fields)
     assert error_span("def f(x=1, y) = x\n") == (1, "y")
     assert error_span("def f(\n    x=1,\n    y: int,\n) = x\n") == (3, "y")
@@ -8505,8 +8505,9 @@ def test_except_star() -> bool:
     # they only need exception groups once there's an exception for them to handle, and say what's missing if there aren't any
     setup(line_numbers=False, target="")
     no_groups_vars: dict = {"BaseExceptionGroup": None}
-    old_modules = sys.modules.copy()
-    sys.modules["exceptiongroup"] = None  # which makes it an ImportError to import
+    modules: dict = sys.modules
+    old_modules = modules.copy()
+    modules["exceptiongroup"] = None  # which makes it an ImportError to import
     try:
         exec(parse("""
 def f(exc):
@@ -8525,9 +8526,9 @@ def f(exc):
     return log
 """, "exec"), no_groups_vars)
     finally:
-        del sys.modules["exceptiongroup"]
+        del modules["exceptiongroup"]
         if "exceptiongroup" in old_modules:
-            sys.modules["exceptiongroup"] = old_modules["exceptiongroup"]
+            modules["exceptiongroup"] = old_modules["exceptiongroup"]
     handle = no_groups_vars["f"]
     assert handle(None) == ["else", "finally"]
     not_handled = OSError(1)
