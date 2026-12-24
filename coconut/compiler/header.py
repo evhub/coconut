@@ -1236,6 +1236,20 @@ except _coconut.TypeError:
             indent=2,
             newline=True,
         ),
+        # (modules can only have their own __getattr__ from Python 3.7 on)
+        set_typing_getattr=pycondition(
+            (3, 7),
+            if_ge="typing.__getattr__ = typing_getattr",
+            if_lt='''
+class typing_module(_coconut.types.ModuleType):
+    def __getattr__(self, name):
+        return typing_getattr(name)
+typing_vars = _coconut.vars(typing)
+typing = typing_module(typing.__name__)
+_coconut.vars(typing).update(typing_vars)
+            ''',
+            indent=2,
+        ),
         # (for the data types and anonymous namedtuples whose fields have types, so that they don't need typing_extensions)
         def_NamedTuple=pycondition(
             (3, 6),

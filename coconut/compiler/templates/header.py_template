@@ -227,7 +227,7 @@ class _coconut{object}:{COMMENT.EVERYTHING_HERE_MUST_BE_COPIED_TO_STUB_FILE}
             err = _coconut.AttributeError(_coconut.str(package_err))
             err.__cause__ = package_err
             raise err
-        typing.__getattr__ = typing_getattr
+{set_typing_getattr}
         return typing
 {def_NamedTuple}
 {set_zip_longest}
