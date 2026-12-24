@@ -2427,14 +2427,25 @@ line 6''')
     assert_raises(-> parse_with_state("u''"), CoconutStyleError)
     assert_raises(-> parse_with_state("def f(x):\\\n pass"), CoconutStyleError)
     # unparenthesized ?? next to a lower-precedence operator groups differently in Coconut v4 (PEP 824)
-    for v4_ambiguous in ("a ?? b == c", "not a ?? b", "x or y ?? 2", "a ?? b and c", "a ?? b |> f", "x |> f ?? g", "a ?? b ..> f", "(. == a ?? b)", "(a ?? b |> .)", "(. and a ?? b)"):
+    for v4_ambiguous, unparenthesized in (
+        ("a ?? b == c", "a ?? b"),
+        ("not a ?? b", "a ?? b"),
+        ("x or y ?? 2", "y ?? 2"),
+        ("a ?? b and c", "a ?? b"),
+        ("a ?? b |> f", "a ?? b"),
+        ("x |> f ?? g", "f ?? g"),
+        ("a ?? b ..> f", "a ?? b"),
+        ("(. == a ?? b)", "a ?? b"),
+        ("(a ?? b |> .)", "a ?? b"),
+        ("(. and a ?? b)", "a ?? b"),
+    ):
+        parenthesized = "(" + unparenthesized + ")"
         try:
             parse_with_state(v4_ambiguous)
         except CoconutStyleError as err:
             assert "will group differently in Coconut v4" in str(err), (v4_ambiguous, str(err))
             # (which parentheses fix, without changing what the code means now, so the formatter adds them)
-            unparenthesized, parenthesized = err.suggestion
-            assert parenthesized == "(" + unparenthesized + ")" and err.keeps_meaning, (v4_ambiguous, err.suggestion)
+            assert err.suggestion == (unparenthesized, parenthesized) and err.keeps_meaning, (v4_ambiguous, err.suggestion)
             assert parse_with_state(v4_ambiguous.replace(unparenthesized, parenthesized)), v4_ambiguous
         else:
             assert False, v4_ambiguous
