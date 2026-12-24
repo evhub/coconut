@@ -5504,9 +5504,9 @@ class Pair(_coconut_data_fields_Pair[_coconut_typevar_A_0, _coconut_typevar_B_0]
 else:
     class _coconut_data_fields_Some(_coconut.NamedTuple("Some", [("x", '_coconut_typevar_T_0')]), _coconut.typing.Generic[_coconut_typevar_T_0]):
         __slots__ = ()
-class Some(_coconut_union_Opt[_coconut_typevar_T_0], _coconut_data_fields_Some[_coconut_typevar_T_0], _coconut.union_variant, _coconut.object):
+class Some(_coconut_union_Opt[_coconut_typevar_T_0], _coconut_data_fields_Some[_coconut_typevar_T_0], _coconut.union_variant):
 """ in univ_union, univ_union
-    assert 'class Nada(_coconut_union_Opt[_coconut_typevar_T_0], _coconut.collections.namedtuple("Nada", ()), _coconut.union_variant, _coconut.object):' in univ_union, univ_union
+    assert 'class Nada(_coconut_union_Opt[_coconut_typevar_T_0], _coconut.collections.namedtuple("Nada", ()), _coconut.union_variant):' in univ_union, univ_union
     assert "_coconut_data_fields_Nada" not in univ_union
     # a field named cls means the constructor's own cls needs another name, and a field that replaces one of
     #  tuple's methods is no more an error than it is for a NamedTuple made by calling it
@@ -6026,7 +6026,7 @@ class C(_coconut_data_fields_C, _coconut.object):
     obj_data = "data A(n) from Base, object\ndata B[T](n: T) from Base, object\nunion U[T] from object:\n    data C(x: T)"
     for target, shadow, obj_bases in (
         ("universal", "", ("Base, object):", "Base, _coconut.typing.Generic[_coconut_typevar_T_0], object):", "(_coconut.union_base, _coconut.typing.Generic[_coconut_typevar_T_1], object):")),
-        ("universal", "\\object = Base\n", ("Base, object, _coconut.object):", "Base, _coconut.typing.Generic[_coconut_typevar_T_0], object, _coconut.object):", "(_coconut.union_base, _coconut.typing.Generic[_coconut_typevar_T_1], object):")),
+        ("universal", "\\object = Base\n", ("Base, object):", "Base, _coconut.typing.Generic[_coconut_typevar_T_0], object):", "(_coconut.union_base, _coconut.typing.Generic[_coconut_typevar_T_1], object):")),
         ("universal", "def f(\\object) = 1\n", ("Base, object):",)),
         ("3.8", "", ("Base, object):", "Base, _coconut.typing.Generic[_coconut_typevar_T_0], object):", "(_coconut.union_base, _coconut.typing.Generic[_coconut_typevar_T_1], object):")),
         ("3.12", "", ("Base, object):", "[T], Base):", "[T](_coconut.union_base):")),
