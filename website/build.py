@@ -29,7 +29,7 @@ from coconut.highlighter import CoconutLexer
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
 EXAMPLES_DIR = os.path.join(ROOT, "examples")
-HEADER_RE = re.compile(r"^# (title|blurb|playground): (.*)$")
+HEADER_RE = re.compile(r"^# (title|blurb): (.*)$")
 
 # the same light/dark Pygments styles as the docs
 LIGHT_STYLE = "friendly"
@@ -37,14 +37,14 @@ DARK_STYLE = "github-dark"
 
 
 def load_examples():
-    """Load the examples, which start with '# title: ...', '# blurb: ...', and optionally '# playground: no' lines."""
+    """Load the examples, which start with '# title: ...' and '# blurb: ...' lines."""
     examples = []
     for name in sorted(os.listdir(EXAMPLES_DIR)):
         if not name.endswith(".coco"):
             continue
         with open(os.path.join(EXAMPLES_DIR, name), encoding="utf-8") as f:
             lines = f.read().splitlines()
-        info = {"name": name[:-len(".coco")], "playground": "yes"}
+        info = {"name": name[:-len(".coco")]}
         while lines and HEADER_RE.match(lines[0]):
             key, value = HEADER_RE.match(lines.pop(0)).groups()
             info[key] = value
@@ -208,8 +208,7 @@ def feature_html(example):
     out.append('<pre class="highlight code">{code}</pre>'.format(code=highlight_coconut(example["code"]).rstrip("\n")))
     out.append('<div class="feature-footer">')
     out.append('<pre class="output" aria-label="output">{output}</pre>'.format(output=html.escape(example["output"].rstrip("\n"))))
-    if example["playground"] == "yes":
-        out.append('<button class="try-it" data-example="{name}" type="button">Try it &#9656;</button>'.format(name=example["name"]))
+    out.append('<button class="try-it" data-example="{name}" type="button">Try it &#9656;</button>'.format(name=example["name"]))
     out.append("</div>")
     out.append("</article>")
     return "\n".join(out)
@@ -224,7 +223,7 @@ def build():
     with open(os.path.join(ROOT, "index.template.html"), encoding="utf-8") as f:
         page = f.read()
     page = page.replace("<!-- FEATURES -->", "\n".join(feature_html(example) for example in examples))
-    playground_examples = {example["name"]: {"title": example["title"], "code": example["code"]} for example in examples if example["playground"] == "yes"}
+    playground_examples = {example["name"]: {"title": example["title"], "code": example["code"]} for example in examples}
     # (</ can't appear inside a script tag)
     page = page.replace("/* EXAMPLES */null", json.dumps(playground_examples, indent=1).replace("</", "<\\/"))
     page = page.replace("/* HIGHLIGHT */null", json.dumps(lexer_tables(), separators=(",", ":")).replace("</", "<\\/"))

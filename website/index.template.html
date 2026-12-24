@@ -79,7 +79,14 @@
   <div class="features">
 <!-- FEATURES -->
   </div>
-  <p class="more">And much more: see the <a href="https://coconut.readthedocs.io/en/master/DOCS.html">documentation</a> for everything Coconut can do.</p>
+  <p class="more">And much more, such as:</p>
+  <ul class="links">
+    <li><a href="https://coconut.readthedocs.io/en/master/DOCS.html#enhanced-type-annotation"><strong>Concise types</strong></a>: <code>int -> str</code>, <code>int[]</code>, and <code>int?</code> compile to standard Python types that type checkers understand.</li>
+    <li><a href="https://coconut.readthedocs.io/en/master/DOCS.html#custom-operators"><strong>Custom operators</strong></a>: declare your own with <code>operator &lt;+></code>, or put a function between its arguments with backticks, as in <code>x `f` y</code>.</li>
+    <li><a href="https://coconut.readthedocs.io/en/master/DOCS.html#fmap"><strong>Mapping over containers</strong></a>: <code>fmap</code> gives back the type it was given, so mapping over a tuple makes a tuple, and over a string a string.</li>
+    <li><a href="https://coconut.readthedocs.io/en/master/DOCS.html#process-map-and-thread-map"><strong>Parallelism</strong></a>: <code>process_map</code> and <code>thread_map</code> are <code>map</code>, but run in parallel.</li>
+  </ul>
+  <p>See the <a href="https://coconut.readthedocs.io/en/master/DOCS.html">documentation</a> for everything Coconut can do.</p>
 </section>
 
 <section id="playground" class="section">

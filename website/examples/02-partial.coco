@@ -1,7 +1,0 @@
-# title: Partial application
-# blurb: Fill in some of a function's arguments now with <code>$</code>, using <code>?</code> for the ones to fill in later.
-powers_of_two = map$(pow$(2))
-range(8) |> powers_of_two |> list |> print
-
-def clamp(x, lo, hi) = max(lo, min(x, hi))
-[-5, 3, 12] |> map$(clamp$(?, 0, 10)) |> list |> print

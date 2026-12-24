@@ -1,0 +1,12 @@
+# title: None-aware operators
+# blurb: <code>?.</code> and <code>?[]</code> stop at a <code>None</code> rather than raising an error, <code>??</code> gives a default to use instead of <code>None</code>, and <code>??=</code> only assigns to what's <code>None</code>.
+users = {"ada": {"email": "Ada@Example.com"}}
+
+def email(name) =
+    users.get(name)?["email"].lower() ?? "unknown"
+
+["ada", "bob"] |> map$(email) |> list |> print
+
+port = None
+port ??= 8080
+port |> print
