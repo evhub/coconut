@@ -109,6 +109,7 @@ from coconut.util import (
     ensure_dir,
     write_atomically,
     first_import_time,
+    native_filename,
 )
 from coconut.command.util import (
     showpath,
@@ -212,6 +213,7 @@ class Command(object):
     use_pyright_cache = True  # same as use_cache, but for --pyright, whose cache doesn't depend on which parser is used
     force = False  # corresponds to --force flag
     fail_fast = False  # corresponds to --fail-fast flag
+    raise_errors = False  # whether to raise errors rather than showing them and exiting (as for compiling a module when it's imported)
     profile = False  # corresponds to --profile flag
     dest_to_source = {}  # maps compiled file paths to their Coconut source paths
     dirs_missing_init = frozenset()  # the directories that --strict has already warned about not having an __init__
@@ -272,6 +274,7 @@ class Command(object):
     def cmd(self, args=None, argv=None, interact=True, default_target=None, default_jobs=None, use_dest=None):
         """Process command-line arguments."""
         result = None
+        self.exit_code = 0
         with self.handling_exceptions(exit_on_error=True):
             if args is None:
                 parsed_args = arguments.parse_args()
@@ -288,7 +291,6 @@ class Command(object):
             if use_dest is not None and not parsed_args.no_write:
                 internal_assert(parsed_args.dest is None, "coconut-run got passed a dest", parsed_args)
                 parsed_args.dest = use_dest
-            self.exit_code = 0
             self.stack_size = parsed_args.stack_size
             result = self.run_with_stack_size(self.execute_args, parsed_args, interact, original_args=args)
         return result
@@ -637,7 +639,7 @@ class Command(object):
                 or args.package
                 or args.standalone
                 or args.watch
-                or args.jobs
+                or args.jobs not in (None, "0")  # (which is what cmd_sys defaults to)
             ):
                 raise CoconutException("a source file/folder must be specified when options that depend on the source are enabled")
 
@@ -1024,7 +1026,17 @@ class Command(object):
         """Submits a job on self.comp to be run in parallel."""
         if self.executor is None:
             with self.handling_exceptions(**handling_exceptions_kwargs):
-                callback(getattr(self.comp, method)(*args, **kwargs))
+                syntax_err = None
+                try:
+                    compiled = getattr(self.comp, method)(*args, **kwargs)
+                except CoconutSyntaxError as err:
+                    if not self.raise_errors:
+                        raise
+                    syntax_err = err.python_syntax_err(os.path.abspath(path), args[0])
+                # (raised here so that it doesn't show the error that it was made from too)
+                if syntax_err is not None:
+                    raise syntax_err
+                callback(compiled)
         else:
             path = showpath(path)
             with logger.in_path(path):  # pickle the compiler in the path context
@@ -1085,6 +1097,9 @@ class Command(object):
             if error_callback is not None:
                 error_callback(err)
         except BaseException as err:
+            # (errors raised in the callbacks that --jobs uses wouldn't be propagated)
+            if self.raise_errors and not self.using_jobs:
+                raise
             if isinstance(err, CoconutException):
                 logger.print_exc()
             # (when a process dies, every file that hasn't been compiled yet gets the same error, so only show it once)
@@ -1362,6 +1377,7 @@ class Command(object):
 
             else:  # header is included
                 compiled = rem_encoding(compiled)
+                self.set_script_dir(path)
 
             self.runner.run(
                 compiled,
@@ -1387,6 +1403,7 @@ class Command(object):
     def execute_file(self, destpath, **kwargs):
         """Execute compiled file."""
         self.check_runner(**kwargs)
+        self.set_script_dir(destpath)
         self.runner.run_file(destpath)
 
     def check_runner(self, set_sys_vars=True, argv_source_path=""):
@@ -1407,6 +1424,15 @@ class Command(object):
         # set sys.argv
         if self.argv_args is not None:
             sys.argv = [argv_source_path] + self.argv_args
+
+    def set_script_dir(self, path):
+        """Put the directory of the given file first on sys.path, as Python does for the file that it runs, so that it can import
+        what's next to it from any directory."""
+        script_dir = os.path.dirname(os.path.abspath(path))
+        if os.path.basename(script_dir) == coconut_cache_dir:
+            script_dir = os.path.dirname(script_dir)
+        if sys.path[:1] != [native_filename(script_dir)]:
+            sys.path.insert(0, native_filename(script_dir))
 
     def ensure_runner(self):
         """Create the runner, if there isn't one yet, and return it."""
@@ -2091,7 +2117,7 @@ class Command(object):
 
         if just_install:
             # install default kernels if just installing
-            newly_installed_kernels += self.install_default_jupyter_kernels(jupyter, kernel_list)
+            newly_installed_kernels += self.install_default_jupyter_kernels(jupyter, kernel_list, install_args)
             run_args = None
 
         else:

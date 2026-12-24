@@ -10424,7 +10424,8 @@ if not TYPE_CHECKING:
                 out += ["if not TYPE_CHECKING: ", lazy_annotate_call, endline]
         out.append(closeindent)
         if not decorators:
-            out += ["_coconut.class_named(", base_name_str, ")(", base_name, ")", endline]
+            # (an assignment rather than an expression, since Python shows the value of an expression in interactive code)
+            out += ["if not TYPE_CHECKING: ", base_name, " = _coconut.class_named(", base_name_str, ")(", base_name, ")", endline]
         # the runtime sees the base class, which with --no-wrap must be defined before the variants, since
         #  their field types can refer to it, but otherwise is defined after them, since type checkers
         #  don't resolve references to the type checking definition properly after another definition
@@ -11344,7 +11345,7 @@ if not TYPE_CHECKING:
         #  (that takes the class syntax, which needs variable annotations, which there are none of below 3.6) and can
         #  describe the data type (which it can't with a starred field, whose elements are the data type's own)
         # (at runtime, a NamedTuple made with the class syntax still has to be given its data type's name)
-        set_name_stmt = "_coconut.class_named(_coconut_py_str(" + repr(name) + "))(" + base_name + ")\n"
+        set_name_stmt = base_name + " = _coconut.class_named(_coconut_py_str(" + repr(name) + "))(" + base_name + ")\n"
         if self.target_info < (3, 13):
             # (before Python 3.12.4, typing.get_type_hints can't evaluate type parameters in the string annotations of a class,
             #  which these are, and the data type has its own for all the fields with types, which are evaluated properly)

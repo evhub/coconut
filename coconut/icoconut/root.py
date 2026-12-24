@@ -31,6 +31,7 @@ except ImportError:
 
 from coconut.exceptions import (
     CoconutException,
+    CoconutSyntaxError,
     CoconutInternalException,
 )
 from coconut.constants import (
@@ -49,10 +50,12 @@ from coconut.constants import (
     num_assemble_logical_lines_tries,
 )
 from coconut.terminal import logger
-from coconut.util import override, memoize_with_exceptions, replace_all
+from coconut.util import override, replace_all
 from coconut.compiler import Compiler
 from coconut.compiler.util import paren_change, get_comment, rem_comment
 from coconut.command.util import Runner, ignoring_compile_warnings
+from coconut.tracebacks import to_text, is_in_coconut_header
+from coconut.debugger import header_module_name, use_source_line_numbers
 
 try:
     from IPython.core.interactiveshell import InteractiveShell, InteractiveShellABC  # NOQA (InteractiveShell is used in exec'd code)
@@ -61,6 +64,7 @@ try:
     from ipykernel.ipkernel import IPythonKernel
     from ipykernel.zmqshell import ZMQInteractiveShell
     from ipykernel.kernelapp import IPKernelApp
+    from traitlets import Instance  # NOQA (used in exec'd code)
 except ImportError:
     LOAD_MODULE = False
     if os.getenv(conda_build_env_var):
@@ -75,36 +79,27 @@ else:
     LOAD_MODULE = True
 
 try:
-    from IPython.core.inputsplitter import IPythonInputSplitter
-    from IPython.core.inputtransformer import CoroutineInputTransformer
-except ImportError:
-    IPythonInputSplitter = None
-
-try:
     from IPython.core.inputtransformer2 import TransformerManager
-    from traitlets import Instance  # NOQA (used in exec'd code)
-except ImportError:
+except ImportError:  # IPython < 7
     TransformerManager = None
+    try:
+        from IPython.core.inputsplitter import IPythonInputSplitter
+        from IPython.core.inputtransformer import CoroutineInputTransformer
+    except ImportError:
+        pass
 
 try:
     from IPython.core.async_helpers import _should_be_async
 except ImportError:
     _should_be_async = None
 
-try:
-    from papermill.translators import (
-        papermill_translators,
-        PythonTranslator,
-    )
-except ImportError:
-    papermill_translators = None
-
 
 # -----------------------------------------------------------------------------------------------------------------------
 # UTILITIES:
 # -----------------------------------------------------------------------------------------------------------------------
 
-COMPILER = Compiler(**coconut_kernel_kwargs)
+# (the lines of the Coconut source aren't needed, since it's what gets shown, and could have what looks like a line number in them)
+COMPILER = Compiler(**dict(coconut_kernel_kwargs, keep_lines=False))
 
 RUNNER = Runner(COMPILER)
 
@@ -119,24 +114,80 @@ def shell_namespace():
     return None
 
 
-@memoize_with_exceptions(128)
-def memoized_parse_block(code):
-    # (so that it can warn about undefined names, other than those that earlier cells defined)
-    COMPILER.interpreter_names = shell_namespace()
-    try:
-        return COMPILER.parse_block(code, keep_state=True, python_check=True)
-    finally:
-        COMPILER.interpreter_names = None
+# maps the code of a cell that's about to be run to (compiled code or None, error or None), once it's been compiled to see whether it
+#  needs to be run asynchronously
+compiled_cell = {}
 
 
-def syntaxerr_memoized_parse_block(code):
-    """Version of memoized_parse_block that raises SyntaxError without any __cause__."""
-    syntax_err = None
-    try:
-        return memoized_parse_block(code)
-    except CoconutException as err:
-        syntax_err = err.syntax_err()
-    raise syntax_err
+def parse_cell(code, run_next=False):
+    """Compile the code of a cell. If run_next, the result is kept for when this is called again to run the cell, such that it's only
+    compiled, and any warnings are only shown, once."""
+    if code in compiled_cell:
+        compiled, err = compiled_cell[code]
+    else:
+        compiled = err = None
+        # (so that it can warn about undefined names, other than those that earlier cells defined)
+        COMPILER.interpreter_names = shell_namespace()
+        try:
+            compiled = COMPILER.parse_block(code, keep_state=True, python_check=True)
+        except CoconutException as parse_err:
+            err = parse_err
+        finally:
+            COMPILER.interpreter_names = None
+    compiled_cell.clear()
+    if run_next:
+        compiled_cell[code] = compiled, err
+    if err is not None:
+        raise err
+    return compiled
+
+
+def get_next_indent(code):
+    """Get how many spaces to indent the line after the given incomplete input by."""
+    no_strs_code = COMPILER.remove_strs(code)
+    level = indent = stmt_indent = 0
+    line = ""
+    # (the strings can't be removed if there's an unclosed string)
+    for full_line in (no_strs_code or "").expandtabs(tabideal).splitlines():
+        base_line = rem_comment(full_line).strip()
+        if base_line:
+            line, indent = base_line, len(full_line) - len(full_line.lstrip())
+            if level == 0:
+                stmt_indent = indent
+            level += paren_change(line)
+    if level < 0:
+        return indent
+    elif line.endswith((":", "=")):
+        return stmt_indent + tabideal
+    else:
+        return stmt_indent
+
+
+def is_header_frame(frame):
+    """Determine whether the given frame is of a function in Coconut's header."""
+    module_name = to_text(frame.f_globals.get("__name__") or "")
+    return (
+        module_name.rpartition(".")[-1] == header_module_name
+        or frame.f_globals is RUNNER.vars
+        or frame.f_code.co_name != "<module>" and is_in_coconut_header(to_text(frame.f_code.co_filename), frame.f_code.co_firstlineno)
+    )
+
+
+def hide_header_frames(formatter):
+    """Make the given IPython traceback formatter leave out Coconut's header."""
+    get_records = formatter.get_records
+
+    def get_shown_records(*args, **kwargs):
+        """Version of get_records that leaves out Coconut's header."""
+        records = get_records(*args, **kwargs)
+        shown_records = []
+        for record in records or ():
+            # (a tuple starting with the frame on IPython < 8)
+            frame = record[0] if isinstance(record, tuple) else record.frame
+            if frame is None or not is_header_frame(frame):
+                shown_records.append(record)
+        return shown_records or records
+    formatter.get_records = get_shown_records
 
 
 def filter_kwargs_for(func, kwargs):
@@ -170,16 +221,13 @@ def filter_kwargs_for(func, kwargs):
 # KERNEL:
 # -----------------------------------------------------------------------------------------------------------------------
 
-if papermill_translators is not None:
-    papermill_translators.register("coconut", PythonTranslator)
-
-
 if LOAD_MODULE:
 
     COMPILER.warm_up(enable_incremental_mode=True)
 
     class CoconutCompiler(CachingCompiler, object):
         """IPython compiler for Coconut."""
+        compiles_coconut = True
 
         def __init__(self):
             super(CoconutCompiler, self).__init__()
@@ -189,33 +237,34 @@ if LOAD_MODULE:
             super(CoconutCompiler, self).__call__(header, "<string>", "exec")
 
         @override
-        def ast_parse(self, source, *args, **kwargs):
-            """Version of ast_parse that compiles Coconut code first."""
-            compiled = syntaxerr_memoized_parse_block(source)
+        def ast_parse(self, source, filename="<unknown>", *args, **kwargs):
+            """Version of ast_parse that compiles Coconut code first, such that what it returns has the line numbers of the Coconut code."""
+            source = to_text(source)
+            if not isinstance(filename, (str, bytes)):  # a Path
+                filename = str(filename)
+            syntax_err = None
+            try:
+                compiled = parse_cell(source)
+            except CoconutSyntaxError as err:
+                syntax_err = err.python_syntax_err(filename, source)
+            except CoconutException as err:
+                syntax_err = err.syntax_err()
+            # (raised here so that it doesn't show the error that it was made from too)
+            if syntax_err is not None:
+                raise syntax_err
             # (Coconut already gave the warnings Python's compiler gives for the code it compiled, at the Coconut source)
             with ignoring_compile_warnings(COMPILER.compiled_code_runs_here()):
-                return super(CoconutCompiler, self).ast_parse(compiled, *args, **kwargs)
+                tree = super(CoconutCompiler, self).ast_parse(compiled, filename, *args, **kwargs)
+            use_source_line_numbers(tree, compiled, source)
+            return tree
 
         @override
-        def cache(self, code, *args, **kwargs):
-            """Version of cache that compiles Coconut code first."""
-            try:
-                compiled = memoized_parse_block(code)
-            except CoconutException:
-                logger.print_exc()
-                return None
-            else:
-                return super(CoconutCompiler, self).cache(compiled, *args, **kwargs)
-
-        @override
-        def __call__(self, source, *args, **kwargs):
+        def __call__(self, source, filename, symbol, *args, **kwargs):
             """Version of __call__ that compiles Coconut code first."""
             if isinstance(source, (str, bytes)):
-                compiled = syntaxerr_memoized_parse_block(source)
-            else:
-                compiled = source
+                source = self.ast_parse(source, filename, symbol)
             with ignoring_compile_warnings(COMPILER.compiled_code_runs_here()):
-                return super(CoconutCompiler, self).__call__(compiled, *args, **kwargs)
+                return super(CoconutCompiler, self).__call__(source, filename, symbol, *args, **kwargs)
 
     if TransformerManager is not None:
         class CoconutTransformerManager(TransformerManager, object):
@@ -229,13 +278,10 @@ if LOAD_MODULE:
                     code = cell.rstrip()
                     status = COMPILER.check_complete(code, after_blank_line="\n" in cell[len(code):])
                     if status == "incomplete":
-                        last_line = code.splitlines()[-1]
-                        indent = len(last_line) - len(last_line.lstrip())
-                        if rem_comment(last_line).rstrip().endswith((":", "=")):
-                            indent += tabideal
+                        indent = get_next_indent(code)
                 return status, indent
 
-    if IPythonInputSplitter is not None:
+    else:
         class CoconutSplitter(IPythonInputSplitter, object):
             """IPython splitter for Coconut."""
 
@@ -244,12 +290,6 @@ if LOAD_MODULE:
                 super(CoconutSplitter, self).__init__(*args, **kwargs)
                 self._original_compile, self._compile = self._compile, self._coconut_compile
                 self.assemble_logical_lines = self._coconut_assemble_logical_lines()
-
-            if TransformerManager is not None:
-                @override
-                def check_complete(self, cell):
-                    """Version of check_complete that checks the code in the same way as newer versions of IPython."""
-                    return CoconutTransformerManager().check_complete(cell)
 
             def _coconut_compile(self, source, *args, **kwargs):
                 """Version of _compile that checks Coconut code.
@@ -322,16 +362,22 @@ if LOAD_MODULE:
                     line = ''.join(parts)
 
     INTERACTIVE_SHELL_CODE = ('''
+input_transformer_manager = Instance(CoconutTransformerManager, ())
+''' if TransformerManager is not None else '''
 input_splitter = CoconutSplitter(line_input_checker=True)
 input_transformer_manager = CoconutSplitter(line_input_checker=False)
-''' if IPythonInputSplitter is not None else '''
-input_transformer_manager = Instance(CoconutTransformerManager, ())
-''' if TransformerManager is not None else "") + '''
+''') + '''
 @override
 def init_instance_attrs(self):
     """Version of init_instance_attrs that uses CoconutCompiler."""
     super({cls}, self).init_instance_attrs()
     self.compile = CoconutCompiler()
+
+@override
+def init_traceback_handlers(self, *args, **kwargs):
+    """Version of init_traceback_handlers that leaves Coconut's header out of tracebacks."""
+    super({cls}, self).init_traceback_handlers(*args, **kwargs)
+    hide_header_frames(self.InteractiveTB)
 
 @override
 def init_user_ns(self):
@@ -357,6 +403,17 @@ if asyncio is not None and hasattr(InteractiveShell, "run_cell_async"):
         kwargs = filter_kwargs_for(InteractiveShell.run_cell_async, kwargs)
         return super({cls}, self).run_cell_async(raw_cell, store_history, silent, shell_futures=True, **kwargs)
 
+@override
+def safe_execfile(self, fname, *where, **kwargs):
+    """Version of safe_execfile that compiles Coconut files first (e.g. for %run)."""
+    if os.path.splitext(str(fname))[1] in code_exts:
+        for namespace in where[:1]:
+            for name, value in RUNNER.vars.items():
+                namespace.setdefault(name, value)
+        # (this makes it use our compiler)
+        kwargs["shell_futures"] = True
+    return super({cls}, self).safe_execfile(fname, *where, **kwargs)
+
 if _should_be_async is not None and hasattr(InteractiveShell, "should_run_async"):
     @override
     def should_run_async(self, raw_cell, *args, **kwargs):
@@ -368,7 +425,7 @@ if _should_be_async is not None and hasattr(InteractiveShell, "should_run_async"
         if cell is None:
             cell = self.transform_cell(raw_cell)
         try:
-            compiled = memoized_parse_block(cell)
+            compiled = parse_cell(cell, run_next=True)
         except CoconutException:
             # (the error is shown when the cell is run)
             return False

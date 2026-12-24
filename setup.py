@@ -37,6 +37,7 @@ from coconut.constants import (
     license_name,
     exclude_install_dirs,
     pygments_lexers,
+    papermill_engines,
 )
 from coconut.util import (
     univ_open,
@@ -82,6 +83,7 @@ setuptools.setup(
             for script in script_names
         ],
         "pygments.lexers": list(pygments_lexers),
+        "papermill.engine": list(papermill_engines),
         "xonsh.xontribs": [
             "coconut = coconut.integrations",
         ],

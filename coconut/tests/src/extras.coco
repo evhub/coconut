@@ -19,6 +19,7 @@ from coconut.constants import (
     PY2,
     PY35,
     PY36,
+    PY37,
     PY38,
     PY310,
     PYPY,
@@ -49,6 +50,7 @@ from coconut.convenience import (
     warm_up,
 )
 from coconut.api import (
+    cmd_sys,
     collect_warnings,
     use_incremental_parsing,
 )
@@ -132,6 +134,12 @@ def test_setup_none() -> bool:
     assert_raises((def -> raise CoconutException("derp").syntax_err()), SyntaxError)
     assert coconut_eval("x -> x + 1")(2) == 3
     assert coconut_eval("addpattern")
+    # (expressions that compile to more than one statement should work, and names in globals and locals aren't undefined)
+    with collect_warnings() as collected:
+        assert coconut_eval("(a, b) matches (int(), str())", {"a": 1}, {"b": "x"}) is True
+        assert coconut_eval("(a, b) |> map$(def (x) -> y = x + 1; y) |> list", {"a": 1, "b": 2}) == [2, 3]
+        coconut_exec("a = b |> (.+1)", {"b": 1})
+    assert not collected, collected
     exec_vars: dict = {}
     coconut_exec("def f(x) = x", exec_vars)
     assert exec_vars["f"](10) == 10
@@ -2493,6 +2501,9 @@ def test_api() -> bool:
     assert_raises(-> cmd("-f"), SystemExit)
     assert_raises(-> cmd("-pa ."), SystemExit)
     assert_raises(-> cmd("-n . ."), SystemExit)
+    # (these shouldn't start the interpreter)
+    cmd("--strict", state=None)
+    cmd_sys("--strict", state=None)
 
     setup()
     assert parse_with_state("abc", "lenient") == "abc  #1 (line in Coconut source)"
@@ -5244,7 +5255,7 @@ found undefined name 'न\u094dx' (use explicit '\\न\u094dx' syntax to bypass)
     expr_union_type = "'_coconut.typing.ClassVar[_coconut.typing.Type[_coconut_union_Expr]]'"
     op_union_type = "'_coconut.typing.ClassVar[_coconut.typing.Type[_coconut_union_Op]]'  # pyright: ignore[reportIncompatibleVariableOverride]"
     assert 'class _coconut_union_Expr(_coconut.union_base, Base):\n    """An expression."""\n    __slots__ = ()\n    if TYPE_CHECKING:\n        __union_variants__: ' + expr_variants_type + '\n        __union__: ' + expr_union_type + '\n    else:\n        _coconut_union_variants = (\'Num\', \'Add\', \'Neg\', \'Hole\')\n\n    def f(self: Expr):' in nested_out, nested_out
-    assert "class _coconut_union_Op(_coconut_union_Expr, Base):\n    __slots__ = ()\n    if TYPE_CHECKING:\n        __union_variants__: " + op_variants_type + "\n        __union__: " + op_union_type + "\n    else:\n        _coconut_union_variants = ('Add', 'Neg')\n_coconut.class_named(_coconut_py_str('Op'))(_coconut_union_Op)\nclass Add(_coconut_union_Op, " in nested_out, nested_out
+    assert "class _coconut_union_Op(_coconut_union_Expr, Base):\n    __slots__ = ()\n    if TYPE_CHECKING:\n        __union_variants__: " + op_variants_type + "\n        __union__: " + op_union_type + "\n    else:\n        _coconut_union_variants = ('Add', 'Neg')\nif not TYPE_CHECKING: _coconut_union_Op = _coconut.class_named(_coconut_py_str('Op'))(_coconut_union_Op)\nclass Add(_coconut_union_Op, " in nested_out, nested_out
     assert "class Neg(_coconut_union_Op, Mixin, _coconut.union_variant, Base):\n    pass\n" in nested_out and "class Hole(_coconut_union_Expr, _coconut.union_variant, Base): pass\n" in nested_out, nested_out
     assert "if TYPE_CHECKING:\n    Op = Add | Neg\nelse:\n    _coconut_union_Op.__union_variants__ = (Add, Neg)\n    _coconut_union_Op.__union__ = _coconut_union_Op\n    Op = _coconut_union_Op\n" in nested_out, nested_out
     assert nested_out.endswith("if TYPE_CHECKING:\n    Expr = Num | Add | Neg | Hole\nelse:\n    _coconut_union_Expr.__union_variants__ = (Num, Add, Neg, Hole)\n    _coconut_union_Expr.__union__ = _coconut_union_Expr\n    Expr = _coconut_union_Expr"), nested_out
@@ -5280,7 +5291,7 @@ found undefined name 'न\u094dx' (use explicit '\\न\u094dx' syntax to bypass)
     #  (while decorators on a variant apply to that variant)
     undecorated_union = parse("union Shape:\n    data Circle(r)\n    data Square(s)\n", "lenient")
     shape_variants_def = "    if TYPE_CHECKING:\n        __union_variants__: '_coconut.typing.ClassVar[_coconut.typing.Tuple[_coconut.typing.Union[_coconut.typing.Type[Circle], _coconut.typing.Type[Square]], ...]]'\n        __union__: '_coconut.typing.ClassVar[_coconut.typing.Type[_coconut_union_Shape]]'\n    else:\n        _coconut_union_variants = ('Circle', 'Square')\n"
-    assert "class _coconut_union_Shape(_coconut.union_base):\n    __slots__ = ()\n" + shape_variants_def + "_coconut.class_named(_coconut_py_str('Shape'))(_coconut_union_Shape)\n" in undecorated_union, undecorated_union
+    assert "class _coconut_union_Shape(_coconut.union_base):\n    __slots__ = ()\n" + shape_variants_def + "if not TYPE_CHECKING: _coconut_union_Shape = _coconut.class_named(_coconut_py_str('Shape'))(_coconut_union_Shape)\n" in undecorated_union, undecorated_union
     assert "@_coconut.class_named" not in undecorated_union
     decorated_union = parse("@ident\n@ident(ident)\nunion Shape:\n    @ident\n    data Circle(r)\n    data Square(s)\n", "lenient")
     assert "@ident\n@ident(ident)\n@_coconut.class_named(_coconut_py_str('Shape'))\nclass _coconut_union_Shape(_coconut.union_base):\n    __slots__ = ()\n" + shape_variants_def + "@ident\nclass Circle(" in decorated_union, decorated_union
@@ -5521,7 +5532,7 @@ else:
     class _coconut_data_fields_Pair[A, B](_coconut.NamedTuple):
         x: A
         y: B
-    _coconut.class_named(_coconut_py_str('Pair'))(_coconut_data_fields_Pair)
+    _coconut_data_fields_Pair = _coconut.class_named(_coconut_py_str('Pair'))(_coconut_data_fields_Pair)
     _coconut_data_fields_Pair.__annotations__ = _coconut.dict.fromkeys(_coconut_data_fields_Pair._fields, _coconut.typing.Any)
 class Pair[A, B](_coconut_data_fields_Pair[A, B]):
 """ in py312_generic_data, py312_generic_data
@@ -9126,26 +9137,82 @@ def test_kernel() -> bool:
     assert fail_result["evalue"] == captured_msg_content["evalue"], fail_result
     assert "expected ',' or an operator" in fail_result["evalue"], fail_result
 
+    # errors should be shown in terms of the Coconut source of the cell that they're in, without any of Coconut's own code
+    def get_traceback(cell):
+        with collect_warnings():
+            result = k.do_execute(cell, False, True, {}, True) |> unwrap_future$(loop)
+        assert result["status"] == "error", (cell, result)
+        return re.sub(r"\x1b\[[\d;]*m", "", "\n".join(result["traceback"]))
+    syntax_err_traceback = get_traceback("x = 1\n\n\ny = x |>")
+    assert "y = x |>\n" in syntax_err_traceback, syntax_err_traceback
+    assert "line 4" in syntax_err_traceback or ":4" in syntax_err_traceback, syntax_err_traceback
+    assert syntax_err_traceback.rstrip().endswith("SyntaxError: expected an expression after '|>'"), syntax_err_traceback
+    for cell, frames in (
+        ("def div_all(xs) =\n    y = 0\n    xs |> map$(./y) |> list", None),
+        ("def not_zero(0) = 1", None),
+        ("z = [1, 2]\nz |> div_all |> print  #7: a", [(2, "z |> div_all |> print  #7: a"), (3, "    xs |> map$(./y) |> list")]),
+        ("not_zero(5)", [(1, "not_zero(5)"), (1, "def not_zero(0) = 1")]),
+    ):
+        if frames is None:
+            assert k.do_execute(cell, False, True, {}, True) |> unwrap_future$(loop) |> .["status"] == "ok", cell
+        else:
+            cell_traceback = get_traceback(cell)
+            shown_frames = re.findall(r"^-+> (\d+) (.*)", cell_traceback, re.M) |> map$(def ((ln, line)) -> (int(ln), line)) |> list
+            # (on PyPy, there are also frames in its standard library)
+            assert all(frame in shown_frames for frame in frames), (shown_frames, cell_traceback)
+            assert "_coconut." not in cell_traceback, cell_traceback
+
+    # running a cell again should compile it again, since what it needs might've been defined since then
+    assert "expected an expression between '%' and '%'" in get_traceback("5 %% 3")
+    assert k.do_execute("operator %%", False, True, {}, True) |> unwrap_future$(loop) |> .["status"] == "ok"
+    assert k.do_execute("(%%) = (,)", False, True, {}, True) |> unwrap_future$(loop) |> .["status"] == "ok"
+    assert k.do_execute("5 %% 3", False, True, {}, True) |> unwrap_future$(loop) |> .["status"] == "ok"
+    for _ in range(2):
+        with collect_warnings() as collected:
+            assert k.do_execute("if 5 is 5: pass", False, True, {}, True) |> unwrap_future$(loop) |> .["status"] == "ok"
+        assert len(collected) == 1, collected
+
+    # %run should be able to run Coconut files
+    run_dir = tempfile.mkdtemp()
+    try:
+        with open(os.path.join(run_dir, "to_run.coco"), "w") as run_file:
+            run_file.write("ran_with = [1, 2] |> map$(.+1) |> list\nran_file = __file__\n")
+        assert k.do_execute("%run " + os.path.join(run_dir, "to_run.coco"), False, True, {}, True) |> unwrap_future$(loop) |> .["status"] == "ok"
+        assert k.shell.user_ns["ran_with"] == [2, 3]
+        assert k.shell.user_ns["ran_file"].endswith("to_run.coco")
+    finally:
+        shutil.rmtree(run_dir)
+
     assert k.do_is_complete("if abc:")["status"] == "incomplete"
     assert k.do_is_complete("f(")["status"] == "incomplete"
     assert k.do_is_complete("abc")["status"] == "complete"
     assert k.do_is_complete('x = "("')["status"] == "complete"
     assert k.do_is_complete('x = """a')["status"] == "incomplete"
-    from coconut.icoconut.root import TransformerManager
-    if TransformerManager is not None:
-        for cell, status in (
-            ("5 |> print", "complete"),
-            ("def f(x) =", "incomplete"),
-            ("def f(x):\n    return x |> g", "incomplete"),
-            ("def f(x):\n    return x |> g\n", "complete"),
-            ("def f(x) =\n    y = x |> g", "incomplete"),
-            ("try: 5 |> print", "incomplete"),
-            ("f(x |> g,", "incomplete"),
-            ("x := 5", "invalid"),
-            ("5 |>", "invalid"),
+    # (IPython < 7 only ends a block when IPython's own terminal says that it should)
+    if PY37:
+        for cell, status, indent in (
+            ("5 |> print", "complete", None),
+            ("xs |> map$(", "incomplete", 0),
+            ("def f(xs) = (\n    xs\n    |> map$(g)", "incomplete", 4),
+            ("def f(xs) = (\n    xs\n    |> map$(g))", "complete", None),
+            ("def f(xs) =", "incomplete", 4),
+            ("def f(xs) =\n    if xs is None:", "incomplete", 8),
+            ("case def f:\n    case(0) = 1", "incomplete", 4),
+            ("case def f:\n    case(0) = 1\n    ", "complete", None),
+            ("union S:\n    data A(x)", "incomplete", 4),
+            ("@f$(1)", "incomplete", 0),
+            ("def f(x):\n    return x |> g", "incomplete", 4),
+            ("def f(x):\n    return x |> g\n", "complete", None),
+            ("def f(xs) =\n    ys = xs |> g", "incomplete", 4),
+            ("try: 5 |> print", "incomplete", 0),
+            ("f(x |> g,", "incomplete", 0),
+            ("if x |> f:\n    def f(x) =", "incomplete", 8),
+            ("x := 5", "invalid", None),
+            ("5 |>", "invalid", None),
         ):
-            assert k.do_is_complete(cell)["status"] == status, cell
-        assert k.do_is_complete("if x |> f:\n    def f(x) =")["indent"] == " " * 8
+            is_complete_result = k.do_is_complete(cell)
+            assert is_complete_result["status"] == status, (cell, is_complete_result)
+            assert is_complete_result.get("indent") == (None if indent is None else " " * indent), (cell, is_complete_result)
 
     inspect_result = k.do_inspect("derp", 4, 0)
     assert inspect_result["status"] == "ok"
@@ -9457,6 +9524,7 @@ def doctest_failing_example() -> None:
 
 def test_doctest() -> bool:
     import doctest
+    import types
     from coconut.doctest import DocTestFinder, DocTestParser, with_coconut_globals
     for func, failures, tries in [
         (doctest_example, 0, 7),
@@ -9467,6 +9535,14 @@ def test_doctest() -> bool:
         for test in DocTestFinder().find(func, func.__name__, globs=globs):
             runner.run(test, out=(_ => None))
         assert (runner.failures, runner.tries) == (failures, tries), (func, runner.failures, runner.tries)
+    # without a module, the tests should be the calling module's
+    suite_module: Any = types.ModuleType("doctest_suite_test")
+    sys.modules["doctest_suite_test"] = suite_module
+    try:
+        exec('def f():\n    """\n    >>> 1 |> (.+1)\n    2\n    """\nfrom coconut.doctest import DocTestSuite\nsuite = DocTestSuite()\n', suite_module.__dict__)
+    finally:
+        del sys.modules["doctest_suite_test"]
+    assert suite_module.suite.countTestCases() == 1
     # the examples can use the module's custom operators
     op_globs: dict = {}
     exec(parse("operator <&>\noperator then_add\ndef a <&> b = (a, b)\ndef a then_add b = a + b", "exec"), op_globs)
@@ -9474,9 +9550,11 @@ def test_doctest() -> bool:
     for op_test in (
         DocTestParser().get_doctest(">>> 1 <&> 2\n(1, 2)\n>>> reduce((then_add), [1, 2])\n3\n", op_globs, "ops", None, 0),
         DocTestParser().get_doctest(">>> 1 <&> 2\n", {}, "no_ops", None, 0),
+        # (definitions shouldn't show anything)
+        DocTestParser().get_doctest(">>> union S:\n...     data A(x)\n>>> data G[T](x: T)\n>>> G(1)\nG(x=1)\n", with_coconut_globals({}), "definitions", None, 0),
     ):
         op_runner.run(op_test, out=(_ => None))
-    assert (op_runner.failures, op_runner.tries) == (1, 3), (op_runner.failures, op_runner.tries)
+    assert (op_runner.failures, op_runner.tries) == (1, 6), (op_runner.failures, op_runner.tries)
     return True
 
 

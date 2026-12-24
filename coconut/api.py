@@ -36,7 +36,7 @@ from coconut.terminal import logger
 from coconut.exceptions import CoconutException
 from coconut.command.command import Command
 from coconut.command.cli import cli_version
-from coconut.command.util import proc_run_args
+from coconut.command.util import proc_run_args, compile_exec_and_eval
 # (the compiler is only imported once it's needed, so that running compiled code doesn't have to import it)
 from coconut.constants import (
     PY34,
@@ -71,6 +71,7 @@ def cmd(cmd_args, **kwargs):
     """Process command-line arguments."""
     state = kwargs.pop("state", False)
     cmd_func = kwargs.pop("_cmd_func", "cmd")
+    kwargs.setdefault("interact", False)
     if isinstance(cmd_args, (str, bytes)):
         cmd_args = cmd_args.split()
     return getattr(get_state(state), cmd_func)(cmd_args, **kwargs)
@@ -180,17 +181,33 @@ def coconut_base_exec(exec_func, mode, expression, globals=None, locals=None, st
     """Compile and evaluate Coconut code."""
     command = get_state(state)
     if command.comp is None:
-        setup()
+        command.setup()
     command.check_runner(set_sys_vars=False)
     if globals is None:
         globals = {}
     command.runner.update_vars(globals)
-    compiled_python = parse(expression, mode, state, **kwargs)
+    # (so that it doesn't warn about the names in globals and locals being undefined)
+    names = dict(globals)
+    names.update(locals or {})
+    command.comp.interpreter_names = names
+    if kwargs.get("keep_internal_state") is None:
+        kwargs["keep_internal_state"] = bool(state)
+    try:
+        compiled_python = parse(expression, mode, command, **kwargs)
+    finally:
+        command.comp.interpreter_names = None
     return exec_func(compiled_python, globals, locals)
 
 
+def eval_compiled(compiled_python, globals, locals):
+    """Evaluate a compiled Coconut expression."""
+    exec_code, eval_code = compile_exec_and_eval(compiled_python)
+    _coconut_exec(exec_code, globals, locals)
+    return eval(eval_code, globals, locals)
+
+
 coconut_exec = partial(coconut_base_exec, _coconut_exec, "sys")
-coconut_eval = partial(coconut_base_exec, eval, "eval")
+coconut_eval = partial(coconut_base_exec, eval_compiled, "eval")
 
 
 # -----------------------------------------------------------------------------------------------------------------------
@@ -261,10 +278,16 @@ class CoconutImporter(object):
         self.args = proc_run_args(args)
 
     def cmd(self, *args):
-        """Run the Coconut compiler with the given args."""
+        """Run the Coconut compiler with the given args, raising a SyntaxError if there is one, as importing Python does."""
         if self.command is None:
             self.command = Command()
-        return self.command.cmd_sys(list(args) + self.args, interact=False)
+            self.command.raise_errors = True
+        try:
+            return self.command.cmd_sys(list(args) + self.args, interact=False)
+        except SystemExit:
+            pass
+        # (for errors that have already been shown, such as those with --jobs)
+        raise SyntaxError("failed to compile Coconut module due to the above error")
 
     def compile(self, path, package):
         """Compile a path to a file or package."""
@@ -319,14 +342,22 @@ class CoconutImporter(object):
             from importlib.machinery import SourceFileLoader
             return SourceFileLoader(fullname, destpath)
 
-    def find_spec(self, fullname, path=None, target=None):
-        """Get a modulespec for a Coconut module if it exists."""
+    def get_spec(self, fullname, path=None):
+        """Compile a Coconut module and get a modulespec for it if it exists."""
         loader = self.find_module(fullname, path)
         if loader is None:
             return None
         else:
             from importlib.util import spec_from_loader
             return spec_from_loader(fullname, loader)
+
+    def find_spec(self, fullname, path=None, target=None):
+        """Get a modulespec for a Coconut module if it exists."""
+        try:
+            return self.get_spec(fullname, path)
+        except SyntaxError as err:
+            # (without where in the compiler it came from)
+            raise err.with_traceback(None)
 
 
 coconut_importer = CoconutImporter()

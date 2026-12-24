@@ -1999,6 +1999,10 @@ pygments_lexers = (
     "coconut_pycon = coconut.highlighter:CoconutPythonConsoleLexer",
 )
 
+papermill_engines = (
+    "coconut = coconut.papermill_engine:engine",
+)
+
 setuptools_distribution_names = ("bdist", "sdist")
 
 requests_sleep_times = (0, 0.1, 0.2, 0.3, 0.4, 1)

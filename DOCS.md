@@ -286,6 +286,8 @@ which will quietly compile and run `<source>`, passing any additional arguments 
 
 `coconut-run` can be used to compile and run directories rather than files, again mimicking how the `python` command works. Specifically, Coconut will compile the directory and then run the `__main__.coco` in that directory, which must exist.
 
+As with `python`, the directory of the file being run (or the directory being run) is put first on `sys.path`, such that a script can import the files next to it no matter which directory it is run from. The same is true of `coconut --run`.
+
 `coconut-run` can be used in a Unix shebang line to create a Coconut script by adding the following line to the start of your script:
 ```bash
 #!/usr/bin/env coconut-run
@@ -717,7 +719,7 @@ If Coconut is used as a kernel, all code in the console or notebook will be sent
 
 Simply installing Coconut should add a `Coconut` kernel to your Jupyter/IPython notebooks. If you are having issues accessing the Coconut kernel, however, the special command `coconut --jupyter install` will re-install the `Coconut` kernel to ensure it is using the current Python as well as add the additional kernels `Coconut (Default Python)`, `Coconut (Default Python 2)`, and `Coconut (Default Python 3)` which will use, respectively, the Python accessible as `python`, `python2`, and `python3` (these kernels are accessible in the console as `coconut_py`, `coconut_py2`, and `coconut_py3`). Coconut also supports `coconut --jupyter install --user` for user installation. Furthermore, the Coconut kernel fully supports [`nb_conda_kernels`](https://github.com/Anaconda-Platform/nb_conda_kernels) to enable accessing the Coconut kernel in one Conda environment from another Conda environment.
 
-The Coconut kernel will always compile using the parameters: `--target sys --line-numbers --keep-lines`, so [annotations are evaluated lazily](#enhanced-type-annotation), as they are in compiled code.
+The Coconut kernel will always compile using the parameters: `--target sys --line-numbers`, so [annotations are evaluated lazily](#enhanced-type-annotation), as they are in compiled code. Errors, tracebacks, and `<function>??` show the Coconut code in your cells rather than the Python that it was compiled to. `%run` can also run Coconut files.
 
 Coconut also provides the following commands:
 
@@ -725,13 +727,13 @@ Coconut also provides the following commands:
 - `coconut --jupyter console` will launch a Jupyter/IPython console using the Coconut kernel.
 - `coconut --jupyter lab` will ensure that the Coconut kernel is available and launch [JupyterLab](https://github.com/jupyterlab/jupyterlab).
 
-Additionally, [Jupytext](https://github.com/mwouts/jupytext) contains special support for the Coconut kernel and Coconut contains special support for [Papermill](https://papermill.readthedocs.io/en/latest/).
+Additionally, [Jupytext](https://github.com/mwouts/jupytext) contains special support for the Coconut kernel and Coconut contains special support for [Papermill](https://papermill.readthedocs.io/en/latest/), such that it can pass parameters to Coconut notebooks.
 
 ##### Extension
 
 If Coconut is used as an extension, a special magic command will send snippets of code to be evaluated using Coconut instead of IPython, but IPython will still be used as the default.
 
-The line magic `%load_ext coconut` will load Coconut as an extension, providing the `%coconut` and `%%coconut` magics and adding Coconut built-ins. The `%coconut` line magic will run a line of Coconut with default parameters, and the `%%coconut` block magic will take command-line arguments on the first line, and run any Coconut code provided in the rest of the cell with those parameters.
+The line magic `%load_ext coconut` will load Coconut as an extension, providing the `%coconut` and `%%coconut` magics and adding Coconut built-ins. The `%coconut` line magic will run a line of Coconut with default parameters, and the `%%coconut` block magic will take command-line arguments on the first line, and run any Coconut code provided in the rest of the cell with those parameters (which only apply to that cell). If the code doesn't compile or raises an error, the cell fails, as with any other cell.
 
 _Note: Unlike the normal Coconut command-line, `%%coconut` defaults to the `sys` target rather than the `universal` target._
 
@@ -1067,7 +1069,7 @@ Coconut includes a [`pytest`](https://docs.pytest.org/) plugin that lets you wri
 ```coconut_python
 pytest_plugins = ["coconut.pytest_plugin"]
 ```
-to your top-level `conftest.py`. With the plugin enabled, `pytest` will collect Coconut test files matching its normal [`python_files`](https://docs.pytest.org/en/stable/reference/reference.html#confval-python_files) patterns (e.g. `test_*.coco` and `*_test.coco`), and any Coconut modules imported during the test session will be compiled automatically. Coconut test files (and any Coconut modules they import) are compiled in-place, such that `pytest` (including its assertion introspection) works on them exactly as it does on Python files, including for running only some of the tests, as in `pytest test_example.coco::test_name`. Failures show the Coconut source and its line numbers rather than the compiled Python, without any of Coconut's own functions, unless you pass `--full-trace` (or `--tb=native`, which shows both). The plugin requires `pytest` 7 or later.
+to your top-level `conftest.py`. With the plugin enabled, `pytest` will collect Coconut test files matching its normal [`python_files`](https://docs.pytest.org/en/stable/reference/reference.html#confval-python_files) patterns (e.g. `test_*.coco` and `*_test.coco`), and any Coconut modules imported during the test session will be compiled automatically. Coconut test files (and any Coconut modules they import) are compiled in-place, such that `pytest` (including its assertion introspection) works on them exactly as it does on Python files, including for running only some of the tests, as in `pytest test_example.coco::test_name`. Failures show the Coconut source and its line numbers rather than the compiled Python, without any of Coconut's own functions, unless you pass `--full-trace` (or `--tb=native`, which shows both). `pytest`'s [`--doctest-modules`](https://docs.pytest.org/en/stable/how-to/doctest.html) option also runs the doctests in Coconut files, with their examples in Coconut (see [`coconut.doctest`](#coconut-doctest)). The plugin requires `pytest` 7 or later.
 
 #### `coverage` Support
 
@@ -6817,7 +6819,7 @@ Recommended usage is as a debugging tool, where the code `from coconut import em
 
 Automatic compilation lets you simply import Coconut files directly without having to go through a compilation step first. Automatic compilation can be enabled either by importing [`coconut.api`](#coconut-api) before you import anything else, or by running `coconut --site-install`.
 
-Once automatic compilation is enabled, Coconut will check each of your imports to see if you are attempting to import a `.coco` file and, if so, automatically compile it for you. Note that, for Coconut to know what file you are trying to import, it will need to be accessible via `sys.path`, just like a normal import.
+Once automatic compilation is enabled, Coconut will check each of your imports to see if you are attempting to import a `.coco` file and, if so, automatically compile it for you. Note that, for Coconut to know what file you are trying to import, it will need to be accessible via `sys.path`, just like a normal import. If the file doesn't compile, importing it raises a `SyntaxError` that says where in the Coconut source the error is, just like importing a Python file with a syntax error in it.
 
 If automatic compilation is enabled whenever Python starts (by running `coconut --site-install`), it also applies to `python -m`, such that `python -m my_package.my_module` will compile and run `my_package/my_module.coco`, along with anything it imports from `my_package` (including through relative imports). That makes it the recommended way to [run Coconut modules](#running-modules).
 
@@ -7094,9 +7096,9 @@ from coconut.builtins import process_map
 
 [Doctests](https://docs.python.org/3/library/doctest.html) in Coconut code can be written in Coconut. Python's own `doctest` would run their examples as Python, so instead, run them with `coconut.doctest`, which works the same way as `doctest` but compiles each example as Coconut first (as if it had been typed into the [Coconut interpreter](#usage), such that e.g. a [custom operator](#custom-operators) declared in one example can be used in the examples after it in the same docstring, along with those that the module defines or imports).
 
-`coconut.doctest` provides the same functions as `doctest` for running doctests: `testmod`, `testfile`, `DocTestSuite`, and `DocFileSuite` (for running doctests with `unittest` or `pytest`, e.g. through a [`load_tests` function](https://docs.python.org/3/library/unittest.html#load-tests-protocol)), along with the `DocTestParser` and `DocTestFinder` they use. They can be used on modules compiled from Coconut whether they were compiled in package mode or not (in which case they skip the doctests of the Coconut built-ins that each such module defines), and the examples always have access to all of Coconut's built-ins.
+`coconut.doctest` provides the same functions as `doctest` for running doctests: `testmod`, `testfile`, `DocTestSuite`, and `DocFileSuite` (for running doctests with `unittest`, e.g. through a [`load_tests` function](https://docs.python.org/3/library/unittest.html#load-tests-protocol)), along with the `DocTestParser` and `DocTestFinder` they use. They can be used on modules compiled from Coconut whether they were compiled in package mode or not (in which case they skip the doctests of the Coconut built-ins that each such module defines), and the examples always have access to all of Coconut's built-ins.
 
-From the command line, `python -m coconut.doctest [-v] <files>` runs the doctests in the given files, like `python -m doctest`: it imports `.coco` and `.py` files as modules (compiling `.coco` files with [automatic compilation](#automatic-compilation)) and runs their doctests, and runs any other file as a doctest file.
+From the command line, `python -m coconut.doctest [-v] <files>` runs the doctests in the given files, like `python -m doctest`: it imports `.coco` and `.py` files as modules (compiling `.coco` files with [automatic compilation](#automatic-compilation)) and runs their doctests, and runs any other file as a doctest file. To run them with `pytest`, use the [`pytest` plugin](#pytest-support).
 
 ##### Example
 

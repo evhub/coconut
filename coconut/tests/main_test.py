@@ -104,6 +104,7 @@ from coconut.constants import (
     base_dir,
     fixpath,
     info_tabulation,
+    papermill_engines,
 )
 
 from coconut.api import (
@@ -4718,6 +4719,22 @@ def using_paths(*paths):
 
 
 @contextmanager
+def using_temp_files(files):
+    """Create a temporary directory with the given {path: contents} in it, whose paths use /."""
+    temp_dir = tempfile.mkdtemp()
+    try:
+        for path, contents in files.items():
+            path = os.path.join(temp_dir, *path.split("/"))
+            if not os.path.isdir(os.path.dirname(path)):
+                os.makedirs(os.path.dirname(path))
+            with univ_open(path, "w") as opened:
+                opened.write(contents)
+        yield temp_dir
+    finally:
+        shutil.rmtree(temp_dir)
+
+
+@contextmanager
 def using_dest(dest=dest, allow_existing=False):
     """Makes and removes the dest folder."""
     try:
@@ -7474,6 +7491,14 @@ assert not imported, imported
                     )
                 with open(os.path.join(plugin_dir, "test_plugin_import.coco"), "w") as test_file:
                     test_file.write("x = 1\nimport nonexistent_module\n")
+                with open(os.path.join(plugin_dir, "plugin_doctests.coco"), "w") as doctest_file:
+                    doctest_file.write(
+                        '''"""Docs.\n\n>>> 2 |> double\n4\n"""\nfrom plugin_helpers import double\n'''
+                        '''case def fact:\n    """Get the factorial.\n\n    >>> 3 |> fact\n    7\n    """\n    case(0) = 1\n    case(n) = n * fact(n - 1)\n'''
+                    )
+                # (Coconut's own files should never be collected)
+                with open(os.path.join(plugin_dir, "__coconut__.py"), "w") as header_file:
+                    header_file.write("raise RuntimeError('collected')\n")
                 # (failures show the Coconut source, without any of the code that Coconut generated)
                 for extra_args, expect_retcode, expect_output in (
                     (["test_plugin_example.coco"], 1, (
@@ -7489,9 +7514,23 @@ assert not imported, imported
                     )),
                     (["test_plugin_example.coco::test_fails", "--tb=line"], 1, ("test_plugin_example.coco:5: ", "1 failed")),
                     (["test_plugin_import.coco"], 2, ("\ntest_plugin_import.coco:2: in <module>\n    import nonexistent_module\n",)),
+                    # (without --doctest-modules, only test files are collected)
+                    (["--collect-only", "--ignore=test_plugin_import.coco"], 0, ("3 tests collected",)),
+                    (["--doctest-modules", "--ignore=test_plugin_import.coco", "-k", "not test_fails and not test_no_match"], 1, (
+                        ">>> 3 |> fact\nExpected:\n    7\nGot:\n    6\n\n",
+                        "plugin_doctests.coco:10: DocTestFailure\n",
+                        "\nFAILED plugin_doctests.coco::plugin_doctests.fact",
+                        "1 failed, 2 passed",
+                    )),
+                    (None, 1, (
+                        "plugin_doctests.coco\", line 10, in plugin_doctests.fact\nFailed example:\n    3 |> fact\nExpected:\n    7\nGot:\n    6\n",
+                    )),
                 ):
                     stdout, stderr, retcode = call_output(
-                        [sys.executable, "-m", "pytest", "-p", "coconut.pytest_plugin", "-p", "no:cacheprovider"] + extra_args,
+                        [sys.executable, "-m"] + (
+                            ["coconut.doctest", "plugin_doctests.coco"] if extra_args is None
+                            else ["pytest", "-p", "coconut.pytest_plugin", "-p", "no:cacheprovider"] + extra_args
+                        ),
                         color=False,
                         cwd=plugin_dir,
                     )
@@ -8605,6 +8644,49 @@ assert not imported, imported
                         reload(runnable)
         assert runnable.success == "<success>"
 
+    def test_import_hook_errors(self):
+        # a module that doesn't compile should raise a SyntaxError that says where it is, as a Python module does, rather than
+        #  exiting, which would lose everything in an interactive session
+        with using_temp_files({
+            "bad_module.coco": "x = 5\ny = x |>\n",
+            "bad_pkg/__init__.coco": "from .bad_submodule import x\n",
+            "bad_pkg/bad_submodule.coco": "x = 5 5\n",
+            "try_import.py": """
+import os
+import coconut.api
+for module in "bad_module", "bad_pkg":
+    try:
+        __import__(module)
+    except SyntaxError as err:
+        print(os.path.basename(err.filename) + ":" + str(err.lineno) + " " + err.text.strip() + ": " + err.msg[:22])
+coconut.api.auto_compilation(args=["--not-an-arg"])
+try:
+    import bad_module
+except SyntaxError as err:
+    print("<success>")
+""",
+        }) as temp_dir:
+            stdout, stderr, retcode = call_output([sys.executable, "try_import.py"], cwd=temp_dir, color=False)
+            assert retcode == 0, (stdout, stderr)
+            assert stdout.splitlines() == [
+                "bad_module.coco:2 y = x |>: expected an expression",
+                "bad_submodule.coco:1 x = 5 5: expected ',' or an ope",
+                "<success>",
+            ], (stdout, stderr)
+            assert "unrecognized arguments: --not-an-arg" in stderr, stderr
+            assert "expected" not in stderr, stderr
+
+    def test_run_from_another_dir(self):
+        # a script should be able to import what's next to it from any directory, as with python
+        with using_temp_files({
+            "scripts/main_script.coco": "from script_helper import double\n21 |> double |> print\n",
+            "scripts/script_helper.coco": "def double(x) = x * 2\n",
+            "elsewhere/script_helper.py": "def double(x): return 'wrong script_helper'\n",
+        }) as temp_dir:
+            script = os.path.join("..", "scripts", "main_script.coco")
+            for args in ["--run"], ["--run", "--no-write"]:
+                call_coconut([script] + args, assert_output="42", cwd=os.path.join(temp_dir, "elsewhere"))
+
     def test_find_packages(self):
         # (a small tree of packages rather than the test suite, which the other tests already compile)
         proj_dir = tempfile.mkdtemp()
@@ -8857,6 +8939,33 @@ assert not imported, imported
                 expect_retcode=0 if not WINDOWS else None,
             )
 
+        def test_ipython_extension_magics(self):
+            # %%coconut should only use its arguments for its own cell, and a %coconut or %%coconut cell should fail, once, whenever
+            #  its code doesn't compile or raises an error, so that what's running the notebook stops
+            stdout, stderr, retcode = call_output([sys.executable, "-c", r"""
+from IPython.core.interactiveshell import InteractiveShell
+shell = InteractiveShell.instance(colors="NoColor")
+def run(cell):
+    result = shell.run_cell(cell)
+    err = result.error_before_exec or result.error_in_exec
+    print("[" + ("ok" if err is None else type(err).__name__) + "]")
+run("%load_ext coconut")
+run("%coconut x = 5 |> (.+1)")
+run("x += 1")
+run("%%coconut --strict\nf = lambda x: x")
+run("%%coconut\nf = lambda x: x")
+run("%%coconut --not-an-arg\nprint('not run')")
+run("%%coconut\nx |>")
+run("%%coconut\nx |> print\nx |> (./0)")
+run("%coconut x")
+"""], color=False)
+            results = re.findall(r"^\[(\w+)\]$", stdout, re.M)
+            expected = ["ok", "ok", "ok", "CoconutStyleError", "ok", "UsageError", "CoconutParseError", "ZeroDivisionError", "ok"]
+            assert results == expected, (results, stdout, stderr)
+            assert stdout.count("expected an expression after") == 1, (stdout, stderr)
+            assert stdout.count("ZeroDivisionError: ") == 1, (stdout, stderr)
+            assert "\n7\n" in stdout and "not run" not in stdout, (stdout, stderr)
+
         def test_kernel_run_cell_kwargs(self):
             # newer ipykernels pass extra kwargs (cell_id, cell_meta) that older IPythons don't accept (#908)
             call_python(
@@ -8872,6 +8981,30 @@ assert not imported, imported
                 ))],
                 assert_output="<success>",
             )
+
+        def test_kernel_install_args(self):
+            # the arguments to coconut --jupyter install, such as --user, should be used for all of the kernels
+            from coconut.command import command as command_module
+            install_cmds = []
+
+            class NonInstallingCommand(command_module.Command):
+                def get_jupyter_command(self):
+                    return ["jupyter"]
+
+                def get_jupyter_kernels(self, jupyter):
+                    return []
+
+                def run_silent_cmd(self, cmd):
+                    install_cmds.append(cmd)
+
+            old_install_custom_kernel = command_module.install_custom_kernel
+            command_module.install_custom_kernel = lambda logger: "installed"
+            try:
+                NonInstallingCommand().start_jupyter(["install", "--user"])
+            finally:
+                command_module.install_custom_kernel = old_install_custom_kernel
+            assert len(install_cmds) == 1 + len(icoconut_default_kernel_names), install_cmds
+            assert all(cmd[-1] == "--user" for cmd in install_cmds), install_cmds
 
         def test_kernel_installation(self):
             assert icoconut_custom_kernel_name in list_kernel_names()
@@ -8938,6 +9071,36 @@ assert not imported, imported
                     assert not os.path.exists(shadow_ran_file)
             finally:
                 shutil.rmtree(temp_dir)
+
+        if sys.version_info >= (3, 7) and not WINDOWS:
+            def test_papermill(self):
+                # papermill should be able to pass parameters to a Coconut notebook
+                cells = [
+                    {"cell_type": "code", "execution_count": None, "metadata": {"tags": tags}, "outputs": [], "source": source}
+                    for tags, source in ((["parameters"], "xs = []"), ([], "xs |> map$(.+1) |> list"))
+                ]
+                kernelspec = {"name": "coconut_papermill_test", "display_name": "Test", "language": "coconut"}
+                with using_temp_files({
+                    "in.ipynb": json.dumps({"cells": cells, "metadata": {"kernelspec": kernelspec}, "nbformat": 4, "nbformat_minor": 4}),
+                    "params.yaml": "xs: [1, 2]\n",
+                    "jupyter/kernels/coconut_papermill_test/kernel.json": json.dumps(dict(kernelspec, argv=get_kernel_argv(sys.executable))),
+                    # (so that this tests the entry point in this version, whether or not it's what's installed)
+                    "path/coconut_papermill_test-1.dist-info/METADATA": "Metadata-Version: 2.1\nName: coconut_papermill_test\nVersion: 1\n",
+                    "path/coconut_papermill_test-1.dist-info/entry_points.txt": "[papermill.engine]\n" + "\n".join(papermill_engines) + "\n",
+                }) as temp_dir:
+                    call_python(
+                        ["-m", "papermill", "in.ipynb", "out.ipynb", "-f", "params.yaml", "--no-progress-bar"],
+                        cwd=temp_dir,
+                        env=dict(
+                            os.environ,
+                            JUPYTER_PATH=os.path.join(temp_dir, "jupyter"),
+                            PYTHONPATH=os.pathsep.join([os.path.join(temp_dir, "path")] + os.environ.get("PYTHONPATH", "").split(os.pathsep)).rstrip(os.pathsep),
+                        ),
+                    )
+                    with univ_open(os.path.join(temp_dir, "out.ipynb"), "r") as out_file:
+                        out_cells = json.load(out_file)["cells"]
+                    assert [cell["execution_count"] for cell in out_cells] == [1, 2, 3], out_cells
+                    assert out_cells[-1]["outputs"][0]["data"]["text/plain"] == ["[2, 3]"], out_cells
 
         if not WINDOWS and not PYPY:
             def test_jupyter_console(self):

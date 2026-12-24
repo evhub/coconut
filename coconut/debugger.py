@@ -53,6 +53,7 @@ from importlib import import_module
 
 from coconut.constants import CPYTHON
 from coconut.exceptions import CoconutException, CoconutWarning
+from coconut.util import native_filename
 from coconut.tracebacks import (
     compiled_code_section_regex,
     read_text,
@@ -317,6 +318,15 @@ def make_line_numbers_increase(stmts, ln=1):
     return ln
 
 
+def use_source_line_numbers(tree, compiled_code, source_code):
+    """Give the syntax tree of the given compiled Coconut code, which doesn't have a header, the line numbers of the given Coconut
+    source that it was compiled from (see map_line_numbers)."""
+    line_map = join_param_lines(compiled_code, get_compiled_line_map(compiled_code), join_errors=PY2)
+    map_line_numbers(tree, make_source_line_finder(compiled_code.split("\n"), line_map, source_code.split("\n")))
+    if PY2 and isinstance(tree, ast.Module):
+        make_line_numbers_increase(tree.body)
+
+
 def get_case_check(stmt):
     """If the given statement is an if without an else of whether a case has or hasn't matched, as Coconut's pattern-matching
     code uses, get (the name it checks, whether it's for if the case has matched), else None."""
@@ -442,13 +452,6 @@ def get_future_flags(feature_names):
 
 all_future_flags = get_future_flags(future_module.all_feature_names)
 py2_future_flags = get_future_flags(("print_function", "absolute_import", "unicode_literals", "division"))
-
-
-def native_filename(filename):
-    """Convert the given filename to a native string (bytes on Python 2), as code objects need."""
-    if PY2 and not isinstance(filename, py_bytes):
-        return filename.encode(sys.getfilesystemencoding() or "utf-8")
-    return filename
 
 
 def canonical_path(path):
