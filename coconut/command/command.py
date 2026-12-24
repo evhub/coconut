@@ -21,12 +21,9 @@ from coconut.root import *  # NOQA
 
 import gc
 import sys
-import difflib
 import os
 import time
 import shutil
-import random
-import sysconfig
 import re
 import json
 import subprocess
@@ -106,6 +103,7 @@ from coconut.constants import (
     tabideal,
 )
 from coconut.util import (
+    disabled_gc,
     discard_output,
     noop_ctx,
     univ_open,
@@ -342,11 +340,12 @@ class Command(object):
         imported) once it's needed, since running files that are already compiled (as coconut-run usually does) doesn't need it."""
         self.finish_background_setup()
         if self._comp is None and self.comp_settings is not None:
-            from coconut.compiler import Compiler
-            # (the grammar is kept until Python exits, so having the garbage collector go through all of it then, or before
-            #  then, only takes time, but this would also keep any garbage that code that isn't Coconut's has already made)
-            if self.is_main_program and self.runner is None and hasattr(gc, "freeze"):
-                gc.freeze()
+            with disabled_gc():
+                from coconut.compiler import Compiler
+                # (the grammar is kept until Python exits, so having the garbage collector go through all of it then, or before
+                #  then, only takes time, but this would also keep any garbage that code that isn't Coconut's has already made)
+                if self.is_main_program and self.runner is None and hasattr(gc, "freeze"):
+                    gc.freeze()
             self._comp = Compiler(*self.comp_settings.__reduce__()[1])
             self.comp_settings = None
             if self.comp_warm_up_kwargs is not None:
@@ -903,6 +902,16 @@ class Command(object):
             dirnames[:] = sorted(name for name in dirnames if is_special_dir(name) or not name.startswith("."))
         return paths
 
+    def show_formatting_diff(self, code, formatted, shown_path):
+        """Show what formatting the given code would change."""
+        import difflib  # (here since most commands don't need it, and starting up should be fast)
+        logger.print("".join(difflib.unified_diff(
+            code.splitlines(True),
+            formatted.splitlines(True),
+            fromfile=shown_path,
+            tofile=shown_path + " (formatted)",
+        )).rstrip("\n"))
+
     def format_paths(self, sources, check=False, skip_syntax_errors=False, line_length=None):
         """Format the Coconut files in the given files/folders in place (--format),
         or show what formatting them would change (--format-check).
@@ -929,12 +938,7 @@ class Command(object):
                             logger.show_tabulated("Left unchanged", showpath(path), "(already formatted).")
                     elif check:
                         unformatted += 1
-                        logger.print("".join(difflib.unified_diff(
-                            code.splitlines(True),
-                            formatted.splitlines(True),
-                            fromfile=showpath(path),
-                            tofile=showpath(path) + " (formatted)",
-                        )).rstrip("\n"))
+                        self.show_formatting_diff(code, formatted, showpath(path))
                     else:
                         contents = formatted.encode(encoding)
                         with univ_open(path, "wb") as opened:
@@ -960,12 +964,7 @@ class Command(object):
         formatted = format_code(code, line_length=line_length)
         if check:
             if formatted != code:
-                logger.print("".join(difflib.unified_diff(
-                    code.splitlines(True),
-                    formatted.splitlines(True),
-                    fromfile=shown_path,
-                    tofile=shown_path + " (formatted)",
-                )).rstrip("\n"))
+                self.show_formatting_diff(code, formatted, shown_path)
                 self.register_exit_code(errmsg=shown_path + " would be reformatted")
         else:
             with writing_output():
@@ -1146,6 +1145,7 @@ class Command(object):
             if retries_left <= 0:
                 logger.warn("Failed to write header file at", filepath)
             else:
+                import random  # (here since this almost never happens, and starting up should be fast)
                 # sleep a random amount of time from 0 to 0.1 seconds to
                 #  stagger calls across processes
                 time.sleep(random.random() / 10)
@@ -2260,6 +2260,7 @@ class Command(object):
 
     def get_jupyter_command(self):
         """Get the correct jupyter command."""
+        import sysconfig  # (here since most commands don't need it, and starting up should be fast)
         for jupyter in (
             [os.path.join(sysconfig.get_path("scripts"), "jupyter")],
             [sys.executable, "-m", "ipython"],

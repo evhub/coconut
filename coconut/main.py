@@ -32,7 +32,11 @@ def add_coconut_to_path():
 add_coconut_to_path()
 from coconut.root import *  # NOQA
 
-from coconut.command import Command
+from coconut.util import disabled_gc
+
+# (none of what importing these makes is garbage, so having the garbage collector look for some in it only takes time)
+with disabled_gc():
+    from coconut.command import Command
 
 # -----------------------------------------------------------------------------------------------------------------------
 # MAIN:
