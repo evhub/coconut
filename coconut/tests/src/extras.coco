@@ -3417,6 +3417,8 @@ found undefined name 'न\u094dx' (use explicit '\\न\u094dx' syntax to bypass)
     assert parse("class A:\n    @property\n    def x(self) = 1\n    @x.setter\n    def x(self, v) = None\nprint(A)\n")
     assert parse("def f(x) = x\ndef g(x):\n    def f(y) = y\n    return f(x)\nprint(f, g)\n")
     assert parse("operator <+>\nmatch def (x) <+> (0) = x\naddpattern def (x) <+> (y) = y\nprint((<+>))\n")
+    #  (which is shown as it was written, even without spaces around it)
+    assert "match def x<+>(0) = x" in parse("operator <+>\nmatch def x<+>(0) = x\n")
     assert parse("def f(0) = 1\n@addpattern(f)\ndef f(n) = n\nprint(f)\n")
     # (but a later def can't replace one, nor can a class, data type, or type alias come after one)
     pure_redef_msg = "(all variable reassignment is prohibited in --pure mode, so a later definition of a name can only add to it, with 'addpattern def', '@overload', or a property's '.setter', '.getter', or '.deleter'"
@@ -10928,8 +10930,8 @@ def f(first_arg, x):
             "operator .&.  # and\ndef (x: int) .&. (y: int = 1) -> int = x & y\nz = a .&. b .&. c\nf = (.&.)\ng = (. .&. 1), (1 .&. .)\n(.&.) = f\ns = f'{a.&.b}' .&. '.&.'\n",
         ),
         (
-            "operator <$>\nmatch def ([x,y])<$>((z,w))=x\naddpattern def (x)<$>(y)=x  # type: ignore\nmatch x<$>y in v:\n  pass\n",
-            "operator <$>\nmatch def ([x, y]) <$> ((z, w)) = x\naddpattern def (x) <$> (y) = x  # type: ignore\nmatch x <$> y in v:\n    pass\n",
+            "operator <$>\nmatch def ([x,y])<$>((z,w))=x\nmatch def x<$>(1)=x\naddpattern def (x)<$>(y)=x  # type: ignore\nmatch x<$>y in v:\n  pass\n",
+            "operator <$>\nmatch def ([x, y]) <$> ((z, w)) = x\nmatch def x <$> (1) = x\naddpattern def (x) <$> (y) = x  # type: ignore\nmatch x <$> y in v:\n    pass\n",
         ),
         #  (operators that are called on one operand, or none, keep their spacing)
         ("operator !\nx = ! 1  !  2\ny = 0 !\nz = ( ! )\nw = f( ! , !x , x! )\ndef !x = x\n", "operator !\nx = ! 1 ! 2\ny = 0 !\nz = (!)\nw = f(!, !x, x!)\ndef !x = x\n"),

@@ -498,8 +498,9 @@ from coconut.compiler.header import (
 
 
 # the name a custom operator is replaced with before parsing (with the backticks around it, if any), as in
-#  '`_coconut_op_U2295`' for '\u2295', with the hex code points of its characters as group 2
-custom_op_name_re = lazy_regex(r"(?<!\w)(`)?" + custom_op_var + r"((?:_U[0-9a-f]+)+)(?(1)`)(?!\w)")
+#  '`_coconut_op_U2295`' for '\u2295', with the hex code points of its characters as group 1 if it has backticks and
+#  group 2 if it doesn't
+custom_op_name_re = lazy_regex(r"`{name}`|(?<!\w){name}(?!\w)".format(name=custom_op_var + r"((?:_U[0-9a-f]+)+)"))
 
 
 # a condition that's always true, but has an await in it, which (as with any await in it) is what makes a comprehension
@@ -1873,9 +1874,10 @@ class Compiler(Grammar, CompilerSettings):
             return code
 
         def unmangle(match):
-            if custom_op_var + match.group(2) not in self.operators:
+            code_points = match.group(1) or match.group(2)
+            if custom_op_var + code_points not in self.operators:
                 return match.group()
-            return "".join(chr(int(code_point, 16)) for code_point in match.group(2).split("_U")[1:])
+            return "".join(chr(int(code_point, 16)) for code_point in code_points.split("_U")[1:])
         return custom_op_name_re.sub(unmangle, code)
 
     def as_written(self, text):
