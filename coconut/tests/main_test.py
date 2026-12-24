@@ -6350,7 +6350,10 @@ print("<success>")
             command.check_with_pyright = lambda config, paths, should_stop: (None, None if should_stop() else [])
             path = os.path.abspath(__file__)
             should_stop_results = [True]
-            should_stop = lambda: should_stop_results.pop() if should_stop_results else False
+
+            def should_stop():
+                return should_stop_results.pop() if should_stop_results else False
+
             assert command.check_dependents([], [path], should_stop) is False
             assert command.pyright_keys == {}
             assert command.check_dependents([], [path], should_stop) is True
