@@ -2777,6 +2777,36 @@ def f(xs: List[int], it: Iterator[str], ds: List[Dict[str, int]]) -> None:
     assert_type({**d for d in ds}, Dict[str, int])
 """
 
+# (nothing that Coconut generates for a data type is an error for MyPy's --strict)
+strict_data_snip = '''
+data Plain(x: int, y: str = "a")
+data Generic[T](x: T)
+data Starred(x: int, *xs: int)
+data GenericStarred[T](x: T, *xs: T)
+data Untyped(x, y)
+data Empty()
+class Base: pass
+data FromBase(x: int) from Base
+match data Matched(int(x), str(y))
+union Shape:
+    data Circle(r: int)
+    data Shared(r: int, *rs: int):
+        def __add__(self, other: object) -> int = 1
+    match data MatchedVariant(int(z))
+    class ClassVariant
+    with:
+        def total(self) -> int = 1
+        def __hash__(self) -> int = 1
+        def __repr__(self) -> str = "a"
+class Outer:
+    data Inner(x: int, inner: Inner?)
+class SubPlain(Plain): pass
+sub: SubPlain = SubPlain(1)
+x: int = sub.x + Generic(1).x + Starred(1, 2).xs[0] + GenericStarred(1, 2).x + hash(Plain(1))
+same: bool = Plain(1) == Plain(1, "a") and Plain(1) != Plain(2)
+wrong: str = Plain(1).x  # ERR
+'''
+
 generic_data_snip = '''
 import typing
 data Pair[A, B](x: A, y: B)
@@ -6757,6 +6787,25 @@ print("<success>")
                         assert "unused-ignore" not in output, (target, checker_args, output)
             finally:
                 shutil.rmtree(imported_bases_dir)
+
+        def test_data_mypy_strict(self):
+            strict_data_dir = tempfile.mkdtemp()
+            try:
+                strict_data_coco = os.path.join(strict_data_dir, "strict_data_test.coco")
+                with open(strict_data_coco, "w") as strict_data_file:
+                    strict_data_file.write(strict_data_snip)
+                expected_errors = set(i + 1 for i, line in enumerate(strict_data_snip.splitlines()) if "# ERR" in line)
+                for target_args in ([], ["--target", "3.8"], ["--target", "sys"]):
+                    stdout, stderr, retcode = call_output(
+                        ["coconut", strict_data_coco, "--force", "--no-cache"]
+                        + target_args + ["--mypy", "--strict", "--cache-dir", os.path.join(strict_data_dir, ".mypy_cache")],
+                        color=False,
+                    )
+                    output = "".join(stdout + stderr)
+                    error_lines = set(int(ln) for ln in re.findall(r"strict_data_test\.coco:([0-9]+): error:", output))
+                    assert error_lines == expected_errors, (target_args, error_lines, expected_errors, output)
+            finally:
+                shutil.rmtree(strict_data_dir)
 
         def test_generic_data_type_checks(self):
             generic_data_dir = tempfile.mkdtemp()

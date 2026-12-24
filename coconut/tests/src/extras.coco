@@ -5670,16 +5670,19 @@ match a.b:
     #  (which MyPy still does, so it's told to ignore that, unless there's something else that they could really not match)
     setup(line_numbers=False, target="3.12", use_mypy_types=True)
     ignore_override = "# type: ignore[override, unused-ignore]"
+    #  (nor does it need to say that the methods that the data type gets don't have types, which its --strict would)
+    ignore_untyped = "# type: ignore[no-untyped-def, unused-ignore]"
     data_with_mul = parse("data P(x: int):\n    def __mul__(self, other: P) -> int = 1\n    __rmul__ = __mul__\n    def __sub__(self, other: P) -> int = 1\n    def f(self) =\n        def __add__(x) = x\n        __add__(1)\n", "lenient")
     assert f"    def __mul__(self, other: P) -> int:  {ignore_override}\n" in data_with_mul, data_with_mul
-    assert "    __rmul__ = __mul__  # type: ignore[assignment, unused-ignore]\n" in data_with_mul and data_with_mul.count("type: ignore[") == 2, data_with_mul
+    assert "    __rmul__ = __mul__  # type: ignore[assignment, unused-ignore]\n" in data_with_mul and data_with_mul.count("type: ignore[") - data_with_mul.count(ignore_untyped) == 2, data_with_mul
+    assert f"    def __hash__(self):  {ignore_untyped}\n" in data_with_mul and f"    def __add__(self, other): return _coconut.NotImplemented  {ignore_untyped}\n" in data_with_mul, data_with_mul
     for data_overload_src in ("case def __add__:\n        type(self, x: int) -> int\n        type(self, x: str) -> str\n        case(self, x) = x", "@overload\n    def __add__(self, x: int) -> int: ..."):
         data_with_overload = parse(f"data P(x: int):\n    {data_overload_src}\n", "lenient")
         assert re.search(rf"\n +@\S*overload  {re.escape(ignore_override)}\n +def __add__\(self, x: int\) -> int:  {re.escape(ignore_override)}\n", data_with_overload), data_with_overload
     data_with_shared_mul = parse("union U:\n    data P(x)\n    data Q(x):\n        def __mul__(self, other: U) -> int = 1\n    with:\n        def __mul__(self, other: P) -> int = 1\n", "lenient")
     assert ignore_override not in data_with_shared_mul, data_with_shared_mul
     assert data_with_shared_mul.count("if TYPE_CHECKING: __mul__ = _coconut_union_U.__mul__  # type: ignore[assignment, unused-ignore]\n") == 1, data_with_shared_mul
-    assert "type: ignore[" not in parse("data P(x: int) from Base:\n    def __mul__(self, other: P) -> int = 1\n", "lenient")
+    assert "type: ignore[" not in parse("data P(x: int) from Base:\n    def __mul__(self, other: P) -> int = 1\n", "lenient").replace(ignore_untyped, "")
     #  (a comment that's already there gets merged into that one, since type checkers only read the first one on a line)
     for own_ignore, merged_ignore in (
         ("type: ignore", "type: ignore"),
@@ -5781,7 +5784,7 @@ class U(_coconut_data_fields_U, _coconut.typing.Generic[_coconut_typevar_A_0]):
     if _coconut.MYPY:
         class _coconut_data_fields_G(_coconut.typing.Tuple[_coconut.typing.Union['int', '_coconut_typevar_A_0'], ...], _coconut.data_fields, _coconut.typing.Generic[_coconut_typevar_A_0]):  # pyright: ignore[reportRedeclaration]
             __match_args__ = ('a',)
-            def __new__(cls, a: 'int', *rest: '_coconut_typevar_A_0'):
+            def __new__(cls, a: 'int', *rest: '_coconut_typevar_A_0'):  # type: ignore[no-untyped-def, unused-ignore]
 """ in mypy_starred_data, mypy_starred_data
     setup(line_numbers=False, target="3.8")
     plain_starred_data = parse("data G[A](a: int, *rest: A)", "lenient")
@@ -10417,7 +10420,7 @@ def test_typecheck_messages() -> bool:
     compiled_lines = ["    _coconut_case_match_check_0 = False  # type: _coconut.bool  #1", "    y = 1  # type: int  #2"]
     assert [is_internal_note(unchecked_note, compiled_lines, i) for i in range(3)] == [True, False, False]
     assert not is_internal_note("Incompatible types in assignment", compiled_lines, 0)
-    for own_ignore, is_own in (("misc", True), ("override, unused-ignore", True), ("override", False), ("arg-type, misc", False)):
+    for own_ignore, is_own in (("misc", True), ("override, unused-ignore", True), ("no-untyped-def, unused-ignore", True), ("override", False), ("no-untyped-def", False), ("arg-type, misc", False)):
         ignore_note = f'Error code "arg-type" not covered by "type: ignore[{own_ignore}]" comment'
         for ignore_line, on_method in (("    def f(self: U) -> int:  #1", True), ("    @overload  #1", True), ("    y = f(1)  #1", False)):
             assert is_internal_note(ignore_note, [ignore_line], 0) is (is_own and on_method), (own_ignore, ignore_line)

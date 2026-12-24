@@ -2442,8 +2442,7 @@ class Compiler(Grammar, CompilerSettings):
         # (a function definition with type comments for its parameters is split into multiple lines
         #  at each non_syntactic_newline, so the comment goes before the first one to be on the first line)
         if non_syntactic_newline in first_line:
-            first_part, nsn, rest_of_line = first_line.partition(non_syntactic_newline)
-            return first_part + " " + self.wrap_comment(text) + nsn + rest_of_line + newline + rest
+            first_line, newline, rest = code.partition(non_syntactic_newline)
         # (comments have to come before any line number marker)
         code_part, sep, ln_part = first_line.partition(lnwrapper)
         return code_part + " " + self.wrap_comment(text) + sep + ln_part + newline + rest
@@ -9703,7 +9702,7 @@ if TYPE_CHECKING:
         matching = matcher.out(raise_stmt=self.match_func_error(original, data_loc, None, matcher))
         # (if the patterns use the name cls, it can't also be the usual name for __new__'s first argument)
         new_cls = "_coconut_cls" if "cls" in self.get_code_names(matching) else "cls"
-        new_def = handle_indentation(
+        new_def = self.ignore_untyped_def(handle_indentation(
             '''
 def __new__({new_cls}, {match_func_paramdef}):
     {matching}
@@ -9715,7 +9714,7 @@ def __new__({new_cls}, {match_func_paramdef}):
             match_func_paramdef=self.get_match_func_paramdef(),
             matching=matching,
             arg_tuple=tuple_str_of(matcher.name_list),
-        )
+        ))
         replace_def = self.match_data_replace_def(loc, matches, matcher.name_list)
         field_types = self.match_data_field_types(loc, matches, matcher.name_list)
         namedtuple_call = self.make_namedtuple_call(name, matcher.name_list, types=field_types)
@@ -10713,7 +10712,7 @@ if not TYPE_CHECKING:
 
         def make_new_def(base_args_code):
             """Get the definition of our __new__."""
-            new_def = handle_indentation(
+            new_def = self.ignore_untyped_def(handle_indentation(
                 '''
 def __new__({new_cls}, {all_args}){new_sig_end}
     return _coconut.tuple.__new__({new_cls}, {base_args_code})
@@ -10724,7 +10723,7 @@ def __new__({new_cls}, {all_args}){new_sig_end}
                 all_args=self.join_data_new_args(all_args, data_ln),
                 new_sig_end=new_sig_end,
                 base_args_code=base_args_code,
-            )
+            ), new_return_type)
             return self.hide_replaced_new(new_def, body_code, shared_code)
 
         if generic_args is None:
@@ -10783,7 +10782,7 @@ def _replace(_self, **kwds):
                 )
             else:
                 if keep_new:
-                    extra_stmts += handle_indentation(
+                    extra_stmts += self.ignore_untyped_def(handle_indentation(
                         '''
 def __new__({new_cls}, {all_args}){new_sig_end}
     return _coconut.tuple.__new__({new_cls}, {arg})
@@ -10794,7 +10793,7 @@ def __new__({new_cls}, {all_args}){new_sig_end}
                         all_args=self.join_data_new_args(all_args, data_ln),
                         new_sig_end=new_sig_end,
                         arg=starred_arg,
-                    )
+                    ), new_return_type)
                 extra_stmts += self.data_star_methods(
                     shared_overrides,
                     starred_arg,
@@ -11294,6 +11293,9 @@ if not TYPE_CHECKING:
             new_args = ", ".join(argname + ": " + always_wrap(arg_type) for argname, arg_type in zip(new_arg_names, new_arg_types))
         else:
             new_args = self.join_data_new_args(list(zip(new_arg_names, new_arg_types)), data_ln, duplicate=True)
+        new_def_line = "def __new__(" + new_cls + ", " + new_args + ")" + self.data_new_sig_end(new_return_type)
+        if for_mypy:
+            new_def_line = self.ignore_untyped_def(new_def_line, new_return_type)
         out = [
             "class ", class_name, "(", ("_coconut.data_ops, " if data_ops else ""), "_coconut.typing.Tuple[", ", ".join(tuple_types), "], _coconut.data_fields", (", " + generic if generic else ""), "):\n",
             openindent,
@@ -11303,7 +11305,7 @@ if not TYPE_CHECKING:
             #  when they get the type of a field wrong, as some do for recursive types that another module uses first,
             #  nor when the constructor returns the data type, which is a subclass that type checkers don't let
             #  this class's instances be)
-            "def __new__(", new_cls, ", ", new_args, ")", self.data_new_sig_end(new_return_type), "\n",
+            new_def_line, "\n",
             openindent,
             "return _coconut.tuple.__new__(" + new_cls + ")" if new_return_type is None else "raise _coconut.NotImplementedError()",
             "\n", closeindent,
@@ -11914,6 +11916,16 @@ if not TYPE_CHECKING:
                 endpoint=warn_endpoint,
             )
 
+    def ignore_untyped_def(self, method_def, return_type=None):
+        """Have MyPy ignore that the given definition of one of a data type's methods doesn't say what it returns (unless it does,
+        in which case that's return_type), which its --strict would report.
+
+        The methods are untyped since type checkers would hold uses of them, and overrides, to any types they had, and, for a
+        __new__, so that calling a subclass of the data type returns the subclass."""
+        if return_type is None and self.use_mypy_types and method_def.startswith("def "):
+            return self.add_comment_to_first_line(method_def, " type: ignore[no-untyped-def, unused-ignore]")
+        return method_def
+
     def data_star_methods(self, shared_overrides, starred_arg, repr_def, *runtime_defs):
         """Get the template for the methods of a data type with a starred field, leaving out those that
         the with: block of its union replaces (according to shared_overrides).
@@ -11921,7 +11933,7 @@ if not TYPE_CHECKING:
         runtime_defs are (name, definition) for the methods that are only for runtime."""
         out = '_coconut_data_star_field = "' + starred_arg + '"\n'
         if not shared_overrides("__repr__"):
-            out += handle_indentation(repr_def, add_newline=True)
+            out += self.ignore_untyped_def(handle_indentation(repr_def, add_newline=True))
         runtime_code = "\n".join(method_def for method_name, method_def in runtime_defs if not shared_overrides(method_name))
         if runtime_code:
             out += "if not TYPE_CHECKING:\n" + handle_indentation(runtime_code, add_newline=True, extra_indent=1)
@@ -12112,7 +12124,7 @@ __slots__ = ()
             ("__hash__", "def __hash__(self):\n    return _coconut.tuple.__hash__(self) ^ _coconut.hash(self.__class__)"),
         ]:
             if not self.data_body_overrides(body_code, shared_code, method_name):
-                all_extra_stmts += handle_indentation(method_def, add_newline=True)
+                all_extra_stmts += self.ignore_untyped_def(handle_indentation(method_def, add_newline=True))
             elif method_name == "__hash__" and self.shared_stmts_override(body_code, shared_code, "__hash__") and not self.shared_stmts_override(body_code, shared_code, "__eq__"):
                 # (a class with an __eq__ but no __hash__ of its own is unhashable, so a variant with an __eq__ (ours or its
                 #  body's) needs a __hash__ that gets the one that the with: block defines, as if its body had it)

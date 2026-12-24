@@ -238,8 +238,9 @@ unchecked_annotation_regex = re.compile(r"By\s+default\s+the\s+bodies\s+of\s+unt
 internal_var_regex = re.compile(r"\s*_coconut\w* = ")
 
 # matches MyPy's note that a type: ignore comment doesn't cover the error on its line, for the comments with error codes that
-#  Coconut puts on the definitions of methods (see Compiler.annotate_union_self and Compiler.ignore_data_op_errs)
-internal_ignore_note_regex = re.compile(r'not\s+covered\s+by\s+"type:\s+ignore\[(?:misc|override,\s+unused-ignore)\]"\s+comment')
+#  Coconut puts on the definitions of methods (see Compiler.annotate_union_self, Compiler.ignore_data_op_errs, and
+#  Compiler.ignore_untyped_def)
+internal_ignore_note_regex = re.compile(r'not\s+covered\s+by\s+"type:\s+ignore\[(?:misc|(?:override|no-untyped-def),\s+unused-ignore)\]"\s+comment')
 # (which are the only lines that it puts them on, unlike comments in the Coconut code)
 method_def_regex = re.compile(r"\s*(?:@|(?:async\s+)?def\s)")
 
