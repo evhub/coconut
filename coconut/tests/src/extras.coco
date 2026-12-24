@@ -10217,7 +10217,7 @@ def test_line_numbers() -> bool:
         ("sys", "x = match z:\n    case 1 =\n\n        from a import b, c\n        b\n", {"from a import b": 4, "from a import c": 4}),
         ("sys", "x = z where:\n    # c\n    from a import b, c\ny = 1\n", {"from a import b": 3, "from a import c": 3, "x = ": 1, "y = 1": 4}),
         # what goes at the end of a class, whose last line can be in a where block
-        ("sys", "class A:\n    y: int = 1\n    def f(self) = x where:\n        x = self.x\n\ndef g() = 1\n", {"return _coconut_where_x": 3, "if not TYPE_CHECKING: _coconut_lazy": 4, "def g": 6}),
+        ("3.13", "class A:\n    y: int = 1\n    def f(self) = x where:\n        x = self.x\n\ndef g() = 1\n", {"return _coconut_where_x": 3, "if not TYPE_CHECKING: _coconut_lazy": 4, "def g": 6}),
         # the parameters of functions with type comments, which are on lines of their own
         ("2.7", "a = 0\ncase def f:\n    type(x: int, y: int) -> int\n    case(x, y) = x\nz = 1\n", {"def f": 2, "x,": 2, "y  #": 2, "):": 2, "z = 1": 5}),
         ("2.7", "a = 0\ndef f(x, /, *, y: int) -> int:\n\n\n    return x\n", {"def f": 2, "x = ": 2, "return x": 5}),
