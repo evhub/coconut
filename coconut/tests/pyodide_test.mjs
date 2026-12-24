@@ -37,15 +37,28 @@ async function setUpPyodide(useCPyparsing) {
 }
 
 const compilerTest = `
+import asyncio
 import gc
 import os
 import sys
 import operator
 
 import micropip
+
+async def install(package, tries=4):
+    for tries_left in reversed(range(tries)):
+        try:
+            return await micropip.install(package)
+        except Exception as err:
+            # (which is also what happens when a single request to PyPI fails)
+            if not tries_left:
+                raise
+            print("Trying to install", package, "again after", repr(err))
+            await asyncio.sleep(5)
+
 if use_cpyparsing:
-    await micropip.install("cpyparsing")
-await micropip.install(coconut_wheel)
+    await install("cpyparsing")
+await install(coconut_wheel)
 
 from coconut.api import cmd, coconut_eval, coconut_exec, parse, setup, version
 from coconut._pyparsing import CPYPARSING, PYPARSING_INFO
