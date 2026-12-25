@@ -475,6 +475,16 @@ def copy_dict(obj: Dict[str, int]) -> Dict[str, int]:
         return rest
     return {}
 
+# (including what as patterns bind inside of other patterns, and the items of starred fields)
+def beside_circ(pair: (Fig; Fig)) -> (int; Fig)? = match pair:
+    case (Circ(_) as circ, fig) | (fig, Circ(_) as circ) = (circ.r, fig)
+    case _ = None
+
+def first_cells(row: ShownRow) -> (str; int; int[]) = match row:
+    case ShownRow("wide" as name, _, cell, *cells) = (name.upper(), cell + 1, cells)
+    case ShownRow(name, cell) = (name.upper(), cell + 1, [])
+    case _ = ("", 0, [])
+
 def total_width(figs: List[Fig?]) -> int:
     """What the cases that leave the match early match is excluded after it, and what the others assign is included."""
     total = 0
@@ -1300,6 +1310,8 @@ def match_narrowing_test() -> bool:
     assert [is_wide(fig) for fig in (Rect(2, 1), Rect(1, 2), Circ(1))] == [True, False, False]
     assert matched_sizes(Circ(1), {"a": 1}, [2, 3], FigHolder(Rect(5, 6)), Box(7)) == [1, 1, 1, 2, 5, 7, 4]
     assert matched_sizes(Rect(8, 9), {"b": 1}, 2, FigHolder(None), 7) == [0, 8, 0, 2, 1, 2, 4] and matched_sizes(Dot(), None, None, FigHolder(None), 7) == []
+    assert [beside_circ(pair) for pair in ((Circ(1), Dot()), (Dot(), Circ(2)), (Circ(3), Circ(4)), (Dot(), Dot()))] == [(1, Dot()), (2, Dot()), (3, Circ(4)), None]
+    assert [first_cells(row) for row in (ShownRow("wide", 1, 2, 3), ShownRow("a", 1), ShownRow("b"))] == [("WIDE", 3, (3,)), ("A", 2, []), ("", 0, [])]
     assert copy_dict({"a": 1}) == {"a": 1}
     assert [beside_zero(x) for x in (((0, "a"), 1), {"k": ("b", 0)}, ZeroAnd((0, "c")), [{"s": "d"}, 2], 0)] == ["A", "B", "C", ("D", [2]), None]
     assert [keyword_and_rest(toks) for toks in (("let", "x"), ("x", "y", "."), ("x",), ())] == [("let", 1), ("end", 1), ("", 0), ("", 0)]
@@ -1558,6 +1570,9 @@ def syntax_typing_test() -> bool:
         ((,) ..> map$(show) ..*> concat)(1, 2)
     assert 1 |> inc |> show == "2"
     assert (inc ..> show)(1) == "2"
+    # different operator functions can go in the same collection
+    calculated: int = {"+": (+), "-": (-)}[show(1).replace("1", "-")](3, 2)
+    assert calculated == 1 and [op(3, 2) for op in [(+), (<), (**)]] == [5, False, 9]
     assert (show <.. inc)(1) == "2"
     assert (1, 2) |*> add == 3
     assert (1, "a") |*> ((a, b) => str(a) + b) == "1a" == (1, "a") |*> (a, b) => str(a) + b
