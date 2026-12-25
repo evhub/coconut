@@ -353,6 +353,10 @@ def unhandled_data_type(cls: _T_data_5, num_pos: _t.Literal[5]) -> _t.Tuple[_t.O
 def unhandled_data_type(cls: _t.Type[_DataTypeWithFields[_t.Tuple[object, ...]]], num_pos: _t.Literal[0, 1, 2, 3, 4, 5]) -> _t.Tuple[_t.Tuple[_t.Type[UnknownBase]]]: ...
 @_t.overload
 def unhandled_data_type(cls: _T_handled, num_pos: int) -> _t.Tuple[_t.Optional[_T_handled]]: ...
+if not MYPY:
+    # (Pyright doesn't match generic protocols, such as collections.abc.Iterable, to the type variable of an overload)
+    @_t.overload
+    def unhandled_data_type(cls: object, num_pos: int) -> _t.Tuple[None]: ...
 # (value,)[index_if_known(x)] is value, or if x is an Any, an Any, since type checkers think that an Any that's equal to some
 #  values, such as enum members, can't be anything else
 @_t.overload

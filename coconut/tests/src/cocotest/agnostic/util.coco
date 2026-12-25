@@ -7,6 +7,7 @@ import random
 import pickle
 import typing
 import collections
+import collections.abc
 import operator  # NOQA
 from contextlib import contextmanager
 from functools import wraps
@@ -2854,6 +2855,15 @@ def int_or_str(x: int | str) -> str:
         case _:
             typing.assert_never(x)
     raise TypeError(x)
+
+# (with nothing for anything else, since that's what type checkers check whether a match handles every variant of a union for)
+def iterable_kind(x: int | typing.List[int] | typing.Iterator[int]) -> str:
+    match x:
+        case collections.abc.Iterator():
+            return "iterator"
+        case collections.abc.Iterable():
+            return "iterable"
+    return "other"
 
 case def shape_kind:
     type(shape: Shape) -> str

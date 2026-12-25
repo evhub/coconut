@@ -31,7 +31,7 @@ import json
 # -----------------------------------------------------------------------------------------------------------------------
 
 # the %%cell magics whose cells are run the way that any other cell in the notebook is
-transparent_cell_magics = ("time", "timeit", "capture")
+transparent_cell_magics = ("time", "timeit", "capture", "prun", "debug")
 
 cell_magic_regex = re.compile(r"%%(\w+)(?!\w*\?)")
 # a line that starts with one of the characters that IPython has a use for there, which no line of Coconut can
@@ -298,8 +298,9 @@ class Notebook(object):
         self.cells = cells if isinstance(cells, list) else []
         self.is_coconut = notebook_language(get_dict(contents, "metadata")) == "coconut"
 
-    def coconut_cells(self):
-        """Get (index among all of the cells, source, index of the line that the Coconut code starts at) for each cell that has any."""
+    def code_cells(self):
+        """Get (index among all of the cells, source, whether it's for the Coconut kernel rather than e.g. Python's) for each cell that has
+        any code."""
         found = []
         for i, cell in enumerate(self.cells):
             if get_dict(cell).get("cell_type") != "code":
@@ -311,7 +312,14 @@ class Notebook(object):
                 continue
             # (which is where VS Code keeps the language of a cell if it isn't the notebook's)
             language = get_dict(cell, "metadata", "vscode").get("languageId")
-            start = code_starts_at(source, self.is_coconut if language is None else language == "coconut")
+            found.append((i, source, self.is_coconut if language is None else language == "coconut"))
+        return found
+
+    def coconut_cells(self):
+        """Get (index among all of the cells, source, index of the line that the Coconut code starts at) for each cell that has any."""
+        found = []
+        for i, source, is_coconut in self.code_cells():
+            start = code_starts_at(source, is_coconut)
             if start is not None:
                 found.append((i, source, start))
         return found

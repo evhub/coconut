@@ -2971,7 +2971,10 @@ class Compiler(Grammar, CompilerSettings):
             message = self.as_written(message)
         if extra is not None:
             kwargs["extra"] = self.as_written(extra)
-        location = self.get_err_location(snippet, loc_in_snip, endpt_in_snip, ln)
+        snippet_line_inds = self.get_snippet_line_inds(snippet, ln)
+        location = self.get_err_location(snippet, loc_in_snip, endpt_in_snip, snippet_line_inds)
+        if location is not None:
+            snippet, loc_in_snip, endpt_in_snip = self.put_comments_back(snippet, loc_in_snip, endpt_in_snip, snippet_line_inds, location)
         if callable(suggestion):
             suggestion = None if location is None else suggestion(self.get_source_between(*location))
         elif suggestion is not None:
@@ -3007,11 +3010,10 @@ class Compiler(Grammar, CompilerSettings):
         lines[0] = lines[0][col:]
         return "\n".join(lines)
 
-    def get_err_location(self, snippet, loc_in_snip, endpt_in_snip, ln):
-        """Get the 0-based (line, col, end_line, end_col) of an error in the original source.
+    def get_snippet_line_inds(self, snippet, ln):
+        """Get the index of the original source line that each line of an error's snippet is, or None if unknown.
 
-        The snippet starts at or before original line ln (1-based) and may differ from the
-        original source lines (e.g. in indentation), so it is re-anchored on the original lines."""
+        The snippet starts at or before original line ln (1-based)."""
         if ln is None or not self.original_lines:
             return None
         max_line_ind = len(self.original_lines) - 1
@@ -3039,6 +3041,37 @@ class Compiler(Grammar, CompilerSettings):
                 while line_ind < max_line_ind and (not self.original_lines[line_ind].strip() or self.original_lines[line_ind].lstrip().startswith("#")):
                     line_ind += 1
             snippet_line_inds.append(line_ind)
+        return snippet_line_inds
+
+    def put_comments_back(self, snippet, loc_in_snip, endpt_in_snip, snippet_line_inds, location):
+        """Get the original source lines (and the locations in them) in place of the given snippet if they only differ in their
+        comments, since in brackets that span lines, those are all at the end of the last line of the snippet instead of on
+        the lines that they're about (and those on lines of their own aren't in it)."""
+        num_newlines = snippet.rstrip().count("\n")
+        if not num_newlines or "#" not in snippet:
+            return snippet, loc_in_snip, endpt_in_snip
+        line_inds = snippet_line_inds[:num_newlines + 1]
+        source_lines = tuple(self.original_lines[line_inds[0]:line_inds[-1] + 1])
+        same_lines = "".join(self.original_lines[line_ind] for line_ind in line_inds if line_ind < len(self.original_lines))
+        if sorted("".join(same_lines.split())) != sorted("".join(snippet.split())):
+            return snippet, loc_in_snip, endpt_in_snip
+
+        def get_source_before(line, col):
+            line -= line_inds[0]
+            # (tabs would put what points at the error in the wrong place)
+            return "\n".join(source_lines[:line] + (source_lines[line][:col],)).expandtabs(tabideal)
+
+        line, col, end_line, end_col = location
+        return "\n".join(source_lines).expandtabs(tabideal), len(get_source_before(line, col)), len(get_source_before(end_line, end_col))
+
+    def get_err_location(self, snippet, loc_in_snip, endpt_in_snip, snippet_line_inds):
+        """Get the 0-based (line, col, end_line, end_col) of an error in the original source.
+
+        The snippet may differ from the original source lines (e.g. in indentation), so it is re-anchored on them."""
+        if snippet_line_inds is None:
+            return None
+        max_line_ind = len(self.original_lines) - 1
+        snippet_lines = snippet.split("\n")
 
         def get_line_col(ind_in_snip):
             ind_in_snip = clip(ind_in_snip, 0, len(snippet))

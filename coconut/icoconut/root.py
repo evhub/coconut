@@ -180,6 +180,23 @@ def get_next_indent(code):
         return stmt_indent
 
 
+def compile_code_of_magics(shell):
+    """Make the given shell's %prun and %debug magics compile the code that they run, which they'd otherwise give straight to Python
+    (the other magics that run code, such as %time and %timeit, use the shell's compiler)."""
+    magics = shell.magics_manager.registry["ExecutionMagics"]
+
+    def compiling_code(run_code):
+        def run_compiled_code(code, *args, **kwargs):
+            # (the filename is the one that Python would give it)
+            return run_code(shell.compile(code, "<string>", "exec"), *args, **kwargs)
+        return run_compiled_code
+
+    for method in ("_run_with_profiler", "_debug_exec"):
+        run_code = getattr(magics, method, None)
+        if run_code is not None:
+            setattr(magics, method, compiling_code(run_code))
+
+
 def is_header_frame(frame):
     """Determine whether the given frame is of a function in Coconut's header."""
     return frame.f_globals is RUNNER.vars or is_coconut_header_frame(frame)
@@ -402,6 +419,12 @@ def init_instance_attrs(self):
     self.compile = CoconutCompiler()
     show_source_in_ipython_help(compiles_cells=True)
     reload_coconut_modules_in_ipython()
+
+@override
+def init_magics(self):
+    """Version of init_magics that makes all of the magics that run code work with Coconut code."""
+    super({cls}, self).init_magics()
+    compile_code_of_magics(self)
 
 @override
 def init_traceback_handlers(self, *args, **kwargs):

@@ -26,6 +26,9 @@ import json
 import os
 import sys
 
+from coconut.notebooks import InvalidNotebook, shown_cell
+from coconut.lsp.compiler import SEVERITY_ERROR, SEVERITY_INFORMATION, make_range
+from coconut.lsp.notebook import Layout, cell_diagnostics, cells_in, combine, compile_cells, notebook_diagnostics, shifted
 from coconut.lsp.symbols import COCONUT_EXTENSIONS, NOTEBOOK_EXTENSION, iter_coconut_files
 from coconut.lsp.uris import source_encoding
 
@@ -38,36 +41,65 @@ examples:
     python -m coconut.lsp compile a.coco         # print the compiled Python
     python -m coconut.lsp hover a.coco 12 5      # type/doc info at line 12, column 5 (1-based)
     python -m coconut.lsp definition a.coco 12 5
+    python -m coconut.lsp definition a.ipynb 2 5 --cell 3    # line 2 of the third cell of a notebook
     python -m coconut.lsp references a.coco 12 5
     python -m coconut.lsp implementations a.coco 12 5
     python -m coconut.lsp symbols a.coco         # outline of a file
     python -m coconut.lsp missing-cases src/     # what case defs and match blocks don't handle, and the cases to add
     python -m coconut.lsp docs "|>"              # Coconut documentation for a built-in/keyword/operator
-    python -m coconut.lsp format src/ a.coco     # format files (and notebooks) in place (--check: just list what would change)
+    python -m coconut.lsp format src/ a.coco     # format files in place (--check: just list what would change)
     coconut --mcp                                # run as an MCP server (for AI agents)
 
 Lines and columns on the command line are 1-based; JSON output (--json) uses 1-based lines and
 columns too, so results can be fed straight back into these commands.
+
+The commands that take files also work on the Coconut code in Jupyter notebooks (.ipynb files,
+including the ones in directories), where positions are in a cell, as in a.ipynb:cell 3:2:5. Cells
+are also 1-based, and all of the notebook's cells count.
 """
 
 SEVERITY_NAMES = {1: "error", 2: "warning", 3: "info", 4: "hint"}
 
+NO_COCONUT_MESSAGE = "there's no Coconut code in this notebook, since it doesn't use the Coconut kernel or have any %%coconut cells"
+
 
 def read_file(path):
-    if path.endswith(NOTEBOOK_EXTENSION):
-        raise RuntimeError("only the 'format' command works on notebooks (" + path + ")")
     with io.open(path, encoding=source_encoding(path)) as f:
         return f.read()
 
 
-def collect_files(paths, notebooks=False):
-    exts = COCONUT_EXTENSIONS + ((NOTEBOOK_EXTENSION,) if notebooks else ())
+def read_notebook(path):
+    """The Layout of the cells of a notebook that have code in them, which has no cells if none of that is Coconut."""
+    with io.open(path, encoding="utf-8") as f:
+        text = f.read()
+    try:
+        return Layout(cells_in(text))
+    except InvalidNotebook as err:
+        raise InvalidNotebook(os.path.basename(path) + " isn't a notebook, since " + str(err))
+
+
+def collect_files(paths):
     files = []
     for path in paths:
         if os.path.isdir(path):
-            files.extend(sorted(iter_coconut_files(path, max_files=100000, exts=exts)))
+            files.extend(sorted(iter_coconut_files(path, max_files=100000, exts=COCONUT_EXTENSIONS + (NOTEBOOK_EXTENSION,))))
         else:
             files.append(path)
+    return files
+
+
+def collect_coconut_files(paths):
+    """Get the same files as collect_files, without the notebooks in directories that don't have any Coconut in them."""
+    files = []
+    for path in collect_files(paths):
+        if path.endswith(NOTEBOOK_EXTENSION) and path not in paths:
+            try:
+                if not read_notebook(path).cells:
+                    continue
+            except (OSError, ValueError):
+                # (reading it again says what's wrong)
+                pass
+        files.append(path)
     return files
 
 
@@ -78,7 +110,7 @@ def format_files(paths, check=False):
     the formatter's warnings, or the error message."""
     from coconut.lsp.compiler import format_document, format_notebook_document
     results = []
-    for path in collect_files(paths, notebooks=True):
+    for path in collect_files(paths):
         is_notebook = path.endswith(NOTEBOOK_EXTENSION)
         encoding = "utf-8" if is_notebook else source_encoding(path)
         with io.open(path, encoding=encoding, newline="") as f:
@@ -105,22 +137,59 @@ class Engine(object):
         self.compiler = InProcessCompiler()
         self.roots = roots or [os.getcwd()]
         self.cache = {}
+        self.notebooks = {}  # the path that the code in a notebook is analyzed as -> (the notebook's path, the Layout of its cells)
         from coconut.lsp.intel import coconut_source_for
         from coconut.lsp.overlay import Overlay
         from coconut.lsp.resolve import Files
         self.files = Files(coconut_source_for)
         self.overlay = Overlay(lambda text: self.compiler.call("compile", {"code": text, "settings": dict(self.settings, lint=False)}).get("compiled"))
 
-    def compile(self, path, text=None):
-        from coconut.lsp.sourcemap import CompiledDocument
+    def read(self, path, text=None):
+        """Get (the path to analyze the code in a file as, the code, the Layout of its cells if it's a notebook or else None)."""
         path = os.path.abspath(path)
-        if text is None:
-            text = read_file(path)
+        if text is not None or not path.endswith(NOTEBOOK_EXTENSION):
+            return path, read_file(path) if text is None else text, None
+        layout = read_notebook(path)
+        # (since what's in the file at the notebook's own path isn't Coconut code)
+        code_path = path + COCONUT_EXTENSIONS[0]
+        self.notebooks[code_path] = path, layout
+        return code_path, combine([cell.lines for cell in layout.cells]), layout
+
+    def place(self, path, line):
+        """Get (path, cell counting from 1 if it's a notebook or else None, line) for a (0-based) line of the code that was read from a file."""
+        if path not in self.notebooks:
+            return path, None, line
+        path, layout = self.notebooks[path]
+        i = layout.find(line) or 0
+        return path, layout.cells[i].number, line - layout.firsts[i]
+
+    def compile(self, path, text=None):
+        """Get (the result of compiling a file, the CompiledDocument for as much of it as compiles). For a notebook, all of its cells are
+        compiled together, and the result also has the errors that compile_cells found."""
+        path, text, layout = self.read(path, text)
+        if layout is not None and not layout.cells:
+            raise RuntimeError(NO_COCONUT_MESSAGE)
+        return self.compile_code(path, text, layout)
+
+    def compile_code(self, path, text, layout):
+        from coconut.lsp.sourcemap import CompiledDocument
         from coconut.lsp.compiler import first_error_line, project_settings, repair_source
-        # only explicitly passed options are in self.settings, so they all take precedence
-        settings, config_diagnostics = project_settings(self.settings, path, set(self.settings))
+        if layout is not None:
+            # (as in the Coconut kernel, the project's configuration doesn't apply)
+            settings, config_diagnostics = self.settings, []
+        else:
+            # only explicitly passed options are in self.settings, so they all take precedence
+            settings, config_diagnostics = project_settings(self.settings, path, set(self.settings))
         key = (path, text, json.dumps(settings, sort_keys=True))
-        if key not in self.cache:
+        if key not in self.cache and layout is not None:
+            result, good_text, errors = compile_cells(layout, lambda code: self.compiler.call("compile", {"code": code, "settings": settings}))
+            good = CompiledDocument(good_text, result["compiled"]) if result.get("compiled") is not None else None
+            result = dict(
+                result, errors=errors, diagnostics=in_cells(layout, notebook_diagnostics(layout, result, errors)),
+                compiled=result.get("compiled") if not errors else None,
+            )
+            self.cache[key] = (result, good)
+        elif key not in self.cache:
             result = self.compiler.call("compile", {"code": text, "settings": settings})
             if config_diagnostics:
                 result = dict(result, diagnostics=config_diagnostics + result.get("diagnostics", []))
@@ -143,12 +212,10 @@ class Engine(object):
     def analyzer(self, path, text=None, wait=True):
         """An Analyzer for a file, compiling it first (or only once it needs the compiled code, if not wait)."""
         from coconut.lsp.intel import Analyzer, jedi_available
-        path = os.path.abspath(path)
-        if text is None:
-            text = read_file(path)
+        path, text, layout = self.read(path, text)
 
         def compiled():
-            result, good = self.compile(path, text)
+            _, good = self.compile_code(path, text, layout)
             if jedi_available():
                 try:
                     self.overlay.prepare(path, text, self.roots)
@@ -160,26 +227,60 @@ class Engine(object):
         return Analyzer(path, text, good, self.roots, self.overlay, files=self.files, wait_for_compile=compiled)
 
     def check(self, path, text=None):
-        result, good = self.compile(path, text)
+        """Get the diagnostics for a file. For a notebook, the ones that are in a cell say which with "cell"."""
+        try:
+            path, text, layout = self.read(path, text)
+        except InvalidNotebook as err:
+            return [file_diagnostic(str(err))]
+        if layout is not None and not layout.cells:
+            return [file_diagnostic(NO_COCONUT_MESSAGE, SEVERITY_INFORMATION)]
+        result, good = self.compile_code(path, text, layout)
         if result.get("fatal"):
             raise RuntimeError(result["fatal"])
         diagnostics = list(result.get("diagnostics", []))
-        if result.get("compiled") is not None:
+        # (what's wrong with one cell of a notebook doesn't keep the others from being checked)
+        if good is not None and (result.get("compiled") is not None or layout is not None):
             from coconut.lsp.typecheck import checker_setting, pyright_available, run_pyright, mypy_available, run_mypy
             for checker, available, run in (("pyright", pyright_available, run_pyright), ("mypy", mypy_available, run_mypy)):
                 if not checker_setting(self.settings, checker, available):
                     continue
-                if text is None:
-                    text = read_file(path)
-                diagnostics += run(os.path.abspath(path), text, result["compiled"], self.overlay, self.roots)
-        return diagnostics
+                found = run(path, good.source, good.compiled, self.overlay, self.roots)
+                diagnostics += found if layout is None else in_cells(layout, cell_diagnostics(layout, found, result["errors"]))
+        return sorted(diagnostics, key=lambda d: (d.get("cell", 0), d["range"]["start"]["line"], d["range"]["start"]["character"]))
+
+
+def in_cells(layout, diagnostics):
+    """Diagnostics for what the cells of a notebook are put together into as ones in those cells, whose numbers are their "cell"."""
+    found = []
+    for diag in diagnostics:
+        i = layout.find(diag["range"]["start"]["line"]) or 0
+        found.append(dict(shifted(diag, -layout.firsts[i]), cell=layout.cells[i].number))
+    return found
+
+
+def file_diagnostic(message, severity=SEVERITY_ERROR):
+    """A diagnostic about all of a file."""
+    return {"range": make_range(0, 0, 0, 0), "severity": severity, "message": message}
+
+
+def format_place(path, cell, line, column):
+    """Write a position in a file, or in a cell of a notebook in the same way as Ruff does (counting everything from 1)."""
+    return "{p}:{l}:{c}".format(p=path if cell is None else shown_cell(path, cell - 1), l=line, c=column)
+
+
+def place_to_json(path, cell, line):
+    """The start of the JSON for something on a line (counting from 1) of a file, or of a cell of a notebook."""
+    result = {"file": path}
+    if cell is not None:
+        result["cell"] = cell
+    result["line"] = line
+    return result
 
 
 def diag_to_json(path, diag):
     start, end = diag["range"]["start"], diag["range"]["end"]
-    result = {
-        "file": path,
-        "line": start["line"] + 1,
+    result = place_to_json(path, diag.get("cell"), start["line"] + 1)
+    result.update({
         "column": start["character"] + 1,
         "end_line": end["line"] + 1,
         "end_column": end["character"] + 1,
@@ -187,7 +288,7 @@ def diag_to_json(path, diag):
         "source": diag.get("source", "coconut"),
         "code": diag.get("code"),
         "message": diag.get("message", ""),
-    }
+    })
     # (the replacement that the compiler suggests)
     fix = (diag.get("data") or {}).get("fix")
     if fix:
@@ -205,39 +306,99 @@ def diag_to_json(path, diag):
 def find_missing_cases(engine, paths):
     """Get the match blocks and case defs in some files or directories that don't handle everything they could be given, as dicts with
     1-based positions."""
-    for path in collect_files(paths):
-        for title, lines, edits in engine.analyzer(path, wait=False).missing_cases():
+    for path in collect_coconut_files(paths):
+        analyzer = engine.analyzer(path, wait=False)
+        layout = engine.notebooks[analyzer.path][1] if analyzer.path in engine.notebooks else None
+        if layout is None:
+            missing = analyzer.missing_cases()
+        else:
+            missing = [
+                found for i, cell in enumerate(layout.cells) if cell.start is not None
+                for found in analyzer.missing_cases(layout.firsts[i], layout.last(i), (layout.firsts[i] + cell.start, layout.last(i)))
+            ]
+        for title, lines, edits in missing:
             line = min(first for first, _ in lines)
-            text = read_file(path).split("\n")[line]
-            yield {
-                "file": path,
-                "line": line + 1,
+            text = analyzer.text.split("\n")[line]
+            edits = [{"range": make_range(*edit[:4]), "newText": edit[4]} for edit in edits]
+            if layout is not None:
+                edits = [edit for cell_edits in (layout.edits(edits) or {}).values() for edit in cell_edits]
+            _, cell, line = engine.place(analyzer.path, line)
+            found = place_to_json(path, cell, line + 1)
+            found.update({
                 "column": len(text) - len(text.lstrip()) + 1,
                 "message": title.replace("Add the ", "", 1),
-                "edits": [{"line": edit[0] + 1, "column": edit[1] + 1, "text": edit[4]} for edit in edits],
-            }
+                "edits": [
+                    {"line": edit["range"]["start"]["line"] + 1, "column": edit["range"]["start"]["character"] + 1, "text": edit["newText"]}
+                    for edit in edits
+                ],
+            })
+            yield found
 
 
 def format_missing_cases(found, path):
     """Describe a result of find_missing_cases, given what to call the file."""
     edits = ["(to add before line {line})\n{text}".format(**edit) if edit["column"] == 1 else "(to add at the end of line {line}){text}\n".format(**edit) for edit in found["edits"]]
-    return "{p}:{line}:{column}: {message} ".format(p=path, **found) + "".join(edits)
+    return format_place(path, found.get("cell"), found["line"], found["column"]) + ": {message} ".format(**found) + "".join(edits)
 
 
-def loc_to_json(loc):
+def loc_to_json(engine, loc):
     path, line, start, end = loc
-    return {"file": path, "line": line + 1, "column": start + 1, "end_column": end + 1}
+    result = place_to_json(*engine.place(path, line))
+    result["line"] += 1
+    result.update({"column": start + 1, "end_column": end + 1})
+    return result
 
 
-def format_loc(loc, with_text=True):
+def format_loc(engine, loc):
     path, line, start, end = loc
-    text = ""
-    if with_text:
-        try:
-            text = read_file(path).splitlines()[line].strip()
-        except Exception:
-            text = ""
-    return "{p}:{l}:{c}{t}".format(p=path, l=line + 1, c=start + 1, t=(": " + text) if text else "")
+    try:
+        text = engine.files.text(path).splitlines()[line].strip()
+    except Exception:
+        text = ""
+    path, cell, line = engine.place(path, line)
+    return format_place(path, cell, line + 1, start + 1) + (": " + text if text else "")
+
+
+def position_in_code(engine, analyzer, line, col, cell=None):
+    """Get the 0-based (line, column) in the code that an Analyzer is for of a 1-based position in the file (or a cell of the notebook)."""
+    if analyzer.path not in engine.notebooks:
+        if cell is not None:
+            raise RuntimeError("only notebooks have cells (" + analyzer.path + ")")
+        return line - 1, col - 1
+    path, layout = engine.notebooks[analyzer.path]
+    if cell is None:
+        raise RuntimeError("positions in a notebook need the number of the cell that they're in, counting from 1 (" + path + ")")
+    i = next((i for i, other in enumerate(layout.cells) if other.number == cell and other.start is not None), None)
+    if i is None:
+        raise RuntimeError("no Coconut code in that cell (" + shown_cell(path, cell - 1) + ")")
+    if not 1 <= line <= len(layout.cells[i].lines):
+        raise RuntimeError("no such line in that cell (" + format_place(path, cell, line, col) + ")")
+    if layout.cells[i].is_masked(line - 1, col - 1):
+        raise RuntimeError("what's there isn't Coconut code (" + format_place(path, cell, line, col) + ")")
+    return layout.firsts[i] + line - 1, col - 1
+
+
+def get_symbols(engine, analyzer):
+    """Get what a file defines, as dicts with 1-based positions."""
+    from coconut.lsp.symbols import document_symbols, flatten_symbols
+    layout = engine.notebooks[analyzer.path][1] if analyzer.path in engine.notebooks else None
+    rows = []
+    for sym, container in flatten_symbols(document_symbols(analyzer.good, cell_of=layout.find if layout is not None else None)):
+        start = sym["selectionRange"]["start"]
+        _, cell, line = engine.place(analyzer.path, start["line"])
+        row = {"name": sym["name"], "kind": SYMBOL_KIND_NAMES.get(sym["kind"], str(sym["kind"]))}
+        if cell is not None:
+            row["cell"] = cell
+        row.update({"line": line + 1, "column": start["character"] + 1, "container": container, "detail": sym.get("detail") or None})
+        rows.append(row)
+    return rows
+
+
+def format_symbol(row):
+    """Describe a result of get_symbols."""
+    cell = "cell {cell}:".format(**row) if "cell" in row else ""
+    container = " (in " + row["container"] + ")" if row["container"] else ""
+    return cell + "{line}:{column}: {kind} {name}".format(**row) + container
 
 
 def make_parser():
@@ -263,7 +424,7 @@ def make_parser():
 
     sub.add_parser("serve", help="run the language server over stdio (the default)")
     p = sub.add_parser("check", help="report compiler errors/warnings and lint results")
-    p.add_argument("paths", nargs="+", help="Coconut files or directories")
+    p.add_argument("paths", nargs="+", help="Coconut files, notebooks, or directories")
     p.add_argument("--warnings-as-errors", "-W", action="store_true", help="exit with code 1 on warnings too")
     common(p, json_flag="check")
     p = sub.add_parser("compile", help="print the compiled Python for a file")
@@ -282,12 +443,13 @@ def make_parser():
         p.add_argument("file")
         p.add_argument("line", type=int, help="1-based line")
         p.add_argument("column", type=int, help="1-based column")
+        p.add_argument("--cell", type=int, default=None, help="for a notebook, which of its cells the line is in (1-based, counting all of its cells)")
         common(p)
     p = sub.add_parser("symbols", help="list the symbols defined in a file")
     p.add_argument("file")
     common(p)
     p = sub.add_parser("missing-cases", help="list the case defs and match blocks that don't handle everything that they could be given, with the cases to add")
-    p.add_argument("paths", nargs="+", help="Coconut files or directories")
+    p.add_argument("paths", nargs="+", help="Coconut files, notebooks, or directories")
     p.add_argument("--json", action="store_true", help="output JSON")
     p = sub.add_parser("format", help="format Coconut files in place (only changing layout and deprecated syntax, without changing what the code does)")
     p.add_argument("paths", nargs="+", help="Coconut files, notebooks, or directories")
@@ -354,22 +516,9 @@ def main(argv=None):
         if command == "missing-cases":
             return missing_cases_command(engine, args)
         if command == "compile":
-            result, good = engine.compile(args.file)
-            if result.get("fatal"):
-                print(result["fatal"], file=sys.stderr)
-                return 2
-            if good is None:
-                for diag in result["diagnostics"]:
-                    print(format_diag(args.file, diag), file=sys.stderr)
-                return 1
-            code = good.compiled
-            if args.no_line_comments:
-                from coconut.lsp.sourcemap import strip_line_comment
-                code = "\n".join(strip_line_comment(line) for line in code.splitlines()) + "\n"
-            sys.stdout.write(code)
-            return 0
+            return compile_command(engine, args)
         return position_command(engine, command, args)
-    except RuntimeError as err:
+    except (RuntimeError, OSError, UnicodeDecodeError, InvalidNotebook) as err:
         print(str(err), file=sys.stderr)
         return 2
 
@@ -392,21 +541,43 @@ def format_command(args):
 
 def format_diag(path, diag):
     d = diag_to_json(path, diag)
-    d["code"] = " [" + d["code"] + "]" if d["code"] else ""
-    return "{file}:{line}:{column}: {severity}: {message}{code}".format(**d)
+    return "{p}: {severity}: {message}{c}".format(
+        p=format_place(path, d.get("cell"), d["line"], d["column"]), c=" [" + d["code"] + "]" if d["code"] else "", **d
+    )
+
+
+def compile_command(engine, args):
+    from coconut.lsp.sourcemap import strip_line_comment
+    result, good = engine.compile(args.file)
+    if result.get("fatal"):
+        print(result["fatal"], file=sys.stderr)
+        return 2
+    if result.get("compiled") is None:
+        for diag in result["diagnostics"]:
+            print(format_diag(args.file, diag), file=sys.stderr)
+        return 1
+    _, _, layout = engine.read(args.file)
+    for line, source_line in zip(good.compiled_lines, good.line_map):
+        if args.no_line_comments or layout is not None:
+            line = strip_line_comment(line)
+        # (there are also lines between the cells)
+        located = layout.locate(source_line) if layout is not None and source_line is not None else None
+        if located is not None and not args.no_line_comments:
+            line += "  #{l} (line in cell {c})".format(l=located[1] + 1, c=layout.cells[located[0]].number)
+        print(line)
+    return 0
 
 
 def check_command(engine, args):
-    files = collect_files(args.paths)
+    files = collect_coconut_files(args.paths)
     all_diags = []
     exit_code = 0
     for path in files:
         try:
             diags = engine.check(path)
         except (OSError, UnicodeDecodeError) as err:
-            diags = [{"range": {"start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 0}},
-                      "severity": 1, "message": "couldn't read file: " + str(err)}]
-        for diag in sorted(diags, key=lambda d: (d["range"]["start"]["line"], d["range"]["start"]["character"])):
+            diags = [file_diagnostic("couldn't read file: " + str(err))]
+        for diag in diags:
             sev = diag.get("severity", 1)
             if sev == 1 or (args.warnings_as_errors and sev == 2):
                 exit_code = 1
@@ -442,24 +613,17 @@ def position_command(engine, command, args):
     }
     analyzer = engine.analyzer(args.file, wait=command not in finders)
     if command == "symbols":
-        from coconut.lsp.symbols import document_symbols, flatten_symbols
-        syms = document_symbols(analyzer.good) if analyzer.good is not None else []
-        rows = []
-        for sym, container in flatten_symbols(syms):
-            start = sym["selectionRange"]["start"]
-            rows.append({"name": sym["name"], "kind": SYMBOL_KIND_NAMES.get(sym["kind"], str(sym["kind"])),
-                         "line": start["line"] + 1, "column": start["character"] + 1, "container": container,
-                         "detail": sym.get("detail") or None})
+        rows = get_symbols(engine, analyzer) if analyzer.good is not None else []
         if args.json:
             print(json.dumps(rows, indent=2))
         else:
             if analyzer.good is None:
                 print("(file doesn't compile; run 'check' for details)", file=sys.stderr)
             for row in rows:
-                print("{line}:{column}: {kind} {name}{c}".format(c=(" (in " + row["container"] + ")") if row["container"] else "", **row))
+                print(format_symbol(row))
         return 0
 
-    line, col = args.line - 1, args.column - 1
+    line, col = position_in_code(engine, analyzer, args.line, args.column, args.cell)
     if command == "hover":
         result = analyzer.hover(line, col)
         if args.json:
@@ -470,10 +634,10 @@ def position_command(engine, command, args):
     if command in finders:
         locs = finders[command](line, col)
         if args.json:
-            print(json.dumps([loc_to_json(loc) for loc in locs], indent=2))
+            print(json.dumps([loc_to_json(engine, loc) for loc in locs], indent=2))
         else:
             for loc in locs:
-                print(format_loc(loc))
+                print(format_loc(engine, loc))
             if not locs:
                 print("(nothing found)", file=sys.stderr)
         return 0 if locs else 1

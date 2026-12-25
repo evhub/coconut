@@ -836,7 +836,7 @@ If you use [IPython](https://ipython.org/) (the Python kernel for the [Jupyter](
 
 ##### Kernel
 
-If Coconut is used as a kernel, all code in the console or notebook will be sent directly to Coconut instead of Python to be evaluated. Otherwise, the Coconut kernel behaves exactly like the IPython kernel, including support for `%magic` commands.
+If Coconut is used as a kernel, all code in the console or notebook will be sent directly to Coconut instead of Python to be evaluated. Otherwise, the Coconut kernel behaves exactly like the IPython kernel, including support for `%magic` commands. Magics that run code, such as `%time`, `%timeit`, `%prun`, and `%debug`, take Coconut code, and `%run` can also run `.coco` files.
 
 Simply installing Coconut should add a `Coconut` kernel to your Jupyter/IPython notebooks. If you are having issues accessing the Coconut kernel, however, the special command `coconut --jupyter install` will re-install the `Coconut` kernel to ensure it is using the current Python as well as add the additional kernels `Coconut (Default Python)`, `Coconut (Default Python 2)`, and `Coconut (Default Python 3)` which will use, respectively, the Python accessible as `python`, `python2`, and `python3` (these kernels are accessible in the console as `coconut_py`, `coconut_py2`, and `coconut_py3`). Coconut also supports `coconut --jupyter install --user` for user installation. Furthermore, the Coconut kernel fully supports [`nb_conda_kernels`](https://github.com/Anaconda-Platform/nb_conda_kernels) to enable accessing the Coconut kernel in one Conda environment from another Conda environment.
 
@@ -853,7 +853,7 @@ Coconut also provides the following commands:
 - `coconut --jupyter console` will launch a Jupyter/IPython console using the Coconut kernel.
 - `coconut --jupyter lab` will ensure that the Coconut kernel is available and launch [JupyterLab](https://github.com/jupyterlab/jupyterlab).
 
-Coconut's [formatter](#formatting) also formats the Coconut code in notebooks, as in `coconut notebook.ipynb --format`, and its [language server](#language-server) supports notebooks in editors such as VS Code, with errors, completions, go to definition, and so on in their cells.
+Coconut's [formatter](#formatting) also formats the Coconut code in notebooks, as in `coconut notebook.ipynb --format`, and its [language server](#language-server) supports notebooks in editors such as VS Code, with errors, completions, go to definition, and so on in their cells. To check a notebook for errors from the command line, as for CI, use `python -m coconut.lsp check notebook.ipynb` (with `--pyright` or `--mypy` to type check it).
 
 Additionally, [Jupytext](https://github.com/mwouts/jupytext) contains special support for the Coconut kernel and Coconut contains special support for [Papermill](https://papermill.readthedocs.io/en/latest/), such that it can pass parameters to Coconut notebooks.
 
@@ -1220,11 +1220,13 @@ The language server also supports [Jupyter notebooks](#ipythonjupyter-support), 
 The same analysis is also available from the command line, for scripts, CI, and AI agents:
 - `python -m coconut.lsp check <files or dirs>` reports errors and warnings (exiting with code 1 on errors; add `--pyright` or `--mypy` to type check),
 - `python -m coconut.lsp compile <file>` prints the compiled Python,
-- `python -m coconut.lsp hover`, `definition`, `references`, and `implementations` query code intelligence at a (1-based) position (looking for uses in all of the files under the current directory),
+- `python -m coconut.lsp hover`, `definition`, `references`, and `implementations` query code intelligence at a (1-based) position (looking for uses in all of the Coconut and Python files under the current directory),
 - `python -m coconut.lsp symbols <file>` lists what's defined in a file,
 - `python -m coconut.lsp missing-cases <files or dirs>` finds the `match` blocks and `case def`s that don't handle everything, and what to add to them,
-- `python -m coconut.lsp format <files or dirs>` [formats](#formatting) files and notebooks in place (or, with `--check`, lists the files that would change), and
+- `python -m coconut.lsp format <files or dirs>` [formats](#formatting) files in place (or, with `--check`, lists the files that would change), and
 - `python -m coconut.lsp docs <name>` looks up Coconut's documentation for a built-in, keyword, or operator.
+
+The commands that take files also work on [Jupyter notebooks](#ipythonjupyter-support) (`.ipynb` files, including the ones in directories), in the same way as in an editor (see above), including type checking. In a Python notebook, that's only for its `%%coconut` cells. Positions in a notebook are in a cell, written as in [Ruff](https://docs.astral.sh/ruff/): `notebook.ipynb:cell 3:2:5` is line 2, column 5 of the third cell, counting all of the cells, including the ones with text. In the JSON, that's `"cell": 3, "line": 2, "column": 5`, and for the commands that take a position, it's `python -m coconut.lsp definition notebook.ipynb 2 5 --cell 3`.
 
 Add `--json` for machine-readable output, and run `python -m coconut.lsp --help` for details. `coconut --mcp` serves the same tools over the [Model Context Protocol](https://modelcontextprotocol.io) for AI coding assistants (see [below](#ai-coding-assistant-support)).
 
@@ -2743,7 +2745,7 @@ Since a `data` type is a tuple of its fields, the methods it gets from `tuple` a
 - **Sequence methods.** A body that defines any of `__iter__`, `__getitem__`, `__len__`, `__reversed__`, and `__iter_getitem__` but not all of `__iter__`, `__getitem__`, `__len__`, `__contains__`, `count`, and `index` (other than those that are the names of fields) leaves the missing ones using the tuple of its fields, so it warns, saying which ones it's missing. ([`derive_data_methods`](#derive_data_methods) derives all of them from `__getitem__` and `__len__`. A body that only defines `__contains__`, as a `data Interval(lo, hi)` might, doesn't warn.)
   - `reversed` goes through the `data` type's `__len__` and `__getitem__` (unless the body defines `__reversed__`), and [iterator slicing](#iterator-slicing) goes through its `__getitem__` (unless the body defines `__iter_getitem__`), but its `in`, `.count`, and `.index` are `tuple`'s, which search its fields.
   - Whatever the sequence methods do, everything about the fields still uses the fields: accessing them by name, equality, hashing, `repr`, pickling and copying, [`fmap`](#fmap), [`makedata`](#makedata), `._make`, `._replace`, `._asdict`, [update sections](#update-sections), and data patterns, which read the fields directly, so that the pattern `Pair(x, y)` matches every `Pair` and binds `x` and `y` to its two fields, whatever its `__iter__`, `__getitem__`, and `__len__` do.
-  - Type checkers also still see the tuple of its fields, so, for example, they reject indexing a `data` type with two fields with a literal `2`.
+  - Type checkers also still see the tuple of its fields, so, for example, they reject indexing a `data` type with two fields with a literal `2`, and versions of these methods, or of the ordering comparisons, that have types that don't match `tuple`'s, as in `def __lt__(self, other: Version) -> bool` (so leave out the type of `other`).
 - **Ordering.** A `data` type that defines some but not all of `__lt__`, `__le__`, `__gt__`, and `__ge__` still compares the tuples of its fields for the rest, so it warns, saying which ones it's missing. [`functools.total_ordering`](https://docs.python.org/3/library/functools.html#functools.total_ordering) can't fill them in, since `tuple` already defines all four, but [`derive_data_methods`](#derive_data_methods) can.
 - **Hashing.** A `data` type that defines `__eq__` but not `__hash__` still hashes its fields, which breaks sets and dicts whenever instances that are equal have different fields, so it warns; define a `__hash__` that goes with `__eq__` (or set `__hash__ = None` to make it unhashable).
 
@@ -3637,6 +3639,8 @@ async (<args>) -> <ret>
     => typing.Callable[[<args>], typing.Awaitable[<ret>]]
 ```
 where `typing` is Python's [`typing` module](https://docs.python.org/3/library/typing.html). For more information on the Callable syntax, see [PEP 677](https://peps.python.org/pep-0677), which Coconut fully supports.
+
+`A$[]` is also the type to give what's lazy but isn't an iterator, such as a [lazy list](#lazy-lists), a [chain](#iterator-chaining), an [iterator slice](#iterator-slicing), or what most of Coconut's [built-ins for working with iterators](#built-ins-for-working-with-iterators) give. Everything that takes an iterable takes these, but `next` needs an `iter` around them, so type checkers don't accept `Iterator[A]` as their type.
 
 `(;)` is the type of an empty tuple, as in `def f(x: str) -> (;)`, `int | (;)`, `dict[str, (;)]`, or `() -> (;)`, a function that takes no arguments and returns an empty tuple (while `(;) -> int` and `((;)) -> int` take an empty tuple as their one argument). As in Python, `()` in a type annotation is just the value `()`, which isn't a type, so Coconut warns about it (or raises an error with [`--strict`](#strict-mode)) if it's part of a type in Coconut's syntax, as in `()?` or `() -> ()`, if it's in a `|`, or if it's an annotation in a function signature that also has type annotations. Add a `# NOQA` comment to dismiss the warning.
 

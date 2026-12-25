@@ -43,6 +43,7 @@ from coconut.lsp import docs  # noqa: E402
 from coconut.lsp.cli import Engine  # noqa: E402
 from coconut.lsp.compiler import compile_coconut, repair_source  # noqa: E402
 from coconut.lsp.intel import Analyzer, jedi_available  # noqa: E402
+from coconut.lsp.notebook import Cell  # noqa: E402
 from coconut.lsp.resolve import Cancelled  # noqa: E402
 from coconut.lsp.sourcemap import CompiledDocument, LineDiff, blank_strings_and_comments, word_occurrences  # noqa: E402
 from coconut.lsp.uris import path_to_uri, uri_to_path  # noqa: E402
@@ -3544,6 +3545,25 @@ def test_mcp_check(mcp, coco_file):
     assert "1 error" in text and ":1:5: error: unclosed" in text
 
 
+def test_mcp_notebook(mcp, tmp_path):
+    path = tmp_path / "a.ipynb"
+    write_notebook(path, [("markdown", "Adding"), "def add(x, y) = x + y", "add(1, 2)", "x = = 5"])
+    write_notebook(tmp_path / "python.ipynb", ["x = = 5"], language="python")
+    for checked in (path, tmp_path):
+        text, err = tool(mcp, "coconut_check", path=str(checked))
+        assert not err and text.startswith("Checked 1 file: 1 error, 0 warnings.") and "a.ipynb:cell 4:1:5: error: expected an expression" in text, text
+    text, err = tool(mcp, "coconut_check", path=str(tmp_path / "python.ipynb"))
+    assert "no Coconut code" in text, text
+    text, err = tool(mcp, "coconut_definition", path=str(path), cell=3, line=1, column=1)
+    assert not err and text.endswith("a.ipynb:cell 2:1:5: def add(x, y) = x + y"), text
+    text, err = tool(mcp, "coconut_definition", path=str(path), line=1, column=1)
+    assert err and "number of the cell" in text, text
+    text, err = tool(mcp, "coconut_symbols", path=str(path))
+    assert text.splitlines()[0] == "cell 2:1:5: function add", text
+    text, err = tool(mcp, "coconut_compile", path=str(path))
+    assert err and "a.ipynb:cell 4:1:5: error" in text, text
+
+
 def test_mcp_check_pyright_by_default(mcp):
     pytest.importorskip("pyright")
     code = "def f(x: int) -> str = x\n"
@@ -3716,9 +3736,129 @@ def test_cli_format(tmp_path):
     code, out, err = run_cli("format", str(tmp_path))
     assert "formatted " + str(notebook) in out and "left cell 2 as it was" in err, (out, err)
     assert notebook.read_text() == contents % "%time x\\nx = 1"
-    # (the other commands are only for files, rather than taking a notebook's JSON for Coconut code)
-    code, out, err = run_cli("check", str(notebook))
-    assert code == 2 and "only the 'format' command works on notebooks" in err, (out, err)
+
+
+def write_notebook(path, cells, language="coconut"):
+    """Write a notebook file, given the source of each of its cells, or ("markdown", source)."""
+    cells = [cell if isinstance(cell, tuple) else ("code", cell) for cell in cells]
+    path.write_text(json.dumps({
+        "cells": [{"cell_type": cell_type, "metadata": {}, "source": source.splitlines(True)} for cell_type, source in cells],
+        "metadata": {"kernelspec": {"language": language}}, "nbformat": 4, "nbformat_minor": 5,
+    }))
+
+
+def test_cli_notebooks(tmp_path, capsys, monkeypatch):
+    from coconut.lsp.cli import main
+    monkeypatch.chdir(tmp_path)
+
+    def run(*args):
+        code = main(list(args))
+        out, err = capsys.readouterr()
+        return code, out, err
+
+    # (all of the cells count in the numbers of cells, as in the formatter)
+    write_notebook(tmp_path / "a.ipynb", [
+        ("markdown", "# Shapes"),
+        "%matplotlib inline\nunion Shape:\n    data Circle(r)\n    data Rect(w, h)",
+        "def area(shape: Shape) = match shape:\n    case Circle(r) = 3 * r ** 2",
+        "import os\narea(Circle(1))",
+        "%%bash\necho area",
+        "%time area(nowhere)",
+        "x = u'd'\ny = = 5",
+        "z = nowhere2\nz2 = u'd'",
+    ])
+    code, out, err = run("check", "a.ipynb")
+    assert code == 1
+    assert [line.split(" (")[0] for line in out.splitlines()] == [
+        "a.ipynb:cell 6:1:12: warning: found undefined name 'nowhere'",
+        "a.ipynb:cell 7:2:5: error: expected an expression after '=' [CoconutParseError]",
+        "a.ipynb:cell 8:1:5: warning: found undefined name 'nowhere2'",
+        "a.ipynb:cell 8:2:6: warning: found Python-2-style unicode string",
+    ]
+    code, out, err = run("check", "a.ipynb", "--json")
+    diag = json.loads(out)["diagnostics"][-1]
+    assert (diag["file"], diag["cell"], diag["line"], diag["column"]) == ("a.ipynb", 8, 2, 6)
+    assert diag["fix"] == {"line": 2, "column": 6, "end_line": 2, "end_column": 7, "replacement": ""}
+    # the project's configuration doesn't apply to notebooks, but options do
+    (tmp_path / "pyproject.toml").write_text("[tool.coconut]\nstrict = true\n")
+    write_notebook(tmp_path / "b.ipynb", ["f = lambda x: x"])
+    assert run("check", "b.ipynb")[:2] == (0, "")
+    assert "b.ipynb:cell 1:1:5: warning: found Python-style lambda" in run("check", "b.ipynb", "--strict")[1]
+
+    # the code that magics run is Coconut (but only %time gives its value)
+    write_notebook(tmp_path / "magics.ipynb", [
+        "def f(x: int) -> int = x",
+        "%prun -s cumtime -l 3 nowhere1 |> f",
+        "%debug nowhere2 |> f",
+        "%%prun -q\nnowhere3 |> f",
+        "%%debug\nnowhere4 |> f",
+        "%debug",
+        "%timeit -n1 -r 1 nowhere5 |> f",
+    ])
+    assert [line.split(" (")[0] for line in run("check", "magics.ipynb")[1].splitlines()] == [
+        "magics.ipynb:cell 2:1:23: warning: found undefined name 'nowhere1'",
+        "magics.ipynb:cell 3:1:8: warning: found undefined name 'nowhere2'",
+        "magics.ipynb:cell 4:2:1: warning: found undefined name 'nowhere3'",
+        "magics.ipynb:cell 5:2:1: warning: found undefined name 'nowhere4'",
+        "magics.ipynb:cell 7:1:18: warning: found undefined name 'nowhere5'",
+    ]
+    masked = Cell("", "coconut", "x = %time 1 |> f\ny = %timeit -o 1 |> f\nz = %prun -r 1 |> f", 0).lines
+    assert masked == ["x =       1 |> f", 'y = eval("")', 'z = eval("")'], masked
+
+    # the notebooks in a directory are only checked if they have Coconut in them
+    write_notebook(tmp_path / "python.ipynb", ["x = = 1"], language="python")
+    write_notebook(tmp_path / "magic.ipynb", ["x = 1", "%%coconut\nx |> = 2"], language="python")
+    (tmp_path / "empty.ipynb").write_text("")
+    code, out, err = run("check", ".", "--json")
+    assert code == 1
+    assert json.loads(out)["files_checked"] == 4
+    assert set((os.path.basename(diag["file"]), diag["cell"]) for diag in json.loads(out)["diagnostics"] if diag["severity"] == "error") == set([("a.ipynb", 7), ("magic.ipynb", 2)])
+    for name in ("python.ipynb", "empty.ipynb"):
+        code, out, err = run("check", name, "-W")
+        assert code == 0 and out.startswith(name + ":1:1: info: there's no Coconut code in this notebook"), out
+    (tmp_path / "broken.ipynb").write_text('{"coconut": ')
+    code, out, err = run("check", "broken.ipynb")
+    assert code == 1 and out.startswith("broken.ipynb:1:1: error: broken.ipynb isn't a notebook, since it isn't valid JSON"), out
+    assert run("symbols", "broken.ipynb")[0] == 2
+    (tmp_path / "broken.ipynb").unlink()
+
+    # the other commands
+    path = str(tmp_path / "a.ipynb")
+    assert run("definition", "a.ipynb", "2", "1", "--cell", "4")[:2] == (0, path + ":cell 3:1:5: def area(shape: Shape) = match shape:\n")
+    code, out, err = run("references", "a.ipynb", "3", "10", "--cell", "2", "--json")
+    assert json.loads(out) == [
+        {"file": path, "cell": cell, "line": line, "column": column, "end_column": column + 6}
+        for cell, line, column in ((2, 3, 10), (3, 2, 10), (4, 2, 6))
+    ]
+    for args, message in (
+        (("a.ipynb", "1", "1"), "need the number of the cell"),
+        (("a.ipynb", "1", "1", "--cell", "1"), "no Coconut code in that cell"),
+        (("a.ipynb", "1", "1", "--cell", "5"), "no Coconut code in that cell"),
+        (("a.ipynb", "1", "1", "--cell", "2"), "isn't Coconut code"),
+        (("a.ipynb", "5", "1", "--cell", "2"), "no such line"),
+        (("a.coco", "1", "1"), "a.coco"),
+    ):
+        code, out, err = run("definition", *args)
+        assert code == 2 and message in err, (args, err)
+    code, out, err = run("symbols", "a.ipynb")
+    assert out.splitlines()[:4] == ["cell 2:2:7: class Shape", "cell 2:3:10: data Circle (in Shape)", "cell 2:4:10: data Rect (in Shape)", "cell 3:1:5: function area"]
+    code, out, err = run("missing-cases", ".")
+    assert out == os.path.join(".", "a.ipynb") + """:cell 3:1:1: missing case Rect(w, h) (to add at the end of line 2)
+    case Rect(w, h) = (raise)(NotImplementedError())
+"""
+    assert run("compile", "a.ipynb")[:2] == (1, "")
+    code, out, err = run("compile", "b.ipynb")
+    assert code == 0 and "f = lambda x: x  #1 (line in cell 1)\n" in out, out
+
+
+def test_cli_errors(tmp_path):
+    # what doesn't compile isn't replaced by something that does
+    path = tmp_path / "bad.coco"
+    path.write_text("x = 1\ny = = 2\n")
+    code, out, err = run_cli("compile", str(path))
+    assert (code, out) == (1, "") and "bad.coco:2:5: error: expected an expression" in err, (out, err)
+    code, out, err = run_cli("symbols", str(tmp_path / "missing.coco"))
+    assert code == 2 and "missing.coco" in err and "Traceback" not in err, err
 
 
 def test_cli_accepts_stdio_flag():
@@ -3742,6 +3882,17 @@ def test_cli_check_pyright(tmp_path):
     path.write_text("def f(x: int) -> str = x\n")
     code, out, err = run_cli("check", str(path), "--pyright")
     assert code == 1 and ':1:24: error: Type "int" is not assignable to return type "str"' in out, out + err
+
+
+@pytest.mark.parametrize("checker", ["pyright", "mypy"])
+def test_cli_check_notebook_types(tmp_path, checker):
+    # a cell with an error in it doesn't keep the others from being type checked
+    pytest.importorskip(checker)
+    path = tmp_path / "typed.ipynb"
+    write_notebook(path, [("markdown", "Types"), "def f(x: int) -> int = x", "y = = 1", "%time f(1)\n%time f('a')", "import asyncio\nawait asyncio.sleep(1)\nf"])
+    code, out, err = run_cli("check", str(path), "--" + checker, "--json")
+    diags = json.loads(out)["diagnostics"]
+    assert [(diag["cell"], diag["line"], diag["source"]) for diag in diags] == [(3, 1, "coconut"), (4, 2, checker)], out + err
 
 
 @pytest.mark.parametrize("checker", ["pyright", "mypy"])

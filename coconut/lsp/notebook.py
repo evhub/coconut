@@ -31,7 +31,7 @@ from bisect import bisect_right
 
 from coconut.lsp.compiler import SEVERITY_ERROR, make_range, undefined_name_regex
 from coconut.lsp.docs import is_keyword
-from coconut.notebooks import LineScanner, code_starts_at, find_magics, operators_in
+from coconut.notebooks import LineScanner, Notebook, code_starts_at, find_magics, operators_in
 
 # what's on the lines between cells (the comment, which marks cells in Coconut files, keeps Coconut from warning about
 #  expressions that do nothing, since a cell can end in one to show it)
@@ -39,7 +39,10 @@ SEPARATOR = "pass  # %%"
 INDENTED_SEPARATOR = "if True:  # %%"
 
 # a magic that runs the code after it, up to where that starts
-RUN_MAGIC_RE = re.compile(r"%(?:time|timeit)(?:\s+-[\w-]+(?:\s*\d+)?)*\s+(?=[^\s-])")
+RUN_MAGIC_RE = re.compile(
+    r"%(?:(time)(?:\s+--[\w-]+)*|timeit(?:\s+-\w+(?:\s*\d+)?)*|prun(?:\s+-(?:[lsTD]\s*[^\s-]\S*|[rq]+))*|debug(?:\s+(?:-b|--breakpoint)[\s=]\s*\S+)*)"
+    r"\s+(?=[^\s-])"
+)
 COMPOUND_RE = re.compile(r"(?:if|for|while|with|try|def|class|async|match|case|data|union|@)\b|@")
 HELP_NAME_RE = re.compile(r"\s*([^\W\d]\w*)(?:\.[^\W\d]\w*)*(?=\?\??\s*$)", re.U)
 
@@ -81,11 +84,12 @@ MAX_CELL_REPAIRS = 3
 class Cell(object):
     """A cell of a notebook (which is replaced by a new one, rather than changed, when it's edited)."""
 
-    def __init__(self, uri, language, text, version):
+    def __init__(self, uri, language, text, version, number=None):
         self.uri = uri
         self.language = language
         self.text = text
         self.version = version
+        self.number = number  # which of all of the notebook's cells it is, counting from 1, if that's known
         self.masked = {}  # line -> (start column, end column or None) of what isn't Coconut
         source_lines = [line.rstrip("\r") for line in text.split("\n")]
         self.start = code_starts_at("\n".join(source_lines), language == "coconut")  # the line that its code starts at, if it has any
@@ -107,7 +111,8 @@ class Cell(object):
         before, magic = line[:col], line[col:]
         runs = RUN_MAGIC_RE.match(magic)
         shown = HELP_NAME_RE.match(line)
-        if runs is not None and COMPOUND_RE.match(magic, runs.end()) is None:
+        # (%time is the only one that gives the value of the code)
+        if runs is not None and COMPOUND_RE.match(magic, runs.end()) is None and (runs.group(1) or not is_value):
             self.lines[first] = before + ("" if is_value else "pass;").ljust(runs.end()) + magic[runs.end():]
             self.masked[first] = col, col + runs.end()
             return
@@ -147,6 +152,15 @@ class Cell(object):
     def operators(self):
         """The custom operators that the cell declares or imports."""
         return operators_in("\n".join(self.lines)) if self.start is not None else []
+
+
+def cells_in(text):
+    """The Cells for the code in the text of a notebook file, or no cells if none of them have any Coconut in them."""
+    # (most notebooks don't, which is much faster to find out this way)
+    if "coconut" not in text.lower():
+        return []
+    cells = [Cell(i, "coconut" if is_coconut else None, source, None, i + 1) for i, source, is_coconut in Notebook(text).code_cells()]
+    return cells if any(cell.start is not None for cell in cells) else []
 
 
 def end_of(lines):
@@ -217,9 +231,12 @@ class Layout(object):
             located = self.locate(int(match.group(2)) - 1)
             if located is None:
                 return match.group(0)
+            cell = ""
             if located[0] != i:
                 others.append(located)
-            return match.group(1) + str(located[1] + 1) + (" of another cell" if located[0] != i else "")
+                number = self.cells[located[0]].number
+                cell = " of cell " + str(number) if number is not None else " of another cell"
+            return match.group(1) + str(located[1] + 1) + cell
 
         return LINE_REF_RE.sub(describe, message), bool(others)
 
@@ -493,3 +510,14 @@ def cell_diagnostics(layout, diagnostics, errors):
             continue
         found.append(dict(diag, message=message))
     return found
+
+
+def notebook_diagnostics(layout, result, errors):
+    """The diagnostics to show for a notebook, given what compile_cells returned for it."""
+    diagnostics = result.get("diagnostics", [])
+    if errors or result.get("compiled") is not None:
+        diagnostics = cell_diagnostics(layout, diagnostics, errors)
+    else:
+        # (they're about all of the code, so they're shown at the start)
+        diagnostics = shifted(diagnostics, 1)
+    return [errors[i] for i in sorted(errors)] + diagnostics
