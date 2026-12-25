@@ -146,6 +146,12 @@ def show_source_in_record(record):
         shown_linenos = [line.lineno for line in compiled_frame.lines if hasattr(line, "lineno")]
     source_context = get_coconut_source_context(record.filename, lineno, shown_linenos)
     if source_context is None:
+        # (when IPython doesn't use stack_data for a cell, it shows all of it, but numbers its lines from the first one that Python
+        #  gives the code that was running, which on PyPy is that of the statement that was running)
+        code = getattr(record, "code", None)
+        if compiled_frame is None and code is not None and code.co_name == "<module>" and code.co_firstlineno != 1:
+            record = copy.copy(record)
+            record.code = code.replace(co_firstlineno=1)
         return record
     shown_frame = ShownSourceFrame(compiled_frame, record.frame, *source_context)
     if compiled_frame is record:
