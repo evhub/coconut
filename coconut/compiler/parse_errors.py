@@ -38,7 +38,7 @@ from coconut.constants import (
     custom_op_var,
 )
 from coconut.util import lazy_regex
-from coconut.compiler.util import lineno
+from coconut.compiler.util import lineno, split_at_top_level
 
 # -----------------------------------------------------------------------------------------------------------------------
 # CONSTANTS:
@@ -5482,6 +5482,15 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
     type_alias_match = re.match(r"(type[ \t]+[^\W\d]\w*(?:[ \t]*\[[^\[\]]*\])?)[ \t]+\Z", line_before, re.U)
     if type_alias_match and not re.match(r"=(?![=>])|\Z", stripped_after):
         return ("expected '=' after '" + type_alias_match.group(1) + "'", len(stripped_before))
+    #  (or of a tuple that isn't in parentheses, as in 'type Pair = int, str')
+    type_tuple_match = re.match(r"(type[ \t]+[^\W\d]\w*(?:[ \t]*\[[^\[\]]*\])?[ \t]*=)(?![=>])[ \t]*([^\n]*)", strip_comment(strip_line(full_line)), re.U)
+    if type_tuple_match:
+        types = [part.strip(" \t\x0c" + indent_chars) for part in split_at_top_level(type_tuple_match.group(2), ",")[0]]
+        if len(types) > 1 and all(types) and not any(c in "".join(types) for c in unquotable_chars + ":="):
+            return (
+                "expected one type after '=' in a 'type' statement (for a tuple type, use '(" + "; ".join(types) + ")')",
+                original.index(",", line_start + full_line.index("=")),
+            )
 
     # a statement that starts with ',' or a None-aware '?', as in ', y = 1, 2', '?.method()', or '?$(x)'
     start_match = re.match(r",|\?(?:\.|\[|\(|\$)", strip_line(full_line))
@@ -6382,6 +6391,14 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
                     + " '{..., **{}}' for only a mapping with no other keys)",
                     prefix_loc,
                 )
+
+    # a split pattern with a name on both sides after 'matches', as in 'if text matches prefix + rest:'
+    for matches_match in re.finditer(r"\bmatches[ \t]+", original[line_start:line_end]):
+        pattern_start = line_start + matches_match.end()
+        if pattern_start <= endpoint:
+            message_and_loc = bare_split_message(original, pattern_start, line_end, endpoint)
+            if message_and_loc is not None and message_and_loc[1] == pattern_start:
+                return message_and_loc
 
     # two patterns with nothing between them, as in 'case Node(l r):'
     if kwd in ("case", "match") and not is_variant and in_pattern(original, endpoint):

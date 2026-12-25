@@ -1060,6 +1060,9 @@ duplicate data field 'x' (line 1)
         ("match x:\n    case 1: [int] [z {}]", "expected ',' or an operator between 'z' and '{...}' (only names, attributes, constants, and numbers can be arguments in implicit function application, as in 'f x') (line 2)"),
         ("(x,) + (*xs,) = ys", "a sequence pattern next to a '+' can't have a starred name in it, like '*xs' (instead of '+', use a single sequence pattern with a starred name in it, as in '(x, *xs)')"),
         ("def f([x, *y] :: xs) = x", "a sequence pattern next to a '::' can't have a starred name in it, like '*y' (instead of '::', use a single sequence pattern with a starred name in it, as in '[first, *middle, last]')"),
+        ("if text matches _ + prefix + rest:\n    pass", "the patterns on both sides of '+' are names, but one of them has to be a sequence pattern in brackets (to match the first item, use '[_] + prefix') (line 1)"),
+        ("type Pair = int, list[str]", "expected one type after '=' in a 'type' statement (for a tuple type, use '(int; list[str])')"),
+        ("type Pair[T] = (T, int), str\nx = 1", "expected one type after '=' in a 'type' statement (for a tuple type, use '((T, int); str)') (line 1)"),
         ("def f(h + t) = h", "the patterns on both sides of '+' are names, but one of them has to be a sequence pattern in brackets (to match the first item, use '[h] + t')"),
         ("match x:\n    case ==start + rest:\n        pass", "a '==' pattern can't be joined to others with '+' (to match a string that starts with the value of 'start', use a guard, as in 'case s if s.startswith(start)') (line 2)"),
         ("def f(rest + (==end)) = rest", "a '==' pattern can't be joined to others with '+' (to match a string that ends with the value of 'end', use a guard, as in 'def f(s if s.endswith(end))')"),
@@ -4129,6 +4132,12 @@ found undefined name 'न\u094dx' (use explicit '\\न\u094dx' syntax to bypass)
                 else:
                     parse(greedy_name_code)
             assert not collected, (greedy_name_code, greedy_name_strict, collected)
+    #  (and only one for a name that's both a builtin and imported)
+    if USE_COMPUTATION_GRAPH:
+        setup(line_numbers=False, target="sys")
+        with collect_warnings() as collected:
+            parse("from itertools import count\ncount = 1\nprint(count)\n")
+        assert [warn.bare_message.split(" (")[0] for warn in collected] == ["assignment shadows builtin 'count'"] * 2, collected
     #  (while a statement before one that doesn't parse gets the same warning, once, as any other assignment does)
     if USE_COMPUTATION_GRAPH:
         setup(line_numbers=False, pure=True, target="sys")

@@ -21180,6 +21180,7 @@ else:
         ):
             # (importing TYPE_CHECKING from typing, or setting it to False, as is usual in Python, is fine)
             misread_type = misread_type_message(original, loc, name)
+            shadows_builtin = False
             if misread_type is not None and misread_type[2] in self.explained_mistakes:
                 pass
             elif misread_type is not None:
@@ -21195,6 +21196,7 @@ else:
                 if err is not None:
                     return err
             elif name in all_builtins and name not in unshadow_checked_builtins and not keeps_type_checking_false:
+                shadows_builtin = True
                 err = self.strict_err_or_warn(
                     "assignment shadows builtin '{name}' (use explicit '\\{name}' syntax when purposefully assigning to builtin names)".format(name=name),
                     original,
@@ -21218,7 +21220,8 @@ else:
                 and not self.is_same_import(outer_original, imp_loc, outer_loc, name)
                 for imp_loc in name_info["imported_not_as_module" if is_module else "imported"]
             ):
-                err = self.strict_err_or_warn(
+                # (one warning is enough for a name that's both, as after 'from itertools import count')
+                err = None if shadows_builtin else self.strict_err_or_warn(
                     "assignment shadows imported custom operator '{op}' (to redefine it instead, remove the import and declare it with 'operator {op}')".format(op=self.unmangle_custom_ops(name))
                     if name in self.operators else
                     # (an 'addpattern def' of an imported function doesn't add patterns to it, but defines a new function
