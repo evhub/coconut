@@ -48,6 +48,13 @@ def release_memory():
     gc.collect()
 
 
+def prepare_to_exit():
+    """Keep Python from going through everything there is to give back its memory before exiting, which can take seconds."""
+    if hasattr(gc, "freeze"):  # (which PyPy doesn't have)
+        gc.disable()
+        gc.freeze()
+
+
 def worker_main():
     out = sys.stdout
     sys.stdout = sys.stderr  # anything Coconut prints must not corrupt the protocol
@@ -82,6 +89,7 @@ def worker_main():
             response["error"] = traceback.format_exc()
         out.write(json.dumps(response) + "\n")
         out.flush()
+    prepare_to_exit()
 
 
 def _site_dirs():

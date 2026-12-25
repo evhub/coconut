@@ -63,7 +63,7 @@ from coconut.lsp.sourcemap import CompiledDocument, LineDiff, word_at
 from coconut.lsp.symbols import WorkspaceIndex, document_symbols, fit_to_source, flatten_symbols
 from coconut.lsp.overlay import Overlay
 from coconut.lsp.uris import path_to_uri, uri_to_path
-from coconut.lsp.worker import CompileTimeout, WorkerClient, release_memory
+from coconut.lsp.worker import CompileTimeout, WorkerClient, prepare_to_exit, release_memory
 
 TEXT_SYNC_FULL = 1
 ASTRAL_RE = re.compile(u"[\U00010000-\U0010FFFF]")
@@ -1751,7 +1751,9 @@ def serve_stdio(default_settings=None):
         gc.set_threshold(10000, 10, 10)
     conn = stdio_connection()
     server = CoconutLanguageServer(conn, default_settings=default_settings)
-    return server.run()
+    exit_code = server.run()
+    prepare_to_exit()
+    return exit_code
 
 
 def main(args=None, default_settings=None):
