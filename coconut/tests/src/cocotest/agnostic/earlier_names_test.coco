@@ -84,7 +84,7 @@ def splitting(n, v):
         return ("both", n)
     match ([*_, ==n, n, *_], ==n) in v:
         return ("after", n)
-    match "<" + ==f"{n}" + "=" + n in v:
+    match "<" + f"{n}" + "=" + n in v:
         return ("f-string", n)
     match ("end", *_, ==n, *_, n) in v:
         return ("end", n)
@@ -94,7 +94,7 @@ def splitting(n, v):
         return ("last", n)
     match ([x, _] | [_, x], [*_, ==n, *_], [x, n], "moved") in v:
         return ("moved", (x, n))
-    match ([*_, x, *_], y + ==f"{n}" + _, ==f"{x}{y}", n, ==f"{x}{n}") in v:
+    match ([*_, x, *_], y + f"{n}" + _, ==f"{x}{y}", n, ==f"{x}{n}") in v:
         return ("moved f-string", (x, y, n))
     return ("none", n)
 
@@ -103,7 +103,7 @@ early = 1
 
 match def early_arg(==early, early) = early
 
-match def early_code(Box(k), ==f"{early}", ((x -> x + k + early) -> early), *_) = (k, early)
+match def early_code(Box(k), f"{early}", ((x -> x + k + early) -> early), *_) = (k, early)
 
 match def early_or((early, 0) or (_, ==early), early2, Box(==early) or ==early) = early2
 
@@ -199,7 +199,7 @@ def earlier_names_test() -> bool:
     assert [v matches (n, {==n: _}) for v in [("a", {"a": 5}), ("a", {"b": 5})]] == [True, False]
     assert [v matches {"a": n, "b": ==n} for v in [{"a": 1, "b": 1}, {"a": 1, "b": 2}]] == [True, False]
     assert [v matches (n, s{==n, *_}) for v in [(1, s{1, 2}), (1, s{2, 3})]] == [True, False]
-    assert [v matches (n, ==f"{n}: " + _) for v in [("a", "a: b"), ("a", "b: a")]] == [True, False]
+    assert [v matches (n, f"{n}: " + _) for v in [("a", "a: b"), ("a", "b: a")]] == [True, False]
     assert [v matches (item=n, other=(==n)) for v in [(item=1, other=1), (item=1, other=2)]] == [True, False]
 
     # infix checks can use names from their own pattern
@@ -273,7 +273,7 @@ def earlier_names_test() -> bool:
     assert [v matches [*xs, ==(len(xs))] for v in [[5, 5, 2], [5, 5, 3]]] == [True, False]
     assert [v matches xs + [0] + ((ys -> len(ys) > len(xs)) -> True) for v in [[1, 0, 2, 3], [1, 0, 2]]] == [True, False]
     assert [v matches pre + "," + ((.startswith(pre)) -> True) for v in ["b,a,b,ab", "a,b,c", "b,b"]] == [True, False, True]
-    assert [v matches (sep, _ + ==f"{sep}" + ("b")) for v in [("-", "a-a-b"), ("-", "a-b-a")]] == [True, False]
+    assert [v matches (sep, _ + f"{sep}" + ("b")) for v in [("-", "a-a-b"), ("-", "a-b-a")]] == [True, False]
     assert [v matches (Box(n), [*_, ==n, *_, ==(n + 1), *_]) for v in [(Box(1), [0, 1, 0, 2]), (Box(1), [2, 1])]] == [True, False]
     assert [v matches (((1 as n) or (2 as n)), [*_, ==n, *_]) for v in [(2, [1, 2]), (2, [1, 1])]] == [True, False]
     assert splitting(5, ([1, 5], 2, [1, 2])) == ("both", 2)

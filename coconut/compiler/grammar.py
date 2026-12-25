@@ -3054,12 +3054,9 @@ class Grammar(object):
         match_tuple = Group(lparen + matchlist_tuple + rparen.suppress())
         match_lazy = Group(lbanana + matchlist_list + rbanana.suppress())
 
-        # (an f-string that isn't ==f"...", other than in a dictionary or set, where it can't bind anything)
-        match_f_string = Forward()
-        match_f_string_ref = f_string_atom
         match_string = interleaved_tokenlist(
-            # f strings must come first
-            (eq.suppress() + f_string_atom | match_f_string)("f_string") | fixed_len_string_tokens("string"),
+            # f_string_atom must come first
+            f_string_atom("f_string") | fixed_len_string_tokens("string"),
             interior_capture_match("capture"),
             plus,
             at_least_two=True,
@@ -3091,8 +3088,7 @@ class Grammar(object):
         #  (nor can a comprehension be a pattern, but what it starts with could be parsed as the start of a view pattern)
         base_match_no_view = ~(regex_item(r"\(\||[(\[{]") + only_comp_ahead) + (
             match_string
-            # (match_f_string must come first)
-            | ((match_f_string | match_const) + always_match)("const")
+            | (match_const + always_match)("const")
             | (keyword_atom | keyword("is").suppress() + negable_atom_item)("is")
             | (keyword("in").suppress() + negable_atom_item)("in")
             | iter_match

@@ -670,9 +670,7 @@ def tokenize(code):
                     kind = KEYWORD if name in hard_keywords else NAME
             else:
                 kind = OP
-                # (+== can only be the + and the == of a string pattern, as in x+==f"{y}")
-                max_length = 1 if code.startswith("+==", i) else max_builtin_op_len
-                for length in range(max_length, 0, -1):
+                for length in range(max_builtin_op_len, 0, -1):
                     if code[i:i + length] in builtin_ops:
                         i += length
                         break
