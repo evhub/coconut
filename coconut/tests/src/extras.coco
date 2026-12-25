@@ -2260,7 +2260,7 @@ def test_other_language_errors() -> bool:
         ("y = for (x <- xs) yield x", "'for' can't start an expression (use a comprehension, as in '[f(x) for x in xs]') (line 1)", None),
         ("y = [= for x in xs]", "parsing failed (possible cause: misplaced assignment (maybe should be '==')) (line 1)", None),
         ("def f(x, :y): pass", "expected a parameter before ':' (line 1)", None),
-        ("match x:\n    case y@:\n        pass", "unknown operator '@:' (did you mean '@='?) (line 2)", ("@:", "@=")),
+        ("match x:\n    case Point@(y): pass", "parsing failed (line 2)", None),
         ("y = :ok", "there are no atoms like ':ok' (use a string, a member of an 'enum.Enum', or the variants of a 'union') (line 1)", None),
         ("y = if x then :ok else :error", "there are no atoms like ':ok' (use a string, a member of an 'enum.Enum', or the variants of a 'union') (line 1)", None),
         ("y = {:ok, 1}", "there are no atoms like ':ok' (use a string, a member of an 'enum.Enum', or the variants of a 'union') (line 1)", None),
