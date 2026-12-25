@@ -256,7 +256,7 @@ def test_lazy():
 #  bound to is the iterator itself, if there's nothing left of what the patterns took from it, or never has more than one
 #  thing around it otherwise, no matter how many matches it's been in
 
-items_alive = weakref.WeakSet()
+items_alive: Any = weakref.WeakSet()
 
 class Item:
     def __init__(self):
