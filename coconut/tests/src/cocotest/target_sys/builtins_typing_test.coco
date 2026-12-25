@@ -1218,7 +1218,11 @@ def fmap_typing_test() -> bool:
         assert_type(([1], [2]) |> fmap$(fmap$(x -> str(x))), Tuple[Any, ...])
         def int_agen() -> AsyncIterator[int]:
             raise NotImplementedError
-        assert_type(fmap(show, int_agen()), AsyncIterator[str])
+        shown_agen = fmap(show, int_agen())
+        str_agen: AsyncIterator[str] = shown_agen
+        async def use_agen() -> None:
+            assert_type(await shown_agen.__anext__(), str)
+            await shown_agen.aclose()
         assert_type([1, 2] |> fmap$(.+1), List[int])
         assert_type([1, 2] |> fmap$(.==1), List[bool])
         assert_type(m{1} |> fmap$(.+1), multiset[int])

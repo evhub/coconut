@@ -281,6 +281,30 @@ def py36_test() -> bool:
         return funcs
     async def await_all(xs) = [await x for x in xs]
     async def aplus1(x) = x + 1
+    async def closing_fmap():
+        """Closing what fmap gives for an async generator closes the async generator."""
+        closed = []
+        async def agen():
+            try:
+                yield 1
+                yield 2
+            finally:
+                await asyncio.sleep(0)
+                closed.append(True)
+        mapped = fmap((.+1), agen())
+        assert await mapped.__anext__() == 2
+        assert not closed
+        await mapped.aclose()
+        assert closed == [True]
+        assert [x async for x in mapped] == []
+        # (what can't be closed doesn't need to be)
+        class AIter:
+            def __aiter__(self) = self
+            async def __anext__(self) = 1
+        mapped = fmap((.+1), AIter())
+        assert await mapped.aclose() is None
+        assert await mapped.__anext__() == 2
+        return True
     async def async_mapreduce(func, iterable, **kwargs) = (
         iterable
         |> async_map$(func)
@@ -340,6 +364,17 @@ def py36_test() -> bool:
             )
             |> await
         ) == {0: 12, 2: 13}
+        # (errors from going through the iterables aren't the ones of a task, so they aren't in an exception group)
+        async def aplus(x, y) = x + y
+        assert await async_map(aplus, [1, 2], [3]) == [4]
+        assert await async_map(aplus, [1, 2], [3, 4], strict=True) == [4, 6]
+        try:
+            await async_map(aplus, [1, 2], [3], strict=True)
+        except ValueError:
+            pass
+        else:
+            assert False
+    assert loop.run_until_complete(closing_fmap())
     if "anyio" in hidden_modules:
         async def needs_anyio() = await async_map(aplus1, [1])
         assert_needs_package(-> loop.run_until_complete(needs_anyio()), "anyio", "async_map needs")

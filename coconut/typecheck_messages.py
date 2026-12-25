@@ -107,6 +107,7 @@ renamed_names = {
     "_coconut_map_using_processes": "process_map",
     "_coconut_map_using_threads": "thread_map",
     "_coconut_itemgetter": "itemgetter",
+    "_coconut_amap": "AsyncIterator",
     # (the argument of attribute and method sections like (.attr) and (.method()))
     "_coconut_obj": "obj",
 }

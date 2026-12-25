@@ -798,6 +798,14 @@ class _coconut_count(_t.Iterable[_T]):
 count = _coconut_count
 
 
+# what fmap returns for asynchronous iterables
+class _coconut_amap(_t.AsyncIterator[_T]):
+    async def __anext__(self) -> _T: ...
+    async def aclose(self) -> None:
+        """Close the asynchronous iterable being mapped over, if it can be closed."""
+        ...
+
+
 class cycle(_coconut_has_iter[_Tco]):
     """cycle is a modified version of itertools.cycle with a times parameter
     that controls the number of times to cycle through the given iterable
@@ -2830,7 +2838,7 @@ def fmap(func: _t.Callable[[_t.Tuple[_K, _V]], _t.Tuple[_K2, _V2]], obj: _t.Mapp
 @_t.overload
 def fmap(func: _t.Callable[[_K, _V], _t.Tuple[_K2, _V2]], obj: _t.Mapping[_K, _V], *, starmap_over_mappings: _t.Literal[True]) -> _t.Mapping[_K2, _V2]: ...
 @_t.overload
-def fmap(func: _t.Callable[[_T], _U], obj: _t.AsyncIterable[_T]) -> _t.AsyncIterator[_U]: ...
+def fmap(func: _t.Callable[[_T], _U], obj: _t.AsyncIterable[_T]) -> _coconut_amap[_U]: ...
 @_t.overload
 def fmap(func: _t.Callable[[_T], _U], obj: _t.Union[_t.Iterator[_T], _t.KeysView[_T], _t.ValuesView[_T], _coconut_has_iter[_T], _coconut_count[_T], iterate[_T], unfold[_T], _coconut_lazy_slice[_T], cartesian_product[_T]]) -> map[_U]: ...
 @_t.overload

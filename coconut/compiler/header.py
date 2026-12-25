@@ -1135,6 +1135,24 @@ def __anext__(self):
             ),
             indent=1,
         ),
+        async_def_aclose=async_def(
+            "aclose",
+            async_def=r'''
+async def aclose(self):
+    if _coconut.hasattr(self.aiter, "aclose"):
+        await self.aiter.aclose()
+            ''',
+            no_async_def=def_in_exec(
+                "aclose",
+                r'''
+def aclose(self):
+    if _coconut.hasattr(self.aiter, "aclose"):
+        yield from self.aiter.aclose()
+                ''',
+                decorator="_coconut.asyncio.coroutine",
+            ),
+            indent=1,
+        ),
     )
 
     # second round for format dict elements that use the format dict
@@ -1411,6 +1429,7 @@ class _coconut_amap(_coconut_baseclass):
     def __aiter__(self):
         return self
 {async_def_anext}
+{async_def_aclose}
             '''.format(**format_dict),
         ),
         handle_bytes=pycondition(
@@ -1643,13 +1662,12 @@ async def async_map(async_func, *iters, strict=False):
         import anyio
     except _coconut.ImportError as err:
         raise _coconut.missing_package(err, "anyio")
-    results = []
+    all_args = _coconut.list({_coconut_}zip(*iters, strict=strict))
+    results = [None] * _coconut.len(all_args)
     async def store_func_in_of(i, args):
-        got = await async_func(*args)
-        results.extend([None] * (1 + i - _coconut.len(results)))
-        results[i] = got
+        results[i] = await async_func(*args)
     async with anyio.create_task_group() as nursery:
-        for i, args in _coconut.enumerate({_coconut_}zip(*iters, strict=strict)):
+        for i, args in _coconut.enumerate(all_args):
             nursery.start_soon(store_func_in_of, i, args)
     return results
             '''.format(**format_dict),
