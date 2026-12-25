@@ -959,8 +959,9 @@ def suite_test_part_3() -> bool:
     assert typed_its == [0, 1, 2] and typed_strs == ["0", "1"]
     assert must_be_int(4) == 4 == must_be_int_(4)
     assert typed_plus(1, 2) == 3
-    (class inh_A() `isinstance` clsA) `isinstance` object = inh_A()
-    class inh_A() `isinstance` clsA `isinstance` object = inh_A()
+    # (not object, which on Python 2 is another class in each file that's compiled with --standalone)
+    (class inh_A() `isinstance` clsA) `isinstance` inh_A = inh_A()
+    class inh_A() `isinstance` clsA `isinstance` inh_A = inh_A()
     for maxdiff in (maxdiff1, maxdiff2, maxdiff3, maxdiff_):
         assert maxdiff([7,1,4,5]) == 4, "failed for " + repr(maxdiff)
     assert ret_ret_func(1) == ((), {"func": 1}) == ret_args_kwargs$(func=1)()
