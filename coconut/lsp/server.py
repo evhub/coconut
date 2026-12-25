@@ -527,6 +527,9 @@ class CoconutLanguageServer(object):
                         for change in changed["changes"]:
                             text = apply_edit(text, change["range"], change["text"], self.utf32) if "range" in change else change["text"]
                         cells[i] = Cell(cell.uri, cell.language, text, td.get("version"))
+            if cells == doc.layout.cells:
+                # (such as when a cell has only been run)
+                return
             removed = set(cell.uri for cell in doc.layout.cells) - set(cell.uri for cell in cells)
             doc.set_cells(cells)
             for uri in removed:
@@ -568,6 +571,8 @@ class CoconutLanguageServer(object):
         if method.startswith("coconut/"):
             result = handler(dict(params, textDocument={"uri": doc.uri}))
             result["errors"] = [dict(error, range=rng) for error in result["errors"] for rng in [layout.range_in(i, error["range"])] if rng is not None]
+            # (the compiled code is that of all of the cells, so this is what its line comments are about)
+            result["cellStarts"] = dict((cell.uri, start) for cell, start in zip(layout.cells, layout.firsts))
             return result
         if method.endswith("ormatting"):
             return self.format_cell(method, params, doc, layout, i)

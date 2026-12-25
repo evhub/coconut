@@ -54,6 +54,8 @@ SEVERITY_NAMES = {1: "error", 2: "warning", 3: "info", 4: "hint"}
 
 
 def read_file(path):
+    if path.endswith(NOTEBOOK_EXTENSION):
+        raise RuntimeError("only the 'format' command works on notebooks (" + path + ")")
     with io.open(path, encoding=source_encoding(path)) as f:
         return f.read()
 
@@ -113,8 +115,6 @@ class Engine(object):
         from coconut.lsp.sourcemap import CompiledDocument
         path = os.path.abspath(path)
         if text is None:
-            if path.endswith(NOTEBOOK_EXTENSION):
-                raise RuntimeError("the cells of notebooks can only be formatted from here ('" + path + "' is a notebook)")
             text = read_file(path)
         from coconut.lsp.compiler import first_error_line, project_settings, repair_source
         # only explicitly passed options are in self.settings, so they all take precedence

@@ -3163,7 +3163,7 @@ class Notebook(object):
     def request(self, method, i, position=None, **params):
         if position is not None:
             params["position"] = {"line": position[0], "character": position[1]}
-        return self.client.request("textDocument/" + method, dict(params, textDocument=td(self.cells[i])), timeout=120)
+        return self.client.request(("coconut/" if method == "compiled" else "textDocument/") + method, dict(params, textDocument=td(self.cells[i])), timeout=120)
 
     def places(self, locations):
         """Locations as (cell, or the name of a file, line, start column, end column)s."""
@@ -3240,6 +3240,12 @@ def test_notebook(tmp_path):
             assert "module" in notebook.request("hover", 2, (2, 4))["contents"]["value"]
         # (and there's nothing about what isn't Coconut)
         assert notebook.request("hover", 2, (0, 2)) is notebook.request("hover", 2, (1, 15)) is notebook.request("hover", 3, (0, 3)) is None
+
+        # the compiled code is that of all of the cells
+        compiled = notebook.request("compiled", 1)
+        assert sorted(compiled) == ["cellStarts", "compiled", "errors", "upToDate", "version"] and compiled["upToDate"] and not compiled["errors"], compiled
+        line, = [line for line in compiled["compiled"].split("\n") if line.startswith("total = ")]
+        assert line.endswith("#{n} (line in Coconut source)".format(n=compiled["cellStarts"][notebook.cells[1]] + 5)), line
 
         # and from and to files
         found = client.request("workspace/symbol", {"query": "later"})
@@ -3392,13 +3398,14 @@ def test_notebook_type_checking(tmp_path, checker):
             "import asyncio\nx = 1\ndef f(a: int) -> int = a",
             "x = 'abc'\nx.upper()\ndef f(a: str) -> str = a\nf('a')",
             "await asyncio.sleep(1)\nlater(1)\nfiles = !ls\nfiles.n",
+            "[\n    x,\n]\n# (which is shown)",
             "x = = 5",
             "def later(x: int) = x",
             "%time later('b')",
         ])
-        assert notebook.diagnostics() == [(3, 0, 4, "expected an expression after '='")]
+        assert notebook.diagnostics() == [(4, 0, 4, "expected an expression after '='")]
         found = client.wait_notification("textDocument/publishDiagnostics", timeout=330)
-        assert found["uri"] == notebook.cells[5], found
+        assert found["uri"] == notebook.cells[6], found
         assert [(diag["source"], diag["code"]) for diag in found["diagnostics"]] == [(checker, "reportArgumentType" if checker == "pyright" else "arg-type")], found
     finally:
         client.close()
@@ -3703,6 +3710,9 @@ def test_cli_format(tmp_path):
     code, out, err = run_cli("format", str(tmp_path))
     assert "formatted " + str(notebook) in out and "left cell 2 as it was" in err, (out, err)
     assert notebook.read_text() == contents % "%time x\\nx = 1"
+    # (the other commands are only for files, rather than taking a notebook's JSON for Coconut code)
+    code, out, err = run_cli("check", str(notebook))
+    assert code == 2 and "only the 'format' command works on notebooks" in err, (out, err)
 
 
 def test_cli_accepts_stdio_flag():

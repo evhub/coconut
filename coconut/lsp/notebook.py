@@ -423,6 +423,17 @@ def first_error(diagnostics):
 # -----------------------------------------------------------------------------------------------------------------------
 
 
+def last_statement(lines):
+    """The line of a cell that the last statement in it starts on."""
+    scanner = LineScanner()
+    last = 0
+    for i, line in enumerate(lines):
+        if not scanner.in_statement and line.strip() and not line.lstrip().startswith("#"):
+            last = i
+        scanner.scan(line)
+    return last
+
+
 def names_in_several_cells(layout):
     """The names that more than one of the cells defines."""
     found = {}
@@ -474,8 +485,8 @@ def cell_diagnostics(layout, diagnostics, errors):
         name = next((group for group in undefined.groups() if group), None) if undefined is not None else None
         if name is not None and (any_defined or name in unsure_names or IPYTHON_NAME_RE.match(name)):
             continue
-        # (at the end of a cell, a semicolon hides its value)
-        if message.startswith("found semicolon at end of line") and not any(rest.strip() for rest in cell.lines[cell_line + 1:]):
+        # (the value of the last expression of a cell is shown, unless it ends in a semicolon)
+        if (code == "reportUnusedExpression" or message.startswith("found semicolon at end of line")) and cell_line >= last_statement(cell.lines):
             continue
         message, has_others = layout.describe_lines(i, message)
         if has_others and code == "RedefinedWhileUnused":
