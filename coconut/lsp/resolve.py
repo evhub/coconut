@@ -227,8 +227,9 @@ class Cancelled(Exception):
 class Files(object):
     """The source files of a workspace, with what's in them cached until they change."""
 
-    def __init__(self, coconut_source_for):
+    def __init__(self, coconut_source_for, infer_time=None):
         self.coconut_source_for = coconut_source_for
+        self.infer_time = infer_time  # seconds to use rather than INFER_TIME, for what no one is waiting for in an editor
         self.open_texts = {}  # key -> the text of each open document
         self.open_paths = []  # (which might not have been saved yet)
         self.texts = OrderedDict()  # path -> (stamp, text)
@@ -1145,7 +1146,7 @@ class Resolver(object):
 
     def more_time(self):
         """Allow the usual time for the next thing to work out (when there are many)."""
-        self.deadline = time.time() + INFER_TIME
+        self.deadline = time.time() + (INFER_TIME if self.files.infer_time is None else self.files.infer_time)
 
     def import_bindings(self, path, use):
         """The imports in the file at path that bind the name that's used."""

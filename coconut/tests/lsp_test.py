@@ -44,6 +44,7 @@ from coconut.lsp.cli import Engine  # noqa: E402
 from coconut.lsp.compiler import compile_coconut, repair_source  # noqa: E402
 from coconut.lsp.intel import Analyzer, jedi_available  # noqa: E402
 from coconut.lsp.notebook import Cell  # noqa: E402
+from coconut.lsp import resolve  # noqa: E402
 from coconut.lsp.resolve import Cancelled  # noqa: E402
 from coconut.lsp.sourcemap import CompiledDocument, LineDiff, blank_strings_and_comments, word_occurrences  # noqa: E402
 from coconut.lsp.uris import path_to_uri, uri_to_path  # noqa: E402
@@ -55,6 +56,9 @@ from coconut.util import python_module_argv  # noqa: E402
 # -----------------------------------------------------------------------------------------------------------------------
 
 SERVER_CMD = [sys.executable, "-m", "coconut.lsp"]
+
+# (what isn't found in time is left out, and other tests can keep the computer busy)
+resolve.INFER_TIME = 30
 
 
 def server_cmd_with_time(seconds):

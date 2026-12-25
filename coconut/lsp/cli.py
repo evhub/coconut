@@ -58,6 +58,9 @@ including the ones in directories), where positions are in a cell, as in a.ipynb
 are also 1-based, and all of the notebook's cells count.
 """
 
+# seconds for finding what each name is
+INFER_TIME = 30
+
 SEVERITY_NAMES = {1: "error", 2: "warning", 3: "info", 4: "hint"}
 
 NO_COCONUT_MESSAGE = "there's no Coconut code in this notebook, since it doesn't use the Coconut kernel or have any %%coconut cells"
@@ -141,7 +144,8 @@ class Engine(object):
         from coconut.lsp.intel import coconut_source_for
         from coconut.lsp.overlay import Overlay
         from coconut.lsp.resolve import Files
-        self.files = Files(coconut_source_for)
+        # (what isn't found in time is left out, which e.g. a check for missing cases in CI shouldn't do just because the computer is busy)
+        self.files = Files(coconut_source_for, infer_time=INFER_TIME)
         self.overlay = Overlay(lambda text: self.compiler.call("compile", {"code": text, "settings": dict(self.settings, lint=False)}).get("compiled"))
 
     def read(self, path, text=None):
