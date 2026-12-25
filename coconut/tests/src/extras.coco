@@ -2381,7 +2381,7 @@ def test_other_language_errors() -> bool:
         ("if let Some(x) = y: pass", "to check whether a value matches a pattern, use '<value> matches <pattern>' (or, to also use the names in the pattern, 'match <pattern> in <value>:') (line 1)", None),
         ("if y match Some(x): pass", "to check whether a value matches a pattern, use '<value> matches <pattern>' (or, to also use the names in the pattern, 'match <pattern> in <value>:') (line 1)", None),
         ("x = (|1, 2, 3)", "expected '|)' to end the lazy list that starts with '(|' (line 1)", (")", "|)")),
-        ("def f(x) =\n    return match x:\n        case 1 = 2", "an assignment function returns its last expression without 'return' (leave off the 'return', or, to use 'return', define the function with 'def f(...):' instead) (line 2)", ("return", "")),
+        ("def f(x) =\n    return match x:\n        case 1 = 2", "an assignment function returns its last expression without 'return' (leave off the 'return', or, to use 'return', define the function with 'def f(...):', or the case with 'case(...):', instead) (line 2)", ("return", "")),
         ("def f(x) =\n    y = match x:\n        case 1 = 2", "an assignment function has to end with an expression for it to return, not an assignment (to return y, end with 'y' on a line of its own) (line 2)", None),
         ("def f(x) =\n    y = a where:\n        a = 1", "an assignment function has to end with an expression for it to return, not an assignment (to return y, end with 'y' on a line of its own) (line 2)", None),
         ("def f(x) =\n    union A:\n        data B()", "an assignment function has to end with an expression for it to return, not a 'union' block (to return A, end with 'A' on a line of its own) (line 2)", None),
@@ -2711,6 +2711,46 @@ line 6''')
     assert_raises(-> parse_with_state("y = match x:\n    case z = 1\n    case _ = 2"), CoconutStyleError, err_has="irrefutable pattern makes the remaining cases unreachable")
     assert_raises(-> parse_with_state("y = match x:\n    case z = 1\n    else: 2  # NOQA"), CoconutStyleError, err_has="irrefutable pattern makes the remaining else unreachable")
     assert parse_with_state("match x:\n    case _ if y:\n        pass\n    case 1:\n        pass")
+    # (as can cases after one that matches everything that they do)
+    for case_1, case_2 in (
+        ("{}", '{"a": 1}'),
+        ('{"a": y, **_}', "{'a': 1, 'b': z, **rest} if z"),
+        ("[_, *_]", "[1, *_, 2]"),
+        ("[y] + ys", "[1, 2] + ys"),
+        ("(y, _)", "(1, z)"),
+        ("int(y)", "bool()"),
+        ("class int()", "int(y) and 1"),
+        ("int() | str()", "str(y) if y"),
+        ("class Foo()", "class Foo(a=1)"),
+        ("Foo(*_)", "Foo(1, a=2)"),
+        ("Foo(y, a=_)", "Foo(1, a=2)"),
+        ("(1 | 2, None)", "(2, None)"),
+        ("a.b", "a.b"),
+    ):
+        assert_raises(-> parse_with_state(f"match x:\n    case {case_1}:\n        pass\n    case None:\n        pass\n    case {case_2}:\n        pass"), CoconutStyleError, err_has="this case never runs, since the one on line 2 matches everything that it does")
+    for case_1, case_2 in (
+        ("{**{}}", '{"a": 1}'),
+        ("{} if y", '{"a": 1}'),
+        ('{"a": 1}', '{"a": y}'),
+        ("(y, y)", "(1, 2)"),
+        ("[y, *_, z]", "[y]"),
+        ("bool()", "int()"),
+        ("(y and int(), _)", "('a', _)"),
+        ("Foo()", "Foo(1)"),
+        ("Foo(y)", "Foo(y, z)"),
+        ("Foo(.a=y)", "Foo(.a=y)"),
+        ("==y", "==y"),
+        ("y `f` 1", "y `f` 1"),
+        ("f'{a}'", "f'{a}'"),
+        ("1", "1.0"),
+    ):
+        assert parse_with_state(f"match x:\n    case {case_1}:\n        pass\n    case {case_2}:\n        pass"), (case_1, case_2)
+    assert_raises(-> parse_with_state("case def f:\n    case(_, {}, x) = x\n    case(y, {'a': z}, x) = (y, z, x)"), CoconutStyleError, err_has="this case never runs, since the one on line 2 matches everything that it does ('{}' matches any dict; use '{**{}}' to match an empty one)")
+    assert_raises(-> parse_with_state("case def f:\n    type(a: int, b: int) -> int\n    case(x, y) = x\n    case(y, z) = z"), CoconutStyleError, err_has="this case never runs")
+    # (a case can also match keyword arguments)
+    assert parse_with_state("case def f:\n    case(x) = x\n    case(y) = y")
+    assert parse_with_state("case def f:\n    type(y: int) -> int\n    case(x) = x\n    case(y) = y")
+    assert parse_with_state("case def f:\n    case(0) = 0\n    case(0, 1) = 1\n    case(*xs) = 2\n    case(1) = 3")
     # the deprecated ':' after a case's pattern and 'else' in a match expression are errors
     assert_raises(-> parse_with_state("def f(x) = match x:\n    case 1: 2\n    case _ = 3"), CoconutStyleError, err_has=["'case <pattern>: <result>' in a match expression is deprecated and will be removed in Coconut v4 (use 'case <pattern> = <result>' instead, which 'coconut --format' does for you) (add '# NOQA' to suppress) (remove --strict to downgrade to a warning) (line 2)", "\n  case 1: 2\n        ^~"])
     assert_raises(-> parse_with_state("def f(x) =\n    match x:\n        case 1 = 2\n        case _:\n            3"), CoconutStyleError, err_has="'case <pattern>: <result>' in a match expression is deprecated and will be removed in Coconut v4 (use 'case <pattern> = <result>' instead, which 'coconut --format' does for you) (add '# NOQA' to suppress) (remove --strict to downgrade to a warning) (line 4)")
@@ -6255,7 +6295,9 @@ class C(_coconut_data_fields_C, _coconut.object):
         # (including in parentheses)
         assert parse(shadow + obj_data.replace("Base, object", "(Base), ( (object) )").replace("from object", "from (object)"), "lenient") == obj_data_compiled, (target, shadow)
     setup(line_numbers=False, target="3.8")
-    assert "if _coconut.isinstance(_coconut_match_to_0, D):\n    _coconut_match_temp_0 = _coconut_match_data_fields(_coconut_match_to_0, D, 'D', 2, star=True)\n    if _coconut_match_temp_0 is not None:\n        _coconut_match_set_name_a = _coconut_match_temp_0[0]\n        _coconut_match_set_name_b = _coconut_match_temp_0[1]\n        _coconut_match_set_name_c = _coconut_match_temp_0[2:]\n" in parse(starred_match_src, "lenient")
+    # (type checkers see what comes from a starred field, other than all of it, as coming from it, since they don't know what's
+    #  where in a tuple with any number of items)
+    assert "if _coconut.isinstance(_coconut_match_to_0, D):\n    _coconut_match_temp_0 = _coconut_match_data_fields(_coconut_match_to_0, D, 'D', 2, star=True)\n    if _coconut_match_temp_0 is not None:\n        _coconut_match_set_name_a = _coconut_match_temp_0[0]\n        _coconut_match_set_name_b = (_coconut_match_to_0.rest[0] if TYPE_CHECKING else _coconut_match_temp_0[1])\n        _coconut_match_set_name_c = (_coconut_match_to_0.rest[1:] if TYPE_CHECKING else _coconut_match_temp_0[2:])\n" in parse(starred_match_src, "lenient")
     # functions only get the fields directly from instances of data types that are known to be plain tuples of them
     for data_src, pattern, reads_directly in (
         ("data D(a, b)", "D(x, y)", True),

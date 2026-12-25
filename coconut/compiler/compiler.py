@@ -519,6 +519,8 @@ from coconut.compiler.case_checks import (
     make_case_code,
     case_code_blocks,
     group_cases,
+    has_empty_dict_pattern,
+    pattern_covers,
     SignatureSeparator,
 )
 from coconut.compiler.header import (
@@ -14750,6 +14752,32 @@ if TYPE_CHECKING:
         err = self.check_case_def_args(original, signatures, [(case_loc, params) for case_loc, params, _ in case_params])
         if err is not None:
             return err
+        # (a case can also match arguments passed by the names in its patterns, if the type signatures allow it, except for those
+        #  before a pattern that isn't one; see bind_case_def_case)
+        kwd_names = None
+        if signatures and all(signature is not None and signature[-1] is None for signature in signatures):
+            kwd_names = set(
+                name for sig_params, _, sig_kwd_params, _ in signatures
+                for name in [name for name, _, pos_only in sig_params if not pos_only] + [name for name, _ in sig_kwd_params]
+            )
+        err = self.check_covered_cases(
+            original,
+            [
+                (
+                    case_loc,
+                    [
+                        (match, [name for name in names if kwd_names is None or name in kwd_names] if all(later_names for _, _, later_names in params[0][i:]) else [])
+                        for i, (match, _, names) in enumerate(params[0])
+                    ],
+                    cond,
+                )
+                for case_loc, params, cond in case_params
+                if params[1:] == (None, [], None) and not any(has_default for _, has_default, _ in params[0])
+            ],
+            raise_err_func=self.deferred_error,
+        )
+        if err is not None:
+            return err
 
         # type checkers check the cases in the bodies of the type signatures
         case_checks = self.make_case_checks(
@@ -17307,6 +17335,7 @@ if not TYPE_CHECKING:
         """Warn about cases (or an else) that come after a case that always matches, and so can never run
         (which Python makes a syntax error). If given, pattern_endpoints has where each case's pattern (or guard)
         ends (as the location of the '=' or ':' after it); otherwise, it's found from the ':' after it."""
+        num_reachable = len(cases)
         for i, case in enumerate(cases):
             is_last = i == len(cases) - 1
             if is_last and default is None:
@@ -17320,6 +17349,7 @@ if not TYPE_CHECKING:
             except Unanalyzable:
                 irrefutable = False
             if irrefutable:
+                num_reachable = i + 1
                 pattern_loc, pattern_endpoint = self.find_case_pattern(original, int(case_loc))
                 if pattern_endpoints is not None:
                     pattern_endpoint = pattern_endpoints[i]
@@ -17336,6 +17366,42 @@ if not TYPE_CHECKING:
                     endpoint=pattern_endpoint,
                 )
                 break
+        self.check_covered_cases(
+            original,
+            [(case[0], [(case[1], ())], case[2] if len(case) == 4 else None) for case in cases[:num_reachable]],
+            pattern_endpoints,
+        )
+
+    def check_covered_cases(self, original, cases, pattern_endpoints=None, **kwargs):
+        """Warn about cases that can never run since an earlier case matches everything that they do, where each case is (the
+        location, [(a pattern, the names that what it matches can be passed by), ...], the guard or None). Returns an error to
+        return if there is one, otherwise None. See check_unreachable_cases for pattern_endpoints."""
+        for i, (case_loc, patterns, _) in enumerate(cases):
+            for earlier_loc, earlier_patterns, earlier_guard in cases[:i]:
+                if earlier_guard is not None or len(patterns) != len(earlier_patterns):
+                    continue
+                bound_names = []
+                if not all(
+                    set(names).issubset(earlier_names) and pattern_covers(self, earlier, later, bound_names)
+                    for (earlier, earlier_names), (later, names) in zip(earlier_patterns, patterns)
+                ):
+                    continue
+                pattern_loc, pattern_endpoint = self.find_case_pattern(original, int(case_loc))
+                if pattern_endpoints is not None:
+                    pattern_endpoint = pattern_endpoints[i]
+                err = self.strict_err_or_warn(
+                    "this case never runs, since the one on line " + str(self.adjust(lineno(int(earlier_loc), original))) + " matches everything that it does"
+                    + (" ('{}' matches any dict; use '{**{}}' to match an empty one)" if any(has_empty_dict_pattern(earlier) for earlier, _ in earlier_patterns) else ""),
+                    original,
+                    pattern_loc,
+                    noqa_able=True,
+                    endpoint=pattern_endpoint,
+                    **kwargs  # no comma for py2
+                )
+                if err is not None:
+                    return err
+                break
+        return None
 
     def find_case_pattern(self, original, loc):
         """Find the start and end of the pattern of the case whose keyword ends at loc

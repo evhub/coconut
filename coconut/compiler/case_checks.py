@@ -66,6 +66,7 @@ from coconut.util import (
 from coconut.compiler.matching import (
     get_match_names,
     get_all_match_names,
+    python_str_pattern_regex,
 )
 from coconut.compiler.util import split_at_top_level
 from coconut.compiler.exhaustiveness import (
@@ -671,6 +672,144 @@ def sequence_parts(tokens):
         else:
             return None
     return before, capture, after, "[" if "star" in tokens else seq_type
+
+
+def has_empty_dict_pattern(tokens):
+    """Whether there's a {} in the given pattern."""
+    return "dict" in tokens and len(tokens) == 1 and not tokens[0] or any(not isinstance(toks, str) and has_empty_dict_pattern(toks) for toks in tokens)
+
+
+def split_class_pattern_args(matches):
+    """Get (positional patterns, {name: pattern}, starred patterns) for the given arguments of a class or data pattern, or None if
+    any of them does anything else."""
+    pos_matches, name_matches, star_matches = [], {}, []
+    for match_arg in matches:
+        if len(match_arg) == 1:
+            pos_matches.append(match_arg[0])
+        elif len(match_arg) == 2 and match_arg[0] in ("*", "**"):
+            star_matches.append(match_arg[1])
+        elif len(match_arg) == 3 and match_arg[1] == "=" and len(match_arg[0]) == 1:
+            name_matches[match_arg[0][0]] = match_arg[2]
+        else:
+            return None
+    return pos_matches, name_matches, star_matches
+
+
+def class_pattern_covers(comp, tokens, other_tokens, names):
+    """What pattern_covers does for two class or data patterns."""
+    cls_name, matches = tokens
+    other_cls_name, other_matches = other_tokens
+    args, other_args = split_class_pattern_args(matches), split_class_pattern_args(other_matches)
+    if args is None or other_args is None:
+        return False
+    pos_matches, name_matches, star_matches = args
+    other_pos_matches, other_name_matches, other_star_matches = other_args
+
+    # patterns that match any instance: class C(), C(*_), C(**_), int(), and int(x)
+    is_builtin = cls_name in self_match_types and cls_name not in comp.data_type_fields and "data" not in tokens
+    if not name_matches and (
+        not pos_matches and ("class" in tokens or is_builtin or star_matches)
+        or len(pos_matches) == 1 and is_builtin and not star_matches
+    ) and all("var" in strip_parens(match) for match in pos_matches + star_matches):
+        return cls_name == other_cls_name or is_builtin and cls_name == "int" and other_cls_name == "bool" and "bool" not in comp.data_type_fields
+
+    return (
+        cls_name == other_cls_name
+        and all((kind in tokens) == (kind in other_tokens) for kind in ("class", "data"))
+        and not star_matches and not other_star_matches
+        and len(pos_matches) == len(other_pos_matches) and set(name_matches) == set(other_name_matches)
+        and all(
+            pattern_covers(comp, match, other_match, names)
+            for match, other_match in list(zip(pos_matches, other_pos_matches)) + [
+                (name_matches[name], other_name_matches[name]) for name in sorted(name_matches)
+            ]
+        )
+    )
+
+
+def sequence_pattern_covers(comp, tokens, other_tokens, names):
+    """What pattern_covers does for two sequence patterns."""
+    parts, other_parts = sequence_parts(tokens), sequence_parts(other_tokens)
+    if parts is None or other_parts is None:
+        return False
+    before, capture, after, seq_type = parts
+    other_before, other_capture, other_after, other_seq_type = other_parts
+    if "star" not in tokens and ("star" in other_tokens or seq_type != other_seq_type):
+        return False
+    if capture is None:
+        if other_capture is not None or len(before) != len(other_before):
+            return False
+    else:
+        if other_capture is None:
+            split = len(other_before) - len(after)
+            if split < len(before):
+                return False
+            other_before, other_after = other_before[:split], other_before[split:]
+        if "var" not in capture or not pattern_covers(comp, capture, capture, names) or len(other_before) < len(before) or len(other_after) < len(after):
+            return False
+        other_after = other_after[len(other_after) - len(after):]
+    return all(
+        pattern_covers(comp, match, other_match, names)
+        for match, other_match in list(zip(before, other_before)) + list(zip(after, other_after))
+    )
+
+
+def same_literal(comp, const, other_const):
+    """Whether the given constants from two patterns are literals that are written the same way."""
+    str_matches = [python_str_pattern_regex.match(code) for code in (const, other_const)]
+    if not all(str_matches):
+        return const == other_const and is_literal(const) and not any(str_matches)
+    (reftype, data), (other_reftype, other_data) = [comp.get_ref(None, str_match.group(2)) for str_match in str_matches]
+    # (each string has its own reference, even if it's equal to another one, and an f-string might not be equal to itself)
+    return reftype == other_reftype == "str" and data[0] == other_data[0] and str_matches[0].group(1) == str_matches[1].group(1)
+
+
+def pattern_covers(comp, tokens, other_tokens, names):
+    """Whether the first of the given patterns definitely matches everything that the second one does, where names is a list of
+    the names that the first one has already bound (which this adds to), since if it binds one twice, it checks that both are equal."""
+    if "paren" in tokens:
+        return pattern_covers(comp, tokens[0], other_tokens, names)
+    if "var" in tokens or "as" in tokens:
+        for name in tokens[0 if "var" in tokens else 1:]:
+            if name in names:
+                return False
+            if name != wildcard:
+                names.append(name)
+        return "var" in tokens or pattern_covers(comp, tokens[0], other_tokens, names)
+    if "and" in tokens:
+        return all(pattern_covers(comp, match, other_tokens, names) for match in tokens)
+
+    # (the other pattern matches what any of its alternatives do and what all of its other parts do)
+    if any(kind in other_tokens for kind in ("paren", "as", "infix", "isinstance_is")):
+        return pattern_covers(comp, tokens, other_tokens[0], names)
+    if "or" in other_tokens:
+        return all(pattern_covers(comp, tokens, match, names[:]) for match in other_tokens)
+    if "and" in other_tokens:
+        return any(pattern_covers(comp, tokens, match, names[:]) for match in other_tokens)
+    if "or" in tokens:
+        return any(pattern_covers(comp, match, other_tokens, names[:]) for match in tokens)
+
+    if "is" in tokens and "is" in other_tokens:
+        return tokens[0] == other_tokens[0] and tokens[0] in ("None", "True", "False")
+    if "const" in tokens and "const" in other_tokens:
+        return same_literal(comp, tokens[0], other_tokens[0]) or "dotted_const" in tokens and "dotted_const" in other_tokens and tokens[0] == other_tokens[0]
+    if "dict" in tokens and "dict" in other_tokens:
+        rest, other_rest = [toks[1] if len(toks) > 1 else wildcard for toks in (tokens, other_tokens)]
+        if rest == "{}" and (other_rest != "{}" or len(tokens[0]) != len(other_tokens[0])) or rest in names:
+            return False
+        if rest not in ("{}", wildcard):
+            names.append(rest)
+        return all(
+            any(
+                same_literal(comp, key, other_key) and pattern_covers(comp, match, other_match, names)
+                for other_key, other_match in other_tokens[0]
+            ) for key, match in tokens[0]
+        )
+    if all("data" in toks or "class" in toks or "data_or_class" in toks for toks in (tokens, other_tokens)):
+        return class_pattern_covers(comp, tokens, other_tokens, names)
+    if all("implicit_tuple" in toks or "sequence" in toks or "star" in toks for toks in (tokens, other_tokens)):
+        return sequence_pattern_covers(comp, tokens, other_tokens, names)
+    return False
 
 
 # -----------------------------------------------------------------------------------------------------------------------
