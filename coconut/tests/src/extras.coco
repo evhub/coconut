@@ -753,6 +753,8 @@ duplicate data field 'x' (line 1)
         ("copyclosure f() = 1", "expected 'def' after 'copyclosure'"),
         ("print f\"{x}\"", "strings can't be arguments in implicit function application (use 'print(...)' instead)"),
         ("print b'a'", "strings can't be arguments in implicit function application (use 'print(...)' instead)"),
+        ("await f x", "implicit function application needs parentheses around it after 'await' (use 'await (f x)' or 'await f(x)' instead)"),
+        ("async def g():\n    return await obj.f 2 x", "(use 'await (obj.f ...)' or 'await obj.f(...)' instead)"),
         ("f$(x =>  < 0)", "expected an expression between '=>' and '<'"),
         ("x = 5 |>  |> print", "expected an expression between '|>' and '|>'"),
         ("y = (x + /x) / 2", "expected an expression between '+' and '/'"),
