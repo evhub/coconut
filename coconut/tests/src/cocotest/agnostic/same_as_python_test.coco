@@ -17,6 +17,27 @@ else:
     from .star_exports import *  # NOQA
 # (this has the same built-ins as every other compiled module, and nothing else by the names of the functions above)
 from .util import *  # NOQA
+from .star_exports import TYPE_CHECKING
+if TYPE_CHECKING:
+    from os import PathLike
+del TYPE_CHECKING
+
+
+# TYPE_CHECKING
+
+def name_of(path: "PathLike[str] | str") = str(path)
+
+def type_checking_test() -> bool:
+    """Test that compiled code still works after TYPE_CHECKING is imported from another module and deleted."""
+    from .star_exports import TYPE_CHECKING, star_exported
+    if TYPE_CHECKING:
+        assert star_exported() == 1
+    else:
+        assert "PathLike" not in globals()
+    del star_exported, TYPE_CHECKING
+    match str(name) = name_of("a")
+    assert name matches "a"
+    return True
 
 
 # star imports
@@ -196,6 +217,7 @@ def builtin_docs_test() -> bool:
 
 def same_as_python_test(using_tco: bool) -> bool:
     """Run the tests, where using_tco is whether they were compiled with tail call optimization."""
+    assert type_checking_test() is True
     assert star_import_test() is True
     assert frames_test(using_tco) is True
     assert function_attrs_test() is True

@@ -464,6 +464,15 @@ duplicate data field 'x' (line 1)
         ("if x and: pass", "expected an expression after 'and'"),
         ("x = (1 +\n)", "expected an expression after '+'"),
         ("ys = xs |>\n    map$(str)", "expected an expression after '|>' (to continue the expression on the next line, put parentheses around the whole expression)"),
+        ("f = def (x) =>\n    x + 1", "expected an expression after '=>' (to continue the expression on the next line, put parentheses around the whole expression)"),
+        ("f = def (x) =>\n    y = x + 1\n    y * 2", "a lambda's body can't be an indented block (use a 'def' function instead) (line 1)"),
+        ("f = x =>\n    print(x)\n    x", "a lambda's body can't be an indented block"),
+        ("f = (def (x) => for y in x: print(y))", "a lambda's body can't have a block in it, like this 'for' (use a 'def' function instead)"),
+        ("f = def (x) => print(x); while x: x -= 1", "a lambda's body can't have a block in it, like this 'while'"),
+        ("ys = map((def (x) =>\n    match (a, b) in x:\n        return a\n    0), xs)", "a lambda's body can't have a block in it, like this 'match'"),
+        ("ys = map(x =>\n    if x:\n        1\n    else:\n        2, xs)", "a lambda's body can't have a block in it, like this 'if'"),
+        ("f = x => if x: 1 else: 2", "a conditional expression uses 'then' rather than ':'"),
+        ("f = (def (x) =>\n    y = x + 1\n    return y)", "each statement in a statement lambda but the last needs a ';' after it (line 2)"),
         ("x = [1, 2,, 3]", "expected an expression between ',' and ','"),
         ("from x import", "expected something to import after 'import'"),
         ("def f(x)\n    return x", "expected ':'"),
@@ -528,6 +537,8 @@ duplicate data field 'x' (line 1)
         ("f = (x, y: int) => x + y", "a lambda with type annotations has to be a statement lambda ('def (x, y: int) => ...')"),
         ("asert \"a\" in x", "did you mean 'assert'?"),
         ("clas A:\n    pass", "did you mean 'class'"),
+        # (but not for the start of an expression)
+        ("def f(self, a) =\n    self |> (.x |= {a}, .y += 1)", "an update section only makes one update"),
         ("ys = xs\n    |> map$(str)", "a line can't start with '|>'; to continue the expression from the line before, put parentheses around the whole expression"),
         ("ys = xs\n|> map$(str)", "a line can't start with '|>'"),
         ("def f(x) = x\n    |> g", "a line can't start with '|>'"),
@@ -2319,6 +2330,12 @@ def test_other_language_errors() -> bool:
         ("let Some(x) = y", "variables don't need declaring, so, to match a pattern, leave off the 'let' (to define a function, use 'def' instead) (line 1)", None),
         ("x = let y = 1 in y", "use 'where:' instead of 'let ... in ...' (as in 'x = y + 1 where:', followed by an indented block with 'y = 1') (line 1)", None),
         ("data Point(x, y)(Base)", "a data type's base classes go after 'from' (as in 'data Point(...) from Base') (line 1)", None),
+        ("data P(x, y) from Base, flag=True:\n    z = 1", "a data type can't have keyword arguments (instead, use them for a class that it inherits from, as in 'class Parent(Base, flag=...)') (line 1)", None),
+        ("union U from Base, metaclass=Meta:\n    data A", "a union can't have keyword arguments", None),
+        ("match xs:\n    case {1, 2, *rest}:\n        pass", "a set pattern can't bind the rest of the items (use '*_' to allow other items without binding them) (line 2)", None),
+        ("case def f:\n    case({1, **rest}) = 1", "a set pattern can't bind the rest of the items", None),
+        ("for match P(a, b) in xs:\n    print(a)", "'match' goes before 'for', as in 'match for (a, b) in xs' (line 1)", None),
+        ("ys = [a for match P(a, b) in xs]", "'match' goes before 'for'", None),
         ("data Point(x, y) < Base", "a data type's base classes go after 'from' (as in 'data Point(...) from Base') (line 1)", ("<", "from")),
         ("class A extends B:\n    pass", "a class's base classes go in parentheses after its name (as in 'class A(B)') (line 1)", None),
         ("class A implements B, C:\n    pass", "a class's base classes go in parentheses after its name (as in 'class A(B)') (line 1)", None),
@@ -2979,18 +2996,23 @@ line 6''')
             assert False
         """)
     except CoconutStyleError as err:
-        assert str(err).startswith("""found deprecated isinstance-checking 'x is int is str' pattern; rewrite to use class patterns (try 'int(x) and str(x)') or explicit isinstance-checking ('x `isinstance` int and x `isinstance` str' should always work) (remove --strict to downgrade to a warning) (line 2)
+        assert str(err).startswith("""found deprecated isinstance-checking 'x is int is str' pattern; rewrite to use class patterns (try 'int(x) and str()') or explicit isinstance-checking ('x `isinstance` int and x `isinstance` str' should always work) (remove --strict to downgrade to a warning) (line 2)
   x is int is str = x"""), err
-    # (what's checked is shown as it was written, or as '...' if it was compiled to something else)
-    for isinstance_check, shown_check in (
-        (r"\(p)", r"\(p)"),
-        ("(int, 'a')", "(int, 'a')"),
-        ("(.a += 1)", "..."),
+    # (what's checked is shown as it was written, or as '...' if it was compiled to something else, and class patterns are only
+    #  suggested where they'd do the same thing, whether or not the class is a data type)
+    for isinstance_check, shown_check, cls_pattern in (
+        (r"\(p)", r"\(p)", None),
+        ("(int, 'a')", "(int, 'a')", None),
+        ("(.a += 1)", "...", None),
+        ("str", "str", "str(x)"),
+        ("p", "p", "class p() as x"),
+        ("p.q is int is p", "p.q is int is p", "(class p.q() as x) and int() and class p()"),
     ):
         assert_raises(
             -> parse_with_state("def f(x is " + isinstance_check + ") = x"),
             CoconutStyleError,
-            err_has="found deprecated isinstance-checking 'x is " + shown_check + "' pattern; rewrite to use class patterns (try '" + shown_check + "(x)')",
+            err_has="found deprecated isinstance-checking 'x is " + shown_check + "' pattern; rewrite to use "
+            + ("explicit isinstance-checking" if cls_pattern is None else "class patterns (try '" + cls_pattern + "')"),
         )
     assert_raises(-> parse_with_state("""case x:
     match x:
@@ -3150,6 +3172,11 @@ line 6''')
     assert_raises(-> parse("x = __class__", "block"), CoconutStyleError, err_has="found undefined name '__class__'")
     assert_raises(-> parse("class A:\n    x = __class__", "block"), CoconutStyleError, err_has="found undefined name '__class__'")
     assert_raises(-> parse("class A:\n    def f(self) = __qualname__", "block"), CoconutStyleError, err_has="found undefined name '__qualname__'")
+    # (nor are the names of any version's built-ins, and an annotation alone doesn't define a name, but a nonlocal in it does)
+    assert parse("x = _IncompleteInputError, __lazy_import__", "block")
+    declared_code = "def f():\n    abc: int\n    def g(): {body}\n    g()\n    return abc"
+    for undefined_body in ("abc = 1", "pass"):
+        assert_raises(-> parse(declared_code.format(body=undefined_body), "block"), CoconutStyleError, err_has="found undefined name 'abc'")
     for undefined_code in (
         "try:\n    abc\nexcept KeyError: pass",
         "try: pass\nexcept NameError: abc",
@@ -3172,6 +3199,7 @@ line 6''')
     # (names with characters in them that \w doesn't match are shown as they were written; Python 2 doesn't allow any names
     #  that aren't ASCII, which is an error of its own for targets that include it)
     setup(line_numbers=False, strict=True, target="3")
+    assert "nonlocal abc" in parse(declared_code.format(body="nonlocal abc; abc = 1"), "block")
     assert_raises(-> parse("x = 1\nprint(न\u094dx, 'न\u094d')\n"), CoconutStyleError, err_has="""
 found undefined name 'न\u094dx' (use explicit '\\न\u094dx' syntax to bypass) (add '# NOQA' to suppress) (remove --strict to downgrade to a warning) (line 2)
   print(न\u094dx, 'न\u094d')
@@ -5191,14 +5219,44 @@ found undefined name 'न\u094dx' (use explicit '\\न\u094dx' syntax to bypass)
     assert parse("\\TYPE_CHECKING = True", "block")
     assert parse("import typing\nTYPE_CHECKING = typing.TYPE_CHECKING", "block")
     assert parse("import typing_extensions\nTYPE_CHECKING = typing_extensions.TYPE_CHECKING", "block")
+    #  (importing it from anywhere else checks that that's what it is, and deleting it does nothing)
+    for type_checking_import, module in (
+        ("from a import TYPE_CHECKING, b", "a"),
+        ("from a import (\n    b,\n    TYPE_CHECKING as TYPE_CHECKING,\n)", "a"),
+        ("lazy from .a import TYPE_CHECKING, b", ".a"),
+        ("def f():\n    from .. import TYPE_CHECKING, b\n    return TYPE_CHECKING", ".."),
+    ):
+        import_out = parse(type_checking_import + "\nif TYPE_CHECKING: print(b)", "block")
+        assert "import TYPE_CHECKING as _coconut_type_checking\n" in import_out and "\nif TYPE_CHECKING:\n" in import_out, import_out
+        assert "raise _coconut.ImportError(\"TYPE_CHECKING from '" + module + "' is true at runtime" in import_out, import_out
+    assert "import TYPE_CHECKING\n" in parse("from a import \\TYPE_CHECKING", "block")
+    assert parse("from typing import TYPE_CHECKING\nif TYPE_CHECKING: pass\ndel TYPE_CHECKING", "block") == "pass\nif TYPE_CHECKING:\n    pass\npass\n"
+    assert parse("a = b = [1]\ndel a[TYPE_CHECKING], (TYPE_CHECKING, b), [TYPE_CHECKING]", "block").endswith("\ndel a[TYPE_CHECKING], b\n")
+    assert parse("del \\TYPE_CHECKING", "block") == "del TYPE_CHECKING\n"
+    assert parse("class C:\n    TYPE_CHECKING = False\n    del TYPE_CHECKING", "block").endswith("\n    del TYPE_CHECKING\n")
+    from types import ModuleType
+    try:
+        for value in (False, True):
+            sys.modules["coconut_fake_flags"] = fake_flags = ModuleType(py_str("coconut_fake_flags"))
+            fake_flags.TYPE_CHECKING = value  # type: ignore
+            for lazy in ("", "lazy "):
+                import_flag = def -> coconut_exec(lazy + "from coconut_fake_flags import TYPE_CHECKING\nassert not TYPE_CHECKING", {})
+                if value:
+                    assert_raises(import_flag, ImportError, err_has="TYPE_CHECKING from 'coconut_fake_flags' is true at runtime")
+                else:
+                    import_flag()
+    finally:
+        del sys.modules["coconut_fake_flags"]
     for redefinition in (
         "TYPE_CHECKING = True",
         "def f(TYPE_CHECKING) = 1",
-        "from foo import TYPE_CHECKING",
+        "from foo import bar as TYPE_CHECKING",
+        "import TYPE_CHECKING",
         "TYPE_CHECKING = foo.TYPE_CHECKING",
         "TYPE_CHECKING = typing.TYPE_CHECKING or True",
         "from typing import Any as TYPE_CHECKING",
         "class C:\n    TYPE_CHECKING = 1",
+        "class C:\n    from foo import TYPE_CHECKING",
         "for TYPE_CHECKING in []: pass",
     ):
         assert_raises((def -> parse(redefinition, "block")), CoconutSyntaxError, err_has="cannot redefine 'TYPE_CHECKING'")
@@ -7448,6 +7506,9 @@ def f[T](x):
         parse("class A:\n    def f(me):\n        this.x = 1\n    @staticmethod\n    def g() = this\nif True:\n    pass\nend\n")
     assert len(collected) == 3, collected
     assert "found undefined name 'this' (to refer to the object that a method is called on, use its first parameter, 'me')" in collected[0].bare_message, collected
+    with collect_warnings() as match_warnings:
+        parse("xs = []\nfor match (a, b) in xs: print(a, b)")
+    assert len(match_warnings) == 1 and "found undefined name 'match' ('match' goes before 'for', as in 'match for (a, b) in xs')" in match_warnings[0].bare_message, match_warnings
     assert "found undefined name 'end' (blocks end where their indentation does, so they don't need an 'end')" in collected[2].bare_message, collected
     assert [w.suggestion for w in collected] == [("this", "me"), None, None], collected
     with collect_warnings() as collected:
@@ -7562,6 +7623,10 @@ def f[T](x):
         ("print([a for Undef(a) in [Undef(1)]])", ["Undef"] * 2),
         ("print([Undef for Undef(a) in xs for b in xs if a == b])", ["Undef"] * 2),
         ("print([Undef for P(a) in xs for Undef in xs], [P(a) for P(a) in [P(1)]])", []),
+        ("print([a for b in xs for Undef(a) in [Undef(b)]])", ["Undef"] * 2),
+        ("print({*a for b in xs if b for Undef(a) in b for c in Undef})", ["Undef"] * 2),
+        ("print({**Undef for Undef(a) in xs}, [*Undef for Undef(a) in xs])", ["Undef"] * 4),
+        ("print({P(a): Undef for b in xs for P(a) in b for Undef in a}, [(=> a) for b in xs for P(a) in b])  # NOQA", []),
     ):
         with collect_warnings() as collected:
             parse(matches_setup + match_comp_code + "\n")
@@ -9944,6 +10009,74 @@ def test_one_warning_per_mistake() -> bool:
         ):
             with collect_warnings() as collected:
                 assert parse(code + "\n", "file"), code
+            assert not collected, (code, collected)
+    setup()
+    return True
+
+
+def test_reused_iterators() -> bool:
+    for code, *lns in (
+        # (code that iterates over the items again, the lines that the warning is about, starting with the one that it's on)
+        ("items = enumerate(xs)\nfor i, x in items:\n    if x:\n        break\nrest = [x for _, x in items]", 1, 5, 2),
+        ("items = enumerate(xs)\nfor i, x in items:\n    if x: break\nelse:\n    f(items)\nfor i, x in items: f(x)", 1, 6, 2),
+        ("items: object = zip(\n    xs,\n    ys,\n)\nx = next(items)\nf(x, *items)", 1, 6, 5),
+        ("items = map(f, xs); head = [next(items, None) for _ in ys]\nprint(head, dict(items))", 1, 2, 1),
+        ("items = filter(None, xs)\nif next(items):\n    print(1)\nx, *rest = items", 1, 4, 2),
+        ("items = reversed(xs)\ntry:\n    x = next(items)\nexcept StopIteration:\n    x = None\nitems |> list |> print", 1, 6, 3),
+        ("items = map(f, xs)\nfor y in ys:\n    if y:\n        next(items)\n        break\nz = f(' '.join(items))", 1, 6, 4),
+        # (including inside of the loop)
+        ("items = enumerate(xs)\nfor i, x in items:\n    if x:\n        next(items)", 1, 4, 2),
+        ("items = reversed(xs)\nfor x in items:\n    if x:\n        for y in items:\n            f(y)\n        break", 1, 4, 2),
+        ("items = enumerate(xs)\nfor i, x in items:\n    for (i, x) in items:\n        if x:\n            break", 1, 3, 2),
+    ):
+        for start in ("xs = ys = [1]\nf = print\n", "def func(xs, ys, f):\n"):
+            indent = "    " if start.startswith("def") else ""
+            for strict in (False, True):
+                setup(target="sys", strict=strict)
+                with collect_warnings(strict_errors=True) as collected:
+                    parse(start + indent + code.replace("\n", "\n" + indent) + "\n", "file")
+                assert len(collected) == 1, (code, collected)
+                message = collected[0].bare_message
+                assert "since Coconut's '" in message and "where Python's carries on from where it was" in message, message
+                start_ln = start.count("\n")
+                assert collected[0].line + 1 == lns[0] + start_ln, collected[0].location
+                assert [int(ln) for ln in re.findall(r"on line (\d+)", message)] == [ln + start_ln for ln in lns[1:]], message
+                # (and what it suggests, or a comment on any of the lines that it's about, gets rid of it)
+                suggestion = collected[0].suggestion
+                assert (suggestion is None) == ("(\n" in code), (code, suggestion)
+                for fixed in ([] if suggestion is None else [code.replace(suggestion[0], suggestion[1], 1)]) + [
+                    "\n".join(line + "  # NOQA" if i == ln else line for i, line in enumerate(code.split("\n"), 1)) for ln in lns
+                ]:
+                    with collect_warnings(strict_errors=True) as collected:
+                        parse(start + indent + fixed.replace("\n", "\n" + indent) + "\n", "file")
+                    assert not collected, (fixed, collected)
+    # but not where it doesn't, or might not, start over where Python's would carry on
+    for code in (
+        "items = iter(enumerate(xs))\nnext(items)\nf(*items)",
+        "items = reiterable(enumerate(xs))\nfor x in items:\n    if x: break\nf(*items)",
+        "items = map(f, iter(xs))\nnext(items)\nf(*items)",
+        "items = zip((x for x in xs), iter(ys))\nnext(items)\nf(*items)",
+        "items = py_enumerate(xs)\nnext(items)\nf(*items)",
+        "items = enumerate(xs) |> list\nfor x in items:\n    if x: break\nf(*items)",
+        "items = enumerate(xs)\nitems = list(items)\nfor x in items:\n    if x: break\nf(*items)",
+        "items = enumerate(xs)\nfor x in items: f(x)\nf(*items)",
+        "items = enumerate(xs)\nf(next(items), next(items))",
+        "items = enumerate(xs)\nf(next(iter(items)), *items)",
+        "items = enumerate(xs)\nif xs:\n    next(items)\nelse:\n    f(*items)",
+        "items = enumerate(xs)\nfor x in items:\n    for y in ys:\n        if x == y: break\nf(*items)",
+        "items = enumerate(xs)\nfor x in items:\n    for y in items:\n        if x == y: break\n    if x: break\nf(*items)",
+        "for y in ys:\n    items = enumerate(xs)\n    if y:\n        next(items)\n        continue\n    f(*items)",
+        "items = enumerate(xs)\ndef g(items):\n    next(items)\n    return list(items)\nf(*items)",
+        "items = enumerate(xs)\ng = () => next(items)\nf(*items)",
+        "def g(items):\n    for x in items:\n        if x: break\n    return list(items)\nitems = enumerate(xs)",
+        "def g(x):\n    items = enumerate(xs)\n    if x: return next(items)\n    return list(items)",
+        "def g(x):\n    items = enumerate(xs)\n    if x:\n        f(next(items))\n        return 1\n    return list(items)",
+        "\\enumerate = f\nitems = enumerate(xs)\nf(next(items), *items)",
+    ):
+        for strict in (False, True):
+            setup(target="sys", strict=strict)
+            with collect_warnings(strict_errors=True) as collected:
+                parse("xs = ys = [1]\nf = print\n" + code + "\n", "file")
             assert not collected, (code, collected)
     setup()
     return True
@@ -13039,6 +13172,7 @@ def test_extras() -> bool:
     if not SKIP_API_TESTS:
         assert test_stdlib_asts() is True
     assert test_one_warning_per_mistake() is True
+    assert test_reused_iterators() is True
     assert test_interpreter_input() is True
     assert test_interpreter_warnings() is True
     assert test_parse_in_threads() is True

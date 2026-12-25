@@ -3131,7 +3131,21 @@ else:
             varname = "..."
         shown_checks = [self.comp.compiled_as_written(instcheck) for instcheck in isinstance_checks]
         isinstance_checks_str = varname + " is " + " is ".join(shown_checks)
-        cls_syntax = " and ".join(instcheck + "(" + varname + ")" for instcheck in shown_checks)
+        # (class patterns only check isinstance and give what they matched for types that match themselves, while 'class A()'
+        #  only checks isinstance whether or not A is a data type)
+        if shown_checks[0] in self_match_types:
+            cls_syntax = shown_checks[0] + "(" + varname + ")"
+        elif varname == "_":
+            cls_syntax = "class " + shown_checks[0] + "()"
+        else:
+            cls_syntax = "class " + shown_checks[0] + "()" + (" and ..." if varname == "..." else " as " + varname)
+        if len(shown_checks) > 1:
+            cls_syntax = " and ".join([cls_syntax if " as " not in cls_syntax else "(" + cls_syntax + ")"] + [
+                instcheck + "()" if instcheck in self_match_types else "class " + instcheck + "()"
+                for instcheck in shown_checks[1:]
+            ])
+        # (only a name can be the class of a class pattern)
+        can_be_cls_pattern = all(re.match(r"[^\W\d][\w.]*\Z", instcheck, re.U) for instcheck in shown_checks)
         explicit_syntax = " and ".join(varname + " `isinstance` " + instcheck for instcheck in shown_checks)
         # point at the pattern itself, and suggest replacing it, if it can be found
         loc = self.loc
@@ -3143,11 +3157,12 @@ else:
             if pattern_match is not None:
                 loc, endpoint = pattern_match.start(), pattern_match.end()
                 if len(isinstance_checks) == 1 and shown_checks[0] == isinstance_checks[0]:
-                    # (class patterns only check isinstance for types that match themselves)
                     suggestion = (pattern_match.group(0), cls_syntax if isinstance_checks[0] in self_match_types else explicit_syntax)
         self.comp.strict_err_or_warn(
             "found deprecated isinstance-checking '" + isinstance_checks_str + "' pattern;"
-            " rewrite to use class patterns (try '" + cls_syntax + "') or explicit isinstance-checking ('" + explicit_syntax + "' should always work)",
+            " rewrite to use "
+            + ("class patterns (try '" + cls_syntax + "') or " if can_be_cls_pattern else "")
+            + "explicit isinstance-checking ('" + explicit_syntax + "' should always work)",
             self.original,
             loc,
             endpoint=endpoint,

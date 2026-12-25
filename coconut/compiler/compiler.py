@@ -262,6 +262,7 @@ from coconut.compiler.grammar import (
 from coconut.compiler.parse_errors import (
     char_message,
     diagnose_parse_error,
+    match_after_for_message,
     matches_section_re,
     lambda_blocks,
     unclosed_bracket,
@@ -1650,8 +1651,8 @@ class Compiler(Grammar, CompilerSettings):
             include_in_packrat_context=True,
             packrat_nesting_group="expr_setnames",
         )
-        # (first_comp_for_manage doesn't change what can be parsed)
-        cls.first_comp_for <<= manage(cls.comp_for, cls.method("first_comp_for_manage"), include_in_packrat_context=False, greedy=False)
+        # (comp_for_manage doesn't change what can be parsed)
+        cls.comp_for <<= manage(cls.comp_for_ref, cls.method("comp_for_manage"), include_in_packrat_context=False, greedy=False)
         cls.normal_comp_expr <<= handle_and_manage(
             cls.normal_comp_expr_ref,
             cls.method("normal_comp_expr_handle"),
@@ -1925,6 +1926,7 @@ class Compiler(Grammar, CompilerSettings):
 
         # these handlers just do strict/target checking
         cls.u_string <<= attach(cls.u_string_ref, cls.method("u_string_check"))
+        cls.del_stmt <<= attach(cls.del_stmt_ref, cls.method("del_stmt_handle"))
         cls.global_stmt <<= attach(cls.global_stmt_ref, cls.method("global_check"))
         cls.nonlocal_stmt <<= attach(cls.nonlocal_stmt_ref, cls.method("nonlocal_check"))
         cls.keyword_lambdef <<= attach(cls.keyword_lambdef_ref, cls.method("lambdef_check"))
@@ -3757,6 +3759,7 @@ class Compiler(Grammar, CompilerSettings):
         """Run post-parsing checks to raise any necessary errors/warnings."""
         self.check_other_language_operators(original)
         self.check_annotation_typing_forms(original)
+        self.check_reused_iterators(original)
         for index_original, index_loc, indexed in self.possible_sequence_types:
             self.check_sequence_type(index_original, index_loc, indexed, done_parsing=True)
         self.possible_sequence_types = []
@@ -11434,7 +11437,7 @@ def __new__({new_cls}, {all_args}){new_sig_end}
                     ("__repr__", '''
 def __repr__(self):
     _coconut_fields = _coconut_tuple_getitem(self, _coconut_all_fields)
-    return "{name}({repr_format})" % ({repr_fields},)
+    return self.__class__.__name__ + "({repr_format})" % ({repr_fields},)
                     '''),
                     ("_make", '''
 @_coconut.classmethod
@@ -11456,7 +11459,6 @@ def _replace(_self, **kwds):
     return result
                     '''),
                 ).format(
-                    name=name,
                     # (the body can define its own _asdict, so the fields are read directly)
                     repr_format=", ".join(arg + "=%r" for arg in base_args + ["*" + starred_arg]),
                     repr_fields=", ".join(["_coconut_fields[" + str(i) + "]" for i in range(len(base_args))] + ["_coconut_fields[" + str(len(base_args)) + ":]"]),
@@ -11487,7 +11489,7 @@ def __new__({new_cls}, {all_args}){new_sig_end}
                     starred_arg,
                     ("__repr__", '''
 def __repr__(self):
-    return "{name}(*{arg}=%r)" % ({self_items},)
+    return self.__class__.__name__ + "(*{arg}=%r)" % ({self_items},)
                     '''),
                     ("_make", '''
 @_coconut.classmethod
@@ -11506,7 +11508,6 @@ def _replace(_self, **kwds):
     return result
                     '''),
                 ).format(
-                    name=name,
                     arg=starred_arg,
                     kwd_only=("*, " if self.target.startswith("3") else ""),
                     self_items="_coconut_tuple_getitem(self, _coconut_all_fields)",
@@ -13380,6 +13381,15 @@ else:
         #  where compiled code from before the import already uses it (which is only fine in a class body)
         if imp_from in ("typing", "typing_extensions") and not in_class_body:
             imports = [imp for imp in imports if not imp[0] == imp[-1] == "TYPE_CHECKING"]
+        # (so importing it from anywhere else (see name_handle) only checks that it's what it already is)
+        type_checking_check = None
+        if "_coconut_type_checking" in imported_names:
+            imported_names = ["TYPE_CHECKING" if name == "_coconut_type_checking" else name for name in imported_names]
+            imports = [["TYPE_CHECKING", "_coconut_type_checking"] if imp[-1] == "_coconut_type_checking" else imp for imp in imports]
+            type_checking_check = "if {value}: raise _coconut.ImportError({msg})".format(
+                value=lazy_get_func + "(_coconut_type_checking)" if lazy == "emulated" else "_coconut_type_checking",
+                msg=self.wrap_str_of("TYPE_CHECKING from '" + imp_from + "' is true at runtime, where Coconut's compiled code relies on it being False"),
+            )
         new_names = get_imported_names(imports)[0]
         for imp_name in imported_names:
             self.name_info[imp_name]["imported"].add(loc)
@@ -13419,6 +13429,8 @@ else:
         # (elsewhere, this is an error on Python 3)
         if star_import and imp_from not in star_importable_modules and self.at_module_level(original, loc):
             import_code = self.star_import_code(loc, imp_from, import_code)
+        if type_checking_check is not None:
+            import_code = self.mark_lines_with_ln(import_code + "\n" + type_checking_check, lineno(loc, original))
         submodules_code = self.renamed_submodules_code(loc, imports) if imp_from is None else None
         if submodules_code is not None:
             import_code = self.mark_lines_with_ln(import_code + "\n" + submodules_code, lineno(loc, original))
@@ -20507,8 +20519,8 @@ else:
                 expr_setnames_context["outside"] -= 1
 
     @contextmanager
-    def first_comp_for_manage(self, original, loc, item):
-        """Manage the first for clause of a comprehension, which, if it turns out to be a pattern-matching one instead, doesn't
+    def comp_for_manage(self, original, loc, item):
+        """Manage a normal for clause of a comprehension, which, if it turns out to be a pattern-matching one instead, doesn't
         assign the names that parsing it as a normal one found (e.g. the 'Pair' in 'for Pair(a, b) in pairs')."""
         new_names = self.current_parsing_context("expr_setnames")["new_names"]
         old_names = new_names.copy()
@@ -21068,14 +21080,14 @@ else:
         )
 
         # compiled code checks the bare TYPE_CHECKING (since that's all that type checkers like pyright recognize,
-        #  besides typing.TYPE_CHECKING), so it has to stay False at runtime, which importing it from typing,
-        #  setting it to typing.TYPE_CHECKING, or setting it to False (as in the usual fallback for when typing
-        #  isn't available) keep it
-        keeps_type_checking_false = assign and not escaped and name == "TYPE_CHECKING" and self.keeps_type_checking_false(original, loc)
+        #  besides typing.TYPE_CHECKING), so it has to stay False at runtime, which importing it (which import_handle
+        #  makes sure of), setting it to typing.TYPE_CHECKING, setting it to False (as in the usual fallback for when
+        #  typing isn't available), or deleting it (which del_stmt_handle leaves out) keep it
+        keeps_type_checking_false = assign and not escaped and name == "TYPE_CHECKING" and self.keeps_type_checking_false(original, loc, is_class_attr)
         if assign and not escaped and name == "TYPE_CHECKING" and not keeps_type_checking_false:
             return local_raise_or_wrap_error(
                 CoconutSyntaxError,
-                "cannot redefine 'TYPE_CHECKING', since Coconut's compiled code relies on it being False at runtime (importing it from typing or setting it to typing.TYPE_CHECKING or False is fine; use explicit '\\TYPE_CHECKING' syntax if you're sure)",
+                "cannot redefine 'TYPE_CHECKING', since Coconut's compiled code relies on it being False at runtime (importing it or setting it to typing.TYPE_CHECKING or False is fine; use explicit '\\TYPE_CHECKING' syntax if you're sure)",
                 original,
                 loc,
                 endpoint=loc + len(name) if original.startswith(name, loc) else None,
@@ -21271,9 +21283,9 @@ else:
             and self.current_parsing_context("typedef") is None
         ):
             return lazy_get_func + "(" + name + ")"
-        # (since TYPE_CHECKING is already defined, setting it to what it already is only has to do anything in a class
-        #  body; see import_handle for why it can't be done elsewhere)
-        elif keeps_type_checking_false and not is_class_attr and self.type_checking_false_regex.match(original, loc):
+        # (since TYPE_CHECKING is already defined, setting it to what it already is, or deleting it, only has to do anything
+        #  in a class body; see import_handle for why it can't be done elsewhere)
+        elif keeps_type_checking_false and not is_class_attr and self.type_checking_import_module(original, loc) not in ("typing", "typing_extensions"):
             return "_coconut_type_checking"
         else:
             return name
@@ -21292,30 +21304,36 @@ else:
         """Determine whether the name at loc is what an except clause calls the exception."""
         return self.except_name_prefix_regex.match(original[original.rfind("\n", 0, loc) + 1:loc]) is not None
 
-    def in_separate_blocks(self, original, first_loc, second_loc):
-        """Determine whether first_loc and the later second_loc can't both run in the same scope:
-        either they're in different branches of the same if/elif/else, try/except, or match/case
-        statement, or first_loc is in the body of a function or class that second_loc isn't in."""
-        # find each line's indentation depth (using the indentation markers, which don't
-        #  appear inside of brackets) and content up to second_loc's line
-        lines = []
-        first_ln = second_ln = None
+    def lines_with_depths(self, original):
+        """Yield (where it starts, where it ends, its indentation depth, its code without its indentation) for each line, using the
+        indentation markers, which don't appear inside of brackets, for its depth."""
         depth = 0
         line_start = 0
-        while second_ln is None and line_start <= len(original):
+        while line_start <= len(original):
             line_end = original.find("\n", line_start)
             if line_end == -1:
                 line_end = len(original)
             line = original[line_start:line_end]
             content = line.lstrip(" \t" + openindent + closeindent)
             indent = line[:len(line) - len(content)]
+            yield line_start, line_end, depth + indent.count(openindent) - indent.count(closeindent), content
+            depth += line.count(openindent) - line.count(closeindent)
+            line_start = line_end + 1
+
+    def in_separate_blocks(self, original, first_loc, second_loc):
+        """Determine whether first_loc and the later second_loc can't both run in the same scope:
+        either they're in different branches of the same if/elif/else, try/except, or match/case
+        statement, or first_loc is in the body of a function or class that second_loc isn't in."""
+        lines = []
+        first_ln = second_ln = None
+        for line_start, line_end, line_depth, content in self.lines_with_depths(original):
             if line_start <= first_loc <= line_end:
                 first_ln = len(lines)
             if line_start <= second_loc <= line_end:
                 second_ln = len(lines)
-            lines.append((depth + indent.count(openindent) - indent.count(closeindent), content))
-            depth += line.count(openindent) - line.count(closeindent)
-            line_start = line_end + 1
+            lines.append((line_depth, content))
+            if second_ln is not None:
+                break
         if first_ln is None or second_ln is None or first_ln >= second_ln:
             return False
 
@@ -21357,8 +21375,260 @@ else:
             header_ln = enclosing_header(header_ln)
         return False
 
-    def keeps_type_checking_false(self, original, loc):
-        """Determine whether the assignment to TYPE_CHECKING at loc is an import of it from typing or setting it to typing.TYPE_CHECKING or False."""
+    # an assignment of a call of one of the built-ins that can be iterated over again in Coconut, but not in Python, to a name
+    reiterable_assign_regex = lazy_compile_regex(
+        r"(?:^[ \t" + openindent + closeindent + r"]*|[;:][ \t]*)((?!(?:else|try|finally)\b)[^\W\d]\w*)[ \t]*(?::[^=\n:]*)?="
+        + r"[ \t]*((map|zip|filter|reversed|enumerate)[ \t]*\()",
+        re.U | re.M,
+    )
+    # what comes before or after an iterable where everything in it gets iterated over, other than in a for clause, as in
+    #  'list(xs)', '[*xs]', 'yield from xs', 'x, *rest = xs', and 'xs |> list'
+    iterating_func_pattern = r"(list|tuple|set|frozenset|dict|sum|any|all|min|max|sorted|enumerate)"
+    iterating_before_regex = lazy_compile_regex(
+        r"(?:(?<![\w.])" + iterating_func_pattern + r"\s*\(\s*|\.\s*(?:join|extend)\s*\(\s*|(?:[(\[{,=]|\breturn\b)\s*\*\s*|\byield\s+from\s+)\Z",
+        re.U,
+    )
+    unpacking_before_regex = lazy_compile_regex(r"[\w\s.,*()\[\]]*,[\w\s.,*()\[\]]*=\s*\Z", re.U)
+    iterating_pipe_regex = lazy_compile_regex(r"\s*\|>\s*" + iterating_func_pattern + r"(?!\s*[\w.$(\[])", re.U)
+    whole_arg_regex = lazy_compile_regex(r"\s*(?:[,)\]}]|\Z)")
+    before_next_arg_regex = lazy_compile_regex(r"(?<![\w.])next\s*\(\s*\Z", re.U)
+    for_clause_regex = lazy_compile_regex(r"\bfor\b(?:(?!\bin\b).)*\bin\s+\Z", re.S)
+    for_header_regex = lazy_compile_regex(r"(?:match\s+)?for\b")
+    loop_header_regex = lazy_compile_regex(r"(?:(?:async|match)\s+)*(?:for|while)\b")
+    leaves_block_regex = lazy_compile_regex(r"(return|raise|break|continue)\b")
+    leaves_one_line_block_regex = lazy_compile_regex(r":\s*(return|raise|break|continue)\b")
+    break_regex = lazy_compile_regex(r"(?:^|[:;]\s*)break\b")
+    iterator_arg_regex = lazy_compile_regex(r"\s*(?:(?:iter|open)\s*\(.*\)|\(.*\bfor\b.*\))\s*\Z", re.S)
+
+    def check_reused_iterators(self, original):
+        """Warn when a name that's only assigned a call of Coconut's version of one of Python's iterator built-ins, as in
+        'items = enumerate(xs)', is partly iterated over, with 'next' or a for loop that has a 'break' in it, and then iterated over
+        again in the same function, which starts from the first item, but carries on from where it was in Python."""
+        lines = None
+        for assign_match in self.reiterable_assign_regex.finditer(original):
+            name, builtin, call_loc, args_loc = assign_match.group(1), assign_match.group(3), assign_match.start(2), assign_match.end(2)
+            info = self.name_info.get(name)
+            if (
+                info is None
+                or name in all_keywords
+                or name in self.global_names
+                or name in self.passthrough_names
+                or self.shadowing_star_import_locs
+                or self.is_shadowed_builtin(builtin)
+                # (most of them are only used once)
+                or sum(1 for _ in find_name(name, original, args_loc, or_attr=False)) < 2
+                or compile_regex(r"\bnonlocal\b[^\n;]*(?<!\w)" + re.escape(name) + r"(?!\w)", re.U).search(original)
+            ):
+                continue
+            # the call has to be all that's assigned
+            line_end = line_bounds(original, call_loc)[1]
+            call_end = closing_bracket(original, args_loc, line_end)
+            if call_end is None or not re.match(r"[ \t" + openindent + closeindent + r"]*(?:;|\Z)", strip_comment(original[call_end + 1:line_end])):
+                continue
+            # these carry on from where they were if what they were given does, other than enumerate, which starts counting again
+            if builtin != "enumerate":
+                iterables = split_top_level(original[args_loc:call_end], ",")[0 if builtin in ("zip", "reversed") else 1:]
+                if iterables and all(self.iterator_arg_regex.match(arg) for arg in iterables if arg.strip()):
+                    continue
+
+            if lines is None:
+                lines = [line for line in self.lines_with_depths(original) if line[3] and not line[3].startswith("#")]
+            assign_ln = next(ln for ln, (line_start, line_end, _, _) in enumerate(lines) if line_start <= call_loc <= line_end)
+            scope_lns = self.lines_in_scope_of(lines, assign_ln)
+            # (names are also recorded as assigned where the parser tried them as, e.g., lambda parameters, but those are places
+            #  they're referenced, unlike real assignments)
+            assigned_locs = info["assigned"] - info["referenced"]
+            if sum(1 for loc in assigned_locs if any(lines[ln][0] <= loc <= lines[ln][1] for ln in scope_lns)) != 1:
+                continue
+
+            uses = []
+            for ln in scope_lns:
+                line_start, line_end, _, content = lines[ln]
+                for loc in find_name(name, original, max(line_start, call_end), line_end, or_attr=False):
+                    uses.append((loc, ln, self.kind_of_iteration(original[line_end - len(content):line_end], loc - line_end + len(content), name)))
+            self.check_iterator_uses(original, lines, uses, name, builtin, call_loc, call_end + 1)
+
+    def header_ln_of(self, lines, ln):
+        """Get which of the given lines of code (see lines_with_depths) is the header of the block that the one with the given index is
+        in, or None."""
+        return next((i for i in range(ln - 1, -1, -1) if lines[i][2] < lines[ln][2]), None)
+
+    def block_end_ln(self, lines, ln, depth):
+        """Get the index of the first of the given lines of code (see lines_with_depths) after the one with the given index that isn't
+        indented as much as the given depth."""
+        return next((i for i in range(ln + 1, len(lines)) if lines[i][2] < depth), len(lines))
+
+    def lines_in_scope_of(self, lines, ln):
+        """Get the indices of those of the given lines of code (see lines_with_depths) that are in the same function or class body, or
+        in the module, as the one with the given index, other than those in functions and classes defined in it."""
+        header_ln = ln
+        while header_ln is not None and not self.scope_header_regex.match(lines[header_ln][3]):
+            header_ln = self.header_ln_of(lines, header_ln)
+        # (not for functions whose bodies are on the same line)
+        if header_ln == ln:
+            return []
+        i, end = (0, len(lines)) if header_ln is None else (header_ln + 1, self.block_end_ln(lines, header_ln, lines[header_ln][2] + 1))
+        scope_lns = []
+        while i < end:
+            if self.scope_header_regex.match(lines[i][3]):
+                i = self.block_end_ln(lines, i, lines[i][2] + 1)
+            else:
+                scope_lns.append(i)
+                i += 1
+        return scope_lns
+
+    def kind_of_iteration(self, line, index, name):
+        """Get how what's at the given index in the given line of code, which is the given name, is iterated over there: "next" for
+        being passed to it, "loop" for being what a for loop loops over, "all" for something else that iterates over everything in it
+        (or that could), or None if that's not known."""
+        before, after = line[:index], line[index + len(name):]
+        if in_lambda(before, len(before)) or re.search(r"(?:=>|->)", before):
+            return None
+        if self.before_next_arg_regex.search(before):
+            return "next" if self.whole_arg_regex.match(after) and not self.is_shadowed_builtin("next") else None
+        if self.for_clause_regex.search(before):
+            if not re.match(r"\s*[.(\[$]", after):
+                return "loop" if self.for_header_regex.match(before) and re.match(r"\s*:", after) and not paren_change(before) else "all"
+            return None
+        pipe_match = self.iterating_pipe_regex.match(after)
+        if pipe_match:
+            return None if self.is_shadowed_builtin(pipe_match.group(1)) else "all"
+        if not self.whole_arg_regex.match(after):
+            return None
+        before_match = self.iterating_before_regex.search(before)
+        if before_match:
+            return None if before_match.group(1) and self.is_shadowed_builtin(before_match.group(1)) else "all"
+        return "all" if self.unpacking_before_regex.match(before) and not after.strip() else None
+
+    def has_break(self, lines, loop_ln):
+        """Whether there's a break statement for the loop whose header is the one with the given index of the given lines of code (see
+        lines_with_depths)."""
+        if self.leaves_one_line_block_regex.search(lines[loop_ln][3]):
+            return True
+        i, end = loop_ln + 1, self.block_end_ln(lines, loop_ln, lines[loop_ln][2] + 1)
+        while i < end:
+            content = lines[i][3]
+            if self.loop_header_regex.match(content) or self.scope_header_regex.match(content):
+                i = self.block_end_ln(lines, i, lines[i][2] + 1)
+            elif self.break_regex.search(content):
+                return True
+            else:
+                i += 1
+        return False
+
+    def loop_ln_of(self, lines, ln):
+        """Get which of the given lines of code (see lines_with_depths) is the header of the innermost loop that the one with the given
+        index is in, or None."""
+        ln = self.header_ln_of(lines, ln)
+        while ln is not None and not self.loop_header_regex.match(lines[ln][3]):
+            ln = self.header_ln_of(lines, ln)
+        return ln
+
+    def leaves_block(self, lines, ln):
+        """Get which of "return", "raise", "break", and "continue" the block that the one with the given index of the given lines of
+        code (see lines_with_depths) is in ends in, or None."""
+        depth = lines[ln][2]
+        last_ln = [i for i in range(ln, self.block_end_ln(lines, ln, depth)) if lines[i][2] == depth][-1]
+        leaves_match = self.leaves_block_regex.match(lines[last_ln][3])
+        return leaves_match and leaves_match.group(1)
+
+    def is_never_reached_after(self, lines, first_ln, first_col, second_ln):
+        """Whether what's at the given column of the first of the given lines of code (see lines_with_depths) is in a block that always
+        leaves the function, or goes on to the next iteration of a loop, before getting to the second one, which comes after it."""
+        ln = first_ln
+        leaves_match = self.leaves_one_line_block_regex.search(lines[ln][3][:first_col])
+        leaves = leaves_match and leaves_match.group(1)
+        while ln is not None:
+            if leaves is None:
+                if second_ln < self.block_end_ln(lines, ln, lines[ln][2]):
+                    return False
+                leaves = self.leaves_block(lines, ln)
+            if leaves in ("return", "raise"):
+                return True
+            ln = self.header_ln_of(lines, ln) if leaves is None else self.loop_ln_of(lines, ln)
+            if leaves is not None and ln is not None and second_ln < self.block_end_ln(lines, ln, lines[ln][2] + 1):
+                return True
+            leaves = None
+        return False
+
+    def is_followed_by_break(self, lines, ln, loop_ln):
+        """Whether the first given one of the given lines of code (see lines_with_depths) is in a block that always ends in a break
+        out of the loop with the second given one as its header, which it's in the body of."""
+        while ln != loop_ln:
+            if self.leaves_block(lines, ln) == "break" and self.loop_ln_of(lines, ln) == loop_ln:
+                return True
+            ln = self.header_ln_of(lines, ln)
+        return False
+
+    def loop_target_of(self, lines, loop_ln):
+        """Get the target of the for loop with the given one of the given lines of code (see lines_with_depths) as its header."""
+        return re.sub(r"[\s()]", "", re.split(r"\bin\b", lines[loop_ln][3], maxsplit=1)[0])
+
+    def check_iterator_uses(self, original, lines, uses, name, builtin, call_loc, call_endpoint):
+        """Give the warning of check_reused_iterators for the given uses (where it is, which of lines it's on, its kind_of_iteration) of
+        the given name, whose only value is the call of the given built-in from call_loc to call_endpoint."""
+        for i, (first_loc, first_ln, first_kind) in enumerate(uses):
+            if first_kind == "loop":
+                loop_end = self.block_end_ln(lines, first_ln, lines[first_ln][2] + 1)
+                has_break = self.has_break(lines, first_ln)
+            elif first_kind != "next":
+                continue
+            for later_loc, later_ln, later_kind in uses[i + 1:]:
+                if first_kind == "loop":
+                    if later_kind is None:
+                        continue
+                    elif later_ln < loop_end and later_kind == "next":
+                        what = "'next' on line {later_ln} doesn't take the next item of the for loop over '{name}' on line {first_ln}"
+                    elif later_ln < loop_end:
+                        # (otherwise this could be meant to start over for every item, as in 'for x in xs:' / 'for y in xs:')
+                        if not (
+                            later_kind == "loop" and self.loop_target_of(lines, later_ln) == self.loop_target_of(lines, first_ln)
+                            or self.is_followed_by_break(lines, later_ln, first_ln)
+                        ):
+                            return
+                        what = "'{name}' starts from its first item again on line {later_ln}, inside of the for loop over it on line {first_ln}"
+                    elif not has_break:
+                        continue
+                    else:
+                        what = "'{name}' starts from its first item again on line {later_ln}, after the for loop over it on line {first_ln}, which has a 'break'"
+                elif later_kind in ("next", None):
+                    continue
+                else:
+                    what = "'{name}' starts from its first item again on line {later_ln}, after 'next' takes an item from it on line {first_ln}"
+                if (
+                    first_ln != later_ln and self.is_never_reached_after(lines, first_ln, first_loc - (lines[first_ln][1] - len(lines[first_ln][3])), later_ln)
+                    or self.in_separate_blocks(original, first_loc, later_loc)
+                    or self.has_noqa_comment(original, first_loc)
+                    or self.has_noqa_comment(original, later_loc)
+                ):
+                    continue
+                call = self.reformat(original[call_loc:call_endpoint], ignore_errors=True)
+                self.strict_err_or_warn(
+                    (
+                        what + ", since Coconut's '{builtin}' can be iterated over again, where Python's carries on from where it was (use"
+                        + " 'iter({builtin}(...))' to carry on from where it was, or '{again}' to start over)"
+                    ).format(
+                        name=name,
+                        builtin=builtin,
+                        first_ln=self.adjust(lineno(first_loc, original)),
+                        later_ln=self.adjust(lineno(later_loc, original)),
+                        # (next needs an iterator, which what reiterable gives isn't)
+                        again="next(iter(" + name + "))" if "next" in (first_kind, later_kind) else "reiterable(" + builtin + "(...))",
+                    ),
+                    original,
+                    call_loc,
+                    noqa_able=True,
+                    endpoint=call_endpoint,
+                    # (only for code that's on one line, since the code between lines in brackets isn't kept as it was)
+                    suggestion=(call, "iter(" + call + ")") if "\n" not in call and non_syntactic_newline not in original[call_loc:call_endpoint] else None,
+                )
+                return
+
+    def keeps_type_checking_false(self, original, loc, is_class_attr):
+        """Determine whether the assignment to TYPE_CHECKING at loc is an import of it (which has to be from typing for a class attribute),
+        setting it to typing.TYPE_CHECKING or False, or deleting it."""
+        if self.in_del_target(original, loc):
+            return True
         line_start = original.rfind("\n", 0, loc) + 1
         # TYPE_CHECKING = False (or typing.TYPE_CHECKING)
         if not original[line_start:loc].strip(" \t" + openindent + closeindent) and self.type_checking_false_regex.match(original, loc):
@@ -21368,7 +21638,13 @@ else:
         if before.endswith(" as") or before.endswith("\tas"):
             if not before[:-2].rstrip().endswith("TYPE_CHECKING"):
                 return False
-        return self.typing_import_regex.search(original, max(0, loc - 4096), loc) is not None
+        module = self.type_checking_import_module(original, loc)
+        return module is not None and (not is_class_attr or module in ("typing", "typing_extensions"))
+
+    def type_checking_import_module(self, original, loc):
+        """Get the module that the TYPE_CHECKING at loc is being imported from, or None."""
+        import_match = self.from_import_prefix_regex.search(original, max(0, loc - 4096), loc)
+        return import_match and import_match.group(1)
 
     @contextmanager
     def typedef_manage(self, original, loc, item):
@@ -21577,6 +21853,9 @@ else:
         # 'recursive' as a decorator, rather than the keyword that goes before 'def'
         if name == "recursive" and original[:loc].rstrip(" \t").endswith("@"):
             message = "found undefined name 'recursive' ('recursive' isn't a decorator, but a keyword that goes before 'def', as in 'recursive def f(...)')"
+        # a pattern-matching for loop, as in 'for match (a, b) in xs:', which looks like a pattern with a class named 'match'
+        if name == "match" and re.search(r"\bfor[ \t]*\Z", original[line_bounds(original, loc)[0]:loc]):
+            message = "found undefined name 'match' (" + match_after_for_message + ")"
         # a list pattern in destructuring assignment, as in 'match [a, b] = xs', where ':match' always means the keyword
         match_pattern_end = self.match_list_pattern_end(original, loc, name)
         if match_pattern_end is not None:
@@ -22297,6 +22576,24 @@ else:
         else:
             return tokens[0]
 
+    def del_stmt_handle(self, tokens):
+        """Handle del statements, leaving out any TYPE_CHECKING, which compiled code needs (see name_handle)."""
+        targets, = tokens
+        if has_name("_coconut_type_checking", targets):
+            targets = self.without_type_checking_targets(targets)
+        return "del " + targets if targets else "pass"
+
+    def without_type_checking_targets(self, targets):
+        """Get the given targets of a del statement without any TYPE_CHECKING, or "" if there's nothing else."""
+        kept_targets = []
+        for target in split_top_level(targets, ","):
+            target = target.strip()
+            if target[:1] in ("(", "[") and closing_bracket(target, 1, len(target)) == len(target) - 1:
+                target = self.without_type_checking_targets(target[1:-1])
+            if target and target != "_coconut_type_checking":
+                kept_targets.append(target)
+        return ", ".join(kept_targets)
+
     def global_check(self, original, loc, tokens):
         """Check for global statement in --pure mode, and record the names it declares as module-level names."""
         err = self.pure_error("global statements are disabled in --pure mode", original, loc, noqa_able=True)
@@ -22322,13 +22619,19 @@ else:
             return err
         nonlocal_stmt, = tokens
         names_match = self.declared_names_regex.match(nonlocal_stmt)
-        # (the function that has it might bind the names in any of the functions that it's in)
+        # (the function that has it might bind the names in any of the functions that it's in, up to the first one that's already known
+        #  to bind them, which none of them have to if one just declares them, as in 'x: int')
+        names = names_match.group(1).replace(",", " ").split() if names_match else ()
+        unbound_names = set(names)
         scope = self.current_parsing_context("scope")
-        while names_match and scope is not None:
+        while names and scope is not None:
             scope = scope["parent"]
             if scope is not None:
-                for name in names_match.group(1).replace(",", " ").split():
+                for name in names:
                     self.record_binding(scope, name, loc)
+                if scope["parent"] is not None and not scope.get("is_class") and scope["all_vars"] is not None:
+                    unbound_names -= scope["all_vars"]
+                    scope["all_vars"].update(unbound_names)
         return self.check_py("3", "nonlocal statement", original, loc, tokens, syntax_regex=compile_regex(r"nonlocal\b"))
 
     def async_stmt_check(self, original, loc, tokens):
