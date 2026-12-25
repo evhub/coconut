@@ -284,7 +284,10 @@ case def rest_of:
 
 def test_no_leaks():
     assert count_items(gen(range(20000)), 0) == 20000
-    assert total(gen(range(20000)), 0) == 199990000 == added_total(gen(range(20000)), 0)
+    assert total(gen(range(20000)), 0) == 199990000
+    # (its patterns are separate functions, so this is only optimized with --tco)
+    num_added = 20000 if "_coconut_tco" in globals() else 20
+    assert added_total(gen(range(num_added)), 0) == sum(range(num_added))
     xs = gen([1, 2, 3])
     assert rest_of(xs) is xs
     assert added(gen([1, 2, 3, 4])) |> freeze == ["three", 1, 2, 3, [4]]
