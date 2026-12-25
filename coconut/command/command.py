@@ -750,7 +750,7 @@ class Command(object):
 
         # validate args
         if is_notebook_path(source):
-            raise CoconutException("can't compile notebook " + repr(source), extra="to just format the Coconut code in it, pass --format")
+            raise CoconutException("can't compile notebook " + repr(source), extra="to just format the Coconut code in it, pass --format, or to check it for errors, run python -m coconut.lsp check")
         if args.watch and os.path.isfile(processed_source):
             raise CoconutException("source path %r must point to directory not file when --watch is enabled" % (source,))
 

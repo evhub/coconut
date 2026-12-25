@@ -853,7 +853,7 @@ Coconut also provides the following commands:
 - `coconut --jupyter console` will launch a Jupyter/IPython console using the Coconut kernel.
 - `coconut --jupyter lab` will ensure that the Coconut kernel is available and launch [JupyterLab](https://github.com/jupyterlab/jupyterlab).
 
-Coconut's [formatter](#formatting) also formats the Coconut code in notebooks, as in `coconut notebook.ipynb --format`, and its [language server](#language-server) supports notebooks in editors such as VS Code, with errors, completions, go to definition, and so on in their cells.
+Coconut's [formatter](#formatting) also formats the Coconut code in notebooks, as in `coconut notebook.ipynb --format`, and its [language server](#language-server) supports notebooks in editors such as VS Code, with errors, completions, go to definition, and so on in their cells. To check a notebook for errors from the command line, as for CI, use `python -m coconut.lsp check notebook.ipynb` (with `--pyright` or `--mypy` to type check it).
 
 Additionally, [Jupytext](https://github.com/mwouts/jupytext) contains special support for the Coconut kernel and Coconut contains special support for [Papermill](https://papermill.readthedocs.io/en/latest/), such that it can pass parameters to Coconut notebooks.
 
@@ -1220,11 +1220,13 @@ The language server also supports [Jupyter notebooks](#ipythonjupyter-support), 
 The same analysis is also available from the command line, for scripts, CI, and AI agents:
 - `python -m coconut.lsp check <files or dirs>` reports errors and warnings (exiting with code 1 on errors; add `--pyright` or `--mypy` to type check),
 - `python -m coconut.lsp compile <file>` prints the compiled Python,
-- `python -m coconut.lsp hover`, `definition`, `references`, and `implementations` query code intelligence at a (1-based) position (looking for uses in all of the files under the current directory),
+- `python -m coconut.lsp hover`, `definition`, `references`, and `implementations` query code intelligence at a (1-based) position (looking for uses in all of the Coconut and Python files under the current directory),
 - `python -m coconut.lsp symbols <file>` lists what's defined in a file,
 - `python -m coconut.lsp missing-cases <files or dirs>` finds the `match` blocks and `case def`s that don't handle everything, and what to add to them,
-- `python -m coconut.lsp format <files or dirs>` [formats](#formatting) files and notebooks in place (or, with `--check`, lists the files that would change), and
+- `python -m coconut.lsp format <files or dirs>` [formats](#formatting) files in place (or, with `--check`, lists the files that would change), and
 - `python -m coconut.lsp docs <name>` looks up Coconut's documentation for a built-in, keyword, or operator.
+
+The commands that take files also work on [Jupyter notebooks](#ipythonjupyter-support) (`.ipynb` files, including the ones in directories), in the same way as in an editor (see above), including type checking. In a Python notebook, that's only for its `%%coconut` cells. Positions in a notebook are in a cell, written as in [Ruff](https://docs.astral.sh/ruff/): `notebook.ipynb:cell 3:2:5` is line 2, column 5 of the third cell, counting all of the cells, including the ones with text. In the JSON, that's `"cell": 3, "line": 2, "column": 5`, and for the commands that take a position, it's `python -m coconut.lsp definition notebook.ipynb 2 5 --cell 3`.
 
 Add `--json` for machine-readable output, and run `python -m coconut.lsp --help` for details. `coconut --mcp` serves the same tools over the [Model Context Protocol](https://modelcontextprotocol.io) for AI coding assistants (see [below](#ai-coding-assistant-support)).
 

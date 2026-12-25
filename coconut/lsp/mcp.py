@@ -34,18 +34,20 @@ import os
 import sys
 import traceback
 
+from coconut.notebooks import InvalidNotebook
 from coconut.lsp import docs
 
 PROTOCOL_VERSIONS = ("2025-06-18", "2025-03-26", "2024-11-05")
 
 POSITION_PROPS = {
-    "path": {"type": "string", "description": "Path to a Coconut (.coco) file"},
-    "line": {"type": "integer", "minimum": 1, "description": "1-based line number"},
+    "path": {"type": "string", "description": "Path to a Coconut (.coco) file or a notebook (.ipynb)"},
+    "line": {"type": "integer", "minimum": 1, "description": "1-based line number (in the cell, for a notebook)"},
     "column": {"type": "integer", "minimum": 1, "description": "1-based column number"},
+    "cell": {"type": "integer", "minimum": 1, "description": "For a notebook, which of its cells the position is in (1-based, counting all of its cells)"},
 }
 
 SOURCE_PROPS = {
-    "path": {"type": "string", "description": "Path to a Coconut file (or, for coconut_check, a directory)"},
+    "path": {"type": "string", "description": "Path to a Coconut file or notebook (or, for coconut_check, a directory)"},
     "code": {"type": "string", "description": "Coconut source code (instead of path)"},
     "target": {"type": "string", "description": "Python version to target, e.g. 'sys' (default), '3.8', '2.7'"},
 }
@@ -56,7 +58,8 @@ TOOLS = [
         "description": (
             "Compile Coconut code and report errors and warnings (syntax errors, undefined names, unused "
             "imports/variables, ...) with 1-based line/column positions. Pass a file or directory 'path', or "
-            "'code'. Use this after editing Coconut files to verify they compile."
+            "'code'. Also checks the Coconut code in Jupyter notebooks, giving positions in a cell, as in 'a.ipynb:cell 3:2:5' "
+            "(cells are also 1-based). Use this after editing Coconut files to verify they compile."
         ),
         "inputSchema": {"type": "object", "properties": dict(
             SOURCE_PROPS,
@@ -135,12 +138,12 @@ TOOLS = [
     {
         "name": "coconut_missing_cases",
         "description": (
-            "Find the match blocks and case defs in a Coconut file or directory that don't handle everything that they could be given "
+            "Find the match blocks and case defs in a Coconut file, notebook, or directory that don't handle everything that they could be given "
             "(such as every variant of a union, member of an enum, or None), with the code of the cases to add to each. Compiling "
             "doesn't check this. Use it e.g. after adding a variant to a union, to find everywhere that needs a case for it."
         ),
         "inputSchema": {"type": "object", "properties": {
-            "path": {"type": "string", "description": "Path to a Coconut file or directory"},
+            "path": {"type": "string", "description": "Path to a Coconut file, notebook, or directory"},
         }, "required": ["path"], "additionalProperties": False},
         "annotations": {"readOnlyHint": True, "openWorldHint": False},
     },
@@ -255,7 +258,7 @@ class McpServer(object):
             return {"content": [{"type": "text", "text": text}], "isError": False}
         except ToolError as err:
             return {"content": [{"type": "text", "text": str(err)}], "isError": True}
-        except (OSError, UnicodeDecodeError, RuntimeError) as err:
+        except (OSError, UnicodeDecodeError, RuntimeError, InvalidNotebook) as err:
             return {"content": [{"type": "text", "text": "{t}: {e}".format(t=type(err).__name__, e=err)}], "isError": True}
 
     # ------------------------------------------------------------------ tools
@@ -273,16 +276,16 @@ class McpServer(object):
         return path, None
 
     def tool_check(self, args):
-        from coconut.lsp.cli import collect_files, diag_to_json
+        from coconut.lsp.cli import collect_coconut_files, diag_to_json, format_place
         # (Pyright type checking is on by default, but only if it's installed)
         pyright = args.get("pyright")
         engine = self.engine(args.get("target"), args.get("strict"), args.get("mypy"), args.get("pure"), "auto" if pyright is None else pyright)
         path, code = self._source(args)
-        files = [path] if code is not None else collect_files([path])
+        files = [path] if code is not None else collect_coconut_files([path])
         lines = []
         errors = warnings = 0
         for f in files:
-            for diag in sorted(engine.check(f, code), key=lambda d: (d["range"]["start"]["line"], d["range"]["start"]["character"])):
+            for diag in engine.check(f, code):
                 d = diag_to_json(f, diag)
                 if d["severity"] == "error":
                     errors += 1
@@ -291,7 +294,7 @@ class McpServer(object):
                 elif d["severity"] == "hint" and "unused" not in d["message"]:
                     continue
                 shown = os.path.basename(f) if code is not None else _display_path(f)
-                lines.append("{f}:{l}:{c}: {s}: {m}".format(f=shown, l=d["line"], c=d["column"], s=d["severity"], m=d["message"]))
+                lines.append("{p}: {s}: {m}".format(p=format_place(shown, d.get("cell"), d["line"], d["column"]), s=d["severity"], m=d["message"]))
         summary = "Checked {n} file{s}: {e} error{es}, {w} warning{ws}.".format(
             n=len(files), s="" if len(files) == 1 else "s", e=errors, es="" if errors == 1 else "s",
             w=warnings, ws="" if warnings == 1 else "s",
@@ -359,10 +362,12 @@ class McpServer(object):
 
     def _analyzer(self, args, wait=True):
         path, _ = self._source({"path": args.get("path")})
-        for key in ("line", "column"):
-            if not isinstance(args.get(key), int) or args[key] < 1:
+        for key in ("line", "column", "cell"):
+            if (key != "cell" or args.get(key) is not None) and (not isinstance(args.get(key), int) or args[key] < 1):
                 raise ToolError("'{k}' must be a positive (1-based) integer".format(k=key))
-        return self.engine().analyzer(path, wait=wait), args["line"] - 1, args["column"] - 1
+        from coconut.lsp.cli import position_in_code
+        analyzer = self.engine().analyzer(path, wait=wait)
+        return (analyzer,) + position_in_code(self.engine(), analyzer, args["line"], args["column"], args.get("cell"))
 
     def tool_hover(self, args):
         analyzer, line, col = self._analyzer(args)
@@ -373,7 +378,7 @@ class McpServer(object):
         from coconut.lsp.cli import format_loc
         if not locs:
             return "(nothing found)"
-        return "\n".join(format_loc(loc) for loc in locs)
+        return "\n".join(format_loc(self.engine(), loc) for loc in locs)
 
     def tool_definition(self, args):
         analyzer, line, col = self._analyzer(args, wait=False)
@@ -384,20 +389,12 @@ class McpServer(object):
         return self._locations(analyzer.references(line, col, everywhere=True))
 
     def tool_symbols(self, args):
-        from coconut.lsp.cli import SYMBOL_KIND_NAMES
-        from coconut.lsp.symbols import document_symbols, flatten_symbols
+        from coconut.lsp.cli import format_symbol, get_symbols
         path, _ = self._source({"path": args.get("path")})
         analyzer = self.engine().analyzer(path)
         if analyzer.good is None:
             raise ToolError("the file doesn't compile; run coconut_check for details")
-        out = []
-        for sym, container in flatten_symbols(document_symbols(analyzer.good)):
-            start = sym["selectionRange"]["start"]
-            out.append("{l}:{c}: {k} {n}{p}".format(
-                l=start["line"] + 1, c=start["character"] + 1, k=SYMBOL_KIND_NAMES.get(sym["kind"], "symbol"),
-                n=sym["name"], p=(" (in " + container + ")") if container else "",
-            ))
-        return "\n".join(out) or "(no symbols)"
+        return "\n".join(format_symbol(row) for row in get_symbols(self.engine(), analyzer)) or "(no symbols)"
 
     def tool_missing_cases(self, args):
         from coconut.lsp.cli import find_missing_cases, format_missing_cases
