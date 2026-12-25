@@ -369,6 +369,10 @@ data_cmp_ops = {
 # the operators of tuple that data types replace with ones that return NotImplemented (type checkers see a data type whose
 #  body defines any of them as getting them first from _coconut.data_ops; see Compiler.make_datadef)
 data_tuple_ops = ("__add__", "__mul__", "__rmul__")
+# the other methods of tuple that a data type can define with types that don't match tuple's (type checkers see a data type that
+#  defines any of them as getting them first from the class for it in _coconut.data_own; __iter__ isn't one of them, since type
+#  checkers see a data type that defines it as a tuple of what it gives instead, nor is __len__, since len needs an int)
+data_own_methods = data_cmp_methods + ("__contains__", "__getitem__", "__reversed__", "count", "index")
 
 # the methods other than class methods that take their class as their first argument
 implicit_cls_methods = ("__new__", "__init_subclass__", "__class_getitem__")

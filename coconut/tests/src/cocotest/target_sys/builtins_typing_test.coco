@@ -243,6 +243,51 @@ union KeyTree[K, V]:
                 case KeyLeaf():
                     pass
 
+# data types' own versions of tuple's sequence methods and ordering comparisons, whose types don't have to match tuple's
+union ConsList[T]:
+    data Cons(head: T, tail: "ConsList[T]")
+    data Nil()
+    with:
+        def __iter__(self) -> Iterator[T]:
+            cur: ConsList[T] = self
+            while isinstance(cur, Cons):
+                yield cur.head
+                cur = cur.tail
+        def __len__(self) -> int = sum(1 for _ in self)
+        def __contains__(self, item: T) -> bool = any(x == item for x in self)
+        def __getitem__(self, i: int) -> T = list(self)[i]
+        def count(self, item: T) -> int = sum(1 for x in self if x == item)
+        def index(self, item: T) -> int = list(self).index(item)
+        def total_len(self) -> int:
+            match self:
+                case Cons(_, tail):
+                    return 1 + tail.total_len()
+                case Nil():
+                    return 0
+data Release(major: int, minor: int):
+    def __lt__(self, other: "Release") -> bool = (self.major, -self.minor) < (other.major, -other.minor)
+    def __le__(self, other: "Release") -> bool = not other < self
+    def __gt__(self, other: "Release") -> bool = other < self
+    def __ge__(self, other: "Release") -> bool = not self < other
+data Columns(names: List[str], values: List[int]):
+    """Iterates over its names, but gets indexed with them."""
+    def __iter__(self) -> Iterator[str] = iter(self.names)
+    def __len__(self) -> int = len(self.names)
+    def __contains__(self, name: str) -> bool = name in self.names
+    def __getitem__(self, name: str) -> int = self.values[self.names.index(name)]
+    def __reversed__(self) -> Iterator[str] = reversed(self.names)
+    def count(self, name: str) -> int = self.names.count(name)
+    def index(self, name: str) -> int = self.names.index(name)
+@derive_data_methods
+data Spaces(start: int, stop: int):
+    @overload
+    def __getitem__(self, i: int) -> str: ...
+    @overload
+    def __getitem__(self, i: slice) -> List[str]: ...
+    def __getitem__(self, i: int | slice) -> str | List[str] =
+        [" " * n for n in range(self.start, self.stop)][i] if isinstance(i, slice) else " " * range(self.start, self.stop)[i]
+    def __len__(self) -> int = self.stop - self.start
+
 # (at the top level of a module, what a match in a loop does to its names can depend on what it did the last time around, which
 #  Pyright has to be able to work out)
 def checked_sqrt(n: int) -> Expected[float] = Expected(n ** 0.5) if n >= 0 else Expected(error=ValueError(n))
@@ -1270,6 +1315,70 @@ def union_typing_test() -> bool:
     return True
 
 
+def data_methods_typing_test() -> bool:
+    """Data types with their own versions of tuple's methods, which type checkers see instead of tuple's."""
+    nums: ConsList[int] = Cons(1, Cons(2, Nil()))
+    cols = Columns(["a", "b"], [1, 2])
+    spaces = Spaces(1, 4)
+    if TYPE_CHECKING:
+        def cons_types(xs: ConsList[int], cons: Cons[str], nil: Nil[int]) -> None:
+            for x in xs:
+                assert_type(x, int)
+            assert_type([x for x in cons], List[str])
+            assert_type(list(xs), List[int])
+            assert_type(list(cons), List[str])
+            assert_type(list(nil), List[int])
+            assert_type(sum(xs), int)
+            assert_type(xs[0], int)
+            assert_type(cons[-1], str)
+            assert_type(1 in xs, bool)
+            assert_type(xs.index(1), int)
+            assert_type(xs |> map$(show) |> list, List[str])
+            seq: int[] = xs
+            first, second = cons
+            assert_type(first, str)
+            assert_type(second, str)
+            "a" in xs  # type: ignore[operator]
+            xs.count("a")  # type: ignore[arg-type]
+            cons[0:1]  # type: ignore[arg-type]
+            wrong_seq: str[] = xs  # type: ignore[assignment]
+            wrong_item: str = next(iter(xs))  # type: ignore[assignment]
+            # (but data patterns still match the fields)
+            match xs:
+                case Cons(head, Cons(_, tail)):
+                    assert_type(head, int)
+                    assert_type(tail, ConsList[int])
+                case Cons(head, Nil()):
+                    assert_type(head, int)
+                case Nil():
+                    pass
+            match data Cons(cons_head, cons_tail) in cons:
+                assert_type(cons_head, str)
+                assert_type(cons_tail, ConsList[str])
+        assert_type(Cons(1, Nil()), Cons[int])
+        assert_type(max(Release(1, 0), Release(1, 1)), Release)
+        assert_type(fmap(inc, Release(1, 0)), Release)
+        Release(1, 0) < 1  # type: ignore[operator]
+        assert_type(list(cols), List[str])
+        assert_type(cols["a"], int)
+        assert_type(list(reversed(cols)), List[str])
+        assert_type(cols.names, List[str])
+        cols[0]  # type: ignore[index]
+        assert_type(list(spaces), List[str])
+        assert_type(spaces[0], str)
+        assert_type(spaces[1:], List[str])
+    assert list(nums) == [1, 2] == [x for x in nums] and sum(nums) == 3 and len(nums) == 2 == nums.total_len() and nums[1] == 2
+    assert 2 in nums and 3 not in nums and nums.count(1) == 1 and nums.index(2) == 1 and list(Nil()) == []
+    assert nums |> map$(show) |> list == ["1", "2"]
+    first, second = nums
+    assert (first, second) == (1, 2) and nums == Cons(1, Cons(2, Nil()))
+    assert Release(1, 1) < Release(1, 0) <= Release(1, 0) and Release(2, 0) > Release(1, 0) and sorted([Release(1, 0), Release(1, 1)]) == [Release(1, 1), Release(1, 0)]
+    assert fmap(inc, Release(1, 0)) == Release(2, 1)
+    assert list(cols) == ["a", "b"] and cols["b"] == 2 and "a" in cols and list(reversed(cols)) == ["b", "a"]
+    assert list(spaces) == [" ", "  ", "   "] and spaces[-1] == "   " and spaces[1:] == ["  ", "   "] and "  " in spaces
+    return True
+
+
 def empty_tuple_type_test() -> bool:
     """(;), the type of an empty tuple."""
     thunk: EmptyThunk = () => ()
@@ -2153,6 +2262,7 @@ def builtins_typing_test() -> bool:
     assert parallel_builtins_typing_test() is True
     assert fmap_typing_test() is True
     assert union_typing_test() is True
+    assert data_methods_typing_test() is True
     assert empty_tuple_type_test() is True
     assert match_narrowing_test() is True
     assert expected_typing_test() is True

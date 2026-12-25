@@ -427,6 +427,14 @@ class TreeBuilder(object):
                 if other_by_name and not by_name and not any(num_pos > i and (1, name) in fields for num_pos, fields in num_pos_and_fields):
                     raise Unanalyzable()
 
+        def field_ref(by_name, ref):
+            """Get the code that gets the given field from expr."""
+            # (type checkers don't see a data type with its own sequence methods as the tuple of its fields)
+            known_fields = self.data_type_fields.get(key[1]) if key[0] == "class" else None
+            if not by_name and known_fields and ref < len(known_fields) and not known_fields[ref].startswith("*"):
+                by_name, ref = True, known_fields[ref]
+            return "." + ref if by_name else "[" + str(ref) + "]"
+
         field_exprs = tuple(self.get_temp_var("exhaustiveness_field") for _ in all_fields)
         if self.is_unknown_class(key):
             expr = fields_func + "(" + key[1] + ")(" + expr + ")"
@@ -434,7 +442,7 @@ class TreeBuilder(object):
             exprs[:col] + field_exprs + exprs[col + 1:],
             [row[:col] + tuple(fields.get(field, ANY) for field in all_fields) + row[col + 1:] for fields, row in new_rows],
             "".join(
-                self.line(field_expr + " = " + expr + ("." + ref if by_name else "[" + str(ref) + "]"))
+                self.line(field_expr + " = " + expr + field_ref(by_name, ref))
                 for field_expr, (by_name, ref) in zip(field_exprs, all_fields)
             ),
         )

@@ -106,6 +106,7 @@ from coconut.constants import (
     data_cmp_methods,
     data_cmp_ops,
     data_tuple_ops,
+    data_own_methods,
     funcwrapper,
     non_syntactic_newline,
     max_shown_pattern_len,
@@ -1248,6 +1249,8 @@ class Compiler(Grammar, CompilerSettings):
         self.type_alias_types = {}
         # (and what the type parameters of any of those that have them are called in their types)
         self.generic_type_params = {}
+        # what the return types of functions compile to, as in " -> int:", and those types, for method_return_types
+        self.return_typedefs = {}
         # names of the data types defined so far with a starred field, whose data patterns type checkers can't follow
         self.starred_data_type_names = set()
         # names of the classes defined so far (including data types and the base classes of unions) whose instances are known
@@ -10384,10 +10387,25 @@ if TYPE_CHECKING:
             raise CoconutInternalException("invalid match_datadef tokens", tokens)
         defaults_def, new_def, replace_def, namedtuple_call, fields, field_types = self.make_match_data_parts(original, loc, decorators, name, match_tokens)
         body_code = self.data_body_code(stmts)
-        if self.data_defines_ops(body_code):
-            ops_base_def, namedtuple_call = self.make_data_ops_base(name, fields, {i: field_type for i, field_type in enumerate(field_types) if field_type is not None}, namedtuple_call)
-            defaults_def += ops_base_def
-        return self.assemble_data(original, loc, decorators, name, namedtuple_call, inherit, self.hide_replaced_new(new_def, body_code, "") + replace_def, stmts, fields, fields_def=defaults_def, field_types=field_types)
+        own_base_def, namedtuple_call = self.make_match_data_own_base(original, loc, decorators, name, fields, field_types, namedtuple_call, body_code)
+        return self.assemble_data(original, loc, decorators, name, namedtuple_call, inherit, self.hide_replaced_new(new_def, body_code, "") + replace_def, stmts, fields, fields_def=defaults_def + own_base_def, field_types=field_types)
+
+    def make_match_data_own_base(self, original, loc, decorators, name, fields, field_types, namedtuple_call, body_code, shared_code="", paramdefs=(), generic_args=(), name_prefix=None):
+        """Define the class that the pattern-matching data type at loc gets its fields from, whose class by default is
+        namedtuple_call, if it has any of tuple's methods of its own (see make_datadef, which the other arguments are as in).
+
+        Returns (definition, base class)."""
+        types = {i: field_type for i, field_type in enumerate(field_types) if field_type is not None}
+        data_own_bases = self.data_own_bases(body_code, shared_code)
+        if name_prefix is None:
+            name_prefix = self.current_parsing_context("class")["name_prefix"]
+        item_type = self.data_item_type(name_prefix, decorators, body_code, shared_code, types, None, len(fields))
+        if item_type is not None:
+            data_ln = lineno(self.get_data_loc(original, loc, decorators), original)
+            return self.make_data_fields_base(name, fields, types, types, paramdefs, generic_args, data_ln, data_own_bases=data_own_bases, item_type=item_type)
+        if data_own_bases:
+            return self.make_data_own_base(name, fields, types, namedtuple_call, data_own_bases)
+        return "", namedtuple_call
 
     def make_match_data_parts(self, original, loc, decorators, name, match_tokens):
         """Get the parts of the pattern-matching data type at loc that its patterns (match_tokens) make: (the definitions that go
@@ -11029,7 +11047,7 @@ if not TYPE_CHECKING:
                         variant_stmts,
                     ], generic_args=params["args"], variant_of=variant_of)
                 else:
-                    variant_def = self.make_match_data_variant(original, variant_loc, variant, variant_paramdefs, variant_inherit, variant_of)
+                    variant_def = self.make_match_data_variant(original, variant_loc, variant, variant_paramdefs, params["args"], variant_inherit, variant_of)
                 undefined_names.discard(variant_name)
             elif variant_kind == "class":
                 variant_decorators, variant_name, _, classlist_toks, body = variant
@@ -11125,10 +11143,10 @@ if not TYPE_CHECKING:
             return decl
         return attr + " = " + self.any_type_ellipsis() + self.wrap_comment(" type: " + typedef + ("  #" + ignore if ignore else ""))
 
-    def make_match_data_variant(self, original, loc, variant, paramdefs, inherit, variant_of):
+    def make_match_data_variant(self, original, loc, variant, paramdefs, generic_args, inherit, variant_of):
         """Make the pattern-matching data variant (see union_match_data_variant_handle) of a union at loc, which inherits
         from inherit after its fields, and is generic in the given type parameters (on targets that have them), where
-        variant_of is as for make_datadef."""
+        generic_args and variant_of are as for make_datadef."""
         decorators, name, _, _, stmts, defaults_def, new_def, replace_def, namedtuple_call, fields, field_types = variant
         body_code = self.data_body_code(stmts)
         shared_code = variant_of[1]
@@ -11146,10 +11164,10 @@ if not TYPE_CHECKING:
                 """,
                 add_newline=True,
             )
-        if self.data_defines_ops(body_code):
-            ops_base_def, namedtuple_call = self.make_data_ops_base(name, fields, {i: field_type for i, field_type in enumerate(field_types) if field_type is not None}, namedtuple_call)
-            defaults_def += ops_base_def
-        return self.assemble_data(original, loc, decorators, name, namedtuple_call, inherit, extra_stmts, stmts, fields, paramdefs, fields_def=defaults_def, variant_of=variant_of, field_types=field_types)
+        own_base_def, namedtuple_call = self.make_match_data_own_base(
+            original, loc, decorators, name, fields, field_types, namedtuple_call, body_code, shared_code, paramdefs, generic_args, variant_of[3]["name_prefix"],
+        )
+        return self.assemble_data(original, loc, decorators, name, namedtuple_call, inherit, extra_stmts, stmts, fields, paramdefs, fields_def=defaults_def + own_base_def, variant_of=variant_of, field_types=field_types)
 
     def union_leaf_variant_names(self, info, include_unions=False):
         """Get the names of the variants of the union that info describes that aren't unions, including those of the unions in it
@@ -11587,22 +11605,26 @@ if not TYPE_CHECKING:
         #  but type checkers hold those to tuple's, so they see a data type whose body defines any of them as getting them
         #  first from _coconut.data_ops, whose versions take and return anything; that satisfies Pyright, which checks an
         #  override against the first version of the method in each base class, but not MyPy, which checks every class in
-        #  the MRO, including tuple, so for it, they get type: ignore comments (see ignore_data_op_errs)
+        #  the MRO, including tuple, so for it, they get type: ignore comments (see ignore_data_own_errs)
         #  (the ones a data type doesn't define return NotImplemented, see assemble_data, which type checkers see as they are,
-        #  so data types that define none of them compile as they did)
-        data_ops = self.data_defines_ops(body_code)
+        #  so data types that define none of them compile as they did; the same goes for the other methods of tuple that it can
+        #  define, which data_own_bases also handles)
+        data_own_bases = self.data_own_bases(body_code, shared_code)
+        # (and what a data type that defines some of its sequence methods is a tuple of to type checkers)
+        item_type = self.data_item_type(name_prefix, decorators, body_code, shared_code, types, starred_typedefs[0], len(namedtuple_args))
 
         fields_def = ""
-        if types and generic_args or starred_arg is not None:
+        if types and generic_args or starred_arg is not None or item_type is not None:
             # type checkers need a class of their own to see the fields as coming from when the fields' types refer to
             #  type parameters, since a functional NamedTuple can't be generic (the type parameters have no meaning in
-            #  its field types), such that e.g. Box[int]().x is an int, and when there's a starred field, since the data
-            #  type is then the tuple of its other fields followed by the starred field's elements, which no NamedTuple is
-            fields_def, namedtuple_call = self.make_data_fields_base(name, namedtuple_args, types, body_types, paramdefs, generic_args, data_ln, starred_arg, starred_typedefs, new_return_type, data_ops)
+            #  its field types), such that e.g. Box[int]().x is an int, when there's a starred field, since the data type
+            #  is then the tuple of its other fields followed by the starred field's elements, which no NamedTuple is, and
+            #  when they see it as a tuple of something other than its fields
+            fields_def, namedtuple_call = self.make_data_fields_base(name, namedtuple_args, types, body_types, paramdefs, generic_args, data_ln, starred_arg, starred_typedefs, new_return_type, data_own_bases, item_type)
         else:
             namedtuple_call = self.make_namedtuple_call(name, namedtuple_args, types)
-            if data_ops:
-                fields_def, namedtuple_call = self.make_data_ops_base(name, namedtuple_args, types, namedtuple_call)
+            if data_own_bases:
+                fields_def, namedtuple_call = self.make_data_own_base(name, namedtuple_args, types, namedtuple_call, data_own_bases)
 
         return self.assemble_data(
             original,
@@ -11846,21 +11868,24 @@ if not TYPE_CHECKING:
             param_args.append(param_name.lstrip("*") if param_name.startswith("**") else param_name)
         return param_args
 
-    def make_data_fields_base(self, name, namedtuple_args, types, body_types, paramdefs, generic_args, data_ln, starred_arg=None, starred_typedefs=(None, None), new_return_type=None, data_ops=False):
-        """Define a class with the given fields for a data type that is generic or has a starred field to inherit from,
-        where body_types are their types in the body of a class (see type_in_data_body), starred_typedefs is as for
-        make_data_fields_class, data_ln is the line number
-        that the data type's generated code goes with, new_return_type is what type checkers should see the data
-        type's constructor return (see data_new_return_type), and data_ops is whether type checkers should see it
-        get its operators from _coconut.data_ops first (see make_datadef).
+    def make_data_fields_base(self, name, namedtuple_args, types, body_types, paramdefs, generic_args, data_ln, starred_arg=None, starred_typedefs=(None, None), new_return_type=None, data_own_bases=(), item_type=None):
+        """Define a class with the given fields for a data type that is generic, has a starred field, or has sequence methods of
+        its own to inherit from, where body_types are their types in the body of a class (see type_in_data_body),
+        starred_typedefs is as for make_data_fields_class, data_ln is the line number that the data type's generated code goes
+        with, new_return_type is what type checkers should see the data type's constructor return (see data_new_return_type),
+        data_own_bases is what they should see it get its own versions of tuple's methods from first (see data_own_bases), and
+        item_type is what they should see it as a tuple of, if that isn't its fields (see data_item_type).
 
         Returns (definition, base class)."""
         base_name = data_fields_prefix + name
         field_types = [body_types.get(i, "_coconut.typing.Any") for i in range(len(namedtuple_args))]
         if starred_arg is not None and len(field_types) - 1 not in body_types:
             field_types[-1] = "_coconut.typing.Tuple[_coconut.typing.Any, ...]"
+        if not types:
+            # (as for a NamedTuple, whose constructor nothing would say the type parameters of)
+            new_return_type = None
         # (type parameters that no field's type can refer to are left to the data type itself)
-        is_generic = bool(types and generic_args)
+        is_generic = bool((types or item_type is not None) and generic_args)
         if not is_generic:
             class_name = base_name
             generic = ""
@@ -11891,12 +11916,12 @@ if not TYPE_CHECKING:
 
         def get_type_checking_def(for_mypy=False):
             header_types = [types.get(i, "_coconut.typing.Any") for i in range(len(namedtuple_args))]
-            return self.make_data_fields_class(class_name, generic, namedtuple_args, header_types, field_types, data_ln, starred_arg, starred_typedefs, new_return_type, data_ops, for_mypy)
+            return self.make_data_fields_class(class_name, generic, namedtuple_args, header_types, field_types, data_ln, starred_arg, starred_typedefs, new_return_type, data_own_bases, item_type, for_mypy)
         type_checking_def = get_type_checking_def()
         if self.use_mypy_types:
-            if starred_arg is None and self.target_info >= (3, 6):
-                # (a NamedTuple made with the class syntax can't have other base classes, so this doesn't get data_ops, which
-                #  only helps type checkers other than MyPy anyway)
+            if starred_arg is None and item_type is None and self.target_info >= (3, 6):
+                # (a NamedTuple made with the class syntax can't have other base classes, so this doesn't get data_own_bases,
+                #  which only help type checkers other than MyPy anyway)
                 mypy_def = self.make_namedtuple_class(class_name, generic, namedtuple_args, field_types)
             else:
                 mypy_def = get_type_checking_def(for_mypy=True)
@@ -11941,16 +11966,17 @@ if not TYPE_CHECKING:
             openindent, other_def, closeindent,
         ])
 
-    def make_data_ops_base(self, name, namedtuple_args, types, namedtuple_call):
+    def make_data_own_base(self, name, namedtuple_args, types, namedtuple_call, data_own_bases):
         """Define the base class of a data type whose fields can be a NamedTuple (made by the given call) that type checkers see
-        as getting its operators from _coconut.data_ops first (see make_datadef), which at runtime is just that NamedTuple.
+        as getting its own versions of tuple's methods from the given classes first (see data_own_bases), which at runtime is
+        just that NamedTuple.
 
         Returns (definition, base class)."""
         base_name = data_fields_prefix + name
         fields_def = "".join([
             "if TYPE_CHECKING:\n",
             openindent,
-            "class ", base_name, "(_coconut.data_ops, ", namedtuple_call, "):\n",
+            "class ", base_name, "(", ", ".join(data_own_bases + [namedtuple_call]), "):\n",
             openindent, "pass\n", closeindent,
             closeindent,
             "else:\n",
@@ -11974,18 +12000,20 @@ if not TYPE_CHECKING:
         base = "_coconut.NamedTuple"
         if all_needed_code:
             base = self.add_code_before_marker_with_replacement(base, self.wrap_code_before(all_needed_code), add_spaces=False, ignore_names=all_needed_names)
-        return "".join(["class ", class_name, "(", base, (", " + generic if generic else ""), "):\n", openindent] + fields + [closeindent])
+        return "".join(["class ", class_name, "(", base, (", " + generic if generic else ""), "):\n", openindent] + (fields or ["pass\n"]) + [closeindent])
 
     def data_field_type_ignore(self, argname):
         """Get the comment, if any, to put on the line that declares the given field of a generic data type for type checkers,
         which, as for a NamedTuple made by calling it, shouldn't see a field that replaces one of tuple's methods as an error."""
         return " " + self.type_ignore_comment() if argname in ("count", "index") else ""
 
-    def make_data_fields_class(self, class_name, generic, namedtuple_args, header_types, field_types, data_ln, starred_arg=None, starred_typedefs=(None, None), new_return_type=None, data_ops=False, for_mypy=False):
+    def make_data_fields_class(self, class_name, generic, namedtuple_args, header_types, field_types, data_ln, starred_arg=None, starred_typedefs=(None, None), new_return_type=None, data_own_bases=(), item_type=None, for_mypy=False):
         """Define the class that type checkers (or just MyPy, if for_mypy) see the fields of a data type as coming from where
         they can't be shown a NamedTuple: a tuple of the fields' types whose constructor and attributes are the fields
         (everything else that a NamedTuple has comes from _coconut.data_fields, which only exists for type checkers), which
-        gets its operators from _coconut.data_ops first if data_ops (see make_datadef).
+        gets the data type's own versions of tuple's methods from the given classes first (see data_own_bases), and which, given
+        an item_type (see data_item_type), is a tuple of any number of those instead, with the tuple of the fields' types in its
+        _coconut.data_fields_of, for data patterns.
 
         A starred field, which is always the last one, is the tuple of all the elements after the other fields.
 
@@ -12023,11 +12051,16 @@ if not TYPE_CHECKING:
             new_args = ", ".join(argname + ": " + always_wrap(arg_type) for argname, arg_type in zip(new_arg_names, new_arg_types))
         else:
             new_args = self.join_data_new_args(list(zip(new_arg_names, new_arg_types)), data_ln, duplicate=True)
-        new_def_line = "def __new__(" + new_cls + ", " + new_args + ")" + self.data_new_sig_end(new_return_type)
+        new_def_line = "def __new__(" + new_cls + (", " + new_args if new_args else "") + ")" + self.data_new_sig_end(new_return_type)
         if for_mypy:
             new_def_line = self.ignore_untyped_def(new_def_line, new_return_type)
+        fields_tuple = "_coconut.typing.Tuple[" + (", ".join(tuple_types) or "()") + "]"
+        bases = list(data_own_bases) + (
+            [fields_tuple, "_coconut.data_fields"] if item_type is None
+            else ["_coconut.typing.Tuple[" + always_wrap(item_type) + ", ...]", "_coconut.data_fields_of[" + fields_tuple + "]"]
+        ) + ([generic] if generic else [])
         out = [
-            "class ", class_name, "(", ("_coconut.data_ops, " if data_ops else ""), "_coconut.typing.Tuple[", ", ".join(tuple_types), "], _coconut.data_fields", (", " + generic if generic else ""), "):\n",
+            "class ", class_name, "(", ", ".join(bases), "):\n",
             openindent,
             # (as at runtime, a starred field can't be matched positionally by a class pattern)
             "__match_args__ = ", tuple_str_of(namedtuple_args[:num_base_args], add_quotes=True), "\n",
@@ -12210,12 +12243,108 @@ if not TYPE_CHECKING:
         tuple methods would hide, where all union variants inherit from _coconut.union_variant (see make_union)."""
         return inherit is not None and inherit != "_coconut.union_variant"
 
-    def data_defines_ops(self, body_code):
-        """Determine whether type checkers have to see a data type with the given body as getting its operators from
-        _coconut.data_ops first (see make_datadef)."""
-        return any(defined_before_use(body_code, op_name, ignore_uses=True) for op_name in data_tuple_ops)
+    def data_own_bases(self, body_code, shared_code):
+        """Get the classes that type checkers have to see a data type with the given body, and with: block of its union, as getting
+        its own versions of tuple's methods from first (see make_datadef)."""
+        bases = []
+        if any(defined_before_use(body_code, op_name, ignore_uses=True) for op_name in data_tuple_ops):
+            bases.append("_coconut.data_ops")
+        own_methods = [method_name for method_name in data_own_methods if self.data_defines(body_code, shared_code, method_name)]
+        # (type checkers see one with its own __iter__ as a tuple of what that gives, but these still use its fields)
+        if self.data_defines(body_code, shared_code, "__iter__") and "__getitem__" not in own_methods:
+            own_methods += [method_name for method_name in ("__getitem__", "__reversed__") if method_name not in own_methods]
+        return bases + ["_coconut.data_own." + method_name.strip("_") for method_name in own_methods]
 
-    def ignore_data_op_errs(self, code, op_names):
+    def data_item_type(self, name_prefix, decorators, body_code, shared_code, types, starred_typedef, num_fields):
+        """Get the type of what type checkers should see a data type as a tuple of any number of, if it can't be its fields, since
+        it has its own __iter__ or __getitem__, else None.
+
+        Whatever they see it as a tuple of is what they think it gives when it's used as an iterable or a sequence, rather than
+        what its __iter__ says, so if it has one, that's what its __iter__ gives, or Any if that isn't clear, and they check that
+        its __iter__ does give that, as for any other class that inherits from tuple. If it only has a __getitem__, it's what that
+        gives if derive_data_methods makes an __iter__ from it, or else any of its fields (whose types are the given ones), since
+        when they know how many there are, they give the type of one of them to an index that they know, whatever the __getitem__.
+
+        Whether it's in the body of another class is given by name_prefix, as in make_datadef."""
+        def own_types(method_name):
+            """Get the types that its own versions of the given method return."""
+            method_code = body_code if defined_before_use(body_code, method_name, ignore_uses=True) else shared_code
+            return method_code, self.method_return_types(method_code, method_name)
+
+        if self.data_defines(body_code, shared_code, "__iter__"):
+            method_code, return_types = own_types("__iter__")
+            item_type = self.iterated_type(return_types[-1][0]) if return_types else None
+        elif not self.data_defines(body_code, shared_code, "__getitem__"):
+            return None
+        elif self.derives_data_methods(decorators):
+            method_code, return_types = own_types("__getitem__")
+            # (an overload for slices doesn't say what an index gives)
+            item_type = next((
+                return_type for return_type, signature in return_types
+                if len(return_types) == 1 or not has_name("slice", self.reformat_without_adding_code_before(signature, ignore_errors=True)[0])
+            ), None)
+        else:
+            return self.data_any_field_type(types, starred_typedef, num_fields)
+
+        if item_type is None:
+            return "_coconut.typing.Any"
+        # (it's in the header of a class that comes before the data type, where any code that it needs doesn't exist, and where
+        #  its names can't be ones that the class with the method defines, or ones that the class that that's in does)
+        names = set(self.type_name_regex.findall(item_type))
+        class_names = assigned_names(method_code) | set(self.defined_name_regex.findall(method_code))
+        if name_prefix:
+            class_names |= set(self.current_parsing_context("scope")["parent"]["bindings"])
+        _, _, needed_code = self.reformat_without_adding_code_before(item_type, ignore_errors=False)
+        if needed_code or not names.isdisjoint(class_names):
+            return "_coconut.typing.Any"
+        return item_type
+
+    def data_any_field_type(self, types, starred_typedef, num_fields):
+        """Get the type of any of the fields of a data type, which has num_fields of the given types, and where, if the last one is
+        a starred field, its elements have the type starred_typedef."""
+        field_types = [types.get(i, "_coconut.typing.Any") for i in range(num_fields)]
+        if starred_typedef is not None:
+            field_types[-1] = starred_typedef
+        return self.union_of_types(list(OrderedDict.fromkeys(field_types))) if field_types else "_coconut.typing.NoReturn"
+
+    # what a class statement, a type statement, or an import in compiled code defines
+    defined_name_regex = lazy_compile_regex(r"\b(?:class|type|import|as)[ \t]+(\w+)", re.U)
+
+    def method_return_types(self, code, method_name):
+        """Get the types that the definitions of the given method at the top level of the given compiled block, with unprocessed
+        function definitions (see with_raw_funcdefs), say that they return, with the signatures that they're in, as (type, signature)."""
+        return_types = []
+        for def_match in compile_regex(r"\bdef\s+" + method_name + r"\s*[\[(]").finditer(code):
+            before = code[:def_match.start()]
+            if ind_change(before) != 0:
+                continue
+            # (the types of a typed case def are in the definitions that type checkers see it as)
+            case_def_match = self.case_def_prefix_regex.search(before, before.rfind("\n") + 1)
+            for funcdef in self.get_ref("case_def", case_def_match.group(2))[1] if case_def_match else [code[def_match.start():]]:
+                signature = funcdef.partition(openindent)[0]
+                return_types += [(typedef, signature) for compiled, typedef in self.return_typedefs.items() if compiled in signature]
+        return return_types
+
+    def iterated_type(self, typedef):
+        """Get the type of what the given compiled type of an iterator gives, which is its first type argument, as in Iterator[int]
+        or Generator[int, None, None], or None if it doesn't have one."""
+        if self.is_str_typedef(typedef):
+            typedef, _ = self.get_ref("str", self.rename_typevars_in_str_typedef(typedef)[1:-1])
+            if not self.type_str_regex.match(typedef):
+                return None
+        typedef = typedef.strip()
+        subscript_match = self.type_subscript_regex.match(typedef)
+        if not subscript_match:
+            return None
+        type_args, end = split_at_top_level(typedef, ",", start=subscript_match.end(), stop_at=close_chars)
+        item_type = type_args[0].strip()
+        return item_type if item_type and not item_type.startswith("*") and end == len(typedef) - 1 else None
+
+    # the start of a type with type arguments, and what a type in a string can have in it to be put in another string
+    type_subscript_regex = lazy_compile_regex(r"[\w.]+\s*\[", re.U)
+    type_str_regex = lazy_compile_regex(r"[\w\s.,|\[\]()]*\Z", re.U)
+
+    def ignore_data_own_errs(self, code, op_names):
         """Have MyPy ignore, in the given code of the body of a data type, that its own versions of the given operators don't
         match the types of tuple's, but nothing else that's wrong with them."""
         if not op_names:
@@ -12959,10 +13088,10 @@ __slots__ = ()
         # (as for the operators that the body defines (see below), except that it's getting them from a base class next to tuple
         #  that MyPy complains about, unless the variant itself says which it gets)
         if self.use_mypy_types and own_bases[:1] == ["_coconut.union_variant"]:
-            union_base = variant_of[3]["name_prefix"] + variant_of[0].partition("[")[0]
+            union_base = variant_of[3]["name_prefix"] + variant_of[0]
             all_extra_stmts += "".join(
-                "if TYPE_CHECKING: " + op_name + " = " + union_base + "." + op_name + self.wrap_comment(" type: ignore[assignment, unused-ignore]") + "\n"
-                for op_name in data_tuple_ops if shared_defines(op_name) and not is_own(op_name)
+                "if TYPE_CHECKING: " + method_name + " = " + union_base + "." + method_name + self.wrap_comment(" type: ignore[assignment, unused-ignore]") + "\n"
+                for method_name in data_tuple_ops + data_own_methods if shared_defines(method_name) and not is_own(method_name)
             )
         # backport Python 3.14's lazy annotations (as in lazy_annotate_class_body)
         lazy_annotate_call = self.lazy_annotate_class_call(
@@ -13003,7 +13132,7 @@ __slots__ = ()
         # MyPy holds the operators of a data type to tuple's, even though data types don't have those (see make_datadef), so it's
         #  told to ignore that where they're defined, unless there's another base class that they could really not match
         if rest is not None and self.use_mypy_types and not self.data_has_bases(inherit):
-            rest = self.ignore_data_op_errs(rest, [op_name for op_name in data_tuple_ops if not shared_defines(op_name)])
+            rest = self.ignore_data_own_errs(rest, [method_name for method_name in data_tuple_ops + data_own_methods if not shared_defines(method_name)])
 
         # create full data definition
         if rest is not None and rest != "pass\n":
@@ -16905,7 +17034,7 @@ def {func_name}({params}):{type_comment}
                 self.mark_class_lazy_annotations(self.annotation_closure_names(def_annotations), in_function=annotation_scope[1])
         # (the function's own scope, which is inside the scope that its decorators are run in)
         func_scope = self.current_parsing_context("scope")
-        # (and whether MyPy is to ignore that the function doesn't match a base class's; see ignore_data_op_errs)
+        # (and whether MyPy is to ignore that the function doesn't match a base class's; see ignore_data_own_errs)
         ignore_override = False
         return funcwrapper + self.add_ref("func", (original, loc, decorators, funcdef, is_async, self.in_method, is_stmt_lambda, annotation_scope, func_scope, ignore_override)) + "\n"
 
@@ -17087,14 +17216,16 @@ def {func_name}({params}):{type_comment}
         if len(tokens) == 1:  # return typedef
             typedef = self.place_protocols(tokens[0], part="signature", evaluated=evaluated)
             if self.target.startswith("3"):
-                return " -> " + self.wrap_typedef(typedef, for_py_typedef=True, evaluated=True) + ":"
+                out = " -> " + self.wrap_typedef(typedef, for_py_typedef=True, evaluated=True) + ":"
             else:
                 # (any code that the type needs, e.g. for &:, has to go before the line of the def, rather than that of the comment)
                 _, needed_names, needed_code = self.reformat_without_adding_code_before(typedef, ignore_errors=False)
                 colon = ":"
                 if needed_code:
                     colon = self.add_code_before_marker_with_replacement(colon, self.wrap_code_before(needed_code), add_spaces=False, ignore_names=needed_names)
-                return colon + "\n" + self.wrap_type_comment(typedef, is_return=True, duplicate=bool(needed_code))
+                out = colon + "\n" + self.wrap_type_comment(typedef, is_return=True, duplicate=bool(needed_code))
+            self.return_typedefs[out] = typedef
+            return out
         else:  # argument typedef
             # (*args and **kwargs come with their stars)
             stars = ""

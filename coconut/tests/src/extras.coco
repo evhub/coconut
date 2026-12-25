@@ -5967,7 +5967,7 @@ class Pair[A, B](_coconut_data_fields_Pair[A, B]):
     assert f"\n            if {is_imported('Square')} or {is_imported('Circle')} and _coconut.isinstance(_coconut_case_match_to_0, Rect):\n                _coconut.match_already_handled()\n            elif {is_imported('Circle')}:\n                _coconut.match_unhandled(_coconut_case_match_to_0)\n                _coconut_exhaustiveness_field_0 = _coconut.fields_of(Circle)(_coconut_case_match_to_0)[0]\n" in imported_partial_cases, imported_partial_cases
     assert " = _coconut.fields_of(Rect)(_coconut_case_match_to_0).w\n" in imported_partial_cases, imported_partial_cases
     same_file_partial_cases = parse("data Circle(r)\ndata Square(s)\ndata Rect(l, w)\n" + partial_cases, "lenient")
-    assert "\n            if _coconut.isinstance(_coconut_case_match_to_0, Square):\n                _coconut.match_already_handled()\n            elif _coconut.isinstance(_coconut_case_match_to_0, Circle):\n                _coconut_exhaustiveness_field_0 = _coconut_case_match_to_0[0]\n" in same_file_partial_cases, same_file_partial_cases
+    assert "\n            if _coconut.isinstance(_coconut_case_match_to_0, Square):\n                _coconut.match_already_handled()\n            elif _coconut.isinstance(_coconut_case_match_to_0, Circle):\n                _coconut_exhaustiveness_field_0 = _coconut_case_match_to_0.r\n" in same_file_partial_cases, same_file_partial_cases
     assert "fields_of" not in same_file_partial_cases, same_file_partial_cases
     assert imported_partial_cases.count("  # type: _coconut_matched_fields\n") == 2, imported_partial_cases
     assert "unhandled_data_type" not in same_file_partial_cases and "matched_fields" not in same_file_partial_cases, same_file_partial_cases
@@ -6204,6 +6204,39 @@ match a.b:
     assert ignore_override not in data_with_shared_mul, data_with_shared_mul
     assert data_with_shared_mul.count("if TYPE_CHECKING: __mul__ = _coconut_union_U.__mul__  # type: ignore[assignment, unused-ignore]\n") == 1, data_with_shared_mul
     assert "type: ignore[" not in parse("data P(x: int) from Base:\n    def __mul__(self, other: P) -> int = 1\n", "lenient").replace(ignore_untyped, "")
+    # (the same goes for its own versions of tuple's other methods, which come from _coconut.data_own, except for __iter__ and
+    #  __len__, which still have to give what iter and len need)
+    data_with_lt = parse("data P(x: int):\n    def __lt__(self, other: P) -> bool = True\n    def __len__(self) -> int = 1\n", "lenient")
+    assert f"    def __lt__(self, other: P) -> bool:  {ignore_override}\n" in data_with_lt and "    def __len__(self) -> int:\n" in data_with_lt, data_with_lt
+    assert "class _coconut_data_fields_P(_coconut.data_own.lt, _coconut.NamedTuple(" in data_with_lt, data_with_lt
+    data_with_shared_in = parse("union U[T]:\n    data P(x: T)\n    with:\n        def __contains__(self, item: T) -> bool = True\n", "lenient")
+    assert "if TYPE_CHECKING: __contains__ = _coconut_union_U[T].__contains__  # type: ignore[assignment, unused-ignore]\n" in data_with_shared_in, data_with_shared_in
+    # (type checkers see a data type with its own __iter__ or __getitem__ as a tuple of what that gives, with its fields in its
+    #  data_fields_of, but at runtime, it's still the tuple of its fields)
+    iter_fields = (item_type) => f"_coconut.typing.Tuple['{item_type}', ...], _coconut.data_fields_of[_coconut.typing.Tuple['int', 'str']]):"
+    for body, item_type in (
+        ("def __iter__(self) -> Iterator[bytes] = iter(())", "bytes"),
+        ("def __iter__(self) -> t.Generator[(int; P), None, None] = (yield)", "(_coconut.typing.Tuple[int, P])"),
+        ("def __iter__(self) -> 'Iterator[P]' = iter(())", "P"),
+        ("def __iter__(self) = iter(())", "_coconut.typing.Any"),
+        ("def __iter__(self) -> Items = iter(())", "_coconut.typing.Any"),
+        ("__iter__ = get_iter", "_coconut.typing.Any"),
+        # (the class that this goes in the header of comes before anything that the data type defines)
+        ("Item = int\n    def __iter__(self) -> Iterator[Item] = iter(())", "_coconut.typing.Any"),
+        ("case def __iter__:\n        type(self) -> Iterator[bytes]\n        case(self) = iter(())", "bytes"),
+        # (indexing goes through its __getitem__, but iterating over it still gives its fields)
+        ("def __getitem__(self, i: int) -> bytes = b''", "_coconut.typing.Union[int, str]"),
+    ):
+        data_with_iter = parse(f"data P(x: int, y: str):\n    {body}\n", "lenient")
+        assert iter_fields(item_type) in data_with_iter, (body, data_with_iter)
+        assert 'else:\n    _coconut_data_fields_P = _coconut.NamedTuple("P", [("x", \'int\'), ("y", \'str\')])\n' in data_with_iter, data_with_iter
+    for getitem_src, item_type in (
+        ("def __getitem__(self, i: int) -> bytes = b''", "bytes"),
+        ("@overload\n    def __getitem__(self, i: slice) -> list[bytes]: ...\n    @overload\n    def __getitem__(self, i: int) -> bytes: ...\n    def __getitem__(self, i) = b''", "bytes"),
+        ("def __getitem__(self, i) = b''", "_coconut.typing.Any"),
+    ):
+        derived_data = parse(f"@derive_data_methods\ndata P(x: int, y: str):\n    {getitem_src}\n    def __len__(self) = 1\n", "lenient")
+        assert iter_fields(item_type) in derived_data, (getitem_src, derived_data)
     #  (a comment that's already there gets merged into that one, since type checkers only read the first one on a line)
     for own_ignore, merged_ignore in (
         ("type: ignore", "type: ignore"),
@@ -11798,6 +11831,7 @@ def test_typecheck_messages() -> bool:
         f' (it\'s iterable, but it isn\'t an iterator, so write "{coconut_item ?? item}$[]" instead of "Iterator[{item}]", or use iter(...) to get an iterator)'
     )
     tuple_method = " (data types are tuples, so to override one of tuple's methods, leave out the types that don't match its)"
+    tuple_iter = ' (data types are tuples, so to override tuple\'s __iter__, write the type that it returns as "Iterator[...]", or leave it out)'
     # type checkers' messages are put in terms of the Coconut code rather than Coconut's internals
     for message, cleaned in (
         ('Operator "+" not supported for types "Sequence[str]" and "tuple[str]"', 'Operator "+" not supported for types "Sequence[str]" and "tuple[str]"' + no_sequence_op("str")),
@@ -12010,7 +12044,33 @@ def test_typecheck_messages() -> bool:
         ),
         (
             'Return type "Iterator[str]" of "__iter__" incompatible with\nreturn type "Iterator[float]" in supertype "tuple"',
-            'Return type "Iterator[str]" of "__iter__" incompatible with\nreturn type "Iterator[float]" in supertype "tuple"' + tuple_method,
+            'Return type "Iterator[str]" of "__iter__" incompatible with\nreturn type "Iterator[float]" in supertype "tuple"' + tuple_iter,
+        ),
+        (
+            'Definition of "__iter__" in base class "_coconut_union_Shape" is incompatible with definition in base class "tuple"  [misc]',
+            'Definition of "__iter__" in union "Shape" is incompatible with the one that its data variants get from "tuple"' + tuple_iter + "  [misc]",
+        ),
+        (
+            'Method "__iter__" overrides class "tuple" in an incompatible manner\n  Return type mismatch: base method returns type "Iterator[Any]", override returns type "int"',
+            'Method "__iter__" overrides class "tuple" in an incompatible manner' + tuple_iter + '\n  Return type mismatch: base method returns type "Iterator[Any]", override returns type "int"',
+        ),
+        # (__len__ always has to return an int, so leaving out its type wouldn't make it right)
+        (
+            'Method "__len__" overrides class "tuple" in an incompatible manner\n  Return type mismatch: base method returns type "int", override returns type "str"',
+            'Method "__len__" overrides class "tuple" in an incompatible manner\n  Return type mismatch: base method returns type "int", override returns type "str"',
+        ),
+        (
+            'Return type "str" of "__len__" incompatible with return type "int" in supertype "builtins.tuple"  [override]',
+            'Return type "str" of "__len__" incompatible with return type "int" in supertype "builtins.tuple"  [override]',
+        ),
+        # (which data types get __contains__ and their fields from for type checkers if they have their own versions of tuple's methods)
+        (
+            'Method "__contains__" overrides class "contains" in an incompatible manner\n  Return type mismatch: base method returns type "bool", override returns type "str"',
+            'Method "__contains__" overrides class "tuple" in an incompatible manner' + tuple_method + '\n  Return type mismatch: base method returns type "bool", override returns type "str"',
+        ),
+        (
+            'Base classes of B are mutually incompatible\n  Base class "A" derives from "data_fields_of[Tuple[int]]" which is incompatible with type "data_fields_of[Tuple[str]]"',
+            'Base classes of B are mutually incompatible\n  Base class "A" derives from "Tuple[int]" which is incompatible with type "Tuple[str]"',
         ),
         (
             'Method "__lt__" overrides class "tuple" in an incompatible manner\n  Parameter 2 type mismatch: base parameter is type "tuple[int, ...]", override parameter is type "Version"',

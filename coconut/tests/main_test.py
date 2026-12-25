@@ -4358,6 +4358,86 @@ mypy_snip_err = '''error: Incompatible types in assignment (expression has type'
 #  should get MyPy errors, including, as for Python's match statement, a name that a pattern captures with a type
 #  incompatible with what it was bound to before, which MyPy allows with --allow-redefinition; with that, no target should
 #  get any errors that aren't in the code, which some used to)
+data_methods_snip = '''
+from typing import Generator, Iterator, List
+data Version(major: int, minor: int):
+    def __lt__(self, other: Version) -> bool = self.major < other.major
+    def __le__(self, other: Version) -> bool = self.major <= other.minor
+    def __gt__(self, other: Version) -> bool = self.major > other.missing  # ERR
+    def __ge__(self, other: Version) -> bool = "a"  # ERR
+class Base:
+    def name(self) -> str = "base"
+data Named(x: int, y: str) from Base:
+    def __iter__(self) -> Iterator[bytes] = iter([b"a"])  # NOQA
+    def __contains__(self, item: bytes) -> bool = item == b"a"  # MYPY
+data Row(name: str, cells: List[float]):
+    def __iter__(self) -> Generator[float, None, None]:
+        yield from self.cells
+    def __len__(self) -> int = len(self.cells)
+    def __contains__(self, cell: float) -> bool = cell in self.cells
+    def __getitem__(self, col: str) -> float = self.cells[ord(col)]
+    def count(self, cell: float) -> int = self.cells.count(cell)
+    def index(self, cell: float) -> str = str(self.cells.index(cell))
+match data Checked(int() as n):
+    def __iter__(self) -> Iterator[str] = iter([str(self.n)])  # NOQA
+data Rest[T](first: int, *rest: T):
+    def __iter__(self) -> Iterator[T] = iter(self.rest)  # NOQA
+data BadLen(x: int):
+    def __len__(self) -> int = "a"  # ERR
+data BadLenType(x: int):
+    def __len__(self) -> str = "a"  # ERR
+data BadIter(x: int):
+    def __iter__(self) -> int = 1  # ERR
+data BadItems(x: int):
+    def __iter__(self) -> Iterator[str] = iter([self.x])  # ERR
+data NotIterator(x: int):
+    def __iter__(self) -> List[int] = [self.x]  # ERR
+data BadContains(x: int):
+    def __contains__(self, item: int) -> str = "a"  # PYRIGHT
+union Stack[T]:
+    data Push(top: T, below: Stack[T])
+    data Bottom()
+    with:
+        def __iter__(self) -> Iterator[T]:
+            match self:
+                case Push(top, below):
+                    yield top
+                    yield from below
+                case Bottom():
+                    pass
+        def __len__(self) -> int = sum(1 for _ in self)
+        def __contains__(self, item: T) -> bool = any(item == x for x in self)
+        def __getitem__(self, i: int) -> T = list(self)[i]
+        def __lt__(self, other: Stack[T]) -> bool = len(self) < len(other)
+        def __le__(self, other: Stack[T]) -> bool = len(self) <= len(other)
+        def __gt__(self, other: Stack[T]) -> bool = len(self) > len(other)
+        def __ge__(self, other: Stack[T]) -> bool = len(self) >= len(other)
+        def count(self, item: T) -> int = "a"  # ERR
+        def index(self, item: T) -> int = item  # ERR
+def stack_errs(stack: Stack[int]) -> None:
+    ok1: int = sum(stack) + stack[0] + stack[-1] + max(stack) + stack.count(1)
+    ok2: List[int] = [x for x in stack]
+    ok3: List[str] = stack |> map$(str) |> list
+    ok4: bool = 1 in stack and stack < stack
+    ok5: int[] = stack
+    err1: str = next(iter(stack))  # ERR
+    err2: List[str] = list(stack)  # ERR
+    err3 = "a" in stack  # ERR
+    err4: str[] = stack  # ERR
+    err5 = stack["a"]  # ERR
+    err6 = stack < 1  # ERR
+    err7 = stack.count("a")  # ERR
+ok1: List[bytes] = list(Named(1, "a"))
+ok2: float = sum(Row("a", [1.0])) + Row("a", [1.0])["a"]
+ok3: str = Row("a", [1.0]).index(1.0) + Named(1, "a").name()
+ok4: List[str] = list(Checked(1)) + list(Rest(1, "a"))
+ok5: Version = max(Version(1, 2), Version(3, 4))
+ok8: Stack[int] = Push(1, Push(2, Bottom()))
+err1 = Version(1, 2) < 1  # ERR
+err2: List[int] = list(Named(1, "a"))  # ERR
+err3 = Row("a", [1.0])[0]  # ERR
+'''
+
 mypy_match_bindings_snip = '''
 import typing
 
@@ -7440,33 +7520,40 @@ from .missing import *
             finally:
                 shutil.rmtree(redefined_dir)
 
-        def test_data_ops_type_check(self):
-            data_ops_dir = tempfile.mkdtemp()
+        def check_data_snip_errors(self, snip):
+            """Check that type checkers only give errors on the lines of snip marked ERR, MYPY (for MyPy), or PYRIGHT (for Pyright)."""
+            data_snip_dir = tempfile.mkdtemp()
             try:
-                data_ops_coco = os.path.join(data_ops_dir, "data_ops_test.coco")
-                with open(data_ops_coco, "w") as data_ops_file:
-                    data_ops_file.write(data_ops_snip)
+                data_snip_coco = os.path.join(data_snip_dir, "data_snip_test.coco")
+                with open(data_snip_coco, "w") as data_snip_file:
+                    data_snip_file.write(snip)
 
                 def marked_lines(marker):
-                    return set(i + 1 for i, line in enumerate(data_ops_snip.splitlines()) if line.endswith("# " + marker))
-                expected_errors = marked_lines("ERR")
-                # (data types replace tuple's +, *, and reversed *, so their own can take and return anything, though MyPy
-                #  still checks them against tuple's if there's another base class that they could really not match)
-                expected_mypy_errors = expected_errors | marked_lines("MYPY")
+                    return set(i + 1 for i, line in enumerate(snip.splitlines()) if line.endswith("# " + marker))
                 for target_args in ([], ["--target", "3.5"], ["--target", "3.9"], ["--target", "sys"]):
-                    for checker_args in (["--pyright"], ["--mypy", "--cache-dir", os.path.join(data_ops_dir, ".mypy_cache")]):
+                    for checker_args in (["--pyright"], ["--mypy", "--cache-dir", os.path.join(data_snip_dir, ".mypy_cache")]):
                         stdout, stderr, retcode = call_output(
-                            ["coconut", data_ops_coco, "--force", "--no-cache"] + target_args + checker_args,
+                            ["coconut", data_snip_coco, "--force", "--no-cache"] + target_args + checker_args,
                             color=False,
                         )
                         output = "".join(stdout + stderr)
-                        assert not re.search(r"data_ops_test\.coco:[0-9]+: warning:", output), (target_args, checker_args, output)
-                        assert not re.search(r"data_ops_test\.py:[0-9]+: (?:error|warning):", output), (target_args, checker_args, output)
-                        error_lines = set(int(ln) for ln in re.findall(r"data_ops_test\.coco:([0-9]+): error:", output))
-                        expected_error_lines = expected_mypy_errors if "--mypy" in checker_args else expected_errors
+                        assert not re.search(r"data_snip_test\.coco:[0-9]+: warning:", output), (target_args, checker_args, output)
+                        assert not re.search(r"data_snip_test\.py:[0-9]+: (?:error|warning):", output), (target_args, checker_args, output)
+                        error_lines = set(int(ln) for ln in re.findall(r"data_snip_test\.coco:([0-9]+): error:", output))
+                        expected_error_lines = marked_lines("ERR") | marked_lines("MYPY" if "--mypy" in checker_args else "PYRIGHT")
                         assert error_lines == expected_error_lines, (target_args, checker_args, error_lines, expected_error_lines, output)
             finally:
-                shutil.rmtree(data_ops_dir)
+                shutil.rmtree(data_snip_dir)
+
+        def test_data_ops_type_check(self):
+            # (data types replace tuple's +, *, and reversed *, so their own can take and return anything, though MyPy
+            #  still checks them against tuple's if there's another base class that they could really not match)
+            self.check_data_snip_errors(data_ops_snip)
+
+        def test_data_methods_type_check(self):
+            # (the same goes for tuple's other methods that data types can define their own versions of, except that __len__ and
+            #  __iter__ still have to work with len and iter)
+            self.check_data_snip_errors(data_methods_snip)
 
     def test_populating_cache_warning_once(self):
         cache_dir = tempfile.mkdtemp()
