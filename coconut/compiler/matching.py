@@ -3375,6 +3375,7 @@ else:
     def match_or(self, tokens, item):
         """Matches or."""
         self.warn_irrefutable_alternative(tokens)
+
         def do_match(matcher):
             matcher.match_or(tokens, item)
         if self.child_groups and self.match_in_children(self.get_name_uses([tokens]), [tokens], do_match):

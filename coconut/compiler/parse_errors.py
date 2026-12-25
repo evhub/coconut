@@ -4285,7 +4285,6 @@ def foreign_idiom_message(original, endpoint):
     'fact 0 = 1', 's"hello $name"', 'case n @ [x]', or 'type P = { x: int; y: int }', or None."""
     code_start, code = code_line_at(original, endpoint)
     stopped_at = endpoint - code_start
-    stripped_before, stripped_after = original[:endpoint].rstrip(" \t\x0c"), original[endpoint:].lstrip(" \t\x0c")
 
     # definitions
     message = foreign_return_type_message(original, endpoint)
