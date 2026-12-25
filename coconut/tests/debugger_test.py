@@ -34,7 +34,8 @@ import time
 import pytest
 
 from coconut.constants import CPYTHON
-from coconut.debugger import get_source_file
+from coconut.debugger import get_source_file, is_internal_frame
+from coconut.integrations import is_coconut_header_frame
 from coconut.util import univ_open
 
 try:
@@ -508,6 +509,15 @@ def test_lines_with_code(code_dir):
     assert all(ln <= len(source_lines) and source_lines[ln - 1] for ln in lines), sorted(lines)
     # (the only things that aren't statements of their own are in total, the blocks of a match, and the string)
     assert {1, 2, 4, 5, 6, 8, 9, 10, 11, 12, 13, 15, 16, 22, 23, 30, 33, 45} <= lines, sorted(lines)
+
+
+def test_odd_module_names():
+    # code can set __name__ to anything, which shouldn't break debugging it or showing its tracebacks
+    for module_name in ("some_module", b"some_module", 5, None):
+        namespace = {"sys": sys, "__name__": module_name}
+        exec("frame = sys._getframe()", namespace)
+        assert not is_internal_frame(namespace["frame"]), module_name
+        assert not is_coconut_header_frame(namespace["frame"]), module_name
 
 
 def test_breakpoints_on_functions(code_dir):

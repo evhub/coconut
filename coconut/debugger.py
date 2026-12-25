@@ -784,10 +784,17 @@ def is_own_code(code):
     return code.co_filename == is_own_code.__code__.co_filename
 
 
+def get_module_name(frame):
+    """Get the name of the module that the given frame is from, or an empty string if it doesn't have one."""
+    module_name = frame.f_globals.get("__name__")
+    # (it could have been set to anything)
+    return to_text(module_name) if isinstance(module_name, (str, bytes)) else ""
+
+
 def is_internal_frame(frame):
     """Get whether the given frame isn't of code that's being debugged: Coconut's header, Coconut itself, the import system, or what
     makes data types and their values."""
-    module_name = to_text(frame.f_globals.get("__name__") or "")
+    module_name = get_module_name(frame)
     return (
         module_name.split(".", 1)[0] in internal_modules
         or module_name.rpartition(".")[-1] == header_module_name

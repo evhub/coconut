@@ -156,11 +156,10 @@ def show_source_in_record(record):
 
 def is_coconut_header_frame(frame):
     """Determine whether the given frame is of a function in the header of a compiled Coconut file."""
-    from coconut.debugger import header_module_name
+    from coconut.debugger import header_module_name, get_module_name
     from coconut.tracebacks import to_text, is_in_coconut_header
-    module_name = to_text(frame.f_globals.get("__name__") or "")
     return (
-        module_name.rpartition(".")[-1] == header_module_name
+        get_module_name(frame).rpartition(".")[-1] == header_module_name
         or frame.f_code.co_name != "<module>" and is_in_coconut_header(to_text(frame.f_code.co_filename), frame.f_code.co_firstlineno)
     )
 
