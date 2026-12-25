@@ -2386,6 +2386,62 @@ def lambda_in_arrow_stmt_lambda_message(original, endpoint):
     return None
 
 
+# a block in the body of a lambda, up to its ':' (as group 1, with group 2 being its keyword)
+lambda_block_header_re = lazy_regex(r"(?:=>|->|;|\x0c)[ \t\x0c]*((?:async[ \t]+)?(if|for|while|with|match)\b[^;\x0c]*)\Z", re.U)
+# the start of a statement that isn't an expression
+stmt_start_re = lazy_regex(
+    r"(?:" + "|".join(simple_statement_keywords) + r")\b|(?!lambda\b)[^\W\d][\w.]*(?:[ \t]*,[ \t]*[^\W\d][\w.]*)*[ \t]*[+\-*/%@&|^]{0,2}=(?![=>])",
+    re.U,
+)
+
+
+def block_in_lambda_message(kwd):
+    """Get the message for a block that starts with the given keyword in the body of a lambda."""
+    return "a lambda's body can't have a block in it, like this '" + kwd + "' (use a 'def' function instead)"
+
+
+def stmt_in_lambda_message(original, endpoint, stripped_before, stripped_after):
+    """Get (message, loc) for parsing stopping at a block in the body of a lambda, as in '(def (x) => for y in x: print(y))', or
+    at a statement in the body of one that isn't separated from the one on the line before it, or None."""
+    open_index = unclosed_bracket(original, endpoint)
+    start = line_bounds(original, len(stripped_before))[0] if open_index is None else open_index + 1
+    body = top_level_text(original[start:len(stripped_before)])
+    if not re.search(r"=>|->", body):
+        return None
+
+    colon_match = re.match(r"([^:;=\x0c\n]*):(?![:=])", top_level_text(stripped_after))
+    if stripped_before.endswith(":"):
+        header, after_colon = body[:-1], original[len(stripped_before):]
+    elif colon_match:
+        header, after_colon = body + colon_match.group(1), stripped_after[colon_match.end():]
+    else:
+        header = None
+    block_match = None if header is None else lambda_block_header_re.search(header)
+    # (what's after the ':' could also be what 'if ... then ... else ...' has after 'then')
+    if block_match and (block_match.group(2) != "if" or re.match(r"[ \t]*[\x0c\n]", after_colon) or stmt_start_re.match(after_colon.lstrip(" \t"))):
+        return block_in_lambda_message(block_match.group(2)), start + block_match.start(1)
+
+    if (
+        open_index is not None
+        and "\x0c" in original[len(stripped_before):len(original) - len(stripped_after)]
+        and re.search(r"(?<![\w.])def\b[^=]*(?:=>|->)", body, re.U)
+        and stmt_start_re.match(stripped_after)
+    ):
+        return ("each statement in a statement lambda but the last needs a ';' after it", len(stripped_before))
+    return None
+
+
+def is_block_of_stmts(block):
+    """Determine whether the given code, which starts after the openindent of an indented block, is more than one expression."""
+    first_line, _, rest = block.partition("\n")
+    return bool(
+        stmt_start_re.match(first_line.lstrip(" \t"))
+        or block_keyword_re.match(first_line.lstrip(" \t"))
+        # (which is in the same block unless its indentation changes)
+        or closeindent not in first_line and re.match(r"(?:[ \t]*\n)*[ \t]*[^\s" + closeindent + "]", rest)
+    )
+
+
 # where a lambda can start
 lambda_start_re = r"(?:(?<![=!<>:])=|[(\[{,]|=>|\|\*{0,2}>|(?<![\w.])(?:return|else))[ \t\x0c]*"
 
@@ -4396,6 +4452,8 @@ def misplaced_block_message(original, endpoint, get_ln):
         stmt_match = after_semicolon_re.match(code[stmt_start:])
         if stmt_match and stmt_start <= len(code_before):
             what = stmt_match.group(stmt_match.lastindex)
+            if what != "@" and re.search(r"=>|->", top_level_text(code[:index])):
+                return block_in_lambda_message(what), code_start + stmt_start
             return (("a decorator" if what == "@" else "'" + what + "'") + " can't come after a ';' (put it on a line of its own)", code_start + stmt_start)
 
     # a function defined with '=>' or '->' and no 'def', as in 'f(x) => 2'
@@ -5874,6 +5932,11 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
             message += safe_call_advice
         return (message, False)
 
+    # statements in lambdas
+    message = stmt_in_lambda_message(original, endpoint, stripped_before, stripped_after)
+    if message is not None:
+        return message
+
     # keywords used as names
     word_before = re.search(r"\w*\Z", before, re.U).group(0)
     word_after = re.match(r"\w*", after, re.U).group(0)
@@ -6496,7 +6559,10 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
             return missing_end_colon_message("else", line_loc_of(original, endpoint) + len("else"))
         message = missing_operand_message(stripped_before)
         if message is not None:
-            if continued_on_next_line_re.match(after):
+            next_line_match = continued_on_next_line_re.match(after)
+            if next_line_match and stripped_before.endswith(("=>", "->")) and is_block_of_stmts(original[endpoint + next_line_match.end():]):
+                message = "a lambda's body can't be an indented block (use a 'def' function instead)"
+            elif next_line_match:
                 message += " (to continue the expression on the next line, put parentheses around the whole expression)"
             # (at the end of an update section, as in '(.x =)')
             open_index = unclosed_bracket(original, endpoint)
