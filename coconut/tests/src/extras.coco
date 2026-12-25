@@ -5166,8 +5166,64 @@ found undefined name 'न\u094dx' (use explicit '\\न\u094dx' syntax to bypass)
         "# checked\nrecursive def f(n) = f(n - 1) if n else 0  # checked\n",
         "recursive def f(n, xs) = n == 0 or n in xs and f(n - 1, xs)\n",
         "class A:\n    recursive def f(self, n, acc=0):\n        return acc if n <= 0 else self.f(n - 1, acc + n)\n",
+        "async recursive def f(n) = await f(n - 1) if n else 0\n",
     ):
         assert parse(recursive_code, "block") == parse(recursive_code.replace("recursive def", "def"), "block"), recursive_code
+    # (async functions get tail recursion elimination on their awaited calls of themselves, on every target that has them)
+    for async_code in (
+        "async def f(n, acc=0) = acc if n <= 0 else await f(n - 1, acc + n)\n",
+        "async def f(n):\n    return (await f(n - 1))\n",
+        "async def f(n):\n    return await (f(n - 1))\n",
+        "async def f(n) = not n or n > 5 and await f(n - 1)\n",
+        "async def f(n, x) = x ?? await f(n - 1, x)\n",
+        "async def f(n) = await (f(n - 1) if n else f(5))\n",
+        "async def f(n) = await (f(n - 1) if n else g(5))\n",
+        "async def f(n) = n - 1 |> f |> await\n",
+        "async def f(n) = await (n - 1 |> f)\n",
+        "async def f(n, m) = await (n - 1 |> f$(?, m))\n",
+        "async def f(n, m) = await ((n - 1) `f` m)\n",
+        "async def f(n) = await f(await f(n))\n",
+        "async def f(n) = await f(m) where:\n    m = n - 1\n",
+        "async def f(n, *args, k=1, **kwargs) = await f(n - 1, *args, **kwargs)\n",
+        "async match def f(int() as n) = await f(n - 1)\n",
+        "copyclosure async def f(n) = await f(n - 1)\n",
+        "async case def f:\n    type(n: int) -> int\n    case(0) = 0\n    case(n) = await f(n - 1)\n",
+        "def g(x):\n    async def f(n) = await f(n - x)\n    return f\n",
+        "class A:\n    async def f(self, n) = await self.f(n - 1)\n",
+        "class A:\n    async case def f:\n        case(self, 0) = 0\n        case(self, n) = await self.f(n - 1)\n",
+    ):
+        for async_target in ("2.7", "3.3", "3.4", "3.5", "3.8", "3.12", "sys"):
+            for async_line_numbers in (False, True):
+                setup(target=async_target, line_numbers=async_line_numbers, keep_lines=async_line_numbers)
+                async_out = parse(async_code, "block")
+                assert "while True:" in async_out and "continue" in async_out, (async_target, async_out)
+                assert "_coconut_tail_call_of" not in async_out, (async_target, async_out)
+    # (a call that isn't awaited returns a coroutine, and what the calls of anything else return has to be waited for)
+    setup(line_numbers=False, target="3.8")
+    for async_code, async_expected in (
+        ("async def f(n) = f(n - 1)", "    return f(n - 1)"),
+        ("async def f(n):\n    return f(n - 1) if n else 0", "    return f(n - 1) if n else 0"),
+        ("async def f(n) = await g(n - 1)", "    return await g(n - 1)"),
+        ("async def f(n) = await f", "    return await f"),
+        ("async def f(n) = await f(n)(1)", "    return await f(n)(1)"),
+        ("async def f(n) = await f(n) + 1", "    return await f(n) + 1"),
+        ("async def f(n) = await f(n) or 1", "    return await f(n) or 1"),
+        ("async def f(n) = await (await f(n))", "    return await (await f(n))"),
+        ("async def f(n) = await (n or f(n))", "    return await (n or f(n))"),
+        ("async def f(n):\n    async with n:\n        return await f(n)", "    async with n:\n        return await f(n)"),
+        ("async def f(n):\n    async for x in n:\n        return await f(x)", "    async for x in n:\n        return await f(x)"),
+        ("async def f(n):\n    g = def () -> n\n    return await f(g)", "    return await f(g)"),
+        ("@dec\nasync def f(n):\n    return await f(n)", "    return await f(n)"),
+    ):
+        async_out = parse(async_code, "block")
+        assert "while True:" not in async_out and async_out.rstrip().endswith(async_expected), async_out
+    # (below 3.4, that's still the case where the function's returns have to be compiled to something else, in any block)
+    setup(line_numbers=False, target="2.7")
+    async_out = parse("async def f(n, m):\n    try:\n        return await f(n, m)\n    finally:\n        m()\n    return n or await f(n, m)", "block")
+    assert "        return" not in async_out.replace("        return\n", "").replace("        return (n, m,)\n", ""), async_out
+    assert async_out.count("raise _coconut.asyncio_Return(((yield _coconut.asyncio_From(f(n, m)))))\n") == 2, async_out
+    assert "    if n:\n            raise _coconut.asyncio_Return((n))\n" in async_out, async_out
+    setup(line_numbers=False, target="3.8")
 
     def recursive_err(code):
         """Get (the message, the line, and the text that it points at) of the error that 'recursive def' raises for the given code."""
@@ -5183,6 +5239,8 @@ found undefined name 'न\u094dx' (use explicit '\\न\u094dx' syntax to bypass)
     all_of_recursion = "'recursive def' requires all of the recursion of 'f' to be turned into a loop, which is only done for tail calls of it, as in 'return f(...)', but "
     not_tail_call = "this call isn't a tail call, since its result isn't returned as it is (pass whatever is still to be done with the result along as an argument instead, e.g. as an accumulator)"
     not_called = "here 'f' is used without being called (whatever gets hold of it this way, as in 'map(f, xs)', can call it without that call being turned into a loop iteration)"
+    all_of_async_recursion = all_of_recursion.replace("return f(", "return await f(")
+    not_awaited = "this call isn't awaited, so what's returned is a coroutine rather than its result (use 'return await f(...)' instead)"
     in_inner_func = "this use of it is in a function defined inside of 'f', where it isn't a tail call of 'f'"
     no_tre = "'recursive def' requires tail recursion elimination, which "
     for recursive_code, recursive_message, recursive_ln, recursive_points_at in (
@@ -5248,8 +5306,18 @@ found undefined name 'न\u094dx' (use explicit '\\न\u094dx' syntax to bypass)
         # and tail recursion elimination has to be something that's done on the function
         (recursive_func("yield n", "return f(n - 1)"), no_tre + "isn't done on generators (functions with 'yield' in them)", 1, "f"),
         ("recursive yield def f(n):\n    return f(n - 1)\n", no_tre + "isn't done on generators (functions with 'yield' in them)", 1, "f"),
-        ("recursive async def f(n):\n    return f(n - 1)\n", no_tre + "isn't done on async functions (use a loop instead, as in 'while True:')", 1, "f"),
-        ("async recursive def f(n):\n    return f(n - 1)\n", no_tre + "isn't done on async functions (use a loop instead, as in 'while True:')", 1, "f"),
+        ("@memoize()\nasync recursive def f(n):\n    return await f(n - 1) if n else 0\n", no_tre + "isn't done on decorated functions (decorate a function that calls this one instead)", 1, "@memoize()"),
+        # (in an async function, the calls have to be awaited)
+        ("recursive async def f(n):\n    return f(n - 1)\n", all_of_async_recursion + not_awaited, 2, "f(n - 1)"),
+        ("async recursive def f(n) = n if n <= 0 else n - 1 |> f\n", all_of_async_recursion + not_awaited, 1, "f"),
+        ("recursive async def f(n):\n    return 0 if n else 1 + await f(n - 1)\n", all_of_async_recursion + not_tail_call, 2, "f(n - 1)"),
+        ("recursive async def f(n):\n    return await f(await f(n - 1))\n", all_of_async_recursion + not_tail_call, 2, "f(n - 1)"),
+        ("recursive async def f(n):\n    x = await f(n - 1)\n    return await f(x)\n", all_of_async_recursion + not_tail_call, 2, "f(n - 1)"),
+        ("recursive async def f(n):\n    return await f\n", all_of_async_recursion + not_called, 2, "f"),
+        ("recursive async def f(n):\n    try:\n        return await f(n - 1)\n    finally:\n        n\n", all_of_async_recursion + "this tail call is in a 'try' block, where tail calls aren't turned into loop iterations, since the block isn't done until the call returns (move the call out of the 'try' block)", 3, "f(n - 1)"),
+        ("recursive async def f(n, xs):\n    g = def () -> n\n    return await f(n - 1, xs + [g])\n", all_of_async_recursion + "this tail call comes after a nested function (on line 2) in the same function", 3, "f(n - 1, xs + [g])"),
+        ("class A:\n    recursive async def f(self, n):\n        return self.f(n - 1)\n", all_of_async_recursion.replace("await f(", "await self.f(") + not_awaited.replace("await f(", "await self.f("), 3, "self.f(n - 1)"),
+        ("class A:\n    recursive async def f(self, n):\n        return await A.f(self, n - 1)\n", "'recursive def' method 'f' never calls itself on its first argument, as in 'return await self.f(...)', which is the only recursion of a method that is turned into a loop", 2, "f"),
         ("@memoize()\nrecursive def f(n):\n    return f(n - 1) if n else 0\n", no_tre + "isn't done on decorated functions (decorate a function that calls this one instead)", 1, "@memoize()"),
         ("class A:\n    @staticmethod\n    recursive def f(n):\n        return A.f(n - 1) if n else 0\n", no_tre + "isn't done on static methods and class methods (do the recursion in a function outside of the class, and call that)", 2, "@staticmethod"),
         ("match def f(0) = 0\nrecursive addpattern def f(n) = f(n - 1)\n", no_tre + "isn't done on 'addpattern def' functions (put all of the patterns of 'f' in one 'case def f:' instead)", 2, "f"),
@@ -5262,7 +5330,7 @@ found undefined name 'न\u094dx' (use explicit '\\न\u094dx' syntax to bypass)
         ("class A:\n    case recursive def f:\n        case(_, 0) = 0\n        case(*args) = args[0].f(*args[1:])\n", no_tre + "isn't done on pattern-matching methods whose patterns don't give their first argument a name to call themselves on (give it one, as in 'case(self, ...)')", 2, "f"),
         ("class A:\n    recursive match def f(_, n) = 0\n", no_tre + "isn't done on pattern-matching methods whose patterns don't give their first argument a name to call themselves on (give it one, as in 'def f(self, ...)')", 2, "f"),
         ("class A:\n    recursive case def f:\n        case(self, 0) = 0\n        case(self, n) = 1 + self.f(n - 1)\n", all_of_recursion.replace("return f(", "return self.f(") + not_tail_call, 4, "self.f(n - 1)"),
-        ("class A:\n    async recursive case def f:\n        case(self, 0) = 0\n        case(self, n) = self.f(n - 1)\n", no_tre + "isn't done on async functions (use a loop instead, as in 'while True:')", 2, "f"),
+        ("class A:\n    async recursive case def f:\n        case(self, 0) = 0\n        case(self, n) = self.f(n - 1)\n", all_of_async_recursion.replace("await f(", "await self.f(") + not_awaited.replace("await f(", "await self.f("), 4, "self.f(n - 1)"),
         ("class A:\n    @staticmethod\n    case recursive def f:\n        case(0) = 0\n        case(n) = A.f(n - 1)\n", no_tre + "isn't done on static methods and class methods (do the recursion in a function outside of the class, and call that)", 2, "@staticmethod"),
         ("class A: pass\nrecursive def A.f(self, n):\n    return self.f(n - 1) if n else 0\n", no_tre + "can't be relied on for functions defined with a dotted name (define 'f' in the body of its class instead)", 2, "A.f"),
     ):
@@ -5275,6 +5343,7 @@ found undefined name 'न\u094dx' (use explicit '\\न\u094dx' syntax to bypass)
             assert recursive_err_message == recursive_message or "(on line 2) in the same function" in recursive_message, (recursive_setup, recursive_err_message, recursive_message)
             assert (recursive_err_ln, recursive_err_points_at) == (recursive_ln, recursive_points_at), (recursive_setup, recursive_code, recursive_err_ln, recursive_err_points_at)
     setup(line_numbers=False, target="3.8")
+    assert recursive_err("recursive async yield def f(n):\n    return await f(n - 1)\n") == (no_tre + "isn't done on generators (functions with 'yield' in them)", 1, "f")
     # (a function that reuses its own name inside of itself isn't what its name means there; without the computation graph,
     #  the names that a scope assigns aren't known exactly, so this isn't checked for)
     if USE_COMPUTATION_GRAPH:
@@ -6575,6 +6644,7 @@ else:
         (("yield",), iterator_import + "{kwds} def f:\n    type(x: int) -> Iterator[int]\n" + gen_case),
         (("async", "yield"), async_iterator_import + "{kwds} def f:\n    type(x: int) -> AsyncIterator[int]\n" + gen_case),
         (("recursive",), "{kwds} def f:\n    case(0, acc=0) = acc\n    case(n, acc=0) = f(n - 1, acc + n)\n"),
+        (("async", "recursive"), "{kwds} def f:\n    case(0, acc=0) = acc\n    case(n, acc=0) = await f(n - 1, acc + n)\n"),
         (("copyclosure", "recursive"), "def outer(step):\n    {kwds} def f:\n        case(0, acc=0) = acc\n        case(n, acc=0) = f(n - 1, acc + step)\n    return f\n"),
         (("async", "yield"), async_iterator_import + "class A:\n    {kwds} def f:\n        type(self, x: int) -> AsyncIterator[int]\n        case(self, x):\n            yield x\n"),
         (("recursive",), "class A:\n    {kwds} def f:\n        type(self, n: int, acc: int = ...) -> int\n        case(self, 0, acc=0) = acc\n        case(self, n, acc=0) = self.f(n - 1, acc + n)\n"),

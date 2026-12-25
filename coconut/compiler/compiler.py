@@ -5685,7 +5685,7 @@ class Compiler(Grammar, CompilerSettings):
                 return first_line, rest_of_lines
         return None, block
 
-    def tre_return_handle(self, func_name, func_args, func_store, mock_var, always_mock, self_name, rebinds_self, no_tco, original, loc, tokens):
+    def tre_return_handle(self, func_name, func_args, func_store, mock_var, always_mock, self_name, rebinds_self, no_tco, is_async, original, loc, tokens):
         """Handler for tre_return_grammar."""
         args = ", ".join(tokens)
         # (the arguments that func_args are rebound to: for a method whose tail call of itself rebinds its first argument too,
@@ -5712,7 +5712,9 @@ class Compiler(Grammar, CompilerSettings):
 
         # we have to use func_ref not func_store here since we use
         #  this when we fail to verify that func_ref is func_store
-        if no_tco:
+        if is_async:
+            tco_recurse = "return " + self.await_code(func_ref + "(" + args + ")")
+        elif no_tco:
             tco_recurse = "return " + func_ref + "(" + args + ")"
         else:
             tco_recurse = "return _coconut_tail_call_of(" + func_ref + ")(" + args + ")"
@@ -5756,7 +5758,7 @@ else:
 
     tre_return_handle.trim_arity = False  # fixes pypy issue
 
-    def tre_return_grammar(self, func_name, func_args, func_store, mock_var, always_mock=False, self_name=None, rebinds_self=False, no_tco=False):
+    def tre_return_grammar(self, func_name, func_args, func_store, mock_var, always_mock=False, self_name=None, rebinds_self=False, no_tco=False, is_async=False):
         """Generate grammar element that matches a string which is just a TRE return statement
         (of a call to func_name, or of self_name.func_name if self_name is given, for methods).
 
@@ -5764,7 +5766,8 @@ else:
         positional arguments. If rebinds_self, func_args include the method's first argument, which they're
         rebound to self_name along with the rest (as for a pattern-matching method, which takes its first argument
         as one of *args); otherwise, a method's first argument isn't one of func_args. If no_tco, the call that's made if the
-        name turns out not to mean the function anymore isn't tail call optimized."""
+        name turns out not to mean the function anymore isn't tail call optimized. If is_async, that call is awaited, though
+        what's matched is the call without its await (see tre_transform)."""
         if self_name is None:
             func_ref = base_keyword(func_name)
         else:
@@ -5773,12 +5776,15 @@ else:
         self.tre_func_name <<= (func_ref | self.lparen + func_ref + self.rparen).suppress()
         return StartOfStrGrammar(attach(
             self.tre_return_base,
-            partial(self.tre_return_handle, func_name, func_args, func_store, mock_var, always_mock, self_name, rebinds_self, no_tco),
+            partial(self.tre_return_handle, func_name, func_args, func_store, mock_var, always_mock, self_name, rebinds_self, no_tco, is_async),
             trim_arity=False,  # (which is slow to find out for a partial)
         ))
 
-    def tre_transform(self, tre_return_grammar, text):
+    def tre_transform(self, tre_return_grammar, text, is_async=False):
         """Transform the TRE return statement in text with tre_return_grammar (from tre_return_grammar).
+
+        If is_async, it has to return an await of the call, as in 'return await f(x)', since 'return f(x)' in an async
+        function returns the coroutine that calls it rather than running it.
 
         That's parsed with a packrat cache of its own, since what tre_return_grammar matches depends on the function that
         tre_func_name was last set to match, which the packrat cache wouldn't tell apart (tre_func_name is the same
@@ -5789,6 +5795,11 @@ else:
         can't be TRE for the method, since it doesn't call it on its first argument), and since the grammar elements
         that tre_return_grammar makes for each function are made again for each compile, its cache items could never
         be reused by another compile anyway, but would be kept for as long as the cache is."""
+        if is_async:
+            awaited = self.split_await(assert_remove_prefix(text, "return")) if self.return_regex.match(text) else None
+            if awaited is None:
+                return None
+            text = "return " + awaited
         with isolated_packrat_cache():
             return self.post_transform(tre_return_grammar, text)
 
@@ -5829,20 +5840,34 @@ else:
 
         return False
 
-    def tail_call_refs(self, expr, tre_return_grammar, self_ref_regex):
-        """Get the indices, among the function's references to itself in the given (compiled) expression that it returns,
-        of the ones that are tail calls (whether or not tail recursion elimination was done on them)."""
+    def split_returned_expr(self, expr, is_async):
+        """Apply split_tail_expr to the given (compiled) expression that's returned (from an async function if is_async)."""
         op, pieces = split_tail_expr(expr)
+        if op is None and is_async:
+            # (awaiting a conditional expression is awaiting whichever of its values it evaluates to)
+            awaited = self.split_await(expr)
+            if awaited is not None:
+                awaited_op, awaited_pieces = split_tail_expr(awaited)
+                if awaited_op == "if":
+                    if_true, cond, if_false = awaited_pieces
+                    return "if", [self.await_code("(" + if_true + ")"), cond, self.await_code("(" + if_false + ")")]
+        return op, pieces
+
+    def tail_call_refs(self, expr, tre_return_grammar, self_ref_regex, is_async=False):
+        """Get the indices, among the function's references to itself in the given (compiled) expression that it returns,
+        of the ones that are tail calls (whether or not tail recursion elimination was done on them), which have to be
+        awaited if is_async."""
+        op, pieces = self.split_returned_expr(expr, is_async)
         none_aware_lambda = split_none_aware_lambda(expr)
         if none_aware_lambda is not None:
-            return self.tail_call_refs(none_aware_lambda[0], tre_return_grammar, self_ref_regex)
+            return self.tail_call_refs(none_aware_lambda[0], tre_return_grammar, self_ref_regex, is_async)
         elif op is None:
-            return set([0]) if self.tre_transform(tre_return_grammar, "return " + expr) is not None else set()
+            return set([0]) if self.tre_transform(tre_return_grammar, "return " + expr, is_async) is not None else set()
         tail_calls = set()
         num_refs = 0
         for i, piece in enumerate(pieces):
             if i == len(pieces) - 1 or op == "if" and i == 0:
-                tail_calls.update(num_refs + ref_ind for ref_ind in self.tail_call_refs(piece, tre_return_grammar, self_ref_regex))
+                tail_calls.update(num_refs + ref_ind for ref_ind in self.tail_call_refs(piece, tre_return_grammar, self_ref_regex, is_async))
             num_refs += len(self_ref_regex.findall(piece))
         return tail_calls
 
@@ -5883,7 +5908,7 @@ else:
     def transform_returns(self, original, loc, raw_lines, tre_return_grammar=None, is_async=False, is_gen=False, self_ref_regex=None, name_targets=None, no_tco=False):
         """Apply TCO, TRE, async, and generator return universalization to the given function.
 
-        name_targets, which is only needed for functions that aren't async or generators, is known_import_targets for it,
+        name_targets, which is only needed for functions that TCO or TRE is attempted for, is known_import_targets for it,
         and no_tco is whether not to tail call optimize it.
 
         Returns (func_code, whether TCO was done, whether TRE was done, whether a generator returns a value
@@ -5896,7 +5921,7 @@ else:
         lines = []  # transformed lines
         tco = False  # whether tco was done
         tre = False  # whether tre was done
-        gen_returns_value = False  # whether a generator returns a value in a way that needs a decorator
+        gen_returns_value = []  # not empty if a generator returns a value in a way that needs a decorator
         level = 0  # indentation level
         disabled_until_level = None  # whether inside of a disabled block
         disabled_by = None  # the keyword of that block
@@ -5909,11 +5934,15 @@ else:
         normal_func = not (is_async or is_gen)  # whether this is a normal function
         attempt_tco = normal_func and not no_tco  # whether to even attempt tco
 
+        # whether to keep track of the blocks that TRE and TCO can't be done in
+        find_disabled_blocks = attempt_tre or normal_func
+
         # sanity checks
-        self.internal_assert(not (not normal_func and (attempt_tre or attempt_tco)), original, loc, "cannot tail call optimize async/generator functions")
+        self.internal_assert(not (is_gen and attempt_tre), original, loc, "cannot tail call optimize generator functions")
 
         if (
             not normal_func
+            and not attempt_tre
             # don't transform generator returns if they're supported
             and (not is_gen or self.target_info >= (3, 3))
             # don't transform async returns if they're supported
@@ -5932,7 +5961,7 @@ else:
             if ("return" not in base or not base.rstrip().endswith(")")) and not packrat_cache_in_use():
                 return None, False
             if attempt_tre:
-                tre_base = self.tre_transform(tre_return_grammar, base)
+                tre_base = self.tre_transform(tre_return_grammar, base, is_async)
                 if tre_base is not None:
                     return tre_base, True
             if attempt_tco:
@@ -5980,7 +6009,7 @@ else:
                     return None, False
                 return hide_temp_var(none_coalesce_var + " = (" + value + ")\n" + body_code), is_inner
 
-            op, pieces = split_tail_expr(expr)
+            op, pieces = self.split_returned_expr(expr, is_async)
             if op is None:
                 new_base, did_tre = tail_transform("return " + expr)
                 if did_tre:
@@ -6012,6 +6041,45 @@ else:
             if needs_temp_var:
                 code = hide_temp_var(code)
             return code, needs_temp_var and is_inner
+
+        def universalize_return(base):
+            """Get what the given return statement of an async or generator function has to be on the target."""
+            to_return = assert_remove_prefix(base, "return").strip()
+            if to_return:
+                to_return = "(" + to_return + ")"
+            # returning values from async generators needs 3.16 (PEP 828), so below that
+            #  (but above 3.5, where the async_generator backport supports it) yield the value
+            #  to _coconut_returning_async_gen, which turns it into the StopAsyncIteration
+            if is_async and is_gen and (3, 6) <= self.target_info < (3, 16) and to_return:
+                gen_returns_value.append(True)
+                return "yield _coconut_async_gen_return" + to_return + "; return"
+            # only use trollius Return when trollius is imported
+            elif is_async and self.target_info < (3, 4):
+                ret_err = "_coconut.asyncio_Return"
+            # for generators, raise StopIteration if return isn't supported (but bare returns
+            #  are supported in generators on all versions, so leave those alone)
+            elif self.target_info < (3, 3) and to_return:
+                if self.target.startswith("2"):
+                    ret_err = "_coconut.StopIteration"
+                # raising StopIteration in a generator is an error on Python >= 3.7 (PEP 479), so on targets
+                #  that support Python 3, raise _coconut_gen_return (a StopIteration) instead, and decorate the
+                #  function with _coconut_returning_gen, which turns that error back into returning the value
+                else:
+                    ret_err = "_coconut_gen_return"
+                    gen_returns_value.append(True)
+            else:
+                return base
+            return "raise " + ret_err + "(" + to_return + ")"
+
+        def universalize_returns_in(code):
+            """Apply universalize_return to each of the return statements in the given lines, which TRE made."""
+            new_lines = []
+            for code_line in code.split("\n"):
+                code_indent, stmt, code_dedent = split_leading_trailing_indent(code_line)
+                if self.return_regex.match(stmt):
+                    code_line = code_indent + universalize_return(stmt) + code_dedent
+                new_lines.append(code_line)
+            return "\n".join(new_lines)
 
         # normalize_indent_markers is required for ..._until_level to work
         norm_lines = list(normalize_indent_markers(raw_lines))
@@ -6067,7 +6135,7 @@ else:
 
             # tco and tre shouldn't touch scopes that depend on actual return statements
             #  or scopes where we can't insert a continue
-            if normal_func and disabled_until_level is None:
+            if find_disabled_blocks and disabled_until_level is None:
                 disable_match = self.tco_disable_regex.match(base)
                 if disable_match:
                     disabled_until_level = level
@@ -6084,39 +6152,14 @@ else:
                     tre_stopped_by = ("lambda" if stored_lambda_regex.search(self.with_f_str_exprs(base)) else "generator expression", shown_ln)
                     attempt_tre = False
 
-            # attempt tco/tre/async universalization
-            if disabled_until_level is None:
+            # attempt async/generator universalization
+            if not normal_func and func_until_level is None:
 
                 # handle generator/async returns
-                if not normal_func and self.return_regex.match(base):
-                    to_return = assert_remove_prefix(base, "return").strip()
-                    if to_return:
-                        to_return = "(" + to_return + ")"
-                    # returning values from async generators needs 3.16 (PEP 828), so below that
-                    #  (but above 3.5, where the async_generator backport supports it) yield the value
-                    #  to _coconut_returning_async_gen, which turns it into the StopAsyncIteration
-                    if is_async and is_gen and (3, 6) <= self.target_info < (3, 16) and to_return:
-                        line = indent + "yield _coconut_async_gen_return" + to_return + "; return" + comment + dedent
-                        gen_returns_value = True
-                        ret_err = None
-                    # only use trollius Return when trollius is imported
-                    elif is_async and self.target_info < (3, 4):
-                        ret_err = "_coconut.asyncio_Return"
-                    # for generators, raise StopIteration if return isn't supported (but bare returns
-                    #  are supported in generators on all versions, so leave those alone)
-                    elif self.target_info < (3, 3) and to_return:
-                        if self.target.startswith("2"):
-                            ret_err = "_coconut.StopIteration"
-                        # raising StopIteration in a generator is an error on Python >= 3.7 (PEP 479), so on targets
-                        #  that support Python 3, raise _coconut_gen_return (a StopIteration) instead, and decorate the
-                        #  function with _coconut_returning_gen, which turns that error back into returning the value
-                        else:
-                            ret_err = "_coconut_gen_return"
-                            gen_returns_value = True
-                    else:
-                        ret_err = None
-                    if ret_err is not None:
-                        line = indent + "raise " + ret_err + "(" + to_return + ")" + comment + dedent
+                if self.return_regex.match(base):
+                    new_return = universalize_return(base)
+                    if new_return != base:
+                        line = indent + new_return + comment + dedent
 
                 # handle async generator yields
                 if is_async and is_gen and self.target_info < (3, 6):
@@ -6132,27 +6175,29 @@ else:
                             target="36",
                         )
 
-                # TRE and TCO
-                if attempt_tre or attempt_tco:
-                    if self.return_regex.match(base):
-                        new_base, _ = tail_transform_expr(assert_remove_prefix(base, "return").strip(), 0, tre_ref_inds)
-                    else:
-                        new_base, _ = tail_transform(base)
+            # attempt tco/tre
+            if disabled_until_level is None and (attempt_tre or attempt_tco):
+                if self.return_regex.match(base):
+                    new_base, _ = tail_transform_expr(assert_remove_prefix(base, "return").strip(), 0, tre_ref_inds)
+                else:
+                    new_base, _ = tail_transform(base)
 
-                    if new_base is not None:
-                        # (otherwise all but the last line of a transformed return that spans multiple lines would get the
-                        #  line number after the one before it, which isn't the return's if it's e.g. the last case of a case def)
-                        if "\n" in new_base:
-                            return_lns = self.ln_number_regex.findall(comment)
-                            if return_lns:
-                                new_base = self.mark_lines_with_ln(new_base, int(return_lns[0]))
-                        line = indent + new_base + comment + dedent
-                        if tre_ref_inds:
-                            tre = True
-                            # when tco is available, tre falls back on it if the function is changed
-                            tco = tco or not no_tco
-                        else:
-                            tco = True
+                if new_base is not None:
+                    if not normal_func:
+                        new_base = universalize_returns_in(new_base)
+                    # (otherwise all but the last line of a transformed return that spans multiple lines would get the
+                    #  line number after the one before it, which isn't the return's if it's e.g. the last case of a case def)
+                    if "\n" in new_base:
+                        return_lns = self.ln_number_regex.findall(comment)
+                        if return_lns:
+                            new_base = self.mark_lines_with_ln(new_base, int(return_lns[0]))
+                    line = indent + new_base + comment + dedent
+                    if tre_ref_inds:
+                        tre = True
+                        # when tco is available, tre falls back on it if the function is changed
+                        tco = tco or not no_tco
+                    else:
+                        tco = True
 
             # record what became of the function's references to itself in this line, including in the code that
             #  the line only refers to, which is never transformed
@@ -6165,9 +6210,11 @@ else:
                     for ref_match in ref_matches
                 ]
                 if hidden_kinds.count(None) > len(tre_ref_inds) and self.return_regex.match(base):
-                    tail_calls = self.tail_call_refs(assert_remove_prefix(base, "return").strip(), tre_return_grammar, self_ref_regex)
+                    returned = assert_remove_prefix(base, "return").strip()
+                    tail_calls = self.tail_call_refs(returned, tre_return_grammar, self_ref_regex, is_async)
+                    unawaited_tail_calls = self.tail_call_refs(returned, tre_return_grammar, self_ref_regex) if is_async else ()
                 else:
-                    tail_calls = ()
+                    tail_calls = unawaited_tail_calls = ()
                 num_in_base = 0
                 for ref_ind, (ref_match, hidden_kind) in enumerate(zip(ref_matches, hidden_kinds)):
                     if func_until_level is not None and not is_inner_def_line:
@@ -6178,6 +6225,8 @@ else:
                         why_not = None
                     elif num_in_base < len(base_matches) and in_lambda(base, base_matches[num_in_base].start()):
                         why_not = ("in", "lambda", None)
+                    elif num_in_base in unawaited_tail_calls:
+                        why_not = ("not awaited", None, None)
                     elif num_in_base not in tail_calls:
                         why_not = ("not tail", None, None)
                     elif disabled_until_level is not None:
@@ -6200,7 +6249,7 @@ else:
             lines.append(line)
 
         func_code = "".join(lines)
-        return func_code, tco, tre, gen_returns_value, self_refs
+        return func_code, tco, tre, bool(gen_returns_value), self_refs
 
     def compiled_annotation_source(self, annotation):
         """Get the Python source of the given compiled annotation (which might have been wrapped in a string)."""
@@ -6422,19 +6471,21 @@ else:
             span = self.funcdef_name_span(original, loc)
         return self.make_err(CoconutSyntaxError, self.unmangle_custom_ops(message), original, span[0], endpoint=span[1])
 
-    def recursive_ref_err(self, original, loc, func_name, self_ref, self_ref_regex, where, ref_ind, num_refs, is_call, why_not):
+    def recursive_ref_err(self, original, loc, func_name, self_ref, self_ref_regex, is_async, where, ref_ind, num_refs, is_call, why_not):
         """Make the error for a use that a 'recursive def' function makes of itself (as self_ref) that wasn't turned into a
         loop iteration, which points at that use in the source.
 
         where is the line numbers of (the use if known, the last line before it, the first line after it), and why_not is
-        ("not tail", None, None), ("in", the kind of code it's in that TRE isn't done in, None), or
+        ("not tail", None, None), ("not awaited", None, None), ("in", the kind of code it's in that TRE isn't done in, None), or
         ("after", what stops TRE from being done after it, that thing's line number if known)."""
         reason, what, what_ln = why_not
         message = (
             "'recursive def' requires all of the recursion of '{name}' to be turned into a loop, which is only done for tail calls of it,"
-            + " as in 'return {self_ref}(...)', but "
+            + " as in 'return {await_kwd}{self_ref}(...)', but "
         )
-        if reason == "not tail":
+        if reason == "not awaited":
+            message += "this call isn't awaited, so what's returned is a coroutine rather than its result (use 'return await {self_ref}(...)' instead)"
+        elif reason == "not tail":
             if is_call:
                 message += (
                     "this call isn't a tail call, since its result isn't returned as it is (pass whatever is still to be done with"
@@ -6471,6 +6522,7 @@ else:
         message = message.format(
             name=self.shown_func_name(func_name),
             self_ref=self.shown_func_name(self_ref, in_call=True),
+            await_kwd="await " if is_async else "",
             what="nested function" if reason == "after" and what == "function" else what,
             what_ln=None if what_ln is None else self.adjust(what_ln),
         )
@@ -6951,10 +7003,9 @@ else:
         is_gen = self.detect_is_gen(raw_lines)
 
         # handle async functions
+        async_decorators = ""
+        force_gen = False
         if is_async:
-            if is_recursive:
-                raise self.recursive_err(original, loc, no_tre_because or "isn't done on async functions (use a loop instead, as in 'while True:')", no_tre_ln)
-            force_gen = False
             if not self.target:
                 raise self.make_err(
                     CoconutTargetError,
@@ -6965,7 +7016,7 @@ else:
                 )
             elif self.target_info >= (3, 5):
                 if is_gen and self.target_info < (3, 6):
-                    decorators += "@_coconut.async_generator.async_generator\n"
+                    async_decorators = "@_coconut.async_generator.async_generator\n"
                 def_stmt = "async " + def_stmt
             elif is_gen:
                 raise self.make_err(
@@ -6976,313 +7027,320 @@ else:
                     target="35",
                 )
             else:
-                decorators += "@_coconut.asyncio_coroutine\n"
+                async_decorators = "@_coconut.asyncio_coroutine\n"
                 # raise StopIteration/Return will only work if we ensure it's a generator
                 force_gen = True
 
-            func_code, _, _, async_gen_returns_value, _ = self.transform_returns(original, loc, raw_lines, is_async=True, is_gen=is_gen)
-            if async_gen_returns_value:
-                decorators += "@_coconut_returning_async_gen\n"
-            if force_gen:
-                func_code += "\n" + self.never_run_yield_after(func_code)
-
-        # handle normal functions
-        else:
-            in_class_body, in_function = annotation_scope
-            attempt_tre = (
-                func_name is not None
-                and not is_gen
-                and not is_stmt_lambda
-                and not decorators
-                and not backport_for_type_checkers
-            )
-            # in a method, TRE turns tail calls of the method on its first argument (self.method(...)) into a loop,
-            #  as long as self.method is still that method, bound to self; this needs a global to store the method in,
-            #  so it's only done in classes that aren't in functions (where the class could be made more than once)
-            #  (a pattern-matching method takes its first argument as one of *args, and calls itself on whatever name its patterns
-            #  bind that to, which a tail call then rebinds along with the rest of its arguments; see match_self_prefix)
-            tre_self_name = None
-            if attempt_tre and in_class_body:
-                if match_self_names is not None:
-                    first_arg = match_self_names[0] if len(match_self_names) == 1 else None
+        in_class_body, in_function = annotation_scope
+        attempt_tre = (
+            func_name is not None
+            and not is_gen
+            and not is_stmt_lambda
+            and not decorators
+            and not backport_for_type_checkers
+        )
+        # in a method, TRE turns tail calls of the method on its first argument (self.method(...)) into a loop,
+        #  as long as self.method is still that method, bound to self; this needs a global to store the method in,
+        #  so it's only done in classes that aren't in functions (where the class could be made more than once)
+        #  (a pattern-matching method takes its first argument as one of *args, and calls itself on whatever name its patterns
+        #  bind that to, which a tail call then rebinds along with the rest of its arguments; see match_self_prefix)
+        tre_self_name = None
+        if attempt_tre and in_class_body:
+            if match_self_names is not None:
+                first_arg = match_self_names[0] if len(match_self_names) == 1 else None
+            else:
+                first_arg = pos_only_args[0] if pos_only_args else req_args[0] if req_args else None
+            if (
+                not in_function
+                and undotted_name is None
+                and first_arg is not None
+                and not has_default(first_arg)
+            ):
+                tre_self_name = first_arg
+            else:
+                attempt_tre = False
+                if no_tre_because is not None:
+                    pass
+                elif in_function:
+                    no_tre_because = "isn't done on methods of classes that are defined inside of a function"
+                elif undotted_name is not None:
+                    pass
+                elif match_self_names is None:
+                    no_tre_because = "isn't done on methods without a first positional argument to call themselves on"
+                elif not match_self_names:
+                    no_tre_because = (
+                        "isn't done on pattern-matching methods whose patterns don't give their first argument a name to call"
+                        + " themselves on (give it one, as in '{example}')"
+                    ).format(example="case(self, ...)" if is_case_def else "def {name}(self, ...)".format(name=func_name))
                 else:
-                    first_arg = pos_only_args[0] if pos_only_args else req_args[0] if req_args else None
-                if (
-                    not in_function
-                    and undotted_name is None
-                    and first_arg is not None
-                    and not has_default(first_arg)
-                ):
-                    tre_self_name = first_arg
-                else:
-                    attempt_tre = False
-                    if no_tre_because is not None:
-                        pass
-                    elif in_function:
-                        no_tre_because = "isn't done on methods of classes that are defined inside of a function"
-                    elif undotted_name is not None:
-                        pass
-                    elif match_self_names is None:
-                        no_tre_because = "isn't done on methods without a first positional argument to call themselves on"
-                    elif not match_self_names:
-                        no_tre_because = (
-                            "isn't done on pattern-matching methods whose patterns don't give their first argument a name to call"
-                            + " themselves on (give it one, as in '{example}')"
-                        ).format(example="case(self, ...)" if is_case_def else "def {name}(self, ...)".format(name=func_name))
-                    else:
-                        no_tre_because = (
-                            "isn't done on pattern-matching methods whose patterns give their first argument more than one name"
-                            + " ({names}), since only their calls of themselves on one name could be turned into loop iterations"
-                            + " (give it just one name{in_every_case})"
-                        ).format(
-                            names=join_words(["'" + name + "'" for name in match_self_names], "and"),
-                            in_every_case=", the same in every case" if is_case_def else "",
-                        )
-
-            name_targets = partial(self.known_import_targets, original, loc, func_scope, is_stmt_lambda)
-            no_tco = self.no_tco or self.looks_at_callers(raw_lines, name_targets)
-
-            # check that TRE can be done on 'recursive def' functions
-            if is_recursive:
-                if no_tre_because is None:
-                    if is_gen:
-                        no_tre_because = "isn't done on generators (functions with 'yield' in them)"
-                    # (the recursive calls of a function defined with a dotted name aren't turned into loop iterations when
-                    #  they're also tail call optimized, or on Python 2, since what they look up isn't the function that's checked for)
-                    elif undotted_name is not None:
-                        no_tre_because = "can't be relied on for functions defined with a dotted name (define '{name}' in the body of its class instead)".format(name=undotted_name)
-                    # (its tail calls to itself all go through the function that addpattern makes)
-                    elif func_name is not None:
-                        addpattern_ln = self.extending_addpattern_ln(original, loc, func_name)
-                        if addpattern_ln is not None:
-                            no_tre_because = (
-                                "doesn't turn the recursion of functions that 'addpattern def' adds patterns to (as on line {ln}) into a loop, since"
-                                + " their calls of themselves go through all of the patterns (put all of the patterns of '{name}' in one 'case def {name}:' instead)"
-                            ).format(
-                                ln=addpattern_ln,
-                                name=func_name,
-                            )
-                if no_tre_because is not None or not attempt_tre:
-                    raise self.recursive_err(original, loc, no_tre_because or "isn't done on this kind of function", no_tre_ln)
-                # (inside of the function, its name wouldn't mean the function; without the computation graph,
-                #  the names of a scope include ones that only failed attempts at parsing assigned)
-                if (
-                    tre_self_name is None
-                    and USE_COMPUTATION_GRAPH
-                    and func_scope is not None
-                    and func_scope["all_vars"] is not None
-                    and func_name in func_scope["all_vars"]
-                ):
-                    raise self.recursive_err(
-                        original,
-                        loc,
-                        message="'recursive def' function '{name}' also uses '{name}' as the name of one of its own arguments or variables, so '{name}' inside of it doesn't have to be the function".format(name=func_name),
+                    no_tre_because = (
+                        "isn't done on pattern-matching methods whose patterns give their first argument more than one name"
+                        + " ({names}), since only their calls of themselves on one name could be turned into loop iterations"
+                        + " (give it just one name{in_every_case})"
+                    ).format(
+                        names=join_words(["'" + name + "'" for name in match_self_names], "and"),
+                        in_every_case=", the same in every case" if is_case_def else "",
                     )
-                # (leaving out the prefix of a string, as in 'f"..."' in a function named 'f', and looking up an attribute
-                #  of the function, as in 'f.calls += 1', which doesn't call it, unless that's how it's called)
-                not_name_char = r"(?![\w" + strwrapper + r"])(?!\s*\.\s*(?!__call__\b|__get__\b)[^\W\d])"
+
+        name_targets = partial(self.known_import_targets, original, loc, func_scope, is_stmt_lambda)
+        no_tco = is_async or self.no_tco or self.looks_at_callers(raw_lines, name_targets)
+
+        # check that TRE can be done on 'recursive def' functions
+        if is_recursive:
+            if no_tre_because is None:
+                if is_gen:
+                    no_tre_because = "isn't done on generators (functions with 'yield' in them)"
+                # (the recursive calls of a function defined with a dotted name aren't turned into loop iterations when
+                #  they're also tail call optimized, or on Python 2, since what they look up isn't the function that's checked for)
+                elif undotted_name is not None:
+                    no_tre_because = "can't be relied on for functions defined with a dotted name (define '{name}' in the body of its class instead)".format(name=undotted_name)
+                # (its tail calls to itself all go through the function that addpattern makes)
+                elif func_name is not None:
+                    addpattern_ln = self.extending_addpattern_ln(original, loc, func_name)
+                    if addpattern_ln is not None:
+                        no_tre_because = (
+                            "doesn't turn the recursion of functions that 'addpattern def' adds patterns to (as on line {ln}) into a loop, since"
+                            + " their calls of themselves go through all of the patterns (put all of the patterns of '{name}' in one 'case def {name}:' instead)"
+                        ).format(
+                            ln=addpattern_ln,
+                            name=func_name,
+                        )
+            if no_tre_because is not None or not attempt_tre:
+                raise self.recursive_err(original, loc, no_tre_because or "isn't done on this kind of function", no_tre_ln)
+            # (inside of the function, its name wouldn't mean the function; without the computation graph,
+            #  the names of a scope include ones that only failed attempts at parsing assigned)
+            if (
+                tre_self_name is None
+                and USE_COMPUTATION_GRAPH
+                and func_scope is not None
+                and func_scope["all_vars"] is not None
+                and func_name in func_scope["all_vars"]
+            ):
+                raise self.recursive_err(
+                    original,
+                    loc,
+                    message="'recursive def' function '{name}' also uses '{name}' as the name of one of its own arguments or variables, so '{name}' inside of it doesn't have to be the function".format(name=func_name),
+                )
+            # (leaving out the prefix of a string, as in 'f"..."' in a function named 'f', and looking up an attribute
+            #  of the function, as in 'f.calls += 1', which doesn't call it, unless that's how it's called)
+            not_name_char = r"(?![\w" + strwrapper + r"])(?!\s*\.\s*(?!__call__\b|__get__\b)[^\W\d])"
+            if tre_self_name is None:
+                # (and the name of a keyword argument)
+                self_ref_regex = compile_regex(r"(?<![\w.])" + re.escape(func_name) + not_name_char + r"(?!\s*=(?!=))", options=re.U)
+            else:
+                self_ref_regex = compile_regex(r"(?<![\w.])" + re.escape(tre_self_name) + r"\s*\.\s*" + re.escape(func_name) + not_name_char, options=re.U)
+        else:
+            self_ref_regex = None
+
+        if attempt_tre:
+            # (a pattern-matching method's tail call of itself on tre_self_name rebinds all of its arguments, as a call of
+            #  the function with tre_self_name first would)
+            tre_rebinds_self = tre_self_name is not None and match_self_names is not None
+            if tre_self_name is None or tre_rebinds_self:
+                tre_func_args = func_args
+            else:
+                # (the method's first argument doesn't change)
+                tre_func_args = ", ".join(arg.strip() for arg in func_args.split(",")[1:])
+                pos_only_args, req_args = (pos_only_args[1:], req_args) if pos_only_args else (pos_only_args, req_args[1:])
+            # (the mock is only defined if a tail call ends up using it, which they all do if the arguments
+            #  can't just be rebound, i.e. if any of them is starred or keyword-only; otherwise, it's only tail
+            #  calls that don't pass exactly the function's positional arguments that need it, e.g. to fill
+            #  in defaults, since a tail call that does pass them all binds them just as the rebinding does)
+            mock_var = self.get_temp_var("mock", loc)
+            always_mock = bool(tre_func_args) and bool(star_arg or kwd_only_args or dubstar_arg)
+            func_store = self.get_temp_var("recursive_func", loc)
+            tre_return_grammar = None
+            # (most functions don't return anything with their own name in it, so don't need this, which is slow to make)
+            if is_recursive or any("return" in line and func_name in line for line in raw_lines):
+                tre_return_grammar = self.tre_return_grammar(func_name, tre_func_args, func_store, mock_var, always_mock, tre_self_name, tre_rebinds_self, no_tco, is_async)
+        else:
+            mock_var = func_store = tre_return_grammar = None
+
+        func_code, tco, tre, gen_returns_value, self_refs = self.transform_returns(
+            original,
+            loc,
+            raw_lines if is_async else self.stub_for_type_checkers(raw_lines),
+            tre_return_grammar,
+            is_async=is_async,
+            is_gen=is_gen,
+            self_ref_regex=self_ref_regex,
+            name_targets=name_targets,
+            no_tco=no_tco,
+        )
+        decorators += async_decorators
+        if gen_returns_value:
+            decorators += "@_coconut_returning_async_gen\n" if is_async else "@_coconut_returning_gen\n"
+
+        # (what TRE makes awaits a call of the function if its name doesn't mean it anymore, so it's a generator already)
+        if force_gen and not tre:
+            func_code += "\n" + self.never_run_yield_after(func_code)
+
+        # check that TRE was done on every use that a 'recursive def' function makes of itself
+        if is_recursive:
+            self_ref = func_name if tre_self_name is None else tre_self_name + "." + func_name
+            for ref in self_refs:
+                if ref[-1] is not None:
+                    raise self.recursive_ref_err(original, loc, func_name, self_ref, self_ref_regex, is_async, *ref)
+            if not self_refs:
                 if tre_self_name is None:
-                    # (and the name of a keyword argument)
-                    self_ref_regex = compile_regex(r"(?<![\w.])" + re.escape(func_name) + not_name_char + r"(?!\s*=(?!=))", options=re.U)
+                    message = "'recursive def' function '{name}' never calls itself, so it has no recursion to turn into a loop (remove 'recursive')"
                 else:
-                    self_ref_regex = compile_regex(r"(?<![\w.])" + re.escape(tre_self_name) + r"\s*\.\s*" + re.escape(func_name) + not_name_char, options=re.U)
+                    message = (
+                        "'recursive def' method '{name}' never calls itself on its first argument, as in 'return {await_kwd}{self_ref}(...)', which is"
+                        + " the only recursion of a method that is turned into a loop"
+                    )
+                raise self.recursive_err(
+                    original,
+                    loc,
+                    message=message.format(name=func_name, self_ref=self_ref, await_kwd="await " if is_async else ""),
+                )
+            internal_assert(tre, "failed to do TRE on 'recursive def' function", func_name)
+
+        if tre:
+            # build mock to handle arg rebinding
+            if not has_name(mock_var, func_code):
+                mock_def = ""
             else:
-                self_ref_regex = None
-
-            if attempt_tre:
-                # (a pattern-matching method's tail call of itself on tre_self_name rebinds all of its arguments, as a call of
-                #  the function with tre_self_name first would)
-                tre_rebinds_self = tre_self_name is not None and match_self_names is not None
-                if tre_self_name is None or tre_rebinds_self:
-                    tre_func_args = func_args
-                else:
-                    # (the method's first argument doesn't change)
-                    tre_func_args = ", ".join(arg.strip() for arg in func_args.split(",")[1:])
-                    pos_only_args, req_args = (pos_only_args[1:], req_args) if pos_only_args else (pos_only_args, req_args[1:])
-                # (the mock is only defined if a tail call ends up using it, which they all do if the arguments
-                #  can't just be rebound, i.e. if any of them is starred or keyword-only; otherwise, it's only tail
-                #  calls that don't pass exactly the function's positional arguments that need it, e.g. to fill
-                #  in defaults, since a tail call that does pass them all binds them just as the rebinding does)
-                mock_var = self.get_temp_var("mock", loc)
-                always_mock = bool(tre_func_args) and bool(star_arg or kwd_only_args or dubstar_arg)
-                func_store = self.get_temp_var("recursive_func", loc)
-                tre_return_grammar = None
-                # (most functions don't return anything with their own name in it, so don't need this, which is slow to make)
-                if is_recursive or any("return" in line and func_name in line for line in raw_lines):
-                    tre_return_grammar = self.tre_return_grammar(func_name, tre_func_args, func_store, mock_var, always_mock, tre_self_name, tre_rebinds_self, no_tco)
-            else:
-                mock_var = func_store = tre_return_grammar = None
-
-            func_code, tco, tre, gen_returns_value, self_refs = self.transform_returns(
-                original,
-                loc,
-                self.stub_for_type_checkers(raw_lines),
-                tre_return_grammar,
-                is_gen=is_gen,
-                self_ref_regex=self_ref_regex,
-                name_targets=name_targets,
-                no_tco=no_tco,
-            )
-            if gen_returns_value:
-                decorators += "@_coconut_returning_gen\n"
-
-            # check that TRE was done on every use that a 'recursive def' function makes of itself
-            if is_recursive:
-                self_ref = func_name if tre_self_name is None else tre_self_name + "." + func_name
-                for ref in self_refs:
-                    if ref[-1] is not None:
-                        raise self.recursive_ref_err(original, loc, func_name, self_ref, self_ref_regex, *ref)
-                if not self_refs:
-                    if tre_self_name is None:
-                        message = "'recursive def' function '{name}' never calls itself, so it has no recursion to turn into a loop (remove 'recursive')"
-                    else:
-                        message = (
-                            "'recursive def' method '{name}' never calls itself on its first argument, as in 'return {self_ref}(...)', which is"
-                            + " the only recursion of a method that is turned into a loop"
-                        )
-                    raise self.recursive_err(original, loc, message=message.format(name=func_name, self_ref=self_ref))
-                internal_assert(tre, "failed to do TRE on 'recursive def' function", func_name)
-
-            if tre:
-                # build mock to handle arg rebinding
-                if not has_name(mock_var, func_code):
-                    mock_def = ""
-                else:
-                    # find defaults and replace them with sentinels
-                    #  (note that we can't put the original defaults in the actual defaults here,
-                    #  since we don't know if func_store will be available at mock definition)
-                    # (each default is looked up by its index in __defaults__, or its name in __kwdefaults__ if it's keyword-only)
-                    #  (or by its index in what _coconut_def_params stores, which has all of them, if that makes the function)
-                    orig_func = func_store + ("._coconut_tco_func" if tco else "")
-                    defaults_attr = "_coconut_param_defaults" if backport_params else "__defaults__"
-                    names_with_defaults = []
-                    num_pos_defaults = 0
-                    mock_pos_only_args = []
-                    for arg in pos_only_args:
-                        if has_default(arg):
-                            name, default = arg
-                            mock_pos_only_args.append((name, "_coconut_sentinel"))
-                            names_with_defaults.append((name, defaults_attr + "[" + str(num_pos_defaults) + "]"))
-                            num_pos_defaults += 1
-                        else:
-                            mock_pos_only_args.append(arg)
-                    mock_default_args = []
-                    for name, default in default_args:
-                        mock_default_args.append((name, "_coconut_sentinel"))
-                        # (the default of a pattern-matching function's first parameter is _coconut_sentinel, which is the
-                        #  mock's default already)
-                        if not (is_match_func and name in (match_first_arg_var, match_cls_arg_var)):
-                            names_with_defaults.append((name, defaults_attr + "[" + str(num_pos_defaults) + "]"))
+                # find defaults and replace them with sentinels
+                #  (note that we can't put the original defaults in the actual defaults here,
+                #  since we don't know if func_store will be available at mock definition)
+                # (each default is looked up by its index in __defaults__, or its name in __kwdefaults__ if it's keyword-only)
+                #  (or by its index in what _coconut_def_params stores, which has all of them, if that makes the function)
+                orig_func = func_store + ("._coconut_tco_func" if tco else "")
+                # (_coconut.asyncio_coroutine can wrap the function, always with a __wrapped__, onto which what
+                #  _coconut_def_params stores is copied)
+                if force_gen and not backport_params:
+                    orig_func = "_coconut.getattr(" + func_store + ', "__wrapped__", ' + func_store + ")"
+                defaults_attr = "_coconut_param_defaults" if backport_params else "__defaults__"
+                names_with_defaults = []
+                num_pos_defaults = 0
+                mock_pos_only_args = []
+                for arg in pos_only_args:
+                    if has_default(arg):
+                        name, default = arg
+                        mock_pos_only_args.append((name, "_coconut_sentinel"))
+                        names_with_defaults.append((name, defaults_attr + "[" + str(num_pos_defaults) + "]"))
                         num_pos_defaults += 1
-                    mock_kwd_only_args = []
-                    for i, (name, default) in enumerate(kwd_only_args):
-                        if default is None:
-                            mock_kwd_only_args.append((name, None))
+                    else:
+                        mock_pos_only_args.append(arg)
+                mock_default_args = []
+                for name, default in default_args:
+                    mock_default_args.append((name, "_coconut_sentinel"))
+                    # (the default of a pattern-matching function's first parameter is _coconut_sentinel, which is the
+                    #  mock's default already)
+                    if not (is_match_func and name in (match_first_arg_var, match_cls_arg_var)):
+                        names_with_defaults.append((name, defaults_attr + "[" + str(num_pos_defaults) + "]"))
+                    num_pos_defaults += 1
+                mock_kwd_only_args = []
+                for i, (name, default) in enumerate(kwd_only_args):
+                    if default is None:
+                        mock_kwd_only_args.append((name, None))
+                    else:
+                        mock_kwd_only_args.append((name, "_coconut_sentinel"))
+                        if backport_params:
+                            default_lookup = defaults_attr + "[" + str(num_pos_defaults + i) + "]"
+                        elif is_private_name(name):
+                            # (in a class, the argument has a different name at runtime, which is the one that's in the function's code)
+                            num_pos_args = len(pos_only_args) + len(req_args) + len(default_args)
+                            if tre_self_name is not None and not tre_rebinds_self:
+                                num_pos_args += 1
+                            default_lookup = "__kwdefaults__[" + orig_func + ".__code__.co_varnames[" + str(num_pos_args + i) + "]]"
                         else:
-                            mock_kwd_only_args.append((name, "_coconut_sentinel"))
-                            if backport_params:
-                                default_lookup = defaults_attr + "[" + str(num_pos_defaults + i) + "]"
-                            elif is_private_name(name):
-                                # (in a class, the argument has a different name at runtime, which is the one that's in the function's code)
-                                num_pos_args = len(pos_only_args) + len(req_args) + len(default_args)
-                                if tre_self_name is not None and not tre_rebinds_self:
-                                    num_pos_args += 1
-                                default_lookup = "__kwdefaults__[" + orig_func + ".__code__.co_varnames[" + str(num_pos_args + i) + "]]"
-                            else:
-                                default_lookup = '__kwdefaults__["' + name + '"]'
-                            names_with_defaults.append((name, default_lookup))
+                            default_lookup = '__kwdefaults__["' + name + '"]'
+                        names_with_defaults.append((name, default_lookup))
 
-                    # create mock def that uses original function defaults
-                    mock_paramdef = reconstitute_paramdef(mock_pos_only_args, req_args, mock_default_args, star_arg, mock_kwd_only_args, dubstar_arg)
-                    mock_decorator = ""
-                    if backport_params:
-                        mock_paramdef, mock_decorator = self.params_at_runtime(mock_paramdef)
-                        mock_decorator = "@" + mock_decorator + "\n"
-                    mock_body_lines = []
-                    for name, default_lookup in names_with_defaults:
-                        mock_body_lines.append(
-                            "if {name} is _coconut_sentinel: {name} = {orig_func}.{default_lookup} {type_ignore}".format(
-                                name=name,
-                                orig_func=orig_func,
-                                default_lookup=default_lookup,
-                                type_ignore=self.type_ignore_comment(),
-                            ),
-                        )
-                    mock_body_lines.append("return " + tuple_str_of_str(tre_func_args))
-                    # (the mock's return type is Any so that type checkers keep the declared types of the
-                    #  arguments it rebinds, rather than inferring its return type from each call, as Pyright does)
-                    mock_def = handle_indentation(
-                        """
+                # create mock def that uses original function defaults
+                mock_paramdef = reconstitute_paramdef(mock_pos_only_args, req_args, mock_default_args, star_arg, mock_kwd_only_args, dubstar_arg)
+                mock_decorator = ""
+                if backport_params:
+                    mock_paramdef, mock_decorator = self.params_at_runtime(mock_paramdef)
+                    mock_decorator = "@" + mock_decorator + "\n"
+                mock_body_lines = []
+                for name, default_lookup in names_with_defaults:
+                    mock_body_lines.append(
+                        "if {name} is _coconut_sentinel: {name} = {orig_func}.{default_lookup} {type_ignore}".format(
+                            name=name,
+                            orig_func=orig_func,
+                            default_lookup=default_lookup,
+                            type_ignore=self.type_ignore_comment(),
+                        ),
+                    )
+                mock_body_lines.append("return " + tuple_str_of_str(tre_func_args))
+                # (the mock's return type is Any so that type checkers keep the declared types of the
+                #  arguments it rebinds, rather than inferring its return type from each call, as Pyright does)
+                mock_def = handle_indentation(
+                    """
 {mock_decorator}def {mock_var}({mock_paramdef}):{return_type_comment}
     {mock_body}
-                        """,
-                        add_newline=True,
-                    ).format(
-                        mock_decorator=mock_decorator,
-                        mock_var=mock_var,
-                        mock_paramdef=mock_paramdef,
-                        return_type_comment=self.wrap_comment(" type: (...) -> _coconut.typing.Any"),
-                        mock_body="\n".join(mock_body_lines),
-                    )
+                    """,
+                    add_newline=True,
+                ).format(
+                    mock_decorator=mock_decorator,
+                    mock_var=mock_var,
+                    mock_paramdef=mock_paramdef,
+                    return_type_comment=self.wrap_comment(" type: (...) -> _coconut.typing.Any"),
+                    mock_body="\n".join(mock_body_lines),
+                )
 
-                # assemble tre'd function
-                def_ln = lineno(loc, original)
-                comment, rest = split_leading_comments(func_code)
-                indent, base, dedent = split_leading_trailing_indent(rest, max_indents=1)
-                base, base_dedent = split_trailing_indent(base)
-                docstring, base = self.split_docstring(base)
+            # assemble tre'd function
+            def_ln = lineno(loc, original)
+            comment, rest = split_leading_comments(func_code)
+            indent, base, dedent = split_leading_trailing_indent(rest, max_indents=1)
+            base, base_dedent = split_trailing_indent(base)
+            docstring, base = self.split_docstring(base)
 
-                # the line numbers of the blank lines after the function end up on its last line, where the
-                #  last one would win, so they go on a line of their own after the function instead
-                #  (where they still give any comments on those lines a place to go)
-                last_line_start = base.rfind("\n") + 1
-                found_lns = []
+            # the line numbers of the blank lines after the function end up on its last line, where the
+            #  last one would win, so they go on a line of their own after the function instead
+            #  (where they still give any comments on those lines a place to go)
+            last_line_start = base.rfind("\n") + 1
+            found_lns = []
 
-                def keep_first_ln(match):
-                    """Keep only the first line number marker."""
-                    found_lns.append(match.group(0))
-                    return match.group(0) if len(found_lns) == 1 else ""
+            def keep_first_ln(match):
+                """Keep only the first line number marker."""
+                found_lns.append(match.group(0))
+                return match.group(0) if len(found_lns) == 1 else ""
 
-                func_last_ln = self.last_ln_in(base, def_ln)
-                base = base[:last_line_start] + self.ln_marker_regex.sub(keep_first_ln, base[last_line_start:])
-                trailing_lns = "".join(found_lns[1:])
+            func_last_ln = self.last_ln_in(base, def_ln)
+            base = base[:last_line_start] + self.ln_marker_regex.sub(keep_first_ln, base[last_line_start:])
+            trailing_lns = "".join(found_lns[1:])
 
-                # the code that's added around the function's body goes with the first line of the function,
-                #  since it runs when the function is defined or called, rather than with whatever line comes
-                #  before or after it (e.g. a docstring, or the blank line after the function)
-                def_ln_marker = self.wrap_line_number(def_ln)
-                func_code_out = [
-                    comment,
-                    indent,
-                ]
-                if docstring is not None:
-                    func_code_out += [docstring, "\n"]
-                func_code_out += [
-                    self.mark_lines_with_ln(mock_def, def_ln),
-                    "while True:", def_ln_marker, "\n",
-                    openindent,
-                    base, base_dedent,
-                ]
-                if "\n" not in base_dedent:
-                    func_code_out.append("\n")
-                func_code_out += ["return None", def_ln_marker]
-                if "\n" not in dedent:
-                    func_code_out.append("\n")
-                func_code_out += [closeindent, dedent]
-                store_code = [func_store, " = ", def_name, def_ln_marker, "\n"]
-                if tre_self_name is not None:
-                    # (which MyPy would see as a member of the class; see method_tre_stores_code for what declares it instead)
-                    store_code = (
-                        ["if not TYPE_CHECKING:", def_ln_marker, "\n", openindent, "global ", func_store, def_ln_marker, "\n"]
-                        + store_code + [closeindent]
-                    )
-                func_code_out += store_code
-                # (so that the lines after the function go back to the right line numbers)
-                func_code_out += [trailing_lns, self.wrap_line_number(func_last_ln), "\n"]
-                func_code = "".join(func_code_out)
+            # the code that's added around the function's body goes with the first line of the function,
+            #  since it runs when the function is defined or called, rather than with whatever line comes
+            #  before or after it (e.g. a docstring, or the blank line after the function)
+            def_ln_marker = self.wrap_line_number(def_ln)
+            func_code_out = [
+                comment,
+                indent,
+            ]
+            if docstring is not None:
+                func_code_out += [docstring, "\n"]
+            func_code_out += [
+                self.mark_lines_with_ln(mock_def, def_ln),
+                "while True:", def_ln_marker, "\n",
+                openindent,
+                base, base_dedent,
+            ]
+            if "\n" not in base_dedent:
+                func_code_out.append("\n")
+            # (below Python 3.3, a generator, as async functions are compiled to there, can't return anything)
+            func_code_out += ["return" if is_async and self.target_info < (3, 3) else "return None", def_ln_marker]
+            if "\n" not in dedent:
+                func_code_out.append("\n")
+            func_code_out += [closeindent, dedent]
+            store_code = [func_store, " = ", def_name, def_ln_marker, "\n"]
+            if tre_self_name is not None:
+                # (which MyPy would see as a member of the class; see method_tre_stores_code for what declares it instead)
+                store_code = (
+                    ["if not TYPE_CHECKING:", def_ln_marker, "\n", openindent, "global ", func_store, def_ln_marker, "\n"]
+                    + store_code + [closeindent]
+                )
+            func_code_out += store_code
+            # (so that the lines after the function go back to the right line numbers)
+            func_code_out += [trailing_lns, self.wrap_line_number(func_last_ln), "\n"]
+            func_code = "".join(func_code_out)
 
-            if tco:
-                decorators += "@_coconut_tco\n"  # binds most tightly (aside from below)
+        if tco:
+            decorators += "@_coconut_tco\n"  # binds most tightly (aside from below)
 
         func_code = self.read_known_data_fields(partial(self.known_import_targets, original, loc, func_scope, is_stmt_lambda), func_code)
 
@@ -17166,14 +17224,33 @@ def {func_name}({params}):{type_comment}
                 loc,
                 target="sys",
             )
-        elif self.target_info >= (3, 5):
-            return "await " + await_expr
+        return self.await_code(await_expr)
+
+    def await_code(self, expr):
+        """Get the code that awaits the given (compiled) expression on the target, which needs to be one that has async functions."""
+        if self.target_info >= (3, 5):
+            return "await " + expr
         elif self.target_info >= (3, 3):
             # we have to wrap the yield here so it doesn't cause the function to be detected as an async generator
-            return "(" + self.wrap_passthrough("yield from") + " " + await_expr + ")"
+            return "(" + self.wrap_passthrough("yield from") + " " + expr + ")"
         else:
             # this yield is fine because we can detect the _coconut.asyncio_From
-            return "(yield _coconut.asyncio_From(" + await_expr + "))"
+            return "(yield _coconut.asyncio_From(" + expr + "))"
+
+    def split_await(self, expr):
+        """If the given (compiled) expression starts with an await (see await_code), get everything after it, which is what it
+        awaits if that's just a call, and otherwise return None."""
+        expr = strip_enclosing_parens(expr)
+        if self.target_info >= (3, 5):
+            await_prefix = "await "
+        elif self.target_info >= (3, 3):
+            passthrough_match = self.hidden_code_regex.match(expr)
+            if not passthrough_match or self.get_ref(None, passthrough_match.group(2))[1] != "yield from":
+                return None
+            await_prefix = passthrough_match.group()
+        else:
+            await_prefix = "yield _coconut.asyncio_From"
+        return strip_enclosing_parens(assert_remove_prefix(expr, await_prefix)) if expr.startswith(await_prefix) else None
 
     def unsafe_typedef_handle(self, original, loc, tokens):
         """Process type annotations without a comma after them."""

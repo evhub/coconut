@@ -236,7 +236,7 @@ recursive def sum_to(n, acc=0) = acc if n <= 0 else sum_to(n - 1, acc + n)  # co
 assert sum_to(10000) == 50005000
 ```
 
-Tail call optimization only applies to `return f(...)` where the returned value is directly a call, a conditional expression with a call as one of its values, or an `and`, `or`, or `??` with a call as its last operand (so `def count_down(n) = "done" if n <= 0 else count_down(n - 1)` and `def all_pos(xs) = not xs or xs[0] > 0 and all_pos(xs[1:])` are optimized too, but `f(...) + 1` and `f(...) or x` aren't). Continuations don't use up the stack either if they're partial applications, compositions, or statement lambdas (as in `def loop(k, n) = step(loop$(k), n)`), but plain lambdas do. Defining a function with `recursive def` (which goes with `match`/`case`/`copyclosure` in any order, as in `recursive case def`) makes it a compile error for any of its calls of itself not to be turned into a loop (a call that isn't a tail call, one in a `try`/`with`/loop, one after a lambda or inner function, including one in its `where` block, or the function being decorated, async, or a generator), at no runtime cost. Recursion in `async` functions (`return await loop(...)`) isn't optimized and does use up the stack, so write loops that run for long, such as ones that handle messages, with `while True:`. A method's recursion is `return self.method(...)`, so a `case def` method has to give its first argument the same name in every case (`case(self, ...)`). A pattern-matching function that fails to match raises `MatchError`.
+Tail call optimization only applies to `return f(...)` where the returned value is directly a call, a conditional expression with a call as one of its values, or an `and`, `or`, or `??` with a call as its last operand (so `def count_down(n) = "done" if n <= 0 else count_down(n - 1)` and `def all_pos(xs) = not xs or xs[0] > 0 and all_pos(xs[1:])` are optimized too, but `f(...) + 1` and `f(...) or x` aren't). Continuations don't use up the stack either if they're partial applications, compositions, or statement lambdas (as in `def loop(k, n) = step(loop$(k), n)`), but plain lambdas do. Defining a function with `recursive def` (which goes with `match`/`case`/`copyclosure`/`async` in any order, as in `recursive case def`) makes it a compile error for any of its calls of itself not to be turned into a loop (a call that isn't a tail call, one in a `try`/`with`/loop, one after a lambda or inner function, including one in its `where` block, or the function being decorated or a generator), at no runtime cost. In an `async` function, only its calls of itself become a loop, and only if they're awaited (`return await loop(...)`, which is fine for handling messages forever); awaiting calls of other `async` functions, as in mutual recursion, does use up the stack. A method's recursion is `return self.method(...)`, so a `case def` method has to give its first argument the same name in every case (`case(self, ...)`). A pattern-matching function that fails to match raises `MatchError`.
 
 ## Data types
 
@@ -592,9 +592,13 @@ async def main() =
     doubled = [await fetch(n) async for n in numbers()]
     doubled, await fetch_plus_one(4), 4 |> fetch_and_store |> await   # x |> await awaits x
 assert asyncio.run(main()) == ([0, 2, 4], 9, "stored 8")
+
+recursive async def sum_messages(inbox, total=0):     # becomes a loop, as non-async tail recursion does
+    message = await inbox.get()
+    return total if message is None else await sum_messages(inbox, total + message)
 ```
 
-`async def` needs a specific `--target` (any at all, e.g. `--target sys`). `async_map(async_func, xs)` awaits `async_func` on every item concurrently and returns a list of the results (it uses `anyio`, which must be installed). `async` combines with the other kinds of function definition (`async match def`, `async case def`, `async yield def`, `async copyclosure def`), and pattern matching works in `async for` loops and comprehensions too.
+`async def` needs a specific `--target` (any at all, e.g. `--target sys`). `async_map(async_func, xs)` awaits `async_func` on every item concurrently and returns a list of the results (it uses `anyio`, which must be installed). `async` combines with the other kinds of function definition (`async match def`, `async case def`, `async yield def`, `async copyclosure def`, `async recursive def`), and pattern matching works in `async for` loops and comprehensions too.
 
 ## Common pitfalls
 
