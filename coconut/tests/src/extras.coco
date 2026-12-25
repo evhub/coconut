@@ -10049,7 +10049,7 @@ def test_match_iterators() -> bool:
     setup(target="sys")
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
-        code_vars = {}
+        code_vars: dict = {}
         exec(parse(code, "exec"), code_vars)
         def result_of(func, cases, make, items):
             """Get which of the given cases func uses for items, with make called on it and on each item that's a list, and what that binds."""
@@ -10071,6 +10071,7 @@ def test_match_iterators() -> bool:
                 num_matched += expected is not None
         assert num_matched > len(all_cases), num_matched
     return True
+
 
 def test_reused_iterators() -> bool:
     for code, *lns in (
