@@ -2996,7 +2996,8 @@ class Grammar(object):
         nonlocal_stmt = Forward()
         nonlocal_stmt_ref = addspace(keyword("nonlocal") + kwd_assign)
 
-        del_stmt = addspace(keyword("del") - simple_assignlist)
+        del_stmt = Forward()
+        del_stmt_ref = keyword("del").suppress() - simple_assignlist
 
         interior_name_match = labeled_group(setname, "var")
         interior_capture_match = (
@@ -4659,8 +4660,8 @@ class Grammar(object):
         # (the headers of blocks with their own scope)
         scope_header_regex = lazy_compile_regex(r"(?:(?:async|match|addpattern|case|copyclosure|recursive|yield)[ \t]+)*(?:def|class|data)\b")
         type_checking_false_regex = lazy_compile_regex(r"TYPE_CHECKING[ \t]*=[ \t]*(?:False|(?:typing|typing_extensions)[ \t]*\.[ \t]*TYPE_CHECKING)[ \t]*(?:$|[\n;#])", re.M)
-        # (matches up to the name being imported, from the start of a from typing import statement)
-        typing_import_regex = lazy_compile_regex(r"(?:^|[\n;:])[ \t" + openindent + closeindent + r"]*(?:lazy[ \t]+)?from[ \t]+(?:typing|typing_extensions)[ \t]+import[ \t]+(?:\([^()]*|[^\n;()]*)$")
+        # (matches up to the name being imported, from the start of a from import statement)
+        from_import_prefix_regex = lazy_compile_regex(r"(?:^|[\n;:])[ \t" + openindent + closeindent + r"]*(?:lazy[ \t]+)?from[ \t]+([\w. \t]+?)[ \t]+import[ \t]*(?:\([^()]*|[^\n;()]*)$", options=re.U)
 
         # (as in Python, a colon followed by an equals sign starts a format spec, e.g. f"{x:=10}" pads x to 10 characters;
         #  assignment expressions have to be parenthesized, and so does Coconut's iterator chain operator, since f"{x::>10}" pads

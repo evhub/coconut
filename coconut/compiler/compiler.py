@@ -1925,6 +1925,7 @@ class Compiler(Grammar, CompilerSettings):
 
         # these handlers just do strict/target checking
         cls.u_string <<= attach(cls.u_string_ref, cls.method("u_string_check"))
+        cls.del_stmt <<= attach(cls.del_stmt_ref, cls.method("del_stmt_handle"))
         cls.global_stmt <<= attach(cls.global_stmt_ref, cls.method("global_check"))
         cls.nonlocal_stmt <<= attach(cls.nonlocal_stmt_ref, cls.method("nonlocal_check"))
         cls.keyword_lambdef <<= attach(cls.keyword_lambdef_ref, cls.method("lambdef_check"))
@@ -13383,6 +13384,15 @@ else:
         #  where compiled code from before the import already uses it (which is only fine in a class body)
         if imp_from in ("typing", "typing_extensions") and not in_class_body:
             imports = [imp for imp in imports if not imp[0] == imp[-1] == "TYPE_CHECKING"]
+        # (so importing it from anywhere else (see name_handle) only checks that it's what it already is)
+        type_checking_check = None
+        if "_coconut_type_checking" in imported_names:
+            imported_names = ["TYPE_CHECKING" if name == "_coconut_type_checking" else name for name in imported_names]
+            imports = [["TYPE_CHECKING", "_coconut_type_checking"] if imp[-1] == "_coconut_type_checking" else imp for imp in imports]
+            type_checking_check = "if {value}: raise _coconut.ImportError({msg})".format(
+                value=lazy_get_func + "(_coconut_type_checking)" if lazy == "emulated" else "_coconut_type_checking",
+                msg=self.wrap_str_of("TYPE_CHECKING from '" + imp_from + "' is true at runtime, where Coconut's compiled code relies on it being False"),
+            )
         new_names = get_imported_names(imports)[0]
         for imp_name in imported_names:
             self.name_info[imp_name]["imported"].add(loc)
@@ -13422,6 +13432,8 @@ else:
         # (elsewhere, this is an error on Python 3)
         if star_import and imp_from not in star_importable_modules and self.at_module_level(original, loc):
             import_code = self.star_import_code(loc, imp_from, import_code)
+        if type_checking_check is not None:
+            import_code = self.mark_lines_with_ln(import_code + "\n" + type_checking_check, lineno(loc, original))
         submodules_code = self.renamed_submodules_code(loc, imports) if imp_from is None else None
         if submodules_code is not None:
             import_code = self.mark_lines_with_ln(import_code + "\n" + submodules_code, lineno(loc, original))
@@ -21071,14 +21083,14 @@ else:
         )
 
         # compiled code checks the bare TYPE_CHECKING (since that's all that type checkers like pyright recognize,
-        #  besides typing.TYPE_CHECKING), so it has to stay False at runtime, which importing it from typing,
-        #  setting it to typing.TYPE_CHECKING, or setting it to False (as in the usual fallback for when typing
-        #  isn't available) keep it
-        keeps_type_checking_false = assign and not escaped and name == "TYPE_CHECKING" and self.keeps_type_checking_false(original, loc)
+        #  besides typing.TYPE_CHECKING), so it has to stay False at runtime, which importing it (which import_handle
+        #  makes sure of), setting it to typing.TYPE_CHECKING, setting it to False (as in the usual fallback for when
+        #  typing isn't available), or deleting it (which del_stmt_handle leaves out) keep it
+        keeps_type_checking_false = assign and not escaped and name == "TYPE_CHECKING" and self.keeps_type_checking_false(original, loc, is_class_attr)
         if assign and not escaped and name == "TYPE_CHECKING" and not keeps_type_checking_false:
             return local_raise_or_wrap_error(
                 CoconutSyntaxError,
-                "cannot redefine 'TYPE_CHECKING', since Coconut's compiled code relies on it being False at runtime (importing it from typing or setting it to typing.TYPE_CHECKING or False is fine; use explicit '\\TYPE_CHECKING' syntax if you're sure)",
+                "cannot redefine 'TYPE_CHECKING', since Coconut's compiled code relies on it being False at runtime (importing it or setting it to typing.TYPE_CHECKING or False is fine; use explicit '\\TYPE_CHECKING' syntax if you're sure)",
                 original,
                 loc,
                 endpoint=loc + len(name) if original.startswith(name, loc) else None,
@@ -21274,9 +21286,9 @@ else:
             and self.current_parsing_context("typedef") is None
         ):
             return lazy_get_func + "(" + name + ")"
-        # (since TYPE_CHECKING is already defined, setting it to what it already is only has to do anything in a class
-        #  body; see import_handle for why it can't be done elsewhere)
-        elif keeps_type_checking_false and not is_class_attr and self.type_checking_false_regex.match(original, loc):
+        # (since TYPE_CHECKING is already defined, setting it to what it already is, or deleting it, only has to do anything
+        #  in a class body; see import_handle for why it can't be done elsewhere)
+        elif keeps_type_checking_false and not is_class_attr and self.type_checking_import_module(original, loc) not in ("typing", "typing_extensions"):
             return "_coconut_type_checking"
         else:
             return name
@@ -21615,8 +21627,11 @@ else:
                 )
                 return
 
-    def keeps_type_checking_false(self, original, loc):
-        """Determine whether the assignment to TYPE_CHECKING at loc is an import of it from typing or setting it to typing.TYPE_CHECKING or False."""
+    def keeps_type_checking_false(self, original, loc, is_class_attr):
+        """Determine whether the assignment to TYPE_CHECKING at loc is an import of it (which has to be from typing for a class attribute),
+        setting it to typing.TYPE_CHECKING or False, or deleting it."""
+        if self.in_del_target(original, loc):
+            return True
         line_start = original.rfind("\n", 0, loc) + 1
         # TYPE_CHECKING = False (or typing.TYPE_CHECKING)
         if not original[line_start:loc].strip(" \t" + openindent + closeindent) and self.type_checking_false_regex.match(original, loc):
@@ -21626,7 +21641,13 @@ else:
         if before.endswith(" as") or before.endswith("\tas"):
             if not before[:-2].rstrip().endswith("TYPE_CHECKING"):
                 return False
-        return self.typing_import_regex.search(original, max(0, loc - 4096), loc) is not None
+        module = self.type_checking_import_module(original, loc)
+        return module is not None and (not is_class_attr or module in ("typing", "typing_extensions"))
+
+    def type_checking_import_module(self, original, loc):
+        """Get the module that the TYPE_CHECKING at loc is being imported from, or None."""
+        import_match = self.from_import_prefix_regex.search(original, max(0, loc - 4096), loc)
+        return import_match and import_match.group(1)
 
     @contextmanager
     def typedef_manage(self, original, loc, item):
@@ -22612,6 +22633,24 @@ else:
             )
         else:
             return tokens[0]
+
+    def del_stmt_handle(self, tokens):
+        """Handle del statements, leaving out any TYPE_CHECKING, which compiled code needs (see name_handle)."""
+        targets, = tokens
+        if has_name("_coconut_type_checking", targets):
+            targets = self.without_type_checking_targets(targets)
+        return "del " + targets if targets else "pass"
+
+    def without_type_checking_targets(self, targets):
+        """Get the given targets of a del statement without any TYPE_CHECKING, or "" if there's nothing else."""
+        kept_targets = []
+        for target in split_top_level(targets, ","):
+            target = target.strip()
+            if target[:1] in ("(", "[") and closing_bracket(target, 1, len(target)) == len(target) - 1:
+                target = self.without_type_checking_targets(target[1:-1])
+            if target and target != "_coconut_type_checking":
+                kept_targets.append(target)
+        return ", ".join(kept_targets)
 
     def global_check(self, original, loc, tokens):
         """Check for global statement in --pure mode, and record the names it declares as module-level names."""

@@ -5228,14 +5228,44 @@ found undefined name 'न\u094dx' (use explicit '\\न\u094dx' syntax to bypass)
     assert parse("\\TYPE_CHECKING = True", "block")
     assert parse("import typing\nTYPE_CHECKING = typing.TYPE_CHECKING", "block")
     assert parse("import typing_extensions\nTYPE_CHECKING = typing_extensions.TYPE_CHECKING", "block")
+    #  (importing it from anywhere else checks that that's what it is, and deleting it does nothing)
+    for type_checking_import, module in (
+        ("from a import TYPE_CHECKING, b", "a"),
+        ("from a import (\n    b,\n    TYPE_CHECKING as TYPE_CHECKING,\n)", "a"),
+        ("lazy from .a import TYPE_CHECKING, b", ".a"),
+        ("def f():\n    from .. import TYPE_CHECKING, b\n    return TYPE_CHECKING", ".."),
+    ):
+        import_out = parse(type_checking_import + "\nif TYPE_CHECKING: print(b)", "block")
+        assert "import TYPE_CHECKING as _coconut_type_checking\n" in import_out and "\nif TYPE_CHECKING:\n" in import_out, import_out
+        assert "raise _coconut.ImportError(\"TYPE_CHECKING from '" + module + "' is true at runtime" in import_out, import_out
+    assert "import TYPE_CHECKING\n" in parse("from a import \\TYPE_CHECKING", "block")
+    assert parse("from typing import TYPE_CHECKING\nif TYPE_CHECKING: pass\ndel TYPE_CHECKING", "block") == "pass\nif TYPE_CHECKING:\n    pass\npass\n"
+    assert parse("a = b = [1]\ndel a[TYPE_CHECKING], (TYPE_CHECKING, b), [TYPE_CHECKING]", "block").endswith("\ndel a[TYPE_CHECKING], b\n")
+    assert parse("del \\TYPE_CHECKING", "block") == "del TYPE_CHECKING\n"
+    assert parse("class C:\n    TYPE_CHECKING = False\n    del TYPE_CHECKING", "block").endswith("\n    del TYPE_CHECKING\n")
+    from types import ModuleType
+    try:
+        for value in (False, True):
+            sys.modules["coconut_fake_flags"] = fake_flags = ModuleType(py_str("coconut_fake_flags"))
+            fake_flags.TYPE_CHECKING = value  # type: ignore
+            for lazy in ("", "lazy "):
+                import_flag = def -> coconut_exec(lazy + "from coconut_fake_flags import TYPE_CHECKING\nassert not TYPE_CHECKING", {})
+                if value:
+                    assert_raises(import_flag, ImportError, err_has="TYPE_CHECKING from 'coconut_fake_flags' is true at runtime")
+                else:
+                    import_flag()
+    finally:
+        del sys.modules["coconut_fake_flags"]
     for redefinition in (
         "TYPE_CHECKING = True",
         "def f(TYPE_CHECKING) = 1",
-        "from foo import TYPE_CHECKING",
+        "from foo import bar as TYPE_CHECKING",
+        "import TYPE_CHECKING",
         "TYPE_CHECKING = foo.TYPE_CHECKING",
         "TYPE_CHECKING = typing.TYPE_CHECKING or True",
         "from typing import Any as TYPE_CHECKING",
         "class C:\n    TYPE_CHECKING = 1",
+        "class C:\n    from foo import TYPE_CHECKING",
         "for TYPE_CHECKING in []: pass",
     ):
         assert_raises((def -> parse(redefinition, "block")), CoconutSyntaxError, err_has="cannot redefine 'TYPE_CHECKING'")
