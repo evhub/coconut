@@ -14778,8 +14778,8 @@ if TYPE_CHECKING:
         kwd_names = None
         if signatures and all(signature is not None and signature[-1] is None for signature in signatures):
             kwd_names = set(
-                name for sig_params, _, sig_kwd_params, _ in signatures
-                for name in [name for name, _, pos_only in sig_params if not pos_only] + [name for name, _ in sig_kwd_params]
+                arg_name for sig_params, _, sig_kwd_params, _ in signatures
+                for arg_name in [param[0] for param in sig_params if not param[2]] + [param[0] for param in sig_kwd_params]
             )
         err = self.check_covered_cases(
             original,
@@ -14787,7 +14787,7 @@ if TYPE_CHECKING:
                 (
                     case_loc,
                     [
-                        (match, [name for name in names if kwd_names is None or name in kwd_names] if all(later_names for _, _, later_names in params[0][i:]) else [])
+                        (match, [arg_name for arg_name in names if kwd_names is None or arg_name in kwd_names] if all(later_names for _, _, later_names in params[0][i:]) else [])
                         for i, (match, _, names) in enumerate(params[0])
                     ],
                     cond,
