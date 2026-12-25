@@ -194,7 +194,7 @@ def test_setup_none() -> bool:
     assert_raises(-> parse_with_state("f(**x, y)"), CoconutSyntaxError)
     assert_raises(-> parse_with_state("f$(*x, ?)"), CoconutSyntaxError, err_has="can't come after star unpacking")
     assert_raises(-> parse_with_state("f$(?, *x, y, ?)"), CoconutSyntaxError, err_has="can't come after star unpacking")
-    assert_raises(-> parse_with_state("def f(x) = return x"), CoconutSyntaxError, err_has="an assignment function returns its last expression without 'return' (leave off the 'return', or, to use 'return', define the function with 'def f(...):' instead)")
+    assert_raises(-> parse_with_state("def f(x) = return x"), CoconutSyntaxError, err_has="an assignment function returns its last expression without 'return' (leave off the 'return', or, to use 'return', define the function with 'def f(...):', or the case with 'case(...):', instead)")
     assert_raises(-> parse_with_state("def f(x) =\n return x"), CoconutSyntaxError, err_has="an assignment function returns its last expression without 'return'")
     assert_raises(-> parse_with_state("10 20"), CoconutSyntaxError, err_has="expected ',' or an operator between '10' and '20'")
     assert_raises(-> parse_with_state("xs = [1..10]"), CoconutSyntaxError, err_has="'..' composes functions, so '1..10' isn't a range (for the numbers from 1 to 10, use 'range(1, 11)')")
@@ -2386,6 +2386,16 @@ def test_other_language_errors() -> bool:
         ("def f(x) =\n    y = a where:\n        a = 1", "an assignment function has to end with an expression for it to return, not an assignment (to return y, end with 'y' on a line of its own) (line 2)", None),
         ("def f(x) =\n    union A:\n        data B()", "an assignment function has to end with an expression for it to return, not a 'union' block (to return A, end with 'A' on a line of its own) (line 2)", None),
         ("def f(x) =\n    async with y:\n        pass", "an assignment function has to end with an expression for it to return, not a 'with' block (use 'def f(...):' with 'return') (line 2)", None),
+        ("case def f:\n    case(0) =\n        if x:\n            1\n        else:\n            2\n    case(_) = 2", "the block of a case with an '=' has to end with an expression for the function to return, not an 'if' (use a conditional expression, as in 'if cond then a else b', or 'case(...):' with 'return') (line 3)", None),
+        ("case def f:\n    case(0) =\n        y = 1\n        for x in y:\n            print(x)", "the block of a case with an '=' has to end with an expression for the function to return, not a 'for' (use 'case(...):' with 'return') (line 4)", None),
+        ("case def f:\n    case(n if n > 0) =\n        y = match n:\n            case 1 = 2\n    case(_) = 2", "the block of a case with an '=' has to end with an expression for the function to return, not an assignment (to return y, end with 'y' on a line of its own) (line 3)", None),
+        ("case def f:\n    case(xs) =\n        [x] + y = xs\n    case(_) = 2", "the block of a case with an '=' has to end with an expression for the function to return, not an assignment (line 3)", None),
+        ("case def f:\n    case(0) =\n        def g() = 1\n\n    case(_) = 2", "the block of a case with an '=' has to end with an expression for the function to return, not a 'def' (to return g, end with 'g' on a line of its own) (line 3)", None),
+        ("case def f:\n    case(0) =\n        raise ValueError()\n    case(_) = 2", "the block of a case with an '=' has to end with an expression for the function to return, not a 'raise' (use '(raise)(...)', which raises its argument, instead) (line 3)", None),
+        ("class A:\n    case def f:\n        case(self, 0) =\n            pass\n\ndef g(a) = {\n    a: 1\n}", "the block of a case with an '=' has to end with an expression for the function to return, not a 'pass' (if there's nothing to return, use 'case(...):') (line 4)", None),
+        ("case def f:\n    case(xs) =\n        match [x] in xs:\n            x\n    case(_) = 2", "the block of a case with an '=' has to end with an expression for the function to return, not a destructuring 'match' (use 'case(...):' with 'return') (line 3)", None),
+        # (a line that ends with the start of a dict or set isn't one that starts a block)
+        ("x = 1 +\ndef f(a) = {\n    a: 1\n}", "expected an expression after '+' (line 1)", None),
         ("def f(x) = match x:\n    case 1 = return a", "the result of a match expression's case doesn't need a 'return' (leave it off) (line 2)", ("return ", "")),
         ("def f(x) = match x:\n    case 1 =\n        return a", "the last line of a match expression's case doesn't need a 'return' (leave it off) (line 3)", ("return ", "")),
         ("def f(x) = match x:\n    case 1 =\n        y = a", "the last line of a match expression's case has to be an expression, not an assignment (line 3)", None),
