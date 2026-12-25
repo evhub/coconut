@@ -21137,6 +21137,10 @@ else:
                 name_start = final_kwd_match.end()
         name_end = name_start + len(name) + (1 if escaped else 0)
 
+        # the first name of a dotted function name, as in 'def obj.method(...)', isn't assigned, only used
+        if outer_setname and not classname and not is_final and self.dotted_name_rest_regex.match(original, name_end):
+            assign = outer_setname = False
+
         if not escaped:
             typevar_info = self.current_parsing_context("typevars")
             if typevar_info is not None:

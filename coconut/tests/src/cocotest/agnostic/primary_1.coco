@@ -820,8 +820,7 @@ def primary_test_1_part_2() -> bool:
     assert list(z[10:]) == []
     hook = getattr(sys, "breakpointhook", None)
     try:
-        # use \sys to avoid shadowing warning when defining attribute on imported module
-        def \sys.breakpointhook() = 5
+        def sys.breakpointhook() = 5
         assert breakpoint() == 5
     finally:
         if hook is None:
