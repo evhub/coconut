@@ -8122,27 +8122,97 @@ assert not imported, imported
 
     def test_highlighter(self):
         from pygments.lexers import Python3Lexer
-        from pygments.token import Name, Keyword, Error
+        from pygments.token import Name, Keyword, Error, Number, Operator, String
+        from coconut.constants import reserved_vars
         from coconut.highlighter import CoconutLexer
+
+        def get_tokens(code):
+            tokens = list(CoconutLexer().get_tokens(code))
+            assert "".join(text for _, text in tokens) == code + "\n", tokens
+            assert not [text for kind, text in tokens if kind is Error], tokens
+            return tokens
+
         for code, class_names, keywords in [
             ("data Point(x)", ["Point"], ["data"]),
             ("match data Point(x)", ["Point"], ["match", "data"]),
             (">>> data Point(x)", ["Point"], ["data"]),
             ("union Shape:\n    data Circle(r)\n    data Empty", ["Shape", "Circle", "Empty"], ["union", "data", "data"]),
             ("data Node[T](x: T) from Tree", ["Node"], ["data", "from"]),
+            ("class final C(A)", ["C"], ["class", "final"]),
+            ("data final P(x)\nunion final U:", ["P", "U"], ["data", "final", "union", "final"]),
+            ("data \\data(x)", ["data"], ["data"]),
             # (data and union can also be variables or attributes)
-            ("x = data\nprint(x)", [], ["data"]),
-            ("x = data + 1", [], ["data"]),
-            ("x = data if data else union", [], ["data", "if", "data", "else", "union"]),
+            ("x = data\nprint(x)", [], []),
+            ("x = data + 1", [], []),
+            ("x = data if data else union", [], ["if", "else"]),
             ("x.data = x.match", [], []),
             ("f'{xs |> map$(f) |> list ?? 1 `op` 2:>10} {x!r} {y=}'", [], []),
             ("operator !!\nx !! y", [], ["operator"]),
+            # where the other soft keywords are keywords
+            ("match [x, 1] in y:", [], ["match"]),
+            ("match x:\n    case (x, 1):\n    case -1:\n    case ==y:\n    case _:", [], ["match", "case", "case", "case", "case"]),
+            ("yield match async def f(x) = x", [], ["yield", "match", "async", "def"]),
+            ("case def f:\n    type(x: int) -> str\n    case(x) = x", [], ["case", "def", "type", "case"]),
+            ("case(_, '(') = f(x)", [], ["case"]),
+            ("addpattern def f(x) = x\nrecursive copyclosure def g(x) = x", [], ["addpattern", "def", "recursive", "copyclosure", "def"]),
+            ("[x match for Some(x) in xs]\nmatch for Some(x) in xs:", [], ["match", "for", "match", "for"]),
+            ("x where:\n    x = y", [], ["where"]),
+            ("x = where:\n    y", [], ["where"]),
+            ("if x matches [1, *y] then y else x", [], ["if", "matches", "then", "else"]),
+            ("type X = int\n:type (+)\ntype int? |> print", [], ["type", ":type", "type"]),
+            ("final x = 1", [], ["final"]),
+            ("\u03bb x: x", [], ["\u03bb"]),
         ]:
-            tokens = list(CoconutLexer().get_tokens(code))
-            assert "".join(text for _, text in tokens) == code + "\n", tokens
+            tokens = get_tokens(code)
             assert [text for kind, text in tokens if kind is Name.Class] == class_names, tokens
             assert [text for kind, text in tokens if kind in Keyword and text.strip()] == keywords, tokens
-            assert not [text for kind, text in tokens if kind is Error], tokens
+        # where they're names
+        for name in reserved_vars[:-1]:
+            for code in (
+                "{0} = 1", "x = {0}\nprint(x)", "x = {0} + 1", "{0} - x", "f({0}, x={0})", "f({0}=x)", "{0}(x)", "{0}[x]", "{0}.x", "x.{0}", "\\{0} = 1",
+                "x is {0} is y", "{0} |> f", "def f({0}, x: int={0}):", "\\f({0}: int)", "x[{0}:]", "x in {0}:", "{{x: {0}}}", "x `{0}` y", "{0} matches", "f'{{{0}}}'",
+            ):
+                tokens = get_tokens(code.format(name))
+                assert not [text for kind, text in tokens if kind in Keyword and text.strip(":") == name], tokens
+        for code, functions in [
+            ("def f(x: int) -> int = x", ["f"]),
+            ("def f[T](x: T): pass", ["f"]),
+            ("case def f:", ["f"]),
+            ("def final f(x) = x", ["f"]),
+            ("def \\path(x) = x", ["path"]),
+            ("def A.f(self) = self", ["f"]),
+            ("def x `plus` y = x", ["plus"]),
+            ("def (x: int) `plus` (y) = x", ["plus"]),
+            ("def `chirp` = 1", ["chirp"]),
+            ("def self + other = other", []),
+            ("def x <+> y = x", []),
+            ("def x => x", []),
+            ("async def x -> x", []),
+            ("def (x) => x", []),
+        ]:
+            tokens = get_tokens(code)
+            assert [text for kind, text in tokens if kind is Name.Function] == functions, tokens
+        assert (Name.Builtin, "type") in get_tokens("type(x)")
+        for code in ("x.count", "x.type", "x.ValueError"):
+            assert get_tokens(code)[2][0] is Name, code
+        for kind, texts in [
+            (Number, ["1e-10", "3.14e-10i", "1.", "1.5", ".5", "0xFF", "0B1", "12_000", "3j", "1.i", "1.e5"]),
+            (Operator, ["**", "<=", "-=", ">>=", "|>", "|?>=", "..>", "??=", "::", "->", "...", "<+>", ">>>=", "\u2207"]),
+        ]:
+            for text in texts:
+                assert [found for found, part in get_tokens("x + " + text + " y") if part == text and found in kind], text
+        for op in (".+.", "<+>"):
+            assert (Operator, op) in get_tokens("({0}) = f".format(op))
+        assert (Operator, ".>") not in get_tokens("(.> 1)")
+        assert [text for _, text in get_tokens("1..2") if text.strip()] == ["1", "..", "2"]
+        # (what's after each of these has to be code again)
+        for string in (
+            'd"a"', 'dr"a\\""', 'df"a"', "Rfd'''a'''", 'bd"a"', 'd"""\n  a"b\\"""\n"""', "r'''\\u'\\''''", r"b'\''", 'f"a"', "''", 't"a{{}}"',
+        ):
+            tokens = get_tokens("x = " + string + " + y")
+            start = [text for _, text in tokens].index("=") + 2
+            assert all(kind in String for kind, _ in tokens[start:-5]), tokens
+            assert tokens[-4][0] is Operator and tokens[-2] == (Name, "y"), tokens
         # (highlighting Coconut mustn't change how Python is highlighted)
         assert (Name, "data") in Python3Lexer().get_tokens("data = 1")
 
