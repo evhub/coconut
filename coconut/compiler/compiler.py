@@ -15814,7 +15814,8 @@ if TYPE_CHECKING:
         in_class_body = self.current_parsing_context("func", {}).get("in_class_body", False)
         # (otherwise, it's defined in a function of its own; see handle_expr_scope_closure)
         defined_in_class = in_class_body and not self.enclosing_expr_setnames()
-        if typedef is None and "async" not in got_kwds and len(stmts_toks) == 2 and "tests" in stmts_toks and not stmts_toks[0]:
+        # (in on tokens looks for a name rather than an item, as it does for the "tests" in stmts_toks)
+        if typedef is None and "async" not in got_kwds.asList() and len(stmts_toks) == 2 and "tests" in stmts_toks and not stmts_toks[0]:
             if in_class_body or self.is_call_arg_position(original, loc):
                 type_checking_lambda = self.stmt_lambdef_type_checking_lambda(params, stmts_toks[1])
 
