@@ -9188,6 +9188,126 @@ assert not imported, imported
             shutil.rmtree(format_dir)
             shutil.rmtree(dest_dir)
 
+    def test_format_notebook(self):
+        def code_cell(source, metadata={}, **kwargs):
+            outputs = [{"name": "stdout", "output_type": "stream", "text": ["\u00e9  \n", "\"source\": [\"x=1\"]"]}]
+            return dict({"cell_type": "code", "execution_count": 3, "id": "a", "metadata": metadata, "outputs": outputs, "source": source}, **kwargs)
+
+        def with_sources(notebook, sources):
+            """Get the contents of a notebook with the sources of some of its cells changed."""
+            cells = [dict(cell, source=sources.get(i, cell["source"])) for i, cell in enumerate(notebook["cells"])]
+            return dict(notebook, cells=cells)
+
+        coconut_notebook = {
+            "cells": [
+                {"cell_type": "markdown", "metadata": {}, "source": ["# x=1"]},
+                code_cell(["%matplotlib  inline\n", "import os,sys\n", "!echo  it's  {x}\n", "files  =  !ls  \\\n", "   -a\n", "os.path?\n", "x=1|>str\n", "\n"]),
+                code_cell(["def f(x)=x+1\n", "operator <+>\n", "(a) <+> (b)=a+b"]),
+                code_cell(["1<+>2  ;"]),
+                # (cells that don't compile are left as they are, and so is anything that isn't Coconut)
+                code_cell(["x  =\n"]),
+                code_cell(["%%bash\n", "x  =  1\n"]),
+                code_cell(["%%time\n", "if x:\n", "  %time   f(  1)\n", "  f( '\u00e9\t\U0001f600' )\n", "  y=1"]),
+                code_cell("x=1\ny  =  2\n"),
+                code_cell(["x=1\n"], metadata={"vscode": {"languageId": "sql"}}),
+                code_cell([]),
+                code_cell(["x = 1"]),
+                code_cell(["await f( )"]),
+                code_cell(["  !ls\r\n", "  x=1\r\n", "  x"]),
+            ],
+            "metadata": {"kernelspec": {"display_name": "Coconut", "language": "coconut", "name": "coconut"}, "x=1": 1.50},
+            "nbformat": 4,
+            "nbformat_minor": 5,
+        }
+        formatted_sources = {
+            1: ["%matplotlib  inline\n", "import os, sys\n", "!echo  it's  {x}\n", "files = !ls  \\\n", "   -a\n", "os.path?\n", "x = 1 |> str"],
+            2: ["def f(x) = x + 1\n", "operator <+>\n", "(a) <+> (b) = a + b"],
+            3: ["1 <+> 2;"],
+            6: ["%%time\n", "if x:\n", "    %time   f(  1)\n", "    f('\u00e9\t\U0001f600')\n", "    y = 1"],
+            7: "x = 1\ny = 2",
+            11: ["await f()"],
+            # (IPython lets all of a cell be indented)
+            12: ["!ls\r\n", "x = 1\r\n", "x"],
+        }
+        python_notebook = {
+            "metadata": {"kernelspec": {"display_name": "Python 3", "language": "python", "name": "python3"}},
+            "cells": [
+                code_cell(["x=1\n", "%load_ext coconut"]),
+                code_cell(["%%coconut --strict\n", "\n", "x  |>  print"]),
+                code_cell(["%%time\n", "%%coconut\n", "def f( x ) = x"]),
+                code_cell(["%%html\n", "<b  >"]),
+            ],
+        }
+        formatted_python_sources = {1: ["%%coconut --strict\n", "x |> print"], 2: ["%%time\n", "%%coconut\n", "def f(x) = x"]}
+        no_coconut_notebook = dict(python_notebook, cells=python_notebook["cells"][3:])
+
+        temp_dir = tempfile.mkdtemp()
+        try:
+            notebook_file = os.path.join(temp_dir, "notebook.ipynb")
+
+            def write(contents):
+                with univ_open(notebook_file, "wb") as f:
+                    f.write(contents.encode("utf-8"))
+
+            def read():
+                with univ_open(notebook_file, "rb") as f:
+                    return f.read().decode("utf-8")
+
+            # everything but the code stays how it was written, whatever wrote it
+            for dump in (
+                lambda notebook: json.dumps(notebook, indent=1, ensure_ascii=False, sort_keys=True, separators=(",", ": ")) + "\n",
+                lambda notebook: json.dumps(notebook, indent=4, separators=(",", ": "), sort_keys=PY2),
+                lambda notebook: json.dumps(notebook, separators=(",", ":"), ensure_ascii=False, sort_keys=PY2),
+                lambda notebook: json.dumps(notebook, sort_keys=True) + "\n\n",
+            ):
+                for notebook, sources, retcode in (
+                    (coconut_notebook, formatted_sources, 1),
+                    (python_notebook, formatted_python_sources, 0),
+                    (no_coconut_notebook, {}, 0),
+                ):
+                    original, expected = dump(notebook), dump(with_sources(notebook, sources))
+                    write(original)
+                    call_python(
+                        ["-m", "coconut.formatter", notebook_file],
+                        assert_output="notebook.ipynb:cell 5 (doesn't compile)" if retcode else "",
+                        assert_output_only_at_end=False,
+                        check_errors=False,
+                        expect_retcode=retcode,
+                    )
+                    assert read() == expected, (read(), expected)
+                    # (and formatting it again doesn't change anything)
+                    write(expected)
+                    call_coconut([temp_dir, "--format"], check_errors=False)
+                    assert read() == expected, (read(), expected)
+
+            # notebooks in folders are formatted along with everything else, but not compiled
+            write(json.dumps(python_notebook, sort_keys=True))
+            for source in (temp_dir, notebook_file):
+                call_coconut([source, "--format-check"], assert_output="-def f( x ) = x", assert_output_only_at_end=False, check_errors=False, expect_retcode=1)
+                assert read() == json.dumps(python_notebook, sort_keys=True)
+            call_coconut([temp_dir, "--format"])
+            assert read() == json.dumps(with_sources(python_notebook, formatted_python_sources), sort_keys=True)
+            call_coconut([notebook_file, "--format"])
+            assert os.listdir(temp_dir) == ["notebook.ipynb"]
+            call_coconut([notebook_file], assert_output="can't compile notebook", assert_output_only_at_end=False, check_errors=False, expect_retcode=1)
+            write("{'cells': 'coconut'")
+            call_coconut([notebook_file, "--format"], assert_output="couldn't read notebook", assert_output_only_at_end=False, check_errors=False, expect_retcode=1)
+
+            # editors can also format a notebook on standard input
+            import subprocess
+            proc = subprocess.Popen(
+                [sys.executable, "-m", "coconut.formatter", "-", "--stdin-filename", "x.ipynb"],
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                cwd=temp_dir,
+            )
+            stdout, stderr = proc.communicate(json.dumps(coconut_notebook, sort_keys=True).encode("utf-8"))
+            assert proc.returncode == 0 and b"x.ipynb:cell 5" in stderr, (proc.returncode, stderr)
+            assert stdout.decode("utf-8") == json.dumps(with_sources(coconut_notebook, formatted_sources), sort_keys=True), stdout
+        finally:
+            shutil.rmtree(temp_dir)
+
     def test_format_line_length(self):
         format_dir = tempfile.mkdtemp()
         try:

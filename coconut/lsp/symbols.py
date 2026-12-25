@@ -39,6 +39,7 @@ KIND_STRUCT = 23
 KIND_OPERATOR = 25
 
 COCONUT_EXTENSIONS = (".coco", ".coc", ".coconut")
+NOTEBOOK_EXTENSION = ".ipynb"
 
 # what the base class of a union is called in compiled code before its name (and of a case data, which older
 #  versions of Coconut compiled differently)
@@ -310,12 +311,12 @@ def scan_symbols(text):
     return found
 
 
-def iter_coconut_files(root, max_files=5000):
+def iter_coconut_files(root, max_files=5000, exts=COCONUT_EXTENSIONS):
     count = 0
     for dirpath, dirnames, filenames in os.walk(root):
         dirnames[:] = [d for d in dirnames if d not in SKIP_DIRS and not d.startswith(".")]
         for fn in filenames:
-            if fn.endswith(COCONUT_EXTENSIONS):
+            if fn.endswith(exts):
                 yield os.path.join(dirpath, fn)
                 count += 1
                 if count >= max_files:

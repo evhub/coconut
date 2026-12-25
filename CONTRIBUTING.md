@@ -106,6 +106,7 @@ Top level:
 - `builtins.py`: Coconut's built-ins for use from Python (an alias of `coconut.__coconut__`).
 - `build_meta.py`: the PEP 517 build backend (`coconut.build_meta`), which compiles a project's Coconut code and then builds it with setuptools.
 - `formatter.py`: the formatter (`coconut --format`, `python -m coconut.formatter`, and the pre-commit hooks above). `doctest.py`: doctests written in Coconut.
+- `notebooks.py`: finds the Coconut code in Jupyter notebooks, for the formatter and the language server.
 - `typecheck_messages.py`: rewrites type checkers' messages about compiled code in terms of the Coconut code (e.g. `(. + int)` rather than Coconut's internal names). It uses only the standard library so that sublime-coconut can keep a copy, which sublime-coconut's `test_typecheck_messages_match_coconut` checks; port changes to it there.
 - `main.py`: the entry points for `coconut` and `coconut-run`.
 - `__init__.py` and `integrations.py`: `embed`, the `%coconut` IPython extension, and the xonsh integration.

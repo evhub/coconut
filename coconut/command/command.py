@@ -65,6 +65,7 @@ from coconut.constants import (
     default_encoding,
     fixpath,
     code_exts,
+    notebook_ext,
     comp_ext,
     watch_interval,
     watch_removed_delay,
@@ -130,6 +131,7 @@ from coconut.util import (
 )
 from coconut.command.util import (
     showpath,
+    is_notebook_path,
     rem_encoding,
     get_default_pyright_threads,
     Runner,
@@ -648,6 +650,9 @@ class Command(object):
                         dest = None
                     else:
                         src, dest = and_args
+                    # (notebooks can only be formatted)
+                    if is_notebook_path(src) and (args.format or args.format_check):
+                        continue
                     all_new_main_kwargs, all_new_extra_kwargs = self.process_source_dest(src, dest, args)
                     all_compile_path_kwargs += all_new_main_kwargs
                     extra_compile_path_kwargs += all_new_extra_kwargs
@@ -744,6 +749,8 @@ class Command(object):
         processed_source = fixpath(source)
 
         # validate args
+        if is_notebook_path(source):
+            raise CoconutException("can't compile notebook " + repr(source), extra="to just format the Coconut code in it, pass --format")
         if args.watch and os.path.isfile(processed_source):
             raise CoconutException("source path %r must point to directory not file when --watch is enabled" % (source,))
 
@@ -945,8 +952,9 @@ class Command(object):
             )
         return set(stale_files)
 
-    def coconut_files_in(self, source):
-        """Get the paths of the Coconut files in the given file or folder (skipping hidden folders, as compile_folder does)."""
+    def coconut_files_in(self, source, exts=code_exts):
+        """Get the paths of the Coconut files (or the ones with other exts) in the given file or folder (skipping hidden folders, as
+        compile_folder does)."""
         source = fixpath(source)
         if os.path.isfile(source):
             return [source]
@@ -955,7 +963,7 @@ class Command(object):
         paths = []
         for dirpath, dirnames, filenames in os.walk(source):
             for filename in sorted(filenames):
-                if os.path.splitext(filename)[1] in code_exts:
+                if os.path.splitext(filename)[1] in exts:
                     paths.append(os.path.join(dirpath, filename))
             dirnames[:] = sorted(name for name in dirnames if is_special_dir(name) or not name.startswith("."))
         return paths
@@ -971,15 +979,18 @@ class Command(object):
         )).rstrip("\n"))
 
     def format_paths(self, sources, check=False, skip_syntax_errors=False, line_length=None):
-        """Format the Coconut files in the given files/folders in place (--format),
+        """Format the Coconut files and notebooks in the given files/folders in place (--format),
         or show what formatting them would change (--format-check).
 
         Lines longer than line_length are split; if line_length is None, each file's project configuration sets it."""
         from coconut.formatter import format_code, configured_line_length
         unformatted = 0
         for source in sources:
-            for path in self.coconut_files_in(source):
+            for path in self.coconut_files_in(source, code_exts + (notebook_ext,)):
                 with self.handling_exceptions():
+                    if is_notebook_path(path):
+                        unformatted += self.format_notebook_file(path, check, skip_syntax_errors, line_length)
+                        continue
                     # (with the line endings, which format_code keeps too)
                     code, encoding = self.read_source_and_encoding(path)
                     try:
@@ -1005,24 +1016,77 @@ class Command(object):
         if unformatted:
             self.register_exit_code(errmsg="{n} file{s} would be reformatted".format(n=unformatted, s="s" if unformatted > 1 else ""))
 
+    def format_notebook_file(self, path, check=False, skip_syntax_errors=False, line_length=None):
+        """Format the Coconut code in the notebook at the given path in place, or with check, show what formatting it would change.
+        Returns whether, with check, it would change anything."""
+        contents, encoding = self.read_source_and_encoding(path)
+        formatted, changed, failed = self.format_notebook(contents, path, line_length)
+        if check:
+            self.show_notebook_diff(changed)
+        elif changed:
+            new_contents = formatted.encode(encoding)
+            with univ_open(path, "wb") as opened:
+                opened.write(new_contents)
+            logger.show_tabulated("Formatted", showpath(path), ".")
+        if not changed and not failed and logger.verbose:
+            logger.show_tabulated("Left unchanged", showpath(path), "(already formatted).")
+        for shown_path, err in failed:
+            if skip_syntax_errors:
+                self.warn_unformatted_cell(shown_path, err)
+            else:
+                logger.show_tabulated("Couldn't format", shown_path, "(doesn't compile):")
+                with self.handling_exceptions():
+                    raise err
+        return check and bool(changed)
+
+    def format_notebook(self, contents, path, line_length=None):
+        """Format the Coconut code in the notebook at the given path that has the given contents, returning (the new contents, the
+        cells that were changed, as (cell, old source, new source)s, the cells that couldn't be formatted, as (cell, error)s)."""
+        from coconut.formatter import format_code, configured_line_length
+        from coconut.notebooks import InvalidNotebook, format_notebook, shown_cell
+        if line_length is None:
+            line_length = configured_line_length(path)
+        try:
+            formatted, changed, failed = format_notebook(contents, partial(format_code, line_length=line_length))
+        except InvalidNotebook as err:
+            raise CoconutException("couldn't read notebook " + showpath(path) + ": " + str(err))
+        changed, failed = ([(shown_cell(showpath(path), cell[0]),) + cell[1:] for cell in cells] for cells in (changed, failed))
+        return formatted, changed, failed
+
+    def warn_unformatted_cell(self, shown_path, err):
+        """Warn that a cell of a notebook was left as it was because of the given error, for when that isn't an error itself."""
+        logger.warn("left " + shown_path + " as it was, since it doesn't compile: " + str(err))
+
+    def show_notebook_diff(self, changed):
+        """Show what formatting a notebook would change, given the cells that format_notebook gives."""
+        for shown_path, source, formatted in changed:
+            self.show_formatting_diff(source + "\n", formatted + "\n", shown_path)
+
     def format_stdin(self, check=False, line_length=None, filename=None):
         """Format the Coconut code on standard input, writing the formatted code to standard output,
         or with check, show what formatting it would change.
 
         filename is the path of the file the code comes from, if any, which sets the project configuration that applies
-        (else it's the current directory's)."""
+        (else it's the current directory's), and whether it's a notebook."""
         from coconut.formatter import format_code, configured_line_length
         # (reading and writing bytes keeps \r\n line endings, which format_code keeps too)
         code, encoding = getattr(sys.stdin, "buffer", sys.stdin).read(), default_encoding
         shown_path = showpath(filename) if filename is not None else "<stdin>"
         if isinstance(code, bytes):
             code, encoding = self.decode_source(code, shown_path)
-        if line_length is None:
-            line_length = configured_line_length(filename if filename is not None else os.getcwd())
-        formatted = format_code(code, line_length=line_length)
+        if filename is not None and is_notebook_path(filename):
+            formatted, changed, failed = self.format_notebook(code, filename, line_length)
+            for shown_cell_path, err in failed:
+                self.warn_unformatted_cell(shown_cell_path, err)
+            show_diff = partial(self.show_notebook_diff, changed)
+        else:
+            if line_length is None:
+                line_length = configured_line_length(filename if filename is not None else os.getcwd())
+            formatted = format_code(code, line_length=line_length)
+            show_diff = partial(self.show_formatting_diff, code, formatted, shown_path)
         if check:
             if formatted != code:
-                self.show_formatting_diff(code, formatted, shown_path)
+                show_diff()
                 self.register_exit_code(errmsg=shown_path + " would be reformatted")
         else:
             with writing_output():

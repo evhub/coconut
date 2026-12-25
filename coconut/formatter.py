@@ -3848,7 +3848,7 @@ def configured_line_length(path):
 
 
 def main(args=None):
-    """Format the Coconut files in the given files/folders in place, or with --check, show what formatting them would change.
+    """Format the Coconut files and notebooks in the given files/folders in place, or with --check, show what formatting them would change.
     Run as 'python -m coconut.formatter [--check] <files or folders>' (which Coconut's pre-commit hooks use),
     or as 'python -m coconut.formatter -' to format standard input to standard output (for editors)."""
     import argparse
@@ -3857,14 +3857,14 @@ def main(args=None):
     from coconut.command.cli import positive_int
     parser = argparse.ArgumentParser(
         prog="python -m coconut.formatter",
-        description="Format Coconut files in place with Coconut's formatter, which only changes layout and deprecated or"
+        description="Format Coconut files, and the Coconut code in Jupyter notebooks, in place with Coconut's formatter, which only changes layout and deprecated or"
         + " discouraged syntax, and only in ways that don't change what the code does (see 'coconut --format' to format and then compile).",
     )
     parser.add_argument(
         "paths",
         metavar="path",
         nargs="+",
-        help="Coconut files to format, or folders to format the Coconut files in (including in subfolders),"
+        help="Coconut files and notebooks to format, or folders to format the ones in (including in subfolders),"
         + " or '-' to format standard input, writing the formatted code to standard output",
     )
     parser.add_argument(
@@ -3883,7 +3883,7 @@ def main(args=None):
         "--stdin-filename",
         metavar="path",
         help="the path of the file that the code on standard input comes from, which sets the pyproject.toml that"
-        + " applies to it (default: the current directory's)",
+        + " applies to it (default: the current directory's), and whether it's a notebook (.ipynb)",
     )
     with exiting_on_closed_output():
         parsed_args = parser.parse_args(args)

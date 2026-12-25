@@ -116,6 +116,7 @@ from coconut.constants import (
     tabideal,
     code_exts,
     comp_ext,
+    notebook_ext,
     coconut_cache_dir,
 )
 
@@ -265,6 +266,11 @@ def is_special_dir(dirname):
 def is_hidden_dir(dirname):
     """Determine if a directory with the given name never has code of the project that it's in."""
     return dirname.startswith(".") or dirname == coconut_cache_dir
+
+
+def is_notebook_path(path):
+    """Whether the given file is a Jupyter notebook, going by its name."""
+    return os.path.splitext(path)[1] == notebook_ext
 
 
 def skip_hidden_dirs(dirpath, dirnames):
