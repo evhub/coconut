@@ -364,7 +364,8 @@ c_conditional_re = lazy_regex(r"[^\s(\[{,=?:.|<*][ \t]*\?[ \t]*[^\s?.\[(=)\]},:#
 c_conditional_message = "use 'a if cond else b' instead of 'cond ? a : b'"
 # the Elvis operator, as in 'x ?: default', from languages like Kotlin and Groovy
 elvis_message = "use '??' instead of '?:' (as in 'x ?? default', which is 'default' when 'x' is None, or 'x or default' for when 'x' is falsy)"
-first_word_re = lazy_regex(r"([^\W\d]\w*)[ \t]+[^\s=]", re.U)
+# (not a name at the start of an expression, as in 'self |> f', since a keyword doesn't come before a binary operator)
+first_word_re = lazy_regex(r"([^\W\d]\w*)[ \t]+(?![|,)+/%&^<>!?]|\*+[ \t]|-[ \t>]|(?:and|or|in|is)\b)[^\s=]", re.U)
 
 # statement keywords from other languages, what to use instead, and what the rest of the line has to look like
 #  for it to be that statement (rather than, say, a call of a function with that name)
@@ -6488,7 +6489,7 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
         if (
             first_word not in hard_keywords
             and first_word not in statement_keywords
-            and first_word not in other_statement_words
+            and first_word not in other_statement_words + ("self",)
             # (a module name before 'import', as in 'math import log10', isn't a misspelled keyword)
             and not re.match(r"[ \t]+import\b", strip_line(full_line)[first_word_match.end(1):])
         ):

@@ -537,6 +537,8 @@ duplicate data field 'x' (line 1)
         ("f = (x, y: int) => x + y", "a lambda with type annotations has to be a statement lambda ('def (x, y: int) => ...')"),
         ("asert \"a\" in x", "did you mean 'assert'?"),
         ("clas A:\n    pass", "did you mean 'class'"),
+        # (but not for the start of an expression)
+        ("def f(self, a) =\n    self |> (.x |= {a}, .y += 1)", "an update section only makes one update"),
         ("ys = xs\n    |> map$(str)", "a line can't start with '|>'; to continue the expression from the line before, put parentheses around the whole expression"),
         ("ys = xs\n|> map$(str)", "a line can't start with '|>'"),
         ("def f(x) = x\n    |> g", "a line can't start with '|>'"),
@@ -3031,18 +3033,23 @@ line 6''')
             assert False
         """)
     except CoconutStyleError as err:
-        assert str(err).startswith("""found deprecated isinstance-checking 'x is int is str' pattern; rewrite to use class patterns (try 'int(x) and str(x)') or explicit isinstance-checking ('x `isinstance` int and x `isinstance` str' should always work) (remove --strict to downgrade to a warning) (line 2)
+        assert str(err).startswith("""found deprecated isinstance-checking 'x is int is str' pattern; rewrite to use class patterns (try 'int(x) and str()') or explicit isinstance-checking ('x `isinstance` int and x `isinstance` str' should always work) (remove --strict to downgrade to a warning) (line 2)
   x is int is str = x"""), err
-    # (what's checked is shown as it was written, or as '...' if it was compiled to something else)
-    for isinstance_check, shown_check in (
-        (r"\(p)", r"\(p)"),
-        ("(int, 'a')", "(int, 'a')"),
-        ("(.a += 1)", "..."),
+    # (what's checked is shown as it was written, or as '...' if it was compiled to something else, and class patterns are only
+    #  suggested where they'd do the same thing, whether or not the class is a data type)
+    for isinstance_check, shown_check, cls_pattern in (
+        (r"\(p)", r"\(p)", None),
+        ("(int, 'a')", "(int, 'a')", None),
+        ("(.a += 1)", "...", None),
+        ("str", "str", "str(x)"),
+        ("p", "p", "class p() as x"),
+        ("p.q is int is p", "p.q is int is p", "(class p.q() as x) and int() and class p()"),
     ):
         assert_raises(
             -> parse_with_state("def f(x is " + isinstance_check + ") = x"),
             CoconutStyleError,
-            err_has="found deprecated isinstance-checking 'x is " + shown_check + "' pattern; rewrite to use class patterns (try '" + shown_check + "(x)')",
+            err_has="found deprecated isinstance-checking 'x is " + shown_check + "' pattern; rewrite to use "
+            + ("explicit isinstance-checking" if cls_pattern is None else "class patterns (try '" + cls_pattern + "')"),
         )
     assert_raises(-> parse_with_state("""case x:
     match x:
