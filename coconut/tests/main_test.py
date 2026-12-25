@@ -1034,7 +1034,7 @@ def any_or_shape_missing(shape: Shape | Any) -> None:
 
 # (matches on classes from another file, where Coconut can't tell what each class is, or whether any of them overlap)
 imported_exhaustiveness_defs_snip = """
-from typing import NamedTuple, Optional, Protocol, runtime_checkable
+from typing import Iterator, NamedTuple, Optional, Protocol, runtime_checkable
 from dataclasses import dataclass
 from enum import Enum
 
@@ -1056,6 +1056,18 @@ union Expr:
 union Lst[A]:
     data Nil()
     data Cons(head: A, tail: Lst[A])
+
+union Chain[A]:
+    data Link(item: A, after: Chain[A])
+    data End()
+    with:
+        def __iter__(self) -> Iterator[A]:
+            match self:
+                case Link(item, after):
+                    yield item
+                    yield from after
+                case End():
+                    pass
 
 data Starred(x: int | None, *rest: int)
 data Defaults(x: int | None, y: int = 0)
@@ -1095,7 +1107,7 @@ class Color(Enum):
 imported_exhaustiveness_snip = """
 from typing import Any, Iterator
 
-from .defs import Either, Left, Right, Tree, Leaf, Node, Expr, Num, Op, Add, Neg, Hole, Lst, Nil, Cons
+from .defs import Either, Left, Right, Tree, Leaf, Node, Expr, Num, Op, Add, Neg, Hole, Lst, Nil, Cons, Chain, Link, End
 from .defs import Leaf as L, Node as N
 from .defs import Starred, Defaults, Untyped, SubUntyped, Animal, Dog, Cat, animals, Named, Pair, Point, Subint, Color
 from . import defs
@@ -1394,6 +1406,26 @@ def type_only_complete(t: Tree) -> int:
             return 1
         case Node(*_):
             return 2
+
+# (type checkers don't see a data type with an __iter__ of its own as the tuple of its fields)
+def own_iter_complete(c: Chain[int | None]) -> int:
+    match c:
+        case Link(item=None, after=_):
+            return 1
+        case Link(int(n), Link(_, _) | End()):
+            return n
+        case End():
+            return 2
+
+def own_iter_missing(c: Chain[int]) -> None:
+    match c:  # ERR
+        case Link(_, End()) | End():
+            pass
+
+def own_iter_missing_keywords(c: Chain[int]) -> None:
+    match c:  # ERR
+        case Link(item=_, after=End()) | End():
+            pass
 
 def type_only_keywords_complete(t: Tree) -> int:
     match t:
@@ -4359,7 +4391,7 @@ mypy_snip_err = '''error: Incompatible types in assignment (expression has type'
 #  incompatible with what it was bound to before, which MyPy allows with --allow-redefinition; with that, no target should
 #  get any errors that aren't in the code, which some used to)
 data_methods_snip = '''
-from typing import Generator, Iterator, List
+from typing import Any, Generator, Iterator, List
 data Version(major: int, minor: int):
     def __lt__(self, other: Version) -> bool = self.major < other.major
     def __le__(self, other: Version) -> bool = self.major <= other.minor
@@ -4390,6 +4422,22 @@ union Maybe[T: (int, str)]:
     data Nothing
     with:
         def is_just(self) -> bool = isinstance(self, Just)
+Unknown: Any = object
+data OnUnknown(x: int, y: str) from Unknown
+union Unknowns:
+    data IsUnknown(x: int) from Unknown
+    data IsKnown(y: str)
+    with:
+        def show(self) -> str:
+            match self:
+                case IsUnknown(int(x)):
+                    return str(x)
+                case IsKnown(str(y)):
+                    return y
+def on_unknown(p: OnUnknown) -> int:
+    match OnUnknown(int(x), y) in p:
+        return x + len(y)
+    return 0
 data BadLen(x: int):
     def __len__(self) -> int = "a"  # ERR
 data BadLenType(x: int):
@@ -4446,6 +4494,19 @@ ok8: Stack[int] = Push(1, Push(2, Bottom()))
 err1 = Version(1, 2) < 1  # ERR
 err2: List[int] = list(Named(1, "a"))  # ERR
 err3 = Row("a", [1.0])[0]  # ERR
+'''
+
+imported_data_iter_snip = '''
+from typing import Iterator
+from .{other} import {other}_letters
+data {name}_letters(word: str, count: int):
+    def __iter__(self) -> Iterator[str] = iter(self.word * self.count)  # NOQA
+def first_of(x: {other}_letters) -> str:
+    match x:
+        case [first, _]:
+            return first
+        case {other}_letters(word, _):
+            return word
 '''
 
 mypy_match_bindings_snip = '''
@@ -7564,6 +7625,24 @@ from .missing import *
             # (the same goes for tuple's other methods that data types can define their own versions of, except that __len__ and
             #  __iter__ still have to work with len and iter)
             self.check_data_snip_errors(data_methods_snip)
+            # (matching one from another module to a sequence pattern can't make Pyright get its base classes wrong when it checks
+            #  that module after the one that does, so each of these does that to the other, whichever it checks first)
+            data_iter_dir = tempfile.mkdtemp()
+            try:
+                src_dir = os.path.join(data_iter_dir, "src")
+                os.mkdir(src_dir)
+                for name, snip in (
+                    ("__init__", ""),
+                    ("some", imported_data_iter_snip.format(name="some", other="more")),
+                    ("more", imported_data_iter_snip.format(name="more", other="some")),
+                ):
+                    with open(os.path.join(src_dir, name + ".coco"), "w") as snip_file:
+                        snip_file.write(snip)
+                for target in ("sys", "universal"):
+                    for checker_args in (["--pyright"], ["--mypy", "--cache-dir", os.path.join(data_iter_dir, ".mypy_cache")]):
+                        call(["coconut", src_dir, os.path.join(data_iter_dir, "dest"), "--force", "--no-cache", "--target", target] + checker_args)
+            finally:
+                shutil.rmtree(data_iter_dir)
 
     def test_populating_cache_warning_once(self):
         cache_dir = tempfile.mkdtemp()

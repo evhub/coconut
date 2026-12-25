@@ -5964,10 +5964,10 @@ class Pair[A, B](_coconut_data_fields_Pair[A, B]):
     # (where a data pattern doesn't handle a data type with a different number of fields, which only type checkers can tell)
     handled = "_coconut.unhandled_data_type({0}, {1})[0] or {0}".format
     is_imported = cls -> f"_coconut.isinstance(_coconut_case_match_to_0, {handled(cls, 1)})"
-    assert f"\n            if {is_imported('Square')} or {is_imported('Circle')} and _coconut.isinstance(_coconut_case_match_to_0, Rect):\n                _coconut.match_already_handled()\n            elif {is_imported('Circle')}:\n                _coconut.match_unhandled(_coconut_case_match_to_0)\n                _coconut_exhaustiveness_field_0 = _coconut.fields_of(Circle)(_coconut_case_match_to_0)[0]\n" in imported_partial_cases, imported_partial_cases
+    assert f"\n            if {is_imported('Square')} or {is_imported('Circle')} and _coconut.isinstance(_coconut_case_match_to_0, Rect):\n                _coconut.match_already_handled()\n            elif {is_imported('Circle')}:\n                _coconut.match_unhandled(_coconut_case_match_to_0)\n                _coconut_exhaustiveness_field_0 = _coconut.data_fields_tuple(_coconut.fields_of(Circle)(_coconut_case_match_to_0))[0]\n" in imported_partial_cases, imported_partial_cases
     assert " = _coconut.fields_of(Rect)(_coconut_case_match_to_0).w\n" in imported_partial_cases, imported_partial_cases
     same_file_partial_cases = parse("data Circle(r)\ndata Square(s)\ndata Rect(l, w)\n" + partial_cases, "lenient")
-    assert "\n            if _coconut.isinstance(_coconut_case_match_to_0, Square):\n                _coconut.match_already_handled()\n            elif _coconut.isinstance(_coconut_case_match_to_0, Circle):\n                _coconut_exhaustiveness_field_0 = _coconut_case_match_to_0.r\n" in same_file_partial_cases, same_file_partial_cases
+    assert "\n            if _coconut.isinstance(_coconut_case_match_to_0, Square):\n                _coconut.match_already_handled()\n            elif _coconut.isinstance(_coconut_case_match_to_0, Circle):\n                _coconut_exhaustiveness_field_0 = _coconut_case_match_to_0[0]\n" in same_file_partial_cases, same_file_partial_cases
     assert "fields_of" not in same_file_partial_cases, same_file_partial_cases
     assert imported_partial_cases.count("  # type: _coconut_matched_fields\n") == 2, imported_partial_cases
     assert "unhandled_data_type" not in same_file_partial_cases and "matched_fields" not in same_file_partial_cases, same_file_partial_cases

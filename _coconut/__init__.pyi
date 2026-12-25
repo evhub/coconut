@@ -14,7 +14,7 @@ Description: MyPy stub file for __coconut__._coconut.
 
 import sys
 import typing as _t
-from typing_extensions import ParamSpec as _ParamSpec
+from typing_extensions import ParamSpec as _ParamSpec, TypeVar as _TypeVar
 
 import collections as _collections
 import copy as _copy
@@ -184,8 +184,10 @@ class data_fields_of(data_fields, _t.Generic[_Tco_data_fields]):
 
     Only used in code that only type checkers see, so it doesn't exist at runtime."""
 _T_instance = _t.TypeVar("_T_instance")
+# (it's Any for a class that MyPy only sees as a data_fields_of since it has a base class that MyPy doesn't know anything about)
+_T_fields_tuple = _TypeVar("_T_fields_tuple", default=_t.Any)
 @_t.overload
-def data_fields_tuple(item: data_fields_of[_T_instance]) -> _T_instance:
+def data_fields_tuple(item: data_fields_of[_T_fields_tuple]) -> _T_fields_tuple:
     """What type checkers see a data pattern as getting the fields from, which, for most data types, is the data type itself."""
 @_t.overload
 def data_fields_tuple(item: _T_instance) -> _T_instance: ...
@@ -399,12 +401,10 @@ if not MYPY:
 def index_if_known(x: UnknownBase) -> _t.Any: ...
 @_t.overload
 def index_if_known(x: object) -> _t.Literal[0]: ...
-# (type checkers only see data types without a starred field as the tuple of what positional patterns for them match, which, for
-#  those with their own __iter__ or __getitem__, is in data_fields_of)
+# (type checkers only see data types without a starred field as the tuple of what positional patterns for them match, for which
+#  data_fields_tuple still has to come after this)
 @_t.overload
 def fields_of(cls: _t.Type[_StarredDataType]) -> _t.Callable[[object], _t.Any]: ...
-@_t.overload
-def fields_of(cls: _t.Type[data_fields_of[_t.Any]]) -> _t.Callable[[data_fields_of[_T_instance]], _T_instance]: ...  # type: ignore[overload-overlap]
 @_t.overload
 def fields_of(cls: _t.Type[_DataType]) -> _t.Callable[[_T_instance], _T_instance]: ...
 @_t.overload

@@ -347,6 +347,7 @@ starred_data_var = reserved_prefix + "_data_starred"
 # (the base class of a union, which type checkers see as the Union of its variants, has this before its name)
 union_base_prefix = reserved_prefix + "_union_"
 data_fields_prefix = reserved_prefix + "_data_fields_"
+data_items_prefix = reserved_prefix + "_data_items_"
 custom_op_var = reserved_prefix + "_op"
 data_defaults_var = reserved_prefix + "_data_defaults"
 

@@ -65,6 +65,10 @@ tuple_leftover_template = "_coconut.tuple_leftover({expr}, {expr} if not _coconu
 #  of its fields), or an Any, for anything else that a pattern can use as a class, since getting its fields could be an error
 fields_func = "_coconut.fields_of"
 
+# gives the tuple of the fields of a data type, for any data type that type checkers might not see as that itself, since it has
+#  sequence methods of its own
+fields_tuple_func = "_coconut.data_fields_tuple"
+
 # gives a tuple of the class, or None, unless the class is a data type that has more or fewer fields than the given number of
 #  positional patterns, which a data pattern with only those doesn't match every instance of (since the fields that it leaves out
 #  have to have their defaults), in which case what's in the tuple is what to use in place of the class that nothing is an instance of
@@ -349,9 +353,10 @@ def expand_ors(rows, col):
 class TreeBuilder(object):
     """Builds the decision tree for an exhaustiveness check."""
 
-    def __init__(self, check_func, data_type_fields, get_temp_var, ln_marker="", unmatched=False):
+    def __init__(self, check_func, data_type_fields, is_field_tuple, get_temp_var, ln_marker="", unmatched=False):
         self.check_func = check_func
         self.data_type_fields = data_type_fields
+        self.is_field_tuple = is_field_tuple
         self.get_temp_var = get_temp_var
         self.ln_marker = ln_marker
         # whether the tree goes where no case matched, so that the branches for anything a case
@@ -427,22 +432,17 @@ class TreeBuilder(object):
                 if other_by_name and not by_name and not any(num_pos > i and (1, name) in fields for num_pos, fields in num_pos_and_fields):
                     raise Unanalyzable()
 
-        def field_ref(by_name, ref):
-            """Get the code that gets the given field from expr."""
-            # (type checkers don't see a data type with its own sequence methods as the tuple of its fields)
-            known_fields = self.data_type_fields.get(key[1]) if key[0] == "class" else None
-            if not by_name and known_fields and ref < len(known_fields) and not known_fields[ref].startswith("*"):
-                by_name, ref = True, known_fields[ref]
-            return "." + ref if by_name else "[" + str(ref) + "]"
-
         field_exprs = tuple(self.get_temp_var("exhaustiveness_field") for _ in all_fields)
         if self.is_unknown_class(key):
             expr = fields_func + "(" + key[1] + ")(" + expr + ")"
+        fields_expr = expr
+        if key[0] == "class" and not self.is_field_tuple.get(key[1]):
+            fields_expr = fields_tuple_func + "(" + expr + ")"
         return (
             exprs[:col] + field_exprs + exprs[col + 1:],
             [row[:col] + tuple(fields.get(field, ANY) for field in all_fields) + row[col + 1:] for fields, row in new_rows],
             "".join(
-                self.line(field_expr + " = " + expr + field_ref(by_name, ref))
+                self.line(field_expr + " = " + (expr + "." + ref if by_name else fields_expr + "[" + str(ref) + "]"))
                 for field_expr, (by_name, ref) in zip(field_exprs, all_fields)
             ),
         )
@@ -519,7 +519,7 @@ class TreeBuilder(object):
         return "".join(out)
 
 
-def exhaustiveness_tree(subject_exprs, case_patterns, total, data_type_fields, get_temp_var, ln_marker="", unmatched=False):
+def exhaustiveness_tree(subject_exprs, case_patterns, total, data_type_fields, is_field_tuple, get_temp_var, ln_marker="", unmatched=False):
     """Get the decision tree code checking that the given cases handle everything they should.
 
     case_patterns is a list of lists of pattern tokens (one per subject expression), or None for
@@ -536,7 +536,7 @@ def exhaustiveness_tree(subject_exprs, case_patterns, total, data_type_fields, g
             # (a case that binds the same name twice only matches when the values it binds are equal, like one with a guard)
             if combine_names([pattern_names(pattern) for pattern in patterns]) is not None:
                 rows.append(row)
-        builder = TreeBuilder(total_check_func if total else union_check_func, data_type_fields, get_temp_var, ln_marker, unmatched)
+        builder = TreeBuilder(total_check_func if total else union_check_func, data_type_fields, is_field_tuple, get_temp_var, ln_marker, unmatched)
         # trivially exhaustive matches don't need checking (though where no case
         #  matched, type checkers still need to be told that that can't happen)
         if any(all(is_any(cov) for cov in row) for row in rows):
@@ -891,7 +891,7 @@ def case_def_arg_conflict(signature, case):
     return ("untaken", untaken) if untaken else ("required", required)
 
 
-def case_def_exhaustiveness_tree(signature, cases, total, data_type_fields, generic_unions, get_temp_var, ln_marker=""):
+def case_def_exhaustiveness_tree(signature, cases, total, data_type_fields, is_field_tuple, generic_unions, get_temp_var, ln_marker=""):
     """Get the code checking that the cases of a case def handle every call that the given type signature of it allows
     (just the union variants in them, unless total), or None if no check is needed or none can be done.
 
@@ -982,7 +982,7 @@ def case_def_exhaustiveness_tree(signature, cases, total, data_type_fields, gene
                         arg_var = get_temp_var("exhaustiveness_arg")
                         setup.append((arg_var, arg_var + " = _coconut.next(_coconut.iter(" + sig_star_param + "))"))
                         exprs.append(arg_var)
-                builder = TreeBuilder(total_check_func if total else union_check_func, data_type_fields, get_temp_var, ln_marker)
+                builder = TreeBuilder(total_check_func if total else union_check_func, data_type_fields, is_field_tuple, get_temp_var, ln_marker)
                 try:
                     if rows:
                         tree = builder.build(tuple(exprs), rows)
