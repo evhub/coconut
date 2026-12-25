@@ -934,19 +934,57 @@ def get_kernel_argv(executable):
     return python_module_argv(executable, "coconut.icoconut") + ["-f", "{connection_file}"]
 
 
+def can_debug_kernel(executable):
+    """Get whether the Coconut Jupyter kernel should have a debugger with the given Python executable, which it does if ipykernel
+    does: ipykernel 6+ has one that uses debugpy."""
+    if executable != sys.executable:
+        # (there's no telling what that will be, but everything that ipykernel 6+ supports should have debugpy, since it requires it)
+        return executable != "python2"
+    if not CPYTHON:
+        return False
+    try:
+        import debugpy  # NOQA
+        from ipykernel import version_info
+    except Exception:  # (older versions of debugpy can fail to be imported on newer versions of Python)
+        return False
+    return version_info[0] >= 6
+
+
+def get_kernel_dict(executable, display_name):
+    """Get the contents of the kernel.json that launches the Coconut Jupyter kernel with the given Python executable."""
+    return {
+        "argv": get_kernel_argv(executable),
+        "display_name": display_name,
+        "language": "coconut",
+        # JupyterLab only shows its debugger for kernels with this
+        "metadata": {"debugger": can_debug_kernel(executable)},
+        # debugpy would otherwise warn that it can't debug the parts of the standard library that are built into Python
+        "env": {"PYDEVD_DISABLE_FILE_VALIDATION": "1"},
+    }
+
+
 def update_old_kernel_file(kernel_file):
-    """If the given kernel.json launches the Coconut kernel with "python -m coconut.icoconut"
-    (which lets a coconut package in the notebook's directory run instead), rewrite it to
-    launch the kernel with get_kernel_argv instead. Returns whether it was rewritten."""
+    """If the given kernel.json is for the Coconut kernel, but launches it with "python -m coconut.icoconut"
+    (which lets a coconut package in the notebook's directory run instead) or doesn't say whether it has a debugger,
+    rewrite it to be like get_kernel_dict instead. Returns whether it was rewritten."""
     try:
         with univ_open(kernel_file, "r") as opened:
             kernel_dict = json.load(opened)
         argv = kernel_dict["argv"]
     except (IOError, OSError, ValueError, KeyError, TypeError):
         return False
-    if not isinstance(argv, list) or len(argv) < 3 or argv[1:3] != ["-m", "coconut.icoconut"]:
+    if not isinstance(argv, list) or len(argv) < 3:
         return False
-    kernel_dict["argv"] = get_kernel_argv(argv[0])[:3] + argv[3:]
+    new_kernel_dict = get_kernel_dict(argv[0], kernel_dict.get("display_name"))
+    new_launch_args = new_kernel_dict["argv"][1:3]
+    if argv[1:3] not in (["-m", "coconut.icoconut"], new_launch_args):
+        return False
+    old_kernel_dict = kernel_dict.copy()
+    kernel_dict["argv"] = argv[:1] + new_launch_args + argv[3:]
+    for key in ("metadata", "env"):
+        kernel_dict[key] = dict(new_kernel_dict[key], **(kernel_dict.get(key) or {}))
+    if kernel_dict == old_kernel_dict:
+        return False
     with univ_open(kernel_file, "wb") as opened:
         opened.write(json.dumps(kernel_dict, indent=1).encode(encoding=default_encoding))
     return True
@@ -956,11 +994,7 @@ def make_custom_kernel(executable=None):
     """Write custom kernel file and return its directory."""
     if executable is None:
         executable = sys.executable
-    kernel_dict = {
-        "argv": get_kernel_argv(executable),
-        "display_name": "Coconut",
-        "language": "coconut",
-    }
+    kernel_dict = get_kernel_dict(executable, "Coconut")
     if os.path.exists(icoconut_custom_kernel_dir):
         shutil.rmtree(icoconut_custom_kernel_dir)
     os.mkdir(icoconut_custom_kernel_dir)

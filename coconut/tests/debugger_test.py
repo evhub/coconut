@@ -287,6 +287,10 @@ class PyDevdAPI(object):
     def add_breakpoint(self, py_db, path, line):
         print("added breakpoint", line)
 
+class FrameVariable(object):
+    def _group_entries(self, entries):
+        return entries
+
 def fake_module(name, **attrs):
     module = sys.modules[name] = types.ModuleType(name)
     module.__dict__.update(attrs)
@@ -300,6 +304,7 @@ fake_module("_pydevd_bundle")
 fake_module("_pydevd_bundle.pydevd_constants", get_global_debugger=lambda: fake_debugger)
 fake_module("_pydevd_bundle.pydevd_vars", compile_as_eval=None, _compile_as_exec=None)
 fake_module("_pydevd_bundle.pydevd_api", PyDevdAPI=PyDevdAPI)
+fake_module("_pydevd_bundle.pydevd_suspended_frames", _FrameVariable=FrameVariable)
 
 from coconut import debugger
 retcode = debugger.main(sys.argv[1:])
@@ -995,8 +1000,8 @@ def test_debugpy(code_dir):
         assert client.run() == [("<module>", "main.coco", 19 if has_expr_line_numbers else 16)]
         # (this skips Circle(1) and Rect(2, 3) because of the conditions)
         assert client.run("continue") == [("area", "main.coco", 13), ("<module>", "main.coco", 20 if has_expr_line_numbers else 16)]
-        variables = client.get_variables()
-        assert (variables["w"], variables["h"], variables["size"]) == ("3", "4", "12")
+        # (Coconut's own variables aren't shown)
+        assert client.get_variables() == {"*args": "(Rect(w=3, h=4),)", "**kwargs": "{}", "w": "3", "h": "4", "size": "12"}
         assert client.evaluate("[w, h] |> map$(.+size) |> list") == "[15, 16]"
         client.evaluate("doubled = size |> (.*2)", "repl")
         assert client.evaluate("doubled", "repl") == "24"

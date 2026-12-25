@@ -45,6 +45,7 @@ from coconut.constants import (
     code_exts,
     conda_build_env_var,
     coconut_kernel_kwargs,
+    icoconut_dir,
     default_whitespace_chars,
     tabideal,
     num_assemble_logical_lines_tries,
@@ -55,7 +56,20 @@ from coconut.compiler import Compiler
 from coconut.compiler.util import paren_change, get_comment, rem_comment
 from coconut.command.util import Runner, ignoring_compile_warnings
 from coconut.tracebacks import to_text
-from coconut.debugger import use_source_line_numbers
+from coconut.debugger import (
+    use_source_line_numbers,
+    use_debug_importer,
+    set_up_debugpy,
+    set_up_debugpy_for_cell,
+    end_debugpy_step,
+    hide_variables_from_debugpy,
+    rename_generated_methods_in_cell,
+    is_internal_frame,
+    get_module_name,
+    is_coconut_path,
+    header_namespaces,
+    mapped_paths,
+)
 from coconut.integrations import compiling_cells_of, is_coconut_header_frame
 from coconut.integrations import (  # NOQA (used in exec'd code)
     show_source_in_ipython_help,
@@ -171,6 +185,19 @@ def is_header_frame(frame):
     return frame.f_globals is RUNNER.vars or is_coconut_header_frame(frame)
 
 
+def is_kernel_frame(frame):
+    """Determine whether the given frame isn't of code that's being debugged: Coconut's header, or what's running the kernel."""
+    filename = to_text(frame.f_code.co_filename)
+    return (
+        is_internal_frame(frame)
+        or is_header_frame(frame)
+        or get_module_name(frame).split(".", 1)[0] in ("IPython", "ipykernel")
+        # (coconut.icoconut.__main__ is run as __main__ by the code in the kernelspec)
+        or filename.startswith(icoconut_dir + os.sep)
+        or filename == "<string>" and frame.f_back is None
+    )
+
+
 def filter_kwargs_for(func, kwargs):
     """Remove any kwargs that func can't accept.
 
@@ -210,12 +237,27 @@ if LOAD_MODULE:
         """IPython compiler for Coconut."""
         compiles_coconut = True
 
+        # ipykernel's debugger, if it has one
+        debugger = None
+
         def __init__(self):
             super(CoconutCompiler, self).__init__()
 
             # we compile the header here to cache the proper __future__ imports
             header = COMPILER.getheader("sys")
             super(CoconutCompiler, self).__call__(header, "<string>", "exec")
+
+        @property
+        def debugging(self):
+            """Whether the debugger has been turned on."""
+            return self.debugger is not None and self.debugger.is_started
+
+        def get_code_name(self, raw_code, code, number):
+            """Version of get_code_name that gives cells the filenames that ipykernel's debugger expects, if there is one."""
+            if self.debugger is None:
+                return super(CoconutCompiler, self).get_code_name(raw_code, code, number)
+            from ipykernel.compiler import get_file_name
+            return get_file_name(raw_code)
 
         @override
         def ast_parse(self, source, filename="<unknown>", *args, **kwargs):
@@ -236,7 +278,9 @@ if LOAD_MODULE:
             # (Coconut already gave the warnings Python's compiler gives for the code it compiled, at the Coconut source)
             with ignoring_compile_warnings(COMPILER.compiled_code_runs_here()):
                 tree = super(CoconutCompiler, self).ast_parse(compiled, filename, *args, **kwargs)
-            use_source_line_numbers(tree, compiled, source)
+            use_source_line_numbers(tree, compiled, source, debugging=self.debugging)
+            if self.debugging and not filename.startswith("<"):
+                tree = set_up_debugpy_for_cell(tree, filename, self.flags)
             return tree
 
         @override
@@ -245,7 +289,10 @@ if LOAD_MODULE:
             if isinstance(source, (str, bytes)):
                 source = self.ast_parse(source, filename, symbol)
             with ignoring_compile_warnings(COMPILER.compiled_code_runs_here()):
-                return super(CoconutCompiler, self).__call__(source, filename, symbol, *args, **kwargs)
+                code = super(CoconutCompiler, self).__call__(source, filename, symbol, *args, **kwargs)
+            if self.debugging:
+                code = rename_generated_methods_in_cell(code, source, filename)
+            return code
 
     if TransformerManager is not None:
         class CoconutTransformerManager(TransformerManager, object):
@@ -449,6 +496,17 @@ def user_expressions(self, expressions):
 
     InteractiveShellABC.register(CoconutShellEmbed)
 
+    DEBUG_REQUEST_CODE = '''
+@override
+async def do_debug_request(self, msg):
+    """Version of do_debug_request that makes ipykernel's debugger work with Coconut code."""
+    reply = await super(CoconutKernel, self).do_debug_request(msg)
+    # (there's no reply if debugpy isn't available, and not every successful one says that it is)
+    if reply and reply.get("success", True):
+        self.finish_debug_request(msg, reply)
+    return reply
+'''
+
     class CoconutKernel(IPythonKernel, object):
         """Jupyter kernel for Coconut."""
         shell_class = CoconutShell
@@ -481,6 +539,30 @@ def user_expressions(self, expressions):
             super(CoconutKernel, self).__init__(*args, **kwargs)
             if self.log is None:
                 self.log = logging.getLogger(__name__)
+            # (ipykernel only has a debugger if debugpy is available)
+            if getattr(self, "debugger", None) is not None:
+                self.shell.compile.debugger = self.debugger
+                header_namespaces[self.implementation] = RUNNER.vars
+                hide_variables_from_debugpy()
+                self.shell.events.register("post_execute", end_debugpy_step)
+
+        if hasattr(IPythonKernel, "do_debug_request"):
+            exec(DEBUG_REQUEST_CODE)
+
+        def finish_debug_request(self, msg, reply):
+            """Do what's necessary for debugging Coconut code after the given request to the debugger succeeds, changing the reply to it."""
+            command = msg["command"]
+            if command == "attach":
+                set_up_debugpy(is_kernel_frame)
+                use_debug_importer()
+            elif command == "disconnect":
+                use_debug_importer(False)
+            elif command == "modules":
+                for module in reply["body"]["modules"]:
+                    module["path"] = mapped_paths.get(module["path"], module["path"])
+            elif command == "source" and is_coconut_path(msg["arguments"]["source"]["path"]):
+                # (so that it's highlighted)
+                reply["body"].setdefault("mimeType", "text/x-python")
 
         @override
         def do_complete(self, code, cursor_pos):
