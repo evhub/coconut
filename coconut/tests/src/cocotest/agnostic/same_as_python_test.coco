@@ -7,8 +7,9 @@ import sys
 import textwrap
 import traceback
 import warnings
-from typing import Any, List
 
+if TYPE_CHECKING or sys.version_info >= (3, 5):
+    from typing import Any, List
 if TYPE_CHECKING:
     # (type checkers don't know that a module can use the names of built-ins for something else)
     from .star_exports import star_exported

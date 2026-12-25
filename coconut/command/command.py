@@ -233,7 +233,7 @@ class Command(object):
     argv_args = None  # corresponds to --argv flag
     stack_size = 0  # corresponds to --stack-size flag
     use_cache = USE_CACHE  # corresponds to --no-cache flag
-    use_pyright_cache = True  # same as use_cache, but for --pyright, whose cache doesn't depend on which parser is used
+    use_other_caches = True  # same as use_cache, but for the caches that don't depend on which parser is used
     force = False  # corresponds to --force flag
     fail_fast = False  # corresponds to --fail-fast flag
     compiles_to_run = False  # whether this only compiles code in order to run it right away (see cmd_to_run)
@@ -545,7 +545,7 @@ class Command(object):
             if args.argv is not None:
                 self.argv_args = list(args.argv)
             if args.no_cache:
-                self.use_cache = self.use_pyright_cache = False
+                self.use_cache = self.use_other_caches = False
 
             # execute non-compilation tasks
             if args.docs:
@@ -1134,7 +1134,7 @@ class Command(object):
 
         else:
             # (what doesn't compile is only compiled again once it's changed)
-            recorded_err = None if force or not self.use_cache else self.get_recorded_err(destpath, code, package_level)
+            recorded_err = None if force or not self.use_other_caches else self.get_recorded_err(destpath, code, package_level)
             if recorded_err is not None:
                 if handling_exceptions_kwargs.get("skip_errors"):
                     logger.log("Skipped " + repr(codepath) + ", since it hasn't changed since it didn't compile.")
@@ -2084,7 +2084,7 @@ class Command(object):
 
     def get_pyright_cache(self, paths, config):
         """Get the PyrightCache to use for the given compiled files and Pyright configuration, or None if it shouldn't be used."""
-        if not self.use_pyright_cache:
+        if not self.use_other_caches:
             return None
         from coconut.command.pyright_cache import get_pyright_cache
         return get_pyright_cache(paths, os.path.dirname(pyright_config_file), config, self.type_checking_version, self.run_pyright)

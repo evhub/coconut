@@ -290,8 +290,16 @@ class CoconutSourceReporter(object):
         super(CoconutSourceReporter, self).report_unexpected_exception(out, test, with_coconut_source(example), exc_info)
 
 
-class DocTestRunner(CoconutSourceReporter, _doctest.DocTestRunner):
+# (patching_doctest puts the one below in its place)
+py_DocTestRunner = _doctest.DocTestRunner
+
+
+class DocTestRunner(CoconutSourceReporter, py_DocTestRunner):
     """A doctest.DocTestRunner that shows the Coconut source of each example."""
+
+    def __init__(self, *args, **kwargs):
+        # (not super, since Python 2's is an old-style class, which comes after object in the MRO)
+        py_DocTestRunner.__init__(self, *args, **kwargs)
 
 
 @contextmanager
