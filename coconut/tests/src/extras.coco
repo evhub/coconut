@@ -10647,14 +10647,17 @@ x = [  #2
     assert parse(strings_in_f_str + "  # NOQA\n}'''\n", "block").endswith("  # NOQA\n")
     setup(line_numbers=False, target="sys")
     # (which other tools need on the line that the compiled f-string is on)
-    assert "}'  # type: ignore[arg-type]  # pyright: ignore, for now\n" in parse("""f = y = 1
+    for f_str_target, f_str_end in (("2.7", "_coconut_format_1=(y))"), ("3.8", "{y}'")):
+        setup(line_numbers=False, target=f_str_target)
+        assert f_str_end + "  # type: ignore[arg-type]  # pyright: ignore, for now\n" in parse("""f = y = 1
 x = f'{
     f(1)  # type: ignore[arg-type]
     + 1  # type: int
 } {
     y  # pyright: ignore, for now
 }'
-""", "block")
+""", "block"), f_str_target
+    setup(line_numbers=False, target="sys")
     assert_raises(-> parse("x = (\n    1,\n    f'{(def (a) -> (b = a; b))(1)}',\n)\n"), CoconutSyntaxError, err_has=[
         "parsing failed for format string expression: (def (a) -> (b = a; b))(1) (';' separates statements, so it can't go inside parentheses)",
         "(line 3)",
