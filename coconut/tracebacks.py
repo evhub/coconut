@@ -109,6 +109,14 @@ def register_coconut_source(compiled_filename, source=None, source_path=None):
     unwritten_sources[to_text(compiled_filename)] = (to_text(compiled_filename if source_path is None else source_path), source_lines)
 
 
+def get_source_lines(filename, source_name):
+    """Get the lines of the Coconut source with the given name (see get_coconut_source_line) of what was compiled to the given file."""
+    _, source_lines = unwritten_sources.get(filename, (None, None))
+    if source_lines is None:
+        source_lines = [to_text(line).rstrip("\r\n") for line in linecache.getlines(source_name)]
+    return source_lines
+
+
 def get_compiled_file_source(filename, header_lines=None):
     """Get the path to the Coconut source of the given compiled file, "" if it's a compiled file whose source isn't known,
     or None if it isn't a compiled Coconut file. If header_lines is given, it should be the first lines of the file
@@ -231,9 +239,7 @@ def get_coconut_source_context(filename, lineno, shown_linenos, max_distance=5):
     if source_info is None:
         return None
     source_name, source_ln, _ = source_info
-    _, source_lines = unwritten_sources.get(filename, (None, None))
-    if source_lines is None:
-        source_lines = [to_text(line).rstrip("\r\n") for line in linecache.getlines(source_name)]
+    source_lines = get_source_lines(filename, source_name)
     if not 1 <= source_ln <= len(source_lines):
         return None
     first_ln = last_ln = source_ln

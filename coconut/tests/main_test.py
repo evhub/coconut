@@ -10210,8 +10210,8 @@ run("%coconut x")
             assert "\nmy count\n" in stdout, (stdout, stderr)
 
         def test_ipython_tracebacks(self):
-            # IPython's tracebacks should show the Coconut source of imported Coconut modules, in the Coconut kernel and with the
-            #  extension, and the names that pattern-matching functions have for their parameters shouldn't be shown
+            # IPython's tracebacks should show the Coconut source of imported Coconut modules and of %%coconut cells, in the Coconut
+            #  kernel and with the extension, and the names that pattern-matching functions have for their parameters shouldn't be shown
             for make_shell in (
                 "from coconut.icoconut.root import CoconutShell\nshell = CoconutShell.instance(colors='NoColor')",
                 "from IPython.core.interactiveshell import InteractiveShell\nshell = InteractiveShell.instance(colors='NoColor')\nshell.run_cell('%load_ext coconut')",
@@ -10230,13 +10230,20 @@ def recurse(n) =
     1 + recurse(n + 1)
 """.lstrip(),
                     "run_shell.py": make_shell + """
-shell._showtraceback = lambda err_type, err, tb_lines: print(shell.InteractiveTB.stb2text(tb_lines))
-for code in ("import tb_mod", "tb_mod.match_fail(1)", "%xmode Verbose", "tb_mod.match_fail(1)", "%xmode Plain", "tb_mod.match_fail(1)", "%xmode Context", "tb_mod.recurse(0)"):
-    shell.run_cell(code)
+def show_traceback(err_type, err, tb_lines):
+    print(shell.InteractiveTB.stb2text(tb_lines))
+shell._showtraceback = show_traceback
+def run_all(*codes):
+    for code in codes:
+        shell.run_cell(code)
+run_all("import tb_mod", "tb_mod.match_fail(1)", "%xmode Verbose", "tb_mod.match_fail(1)", "%xmode Plain", "tb_mod.match_fail(1)", "%xmode Context", "tb_mod.recurse(0)")
+with open("tb_mod.coco") as tb_mod:
+    run_all("%load_ext coconut", "%%coconut --strict\\n" + tb_mod.read(), "match_fail(1)", "%xmode Plain", "match_fail(1)", "%xmode Context", "%%coconut\\nx = 1\\nx |> match_fail |> print", "%coconut 2 |> fail")
 """,
                 }) as temp_dir:
                     stdout, stderr, _ = call_output([sys.executable, "run_shell.py"], cwd=temp_dir, color=False)
-                context_tb, verbose_tb, plain_tb, recursion_tb = re.findall(r"Traceback \(most.*?\n\w*Error: ", stdout, re.S)
+                tbs = re.findall(r"Traceback \(most.*?\n\w*Error: ", stdout, re.S)
+                context_tb, verbose_tb, plain_tb, recursion_tb = tbs[:4]
                 for tb in (context_tb, verbose_tb):
                     assert re.search(r"\n +5 case def match_fail:\n +6     case\(0\) = 0\n-+> 7     case\(x\) = 1 \+ fail\(x\)\n", tb), (tb, stderr)
                     assert re.search(r"\n +2     xs = .*\n-+> 3     xs\[0\] / 0  # not a line number: #100\n", tb), (tb, stderr)
@@ -10247,6 +10254,16 @@ for code in ("import tb_mod", "tb_mod.match_fail(1)", "%xmode Verbose", "tb_mod.
                 for tb in (context_tb, verbose_tb, plain_tb, recursion_tb):
                     assert "tb_mod.coco" in tb and "_coconut" not in tb and "line in Coconut source" not in tb, (tb, stderr)
                     assert "at line" not in tb or "recurse at line 10 (" in tb, (tb, stderr)
+                # (the line that %%coconut is on counts too)
+                cell_tb, plain_cell_tb, run_cell_tb, run_line_tb = tbs[4:]
+                assert "    case(x) = 1 + fail(x)\n" in plain_cell_tb, (plain_cell_tb, stderr)
+                assert re.search(r"\n +2 x = 1\n-+> 3 x \|> match_fail \|> print\n", run_cell_tb), (run_cell_tb, stderr)
+                assert re.search(r"\n-+> 1 2 \|> fail\n", run_line_tb), (run_line_tb, stderr)
+                for tb in (cell_tb, run_cell_tb):
+                    assert re.search(r"\n +6 case def match_fail:\n +7     case\(0\) = 0\n-+> 8     case\(x\) = 1 \+ fail\(x\)\n", tb), (tb, stderr)
+                for tb in (cell_tb, plain_cell_tb, run_cell_tb, run_line_tb):
+                    assert re.search(r"\n(-+> 4 )?    xs\[0\] / 0  # not a line number: #100\n", tb), (tb, stderr)
+                    assert "_coconut" not in tb and "line in Coconut source" not in tb, (tb, stderr)
 
         def test_ipython_help(self):
             # <object>?? should show the Coconut source of what's from Coconut code, whether it's in a cell or in an imported module
@@ -10264,6 +10281,7 @@ for code in ("import tb_mod", "tb_mod.match_fail(1)", "%xmode Verbose", "tb_mod.
                 "run_shell.py": """
 import json
 from coconut.icoconut.root import CoconutShell
+from IPython.core.interactiveshell import InteractiveShell
 shell = CoconutShell.instance(colors="NoColor")
 def get_sources(names):
     return {name: shell.object_inspect(name, detail_level=1)["source"] for name in names}
@@ -10271,18 +10289,25 @@ shell.run_cell("import help_mod, py_mod")
 sources = [get_sources(["help_mod." + name for name in """ + repr([str(name) for name, _ in parts]) + """] + ["help_mod", "py_mod.py_func"])]
 shell.run_cell(open("help_mod.coco").read())
 sources.append(get_sources(""" + repr([str(name) for name, _ in parts]) + """))
+CoconutShell.clear_instance()
+shell = InteractiveShell.instance(colors="NoColor")
+shell.run_cell("%load_ext coconut")
+shell.run_cell("%%coconut\\n" + open("help_mod.coco").read())
+sources.append(get_sources(""" + repr([str(name) for name, _ in parts]) + """))
 print("<sources>" + json.dumps(sources))
 """,
             }) as temp_dir:
                 stdout, stderr, _ = call_output([sys.executable, "run_shell.py"], cwd=temp_dir, color=False)
             # (IPython strips what's after the source)
-            mod_sources, cell_sources = json.loads(stdout.rpartition("<sources>")[-1])
+            all_sources = json.loads(stdout.rpartition("<sources>")[-1])
+            mod_sources = all_sources.pop(0)
             assert mod_sources.pop("help_mod") == code.rstrip(), (mod_sources, stderr)
             assert mod_sources.pop("py_mod.py_func") == "def py_func(): return 1", (mod_sources, stderr)
             for name, source in parts:
                 source = source.rstrip()
                 assert mod_sources["help_mod." + name] == source, (name, mod_sources, stderr)
-                assert cell_sources[name] == source, (name, cell_sources, stderr)
+                for cell_sources in all_sources:
+                    assert cell_sources[name] == source, (name, cell_sources, stderr)
 
         def test_ipython_autoreload(self):
             # %autoreload should reload an imported Coconut module when its source changes, and update what's already been imported from it

@@ -22,6 +22,7 @@ from coconut.root import *  # NOQA
 import os
 import sys
 import copy
+from contextlib import contextmanager
 from types import MethodType
 
 from coconut.constants import (
@@ -256,10 +257,9 @@ def get_coconut_object_source(obj, compiles_cells=False):
     """Get (path to the compiled file or name of the cell, Coconut source) for where the given function, class, or module is defined, or
     None if it isn't from Coconut code. If compiles_cells, code that isn't from a file is from a cell with Coconut code in it."""
     import inspect
-    import linecache
     from coconut.debugger import get_function_codes
     from coconut.lsp.scopes import Reader
-    from coconut.tracebacks import to_text, read_text, get_coconut_source_path, get_coconut_source_context
+    from coconut.tracebacks import to_text, read_text, get_coconut_source_path, get_coconut_source_context, get_source_lines
 
     if inspect.ismodule(obj):
         filename = getattr(getattr(obj, "__spec__", None), "origin", None) or obj.__file__
@@ -287,7 +287,7 @@ def get_coconut_object_source(obj, compiles_cells=False):
             source_name, source_ln = filename, code.co_firstlineno
         else:
             return None
-        source_lines = [to_text(line) for line in linecache.getlines(source_name)]
+        source_lines = [line + "\n" for line in get_source_lines(filename, source_name)]
         found = find_statements_at(Reader("".join(source_lines)).statements(), source_ln - 1)
         if class_name is not None:
             found = [
@@ -395,6 +395,32 @@ def patch_autoreload(autoreload):
         deduper.maybe_reload_module = lambda self, module: not is_coconut_module(module) and maybe_reload_module(self, module)
 
 
+@contextmanager
+def showing_source_of_cell(ipython, source, is_whole_cell):
+    """While in this, the compiled code that the given IPython shell runs next is shown as the given Coconut source, which, if
+    is_whole_cell, is all of the current cell."""
+    from IPython.core.compilerop import CachingCompiler
+    from coconut.tracebacks import register_coconut_source
+    cache = CachingCompiler.cache
+
+    def cache_with_source(self, *args, **kwargs):
+        """Version of cache, which names the code of a cell, that registers its Coconut source under that name."""
+        # (what the cell itself runs is something else)
+        CachingCompiler.cache = cache
+        name = cache(self, *args, **kwargs)
+        register_coconut_source(name, source=source)
+        # (which is where newer versions of IPython look up the number of the cell to show in place of the name)
+        cell_numbers = getattr(self, "_filename_map", {})
+        if is_whole_cell and name in cell_numbers and hasattr(ipython.compile, "_filename_map"):
+            ipython.compile._filename_map[name] = cell_numbers[name]
+        return name
+    CachingCompiler.cache = cache_with_source
+    try:
+        yield
+    finally:
+        CachingCompiler.cache = cache
+
+
 def load_ipython_extension(ipython):
     """Loads Coconut as an IPython extension."""
     # import here to avoid circular dependencies
@@ -443,7 +469,10 @@ def load_ipython_extension(ipython):
                     api.cmd_sys(line, state=magic_state)
                 except SystemExit:
                     raise UsageError("invalid arguments to %%coconut: " + line)
-            code = cell
+            # (so that line numbers count the line that the magic is on, as the ones that notebooks show next to the cell do; IPython
+            #  would remove an empty line in the Coconut kernel)
+            magic_line = "%%coconut" + (" " + line if line else "") + "\n"
+            code = "# " + magic_line + cell
         compile_err = None
         try:
             with compiling_cells_of(ipython, magic_state.comp):
@@ -463,7 +492,8 @@ def load_ipython_extension(ipython):
         show_traceback = ipython._showtraceback
         ipython._showtraceback = lambda err_type, err, tb_lines: tracebacks.append(tb_lines)
         try:
-            result = ipython.run_cell(compiled, shell_futures=False)
+            with showing_source_of_cell(ipython, code if cell is None else magic_line + cell, is_whole_cell=cell is not None):
+                result = ipython.run_cell(compiled, shell_futures=False)
         finally:
             ipython._showtraceback = show_traceback
         run_err = result.error_before_exec or result.error_in_exec
