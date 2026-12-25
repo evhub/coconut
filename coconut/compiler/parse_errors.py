@@ -3630,6 +3630,31 @@ def misused_section_dot_message(original, endpoint):
     )
 
 
+# an operator section of an operator that only has one operand, as in '(. not ready)'
+unary_op_section_re = lazy_regex(r"\([ \t]*\.[ \t]*(not\b(?!\W+in\b)|~)[ \t]*")
+
+
+def unary_op_section_message(original, endpoint):
+    """Get the message for an operator section of an operator that only has one operand, as in '(.not `isinstance` int)', on the line
+    that parsing stopped on, or None."""
+    line_start, line_end = line_bounds(original, endpoint)
+    section_match = unary_op_section_re.search(original[line_start:line_end])
+    if section_match is None:
+        return None
+    op = section_match.group(1)
+    start, end = line_start + section_match.start(), line_start + section_match.end()
+    close_loc = closing_bracket(original, end, len(original))
+    rest = "" if close_loc is None else original[end:close_loc].strip()
+    if re.match(r"`|(?:is|in|matches)\b|[<>=!]=|[<>]", rest) and not any(c in rest for c in unquotable_chars):
+        fix = "use '(=> " + op + (" " if op == "not" else "") + "_ " + rest + ")' instead"
+    else:
+        fix = "for a function that applies '" + op + "', use the operator function '(" + op + ")'"
+    return (
+        "an operator section leaves out one of an operator's two operands, and '" + op + "' only has one (" + fix + ")",
+        start + section_match.group(0).index(op),
+    )
+
+
 def unparenthesized_infix_in_section_message(original, endpoint):
     """Get the message for a backtick call (or a custom operator, which has been replaced with one) that's in the operand of
     an operator section without parentheses around it, as in '(. + x `f` y)' or '(x `f` y + .)', or None."""
@@ -5389,7 +5414,11 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
         )
 
     # an operator section's '.' in the middle of a longer expression, as in '(1 + . + 2)', or more than one of them
-    section_dot_message = misused_section_dot_message(original, endpoint) or unparenthesized_infix_in_section_message(original, endpoint)
+    section_dot_message = (
+        unary_op_section_message(original, endpoint)
+        or misused_section_dot_message(original, endpoint)
+        or unparenthesized_infix_in_section_message(original, endpoint)
+    )
     if section_dot_message is not None:
         return section_dot_message
     #  (and any other operator that has to come after an expression, as in 'x => < 0', 'x + /y', or '=> **2')
@@ -5879,6 +5908,11 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
         and not re.search(r"(?:^|[^\w.])(?:" + "|".join(hard_keywords + ("match", "case")) + r")\Z", before[:not_match.end(1)], re.U)
     ):
         return ("'not' can't come right after an expression (use 'is not' or 'not in')", not_match.start(2))
+    #  (or '~', as in 'x ~ y')
+    if re.match(r"~(?!=)", stripped_after) and re.search(r"[\w)\]}" + unwrapper + r"]\Z", stripped_before, re.U) and not re.search(
+        r"(?:^|[^\w.])(?:" + "|".join(hard_keywords + ("match", "case")) + r")\Z", stripped_before, re.U,
+    ):
+        return ("'~' only has one operand, so it can't come right after an expression (for exclusive or, use '^')", len(original) - len(stripped_after))
 
     # 'match' without a value, as in 'match :', or without a pattern, as in 'match in x:'
     if re.match(r"[ \t]*(?:#\d+" + unwrapper + r")?[ \t]*(?:\n|\Z)", after):
