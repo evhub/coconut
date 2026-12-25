@@ -25,14 +25,27 @@ from __future__ import print_function, absolute_import, unicode_literals, divisi
 
 from coconut.root import *  # NOQA
 
+import gc
 import json
 import os
+import re
 import subprocess
 import sys
 import threading
 import traceback
 
 from coconut.util import python_module_argv
+
+
+def release_memory():
+    """Give back memory after a lot has been forgotten."""
+    # (memory is only given back in large blocks, and the regexes and names of attributes that Python remembers having used last were made in
+    #  between everything else, so without this, most of it isn't given back)
+    re.purge()
+    clear_caches = getattr(sys, "_clear_internal_caches", None) or getattr(sys, "_clear_type_cache", None)  # (which it replaced in Python 3.13)
+    if clear_caches is not None:
+        clear_caches()
+    gc.collect()
 
 
 def worker_main():
@@ -56,6 +69,10 @@ def worker_main():
                 response["result"] = format_document(params.get("code", ""), params.get("path"), params.get("line_ranges"), params.get("cell"))
             elif method == "info":
                 response["result"] = coconut_info()
+            elif method == "release_memory":
+                # (Coconut turns off the garbage collector while it's compiling)
+                release_memory()
+                response["result"] = True
             elif method == "warm_up":
                 compile_coconut("x = 1 |> (+)$(1)\n", params.get("settings"))
                 response["result"] = True
@@ -212,7 +229,7 @@ class InProcessCompiler(object):
             return format_document(params.get("code", ""), params.get("path"), params.get("line_ranges"), params.get("cell"))
         if method == "info":
             return coconut_info()
-        if method == "warm_up":
+        if method in ("release_memory", "warm_up"):
             return True
         raise RuntimeError("unknown method " + repr(method))
 

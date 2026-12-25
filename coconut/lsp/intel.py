@@ -24,7 +24,6 @@ from __future__ import print_function, absolute_import, unicode_literals, divisi
 
 from coconut.root import *  # NOQA
 
-import gc
 import os
 import re
 import sys
@@ -100,8 +99,18 @@ KIND_PROPERTY = 10
 # how long to look for what to import for a name (in seconds)
 IMPORT_TIME = 1.0
 
-# what uses the built-ins of Python and Coconut
-READ_AHEAD_CODES = ("str", "from coconut.__coconut__ import _coconut, fmap\nfmap")
+# what uses the built-ins of Python and Coconut, and what jedi goes through the start of compiled code for changes to sys.path with, and
+#  the other modules that those use
+READ_AHEAD_CODES = (
+    "str",
+    "from coconut.__coconut__ import _coconut, fmap\nfmap",
+    "import os\nos.path.dirname",
+    "import sys\nsys.path",
+    "import collections.abc\ncollections.abc.Iterable",
+    "import collections\ncollections.OrderedDict",
+    "from _typeshed import SupportsNext\nSupportsNext",
+    "from typing_extensions import Protocol\nProtocol",
+)
 
 # how far back to look for the call that something is an argument of
 MAX_CALL_LINES = 100
@@ -293,10 +302,13 @@ class Analyzer(object):
         return jedi.Script(jedi_friendly(code), path=self.compiled_path, project=self.project())
 
     def read_ahead(self):
-        """Have jedi read what it needs for almost anything in this document."""
+        """Have jedi read what it needs for almost anything in this document, yielding after each part of it."""
         if jedi is not None and self.good is not None:
             self.script(self.good.compiled)
-            self.read_code(READ_AHEAD_CODES)
+            yield
+            for code in READ_AHEAD_CODES:
+                self.read_code([code])
+                yield
 
     def read_imports(self):
         """Have jedi read what it needs for almost anything, and then each of the modules that this document imports."""
@@ -1329,17 +1341,6 @@ def forget_parsed(max_age, keep=()):
     except Exception:  # (it isn't part of what jedi and parso document)
         pass
     return forgotten
-
-
-def release_memory():
-    """Give back memory after a lot has been forgotten."""
-    # (memory is only given back in large blocks, and the regexes and names of attributes that Python remembers having used last were made in
-    #  between everything else, so without this, most of it isn't given back)
-    re.purge()
-    for name in ("_clear_type_cache", "_clear_internal_caches"):
-        if hasattr(sys, name):
-            getattr(sys, name)()
-    gc.collect()
 
 
 def escape_docstring(doc):

@@ -44,7 +44,7 @@ from coconut.lsp.compiler import (
 from coconut.lsp.folding import folding_ranges, merged_folds, selection_range
 from coconut.lsp.hints import HintFinder
 from coconut.lsp.imports import remove_import
-from coconut.lsp.intel import ANALYSIS_LOCK, Analyzer, coconut_source_for, forget_parsed, jedi_available, release_memory
+from coconut.lsp.intel import ANALYSIS_LOCK, Analyzer, coconut_source_for, forget_parsed, jedi_available
 from coconut.lsp.notebook import Cell, Layout, cell_diagnostics, combine, compile_cells, notebook_diagnostics, shifted
 from coconut.lsp.protocol import (
     INVALID_PARAMS,
@@ -63,7 +63,7 @@ from coconut.lsp.sourcemap import CompiledDocument, LineDiff, word_at
 from coconut.lsp.symbols import WorkspaceIndex, document_symbols, fit_to_source, flatten_symbols
 from coconut.lsp.overlay import Overlay
 from coconut.lsp.uris import path_to_uri, uri_to_path
-from coconut.lsp.worker import CompileTimeout, WorkerClient
+from coconut.lsp.worker import CompileTimeout, WorkerClient, release_memory
 
 TEXT_SYNC_FULL = 1
 ASTRAL_RE = re.compile(u"[\U00010000-\U0010FFFF]")
@@ -80,10 +80,11 @@ KEEP_FOUND_FOR = 2.0
 MAX_ASK_AGAIN = 3
 # how long there have to have been no messages for before doing what no one's waiting for
 IDLE_TIME = 0.3
+LONG_IDLE_TIME = 2.0  # (for what would hold up anything that's asked for while it's being done)
 READ_AHEAD_POLL = 0.1
-# how often to have jedi forget what it hasn't used for how long
+# how often to give back memory, and how long what's been read from files has to not have been used for to be forgotten then
 FORGET_EVERY = 120
-FORGET_AFTER = 600
+FORGET_AFTER = 300
 MESSAGE_ERROR = 1
 MESSAGE_WARNING = 2
 MESSAGE_INFO = 3
@@ -190,6 +191,7 @@ class CoconutLanguageServer(object):
         self.compile_thread = threading.Thread(target=self.compile_loop, name="coconut-compile")
         self.compile_thread.daemon = True
         self.is_compiling = False
+        self.has_garbage = False  # whether anything has been compiled since the last time that the worker gave back memory
         self.to_prepare = OrderedDict()  # the URI of each document whose imports haven't been looked at since it was last compiled -> its text
         self.prepare_cond = threading.Condition()
         self.reading_ahead = None  # the process that's reading ahead, if that's ever been done
@@ -792,6 +794,7 @@ class CoconutLanguageServer(object):
             finally:
                 with self.cond:
                     self.is_compiling = False
+                    self.has_garbage = True
                     self.cond.notify_all()
 
     def compile_document(self, doc, text, version, settings, layout=None):
@@ -893,10 +896,11 @@ class CoconutLanguageServer(object):
         for while nothing else is happening."""
         to_read_ahead = OrderedDict()  # the URI of each document that jedi hasn't read what it uses for -> its text
         is_cleaned = False
+        forget_at = 0
         while not self.shutting_down and self.exit_code is None:
             with self.prepare_cond:
                 if not self.to_prepare and not to_read_ahead:
-                    self.prepare_cond.wait(FORGET_EVERY if is_cleaned else IDLE_TIME)
+                    self.prepare_cond.wait(max(forget_at - time.time(), LONG_IDLE_TIME))
                 uri, text = self.to_prepare.popitem() if self.to_prepare else (None, None)
             try:
                 doc = self.docs.get(uri)
@@ -910,7 +914,8 @@ class CoconutLanguageServer(object):
                     doc = self.docs.get(uri)
                     if doc is not None and not self.read_ahead(doc, text):
                         to_read_ahead[uri] = text
-                elif self.is_idle():
+                elif time.time() >= forget_at and self.is_idle(LONG_IDLE_TIME):
+                    forget_at = time.time() + FORGET_EVERY
                     if not is_cleaned:
                         is_cleaned = True
                         self.overlay.clean_up(lambda: self.shutting_down or self.exit_code is not None)
@@ -918,24 +923,29 @@ class CoconutLanguageServer(object):
             except Exception:
                 log("failed to prepare imports:", traceback.format_exc())
 
-    def is_idle(self):
+    def is_idle(self, idle_time=IDLE_TIME):
         """Whether nothing has been asked for just now, and nothing needs to be compiled."""
         with self.cond:
             is_busy = not self.initialized_event.is_set() or self.is_compiling or any(doc.needs_compile for doc in self.docs.values())
-        return not is_busy and not self.messages and time.time() - self.last_message_at > IDLE_TIME
+        return not is_busy and not self.messages and time.time() - self.last_message_at > idle_time
 
     def read_ahead(self, doc, text):
         """Have jedi read what a document uses while nothing else is happening, since otherwise the first hover or completion in it can take
         seconds. Returns False if it has to be done again, since there's something else to do first."""
         self.reading_ahead = read_ahead.start(doc.path, text, self.roots, self.overlay, self.python)
-        while self.reading_ahead.poll() is None or not self.is_idle():
-            is_closed = self.shutting_down or self.exit_code is not None or self.docs.get(doc.uri) is not doc
-            if is_closed or self.to_prepare:
-                self.stop_reading_ahead()
-                return is_closed
-            time.sleep(READ_AHEAD_POLL)
-        with ANALYSIS_LOCK:
-            self.analyzer(doc).read_ahead()
+        parts = None
+        while True:
+            while self.reading_ahead.poll() is None or not self.is_idle():
+                is_closed = self.shutting_down or self.exit_code is not None or self.docs.get(doc.uri) is not doc
+                if is_closed or self.to_prepare:
+                    self.stop_reading_ahead()
+                    return is_closed
+                time.sleep(READ_AHEAD_POLL)
+            with ANALYSIS_LOCK:
+                if parts is None:
+                    parts = self.analyzer(doc).read_ahead()
+                if next(parts, self) is self:
+                    break
         doc.is_read_ahead = True
         return True
 
@@ -951,6 +961,9 @@ class CoconutLanguageServer(object):
             has_parsed, has_files = forget_parsed(FORGET_AFTER, paths), self.files.forget(FORGET_AFTER)
             if has_parsed or has_files:
                 release_memory()
+        if self.has_garbage:
+            self.has_garbage = False
+            self.compiler.call("release_memory")
 
     def publish(self, doc):
         """Publish the compiler/lint diagnostics plus any (line-adjusted) mypy diagnostics."""
@@ -1050,6 +1063,7 @@ class CoconutLanguageServer(object):
                 if not self.is_compiling and not any(doc.needs_compile and doc.compile_after <= now for doc in self.docs.values()):
                     break
                 self.cond.wait(1.0)
+        self.has_garbage = True
         result = self.compiler.call("compile", {"code": text, "settings": dict(self.settings, lint=False)})
         return result.get("compiled")
 

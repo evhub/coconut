@@ -1354,7 +1354,7 @@ class Resolver(object):
                 functions = [value]
             for function in functions:
                 if (
-                    isinstance(function, External) or isinstance(function, Instance)
+                    isinstance(function, (External, Module, Instance, Callable))
                     or function.binding.decorators or any(param.stars == "**" for param in function.binding.params or ())
                 ):
                     return False

@@ -1646,6 +1646,13 @@ def test_references_stop_when_cancelled(goto_project):
             getattr(analyzer(path), find)(line, start, cancelled=lambda: True, **kwargs)
 
 
+def test_references_to_parameters_of_unknown_functions(tmp_path):
+    text = "import mod\ndef f(name) = name\nf(name=1)\ndef g(h: int -> int) = h(name=2) + mod(name=3)\n"
+    write_files(tmp_path, {"a.coco": text, "mod.coco": ""})
+    analyzer = Analyzer(str(tmp_path / "a.coco"), text, workspace_roots=[str(tmp_path)])
+    assert [loc[1:3] for loc in analyzer.references(1, text.split("\n")[1].index("name"), everywhere=True)] == [(1, 6), (1, 14), (2, 2)]
+
+
 def test_definitions_in_coconut_itself(tmp_path, monkeypatch):
     # not in the links to Coconut that are made for type checkers
     import coconut
@@ -4115,11 +4122,31 @@ def test_caches_are_bounded(tmp_path, monkeypatch):
     assert sorted(index.cache) == paths[1:]
 
 
+def test_memory_is_given_back(tmp_path):
+    from coconut.lsp.server import CoconutLanguageServer
+    from coconut.lsp.worker import WorkerClient
+    write_files(tmp_path, {"a.coco": "x = 1\n"})
+    server = CoconutLanguageServer(FakeConnection(), WorkerClient())
+    try:
+        # (nothing's been compiled yet)
+        server.forget_unused()
+        assert server.compiler.proc is None
+        assert server.compile_for_overlay("x = 1 |> str") is not None and server.has_garbage
+        server.files.get(str(tmp_path / "a.coco"))
+        server.files.scopes = resolve.OrderedDict((path, cached[:3] + (0,)) for path, cached in server.files.scopes.items())
+        server.forget_unused()
+        assert not server.files.scopes and not server.has_garbage
+        assert server.compile_for_overlay("x = 1 |> str") is not None
+    finally:
+        server.compiler.close()
+
+
 @pytest.mark.skipif(not jedi_available(), reason="requires jedi")
 def test_read_ahead(tmp_path):
     from coconut.lsp import read_ahead
-    from coconut.lsp.intel import forget_parsed, jedi_friendly, release_memory
+    from coconut.lsp.intel import forget_parsed, jedi_friendly
     from coconut.lsp.overlay import Overlay
+    from coconut.lsp.worker import release_memory
     from parso.cache import parser_cache
     root = tmp_path / "project"
     text = "from helpers import helper, other\nimport textwrap, nothing\nhelper().upper()\n"
@@ -4132,7 +4159,7 @@ def test_read_ahead(tmp_path):
 
     analyzer = Analyzer(path, text, CompiledDocument(text, compile_coconut(text)["compiled"]), [str(root)], overlay)
     analyzer.read_imports()
-    analyzer.read_ahead()
+    assert len(list(analyzer.read_ahead())) > 1
     helpers = overlay.script_path(str(root / "helpers.coco"), [str(root)])
 
     def parsed():
