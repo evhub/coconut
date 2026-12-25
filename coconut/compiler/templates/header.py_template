@@ -4452,7 +4452,7 @@ def derive_data_methods(cls):
 
     From one or more of __lt__, __le__, __gt__, and __ge__, it derives the others, as functools.total_ordering does (which can't for data types, since tuple defines them all). From __getitem__ and __len__, it derives __iter__, and from __iter__, it derives __contains__, count, and index; reversed() and iterator slicing already go through __getitem__ and __len__. It raises a TypeError for a data type that defines other sequence methods without both __getitem__ and __len__, since those would still come from the tuple of its fields."""
     if not (_coconut.isinstance(cls, _coconut_type) and _coconut.issubclass(cls, _coconut.tuple) and _coconut.getattr(cls, "_coconut_is_data", False)):
-        if _coconut.isinstance(cls, _coconut_type) and _coconut.issubclass(cls, _coconut.union_base) and not _coconut.issubclass(cls, _coconut.union_variant):
+        if _coconut.isinstance(cls, _coconut_type) and "_coconut_union_variants" in cls.__dict__:{COMMENT.rather_than_going_by_union_base_since_a_union_from_a_separately_compiled_file_can_have_another_copy_of_it}
             raise _coconut.TypeError("derive_data_methods can't be applied to union '" + cls.__name__ + "' as a whole; put @derive_data_methods before each of its data variants instead")
         raise _coconut.TypeError("derive_data_methods only works on data types, not " + _coconut.repr(cls) + " (for other classes, use functools.total_ordering to derive comparison methods, or inherit from collections.abc.Sequence to derive sequence methods)")
     def derive(name, method):
