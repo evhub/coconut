@@ -6186,7 +6186,7 @@ match a.b:
     #  before tuple, whose signatures they'd otherwise hold them to, but at runtime its base class is still its fields' tuple)
     data_with_mul = parse("data P(x):\n    def __mul__(self, other) = 1\n", "lenient")
     assert 'if TYPE_CHECKING:\n    class _coconut_data_fields_P(_coconut.data_ops, _coconut.collections.namedtuple("P", (\'x\',))):\n        pass\nelse:\n    _coconut_data_fields_P = _coconut.collections.namedtuple("P", (\'x\',))\nclass P(_coconut_data_fields_P):' in data_with_mul, data_with_mul
-    assert "class _coconut_data_fields_V(_coconut.data_ops, _coconut.typing.Tuple[" in parse("data V(*xs):\n    def __rmul__(self, other) = 1\n", "lenient")
+    assert "class _coconut_data_fields_V(_coconut.data_ops, _coconut_data_items_V, _coconut.data_fields):" in parse("data V(*xs):\n    def __rmul__(self, other) = 1\n", "lenient")
     assert "data_ops" not in parse("data P(x):\n    def __sub__(self, other) = 1\n", "lenient")
     #  (which MyPy still does, so it's told to ignore that, unless there's something else that they could really not match)
     setup(line_numbers=False, target="3.12", use_mypy_types=True)
@@ -6268,11 +6268,14 @@ match a.b:
     assert "def __new__(cls, x=1):" in parse("data D(x=1)", "lenient")
     assert "def __new__(_coconut_cls, cls=1):" in parse("data D(cls=1)", "lenient")
     # a data type with a starred field is the tuple of its other fields followed by the starred field's elements, which
-    #  no NamedTuple is, so type checkers see its fields as coming from a tuple class that declares them itself (see
-    #  test_starred_data_type_checks in main_test.py for the type checking itself), while what runs is a NamedTuple whose
-    #  property for the starred field gets all of its elements
+    #  no NamedTuple is, so type checkers see its fields as coming from a tuple class that declares them itself (and which
+    #  gets that tuple from a class of its own, since Pyright can get the base classes of one that doesn't wrong; see
+    #  test_data_methods_type_check and test_starred_data_type_checks in main_test.py for the type checking itself), while
+    #  what runs is a NamedTuple whose property for the starred field gets all of its elements
     assert """if TYPE_CHECKING:
-    class _coconut_data_fields_D(_coconut.typing.Tuple['int', 'str', _coconut.typing.Unpack[_coconut.typing.Tuple['float', ...]]], _coconut.data_fields):
+    class _coconut_data_items_D(_coconut.typing.Tuple['int', 'str', _coconut.typing.Unpack[_coconut.typing.Tuple['float', ...]]]):
+        pass
+    class _coconut_data_fields_D(_coconut_data_items_D, _coconut.data_fields):
         __match_args__ = ('a', 'b')
         def __new__(cls, a: 'int', b: 'str', *rest: 'float'):
             return _coconut.tuple.__new__(cls)
@@ -6298,7 +6301,9 @@ class D(_coconut_data_fields_D):
 """ in parse("data D(a: int, b: str = '', *rest: float)", "lenient")
     # (untyped fields are Any, and with only a starred field, the tuple is just its elements)
     assert """if TYPE_CHECKING:
-    class _coconut_data_fields_S(_coconut.typing.Tuple['_coconut.typing.Any', ...], _coconut.data_fields):
+    class _coconut_data_items_S(_coconut.typing.Tuple['_coconut.typing.Any', ...]):
+        pass
+    class _coconut_data_fields_S(_coconut_data_items_S, _coconut.data_fields):
         __match_args__ = ()
         def __new__(cls, *xs: '_coconut.typing.Any'):
             return _coconut.tuple.__new__(cls)
@@ -6310,7 +6315,7 @@ else:
     _coconut_data_fields_S.xs = _coconut.data_star_field_getter(0, "xs")
 class S(_coconut_data_fields_S):
 """ in parse("data S(*xs)", "lenient")
-    assert "class _coconut_data_fields_V(_coconut.typing.Tuple['_coconut.typing.Any', _coconut.typing.Unpack[_coconut.typing.Tuple['_coconut.typing.Any', ...]]], _coconut.data_fields):\n        __match_args__ = ('a',)\n        def __new__(cls, a: '_coconut.typing.Any', *rest: '_coconut.typing.Any'):" in parse("data V(a, *rest)", "lenient")
+    assert "class _coconut_data_items_V(_coconut.typing.Tuple['_coconut.typing.Any', _coconut.typing.Unpack[_coconut.typing.Tuple['_coconut.typing.Any', ...]]]):\n        pass\n    class _coconut_data_fields_V(_coconut_data_items_V, _coconut.data_fields):\n        __match_args__ = ('a',)\n        def __new__(cls, a: '_coconut.typing.Any', *rest: '_coconut.typing.Any'):" in parse("data V(a, *rest)", "lenient")
     # (generic ones are as for any other generic data type with typed fields, and type parameters that no field's type
     #  could refer to are left to the data type itself)
     starred_generic_data = parse("data G[A](a: int, *rest: A)", "lenient")
