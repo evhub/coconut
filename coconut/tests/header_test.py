@@ -147,14 +147,16 @@ class LeakedNameFinder(ast.NodeVisitor):
     visit_For = visit_While = visit_loop
 
 
-def shown_to_type_checkers(statements):
-    """Get which of the given statements type checkers check, since they take TYPE_CHECKING to be True."""
+def shown_to_type_checkers(statements, mypy=True):
+    """Get which of the given statements type checkers check, since they take TYPE_CHECKING to be True, and MyPy takes MYPY to be."""
     for statement in statements:
         test = statement.test if isinstance(statement, ast.If) else None
         if isinstance(test, ast.Name) and test.id == "TYPE_CHECKING":
-            shown = shown_to_type_checkers(statement.body)
+            shown = shown_to_type_checkers(statement.body, mypy)
+        elif isinstance(test, ast.Name) and test.id == "MYPY":
+            shown = shown_to_type_checkers(statement.body if mypy else statement.orelse, mypy)
         elif isinstance(test, ast.UnaryOp) and isinstance(test.op, ast.Not) and isinstance(test.operand, ast.Name) and test.operand.id == "TYPE_CHECKING":
-            shown = shown_to_type_checkers(statement.orelse)
+            shown = shown_to_type_checkers(statement.orelse, mypy)
         else:
             shown = [statement]
         for shown_statement in shown:
@@ -425,17 +427,19 @@ class TestHeader(unittest.TestCase):
         assert in_stub == set(type_checked_builtins), in_stub ^ set(type_checked_builtins)
         assert len(type_checked_builtins) == len(in_stub), type_checked_builtins
 
-        def shown_builtins(which, **kwargs):
+        def shown_builtins(which, mypy=True, **kwargs):
             """Get the built-ins that type checkers see the given kind of header as importing."""
             header = getheader(which, use_hash=None, target="", no_tco=False, strict=False, no_wrap=False, **kwargs)
             return [
-                alias.name for statement in shown_to_type_checkers(ast.parse(header).body)
+                alias.name for statement in shown_to_type_checkers(ast.parse(header).body, mypy)
                 if isinstance(statement, ast.ImportFrom) and statement.module.endswith("__coconut__")
                 for alias in statement.names if not alias.name.startswith("_")
             ]
         for which in ("package:0", "sys", "file"):
             assert shown_builtins(which) == ["*"], which
             assert set(shown_builtins(which, redefined_builtins=["count", "map"])) == in_stub - {"count", "map"}, which
+            for mypy, shown in ((True, in_stub - {"count"}), (False, {"MYPY", "*"})):
+                assert set(shown_builtins(which, mypy, redefined_builtins=["count"], redeclared_builtins=["map"])) == shown, (which, mypy)
 
     def test_type_checkers_only_see_imports(self):
         """Check that type checkers don't have to check anything but imports in the headers of compiled files, which they'd do

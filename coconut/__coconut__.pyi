@@ -2,6 +2,7 @@ from __coconut__ import *
 
 # (in a stub, only names imported as themselves are re-exported)
 from __coconut__ import (
+    _coconut_after_mypy as _coconut_after_mypy,
     _coconut_tail_call as _coconut_tail_call,
     _coconut_tail_call_of as _coconut_tail_call_of,
     _coconut_tco as _coconut_tco,

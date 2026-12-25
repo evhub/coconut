@@ -1691,6 +1691,12 @@ _coconut_partial = _coconut.functools.partial
 # (always true for MyPy, whatever it's set to)
 MYPY = False
 
+# (what comes after a call to this is only for MyPy, see import_star_from in header.py)
+if MYPY:
+    def _coconut_after_mypy() -> None: ...
+else:
+    def _coconut_after_mypy() -> _t.NoReturn: ...
+
 class _coconut_fmap_func(_t.Protocol):
     """fmap, or any other function that gives a multiset for a multiset and a list for a list."""
     @_t.overload

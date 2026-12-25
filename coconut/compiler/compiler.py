@@ -3382,9 +3382,13 @@ class Compiler(Grammar, CompilerSettings):
 
     def_or_import_regex = lazy_compile_regex(r"(?:(?!addpattern\b)\w+[ \t]+)*def\b|import\b|from\b")
 
+    declaration_regex = lazy_compile_regex(r"(?:\w+[ \t]+)*(?:def|class|data|union|type)\b|\\?\w+[ \t]*:(?!=)")
+
     def get_redefined_builtins(self, original):
-        """Get the built-ins that the header imports that the module redefines before it uses them, if it uses them at all."""
+        """Get (the built-ins that the header imports that the module redefines before it uses them, if it uses them at all,
+        the ones that it uses before it gives them a definition with a type)."""
         redefined = []
+        redeclared = []
         for name in type_checked_builtins:
             info = self.name_info.get(name)
             if info is None or name in ("TYPE_CHECKING", "MYPY"):
@@ -3393,13 +3397,14 @@ class Compiler(Grammar, CompilerSettings):
             assign_locs = info["module_assigned"] - info["referenced"]
             if not assign_locs:
                 continue
-            first_loc = min(assign_locs)
-            stmt = strip_line(original[original.rfind("\n", 0, first_loc) + 1:])
+            stmts = [strip_line(original[original.rfind("\n", 0, loc) + 1:]) for loc in sorted(assign_locs)]
             # (a function's own name in it is the function, but 'count = count()' uses the built-in)
-            uses_same_line = self.def_or_import_regex.match(stmt) is None
+            first_loc, uses_same_line = min(assign_locs), self.def_or_import_regex.match(stmts[0]) is None
             if not any(loc < first_loc or uses_same_line and same_line(original, first_loc, loc) for loc in info["referenced"]):
                 redefined.append(name)
-        return redefined
+            elif any(self.declaration_regex.match(stmt) for stmt in stmts):
+                redeclared.append(name)
+        return redefined, redeclared
 
     def get_redefining_modules(self, original):
         """Get the modules that there's a star import from that could redefine built-ins that the header imports, the last one first,
@@ -4471,7 +4476,11 @@ class Compiler(Grammar, CompilerSettings):
                                 parsed = parse(parser, pre_procd, inner=False)
                             # (before the scope's callbacks run, which are for checks that need every name to be known)
                             self.done_parsing = True
-                        out = self.post(parsed, keep_state=keep_state, redefined_builtins=self.get_redefined_builtins(pre_procd), redefining_modules=self.get_redefining_modules(pre_procd), **postargs)
+                        redefined_builtins, redeclared_builtins = self.get_redefined_builtins(pre_procd)
+                        out = self.post(
+                            parsed, keep_state=keep_state, redefined_builtins=redefined_builtins, redeclared_builtins=redeclared_builtins,
+                            redefining_modules=self.get_redefining_modules(pre_procd), **postargs
+                        )
                     except ParseBaseException as err:
                         raise self.make_parse_err(err)
                     except CoconutDeferredSyntaxError as err:
@@ -7806,7 +7815,7 @@ if TYPE_CHECKING:
 
         return "".join(out)
 
-    def header_proc(self, inputstring, header="file", initial="initial", use_hash=None, redefined_builtins=(), redefining_modules=(), **kwargs):
+    def header_proc(self, inputstring, header="file", initial="initial", use_hash=None, redefined_builtins=(), redeclared_builtins=(), redefining_modules=(), **kwargs):
         """Add the header."""
         pre_header = self.getheader(initial, use_hash=use_hash, polish=False)
         source = self.header_source_path or self.filename
@@ -7816,7 +7825,9 @@ if TYPE_CHECKING:
                 generated_file_from_source_comment.format(source=source),
                 1,
             )
-        main_header = self.getheader(header, polish=False, redefined_builtins=redefined_builtins, redefining_modules=redefining_modules)
+        main_header = self.getheader(
+            header, polish=False, redefined_builtins=redefined_builtins, redeclared_builtins=redeclared_builtins, redefining_modules=redefining_modules,
+        )
         if self.minify:
             main_header = minify_header(main_header)
         if self.shown_compiled_path is not None:

@@ -4105,6 +4105,28 @@ bad13 = K(1)  # ERR
 #  return types in their type(...) signatures mean what they would on the same kind of def, so type checkers see what
 #  awaiting, iterating, or asynchronously iterating them gives; "# ERR" lines should get errors from both type checkers,
 #  including the case defs whose signatures' return types aren't what a generator or async generator returns)
+# (type checkers see each of these names as the built-in until this declares it, even though it also has to keep them from seeing
+#  the count that it defines before using it as the built-in)
+redeclared_builtins_snip = r'''
+from itertools import \count
+_map = map
+_unfold = unfold
+_reduce = reduce
+
+def \map(tree: list, times: int) -> list = [map(x, times) if isinstance(x, list) else x * times for x in tree]
+class \unfold:
+    size: int = 1
+data \reduce(x: int)
+
+def doubled(xs: list[int]) -> list[int] = _map((.*2), xs) |> list
+def total(xs: list[int]) -> int = _reduce((+), xs)
+def countdown(n: int) -> list[int] = _unfold(n -> (n, n - 1) if n else None, n) |> list
+
+assert (doubled([1, 2]), countdown(3), total([1, 2])) == ([2, 4], [3, 2, 1], 3)
+assert (map([1, [2]], 2), unfold().size, reduce(1).x, next(count())) == ([2, [4]], 1, 1, 0)
+print("ran")
+'''
+
 # (type checkers see each of these names as only what this defines, except for the ones that it also uses as the built-ins)
 redefined_builtins_snip = r'''
 from itertools import \count, \cycle as \cycle
@@ -7422,6 +7444,28 @@ from .missing import *
                         output = "".join(stdout + stderr)
                         assert retcode == 1 and output.count(": error:") == 1 and "missing" in output.partition(": error:")[-1], (target, checker_args, output)
                 call_python(["-c", "import star_pkg.user, star_pkg.python_user; print('<success>')"], cwd=temp_dir, assert_output=True)
+
+        def test_redeclared_builtins_type_check(self):
+            redeclared_dir = tempfile.mkdtemp()
+            try:
+                redeclared_coco = os.path.join(redeclared_dir, "redeclared_test.coco")
+                with open(redeclared_coco, "w") as redeclared_file:
+                    redeclared_file.write(redeclared_builtins_snip)
+                for target_args in (["--target", "3.9"], ["--target", "sys"], ["--target", "sys", "--standalone"]):
+                    for checker_args in (["--pyright"], ["--mypy", "--cache-dir", os.path.join(redeclared_dir, ".mypy_cache")]):
+                        stdout, stderr, _ = call_output(
+                            ["coconut", redeclared_coco, "--force", "--no-cache", "--run"] + target_args + checker_args,
+                            color=False,
+                        )
+                        output = "".join(stdout + stderr)
+                        assert "ran" in output, (target_args, checker_args, output)
+                        if checker_args == ["--pyright"]:
+                            assert "error:" not in output and "warning:" not in output, (target_args, output)
+                        else:
+                            # (MyPy never allows declaring a name that's been imported, and always gives it the type of the import)
+                            assert '"map" already defined' in output and '"count"' not in output, (target_args, output)
+            finally:
+                shutil.rmtree(redeclared_dir)
 
         def test_redefined_builtins_type_check(self):
             redefined_dir = tempfile.mkdtemp()

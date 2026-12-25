@@ -1751,12 +1751,16 @@ def get_builtins_header(target, format_dict):
     ) + get_template("header").format(**format_dict)
 
 
-def import_star_from(module, redefined_builtins, redefining_modules):
+def import_star_from(module, redefined_builtins, redeclared_builtins, redefining_modules):
     """Get the header's import of everything public from the given module.
 
     Type checkers only allow defining a name that it imports, as in 'from itertools import count', if it has the type of the
     built-in, so they don't see it as importing the built-ins that the module redefines. We can't know which ones the module's own
-    star imports redefine, but MyPy gives a name the type of its first import, so it sees those imports before it."""
+    star imports redefine, but MyPy gives a name the type of its first import, so it sees those imports before it.
+
+    If the module uses a built-in before it declares it, though, as in '_map = map' followed by 'def map(f, xs) = ...', then
+    Pyright gives '_map' the type of what's declared unless the built-in comes from a star import, so then Pyright sees that,
+    which MyPy doesn't (it sees MYPY as always true, and only Pyright sees what _coconut_after_mypy returns as NoReturn)."""
     import_star = "from " + module + " import *"
     ignore_errs = "  # pyright: ignore[reportAssignmentType]\n"
     redefining_imports = ""
@@ -1769,22 +1773,19 @@ def import_star_from(module, redefined_builtins, redefining_modules):
         )
     if not redefined_builtins:
         return redefining_imports + import_star + ignore_errs
-    return redefining_imports + """if TYPE_CHECKING:
-    from {module} import {names}{ignore_errs}else:
-    {import_star}
-""".format(
-        module=module,
-        names=", ".join(name for name in type_checked_builtins if name not in redefined_builtins),
-        ignore_errs=ignore_errs,
-        import_star=import_star,
-    )
+    import_names = "from " + module + " import " + ", ".join(name for name in type_checked_builtins if name not in redefined_builtins) + ignore_errs
+    if redeclared_builtins:
+        import_names = "from " + module + " import MYPY, _coconut_after_mypy\nif MYPY:\n" + _indent(
+            import_names + "_coconut_after_mypy()\n",
+        ) + "else:\n" + _indent(import_star + ignore_errs)
+    return redefining_imports + "if TYPE_CHECKING:\n" + _indent(import_names) + "else:\n    " + import_star + "\n"
 
 
-def getheader(which, use_hash, target, no_tco, strict, no_wrap, redefined_builtins=(), redefining_modules=()):
+def getheader(which, use_hash, target, no_tco, strict, no_wrap, redefined_builtins=(), redeclared_builtins=(), redefining_modules=()):
     """Generate the specified header.
 
     IMPORTANT: Any new arguments to this function must be duplicated to header_info and (except for use_hash,
-    redefined_builtins, and redefining_modules, which are different for every file) process_header_args.
+    redefined_builtins, redeclared_builtins, and redefining_modules, which are different for every file) process_header_args.
     """
     internal_assert(
         which.startswith("package") or which in (
@@ -1929,13 +1930,13 @@ if not TYPE_CHECKING:
             header_info=header_info,
             coconut_file_dir=coconut_file_dir,
             coconut_package_slice="[:-" + str(levels_up) + "]" if levels_up else "",
-            import_star=import_star_from("__coconut__", redefined_builtins, redefining_modules),
+            import_star=import_star_from("__coconut__", redefined_builtins, redeclared_builtins, redefining_modules),
             import_handle_cls_kwargs_from_coconut=import_handle_cls_kwargs_from("__coconut__"),
             **format_dict
         )
 
     if which == "sys":
-        header += import_star_from("coconut.__coconut__", redefined_builtins, redefining_modules) + '''from coconut.__coconut__ import {underscore_imports}
+        header += import_star_from("coconut.__coconut__", redefined_builtins, redeclared_builtins, redefining_modules) + '''from coconut.__coconut__ import {underscore_imports}
 '''.format(**format_dict) + import_handle_cls_kwargs_from("coconut.__coconut__")
 
     # remove coconut_cache_dir from __file__ if it was put there by auto compilation
@@ -1997,7 +1998,7 @@ if TYPE_CHECKING:
 {import_star}    from __coconut__ import {underscore_imports}
 {import_handle_cls_kwargs_from_coconut}else:
 '''.format(
-        import_star=_indent(import_star_from("__coconut__", redefined_builtins, redefining_modules)),
+        import_star=_indent(import_star_from("__coconut__", redefined_builtins, redeclared_builtins, redefining_modules)),
         import_handle_cls_kwargs_from_coconut=_indent(import_handle_cls_kwargs_from("__coconut__")),
         **format_dict
     ) + _indent(builtins_header + header_vars) + section("Compiled Coconut")
