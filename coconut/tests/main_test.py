@@ -4110,20 +4110,20 @@ bad13 = K(1)  # ERR
 redeclared_builtins_snip = r'''
 from itertools import \count
 _map = map
-_unfold = unfold
+_iterate = iterate
 _reduce = reduce
 
 def \map(tree: list, times: int) -> list = [map(x, times) if isinstance(x, list) else x * times for x in tree]
-class \unfold:
+class \iterate:
     size: int = 1
 data \reduce(x: int)
 
 def doubled(xs: list[int]) -> list[int] = _map((.*2), xs) |> list
 def total(xs: list[int]) -> int = _reduce((+), xs)
-def countdown(n: int) -> list[int] = _unfold(n -> (n, n - 1) if n else None, n) |> list
+def powers(n: int) -> list[int] = _iterate((.*2), 1)$[:n] |> list
 
-assert (doubled([1, 2]), countdown(3), total([1, 2])) == ([2, 4], [3, 2, 1], 3)
-assert (map([1, [2]], 2), unfold().size, reduce(1).x, next(count())) == ([2, [4]], 1, 1, 0)
+assert (doubled([1, 2]), powers(3), total([1, 2])) == ([2, 4], [1, 2, 4], 3)
+assert (map([1, [2]], 2), iterate().size, reduce(1).x, next(count())) == ([2, [4]], 1, 1, 0)
 print("ran")
 '''
 
