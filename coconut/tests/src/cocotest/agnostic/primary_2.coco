@@ -3738,6 +3738,11 @@ def primary_test_2_part_4() -> bool:
     assert tsd == TypedStarData(1, "a", "b")
     assert tuple(tsd) == (1, "a", "b")
     assert repr(tsd) == "TypedStarData(tsd_x=1, *tsd_ys=" + repr(("a", "b")) + ")"
+    # (classes that inherit from one show their own name, as they do for other data types)
+    class TypedStarSub(TypedStarData)
+    class OnlyTypedStarSub(OnlyTypedStarData)
+    assert repr(TypedStarSub(1)) == "TypedStarSub(tsd_x=1, *tsd_ys=())"
+    assert repr(OnlyTypedStarSub()) == "OnlyTypedStarSub(*otsd_xs=())"
     assert tsd._replace(tsd_ys=("c",)) == TypedStarData(1, "c")
     tsd_any: Any = tsd
     assert_raises(-> tsd_any._replace(tsd_z=1), TypeError, err_has="Got unexpected field names: [")

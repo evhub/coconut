@@ -11438,7 +11438,7 @@ def __new__({new_cls}, {all_args}){new_sig_end}
                     ("__repr__", '''
 def __repr__(self):
     _coconut_fields = _coconut_tuple_getitem(self, _coconut_all_fields)
-    return "{name}({repr_format})" % ({repr_fields},)
+    return self.__class__.__name__ + "({repr_format})" % ({repr_fields},)
                     '''),
                     ("_make", '''
 @_coconut.classmethod
@@ -11460,7 +11460,6 @@ def _replace(_self, **kwds):
     return result
                     '''),
                 ).format(
-                    name=name,
                     # (the body can define its own _asdict, so the fields are read directly)
                     repr_format=", ".join(arg + "=%r" for arg in base_args + ["*" + starred_arg]),
                     repr_fields=", ".join(["_coconut_fields[" + str(i) + "]" for i in range(len(base_args))] + ["_coconut_fields[" + str(len(base_args)) + ":]"]),
@@ -11491,7 +11490,7 @@ def __new__({new_cls}, {all_args}){new_sig_end}
                     starred_arg,
                     ("__repr__", '''
 def __repr__(self):
-    return "{name}(*{arg}=%r)" % ({self_items},)
+    return self.__class__.__name__ + "(*{arg}=%r)" % ({self_items},)
                     '''),
                     ("_make", '''
 @_coconut.classmethod
@@ -11510,7 +11509,6 @@ def _replace(_self, **kwds):
     return result
                     '''),
                 ).format(
-                    name=name,
                     arg=starred_arg,
                     kwd_only=("*, " if self.target.startswith("3") else ""),
                     self_items="_coconut_tuple_getitem(self, _coconut_all_fields)",
