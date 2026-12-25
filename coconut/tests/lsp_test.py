@@ -1929,6 +1929,19 @@ ATTRIBUTE_COMPLETION = textwrap.dedent('''\
 ''')
 
 
+def test_tuple_attribute_completion(client, project):
+    # a data type's own fields and methods come before the ones it only has since it's a tuple, which jedi gives
+    text = "data Point(x: int, y: int = 0):\n    def total(self) -> int = self.x + self.y\nafter = Point(1)"
+    uri = client.open(os.path.join(project, "tuples.coco"), text)
+    client.diagnostics(uri)
+    client.change(uri, text + ".", 2)
+    result = client.request("textDocument/completion", {"textDocument": td(uri), "position": {"line": 2, "character": len("after = Point(1).")}})
+    shown = [item["label"] for item in sorted(result["items"], key=lambda item: item["sortText"])]
+    assert {"x", "y", "total"} <= set(shown)
+    if jedi_available():
+        assert max(shown.index(name) for name in ("x", "y", "total")) < min(shown.index(name) for name in ("count", "index")), shown
+
+
 def test_attribute_completion(client, project):
     # what's after a dot, once there's nothing there yet, wherever in a statement that is
     uri = client.open(os.path.join(project, "attributes.coco"), ATTRIBUTE_COMPLETION.replace("¦", ""))
@@ -1957,7 +1970,6 @@ def test_attribute_completion(client, project):
     ]
     places = list(re.finditer(r"¦\w+", ATTRIBUTE_COMPLETION))
     assert len(places) == len(expected)
-    tuples_checked = 0
     for version, (place, (included, excluded)) in enumerate(zip(places, expected), 2):
         before = ATTRIBUTE_COMPLETION[:place.start()].replace("¦", "")
         client.change(uri, before + ATTRIBUTE_COMPLETION[place.end():].replace("¦", ""), version)
@@ -1965,12 +1977,6 @@ def test_attribute_completion(client, project):
         result = client.request("textDocument/completion", {"textDocument": td(uri), "position": {"line": line, "character": character}})
         labels = [item["label"] for item in result["items"]]
         assert included <= set(labels) and not excluded & set(labels) and len(set(labels)) == len(labels), (before.split("\n")[-1], labels)
-        if {"total", "count"} <= set(labels):
-            # (a data type's own fields and methods come before the ones it only has since it's a tuple, which jedi gives)
-            tuples_checked += 1
-            shown = [item["label"] for item in sorted(result["items"], key=lambda item: item["sortText"])]
-            assert max(shown.index(name) for name in ("x", "total")) < min(shown.index(name) for name in ("count", "index")), shown
-    assert tuples_checked or not jedi_available()
     # (including attributes of what's in the files that it imports from)
     text = "from main import Point\nmove = (.x"
     client.change(uri, text, len(places) + 2)
