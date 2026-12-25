@@ -81,7 +81,8 @@ def frames_test(using_tco: bool) -> bool:
     assert current_name() == "current_name"
     assert name_of_caller() == "frames_test"
     assert name_by_stack() == "frames_test"
-    for warn in (warn_deprecated$(str), warn_positional$(str), warn_loop):
+    # (not partials, whose own frame PyPy 2 would say called these)
+    for warn in (-> warn_deprecated(str, _)), (-> warn_positional(str, _)), warn_loop:
         with warnings.catch_warnings(record=True) as caught:
             warnings.simplefilter("always")
             assert warn(0) == "0"
@@ -157,10 +158,10 @@ def metaclass_test() -> bool:
 
 # imports
 
-fake_package: Any = type(sys)("coconut_fake_package")
+fake_package: Any = type(sys)(py_str("coconut_fake_package"))
 fake_package.__path__ = []
 fake_package.sub = "attribute"
-fake_submodule: Any = type(sys)("coconut_fake_package.other")
+fake_submodule: Any = type(sys)(py_str("coconut_fake_package.other"))
 
 def import_attribute_as():
     import coconut_fake_package.sub as sub  # type: ignore
