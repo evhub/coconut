@@ -753,8 +753,6 @@ duplicate data field 'x' (line 1)
         ("copyclosure f() = 1", "expected 'def' after 'copyclosure'"),
         ("print f\"{x}\"", "strings can't be arguments in implicit function application (use 'print(...)' instead)"),
         ("print b'a'", "strings can't be arguments in implicit function application (use 'print(...)' instead)"),
-        ("await f x", "implicit function application needs parentheses around it after 'await' (use 'await (f x)' or 'await f(x)' instead)"),
-        ("async def g():\n    return await obj.f 2 x", "(use 'await (obj.f ...)' or 'await obj.f(...)' instead)"),
         ("f$(x =>  < 0)", "expected an expression between '=>' and '<'"),
         ("x = 5 |>  |> print", "expected an expression between '|>' and '|>'"),
         ("y = (x + /x) / 2", "expected an expression between '+' and '/'"),
@@ -3034,7 +3032,7 @@ line 6''')
     assert parse_with_state("import sys\ndef sys.new_hook() = 5\n")
     assert parse_with_state("from os import path\naddpattern def path.f(0) = 1\n")
     assert parse_with_state("def map.new_method(x) = x\n")
-    assert_raises(-> parse_with_state("def f():\n    def undefined_obj.method() = 5\n"), CoconutStyleError, err_has="'undefined_obj'")
+    assert_raises(-> parse("def f():\n    def undefined_obj.method() = 5\n"), CoconutStyleError, err_has="'undefined_obj'")
     # (nor by importing the same thing again)
     assert parse_with_state("from typing import TYPE_CHECKING, cast\nif TYPE_CHECKING:\n    from os import PathLike\nfrom os import sep\nfrom typing import TYPE_CHECKING\nprint(TYPE_CHECKING, cast, sep, PathLike)\n")
     assert_raises(-> parse_with_state("from os import sep\nfrom posixpath import sep\nprint(sep)\n"), CoconutStyleError, err_has="assignment shadows imported 'sep'")
@@ -3729,7 +3727,11 @@ found undefined name 'न\u094dx' (use explicit '\\न\u094dx' syntax to bypass)
     """)
 
     setup(line_numbers=False, strict=True, target="sys")
-    assert_raises(-> parse_with_state("await f x"), CoconutParseError)
+    for bad_await, await_msg in (
+        ("await f x", "implicit function application needs parentheses around it after 'await' (use 'await (f x)' or 'await f(x)' instead)"),
+        ("async def g():\n    return await obj.f 2 x", "(use 'await (obj.f ...)' or 'await obj.f(...)' instead)"),
+    ):
+        assert_raises(-> parse_with_state(bad_await), CoconutParseError, err_has=await_msg)
 
     # match expressions (match isn't mistaken for an undefined name, which would be an error in strict mode)
     assert parse(d"""
