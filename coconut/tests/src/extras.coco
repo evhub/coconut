@@ -3318,7 +3318,7 @@ found undefined name 'न\u094dx' (use explicit '\\न\u094dx' syntax to bypass)
     assert error_span("import os.path as os_path\n") == (1, "os_path")
     assert error_span("from __future__ import division  # comment\n\n\n# comment\n") == (1, "from __future__ import division")
     assert error_span("x = [1] |> map(str)  # comment\n") == (1, "map(str)")
-    assert error_span('x = ("a"  # comment\n    f"{1}")\n') == (1, '"a"\n    f"{1}"')  # (the snippet has the comment at the end)
+    assert error_span('x = ("a"  # comment\n    f"{1}")\n') == (1, '"a"  # comment\n    f"{1}"')
     assert error_span("def f(list) = list\n") == (1, "list")
     assert error_span("x = 1\nmatch x:\n    case _:\n        pass\n    case 1:\n        pass\n") == (3, "_")
     assert error_span("x = 1\ny = match x:\n    case [a] if a = 1\n    case (\n        b\n    ) = 2\n    case _ = 3\n") == (4, "(\n    b\n    )")
@@ -3396,6 +3396,33 @@ found undefined name 'न\u094dx' (use explicit '\\न\u094dx' syntax to bypass)
         parse("from os import *  # NOQA\nx = 1\n")
     assert not collected, collected
     assert_raises(-> parse_with_state('["abc", "def" "ghi"]'), CoconutStyleError, err_has="implicit string concatenation")
+    # an error in brackets that span lines shows the comments in them where they were written
+    assert_raises(-> parse_with_state(d"""
+    x = [
+        1,  # one
+        "a#b"  # first
+        # on its own line
+        "cd",  # second
+    ]  # end
+    """), CoconutStyleError, err_has=[
+        "(line 3)",
+        """
+      /~~~~~~~~~~~~~~~~~
+
+      "a#b"  # first
+      # on its own line
+      "cd",  # second
+
+  ~~~~~~~~/""",
+    ])
+    assert_raises(-> parse_with_state('x = [\n\t"ab"  # first\n\t"cd"  # second\n]\n'), CoconutStyleError, err_has="""
+      /~~~~~~~~~~~~~~
+
+      "ab"  # first
+      "cd"  # second
+
+  ~~~~~~~~/""")
+    assert_raises(-> parse_with_state("x = [\n    1,  # one\n    u'2']  # two\n"), CoconutStyleError, err_has="\n  u'2']  # two\n  ^~")
 
     # a star import doesn't also import the built-ins that the header puts in a compiled module, unless that's what it's for
     star_import_out = "_coconut_star_import_0 = _coconut_star_import(_coconut.globals(), \"{}\"{})\nfrom {} import *\n_coconut_star_import_0.finish()\n"
