@@ -2552,8 +2552,8 @@ def test_rename_refused_when_file_has_errors(client, project):
 def test_no_diagnostics_after_close(client, project):
     uri = client.open(os.path.join(project, "closed.coco"), "x = (\n")
     client.notify("textDocument/didClose", {"textDocument": {"uri": uri}})
-    cleared = client.wait_notification("textDocument/publishDiagnostics", lambda p: p["uri"] == uri)
-    assert cleared["diagnostics"] == []
+    # (if the server is done compiling the document before it knows that it's closed, there are diagnostics for it before that)
+    client.wait_notification("textDocument/publishDiagnostics", lambda p: p["uri"] == uri and p["diagnostics"] == [])
     # nothing may be published for the closed document afterwards
     import time
     time.sleep(2)
