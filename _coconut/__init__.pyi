@@ -14,7 +14,7 @@ Description: MyPy stub file for __coconut__._coconut.
 
 import sys
 import typing as _t
-from typing_extensions import ParamSpec as _ParamSpec
+from typing_extensions import ParamSpec as _ParamSpec, TypeVar as _TypeVar
 
 import collections as _collections
 import copy as _copy
@@ -177,6 +177,44 @@ class data_fields:
     def _asdict(self) -> _t.Dict[str, _t.Any]: ...
     def _replace(self, **kwargs: _t.Any) -> _Self: ...
     def __replace__(self, **kwargs: _t.Any) -> _Self: ...
+_Tco_data_fields = _t.TypeVar("_Tco_data_fields", covariant=True)
+class data_fields_of(data_fields, _t.Generic[_Tco_data_fields]):
+    """What those classes have for data types with sequence methods of their own, which type checkers see as tuples of what those
+    methods give instead of as the tuple of their fields, which is what this is generic in, for data patterns to use.
+
+    Only used in code that only type checkers see, so it doesn't exist at runtime."""
+_T_instance = _t.TypeVar("_T_instance")
+# (it's Any for a class that MyPy only sees as a data_fields_of since it has a base class that MyPy doesn't know anything about)
+_T_fields_tuple = _TypeVar("_T_fields_tuple", default=_t.Any)
+@_t.overload
+def data_fields_tuple(item: data_fields_of[_T_fields_tuple]) -> _T_fields_tuple:
+    """What type checkers see a data pattern as getting the fields from, which, for most data types, is the data type itself."""
+@_t.overload
+def data_fields_tuple(item: _T_instance) -> _T_instance: ...
+class data_own:
+    """The base classes that type checkers see before tuple in a data type that defines the methods of tuple with these names,
+    such that its own can take and return anything (see data_ops).
+
+    Only used in code that only type checkers see, so it doesn't exist at runtime."""
+    class lt:
+        __lt__: _t.Any
+    class le:
+        __le__: _t.Any
+    class gt:
+        __gt__: _t.Any
+    class ge:
+        __ge__: _t.Any
+    class contains:
+        # (in always gives a bool)
+        def __contains__(self, item: _t.Any, /) -> bool: ...
+    class getitem:
+        __getitem__: _t.Any
+    class reversed:
+        __reversed__: _t.Any
+    class count:
+        count: _t.Any
+    class index:
+        index: _t.Any
 class data_ops:
     """The base class that type checkers see before tuple in a data type whose body defines any of these operators: data
     types replace tuple's with ones that return NotImplemented, so their own can take and return anything. Pyright checks an
@@ -363,8 +401,8 @@ if not MYPY:
 def index_if_known(x: UnknownBase) -> _t.Any: ...
 @_t.overload
 def index_if_known(x: object) -> _t.Literal[0]: ...
-_T_instance = _t.TypeVar("_T_instance")
-# (type checkers only see data types without a starred field as the tuple of what positional patterns for them match)
+# (type checkers only see data types without a starred field as the tuple of what positional patterns for them match, for which
+#  data_fields_tuple still has to come after this)
 @_t.overload
 def fields_of(cls: _t.Type[_StarredDataType]) -> _t.Callable[[object], _t.Any]: ...
 @_t.overload

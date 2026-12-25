@@ -202,16 +202,26 @@ tuple_base_names = ("tuple", "Sequence", "Reversible", "Collection", "Iterable",
 # what type checkers say about a method of a data type (or of anything else that inherits from tuple) whose types don't match tuple's
 tuple_method_regexes = (
     # Pyright
-    re.compile(r'^Method "\w+" overrides class "tuple" in an incompatible manner(?=\n(?:.*\n)*?.* type mismatch: )'),
+    re.compile(r'^Method "(?P<method>\w+)" overrides class "tuple" in an incompatible manner(?=\n(?:.*\n)*?.* type mismatch: )'),
     # MyPy
     re.compile(
-        r'^(?:Argument\s+\d+\s+of\s+"\w+"\s+is\s+incompatible\s+with\s+supertype\s+"(?:builtins\.)?tuple";\s+supertype\s+defines\s+the\s+argument\s+type\s+as\s+"[^"]*"'
-        r'|Return\s+type\s+"[^"]*"\s+of\s+"\w+"\s+incompatible\s+with\s+return\s+type\s+"[^"]*"\s+in\s+supertype\s+"(?:builtins\.)?tuple")'
+        r'^(?:Argument\s+\d+\s+of\s+"(?P<method>\w+)"\s+is\s+incompatible\s+with\s+supertype\s+"(?:builtins\.)?tuple";\s+supertype\s+defines\s+the\s+argument\s+type\s+as\s+"[^"]*"'
+        r'|Return\s+type\s+"[^"]*"\s+of\s+"(?P<returning_method>\w+)"\s+incompatible\s+with\s+return\s+type\s+"[^"]*"\s+in\s+supertype\s+"(?:builtins\.)?tuple")'
     ),
 )
 tuple_method_hint = " (data types are tuples, so to override one of tuple's methods, leave out the types that don't match its)"
+# (except for these, since type checkers get what a data type gives when it's iterated over from how the type that its __iter__
+#  returns is written, and since len raises an error for anything other than an int)
+tuple_method_hints = {
+    "__iter__": ' (data types are tuples, so to override tuple\'s __iter__, write the type that it returns as "Iterator[...]", or leave it out)',
+    "__len__": "",
+}
+# what Pyright says about a __contains__ of a data type that doesn't return a bool (which it gets from _coconut.data_own.contains)
+own_contains_regex = re.compile(r'^(Method "__contains__" overrides class ")contains"')
+# how type checkers show the fields of a data type with its own __iter__ or __getitem__, which are just a tuple in the Coconut code
+data_fields_of_regex = re.compile(r'"(?:_coconut\.)?data_fields_of\[([^"]*)\]"')
 union_method_message = 'Definition of "{method}" in union "{union}" is incompatible with definition in base class "{base}"'
-union_tuple_method_message = 'Definition of "{method}" in union "{union}" is incompatible with the one that its data variants get from "tuple"' + tuple_method_hint
+union_tuple_method_message = 'Definition of "{method}" in union "{union}" is incompatible with the one that its data variants get from "tuple"{hint}'
 union_method_copy_regex = re.compile(r'Definition of "\w+" in union "\w+" is incompatible with ')
 
 # what type checkers say about something that can be iterated over, but isn't an iterator, being given a type of Iterator[T] (or
@@ -602,7 +612,8 @@ def add_tuple_method_hint(message):
     for regex in tuple_method_regexes:
         match = regex.match(message)
         if match:
-            return message[:match.end()] + tuple_method_hint + message[match.end():]
+            method = match.group("method") or match.group("returning_method")
+            return message[:match.end()] + tuple_method_hints.get(method, tuple_method_hint) + message[match.end():]
     return message
 
 
@@ -611,7 +622,9 @@ def rewrite_union_method_message(message):
 
     def rewrite(match):
         is_tuple_base = match.group("base") in tuple_base_names
-        return (union_tuple_method_message if is_tuple_base else union_method_message).format(**match.groupdict())
+        return (union_tuple_method_message if is_tuple_base else union_method_message).format(
+            hint=tuple_method_hints.get(match.group("method"), tuple_method_hint), **match.groupdict()
+        )
 
     return union_method_regex.sub(rewrite, message)
 
@@ -669,6 +682,8 @@ def clean_message(message):
     replaces them all, since they only explain the internals. Anything that isn't recognized is left as-is."""
     message = add_union_attr_hint(message)
     message = rewrite_union_method_message(message)
+    message = own_contains_regex.sub(r'\1tuple"', message)
+    message = data_fields_of_regex.sub(r'"\1"', message)
     message = add_tuple_method_hint(message)
     message = add_iterator_hint(message)
     message = add_no_match_args_hint(message)

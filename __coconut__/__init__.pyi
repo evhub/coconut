@@ -133,7 +133,7 @@ from typing_extensions import Self as _Self
 from typing_extensions import deprecated as _deprecated
 from typing_extensions import TypeGuard as _TypeGuard
 from typing_extensions import TypeIs as _TypeIs
-from typing_extensions import TypeVarTuple as _TypeVarTuple, Unpack as _Unpack
+from typing_extensions import TypeVar as _TypeVar, TypeVarTuple as _TypeVarTuple, Unpack as _Unpack
 
 import _coconut as __coconut  # we mock _coconut as a package since mypy doesn't handle namespace classes very well
 _coconut = __coconut
@@ -2606,7 +2606,7 @@ def derive_data_methods(cls: _T) -> _T:
     """Class decorator for data types that derives the comparison and sequence methods that a data type doesn't define
     from the ones that it does (comparisons as functools.total_ordering does, and __iter__ from __getitem__ and __len__).
 
-    Type checkers don't see the derived methods, but see data types as the tuples of their fields, which have all of them."""
+    Type checkers don't see the derived methods, but see tuple's, in a tuple of what the data type's own sequence methods give."""
     ...
 
 
@@ -2992,7 +2992,21 @@ def _coconut_match_fields(
     dubstar: bool = ...,
     data: bool = ...,
 ) -> _t.Tuple[_t.Any, ...]: ...
-# (a data type is the tuple of its fields)
+# (a data type is the tuple of its fields, but type checkers see one with its own sequence methods as a tuple of what those give,
+#  and _T_fields_tuple is as in data_fields_tuple)
+_T_fields_tuple = _TypeVar("_T_fields_tuple", default=_t.Any)
+@_t.overload
+def _coconut_match_data_fields(
+    item: __coconut.data_fields_of[_T_fields_tuple],
+    cls: _t.Any,
+    cls_name: _t.Text,
+    num_pos: int,
+    names: _t.Tuple[_t.Text, ...] = ...,
+    star: bool = ...,
+    dubstar: bool = ...,
+    data: bool = ...,
+) -> _T_fields_tuple: ...
+@_t.overload
 def _coconut_match_data_fields(
     item: _T,
     cls: _t.Any,

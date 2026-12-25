@@ -75,6 +75,7 @@ from coconut.compiler.exhaustiveness import (
     combine_names,
     dotted_name_regex,
     fields_func,
+    fields_tuple_func,
     implied_checks,
     is_literal,
     pattern_coverage,
@@ -2027,7 +2028,7 @@ class ConditionMaker(object):
             elif "var" in match and match[0] == wildcard:
                 pass
             elif fields is None and item != any_item and not ("class" in tokens and is_data_type):
-                field_item = fields_func + "(" + cls_name + ")(" + item + ")[" + str(i) + "]"
+                field_item = fields_tuple_func + "(" + fields_func + "(" + cls_name + ")(" + item + "))[" + str(i) + "]"
                 self.match_part(match, field_item)
             else:
                 self.exact = False

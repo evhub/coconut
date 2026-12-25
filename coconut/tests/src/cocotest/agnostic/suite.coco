@@ -1514,7 +1514,7 @@ def suite_test_part_4() -> bool:
     sp = Span(3, 6)
     assert list(sp) == [3, 4, 5] and len(sp) == 3 and sp[0] == 3 and sp[-1] == 5 and list(reversed(sp)) == [5, 4, 3] and bool(sp) and not Span(3, 3)
     assert 4 in sp and 6 not in sp and sp.count(4) == 1 and sp.index(5) == 2 and sp$[1] == 4 and list(sp$[1:]) == [4, 5] and list(sp$[::-1]) == [5, 4, 3]
-    a, b, c = sp  # pyright: ignore[reportAssignmentType]  # (type checkers don't see the derived __iter__, so they unpack the tuple of its two fields)
+    a, b, c = sp
     assert (a, b, c) == (3, 4, 5) and sp matches [3, 4, 5] and sp matches (3, *_) and tuple(sp) == (3, 4, 5)
     assert sp.lo == 3 and sp.hi == 6 and sp == Span(3, 6) and sp != Span(3, 7) and sp._asdict() == {"lo": 3, "hi": 6} and sp._replace(hi=4) == Span(3, 4)
     assert pickle_round_trip(sp) == sp and copy.copy(sp) == sp and copy.deepcopy(sp) == sp and sp |> fmap$(.+1) == Span(4, 7) and sp |> (.hi = 5) == Span(3, 5)

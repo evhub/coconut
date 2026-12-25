@@ -62,6 +62,7 @@ from coconut.compiler.grammar import split_args_list
 from coconut.compiler.scoping import Renamer
 from coconut.compiler.exhaustiveness import (
     Unanalyzable,
+    fields_tuple_func,
     is_any,
     pattern_coverage,
 )
@@ -3158,12 +3159,12 @@ if not TYPE_CHECKING and {assign_to} is _coconut_sentinel:
             item = narrowed_item
 
         # a data type is the tuple of its fields, but it can define its own __getitem__ and __len__, so its fields get read
-        #  from a plain tuple of them, which tuple's own __getitem__ gives, rather than from it (type checkers, which see
-        #  data types as the tuples of their fields anyway, see it as indexed directly, so that they see each field's type),
+        #  from a plain tuple of them, which tuple's own __getitem__ gives, rather than from it (type checkers, which see most
+        #  data types as the tuples of their fields, see any others as giving those here, so that they see each field's type),
         #  but this can match an object that isn't a tuple, whose fields are what it is as a sequence
         fields = self.get_temp_var()
         self.item_locations[fields] = self.locate(item).get_items(0, self)
-        type_checking_lines.append(fields + " = " + item)
+        type_checking_lines.append(fields + " = " + (item if self.comp.is_field_tuple.get(cls_name) else fields_tuple_func + "(" + item + ")"))
         runtime_lines.append(fields + " = _coconut_tuple_getitem(" + item + ", _coconut_all_fields) if _coconut.isinstance(" + item + ", _coconut.tuple) else " + item)
         fields_len = "_coconut.len(" + fields + ")"
         self.add_type_checking_def(type_checking_lines, runtime_lines)
