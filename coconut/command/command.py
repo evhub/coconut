@@ -865,7 +865,7 @@ class Command(object):
         if dest is not True and not is_private_dir(dest, other_owners=(0, os.stat(os.path.dirname(dest)).st_uid)):
             return False
         for path in self.coconut_files_in(source):
-            destdir = True if dest is True else os.path.join(dest, os.path.relpath(os.path.dirname(path), source_dir))
+            destdir = True if dest is True else self.get_writedir(dest, os.path.dirname(path), source_dir)
             package_level = self.get_package_level(path, source_dir=source_dir) if package else -1
             code, destpath = self.read_source(path), self.get_destpath(path, destdir)
             if not self.has_hash_of(destpath, code, package_level) and self.get_recorded_err(destpath, code, package_level) is None:
@@ -875,7 +875,8 @@ class Command(object):
     def compile_path(self, source, dest=True, package=True, **kwargs):
         """Compile a path and return paths to compiled files."""
         if not isinstance(dest, bool):
-            dest = fixpath(dest)
+            # (what ends with a separator is a directory; see get_destpath)
+            dest = os.path.join(fixpath(dest), "") if dest.endswith(("/", os.sep)) else fixpath(dest)
         if os.path.isfile(source):
             destpath = self.compile_file(source, dest, package, **kwargs)
             return [destpath] if destpath is not None else []
@@ -896,7 +897,7 @@ class Command(object):
             if isinstance(write, bool):
                 writedir = write
             else:
-                writedir = os.path.join(write, os.path.relpath(dirpath, directory))
+                writedir = self.get_writedir(write, dirpath, directory)
             for filename in filenames:
                 if os.path.splitext(filename)[1] in code_exts:
                     to_compile.append((os.path.join(dirpath, filename), writedir))
@@ -1036,6 +1037,12 @@ class Command(object):
                 sys.stdout.flush()
 
     @staticmethod
+    def get_writedir(dest, dirpath, source_dir):
+        """Get the directory to compile the files in dirpath to when compiling source_dir to dest."""
+        # (with a separator at the end so that get_destpath knows that it's a directory even if there's a '.' in its name)
+        return os.path.join(dest, os.path.relpath(dirpath, source_dir), "")
+
+    @staticmethod
     def get_destpath(filepath, write):
         """Get the path to compile the given file to for the given destination (a file, a directory, True for in-place, or False for none)."""
         set_ext = False
@@ -1044,7 +1051,7 @@ class Command(object):
         elif write is True:
             destpath = filepath
             set_ext = True
-        elif os.path.splitext(write)[1]:
+        elif os.path.splitext(write)[1] and not os.path.isdir(write):
             # write is a file; it is the destination filepath
             destpath = write
         else:
@@ -2589,8 +2596,7 @@ class Command(object):
                         writedir = dest
                     else:
                         # correct the compilation path based on the relative position of path to src
-                        dirpath = os.path.dirname(path)
-                        writedir = os.path.join(dest, os.path.relpath(dirpath, src))
+                        writedir = self.get_writedir(dest, os.path.dirname(path), src)
 
                     # (undoing a mistake can make a file the same as when it was last compiled, so say that its error is gone)
                     show_unchanged = path in failed

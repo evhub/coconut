@@ -5676,7 +5676,9 @@ print("<success>")
             assert "traceback_test.py" not in os.listdir(temp_dir)
             # tracebacks from compiled files show the Coconut source too, even when compiled into another directory,
             #  in any program that imports coconut.api
-            dest_dir = os.path.join(temp_dir, "dest")
+            #  (which can have a '.' in its name, as long as it exists or ends in a slash)
+            dest_dir = os.path.join(temp_dir, "dest-1.0")
+            call_coconut([temp_file, dest_dir + "/", "--force"])
             call_coconut([temp_file, dest_dir, "--force"])
             dest_file = os.path.join(dest_dir, "traceback_test.py")
             with univ_open(dest_file, "r") as opened:
@@ -8319,11 +8321,13 @@ assert not imported, imported
             watch_dir = tempfile.mkdtemp()
             src_dir = os.path.join(watch_dir, "src")
             dest_dir = os.path.join(watch_dir, "dest")
+            # (a directory with a '.' in its name isn't a file)
+            sub_name = "sub-1.0"
             main_coco = os.path.join(src_dir, "watched.coco")
             main_py = os.path.join(dest_dir, "watched.py")
-            sub_py = os.path.join(dest_dir, "sub", "watched_sub.py")
-            new_coco = os.path.join(src_dir, "sub", "watched_new.coco")
-            new_py = os.path.join(dest_dir, "sub", "watched_new.py")
+            sub_py = os.path.join(dest_dir, sub_name, "watched_sub.py")
+            new_coco = os.path.join(src_dir, sub_name, "watched_new.coco")
+            new_py = os.path.join(dest_dir, sub_name, "watched_new.py")
 
             def write(path, version):
                 with univ_open(path, "w") as opened:
@@ -8336,9 +8340,9 @@ assert not imported, imported
                     return version in opened.read()
 
             try:
-                os.makedirs(os.path.join(src_dir, "sub"))
+                os.makedirs(os.path.join(src_dir, sub_name))
                 write(main_coco, "first")
-                write(os.path.join(src_dir, "sub", "watched_sub.coco"), "sub")
+                write(os.path.join(src_dir, sub_name, "watched_sub.coco"), "sub")
                 with running_watch([src_dir, dest_dir], os.path.join(watch_dir, "watch.log")) as watch:
                     assert compiled(main_py, "first") and compiled(sub_py, "sub"), watch.read_log()
 
