@@ -2328,6 +2328,12 @@ def test_other_language_errors() -> bool:
         ("let Some(x) = y", "variables don't need declaring, so, to match a pattern, leave off the 'let' (to define a function, use 'def' instead) (line 1)", None),
         ("x = let y = 1 in y", "use 'where:' instead of 'let ... in ...' (as in 'x = y + 1 where:', followed by an indented block with 'y = 1') (line 1)", None),
         ("data Point(x, y)(Base)", "a data type's base classes go after 'from' (as in 'data Point(...) from Base') (line 1)", None),
+        ("data P(x, y) from Base, flag=True:\n    z = 1", "a data type can't have keyword arguments (instead, use them for a class that it inherits from, as in 'class Parent(Base, flag=...)') (line 1)", None),
+        ("union U from Base, metaclass=Meta:\n    data A", "a union can't have keyword arguments", None),
+        ("match xs:\n    case {1, 2, *rest}:\n        pass", "a set pattern can't bind the rest of the items (use '*_' to allow other items without binding them) (line 2)", None),
+        ("case def f:\n    case({1, **rest}) = 1", "a set pattern can't bind the rest of the items", None),
+        ("for match P(a, b) in xs:\n    print(a)", "'match' goes before 'for', as in 'match for (a, b) in xs' (line 1)", None),
+        ("ys = [a for match P(a, b) in xs]", "'match' goes before 'for'", None),
         ("data Point(x, y) < Base", "a data type's base classes go after 'from' (as in 'data Point(...) from Base') (line 1)", ("<", "from")),
         ("class A extends B:\n    pass", "a class's base classes go in parentheses after its name (as in 'class A(B)') (line 1)", None),
         ("class A implements B, C:\n    pass", "a class's base classes go in parentheses after its name (as in 'class A(B)') (line 1)", None),
@@ -7530,6 +7536,9 @@ def f[T](x):
         parse("class A:\n    def f(me):\n        this.x = 1\n    @staticmethod\n    def g() = this\nif True:\n    pass\nend\n")
     assert len(collected) == 3, collected
     assert "found undefined name 'this' (to refer to the object that a method is called on, use its first parameter, 'me')" in collected[0].bare_message, collected
+    with collect_warnings() as match_warnings:
+        parse("xs = []\nfor match (a, b) in xs: print(a, b)")
+    assert len(match_warnings) == 1 and "found undefined name 'match' ('match' goes before 'for', as in 'match for (a, b) in xs')" in match_warnings[0].bare_message, match_warnings
     assert "found undefined name 'end' (blocks end where their indentation does, so they don't need an 'end')" in collected[2].bare_message, collected
     assert [w.suggestion for w in collected] == [("this", "me"), None, None], collected
     with collect_warnings() as collected:

@@ -262,6 +262,7 @@ from coconut.compiler.grammar import (
 from coconut.compiler.parse_errors import (
     char_message,
     diagnose_parse_error,
+    match_after_for_message,
     matches_section_re,
     lambda_blocks,
     unclosed_bracket,
@@ -21854,6 +21855,9 @@ else:
         # 'recursive' as a decorator, rather than the keyword that goes before 'def'
         if name == "recursive" and original[:loc].rstrip(" \t").endswith("@"):
             message = "found undefined name 'recursive' ('recursive' isn't a decorator, but a keyword that goes before 'def', as in 'recursive def f(...)')"
+        # a pattern-matching for loop, as in 'for match (a, b) in xs:', which looks like a pattern with a class named 'match'
+        if name == "match" and re.search(r"\bfor[ \t]*\Z", original[line_bounds(original, loc)[0]:loc]):
+            message = "found undefined name 'match' (" + match_after_for_message + ")"
         # a list pattern in destructuring assignment, as in 'match [a, b] = xs', where ':match' always means the keyword
         match_pattern_end = self.match_list_pattern_end(original, loc, name)
         if match_pattern_end is not None:

@@ -4883,6 +4883,9 @@ def foreign_expression_message(original, endpoint):
     return None
 
 
+match_after_for_message = "'match' goes before 'for', as in 'match for (a, b) in xs'"
+
+
 def diagnose_parse_error_message(original, endpoint, get_ln):
     """Get (message, whether the message is about the line as a whole) or (message, that, suggestion)
     for diagnose_parse_error, or None (where, instead of whether the message is about the line as a whole,
@@ -5754,6 +5757,8 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
     if for_match and not re.match(r"in\b", stripped_after) and re.match(r"[\w(\[{" + strwrapper + "]", stripped_after, re.U) and not re.match(r"(?:" + "|".join(hard_keywords) + r")\b", stripped_after):
         if re.match(r"of[ \t]", stripped_after):
             return ("use 'in' instead of 'of' in a 'for' loop ('for " + for_match.group(1) + " in ...')", len(stripped_before), ("of", "in"))
+        if for_match.group(1) == "match":
+            return (match_after_for_message, for_match.start(1))
         return ("expected 'in' after 'for " + for_match.group(1) + "'", len(stripped_before))
 
     # an assignment expression without a name, as in '( := 1)'
@@ -6523,6 +6528,27 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
         for rest_match in re.finditer(r"\{[^{}]*?(\*\*[^\W\d]\w*)[ \t\x0c]*,[ \t\x0c]*[^\s}]", pattern_line, re.U):
             if in_pattern(original, pattern_line_start + rest_match.start()):
                 return ("'" + rest_match.group(1) + "' has to come last in a mapping pattern", pattern_line_start + rest_match.start(1))
+
+    # a set pattern that binds the rest of the items, as in 'case {1, *rest}:'
+    for pattern_line_start, pattern_line in pattern_lines:
+        pattern_line = original[pattern_line_start:line_bounds(original, pattern_line_start)[1]]
+        for rest_match in re.finditer(r"\{(?:[^{}:]*,|(?=[ \t]*\*(?!\*)))[ \t]*\*{1,2}([^\W\d]\w*)[ \t]*\}", pattern_line, re.U):
+            if rest_match.group(1) != "_" and pattern_line_start + rest_match.start() <= endpoint and in_pattern(original, pattern_line_start + rest_match.start()):
+                return (
+                    "a set pattern can't bind the rest of the items (use '*_' to allow other items without binding them)",
+                    pattern_line_start + rest_match.start(1),
+                )
+
+    # a data type or union with keyword arguments, as in 'data D(x) from Base, flag=True'
+    kwd = block_keyword_of(full_line)
+    if kwd in ("data", "match") or re.match(r"[ \t]*union\b", strip_line(full_line)):
+        kwarg_match = re.search(r"\b(data|union)\b.*\bfrom\b[^:]*,[ \t]*([^\W\d]\w*)[ \t]*=(?!=)", top_level_text(full_line), re.U)
+        if kwarg_match:
+            return (
+                ("a data type" if kwarg_match.group(1) == "data" else "a union")
+                + " can't have keyword arguments (instead, use them for a class that it inherits from, as in 'class Parent(Base, " + kwarg_match.group(2) + "=...)')",
+                line_start + kwarg_match.start(2),
+            )
 
     # missing operands
     if no_operand_re.match(after):
