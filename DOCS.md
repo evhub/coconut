@@ -312,7 +312,9 @@ dest                destination directory for compiled files (defaults to
 --profile             collect and print timing info (only available in coconut-develop)
 ```
 
-In the interpreter, as in Python's, `_` is the value of the last expression you entered, and Tab completes the name before the cursor: a variable you've defined, a built-in, a keyword, or an attribute, as in `xs.app` for `xs.append`. Attributes are only completed when finding them doesn't run any of your code, so not for what a function call or a property returns, or for a [lazy import](#lazy-import) that hasn't been used yet. At the start of a line in an indented block, Tab indents instead.
+In the interpreter, `await`, `async for`, and `async with` can be used outside of a function, as in a notebook or with `python -m asyncio` (on Python 3.8 and above, with a `--target` that has them, such as `--target sys`). Everything you enter shares one event loop, which runs only while something you've entered is being awaited, so functions like `asyncio.run` still work, but `asyncio.create_task` has to be called from an `async` function.
+
+As in Python's interpreter, `_` is the value of the last expression you entered, and Tab completes the name before the cursor: a variable you've defined, a built-in, a keyword, or an attribute, as in `xs.app` for `xs.append`. Attributes are only completed when finding them doesn't run any of your code, so not for what a function call or a property returns, or for a [lazy import](#lazy-import) that hasn't been used yet. At the start of a line in an indented block, Tab indents instead.
 
 What you enter gets the same warnings as it would in a file (and errors, with `--strict`), taking into account what you've entered before, except for the ones about names that aren't used yet or that you haven't defined yet (since using an undefined name raises a `NameError` anyway) and about redefining things. The same goes for [Jupyter notebooks](#ipythonjupyter-support).
 
@@ -3696,6 +3698,8 @@ async (<args>) -> <ret>
 ```
 where `typing` is Python's [`typing` module](https://docs.python.org/3/library/typing.html). For more information on the Callable syntax, see [PEP 677](https://peps.python.org/pep-0677), which Coconut fully supports.
 
+`async A -> B` is the type of anything that can be called to get something to await, including functions that return e.g. a `Future`, so it's the type to use for a function that only awaits what it gets. `asyncio.run`, `asyncio.create_task`, and `TaskGroup.create_task` need a coroutine, which is what calling an `async def` function gives, so to pass what a function returns to one of those, use `A -> Coroutine[Any, Any, B]` (with `Coroutine` from `collections.abc`) instead.
+
 `A$[]` is also the type to give what's lazy but isn't an iterator, such as a [lazy list](#lazy-lists), a [chain](#iterator-chaining), an [iterator slice](#iterator-slicing), or what most of Coconut's [built-ins for working with iterators](#built-ins-for-working-with-iterators) give. Everything that takes an iterable takes these, but `next` needs an `iter` around them, so type checkers don't accept `Iterator[A]` as their type.
 
 `(;)` is the type of an empty tuple, as in `def f(x: str) -> (;)`, `int | (;)`, `dict[str, (;)]`, or `() -> (;)`, a function that takes no arguments and returns an empty tuple (while `(;) -> int` and `((;)) -> int` take an empty tuple as their one argument). As in Python, `()` in a type annotation is just the value `()`, which isn't a type, so Coconut warns about it (or raises an error with [`--strict`](#strict-mode)) if it's part of a type in Coconut's syntax, as in `()?` or `() -> ()`, if it's in a `|`, or if it's an annotation in a function signature that also has type annotations. Add a `# NOQA` comment to dismiss the warning.
@@ -5762,7 +5766,7 @@ async def fmap_over_async_iters(func, async_iter):
     async for item in async_iter:
         yield func(item)
 ```
-which allows mapping a synchronous function over an asynchronous iterable. To map an asynchronous function over a synchronous iterable, see [`async_map`](#async_map).
+which allows mapping a synchronous function over an asynchronous iterable, except that closing what `fmap` returns with `aclose` also closes `async_iter`, if it has an `aclose`, so `aclosing(fmap(func, async_gen()))` cleans up `async_gen` right away (see [`async with for`](#async-with-for)). To map an asynchronous function over an asynchronous iterable, use an asynchronous generator expression, as in `(await async_func(item) async for item in async_iter)`. To map one over a synchronous iterable, see [`async_map`](#async_map).
 
 Some objects from external libraries are also given special support:
 * For [`numpy`](#numpy-integration) objects, `fmap` will use [`np.vectorize`](https://numpy.org/doc/stable/reference/generated/numpy.vectorize.html) to produce the result.
@@ -5821,6 +5825,16 @@ def safe_call(f, /, *args, **kwargs):
 ```
 
 To define a function that always returns an `Expected` rather than raising any `Exception`s, simply decorate it with `@safe_call$`.
+
+Calling an `async` function only creates a coroutine, so `safe_call(async_func, x)` is an `Expected` with that coroutine in it, and doesn't catch what's raised when it's awaited. To do that, use a function like
+```coconut
+async def async_safe_call(f, /, *args, **kwargs):
+    try:
+        return Expected(await f(*args, **kwargs))
+    except Exception as err:
+        return Expected(error=err)
+```
+as in `await async_safe_call(async_func, x)`. (Since `asyncio.CancelledError` isn't an `Exception` on Python 3.8 and above, that lets it be cancelled.)
 
 ##### Example
 
@@ -7046,6 +7060,8 @@ for item in balance_data:
 
 `async_map` maps _async\_func_ over _iters_ asynchronously using [`anyio`](https://anyio.readthedocs.io/en/stable/), which must be installed for `async_map` to work. _strict_ functions as in [`map`/`zip`](#enhanced-built-ins), enforcing that all the _iters_ must have the same length.
 
+The _iters_ are gone through before any calls to _async\_func_ are made. The calls then all run at the same time, so to limit how many do, have _async\_func_ wait for a semaphore that all of the calls share. If a call raises an exception, the others are cancelled, and `async_map` raises an [`ExceptionGroup`](https://docs.python.org/3/library/exceptions.html#ExceptionGroup) with the exceptions of all of the calls that raised one, as `asyncio.TaskGroup` does, so use `except*` to handle them (or have _async\_func_ return an [`Expected`](#expected), to get every call's result or error).
+
 Equivalent to:
 ```coconut
 async def async_map[T, U](
@@ -7055,13 +7071,12 @@ async def async_map[T, U](
 ) -> U[]:
     """Map async_func over iters asynchronously using anyio."""
     import anyio
-    results = []
+    all_args = list(zip(*iters, strict=strict))
+    results = [None] * len(all_args)
     async def store_func_in_of(i, args):
-        got = await async_func(*args)
-        results.extend([None] * (1 + i - len(results)))
-        results[i] = got
+        results[i] = await async_func(*args)
     async with anyio.create_task_group() as nursery:
-        for i, args in enumerate(zip(*iters, strict=strict)):
+        for i, args in enumerate(all_args):
             nursery.start_soon(store_func_in_of, i, args)
     return results
 ```

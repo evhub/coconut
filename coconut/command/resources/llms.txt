@@ -555,7 +555,7 @@ def final clamp(x) = min(x, MAX_SIZE)        # final works on the names of defs,
 #  or a property's @<name>.setter/.getter/.deleter; defining it again in any other way is an error
 ```
 
-Parentheses can continue any statement across lines (e.g. `with (open(a) as f, open(b) as g):`), which is what to use instead of backslash continuation (an error under `--strict`). A failing `assert a == b` with no message of its own reports the values of both sides.
+Parentheses can continue any statement across lines (e.g. `with (open(a) as f, open(b) as g):`), which is what to use instead of backslash continuation (an error under `--strict`). A failing `assert a == b` with no message of its own reports the values of both sides if they're names, attributes, or items (`xs[0]`), but not calls or displays, so give those a name first.
 
 Some syntax is there for you to recognize in existing code rather than to reach for:
 - `def Cls.method(self) = ...` (dotted function definition) defines a method outside of its class; define methods in the class body instead.
@@ -585,11 +585,20 @@ async def numbers():
 @asynccontextmanager
 async def open_numbers():
     yield numbers()
+async def attempt[T](action: async () -> T) -> Expected[T]:   # errors as values (safe_call doesn't await what it calls)
+    try:
+        return Expected(await action())
+    except ValueError as err:
+        return Expected(error=err)
 
 async def main() =
     async with for n in open_numbers():               # short for async with ... as ns: async for n in ns:
         assert n < 3
     doubled = [await fetch(n) async for n in numbers()]
+    odd = (await fetch(n) + 1 async for n in numbers() if n > 0)   # an async generator, to map and filter one lazily
+    assert [n async for n in odd |> fmap$(str)] == ["3", "5"]      # fmap maps an ordinary function over one
+    double_and_store = async def (n) => n |> fetch |> await |> store |> await   # an async lambda is an async statement lambda
+    assert (await attempt(double_and_store$(2))).unwrap() == "stored 4"
     doubled, await fetch_plus_one(4), 4 |> fetch_and_store |> await   # x |> await awaits x
 assert asyncio.run(main()) == ([0, 2, 4], 9, "stored 8")
 
@@ -598,7 +607,7 @@ recursive async def sum_messages(inbox, total=0):     # becomes a loop, as non-a
     return total if message is None else await sum_messages(inbox, total + message)
 ```
 
-`async def` needs a specific `--target` (any at all, e.g. `--target sys`). `async_map(async_func, xs)` awaits `async_func` on every item concurrently and returns a list of the results (it uses `anyio`, which must be installed). `async` combines with the other kinds of function definition (`async match def`, `async case def`, `async yield def`, `async copyclosure def`, `async recursive def`), and pattern matching works in `async for` loops and comprehensions too.
+`async def` needs a specific `--target` (any at all, e.g. `--target sys`). `async_map(async_func, xs)` awaits `async_func` on every item concurrently and returns a list of the results (it uses `anyio`, which must be installed; if any calls raise, it cancels the others and raises an `ExceptionGroup`, so use `except*`). `await` isn't a function, so it can be piped into (`x |> await`), but not composed (use `and_then`) or passed to `map` (use a comprehension or `async_map`), and it can't be used in ordinary lambdas, lazy lists, `::` chains, or `matches` patterns. `async A -> B` is the type of a function whose result can be awaited; `asyncio.run` and `create_task` need a coroutine, so for those, write `A -> Coroutine[Any, Any, B]`. To make sure that a generator is closed if you don't use all of it, loop with `async with for x in aclosing(gen())` (`aclosing(fmap(f, gen()))` closes `gen()` too). `async` combines with the other kinds of function definition (`async match def`, `async case def`, `async yield def`, `async copyclosure def`, `async recursive def`), and pattern matching works in `async for` loops and comprehensions too.
 
 ## Common pitfalls
 
