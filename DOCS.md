@@ -404,6 +404,8 @@ require("dap").configurations.coconut = {{
 }}
 ```
 
+In JupyterLab, notebooks that use the Coconut kernel can be debugged with [JupyterLab's own debugger](#kernel).
+
 Files compiled with `--no-line-numbers` or `--minify` can only be debugged by the lines of the compiled Python.
 
 #### Profiling
@@ -837,6 +839,11 @@ If Coconut is used as a kernel, all code in the console or notebook will be sent
 Simply installing Coconut should add a `Coconut` kernel to your Jupyter/IPython notebooks. If you are having issues accessing the Coconut kernel, however, the special command `coconut --jupyter install` will re-install the `Coconut` kernel to ensure it is using the current Python as well as add the additional kernels `Coconut (Default Python)`, `Coconut (Default Python 2)`, and `Coconut (Default Python 3)` which will use, respectively, the Python accessible as `python`, `python2`, and `python3` (these kernels are accessible in the console as `coconut_py`, `coconut_py2`, and `coconut_py3`). Coconut also supports `coconut --jupyter install --user` for user installation. Furthermore, the Coconut kernel fully supports [`nb_conda_kernels`](https://github.com/Anaconda-Platform/nb_conda_kernels) to enable accessing the Coconut kernel in one Conda environment from another Conda environment.
 
 The Coconut kernel will always compile using the parameters: `--target sys --line-numbers`, so [annotations are evaluated lazily](#enhanced-type-annotation), as they are in compiled code. Errors, tracebacks, and `<object>??` show the Coconut code in your cells, and in any Coconut files that they import, rather than the Python that it was compiled to (for imported files, tracebacks and `<object>??` also do that in Python notebooks that use [`%load_ext coconut`](#extension)). `%run` can also run Coconut files, and `%autoreload` also reloads the Coconut files that you import when they change.
+
+[JupyterLab's debugger](https://jupyterlab.readthedocs.io/en/stable/user/debugger.html) works in notebooks that use the Coconut kernel. Once it's been turned on, with the bug icon at the top of the notebook, breakpoints in cells, stepping, the call stack, and the variables all go by your Coconut code, as when [debugging](#debugging) a Coconut file, and conditions of breakpoints and expressions to evaluate can be written in Coconut. The same goes for any Coconut files that you import after turning the debugger on. For ones that were already imported, it shows the compiled Python, so to debug those, restart the kernel first. Keep in mind that:
+- It needs CPython 3.8 or later and `ipykernel` 6 or later (which comes with [`debugpy`](https://github.com/microsoft/debugpy)). If the bug icon is missing, the kernel was probably installed by an older version of Coconut, which `coconut --jupyter install` fixes.
+- Breakpoints don't work in `%%coconut` cells in Python notebooks.
+- VS Code only offers to debug the cells of Python notebooks, so it can't debug Coconut ones.
 
 Coconut also provides the following commands:
 

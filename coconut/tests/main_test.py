@@ -47,7 +47,16 @@ except ImportError:
 else:
     coverage_ctracer_installed = True
 
-from coconut.util import noop_ctx, get_target_info, univ_open, get_kernel_argv, update_old_kernel_file, get_ai_docs, ver_str_to_tuple
+from coconut.util import (
+    noop_ctx,
+    get_target_info,
+    univ_open,
+    get_kernel_argv,
+    get_kernel_dict,
+    update_old_kernel_file,
+    get_ai_docs,
+    ver_str_to_tuple,
+)
 from coconut.terminal import (
     logger,
     LoggingStringIO,
@@ -5065,6 +5074,122 @@ def list_kernel_names():
         stdout, stderr = stderr, ""
     assert not retcode and not stderr, stderr
     return stdout
+
+
+@contextmanager
+def using_kernel(kernel_dict, temp_dir, cwd):
+    """Get a client for a Jupyter kernel that's started as Jupyter does, from a kernel.json with the given contents, in the given directory."""
+    from jupyter_client.manager import KernelManager
+    from jupyter_client.kernelspec import KernelSpecManager
+    kernel_dir = os.path.join(temp_dir, "kernels", "coconut_launch_test")
+    os.makedirs(kernel_dir)
+    with univ_open(os.path.join(kernel_dir, "kernel.json"), "w") as kernel_file:
+        kernel_file.write(json.dumps(kernel_dict))
+    manager = KernelManager(
+        kernel_name="coconut_launch_test",
+        kernel_spec_manager=KernelSpecManager(kernel_dirs=[os.path.join(temp_dir, "kernels")]),
+    )
+    manager.start_kernel(cwd=cwd)
+    try:
+        client = manager.client()
+        client.start_channels()
+        try:
+            client.wait_for_ready(timeout=120)
+            yield client
+        finally:
+            client.stop_channels()
+    finally:
+        manager.shutdown_kernel(now=True)
+
+
+class KernelDebugger(object):
+    """Uses the debugger of a Jupyter kernel the way that JupyterLab does, given a client for the kernel."""
+    # what debugpy puts variables that aren't usually interesting in
+    variable_groups = {"special variables", "function variables", "class variables", "protected variables", "return values"}
+
+    def __init__(self, client):
+        self.client = client
+        self.num_requests = 0
+        self.cells = {}
+        self.output = ""
+
+    def request(self, command, **arguments):
+        """Send a request to the debugger and get the body of the reply to it."""
+        self.num_requests += 1
+        request = self.client.session.msg("debug_request", {
+            "type": "request",
+            "seq": self.num_requests,
+            "command": command,
+            "arguments": arguments,
+        })
+        self.client.control_channel.send(request)
+        while True:
+            reply = self.client.get_control_msg(timeout=120)
+            if reply["parent_header"].get("msg_id") == request["header"]["msg_id"]:
+                # (not every successful reply says that it is)
+                assert reply["content"] and reply["content"].get("success", True), (command, arguments, reply["content"])
+                return reply["content"].get("body")
+
+    def turn_on(self):
+        """Turn the debugger on."""
+        self.request("initialize", clientID="jupyterlab", adapterID="", pathFormat="path", linesStartAt1=True, columnsStartAt1=True)
+        self.request("attach")
+
+    def set_breakpoints(self, path, lines):
+        """Set all of the breakpoints in the given file."""
+        breakpoints = self.request("setBreakpoints", source={"path": path}, breakpoints=[{"line": line} for line in lines], sourceModified=False)
+        assert all(breakpoint_["verified"] for breakpoint_ in breakpoints["breakpoints"]), breakpoints
+        self.request("configurationDone")
+
+    def run_cell(self, code, breakpoints=()):
+        """Run the given cell with breakpoints on the given lines. Returns the same thing as wait."""
+        if breakpoints:
+            path = self.request("dumpCell", code=code)["sourcePath"]
+            self.cells[os.path.basename(path)] = code
+            self.set_breakpoints(path, breakpoints)
+        self.output = ""
+        self.cell_id = self.client.execute(code)
+        return self.wait()
+
+    def resume(self, command):
+        """Run the given command (e.g. "next"). Returns the same thing as wait."""
+        self.request(command, threadId=self.thread)
+        return self.wait()
+
+    def wait(self):
+        """Wait for the cell to stop, and return its stack as [(function, line of code), ...], or None if it finished instead."""
+        while True:
+            msg = self.client.get_iopub_msg(timeout=120)
+            content = msg["content"]
+            if msg["msg_type"] == "stream":
+                self.output += content["text"]
+            elif msg["msg_type"] == "error":
+                raise AssertionError("\n".join(content["traceback"]))
+            elif msg["msg_type"] == "status" and content["execution_state"] == "idle" and msg["parent_header"].get("msg_id") == self.cell_id:
+                return None
+            elif msg["msg_type"] == "debug_event" and content["event"] == "stopped":
+                break
+        self.thread = content["body"]["threadId"]
+        frames = self.request("stackTrace", threadId=self.thread)["stackFrames"]
+        self.frame = frames[0]["id"]
+        self.path = frames[0]["source"]["path"]
+        return [(frame["name"], self.get_line(frame["source"]["path"], frame["line"])) for frame in frames]
+
+    def get_line(self, path, line):
+        """Get the given line of the given file or cell, without its indentation."""
+        source = self.cells.get(os.path.basename(path))
+        if source is None:
+            source = self.request("source", source={"path": path})["content"]
+        return source.splitlines()[line - 1].strip()
+
+    def get_variables(self):
+        """Get the {name: value} of the local variables where the cell is stopped."""
+        scope = self.request("scopes", frameId=self.frame)["scopes"][0]
+        return self.without_groups(self.request("variables", variablesReference=scope["variablesReference"])["variables"])
+
+    def without_groups(self, variables):
+        """Get the {name: value} of the given variables."""
+        return dict((var["name"], var["value"]) for var in variables if var["name"] not in self.variable_groups)
 
 
 # -----------------------------------------------------------------------------------------------------------------------
@@ -10389,28 +10514,34 @@ print("<vals>" + repr(shell.user_ns["vals"]))
             #  until Coconut has been imported, so that a coconut package there can't be imported instead
             for kernel_dir in icoconut_default_kernel_dirs:
                 with univ_open(os.path.join(kernel_dir, "kernel.json"), "r") as kernel_file:
-                    argv = json.load(kernel_file)["argv"]
-                assert argv == get_kernel_argv(argv[0]), argv
+                    kernel_dict = json.load(kernel_file)
+                assert kernel_dict == get_kernel_dict(kernel_dict["argv"][0], kernel_dict["display_name"]), kernel_dict
+                assert kernel_dict["metadata"]["debugger"] == (not kernel_dir.endswith("py2")), kernel_dict
             temp_dir = tempfile.mkdtemp()
             try:
                 # kernels installed by older versions of Coconut should get updated
                 old_kernel_file = os.path.join(temp_dir, "kernel.json")
-                with univ_open(old_kernel_file, "w") as kernel_file:
-                    kernel_file.write(json.dumps({"argv": ["python3", "-m", "coconut.icoconut", "-f", "{connection_file}"], "display_name": "Old", "language": "coconut"}))
-                assert update_old_kernel_file(old_kernel_file)
-                with univ_open(old_kernel_file, "r") as kernel_file:
-                    updated_kernel = json.load(kernel_file)
-                assert updated_kernel == {"argv": get_kernel_argv("python3"), "display_name": "Old", "language": "coconut"}, updated_kernel
-                assert not update_old_kernel_file(old_kernel_file)
+                for old_kernel, new_metadata in (
+                    ({"argv": ["python3", "-m", "coconut.icoconut", "-f", "{connection_file}"]}, {"debugger": True}),
+                    ({"argv": get_kernel_argv("python3")}, {"debugger": True}),
+                    # (but not anything the user has changed)
+                    ({"argv": get_kernel_argv("python3"), "metadata": {"debugger": False, "other": 1}}, {"debugger": False, "other": 1}),
+                    ({"argv": ["python3", "-m", "ipykernel_launcher", "-f", "{connection_file}"]}, None),
+                ):
+                    old_kernel.update({"display_name": "Old", "language": "coconut"})
+                    with univ_open(old_kernel_file, "w") as kernel_file:
+                        kernel_file.write(json.dumps(old_kernel))
+                    assert update_old_kernel_file(old_kernel_file) == (new_metadata is not None), old_kernel
+                    with univ_open(old_kernel_file, "r") as kernel_file:
+                        updated_kernel = json.load(kernel_file)
+                    if new_metadata is None:
+                        assert updated_kernel == old_kernel, updated_kernel
+                    else:
+                        assert updated_kernel == dict(get_kernel_dict("python3", "Old"), metadata=new_metadata), updated_kernel
+                    assert not update_old_kernel_file(old_kernel_file), updated_kernel
 
                 # start the kernel as Jupyter does, in the directory of a notebook with a coconut package next to it
                 if sys.version_info >= (3, 7) and not WINDOWS:
-                    from jupyter_client.manager import KernelManager
-                    from jupyter_client.kernelspec import KernelSpecManager
-                    kernel_dir = os.path.join(temp_dir, "kernels", "coconut_launch_test")
-                    os.makedirs(kernel_dir)
-                    with univ_open(os.path.join(kernel_dir, "kernel.json"), "w") as kernel_file:
-                        kernel_file.write(json.dumps({"argv": get_kernel_argv(sys.executable), "display_name": "Test", "language": "coconut"}))
                     notebook_dir = os.path.join(temp_dir, "notebook")
                     os.makedirs(os.path.join(notebook_dir, "coconut"))
                     shadow_ran_file = os.path.join(temp_dir, "shadow_ran")
@@ -10418,30 +10549,111 @@ print("<vals>" + repr(shell.user_ns["vals"]))
                         shadow_file.write("open(" + repr(shadow_ran_file) + ", 'w').close()\n")
                     with univ_open(os.path.join(notebook_dir, "notebook_module.py"), "w") as module_file:
                         module_file.write("x = 'notebook module'\n")
-                    manager = KernelManager(
-                        kernel_name="coconut_launch_test",
-                        kernel_spec_manager=KernelSpecManager(kernel_dirs=[os.path.join(temp_dir, "kernels")]),
-                    )
-                    manager.start_kernel(cwd=notebook_dir)
-                    try:
-                        client = manager.client()
-                        client.start_channels()
-                        try:
-                            client.wait_for_ready(timeout=120)
-                            # (cells should still be able to import modules from the notebook's directory)
-                            reply = client.execute_interactive(
-                                "import notebook_module\nassert notebook_module.x |> .upper() == 'NOTEBOOK MODULE'",
-                                timeout=120,
-                                output_hook=lambda msg: None,
-                            )
-                            assert reply["content"]["status"] == "ok", reply["content"]
-                        finally:
-                            client.stop_channels()
-                    finally:
-                        manager.shutdown_kernel(now=True)
+                    with using_kernel(get_kernel_dict(sys.executable, "Test"), temp_dir, cwd=notebook_dir) as client:
+                        # (cells should still be able to import modules from the notebook's directory)
+                        reply = client.execute_interactive(
+                            "import notebook_module\nassert notebook_module.x |> .upper() == 'NOTEBOOK MODULE'",
+                            timeout=120,
+                            output_hook=lambda msg: None,
+                        )
+                        assert reply["content"]["status"] == "ok", reply["content"]
                     assert not os.path.exists(shadow_ran_file)
             finally:
                 shutil.rmtree(temp_dir)
+
+        # (older Pythons only have versions of ipykernel without a debugger)
+        if CPYTHON and sys.version_info >= (3, 8) and not WINDOWS:
+            def test_kernel_debugger(self):
+                # JupyterLab's debugger should work with the Coconut code of cells and of what they import
+                kernel_dict = get_kernel_dict(sys.executable, "Test")
+                assert kernel_dict["metadata"] == {"debugger": True}, kernel_dict
+                helper = """
+def describe(shape):
+    kind = shape.kind |> .upper()
+    text = f"{kind} {shape.w}"
+    return text
+""".lstrip()
+                with using_temp_files({"debug_helper.coco": helper}) as temp_dir:
+                    with using_kernel(kernel_dict, temp_dir, cwd=temp_dir) as client:
+                        debugger = KernelDebugger(client)
+
+                        # only the user's variables should be shown, whether or not the debugger has been turned on
+                        assert debugger.run_cell("xs = [1, 2] |> map$(.+1) |> list\ndef f(0) = 0") is None
+                        variables = debugger.request("inspectVariables")["variables"]
+                        assert debugger.without_groups(variables) == {"xs": "[2, 3]"}, variables
+                        assert debugger.run_cell("del xs, f") is None
+                        debugger.turn_on()
+
+                        definitions = """
+import debug_helper
+
+case def area:
+    case(("circle", r)) = 3 * r ** 2
+    case(("rect", w, h)):
+        # there's no code on this line
+        size = w * h
+        return size
+
+data Shape(kind, w):
+    def scale(self, k):
+        scaled = self.w * k
+        return Shape(self.kind, scaled)
+""".lstrip()
+                        assert debugger.run_cell(definitions, breakpoints=[6, 12]) is None
+                        uses = """
+shape = Shape("rect", 3).scale(2)
+area((shape.kind, shape.w, 4)) |> print
+debug_helper.describe(shape) |> print
+""".lstrip()
+                        in_uses = [("<module>", line) for line in uses.splitlines()]
+                        assert debugger.run_cell(uses, breakpoints=[3]) == [("scale", "scaled = self.w * k"), in_uses[0]]
+                        assert debugger.get_variables() == {"self": "Shape(kind='rect', w=3)", "k": "2"}
+                        assert debugger.resume("next") == [("scale", "return Shape(self.kind, scaled)"), in_uses[0]]
+                        assert debugger.get_variables()["scaled"] == "6"
+
+                        # (as in Python cells, a breakpoint on a comment is put on the line of code before it)
+                        assert debugger.resume("continue") == [("area", 'case(("rect", w, h)):'), in_uses[1]]
+                        assert debugger.resume("next") == [("area", "size = w * h"), in_uses[1]]
+                        variables = debugger.get_variables()
+                        assert variables == {"*args": "(('rect', 6, 4),)", "**kwargs": "{}", "w": "6", "h": "4"}, variables
+                        result = debugger.request("evaluate", expression="[w, h] |> map$(.+1) |> list", frameId=debugger.frame, context="watch")
+                        assert result["result"] == "[7, 5]", result
+
+                        assert debugger.resume("continue") == [in_uses[2]]
+                        variables = debugger.get_variables()
+                        assert set(variables) == {"debug_helper", "shape"}, variables
+
+                        # in a module that was imported
+                        helper_path = os.path.join(os.path.realpath(temp_dir), "debug_helper.coco")
+                        assert debugger.resume("stepIn") == [("describe", "kind = shape.kind |> .upper()"), in_uses[2]]
+                        assert os.path.realpath(debugger.path) == helper_path, debugger.path
+                        assert debugger.request("source", source={"path": debugger.path}) == {"content": helper, "mimeType": "text/x-python"}
+                        module_paths = [os.path.realpath(module["path"]) for module in debugger.request("modules")["modules"]]
+                        assert helper_path in module_paths, module_paths
+                        debugger.set_breakpoints(debugger.path, [4])
+                        assert debugger.resume("continue") == [("describe", "return text"), in_uses[2]]
+                        assert debugger.get_variables()["text"] == "'RECT 6'"
+                        assert debugger.resume("continue") is None
+                        assert debugger.output == "24\nRECT 6\n", debugger.output
+
+                        # each line should be a single step, and stepping past the end of a cell shouldn't stop the next one
+                        steps = "match [x, y] in [[1, 2]]: pass\nmatch [x] + rest = [1, 2, 3]\ntotal = (\n    rest\n    |> sum\n)\nprint(x, rest, total)"
+                        assert debugger.run_cell(steps, breakpoints=[2]) == [("<module>", "match [x] + rest = [1, 2, 3]")]
+                        assert debugger.resume("next") in ([("<module>", line)] for line in ("total = (", "rest"))
+                        while True:
+                            stack = debugger.resume("next")
+                            assert stack is not None, debugger.output
+                            if stack == [("<module>", "print(x, rest, total)")]:
+                                break
+                            assert stack in ([("<module>", line)] for line in ("rest", "|> sum")), stack
+                        assert debugger.resume("next") is None
+                        assert debugger.output == "1 [2, 3] 5\n", debugger.output
+                        assert debugger.run_cell("rest |> print") is None
+                        assert debugger.output == "[2, 3]\n", debugger.output
+
+                        debugger.request("disconnect", restart=False, terminateDebuggee=False)
+                        assert debugger.run_cell(uses) is None
+                        assert debugger.output == "24\nRECT 6\n", debugger.output
 
         if sys.version_info >= (3, 7) and not WINDOWS:
             def test_papermill(self):

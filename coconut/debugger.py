@@ -19,7 +19,10 @@ Usage (from the command line):
 Usage (from Coconut or Python):
     from coconut.debugger import set_trace, post_mortem, pm
 
-Both run compiled Coconut code with code objects that refer to the Coconut source file rather than to the compiled one:
+Usage (from Jupyter):
+    the Coconut kernel uses the functions below to make ipykernel's debugger, which uses debugpy, work with Coconut cells
+
+All of these run compiled Coconut code with code objects that refer to the Coconut source file rather than to the compiled one:
 the syntax tree of the compiled code is given the line numbers of the Coconut source (from the #N (line in Coconut source)
 comments that Coconut adds to compiled code) before Python compiles it. So everything that works with Python code by its
 filename and line numbers (pdb, debugpy, inspect, tracebacks, ...) works with the Coconut source instead. Nothing here
@@ -45,6 +48,7 @@ import dis
 import bisect
 import codeop
 import linecache
+import threading
 import traceback
 import types
 from collections import namedtuple
@@ -264,6 +268,9 @@ def map_expr_line_numbers(expr, ln, get_source_line):
                 to_visit.append((node, node_ln, call_ln))
             if isinstance(node, ast.Call):
                 call_ln = node_ln
+        else:
+            # (such as a pattern, which is a single step)
+            set_line_number(node, ln)
         to_visit += [(child, None, call_ln) for child in reversed(children)]
 
     for child, start_ln in run_later:
@@ -318,11 +325,14 @@ def make_line_numbers_increase(stmts, ln=1):
     return ln
 
 
-def use_source_line_numbers(tree, compiled_code, source_code):
+def use_source_line_numbers(tree, compiled_code, source_code, debugging=False):
     """Give the syntax tree of the given compiled Coconut code, which doesn't have a header, the line numbers of the given Coconut
-    source that it was compiled from (see map_line_numbers)."""
+    source that it was compiled from (see map_line_numbers). If debugging, it's also changed to be better to step through."""
     line_map = join_param_lines(compiled_code, get_compiled_line_map(compiled_code), join_errors=PY2)
-    map_line_numbers(tree, make_source_line_finder(compiled_code.split("\n"), line_map, source_code.split("\n")))
+    get_source_line = make_source_line_finder(compiled_code.split("\n"), line_map, source_code.split("\n"))
+    if debugging:
+        nest_all_cases(tree, get_source_line)
+    map_line_numbers(tree, get_source_line)
     if PY2 and isinstance(tree, ast.Module):
         make_line_numbers_increase(tree.body)
 
@@ -396,6 +406,15 @@ def nest_cases(stmts, get_source_line):
     return new_stmts
 
 
+def nest_all_cases(tree, get_source_line):
+    """Use nest_cases on all of the statements in the given syntax tree."""
+    for node in list(ast.walk(tree)):
+        for field in ("body", "orelse", "finalbody"):
+            stmts = getattr(node, field, None)
+            if isinstance(stmts, list) and len(stmts) > 1:
+                setattr(node, field, nest_cases(stmts, get_source_line))
+
+
 def get_generated_methods(tree, get_source_line):
     """Get (name of the class, name of the method, line number in the source) for each of the methods that Coconut generated for
     data types in the given syntax tree, which are the ones on the line of the data type itself."""
@@ -411,6 +430,34 @@ def get_generated_methods(tree, get_source_line):
                 ):
                     generated_methods.add((node.name, method.name, class_ln))
     return generated_methods
+
+
+def join_stmts_by_line(stmts):
+    """Put each group of the given statements that are on the same line in a single statement, for when each statement is run on its
+    own (as IPython does), which would make each of them a step of its own. The last one is left alone if its value might be shown."""
+    joined_stmts = []
+    for i, stmt in enumerate(stmts):
+        is_shown = i == len(stmts) - 1 and isinstance(stmt, (ast.Expr, ast.Assign, ast.AugAssign, getattr(ast, "AnnAssign", ast.Expr)))
+        # (from __future__ imports have to be at the top level)
+        if is_shown or isinstance(stmt, ast.ImportFrom) and stmt.module == "__future__":
+            joined_stmts.append([stmt])
+            can_join = False
+        elif joined_stmts and can_join and joined_stmts[-1][0].lineno == stmt.lineno:
+            joined_stmts[-1].append(stmt)
+        else:
+            joined_stmts.append([stmt])
+            can_join = True
+    new_stmts = []
+    for group in joined_stmts:
+        if len(group) > 1:
+            # (Python doesn't check a condition that's a constant)
+            joined, = ast.parse(py_str("if 1: pass")).body
+            for node in ast.walk(joined):
+                set_line_number(node, group[0].lineno)
+            joined.body = group
+            group = [joined]
+        new_stmts += group
+    return new_stmts
 
 
 def rename_generated_methods(code, generated_methods, filename):
@@ -524,6 +571,10 @@ def get_source_file(path):
     return source_files[path]
 
 
+# path to a compiled file -> path to the Coconut source file that the code that was run for it refers to instead
+mapped_paths = {}
+
+
 class MappedCode(object):
     """Compiled Coconut code that refers to the lines of its Coconut source.
 
@@ -553,6 +604,7 @@ class MappedCode(object):
         if self.has_line_numbers:
             self.code = self.compile_mapped(tree, compiled_code, line_map)
             self.source_file = source_files[canonical_path(source_path)] = SourceFile(self.code)
+            mapped_paths[to_text(compiled_path)] = self.source_path
         else:
             self.code = self.compile(tree, native_filename(compiled_path))
             self.source_file = None
@@ -571,11 +623,7 @@ class MappedCode(object):
         source_lines = [to_text(line).rstrip("\n") for line in linecache.getlines(self.source_path)]
         get_source_line = make_source_line_finder(compiled_code.split("\n"), line_map, source_lines)
         generated_methods = get_generated_methods(tree, get_source_line)
-        for node in list(ast.walk(tree)):
-            for field in ("body", "orelse", "finalbody"):
-                stmts = getattr(node, field, None)
-                if isinstance(stmts, list) and len(stmts) > 1:
-                    setattr(node, field, nest_cases(stmts, get_source_line))
+        nest_all_cases(tree, get_source_line)
         map_line_numbers(tree, get_source_line)
         if PY2:
             make_line_numbers_increase(tree.body)
@@ -590,6 +638,7 @@ class MappedCode(object):
     def run(self, namespace, run_code=None):
         """Run the code in the given namespace (running all but the header with run_code, if given)."""
         eval(self.header_code, namespace)
+        header_namespaces[self.header_filename] = namespace.copy()
         hide_from_debugpy(sys._getframe())
         (run_code or eval)(self.code, namespace)
 
@@ -724,14 +773,12 @@ def make_mapped_loader(loader, mapped):
 debug_importer = DebugImporter()
 
 
-def use_debug_importer(compiler_args=()):
-    """Run all the modules compiled from Coconut that are imported from now on with code objects that refer to their Coconut
-    source, compiling the ones that haven't been with the given Coconut args."""
-    from coconut.api import auto_compilation
-    auto_compilation(args=compiler_args)
+def use_debug_importer(on=True):
+    """Run all the modules compiled from Coconut that are imported from now on with code objects that refer to their Coconut source."""
     if debug_importer in sys.meta_path:
         sys.meta_path.remove(debug_importer)
-    sys.meta_path.insert(0, debug_importer)
+    if on:
+        sys.meta_path.insert(0, debug_importer)
 
 
 # -----------------------------------------------------------------------------------------------------------------------
@@ -781,10 +828,17 @@ def is_own_code(code):
     return code.co_filename == is_own_code.__code__.co_filename
 
 
+def get_module_name(frame):
+    """Get the name of the module that the given frame is from, or an empty string if it doesn't have one."""
+    module_name = frame.f_globals.get("__name__")
+    # (it could have been set to anything)
+    return to_text(module_name) if isinstance(module_name, (str, bytes)) else ""
+
+
 def is_internal_frame(frame):
     """Get whether the given frame isn't of code that's being debugged: Coconut's header, Coconut itself, the import system, or what
     makes data types and their values."""
-    module_name = to_text(frame.f_globals.get("__name__") or "")
+    module_name = get_module_name(frame)
     return (
         module_name.split(".", 1)[0] in internal_modules
         or module_name.rpartition(".")[-1] == header_module_name
@@ -950,6 +1004,29 @@ def compile_input(source, mode, flags=0):
 def is_internal_name(name):
     """Get whether the given name is one of Coconut's own rather than one that the user could've used."""
     return to_text(name).startswith("_coconut")
+
+
+# {name of a header: the variables that running that header defined, ...}
+header_namespaces = {}
+
+
+def is_header_variable(name, value):
+    """Get whether the given global variable is one that a header defined and that hasn't been given another value since."""
+    return not name.startswith("__") and any(name in header_vars and header_vars[name] is value for header_vars in header_namespaces.values())
+
+
+def get_match_args(frame_locals):
+    """Get the (args, kwargs) that a pattern-matching function, which takes them in _coconut_match_* arguments, was called with, given
+    its local variables, or None if it isn't one."""
+    match_args = frame_locals.get("_coconut_match_args")
+    if match_args is None:
+        return None
+    # (the _coconut_match_first_arg of a function in a class is added to _coconut_match_args by the function itself)
+    if "_coconut_match_first_arg" in frame_locals and "_coconut_FunctionMatchError" not in frame_locals:
+        first_arg = frame_locals["_coconut_match_first_arg"]
+        if type(first_arg).__name__ != "_coconut_Sentinel":
+            match_args = (first_arg,) + tuple(match_args)
+    return match_args, frame_locals.get("_coconut_match_kwargs")
 
 
 def evaluate(source, mode, flags, frame_globals, frame_locals):
@@ -1302,16 +1379,11 @@ class CoconutPdb(pdb.Pdb, object):
                 self.message(to_text(name) + " = " + self.get_repr(frame_locals[name]))
             else:
                 self.message(to_text(name) + " = *** undefined ***")
-        # pattern-matching functions take their arguments in _coconut_match_* arguments
-        match_args = frame_locals.get("_coconut_match_args")
+        match_args = get_match_args(frame_locals)
         if match_args is not None:
-            # (the _coconut_match_first_arg of a function in a class is added to _coconut_match_args by the function itself)
-            if "_coconut_match_first_arg" in frame_locals and "_coconut_FunctionMatchError" not in frame_locals:
-                first_arg = frame_locals["_coconut_match_first_arg"]
-                if type(first_arg).__name__ != "_coconut_Sentinel":
-                    match_args = (first_arg,) + tuple(match_args)
-            self.message("*args = " + self.get_repr(match_args))
-            self.message("**kwargs = " + self.get_repr(frame_locals.get("_coconut_match_kwargs")))
+            args, kwargs = match_args
+            self.message("*args = " + self.get_repr(args))
+            self.message("**kwargs = " + self.get_repr(kwargs))
 
     do_a = do_args
 
@@ -1562,6 +1634,12 @@ def make_debugpy_compile_as_exec(pydevd_compile_as_exec):
     return compile_as_exec
 
 
+def get_file_type_cache_key(frame):
+    """Get the key that debugpy keeps the type of file that the given frame is from under."""
+    from pydevd_file_utils import get_abs_path_real_path_and_base_from_frame
+    return frame.f_code.co_firstlineno, get_abs_path_real_path_and_base_from_frame(frame)[0], frame.f_code
+
+
 def hide_from_debugpy(frame):
     """If debugpy is debugging this process, make it treat the given frame, and what called it, as part of the debugger if they're in
     this file, so that they aren't shown or stepped into."""
@@ -1569,43 +1647,122 @@ def hide_from_debugpy(frame):
     if debugpy_debugger is None:
         return
     try:
-        from pydevd_file_utils import get_abs_path_real_path_and_base_from_frame
         cache_file_type = debugpy_debugger.get_cache_file_type()
         while frame is not None:
             # (not in the outermost one, since debugpy looks for uncaught exceptions there)
             if is_own_code(frame.f_code) and frame.f_code.co_name != "<module>":
-                path = get_abs_path_real_path_and_base_from_frame(frame)[0]
-                cache_file_type[(frame.f_code.co_firstlineno, path, frame.f_code)] = debugpy_debugger.PYDEV_FILE
+                cache_file_type[get_file_type_cache_key(frame)] = debugpy_debugger.PYDEV_FILE
             frame = frame.f_back
     except Exception:
         warn_about_debugpy()
 
 
-def set_up_debugpy():
+def make_debugpy_group_entries(pydevd_group_entries):
+    """Wrap the method that debugpy goes through the variables of a frame with so that it leaves out Coconut's."""
+    def group_entries(self, entries, *args, **kwargs):
+        """Group the given [(name, value, ...), ...] for the variables of a frame."""
+        # (_coconut is only in global variables, which have the built-ins that the header defines too)
+        is_global = any(entry[0] == "_coconut" for entry in entries)
+        match_args = get_match_args(dict(entry[:2] for entry in entries))
+        entries = [
+            entry for entry in entries
+            if not is_internal_name(entry[0]) and not (is_global and is_header_variable(entry[0], entry[1]))
+        ]
+        if match_args is not None:
+            entries += [(name, value, None) for name, value in zip(("*args", "**kwargs"), match_args)]
+        return pydevd_group_entries(self, entries, *args, **kwargs)
+    return group_entries
+
+
+def hide_variables_from_debugpy():
+    """Make debugpy not show the variables that Coconut generates or its built-ins, only what a pattern-matching function was
+    called with (as pdb's args command does)."""
+    try:
+        from _pydevd_bundle.pydevd_suspended_frames import _FrameVariable
+        if not hasattr(_FrameVariable, "shows_coconut_variables"):
+            _FrameVariable.shows_coconut_variables = False
+            _FrameVariable._group_entries = make_debugpy_group_entries(_FrameVariable._group_entries)
+    except Exception:
+        warn_about_debugpy()
+
+
+def hide_frames_from_debugpy(debugpy_debugger, is_hidden_frame):
+    """Make debugpy treat the frames that the given function returns True for the way that it does ones from files that it's been told
+    to leave out, so that they aren't shown or stepped into, but what they call and what called them are."""
+    pydevd_get_file_type = debugpy_debugger.get_file_type
+    pydevd_apply_files_filter = debugpy_debugger.apply_files_filter
+    # {id of a code object: (the code object, so that nothing else gets the same id, whether to hide its frames), ...}
+    #  (debugpy can ask about every call, and hashing a code object itself is slow)
+    hidden_codes = {}
+
+    def is_hidden(frame):
+        """Get whether to hide the given frame."""
+        code_id = id(frame.f_code)
+        if code_id not in hidden_codes:
+            hidden_codes[code_id] = frame.f_code, is_hidden_frame(frame)
+        return hidden_codes[code_id][1]
+
+    def get_file_type(frame, *args, **kwargs):
+        """Get the type of file that the given frame is from, which None is the usual one of."""
+        file_type = pydevd_get_file_type(frame, *args, **kwargs)
+        # (debugpy doesn't stop when returning from anything from the other types of files)
+        if file_type == debugpy_debugger.LIB_FILE and is_hidden(frame):
+            file_type = debugpy_debugger.get_cache_file_type()[get_file_type_cache_key(frame)] = None
+        return file_type
+
+    def apply_files_filter(frame, *args, **kwargs):
+        """Get whether to leave out the given frame."""
+        return is_hidden(frame) or pydevd_apply_files_filter(frame, *args, **kwargs)
+
+    debugpy_debugger.get_file_type = get_file_type
+    debugpy_debugger.apply_files_filter = apply_files_filter
+    debugpy_debugger.clear_dont_trace_start_end_patterns_caches()
+
+
+# the debugger that debugpy had when set_up_debugpy was last called
+last_debugpy_debugger = None
+
+
+def set_up_debugpy(is_hidden_frame=None):
     """If debugpy is debugging this process, make it work with Coconut: count Coconut itself as library code, put breakpoints
-    in Coconut files on lines that have code on them, and take conditions and other expressions written in Coconut."""
+    in Coconut files on lines that have code on them, take conditions and other expressions written in Coconut, and don't show the
+    variables that Coconut generates, or the frames that is_hidden_frame returns True for (if given). If debugpy stops debugging
+    and then starts again, this has to be called again."""
+    global last_debugpy_debugger
     debugpy_debugger = get_debugpy_debugger()
     if debugpy_debugger is None:
         return
+    is_first_time, is_new_debugger = last_debugpy_debugger is None, last_debugpy_debugger is not debugpy_debugger
+    last_debugpy_debugger = debugpy_debugger
     try:
         from _pydevd_bundle import pydevd_vars
         from _pydevd_bundle.pydevd_api import PyDevdAPI
 
         # (it already is library code, unless it's installed in development mode)
         coconut_dir = os.path.dirname(os.path.abspath(is_own_code.__code__.co_filename))
+        coconut_paths = [os.path.join(coconut_dir, name) for name in os.listdir(coconut_dir) if name != "tests"]
         files_filtering = debugpy_debugger._files_filtering
-        files_filtering.set_library_roots(files_filtering._get_library_roots() + [
-            os.path.join(coconut_dir, name) for name in os.listdir(coconut_dir) if name != "tests"
-        ])
+        if is_new_debugger:
+            files_filtering.set_library_roots(files_filtering._get_library_roots() + coconut_paths)
+        if is_hidden_frame is not None:
+            # (debugpy only leaves out frames if there's something that it's been told to leave out)
+            if not files_filtering.use_exclude_filters():
+                from _pydevd_bundle.pydevd_filtering import ExcludeFilter
+                files_filtering.set_exclude_filters([ExcludeFilter(coconut_dir + "/debugger.py", True, True)])
+            if is_new_debugger:
+                hide_frames_from_debugpy(debugpy_debugger, is_hidden_frame)
         # (setting this to what it already is clears debugpy's caches of what's library code)
         debugpy_debugger.set_use_libraries_filter(debugpy_debugger.get_use_libraries_filter())
 
+        if not is_first_time:
+            return
+        hide_variables_from_debugpy()
         pydevd_add_breakpoint = PyDevdAPI.add_breakpoint
 
         def add_breakpoint(self, py_db, path, *params, **kwargs):
             """Add a breakpoint."""
             try:
-                if is_coconut_path(path):
+                if is_coconut_path(path) or canonical_path(path) in source_files:
                     params = adjust_debugpy_breakpoint(path, params)
             except Exception:
                 warn_about_debugpy()
@@ -1631,6 +1788,47 @@ def update_debugpy_breakpoints(source_path):
                 PyDevdAPI().add_breakpoint(debugpy_debugger, *params)
     except Exception:
         warn_about_debugpy()
+
+
+def set_up_debugpy_for_cell(tree, filename, flags=0):
+    """If debugpy is debugging this process, make its breakpoints in the cell with the given filename and syntax tree (which already has
+    the line numbers of the Coconut source) work, and make each line of it a single step. Returns the changed syntax tree."""
+    from coconut.command.util import ignoring_compile_warnings
+    tree.body = join_stmts_by_line(tree.body)
+    try:
+        with ignoring_compile_warnings():
+            code = compile(tree, filename, py_str("exec"), flags | getattr(ast, "PyCF_ALLOW_TOP_LEVEL_AWAIT", 0), True)
+    except (SyntaxError, ValueError):
+        # (running the cell will give the same error)
+        return tree
+    source_files[canonical_path(filename)] = SourceFile(code)
+    update_debugpy_breakpoints(filename)
+    return tree
+
+
+def end_debugpy_step():
+    """If the user has stepped past the end of what they were debugging, such as a cell, make debugpy not stop at whatever this thread
+    runs next, only at the next breakpoint."""
+    if get_debugpy_debugger() is None:
+        return
+    try:
+        from _pydevd_bundle.pydevd_additional_thread_info import set_additional_thread_info
+        info = set_additional_thread_info(threading.current_thread())
+        info.pydev_original_step_cmd = info.pydev_step_cmd = -1
+        info.pydev_step_stop = None
+    except Exception:
+        warn_about_debugpy()
+
+
+def rename_generated_methods_in_cell(code, tree, filename):
+    """Make debuggers not stop in the methods that Coconut generated for data types in the given code object, which was compiled from
+    the given syntax tree of (part of) the cell with the given filename."""
+    generated_methods = get_generated_methods(tree, get_source_line=lambda ln: ln)
+    if not generated_methods or not hasattr(code, "replace"):
+        return code
+    generated_filename = generated_filename_prefix + to_text(filename) + ">"
+    register_lines(generated_filename, "".join(to_text(line) for line in linecache.getlines(filename)))
+    return rename_generated_methods(code, generated_methods, generated_filename)
 
 
 has_warned_about_debugpy = False
@@ -1803,13 +2001,16 @@ class Target(object):
 
     def set_up(self, argv):
         """Set sys.argv and sys.path for running the program."""
+        from coconut.api import auto_compilation
         sys.argv = [to_native(arg) for arg in [self.path if self.module is None else self.module] + argv]
         if self.module is None:
             path = os.path.abspath(self.path)
             sys.path.insert(0, native_filename(path if os.path.isdir(path) else os.path.dirname(path)))
         if os.getcwd() not in sys.path:
             sys.path.append(os.getcwd())
-        use_debug_importer(self.compiler_args)
+        # (any modules that haven't been compiled yet are compiled with the same arguments)
+        auto_compilation(args=self.compiler_args)
+        use_debug_importer()
 
 
 def without_internal_frames(exc_tb):
