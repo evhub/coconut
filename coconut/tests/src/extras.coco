@@ -3187,6 +3187,11 @@ line 6''')
     assert_raises(-> parse("x = __class__", "block"), CoconutStyleError, err_has="found undefined name '__class__'")
     assert_raises(-> parse("class A:\n    x = __class__", "block"), CoconutStyleError, err_has="found undefined name '__class__'")
     assert_raises(-> parse("class A:\n    def f(self) = __qualname__", "block"), CoconutStyleError, err_has="found undefined name '__qualname__'")
+    # (nor are the names of any version's built-ins, and an annotation alone doesn't define a name, but a nonlocal in it does)
+    assert parse("x = _IncompleteInputError, __lazy_import__", "block")
+    declared_code = "def f():\n    abc: int\n    def g(): {body}\n    g()\n    return abc"
+    for undefined_body in ("abc = 1", "pass"):
+        assert_raises(-> parse(declared_code.format(body=undefined_body), "block"), CoconutStyleError, err_has="found undefined name 'abc'")
     for undefined_code in (
         "try:\n    abc\nexcept KeyError: pass",
         "try: pass\nexcept NameError: abc",
@@ -3209,6 +3214,7 @@ line 6''')
     # (names with characters in them that \w doesn't match are shown as they were written; Python 2 doesn't allow any names
     #  that aren't ASCII, which is an error of its own for targets that include it)
     setup(line_numbers=False, strict=True, target="3")
+    assert "nonlocal abc" in parse(declared_code.format(body="nonlocal abc; abc = 1"), "block")
     assert_raises(-> parse("x = 1\nprint(न\u094dx, 'न\u094d')\n"), CoconutStyleError, err_has="""
 found undefined name 'न\u094dx' (use explicit '\\न\u094dx' syntax to bypass) (add '# NOQA' to suppress) (remove --strict to downgrade to a warning) (line 2)
   print(न\u094dx, 'न\u094d')

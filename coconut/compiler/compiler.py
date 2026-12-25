@@ -22677,13 +22677,19 @@ else:
             return err
         nonlocal_stmt, = tokens
         names_match = self.declared_names_regex.match(nonlocal_stmt)
-        # (the function that has it might bind the names in any of the functions that it's in)
+        # (the function that has it might bind the names in any of the functions that it's in, up to the first one that's already known
+        #  to bind them, which none of them have to if one just declares them, as in 'x: int')
+        names = names_match.group(1).replace(",", " ").split() if names_match else ()
+        unbound_names = set(names)
         scope = self.current_parsing_context("scope")
-        while names_match and scope is not None:
+        while names and scope is not None:
             scope = scope["parent"]
             if scope is not None:
-                for name in names_match.group(1).replace(",", " ").split():
+                for name in names:
                     self.record_binding(scope, name, loc)
+                if scope["parent"] is not None and not scope.get("is_class") and scope["all_vars"] is not None:
+                    unbound_names -= scope["all_vars"]
+                    scope["all_vars"].update(unbound_names)
         return self.check_py("3", "nonlocal statement", original, loc, tokens, syntax_regex=compile_regex(r"nonlocal\b"))
 
     def async_stmt_check(self, original, loc, tokens):
