@@ -2188,7 +2188,7 @@ A name that a pattern binds to an iterator, as in `case [x] :: _ as xs`, also ge
 - If a name gets bound to something that an iterator is in, like `pair` in `case (([x] :: _, y) as pair)`, the iterator that's in it won't have those items anymore.
 - What a guard takes from an iterator, as in `case [x] :: rest if sum(rest) > x`, is gone if the guard is true, but not for the cases after it if it's false.
 - What a guard or the function of a [view pattern](#match) takes from an iterator is only given back if something in the match is a lazy list or an iterable split that's matched against the same iterator (otherwise, the match does what it would in Python), and what the function of an infix check takes never is.
-- The patterns of an [`addpattern def`](#addpattern-functions) function, unlike the cases of a `case def`, are matched separately, so they don't get back what the patterns before them took.
+- The patterns of an [`addpattern def`](#addpattern-functions) function, unlike the cases of a `case def`, are matched separately. All of them still see all of the items of any argument that's an iterator, but they don't get back what an earlier pattern took from an iterator that's inside of an argument, or what one without any lazy lists or iterable splits took in its guard.
 
 ###### Deprecated Sequence Matching Behavior
 
@@ -4434,7 +4434,7 @@ case def <name>:
         <body>
     ...
 ```
-where the patterns in each `case` are checked in sequence until a match is found and the body under that match is executed, or a [`MatchError`](#matcherror) is raised. A case's `if <cond>` guard applies to the whole case, so it goes after the last argument, and can use the variables of all of its arguments (as in `case(x, y if x <= y)`). Each `case(...)` statement is effectively treated as a separate pattern-matching function signature that is checked independently, as if they had each been defined separately and then combined with [`addpattern`](#addpattern), except that a `case def` compiles to a single function that checks each case in turn, which makes it several times faster to call than the equivalent series of `addpattern def` functions. In particular, the variables that a case binds, in its patterns or in its body, are only available in that case: in any other case, the same name is whatever it is outside of the `case def`.
+where the patterns in each `case` are checked in sequence until a match is found and the body under that match is executed, or a [`MatchError`](#matcherror) is raised. A case's `if <cond>` guard applies to the whole case, so it goes after the last argument, and can use the variables of all of its arguments (as in `case(x, y if x <= y)`). Each `case(...)` statement is effectively treated as a separate pattern-matching function signature that is checked independently, as if they had each been defined separately and then combined with [`addpattern`](#addpattern), except that a `case def` compiles to a single function that checks each case in turn, which makes it several times faster to call than the equivalent series of `addpattern def` functions (and lets every case see [all of the items of any iterator](#matching-iterators)). In particular, the variables that a case binds, in its patterns or in its body, are only available in that case: in any other case, the same name is whatever it is outside of the `case def`.
 
 Any individual body can also be defined with [assignment function syntax](#assignment-functions) such that
 ```

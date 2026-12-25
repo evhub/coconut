@@ -136,9 +136,33 @@ def two_params(([x] :: rest) and (_ :: [y])) = (x, rest, y)
 
 def named([x] :: rest as xs) = (x, rest, xs)
 
+# (addpattern functions also do that for their arguments, though not for any iterators inside of those)
+
+match def added([] :: _ if False) = "never"
+addpattern def added([x, y, z] :: rest) = ("three", x, y, z, rest)
+addpattern def added([x, 1] :: rest if sum(rest) == 0) = ("one second", x)
+addpattern def added([0] :: rest as xs) = ("zero first", rest, xs)
+addpattern def added((| _ |) as xs) = ("one", xs)
+addpattern def added(xs) = ("all", xs)
+
+match def added_total((||), acc) = acc
+addpattern def added_total([x] :: rest, acc) = added_total(rest, acc + x)
+
+match yield def added_gen([0] :: rest):
+    yield from rest
+addpattern yield def added_gen([x, 0] :: rest):
+    yield "then zero"
+    yield x
+    yield from rest
+addpattern yield def added_gen([x] :: rest):
+    yield x
+    yield from rest
+addpattern yield def added_gen(_):
+    yield "empty"
+
 untyped: Any = ident  # (so that type checkers don't look for the one case that each of the calls below matches)
 
-one_list_functions: Any = [heads, splits, guards, views, ands, ors, match_statement, match_expression, matches_expression, two_params, named]
+one_list_functions: Any = [heads, splits, guards, views, ands, ors, match_statement, match_expression, matches_expression, two_params, named, added, added_gen]
 
 
 def result_of(func, arg):
@@ -157,6 +181,7 @@ def test_same_as_lists():
                 assert result_of(func, make(items)) == expected, (func.__name__, items)
     for xs in all_items[:40]:
         assert total(gen(xs), 0) == sum(xs) == total(xs, 0)
+        assert added_total(gen(xs), 0) == sum(xs) == added_total(gen(xs), acc=0)
         for ys in all_items[:15]:
             for func, arg in (
                 (nested, (make) -> [make(xs), make(ys)]),
@@ -259,9 +284,10 @@ case def rest_of:
 
 def test_no_leaks():
     assert count_items(gen(range(20000)), 0) == 20000
-    assert total(gen(range(20000)), 0) == 199990000
+    assert total(gen(range(20000)), 0) == 199990000 == added_total(gen(range(20000)), 0)
     xs = gen([1, 2, 3])
     assert rest_of(xs) is xs
+    assert added(gen([1, 2, 3, 4])) |> freeze == ["three", 1, 2, 3, [4]]
     # (other implementations of Python might not free things as soon as they're collected)
     if platform.python_implementation() in ("CPython", "PyPy"):
         assert untyped(most_alive)(Item() for _ in range(200)) <= 10

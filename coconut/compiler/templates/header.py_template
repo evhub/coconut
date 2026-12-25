@@ -827,6 +827,15 @@ class _coconut_base_FunctionMatchError(MatchError):
     Each pattern that doesn't match raises one, so these skip MatchError.__init__ (which would make every
     one of them slower to raise) and only fill in .pattern and .value (and _unmatched_kwargs) from .args when they're needed."""
     __init__ = _coconut.Exception.__init__
+    match_iterators = None{COMMENT.see_coconut_pattern_call_iterators}
+    def args_left(self, args, kwargs):
+        """Get what the pattern after the one that raised this, which was called with args and kwargs, should be called with."""
+        if self.match_iterators is None:
+            return args, kwargs
+        names = _coconut.list(kwargs)
+        values = self.match_iterators.finish(*(args + _coconut.tuple(kwargs[name] for name in names)))
+        num_args = _coconut.len(args)
+        return _coconut.tuple(values[:num_args]), _coconut_py_dict(_coconut.zip(names, values[num_args:]))
     def __getattr__(self, name):
         if name in ("pattern", "value", "_message", "_unmatched_kwargs"):
             {_coconut_}MatchError.__init__(self, *self.args[:3])
@@ -3493,7 +3502,7 @@ def _coconut_pattern_first_step(FunctionMatchError, send, value):
         contexts.pop()
         _coconut_pattern_calls.pop()
 def _coconut_try_pattern(FunctionMatchError, pattern, args, kwargs):
-    """Call one of an addpattern function's patterns, returning (0, None) if it doesn't match, (1, result) if it does (or if it
+    """Call one of an addpattern function's patterns, returning (0, the FunctionMatchError) if it doesn't match, (1, result) if it does (or if it
     isn't a pattern-matching function), and (2, result) if result is a coroutine, generator, or async generator that only matches
     the pattern when it's first advanced."""
     ns_dict = _coconut_match_error_local.__dict__
@@ -3506,8 +3515,8 @@ def _coconut_try_pattern(FunctionMatchError, pattern, args, kwargs):
     try:
         result = pattern(*args, **kwargs)
         matched = contexts[depth] is None
-    except FunctionMatchError:
-        return 0, None
+    except FunctionMatchError as err:
+        return 0, err
     finally:
         contexts.pop()
         _coconut_pattern_calls.pop()
@@ -3668,7 +3677,9 @@ class _coconut_base_pattern_func(_coconut_base_callable):{COMMENT.no_slots_to_al
                     contexts[depth] = FunctionMatchError
                     try:
                         result = patterns[i](*args, **kwargs)
-                    except FunctionMatchError:
+                    except FunctionMatchError as err:
+                        if err.match_iterators is not None:
+                            args, kwargs = err.args_left(args, kwargs)
                         continue
                     if contexts[depth] is not None:{COMMENT.the_pattern_hasnt_matched_its_arguments_yet_which_async_and_generator_functions_only_do_once_what_they_return_is_first_advanced}
                         lazy_call = _coconut_lazy_pattern_calls.get(_coconut_type(result))
@@ -3698,7 +3709,9 @@ class _coconut_base_pattern_func(_coconut_base_callable):{COMMENT.no_slots_to_al
                     contexts[depth] = FunctionMatchError
                     try:
                         result = patterns[i](*args, **kwargs)
-                    except FunctionMatchError:
+                    except FunctionMatchError as err:
+                        if err.match_iterators is not None:
+                            args, kwargs = err.args_left(args, kwargs)
                         continue
                     if contexts[depth] is not None:{COMMENT.the_pattern_hasnt_matched_its_arguments_yet_which_async_and_generator_functions_only_do_once_what_they_return_is_first_advanced}
                         lazy_call = _coconut_lazy_pattern_calls.get(_coconut_type(result))
@@ -5511,8 +5524,15 @@ class _coconut_match_iterators(_coconut_py_dict):
         if buffer is None:
             buffer = self[iterator_id] = _coconut_match_buffer()
             buffer.iterator = source = iterator
-            while cls is _coconut_match_iterator and not source.items or cls is _coconut_match_view and source.buffer is None:{COMMENT.so_that_this_doesnt_go_through_something_for_each_match_that_the_iterator_has_been_in}
-                source = source.source if cls is _coconut_match_iterator else source.iterator
+            while True:{COMMENT.so_that_this_doesnt_go_through_something_for_each_match_that_the_iterator_has_been_in}
+                if cls is _coconut_match_iterator and not source.items:
+                    source = source.source
+                elif cls is _coconut_match_view and source.buffer is None:
+                    source = source.iterator
+                elif cls is _coconut_match_view and source.buffer.iterator is None and source.index >= _coconut.len(source.buffer):
+                    source = source.buffer.source
+                else:
+                    break
                 cls = _coconut_type(source)
             buffer.source = source
         return buffer, 0
@@ -5595,6 +5615,23 @@ class _coconut_match_iterators(_coconut_py_dict):
             buffer.iterator = None
         self.clear()
         return results
+class _coconut_pattern_call_iterators(_coconut_match_iterators):
+    """The _coconut_match_iterators for a call of one of an addpattern function's patterns. Calling this gives the FunctionMatchError for that pattern to raise if it doesn't match, which the pattern after it then gets its arguments from (see args_left)."""
+    __slots__ = ("FunctionMatchError",)
+    def __call__(self, *args):
+        err = self.FunctionMatchError(*args)
+        err.match_iterators = self
+        return err
+def _coconut_pattern_call_args(FunctionMatchError, args, kwargs):
+    """Get a _coconut_pattern_call_iterators to use in place of the given FunctionMatchError in a call of one of an addpattern function's patterns, and what to use in place of its args and kwargs, if any of those are iterators."""
+    for value in args + _coconut.tuple(kwargs.values()) if kwargs else args:
+        if _coconut.isinstance(value, _coconut.abc.Iterator):
+            break
+    else:
+        return FunctionMatchError, args, kwargs
+    iterators = _coconut_pattern_call_iterators()
+    iterators.FunctionMatchError = FunctionMatchError
+    return iterators, _coconut.tuple(iterators.give_all(*args)), _coconut_py_dict((name, iterators.give(kwargs[name])) for name in kwargs)
 def _coconut_caught(types):
     """A tuple of the exception being handled if an except clause for types would catch it, and otherwise an empty tuple."""
     exc_type, exc = _coconut_sys.exc_info()[:2]

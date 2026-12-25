@@ -345,17 +345,18 @@ def _coconut_returning_async_gen(async_gen_func):
 #  raise their FunctionMatchError) once the coroutine, generator, or async generator that they return is first advanced;
 #  these are split up by the Python version that their syntax needs: 3.3 for generators...
 lazy_gen_pattern_helpers = r'''def _coconut_next_lazy_pattern(func, i, args, kwargs, kind):
-    """Call the patterns after the ith until one matches, returning (i, lazy, result), where lazy is whether result
-    is the given kind of object that only matches its pattern when it's first advanced."""
+    """Call the patterns after the ith until one matches, returning (i, lazy, result, args, kwargs), where lazy is whether result
+    is the given kind of object that only matches its pattern when it's first advanced, and args and kwargs are what it was called with."""
     patterns = func.patterns
     last = _coconut.len(patterns) - 1
     while True:
         i += 1
         if i >= last:
-            return i, False, patterns[last](*args, **kwargs)
+            return i, False, patterns[last](*args, **kwargs), args, kwargs
         status, result = _coconut_try_pattern(func.FunctionMatchError, patterns[i], args, kwargs)
         if status:
-            return i, status == 2 and _coconut_lazy_pattern_calls.get(_coconut_type(result)) is _coconut_lazy_pattern_calls[kind], result
+            return i, status == 2 and _coconut_lazy_pattern_calls.get(_coconut_type(result)) is _coconut_lazy_pattern_calls[kind], result, args, kwargs
+        args, kwargs = result.args_left(args, kwargs)
 def _coconut_gen_pattern_call(func, i, gen, args, kwargs):
     """Call an addpattern function whose ith pattern returned the generator gen without having matched its arguments yet."""
     FunctionMatchError = func.FunctionMatchError
@@ -364,8 +365,9 @@ def _coconut_gen_pattern_call(func, i, gen, args, kwargs):
             item = _coconut_pattern_first_step(FunctionMatchError, gen.send, None)
         except _coconut.StopIteration as stop:
             return stop.value
-        except FunctionMatchError:
-            i, lazy, gen = _coconut_next_lazy_pattern(func, i, args, kwargs, "generator")
+        except FunctionMatchError as err:
+            args, kwargs = err.args_left(args, kwargs)
+            i, lazy, gen, args, kwargs = _coconut_next_lazy_pattern(func, i, args, kwargs, "generator")
             if not lazy:
                 return (yield from gen)
         else:
@@ -407,7 +409,7 @@ _coconut_lazy_pattern_calls[_coconut.types.GeneratorType] = _coconut_lazy_patter
 # ...and 3.6 for coroutines and async generators
 lazy_async_pattern_helpers = r'''class _coconut_pattern_awaitable:
     """Awaits the coroutine (or the awaitable for an async generator's first item) that one of an addpattern function's patterns returned,
-    giving (False, None) if the pattern's arguments don't match and (True, result) otherwise."""
+    giving (False, the FunctionMatchError) if the pattern's arguments don't match and (True, result) otherwise."""
     __slots__ = ("FunctionMatchError", "awaitable")
     def __init__(self, FunctionMatchError, awaitable):
         self.FunctionMatchError = FunctionMatchError
@@ -418,8 +420,8 @@ lazy_async_pattern_helpers = r'''class _coconut_pattern_awaitable:
             item = _coconut_pattern_first_step(self.FunctionMatchError, awaitable.send, None)
         except _coconut.StopIteration as stop:
             return True, stop.value
-        except self.FunctionMatchError:
-            return False, None
+        except self.FunctionMatchError as err:
+            return False, err
         while True:
             try:
                 sent = yield item
@@ -444,7 +446,8 @@ async def _coconut_coroutine_pattern_call(func, i, coro, args, kwargs):
         matched, result = await _coconut_pattern_awaitable(func.FunctionMatchError, coro)
         if matched:
             return result
-        i, lazy, coro = _coconut_next_lazy_pattern(func, i, args, kwargs, "coroutine")
+        args, kwargs = result.args_left(args, kwargs)
+        i, lazy, coro, args, kwargs = _coconut_next_lazy_pattern(func, i, args, kwargs, "coroutine")
         if not lazy:
             if _coconut.hasattr(coro, "__await__"):
                 return await coro
@@ -464,7 +467,8 @@ async def _coconut_async_gen_pattern_call(func, i, agen, args, kwargs, returning
             delegator = _coconut_async_yield_from(agen)
             done = False
             break
-        i, lazy, agen = _coconut_next_lazy_pattern(func, i, args, kwargs, "async_generator")
+        args, kwargs = item.args_left(args, kwargs)
+        i, lazy, agen, args, kwargs = _coconut_next_lazy_pattern(func, i, args, kwargs, "async_generator")
         if not lazy:
             delegator = _coconut_async_yield_from(agen)
             done, item = await delegator.send(None)
@@ -503,9 +507,10 @@ old_lazy_gen_pattern_helpers = r'''def _coconut_gen_pattern_call(func, i, gen, a
     while True:
         try:
             item = _coconut_pattern_first_step(FunctionMatchError, gen.send, None)
-        except FunctionMatchError:
-            status = 0
+        except FunctionMatchError as err:
+            status, gen = 0, err
             while not status:
+                args, kwargs = gen.args_left(args, kwargs)
                 i += 1
                 if i >= last:
                     status, gen = 1, patterns[last](*args, **kwargs)
@@ -1115,7 +1120,7 @@ def __anext__(self):
     #  (extra_format_dict is to keep indentation levels matching)
     extra_format_dict = dict(
         # when anything is added to this list it must also be added to *both* __coconut__ stub files
-        underscore_imports="{tco_comma}{call_set_names_comma}{async_gen_comma}{handle_cls_args_comma}{unpack_comma}{yield_from_comma}{def_params_comma}{except_star_comma}_namedtuple_of, _coconut, _coconut_Expected, _coconut_MatchError, _coconut_SupportsAdd, _coconut_SupportsMinus, _coconut_SupportsMul, _coconut_SupportsPow, _coconut_SupportsTruediv, _coconut_SupportsFloordiv, _coconut_SupportsMod, _coconut_SupportsAnd, _coconut_SupportsXor, _coconut_SupportsOr, _coconut_SupportsLshift, _coconut_SupportsRshift, _coconut_SupportsMatmul, _coconut_SupportsInv, _coconut_SupportsLt, _coconut_SupportsLe, _coconut_SupportsGt, _coconut_SupportsGe, _coconut_StdlibProtocol, _coconut_iter_getitem, _coconut_base_compose, _coconut_forward_compose, _coconut_back_compose, _coconut_forward_star_compose, _coconut_back_star_compose, _coconut_forward_dubstar_compose, _coconut_back_dubstar_compose, _coconut_pipe, _coconut_star_pipe, _coconut_dubstar_pipe, _coconut_back_pipe, _coconut_back_star_pipe, _coconut_back_dubstar_pipe, _coconut_none_pipe, _coconut_none_star_pipe, _coconut_none_dubstar_pipe, _coconut_bool_and, _coconut_bool_or, _coconut_none_coalesce, _coconut_minus, _coconut_map, _coconut_partial, _coconut_lambda_partial, _coconut_builtin_partial, _coconut_left_section, _coconut_complex_partial, _coconut_get_function_match_error, _coconut_pattern_calls, _coconut_base_pattern_func, _coconut_addpattern, _coconut_sentinel, _coconut_assert, _coconut_raise, _coconut_mark_as_match, _coconut_mark_new_as_match, _coconut_match_params, _coconut_new_match_params, _coconut_gen_return, _coconut_returning_gen, _coconut_reiterable, _coconut_self_match_types, _coconut_self_match, _coconut_match_iterators, _coconut_caught, _coconut_except_if, _coconut_is_data_type, _coconut_match_fields, _coconut_match_data_fields, _coconut_matched_fields, _coconut_tuple_getitem, _coconut_tuple_len, _coconut_fields_eq, _coconut_fields_hash, _coconut_all_fields, _coconut_dict_merge, _coconut_exec, _coconut_comma_op, _coconut_chain_op, _coconut_data_reduce, _coconut_arr_concat_op, _coconut_mk_anon_namedtuple, _coconut_mk_dict, _coconut_matmul, _coconut_py_str, _coconut_flatten, _coconut_multiset, _coconut_frozendict, _coconut_back_none_pipe, _coconut_back_none_star_pipe, _coconut_back_none_dubstar_pipe, _coconut_forward_none_compose, _coconut_back_none_compose, _coconut_forward_none_star_compose, _coconut_back_none_star_compose, _coconut_forward_none_dubstar_compose, _coconut_back_none_dubstar_compose, _coconut_call_or_coefficient, _coconut_in, _coconut_not_in, _coconut_attritemgetter, _coconut_if_op, _coconut_CoconutWarning, _coconut_lazy_module, _coconut_lazy_get, _coconut_type, _coconut_assert_msg, _coconut_eager_thunk, _coconut_update, _coconut_updater, _coconut_update_target, _coconut_match_signature, _coconut_implicit_lambda, _coconut_lazy_annotate_def, _coconut_lazy_annotate_namespace, _coconut_type_alias, _coconut_star_import, _coconut_header_vars".format(**format_dict),
+        underscore_imports="{tco_comma}{call_set_names_comma}{async_gen_comma}{handle_cls_args_comma}{unpack_comma}{yield_from_comma}{def_params_comma}{except_star_comma}_namedtuple_of, _coconut, _coconut_Expected, _coconut_MatchError, _coconut_SupportsAdd, _coconut_SupportsMinus, _coconut_SupportsMul, _coconut_SupportsPow, _coconut_SupportsTruediv, _coconut_SupportsFloordiv, _coconut_SupportsMod, _coconut_SupportsAnd, _coconut_SupportsXor, _coconut_SupportsOr, _coconut_SupportsLshift, _coconut_SupportsRshift, _coconut_SupportsMatmul, _coconut_SupportsInv, _coconut_SupportsLt, _coconut_SupportsLe, _coconut_SupportsGt, _coconut_SupportsGe, _coconut_StdlibProtocol, _coconut_iter_getitem, _coconut_base_compose, _coconut_forward_compose, _coconut_back_compose, _coconut_forward_star_compose, _coconut_back_star_compose, _coconut_forward_dubstar_compose, _coconut_back_dubstar_compose, _coconut_pipe, _coconut_star_pipe, _coconut_dubstar_pipe, _coconut_back_pipe, _coconut_back_star_pipe, _coconut_back_dubstar_pipe, _coconut_none_pipe, _coconut_none_star_pipe, _coconut_none_dubstar_pipe, _coconut_bool_and, _coconut_bool_or, _coconut_none_coalesce, _coconut_minus, _coconut_map, _coconut_partial, _coconut_lambda_partial, _coconut_builtin_partial, _coconut_left_section, _coconut_complex_partial, _coconut_get_function_match_error, _coconut_pattern_calls, _coconut_base_pattern_func, _coconut_addpattern, _coconut_sentinel, _coconut_assert, _coconut_raise, _coconut_mark_as_match, _coconut_mark_new_as_match, _coconut_match_params, _coconut_new_match_params, _coconut_gen_return, _coconut_returning_gen, _coconut_reiterable, _coconut_self_match_types, _coconut_self_match, _coconut_match_iterators, _coconut_pattern_call_args, _coconut_caught, _coconut_except_if, _coconut_is_data_type, _coconut_match_fields, _coconut_match_data_fields, _coconut_matched_fields, _coconut_tuple_getitem, _coconut_tuple_len, _coconut_fields_eq, _coconut_fields_hash, _coconut_all_fields, _coconut_dict_merge, _coconut_exec, _coconut_comma_op, _coconut_chain_op, _coconut_data_reduce, _coconut_arr_concat_op, _coconut_mk_anon_namedtuple, _coconut_mk_dict, _coconut_matmul, _coconut_py_str, _coconut_flatten, _coconut_multiset, _coconut_frozendict, _coconut_back_none_pipe, _coconut_back_none_star_pipe, _coconut_back_none_dubstar_pipe, _coconut_forward_none_compose, _coconut_back_none_compose, _coconut_forward_none_star_compose, _coconut_back_none_star_compose, _coconut_forward_none_dubstar_compose, _coconut_back_none_dubstar_compose, _coconut_call_or_coefficient, _coconut_in, _coconut_not_in, _coconut_attritemgetter, _coconut_if_op, _coconut_CoconutWarning, _coconut_lazy_module, _coconut_lazy_get, _coconut_type, _coconut_assert_msg, _coconut_eager_thunk, _coconut_update, _coconut_updater, _coconut_update_target, _coconut_match_signature, _coconut_implicit_lambda, _coconut_lazy_annotate_def, _coconut_lazy_annotate_namespace, _coconut_type_alias, _coconut_star_import, _coconut_header_vars".format(**format_dict),
         # (these go in the function in the header that makes _coconut.typing)
         import_typing=pycondition(
             (3, 5),

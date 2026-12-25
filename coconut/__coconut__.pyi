@@ -124,6 +124,7 @@ from __coconut__ import (
     _coconut_returning_gen as _coconut_returning_gen,
     _coconut_self_match as _coconut_self_match,
     _coconut_match_iterators as _coconut_match_iterators,
+    _coconut_pattern_call_args as _coconut_pattern_call_args,
     _coconut_caught as _coconut_caught,
     _coconut_except_if as _coconut_except_if,
     _coconut_is_data_type as _coconut_is_data_type,

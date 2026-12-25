@@ -740,6 +740,8 @@ class Matcher(object):
         "is_search",
         "iterators_shared",
         "iterators_var",
+        "takes_args",
+        "setup_code",
         "names_to_view",
         "names_to_finish",
         "is_def",
@@ -911,6 +913,8 @@ class Matcher(object):
         self.is_search = False
         self.iterators_shared = False
         self.iterators_var = None
+        self.takes_args = False
+        self.setup_code = None
         self.names_to_view = ()
         self.names_to_finish = ()
         # (whether this matches the parameters of a definition)
@@ -1759,12 +1763,13 @@ if not TYPE_CHECKING and {assign_to} is _coconut_sentinel:
         self.param_ln_markers = ln_markers if len(ln_markers) == num_params else [None] * num_params
 
         if include_setup:
-            self.add_def(match_funcdef_setup_code(
+            self.setup_code = match_funcdef_setup_code(
                 first_arg,
                 args,
                 annotated=self.comp.match_func_params_annotated(),
                 first_has_default=any(isinstance(arg, tuple) for arg in (list(pos_only_match_args) + list(match_args))[:1]),
-            ))
+            )
+            self.add_def(self.setup_code)
 
         with self.down_a_level() if include_setup else noop_ctx():
 
@@ -2597,7 +2602,7 @@ if not TYPE_CHECKING and {assign_to} is _coconut_sentinel:
         with self.down_a_level():
             self.handle_sequence(False, [["elem_matches", matches]], temp_item_var)
 
-    def take_items_from(self, item, var, seq_type, match_len=None):
+    def take_items_from(self, item, var, seq_type, match_len=None, deprecated=False):
         """Assign var to a tuple or list (whichever seq_type is) of the items of an iterable, without, if it's only matched if there
         are match_len of them, going through more of it (which could be infinite) than it takes to see whether there are."""
         # (checking for tuples and lists makes matching them about twice as fast)
@@ -2611,6 +2616,7 @@ if not TYPE_CHECKING and {assign_to} is _coconut_sentinel:
             shared_items = checked + iterators_placeholder + ".take(" + item + ", " + max_items + ")"
         make_seq = "_coconut." + seq_type + "("
         look = self.take_from(item, (var, make_seq + items + ")", make_seq + shared_items + ")"))
+        look.deprecated = deprecated
         self.item_locations[var] = look.loc.get_items(0, self)
 
     def match_implicit_tuple(self, tokens, item):
@@ -2629,7 +2635,7 @@ if not TYPE_CHECKING and {assign_to} is _coconut_sentinel:
 
         # match sequence
         temp_item_var = self.get_temp_var()
-        self.take_items_from(item, temp_item_var, "tuple")
+        self.take_items_from(item, temp_item_var, "tuple", deprecated=True)
         with self.down_a_level():
             self.handle_sequence(False, [["elem_matches", tokens]], temp_item_var)
 
@@ -2642,7 +2648,7 @@ if not TYPE_CHECKING and {assign_to} is _coconut_sentinel:
         # TODO: in Coconut v4, switch to PEP 634 rules and only match non-string sequences here
         self.add_old_rule_check(item, allow_non_sequences=True)
 
-        self.handle_star_sequence(tokens, item)
+        self.handle_star_sequence(tokens, item, deprecated=True)
 
     def match_lazy_star(self, tokens, item):
         """Matches starred lazy list patterns."""
@@ -2653,14 +2659,14 @@ if not TYPE_CHECKING and {assign_to} is _coconut_sentinel:
 
         self.handle_star_sequence(tokens, item)
 
-    def handle_star_sequence(self, tokens, item):
+    def handle_star_sequence(self, tokens, item, deprecated=False):
         """Match the contents of a starred pattern against any iterable."""
         # extract groups
         _, seq_groups = self.proc_sequence_match(tokens)
 
         # match sequence
         temp_item_var = self.get_temp_var()
-        self.take_items_from(item, temp_item_var, "list")
+        self.take_items_from(item, temp_item_var, "list", deprecated=deprecated)
         with self.down_a_level():
             self.handle_sequence(None, seq_groups, temp_item_var)
 
@@ -3829,7 +3835,7 @@ except _coconut.Exception as _coconut_view_func_exc:
         end_checks()
         return "".join(out)
 
-    def out(self, old_rules_flag=None, body=None, raise_stmt=None):
+    def out(self, old_rules_flag=None, body=None, raise_stmt=None, is_func=False):
         """Return pattern-matching code assuming check_var starts False.
 
         If raise_stmt is passed, it's what to do if anything doesn't match, which is done right there, in which case check_var
@@ -3839,15 +3845,21 @@ except _coconut.Exception as _coconut_view_func_exc:
         If body is passed, it's put where it runs once everything has matched, in the same block as what binds the names, which
         is faster than putting it in one after this, but type checkers then only know what the names are in it.
 
+        is_func is whether this is the matcher of a pattern-matching function (see share_iterators).
+
         If old_rules_flag is passed, this matcher is a child matcher, and old_rules_flag will be set to True
         if this matcher succeeds using Coconut's old sequence matching rules. Otherwise, this matcher
         is the top-level matcher and will issue a deprecation warning if it succeeds using those rules."""
         out = []
         old_rule_conds = self.old_rule_conds[:]
         if not self.is_child and not self.iterators_shared:
-            iterators_var = share_iterators(self.comp, [self])
-            if iterators_var is not None:
-                out.append(match_iterators_def(iterators_var))
+            iterators_var, takes_args = share_iterators(self.comp, [self], is_func=is_func)
+            iterators_code = match_iterators_def(iterators_var, takes_args)
+            if takes_args:
+                # (which has to come after what gets function_match_error_var)
+                self.replace_code([(self.setup_code, self.setup_code + iterators_code)])
+            else:
+                out.append(iterators_code)
 
         # remember what the names that might get assigned before this fails were
         old_vars = []
@@ -4022,7 +4034,7 @@ if {check_var} and not ({guards}):
             )
 
         # what's left of the iterators that patterns looked at has to be put back together before anything uses it
-        if self.iterators_var is not None:
+        if self.iterators_var is not None or self.takes_args:
             out.append(finish_iterators_code(
                 self.comp,
                 self.iterators_var,

@@ -14376,7 +14376,7 @@ if TYPE_CHECKING:
         ]) + before_colon
         after_docstring = (
             openindent
-            + matcher.out(raise_stmt=self.match_func_error(original, loc, None, matcher))
+            + matcher.out(raise_stmt=self.match_func_error(original, loc, None, matcher), is_func=True)
             # closeindent because the suite will have its own openindent/closeindent
             + closeindent
         )
@@ -14695,7 +14695,7 @@ if TYPE_CHECKING:
                 if err is not None:
                     return err
                 matchers[case_ind] = matcher
-        iterators_var = share_iterators(self, [matchers[case_ind] for case_ind in ordered(matchers)])
+        iterators_var, takes_args = share_iterators(self, [matchers[case_ind] for case_ind in ordered(matchers)], is_func=True)
         prefilters = dict(zip(
             ordered(matchers),
             case_prefilters([matchers[case_ind] for case_ind in ordered(matchers)], lambda: self.get_temp_var("case_fact")),
@@ -14845,7 +14845,7 @@ def {name}({match_func_paramdef}):
     {docstring}
     {declarations}{check_var} = False{check_var_type}
     {setup_code}
-    {args_orig_code}{args_len_code}{kwargs_store_code}{iterators_code}{all_case_code}
+    {iterators_code}{args_orig_code}{args_len_code}{kwargs_store_code}{all_case_code}
     {error}
         """).split("{all_case_code}")
         before_cases = self.mark_lines_with_ln(
@@ -14869,7 +14869,7 @@ if TYPE_CHECKING:
                 """, add_newline=True).format(args_orig_var=args_orig_var, match_to_args_var=match_to_args_var),
                 args_len_code=match_args_len_code() + "\n" if args_len_used else "",
                 kwargs_store_code=kwargs_store_code,
-                iterators_code="" if iterators_var is None else match_iterators_def(iterators_var),
+                iterators_code=match_iterators_def(iterators_var, takes_args),
             ),
             case_def_ln,
         )
@@ -17624,7 +17624,7 @@ if not TYPE_CHECKING:
         default_binds = bool(bound_names) and not exhaustiveness_code
         if exhaustiveness_code or default_binds or len(matchers) > 1:
             matchers[0].type_checking_setup.append(orig_var + " = " + match_var)
-        iterators_var = share_iterators(self, matchers, match_var if bound_names else None)
+        iterators_var, _ = share_iterators(self, matchers, match_var if bound_names else None)
         narrowing = self.get_match_narrowing(
             item,
             [(case[1], case[2] if len(case) == 4 else None, case[-1]) for case in cases],
