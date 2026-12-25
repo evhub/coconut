@@ -320,14 +320,14 @@ arguments.add_argument(
 arguments.add_argument(
     "--format",
     action="store_true",
-    help="format the Coconut files in the given source file/folder in place before compiling them"
+    help="format the Coconut files, and the Coconut code in the Jupyter notebooks, in the given source file/folder in place before compiling them"
     + " (only changing layout and deprecated syntax, and only in ways that don't change what the code does)",
 )
 
 arguments.add_argument(
     "--format-check",
     action="store_true",
-    help="check that the Coconut files in the given source file/folder are formatted before compiling them, showing what --format would change and exiting with an error if anything would",
+    help="check that the Coconut files and notebooks in the given source file/folder are formatted before compiling them, showing what --format would change and exiting with an error if anything would",
 )
 
 arguments.add_argument(

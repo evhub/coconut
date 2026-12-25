@@ -30,11 +30,21 @@ import traceback
 from collections import OrderedDict
 
 from coconut.lsp import docs
-from coconut.lsp.compiler import DEFAULT_SETTINGS, SEVERITY_ERROR, coconut_install_info, first_error_line, make_range, project_settings, repair_source
+from coconut.lsp.compiler import (
+    DEFAULT_SETTINGS,
+    SEVERITY_ERROR,
+    coconut_install_info,
+    first_error_line,
+    make_range,
+    project_settings,
+    repair_source,
+    undefined_name_regex,
+)
 from coconut.lsp.folding import folding_ranges, merged_folds, selection_range
 from coconut.lsp.hints import HintFinder
 from coconut.lsp.imports import remove_import
 from coconut.lsp.intel import ANALYSIS_LOCK, Analyzer, coconut_source_for, jedi_available
+from coconut.lsp.notebook import Cell, Layout, cell_diagnostics, combine, compile_cells, shifted
 from coconut.lsp.protocol import (
     INVALID_PARAMS,
     METHOD_NOT_FOUND,
@@ -63,6 +73,7 @@ FORMAT_TIMEOUT = 120.0
 REPAIR_TIME_BUDGET = 4.0
 PREPARE_RENAME_TIME = 2.0
 ASK_AGAIN_AFTER = 0.2
+KEEP_FOUND_FOR = 2.0
 MAX_ASK_AGAIN = 3
 MESSAGE_ERROR = 1
 MESSAGE_WARNING = 2
@@ -110,6 +121,33 @@ class Document(object):
         self.outdated_marks = set()  # which of them would be different if the text compiles
         self.partial_marks = {}  # for each of them, the last text that there wasn't enough time to find everything in, and how often
 
+    def checkable(self):
+        """Whether there's compiled code for the current text that a type checker could check."""
+        return self.good is not None and self.good_version == self.version
+
+
+class NotebookDocument(Document):
+    """The cells of a notebook, put together into one document (see notebook.py)."""
+
+    def __init__(self, uri, path, cells):
+        # (it has a path of its own, since what's in the file at the notebook's isn't Coconut code)
+        super(NotebookDocument, self).__init__(path_to_uri(path), path, "", 0)
+        self.notebook_uri = uri
+        self.repaired_version = None  # the last version that compiled without the cells that don't
+        self.errors = {}  # index of a cell -> the error in it, as of compiled_version
+        self.known_errors = {}  # what compile_cells has found out about cells that don't compile
+        self.shown = {}  # the URI of each cell -> the diagnostics that are shown in it
+        self.found = {}  # what's been found for all of the cells, for a method that's asked for about each one
+        self.set_cells(cells)
+
+    def set_cells(self, cells):
+        self.layout = Layout(cells)
+        self.text = combine([cell.lines for cell in cells])
+        self.version += 1
+
+    def checkable(self):
+        return self.good is not None and self.repaired_version == self.version
+
 
 class CoconutLanguageServer(object):
 
@@ -117,6 +155,8 @@ class CoconutLanguageServer(object):
         self.conn = conn
         self.compiler = compiler or WorkerClient()
         self.docs = {}
+        self.notebooks = {}  # the NotebookDocument for each open notebook's URI
+        self.cells = {}  # the NotebookDocument that the cell with each URI is in
         self.cond = threading.Condition()
         self.default_settings = dict(DEFAULT_SETTINGS, **(default_settings or {}))
         self.settings = dict(self.default_settings)
@@ -161,6 +201,10 @@ class CoconutLanguageServer(object):
             "textDocument/didChange": self.on_did_change,
             "textDocument/didSave": self.on_did_save,
             "textDocument/didClose": self.on_did_close,
+            "notebookDocument/didOpen": self.on_did_open_notebook,
+            "notebookDocument/didChange": self.on_did_change_notebook,
+            "notebookDocument/didSave": self.on_did_save_notebook,
+            "notebookDocument/didClose": self.on_did_close_notebook,
             "textDocument/hover": self.on_hover,
             "textDocument/completion": self.on_completion,
             "textDocument/signatureHelp": self.on_signature_help,
@@ -240,15 +284,19 @@ class CoconutLanguageServer(object):
     def handle(self, method, handler, params, msg_id, is_request):
         """Call the handler for a message, and respond with its result."""
         try:
-            result = handler(params)
-            if is_request:
+            uri = (params.get("textDocument") or {}).get("uri")
+            notebook = self.cells.get(uri)
+            if notebook is not None:
+                result = self.handle_cell(method, handler, params, notebook, uri)
+            else:
+                result = handler(params)
                 if result is not None and not method.startswith(("initialize", "coconut/")):
-                    uri = (params.get("textDocument") or {}).get("uri")
-                    result = self.encode_positions(result, uri)
+                    result = self.to_cells(self.encode_positions(result, uri))
+            if is_request:
                 self.conn.respond(msg_id, result)
         except ResponseError as err:
             if is_request:
-                self.conn.respond(msg_id, error={"code": err.code, "message": err.message})
+                self.conn.respond(msg_id, error={"code": err.code, "message": self.describe_cells(err.message)})
         except Cancelled:
             self.conn.respond(msg_id, error={"code": REQUEST_CANCELLED, "message": "cancelled"})
         except Exception as err:
@@ -289,6 +337,7 @@ class CoconutLanguageServer(object):
             "capabilities": {
                 "positionEncoding": "utf-32" if self.utf32 else "utf-16",
                 "textDocumentSync": {"openClose": True, "change": TEXT_SYNC_FULL, "save": {"includeText": False}},
+                "notebookDocumentSync": {"notebookSelector": [{"notebook": "*", "cells": [{"language": "coconut"}]}], "save": True},
                 "hoverProvider": True,
                 "completionProvider": {"triggerCharacters": ["."], "resolveProvider": False},
                 "signatureHelpProvider": {"triggerCharacters": ["(", ","], "retriggerCharacters": [","]},
@@ -370,6 +419,8 @@ class CoconutLanguageServer(object):
                     doc.compile_after = 0
                     if not type_checking(self.settings):
                         doc.mypy_diagnostics = []
+                    if isinstance(doc, NotebookDocument):
+                        doc.known_errors = {}
                 self.cond.notify_all()
             for doc in docs:
                 self.request_mypy(doc)
@@ -413,7 +464,7 @@ class CoconutLanguageServer(object):
                 return
             for change in params.get("contentChanges", []):
                 if "range" in change:
-                    doc.text = apply_edit(doc.text, change["range"], change["text"])
+                    doc.text = apply_edit(doc.text, change["range"], change["text"], self.utf32)
                 else:
                     doc.text = change["text"]
             doc.version = td.get("version")
@@ -434,6 +485,201 @@ class CoconutLanguageServer(object):
             if doc is not None:
                 doc.compiled_event.set()  # unblock anything waiting on this document
             self.conn.notify("textDocument/publishDiagnostics", {"uri": uri, "diagnostics": []})
+
+    # ------------------------------------------------------------------ notebooks
+
+    def on_did_open_notebook(self, params):
+        notebook = params["notebookDocument"]
+        texts = dict((td["uri"], td) for td in params.get("cellTextDocuments", []))
+        path = self.doc_path(notebook["uri"])
+        doc = NotebookDocument(
+            notebook["uri"],
+            path if path.endswith(".coco") else path + ".coco",
+            [new_cell(texts[cell["document"]]) for cell in notebook.get("cells", []) if cell["document"] in texts],
+        )
+        with self.cond:
+            self.docs[doc.uri] = self.notebooks[notebook["uri"]] = doc
+            self.cells.update((cell.uri, doc) for cell in doc.layout.cells)
+            self.schedule(doc, 0)
+        self.request_mypy(doc)
+
+    def on_did_change_notebook(self, params):
+        changes = (params.get("change") or {}).get("cells") or {}
+        with self.cond:
+            doc = self.notebooks.get(params["notebookDocument"]["uri"])
+            if doc is None or not (changes.get("structure") or changes.get("textContent")):
+                return
+            cells = list(doc.layout.cells)
+            structure = changes.get("structure")
+            if structure:
+                # (cells that are only moved stay as they are)
+                known = dict((cell.uri, cell) for cell in cells)
+                known.update((td["uri"], new_cell(td)) for td in structure.get("didOpen") or [])
+                array = structure["array"]
+                cells[array["start"]:array["start"] + array["deleteCount"]] = [
+                    known[cell["document"]] for cell in array.get("cells") or [] if cell["document"] in known
+                ]
+            for changed in changes.get("textContent") or []:
+                td = changed["document"]
+                for i, cell in enumerate(cells):
+                    if cell.uri == td["uri"]:
+                        text = cell.text
+                        for change in changed["changes"]:
+                            text = apply_edit(text, change["range"], change["text"], self.utf32) if "range" in change else change["text"]
+                        cells[i] = Cell(cell.uri, cell.language, text, td.get("version"))
+            if cells == doc.layout.cells:
+                # (such as when a cell has only been run)
+                return
+            removed = set(cell.uri for cell in doc.layout.cells) - set(cell.uri for cell in cells)
+            doc.set_cells(cells)
+            for uri in removed:
+                self.cells.pop(uri, None)
+                self.show_in_cell(doc, uri, None, [])
+            self.cells.update((cell.uri, doc) for cell in cells)
+            self.schedule(doc, CHANGE_DEBOUNCE)
+
+    def on_did_save_notebook(self, params):
+        doc = self.notebooks.get(params["notebookDocument"]["uri"])
+        if doc is not None:
+            self.on_did_save({"textDocument": {"uri": doc.uri}})
+
+    def on_did_close_notebook(self, params):
+        with self.cond:
+            doc = self.notebooks.pop(params["notebookDocument"]["uri"], None)
+            if doc is None:
+                return
+            self.docs.pop(doc.uri, None)
+            doc.compiled_event.set()  # unblock anything waiting on this document
+            for cell in doc.layout.cells:
+                self.cells.pop(cell.uri, None)
+                self.show_in_cell(doc, cell.uri, None, [])
+
+    def show_in_cell(self, doc, uri, version, diagnostics):
+        """Publish the diagnostics for a cell, if they aren't what's already shown in it."""
+        if doc.shown.get(uri) != diagnostics:
+            doc.shown[uri] = diagnostics
+            self.conn.notify("textDocument/publishDiagnostics", dict({"uri": uri, "diagnostics": diagnostics}, **({"version": version} if version is not None else {})))
+
+    def handle_cell(self, method, handler, params, doc, uri):
+        """Call the handler for a message about a cell, with the positions in it and in its result being the ones in the document that the
+        cells are put together into."""
+        layout = doc.layout
+        i = layout.index_of(uri)
+        if i is None:
+            raise ResponseError(INVALID_PARAMS, "cell not open: " + uri)
+        cell, first = layout.cells[i], layout.firsts[i]
+        if method.startswith("coconut/"):
+            result = handler(dict(params, textDocument={"uri": doc.uri}))
+            result["errors"] = [dict(error, range=rng) for error in result["errors"] for rng in [layout.range_in(i, error["range"])] if rng is not None]
+            # (the compiled code is that of all of the cells, so this is what its line comments are about)
+            result["cellStarts"] = dict((cell.uri, start) for cell, start in zip(layout.cells, layout.firsts))
+            return result
+        if method.endswith("ormatting"):
+            return self.format_cell(method, params, doc, layout, i)
+        position = params.get("position")
+        if cell.start is None or position is not None and cell.is_masked(position["line"], position["character"]):
+            return None
+        params = dict(shifted(params, first), textDocument={"uri": doc.uri}, cellLines=(first + cell.start, layout.last(i)))
+        if method.startswith("textDocument/semanticTokens"):
+            tokens = self.for_all_cells(doc, "semanticTokens", lambda: self.semantic_tokens(doc))
+            tokens = [
+                (token[0] - first,) + tuple(token[1:]) for token in tokens
+                if first <= token[0] <= layout.last(i) and not cell.is_masked(token[0] - first, token[1])
+            ]
+            return {"data": encode_tokens(tokens, "\n".join(cell.source_lines), not self.utf32)}
+        if method in ("textDocument/documentSymbol", "textDocument/foldingRange", "textDocument/inlayHint"):
+            wanted = params.get("range")
+            all_params = dict(params, range=make_range(0, 0, len(doc.text), 0))
+            result = self.for_all_cells(doc, method.split("/")[-1], lambda: self.encode_positions(handler(all_params), doc.uri))
+            if method == "textDocument/documentSymbol":
+                return layout.symbols(i, result)
+            if method == "textDocument/foldingRange":
+                return [
+                    dict(fold, startLine=fold["startLine"] - first, endLine=min(fold["endLine"], layout.last(i)) - first)
+                    for fold in result if first <= fold["startLine"] < min(fold["endLine"], layout.last(i))
+                ]
+            return shifted([
+                hint for hint in result
+                if max(first, wanted["start"]["line"]) <= hint["position"]["line"] <= min(layout.last(i), wanted["end"]["line"])
+            ], -first)
+        result = handler(params)
+        if result is None or method in ("textDocument/completion", "textDocument/signatureHelp"):
+            return result
+        result = self.encode_positions(result, doc.uri)
+        if method == "textDocument/documentHighlight":
+            return layout.ranges_in(i, result)
+        if method == "textDocument/selectionRange":
+            return [layout.selection_in(i, selection) for selection in result]
+        if method == "textDocument/codeAction":
+            actions = self.to_cells(result)
+            return [dict(action, diagnostics=shifted(action["diagnostics"], -first)) if "diagnostics" in action else action for action in actions]
+        if "range" in result and "uri" not in result:
+            return next(iter(layout.ranges_in(i, [result])), None)
+        return self.to_cells(result)
+
+    def for_all_cells(self, doc, name, find):
+        """Get what find finds for all of the cells of a notebook at once, for editors that then ask for the same about each cell."""
+        text, good = doc.text, doc.good
+        found_text, found_good, when, found = doc.found.get(name, (None, None, 0, None))
+        if found_text == text and found_good is good and time.time() - when < KEEP_FOUND_FOR:
+            return found
+        found = find()
+        # (if there wasn't enough time to find everything, the editor is told to ask again)
+        if doc.partial_marks.get(name, (None, 0))[0] != text:
+            doc.found[name] = text, good, time.time(), found
+        return found
+
+    def to_cells(self, obj):
+        """Replace the locations and edits in a result that are in what the cells of a notebook are put together into with ones in those
+        cells (leaving out what's in none of them)."""
+        if not self.notebooks:
+            return obj
+        if isinstance(obj, list):
+            return [new for new in (self.to_cells(item) for item in obj) if new is not None]
+        if not isinstance(obj, dict):
+            return obj
+        doc = self.docs.get(obj.get("uri"))
+        if isinstance(doc, NotebookDocument) and "range" in obj:
+            return doc.layout.location(obj)
+        for key in ("location", "edit"):
+            if isinstance(obj.get(key), dict):
+                new = self.to_cells(obj[key])
+                return dict(obj, **{key: new}) if new is not None else None
+        if isinstance(obj.get("changes"), dict):
+            changes = OrderedDict()
+            for uri, edits in obj["changes"].items():
+                doc = self.docs.get(uri)
+                cell_edits = doc.layout.edits(edits) if isinstance(doc, NotebookDocument) else {uri: edits}
+                if cell_edits is None:
+                    return None
+                changes.update(cell_edits)
+            return dict(obj, changes=changes)
+        return obj
+
+    def describe_cells(self, message):
+        """Replace the lines of what the cells of a notebook are put together into, which don't mean anything to the user, in a message."""
+
+        def describe(match):
+            for doc in list(self.notebooks.values()):
+                lines = doc.text.split("\n")
+                if os.path.basename(doc.path) == match.group(1) + ".coco" and int(match.group(2)) <= len(lines):
+                    return match.group(1) + " (in '" + lines[int(match.group(2)) - 1].strip() + "')"
+            return match.group(0)
+
+        return re.sub(r"([^\s/\\]+\.ipynb)\.coco:(\d+)", describe, message)
+
+    def format_cell(self, method, params, doc, layout, i):
+        """Format a cell, or only the statements in the given ranges of it."""
+        cell = layout.cells[i]
+        if cell.start is None:
+            return None
+        operators = [op for other in layout.cells[:i] for op in other.operators()]
+        ranges = params.get("ranges") or ([params["range"]] if "range" in params else None)
+        edits = self.format_text(
+            cell.text, doc.path, [range_lines(rng) for rng in ranges] if ranges is not None else None,
+            cell={"start": cell.start, "operators": list(OrderedDict.fromkeys(operators))},
+        )
+        return self.encode_positions(edits, cell.uri, {cell.uri: cell.source_lines if ASTRAL_RE.search(cell.text) else None})
 
     # ------------------------------------------------------------------ compilation
 
@@ -475,15 +721,28 @@ class CoconutLanguageServer(object):
                     continue
                 doc = due
                 text, version = doc.text, doc.version
+                layout = doc.layout if isinstance(doc, NotebookDocument) else None
                 doc.needs_compile = False
                 settings = dict(self.settings)
-            self.compile_document(doc, text, version, settings)
+            self.compile_document(doc, text, version, settings, layout)
 
-    def compile_document(self, doc, text, version, settings):
+    def compile_document(self, doc, text, version, settings, layout=None):
+        """Compile a document (or, given the Layout of its cells, a notebook)."""
         started = time.time()
-        settings, config_diagnostics = project_settings(settings, doc.path, self.explicit_settings)
+        good_text = text
+        errors = {}
+        known_errors = []
+        config_diagnostics = []
         try:
-            result = self.compiler.call("compile", {"code": text, "settings": settings})
+            if layout is None:
+                settings, config_diagnostics = project_settings(settings, doc.path, self.explicit_settings)
+                result = self.compiler.call("compile", {"code": text, "settings": settings})
+            else:
+                # (as in the Coconut kernel, the project's configuration doesn't apply)
+                known_errors = list(doc.known_errors)
+                result, good_text, errors = compile_cells(
+                    layout, lambda code: self.compiler.call("compile", {"code": code, "settings": settings}), doc.known_errors, REPAIR_TIME_BUDGET,
+                )
         except CompileTimeout as err:
             result = {"compiled": None, "diagnostics": [{
                 "range": make_range(0, 0, 0, 0), "severity": SEVERITY_ERROR, "source": "coconut",
@@ -492,9 +751,12 @@ class CoconutLanguageServer(object):
         except Exception as err:
             log("compile failed:", err)
             result = {"compiled": None, "diagnostics": []}
-        good_text, good_compiled = text, result.get("compiled")
+        good_compiled = result.get("compiled")
+        diagnostics = result.get("diagnostics", [])
+        if layout is not None:
+            diagnostics = [errors[i] for i in sorted(errors)] + (cell_diagnostics(layout, diagnostics, errors) if errors or good_compiled is not None else shifted(diagnostics, 1))
         slow = time.time() - started > REPAIR_TIME_BUDGET / 2
-        if good_compiled is None and not result.get("fatal") and not (slow and doc.good is not None):
+        if layout is None and good_compiled is None and not result.get("fatal") and not (slow and doc.good is not None):
             good_text, good_compiled = self.repaired_compile(text, result.get("diagnostics", []), settings)
         if result.get("fatal"):
             if not self.reported_fatal:
@@ -508,17 +770,29 @@ class CoconutLanguageServer(object):
             if good_compiled is not None:
                 try:
                     doc.good = CompiledDocument(good_text, good_compiled)
-                    doc.good_version = version if good_text is text else None
+                    doc.good_version = version if good_text is text or layout is not None and not errors else None
+                    if layout is not None:
+                        doc.repaired_version = version
                 except Exception:
                     log("failed to process compiled code:", traceback.format_exc())
             doc.compiled_version = version
             current = doc.version == version
             if current:
-                doc.diagnostics = config_diagnostics + result.get("diagnostics", [])
-                doc.compiled_event.set()
+                doc.diagnostics = config_diagnostics + diagnostics
+                if layout is not None:
+                    doc.errors = errors
+                    if good_compiled is None and list(doc.known_errors) != known_errors:
+                        # (it took too long to find everything that doesn't compile, but now some of that is known)
+                        self.schedule(doc, 0)
+                if not doc.needs_compile:
+                    doc.compiled_event.set()
         if current:
             self.publish(doc)
-            self.conn.notify("coconut/compiled", {"uri": doc.uri, "version": version, "success": result.get("compiled") is not None})
+            self.conn.notify("coconut/compiled", {
+                "uri": doc.uri if layout is None else doc.notebook_uri,
+                "version": version,
+                "success": result.get("compiled") is not None and not errors,
+            })
             if doc.good_version == version:
                 for name in sorted(self.refreshes & doc.outdated_marks):
                     self.conn.request("workspace/" + name + "/refresh")
@@ -548,6 +822,12 @@ class CoconutLanguageServer(object):
                 return
             import copy
             diagnostics = self.encode_positions(copy.deepcopy(diagnostics), doc.uri)
+            if isinstance(doc, NotebookDocument):
+                layout = doc.layout
+                for i, cell in enumerate(layout.cells):
+                    shown = [diag for diag in diagnostics if layout.find(diag["range"]["start"]["line"]) == i]
+                    self.show_in_cell(doc, cell.uri, cell.version, shifted(shown, -layout.firsts[i]))
+                return
             self.conn.notify("textDocument/publishDiagnostics", {"uri": doc.uri, "version": version, "diagnostics": diagnostics})
 
     # ------------------------------------------------------------------ mypy
@@ -594,16 +874,19 @@ class CoconutLanguageServer(object):
             # type-check the version that was just saved/opened, once it has compiled
             doc.compiled_event.wait(self.compiler.timeout)
             with self.cond:
-                if self.docs.get(uri) is not doc or doc.good is None or doc.good_version != doc.version:
+                if self.docs.get(uri) is not doc or not doc.checkable():
                     log("skipping type checking for", uri, "(closed, changed, or doesn't compile)")
                     continue
                 source, compiled = doc.good.source, doc.good.compiled
+                layout, errors = (doc.layout, doc.errors) if isinstance(doc, NotebookDocument) else (None, None)
             diagnostics = []
             for checker, run in checkers:
                 try:
                     diagnostics += run(doc.path, source, compiled, self.overlay, self.roots, python=self.python)
                 except Exception:
                     log(checker, "failed:", traceback.format_exc())
+            if layout is not None:
+                diagnostics = cell_diagnostics(layout, diagnostics, errors)
             with self.cond:
                 if self.docs.get(uri) is not doc:
                     continue
@@ -798,7 +1081,8 @@ class CoconutLanguageServer(object):
             text, good = doc.text, doc.good
         if good is None:
             return []
-        return document_symbols(good, LineDiff(good.source_lines, text.splitlines()).old_to_new, self.reader(doc))
+        cell_of = doc.layout.find if isinstance(doc, NotebookDocument) else None
+        return document_symbols(good, LineDiff(good.source_lines, text.splitlines()).old_to_new, self.reader(doc), cell_of)
 
     def on_document_symbol(self, params):
         doc = self.get_doc(params)
@@ -909,12 +1193,13 @@ class CoconutLanguageServer(object):
             for line, col, text in hints if first <= line <= last
         ]
 
+    def semantic_tokens(self, doc):
+        highlighter = Highlighter(self.analyzer(doc, wait=False).resolver(), doc.path, self.token_cache)
+        return self.stable_marks(doc, "semanticTokens", highlighter.tokens(), highlighter.is_partial)
+
     def on_semantic_tokens(self, params):
         doc = self.get_doc(params)
-        analyzer = self.analyzer(doc, wait=False)
-        highlighter = Highlighter(analyzer.resolver(), doc.path, self.token_cache)
-        tokens = self.stable_marks(doc, "semanticTokens", highlighter.tokens(), highlighter.is_partial)
-        data = encode_tokens(tokens, doc.text, not self.utf32)
+        data = encode_tokens(self.semantic_tokens(doc), doc.text, not self.utf32)
         last_id, last_data = doc.sent_tokens
         result_id = str(int(last_id or 0) + 1)
         doc.sent_tokens = result_id, data
@@ -922,20 +1207,35 @@ class CoconutLanguageServer(object):
             return {"resultId": result_id, "edits": token_edits(last_data, data)}
         return {"resultId": result_id, "data": data}
 
-    def check_rename_safe(self, doc):
+    def check_rename_safe(self, doc, line, col):
         """Raise an error if the document's current text hasn't compiled, after giving it a moment to if it's still compiling."""
         stop_time = time.time() + FIRST_COMPILE_WAIT
         while doc.compiled_version != doc.version and time.time() < stop_time:
             time.sleep(0.05)
+        if isinstance(doc, NotebookDocument) and doc.checkable():
+            found = word_at(doc.text.split("\n")[line], col)
+            if found is not None:
+                self.check_rename_safe_in_cells(doc, found[0])
+            return
         with self.cond:
             safe = doc.good is not None and doc.good_version == doc.version and doc.good.source == doc.text
         if not safe:
             raise ResponseError(REQUEST_FAILED, "Coconut: can't rename until the file compiles without errors (fix them and try again in a moment)")
 
+    def check_rename_safe_in_cells(self, doc, name):
+        """Raise an error if there's a cell in a notebook that could be using a name but where that can't be found."""
+        for i, cell in enumerate(doc.layout.cells):
+            if i in doc.errors and re.search(r"(?<!\w)" + re.escape(name) + r"(?!\w)", cell.text, re.U):
+                raise ResponseError(REQUEST_FAILED, "Coconut: can't rename '" + name + "' until every cell that it's in compiles without errors (fix them and try again in a moment)")
+            if cell.start and "%%coconut" in cell.masked_text():
+                raise ResponseError(REQUEST_FAILED, "Coconut: can't rename '" + name + "', since the notebook's Python cells could also be using it")
+            if cell.may_use(name):
+                raise ResponseError(REQUEST_FAILED, "Coconut: can't rename '" + name + "', since a magic or shell command in this notebook could also be using it")
+
     def on_prepare_rename(self, params, cancelled=None):
         doc = self.get_doc(params)
-        self.check_rename_safe(doc)
         line, col = self.position(params)
+        self.check_rename_safe(doc, line, col)
         analyzer = self.analyzer(doc)
         found = word_at(analyzer.line(line), col)
         if found is None or docs.is_keyword(found[0]):
@@ -954,7 +1254,7 @@ class CoconutLanguageServer(object):
     def on_rename(self, params, cancelled=None):
         doc = self.get_doc(params)
         line, col = self.position(params)
-        self.check_rename_safe(doc)
+        self.check_rename_safe(doc, line, col)
         new_name = params.get("newName", "")
         if not re.match(r"^[A-Za-z_]\w*$", new_name):
             raise ResponseError(REQUEST_FAILED, "invalid identifier: " + repr(new_name))
@@ -975,14 +1275,14 @@ class CoconutLanguageServer(object):
         actions = []
         # (all the replacements that the compiler suggests, e.g. on save with VS Code's "source.fixAll")
         if only is None or any(kind in ("source", "source.fixAll") for kind in only):
-            action = self.fix_all_action(doc, explicit=only is not None)
+            action = self.fix_all_action(doc, explicit=only is not None, lines=params.get("cellLines"))
             if action is not None:
                 actions.append(action)
         diagnostics = context.get("diagnostics", [])
         actions += self.missing_case_actions(doc, params, diagnostics, only)
         if only is not None and "quickfix" not in only:
             return actions
-        actions += self.import_actions(doc, diagnostics)
+        actions += self.import_actions(doc, diagnostics, params.get("cellLines"))
         for diag in diagnostics:
             line = diag["range"]["start"]["line"]
             text = lines[line] if 0 <= line < len(lines) else ""
@@ -1031,7 +1331,7 @@ class CoconutLanguageServer(object):
         first, last = params["range"]["start"]["line"], params["range"]["end"]["line"]
         actions = []
         try:
-            found = self.analyzer(doc, wait=False).missing_cases(first, last)
+            found = self.analyzer(doc, wait=False).missing_cases(first, last, params.get("cellLines"))
         except Exception:
             log("finding missing cases failed:", traceback.format_exc())
             return []
@@ -1048,8 +1348,8 @@ class CoconutLanguageServer(object):
                 actions.append(action)
         return actions
 
-    def import_actions(self, doc, diagnostics):
-        """Actions that import the names that diagnostics say aren't defined."""
+    def import_actions(self, doc, diagnostics, cell_lines=None):
+        """Actions that import the names that diagnostics say aren't defined (in the cell that's on the given lines, if it's a notebook)."""
         lines = doc.text.split("\n")
         actions = []
         names = set()
@@ -1061,7 +1361,7 @@ class CoconutLanguageServer(object):
             names.add(name)
             start = self.decode_range(diag["range"], lines)["start"]
             try:
-                found = self.analyzer(doc, wait=False).imports_for(start["line"], start["character"], name)
+                found = self.analyzer(doc, wait=False).imports_for(start["line"], start["character"], name, cell_lines)
             except Exception:
                 log("finding what to import failed:", traceback.format_exc())
                 continue
@@ -1089,13 +1389,13 @@ class CoconutLanguageServer(object):
             "edit": {"changes": {doc.uri: to_text_edits([edit])}},
         }
 
-    def fix_all_action(self, doc, explicit=False):
-        """An action that makes all the replacements that the compiler suggests in doc (if there are any, or, unless
-        explicitly asked for, if there are at least two), leaving out any that overlap."""
+    def fix_all_action(self, doc, explicit=False, lines=None):
+        """An action that makes all the replacements that the compiler suggests in doc, or on the given (first, last) lines of it (if
+        there are any, or, unless explicitly asked for, if there are at least two), leaving out any that overlap."""
         with self.cond:
             fixes = [(diag.get("data") or {}).get("fix") for diag in doc.diagnostics]
         fixes = sorted(
-            (fix for fix in fixes if fix),
+            (fix for fix in fixes if fix and (lines is None or lines[0] <= fix["range"]["start"]["line"] <= lines[1])),
             key=lambda fix: (fix["range"]["start"]["line"], fix["range"]["start"]["character"]),
         )
         edits = []
@@ -1145,15 +1445,21 @@ class CoconutLanguageServer(object):
         doc = self.get_doc(params)
         with self.cond:
             text = doc.text
-        request = {"code": text, "path": doc.path}
+        return self.format_text(text, doc.path, line_ranges)
+
+    def format_text(self, text, path, line_ranges=None, cell=None):
+        """Format the text of a file or a cell (see format_document), and get the edits that do it."""
+        request = {"code": text, "path": path}
         if line_ranges is not None:
             request["line_ranges"] = line_ranges
+        if cell is not None:
+            request["cell"] = cell
         try:
             result = self.compiler.call("format", request, timeout=FORMAT_TIMEOUT)
         except CompileTimeout:
             raise ResponseError(REQUEST_FAILED, "Coconut: formatting took too long")
         if "error" in result:
-            raise ResponseError(REQUEST_FAILED, "Coconut: can't format this file: " + result["error"])
+            raise ResponseError(REQUEST_FAILED, "Coconut: can't format this " + ("file" if cell is None else "cell") + ": " + result["error"])
         for warning in result.get("warnings", ()):
             log("formatting warning:", warning)
         return line_edits(text, result["formatted"])
@@ -1186,15 +1492,20 @@ class CoconutLanguageServer(object):
         return info
 
 
-def apply_edit(text, rng, new_text):
-    """Apply an LSP range edit (used if a client sends incremental changes anyway)."""
+def new_cell(td):
+    """The Cell for a text document that a client opens as part of a notebook."""
+    return Cell(td["uri"], td.get("languageId"), td.get("text", ""), td.get("version"))
+
+
+def apply_edit(text, rng, new_text, utf32=False):
+    """Apply an LSP range edit (used for the cells of notebooks, and if a client sends incremental changes anyway)."""
     lines = text.split("\n")
 
     def offset(pos):
         line = min(pos["line"], len(lines))
         off = sum(len(ln) + 1 for ln in lines[:line])
         if line < len(lines):
-            off += utf16_to_index(lines[line], pos["character"])
+            off += min(pos["character"], len(lines[line])) if utf32 else utf16_to_index(lines[line], pos["character"])
         return min(off, len(text))
 
     start, end = offset(rng["start"]), offset(rng["end"])
@@ -1250,10 +1561,6 @@ def utf16_to_index(line, char):
         units += 2 if ord(ch) > 0xFFFF else 1
         idx += 1
     return idx
-
-
-# what diagnostics about names that aren't defined say (Coconut's and pyflakes's, Pyright's, and MyPy's)
-undefined_name_regex = re.compile(r"undefined name '(\w+)'|^[\"'](\w+)[\"'] is not defined|^Name \"(\w+)\" is not defined", re.U)
 
 
 # what diagnostics about imports that aren't used say (Coconut's, for names and custom operators, and pyflakes's)

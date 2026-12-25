@@ -39,6 +39,7 @@ KIND_STRUCT = 23
 KIND_OPERATOR = 25
 
 COCONUT_EXTENSIONS = (".coco", ".coc", ".coconut")
+NOTEBOOK_EXTENSION = ".ipynb"
 
 # what the base class of a union is called in compiled code before its name (and of a case data, which older
 #  versions of Coconut compiled differently)
@@ -58,10 +59,11 @@ def _range(line, start, end_line=None, end=None):
     }
 
 
-def document_symbols(doc, line_mapper=None, reader=None):
+def document_symbols(doc, line_mapper=None, reader=None, cell_of=None):
     """Build hierarchical LSP DocumentSymbols for a CompiledDocument.
 
-    line_mapper optionally maps a source line of the compiled document to the current document, which reader is a Reader for."""
+    line_mapper optionally maps a source line of the compiled document to the current document, which reader is a Reader for. If it's
+    the cells of a notebook, cell_of says which one a line of it is in, since each one has its own symbols."""
     try:
         tree = ast.parse(doc.compiled)
     except SyntaxError:
@@ -150,14 +152,15 @@ def document_symbols(doc, line_mapper=None, reader=None):
         union_names = set()
 
         def add(sym, nested=False):
-            prev = seen.get(sym["name"])
+            key = sym["name"], cell_of(sym["range"]["start"]["line"]) if cell_of is not None else None
+            prev = seen.get(key)
             if prev is not None and prev["kind"] == sym["kind"]:
                 # pattern-matching functions defined across several 'addpattern'/'case def's
                 #  (later 'addpattern def's are compiled inside an 'if True:' block)
                 if sym["range"]["end"]["line"] > prev["range"]["end"]["line"]:
                     prev["range"]["end"] = sym["range"]["end"]
             elif prev is None or not nested:
-                seen[sym["name"]] = sym
+                seen[key] = sym
                 symbols.append(sym)
 
         for node in body:
@@ -310,12 +313,12 @@ def scan_symbols(text):
     return found
 
 
-def iter_coconut_files(root, max_files=5000):
+def iter_coconut_files(root, max_files=5000, exts=COCONUT_EXTENSIONS):
     count = 0
     for dirpath, dirnames, filenames in os.walk(root):
         dirnames[:] = [d for d in dirnames if d not in SKIP_DIRS and not d.startswith(".")]
         for fn in filenames:
-            if fn.endswith(COCONUT_EXTENSIONS):
+            if fn.endswith(exts):
                 yield os.path.join(dirpath, fn)
                 count += 1
                 if count >= max_files:

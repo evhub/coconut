@@ -1246,6 +1246,7 @@ keep_if_unchanged_parse_name_prefix = "IS_"
 
 code_exts = (".coco", ".coc", ".coconut")  # in order of preference
 comp_ext = ".py"
+notebook_ext = ".ipynb"
 
 main_sig = "Coconut: "
 

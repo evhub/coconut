@@ -26,6 +26,7 @@ import json
 import os
 import sys
 
+from coconut.lsp.symbols import COCONUT_EXTENSIONS, NOTEBOOK_EXTENSION, iter_coconut_files
 from coconut.lsp.uris import source_encoding
 
 
@@ -42,7 +43,7 @@ examples:
     python -m coconut.lsp symbols a.coco         # outline of a file
     python -m coconut.lsp missing-cases src/     # what case defs and match blocks don't handle, and the cases to add
     python -m coconut.lsp docs "|>"              # Coconut documentation for a built-in/keyword/operator
-    python -m coconut.lsp format src/ a.coco     # format files in place (--check: just list what would change)
+    python -m coconut.lsp format src/ a.coco     # format files (and notebooks) in place (--check: just list what would change)
     coconut --mcp                                # run as an MCP server (for AI agents)
 
 Lines and columns on the command line are 1-based; JSON output (--json) uses 1-based lines and
@@ -53,33 +54,36 @@ SEVERITY_NAMES = {1: "error", 2: "warning", 3: "info", 4: "hint"}
 
 
 def read_file(path):
+    if path.endswith(NOTEBOOK_EXTENSION):
+        raise RuntimeError("only the 'format' command works on notebooks (" + path + ")")
     with io.open(path, encoding=source_encoding(path)) as f:
         return f.read()
 
 
-def collect_files(paths):
-    from coconut.lsp.symbols import iter_coconut_files
+def collect_files(paths, notebooks=False):
+    exts = COCONUT_EXTENSIONS + ((NOTEBOOK_EXTENSION,) if notebooks else ())
     files = []
     for path in paths:
         if os.path.isdir(path):
-            files.extend(sorted(iter_coconut_files(path, max_files=100000)))
+            files.extend(sorted(iter_coconut_files(path, max_files=100000, exts=exts)))
         else:
             files.append(path)
     return files
 
 
 def format_files(paths, check=False):
-    """Format the Coconut files in paths in place (or, if check, only work out which would change).
+    """Format the Coconut files and notebooks in paths in place (or, if check, only work out which would change).
 
     Returns a list of (path, status, info), where status is "formatted", "unchanged", or "error", and info is
     the formatter's warnings, or the error message."""
-    from coconut.lsp.compiler import format_document
+    from coconut.lsp.compiler import format_document, format_notebook_document
     results = []
-    for path in collect_files(paths):
-        encoding = source_encoding(path)
+    for path in collect_files(paths, notebooks=True):
+        is_notebook = path.endswith(NOTEBOOK_EXTENSION)
+        encoding = "utf-8" if is_notebook else source_encoding(path)
         with io.open(path, encoding=encoding, newline="") as f:
             text = f.read()
-        result = format_document(text, path)
+        result = (format_notebook_document if is_notebook else format_document)(text, path)
         if "error" in result:
             results.append((path, "error", result["error"]))
         elif result["formatted"] == text:
@@ -286,7 +290,7 @@ def make_parser():
     p.add_argument("paths", nargs="+", help="Coconut files or directories")
     p.add_argument("--json", action="store_true", help="output JSON")
     p = sub.add_parser("format", help="format Coconut files in place (only changing layout and deprecated syntax, without changing what the code does)")
-    p.add_argument("paths", nargs="+", help="Coconut files or directories")
+    p.add_argument("paths", nargs="+", help="Coconut files, notebooks, or directories")
     p.add_argument("--check", action="store_true", help="don't write anything; list the files that would change, exiting with code 1 if any would")
     p = sub.add_parser("docs", help="look up Coconut documentation for a built-in, keyword, or operator")
     p.add_argument("query", nargs="?", default=None)

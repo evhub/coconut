@@ -42,6 +42,7 @@ from coconut.lsp.scopes import (
     STRING,
     TYPE,
     VARIABLE,
+    Reader,
     find_name,
     find_op,
     last_line,
@@ -194,8 +195,9 @@ def module_keys():
 class ImportAdder(object):
     """Adds imports to a file, in the same style as the ones that it has."""
 
-    def __init__(self, text, statements, is_local):
+    def __init__(self, text, statements, is_local, first_line=0):
         self.lines = text.split("\n")
+        self.first_line = first_line  # the line of the file that the text starts on, if it isn't all of it
         self.statements = statements
         self.is_local = is_local  # a function that says whether a module is one of the workspace's
         self.imports = []
@@ -222,8 +224,12 @@ class ImportAdder(object):
         if name is not None:
             edit = self.add_to(module, name, alias)
             if edit != ():
-                return [edit] if edit is not None else None
-        return [self.add_line(module, name, alias)]
+                return self.in_file([edit]) if edit is not None else None
+        return self.in_file([self.add_line(module, name, alias)])
+
+    def in_file(self, edits):
+        """Move edits of the text to where it is in the file."""
+        return [(line + self.first_line, col, end_line + self.first_line, end_col, text) for line, col, end_line, end_col, text in edits]
 
     def add_all(self, items):
         """Get the edits that import several (module, name)s."""
@@ -240,7 +246,7 @@ class ImportAdder(object):
             before = edits.get(edit[:4], "")
             # (only the first of them needs a blank line before it)
             edits[edit[:4]] = before + (edit[4].lstrip("\n") if before.endswith("\n") else edit[4])
-        return [position + (edits[position],) for position in sorted(edits)]
+        return self.in_file(position + (edits[position],) for position in sorted(edits))
 
     def add_to(self, module, name, alias=None):
         """Get the edit that adds a name to an import from the same module, or () if there isn't one to add it to, or None if it's
@@ -478,8 +484,13 @@ class ImportFinder(object):
         found = self.modules.find(module, self.path)
         return found is not None and self.modules.in_workspace(found)
 
-    def adder(self):
-        return ImportAdder(self.files.text(self.path), self.files.statements(self.path), self.is_local)
+    def adder(self, lines=None):
+        """An ImportAdder for the file, or only for the given (first, last) lines of it."""
+        text = self.files.text(self.path)
+        if lines is None:
+            return ImportAdder(text, self.files.statements(self.path), self.is_local)
+        text = "\n".join(text.split("\n")[lines[0]:lines[1] + 1])
+        return ImportAdder(text, Reader(text).statements(), self.is_local, first_line=lines[0])
 
     def find(self, name, attributes=()):
         """What could be imported for a name (used as name.attribute... for the given attributes), as (module, name, alias)s, with the

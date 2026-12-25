@@ -87,10 +87,11 @@ TOOLS = [
             "Format Coconut code, like 'coconut --format': only whitespace changes (except that pipelines with two or "
             "more pipes get each step on its own line, in parentheses), and only in ways that are checked not to change "
             "what the code does. Pass 'code' to get the formatted code back, or a file or directory "
-            "'path' to format its Coconut files in place (with 'check' set, only report which files would change)."
+            "'path' to format its Coconut files, and the Coconut cells of its notebooks, in place (with 'check' set, only report "
+            "which files would change)."
         ),
         "inputSchema": {"type": "object", "properties": {
-            "path": {"type": "string", "description": "Path to a Coconut file or directory to format in place"},
+            "path": {"type": "string", "description": "Path to a Coconut file, notebook, or directory to format in place"},
             "code": {"type": "string", "description": "Coconut source code to format (instead of path)"},
             "check": {"type": "boolean", "description": "Don't write anything; only report which files would change"},
         }, "additionalProperties": False},

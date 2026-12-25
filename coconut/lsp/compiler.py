@@ -23,6 +23,7 @@ from __future__ import print_function, absolute_import, unicode_literals, divisi
 
 from coconut.root import *  # NOQA
 
+import functools
 import json
 import os
 import re
@@ -32,6 +33,7 @@ import traceback
 
 from coconut.lsp.sourcemap import CompiledDocument, word_occurrences
 from coconut.lsp.uris import uri_to_path
+from coconut.notebooks import InvalidNotebook, format_cell, format_notebook
 
 SEVERITY_ERROR = 1
 SEVERITY_WARNING = 2
@@ -524,10 +526,9 @@ def compile_coconut(code, settings=None):
     return {"compiled": compiled, "diagnostics": diagnostics}
 
 
-def format_document(code, path=None, line_ranges=None):
-    """Format code with Coconut's formatter (splitting lines as long as the line-length in the project configuration
-    of the file at path, if any), or only the statements on line_ranges ((first, last) pairs of line numbers, counting
-    from 1) if given; returns {"formatted": str, "warnings": [str]} or {"error": message}."""
+def format_with(run_format, path=None):
+    """Call run_format with a function that formats code with Coconut's formatter (splitting lines as long as the line-length in the project
+    configuration of the file at path, if any), returning {"formatted": what it returns, "warnings": [str]} or {"error": message}."""
     try:
         from coconut.formatter import format_code, configured_line_length
     except Exception as err:
@@ -543,17 +544,47 @@ def format_document(code, path=None, line_ranges=None):
         try:
             line_length = configured_line_length(path)
         except CoconutException as err:
-            config_warnings.append("ignoring invalid project configuration: " + str(err).split("\n", 1)[0])
+            config_warnings.append("ignoring invalid project configuration: " + _first_line(err))
     with _coconut_lock, collect_warnings() as warnings:
         try:
-            if line_ranges is None:
-                formatted = format_code(code, line_length=line_length)
-            else:
-                formatted = format_code(code, line_length=line_length, line_ranges=[tuple(line_range) for line_range in line_ranges])
+            formatted = run_format(functools.partial(format_code, line_length=line_length))
         except CoconutException as err:
-            message = str(err).split("\n", 1)[0]
-            return {"error": message}
-    return {"formatted": formatted, "warnings": config_warnings + [str(warning).split("\n", 1)[0] for warning in warnings]}
+            return {"error": _first_line(err)}
+    return {"formatted": formatted, "warnings": config_warnings + [_first_line(warning) for warning in warnings]}
+
+
+def _first_line(err):
+    return str(err).split("\n", 1)[0]
+
+
+def format_document(code, path=None, line_ranges=None, cell=None):
+    """Format code, or only the statements on line_ranges ((first, last) pairs of line numbers, counting from 1) if given (see
+    format_with). If it's a cell of a notebook, cell is what it needs to be given to coconut.notebooks.format_cell."""
+    kwargs = {}
+    if line_ranges is not None:
+        kwargs["line_ranges"] = [tuple(line_range) for line_range in line_ranges]
+    if cell is not None:
+        return format_with(lambda format_code: format_cell(code, format_code, **dict(cell, **kwargs)), path)
+    return format_with(lambda format_code: format_code(code, **kwargs), path)
+
+
+def format_notebook_document(text, path=None):
+    """Format the Coconut code in the text of a notebook file (see format_with)."""
+    cell_warnings = []
+
+    def run_format(format_code):
+        try:
+            formatted, _, failed = format_notebook(text, format_code)
+        except InvalidNotebook as err:
+            cell_warnings.append("not a notebook, since " + str(err))
+            return text
+        cell_warnings.extend("left cell {n} as it was, since it doesn't compile: {err}".format(n=i + 1, err=_first_line(err)) for i, err in failed)
+        return formatted
+
+    result = format_with(run_format, path)
+    if "warnings" in result:
+        result["warnings"] += cell_warnings
+    return result
 
 
 # -----------------------------------------------------------------------------------------------------------------------
@@ -696,6 +727,10 @@ def lint_compiled(source, compiled):
 # -----------------------------------------------------------------------------------------------------------------------
 # ERROR-TOLERANT ANALYSIS
 # -----------------------------------------------------------------------------------------------------------------------
+
+# what diagnostics about names that aren't defined say (Coconut's and pyflakes's, Pyright's, and MyPy's)
+undefined_name_regex = re.compile(r"undefined name '(\w+)'|^[\"'](\w+)[\"'] is not defined|^Name \"(\w+)\" is not defined", re.U)
+
 
 def first_error_line(diagnostics):
     lines = [d["range"]["start"]["line"] for d in diagnostics if d.get("severity") == SEVERITY_ERROR and d.get("source") == "coconut"]

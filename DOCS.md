@@ -238,12 +238,12 @@ dest                destination directory for compiled files (defaults to
 --mcp                 start a Model Context Protocol server with tools for AI coding assistants to
                       check and compile Coconut code and look up its documentation (communicates over
                       stdio)
---format              format the Coconut files in the given source file/folder in place before
-                      compiling them (only changing layout and deprecated syntax, and only in ways
-                      that don't change what the code does)
---format-check        check that the Coconut files in the given source file/folder are formatted
-                      before compiling them, showing what --format would change and exiting with an
-                      error if anything would
+--format              format the Coconut files, and the Coconut code in the Jupyter notebooks, in the
+                      given source file/folder in place before compiling them (only changing layout
+                      and deprecated syntax, and only in ways that don't change what the code does)
+--format-check        check that the Coconut files and notebooks in the given source file/folder are
+                      formatted before compiling them, showing what --format would change and exiting
+                      with an error if anything would
 --line-length N       with --format or --format-check, split lines that are N characters or longer
                       (default: the line-length in the [tool.coconut] table of the project's
                       pyproject.toml, or else 90)
@@ -852,6 +852,8 @@ Coconut also provides the following commands:
 - `coconut --jupyter console` will launch a Jupyter/IPython console using the Coconut kernel.
 - `coconut --jupyter lab` will ensure that the Coconut kernel is available and launch [JupyterLab](https://github.com/jupyterlab/jupyterlab).
 
+Coconut's [formatter](#formatting) also formats the Coconut code in notebooks, as in `coconut notebook.ipynb --format`, and its [language server](#language-server) supports notebooks in editors such as VS Code, with errors, completions, go to definition, and so on in their cells.
+
 Additionally, [Jupytext](https://github.com/mwouts/jupytext) contains special support for the Coconut kernel and Coconut contains special support for [Papermill](https://papermill.readthedocs.io/en/latest/), such that it can pass parameters to Coconut notebooks.
 
 ##### Extension
@@ -1049,6 +1051,8 @@ Passing `--format` when compiling formats the Coconut files in place before comp
 
 To just format files, run `python -m coconut.formatter <files or folders>`, which formats any number of files and folders in place, without writing any compiled Python. Add `--check` to only show what it would change, as a diff, exiting with an error if it would change anything. To use the formatter from an editor, pass `-` instead of files: `python -m coconut.formatter -` formats the code on standard input and writes it to standard output (writing nothing there if the code doesn't compile), and `--stdin-filename <path>` says which file the code is from, so that the project configuration for that file applies.
 
+All of these also format the Coconut code in [Jupyter notebooks](#ipythonjupyter-support) (`.ipynb` files, including the ones in folders): every code cell of a notebook that uses the [Coconut kernel](#kernel), and the [`%%coconut`](#extension) cells of any other notebook. They leave everything else in the file exactly as it was, including the outputs, the metadata, and the cells and notebooks without any Coconut in them, as well as what isn't Coconut in a cell that is (`%magic` and `!shell` commands, and help lines like `obj?`). A cell that doesn't compile is left as it was too, with a message that says which one it is, and the rest of the notebook still gets formatted. Notebooks can only be formatted, not compiled.
+
 The formatter splits lines that are 90 characters or longer, so that every line it can split is shorter than that. To use a different line length, set `line-length` in your project's [`[tool.coconut]` configuration](#project-configuration) (e.g. `line-length = 88` for Black's), which `coconut --format`, `python -m coconut.formatter`, the pre-commit hooks below, and the [language server](#language-server) all use, or pass `--line-length N` to `coconut --format` or `python -m coconut.formatter` (or add `args: [--line-length=N]` to a pre-commit hook).
 
 To format your Coconut files with [pre-commit](https://pre-commit.com/), add this to your `.pre-commit-config.yaml` (with `rev` set to v3.4.0 or a later release of Coconut, which `pre-commit autoupdate` can do for you), or use the `coconut-format-check` hook (`python -m coconut.formatter --check`) instead to have pre-commit only show what needs formatting:
@@ -1203,13 +1207,22 @@ How the server finds what it shows:
 - **While a file has an error in it,** highlighting, folding, and inlay hints stay as they were on the lines that haven't changed since it last compiled.
 - **Hover, completions, and the other code intelligence features** work by analyzing the compiled Python with `jedi` and mapping the results back to the Coconut source. Compilation happens in a background process that reuses parsing work between edits, and when the current version of a file doesn't compile, the server analyzes it with the broken lines neutralized, so the rest of the file stays analyzable.
 
+The language server also supports [Jupyter notebooks](#ipythonjupyter-support), in editors that send them to language servers (which is part of [version 3.17 of the protocol](https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification/#notebookDocument_synchronization)), such as VS Code with the [Coconut extension](https://marketplace.visualstudio.com/items?itemName=evhub.coconut). Everything above works in the cells whose language is Coconut, which are analyzed together, in the order that they're in in the notebook:
+- Names, imports, and [custom operators](#custom-operators) from one cell are known in the others, and going to a definition, finding references, and renaming work across cells and from and to the files in the workspace. (Only the notebooks that are open are searched.)
+- An error in one cell is only shown in that cell, and everything keeps working in the others.
+- `%magics`, `!commands`, and `obj?` aren't errors, and neither is what's only normal in notebooks: `await` outside of a function, imports that aren't used yet, names that IPython defines (such as `display` and `Out`), and defining a name again in another cell. An undefined name is only shown as one if no cell defines it, since cells can be run in any order.
+- If a magic or shell command, a Python cell, or a cell with an error in it could be using a name, the server doesn't rename it, and says why.
+- Quick fixes put imports in the cell that needs them, and formatting formats one cell at a time.
+- As in the [Coconut kernel](#kernel), the [project configuration](#project-configuration) of a notebook's folder isn't used, except for `line-length`.
+- In Python notebooks, that's only for cells that start with `%%coconut`, if their language has been set to Coconut in the editor.
+
 The same analysis is also available from the command line, for scripts, CI, and AI agents:
 - `python -m coconut.lsp check <files or dirs>` reports errors and warnings (exiting with code 1 on errors; add `--pyright` or `--mypy` to type check),
 - `python -m coconut.lsp compile <file>` prints the compiled Python,
 - `python -m coconut.lsp hover`, `definition`, `references`, and `implementations` query code intelligence at a (1-based) position (looking for uses in all of the files under the current directory),
 - `python -m coconut.lsp symbols <file>` lists what's defined in a file,
 - `python -m coconut.lsp missing-cases <files or dirs>` finds the `match` blocks and `case def`s that don't handle everything, and what to add to them,
-- `python -m coconut.lsp format <files or dirs>` [formats](#formatting) files in place (or, with `--check`, lists the files that would change), and
+- `python -m coconut.lsp format <files or dirs>` [formats](#formatting) files and notebooks in place (or, with `--check`, lists the files that would change), and
 - `python -m coconut.lsp docs <name>` looks up Coconut's documentation for a built-in, keyword, or operator.
 
 Add `--json` for machine-readable output, and run `python -m coconut.lsp --help` for details. `coconut --mcp` serves the same tools over the [Model Context Protocol](https://modelcontextprotocol.io) for AI coding assistants (see [below](#ai-coding-assistant-support)).
