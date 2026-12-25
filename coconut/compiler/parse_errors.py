@@ -38,7 +38,7 @@ from coconut.constants import (
     custom_op_var,
 )
 from coconut.util import lazy_regex
-from coconut.compiler.util import lineno
+from coconut.compiler.util import lineno, split_at_top_level
 
 # -----------------------------------------------------------------------------------------------------------------------
 # CONSTANTS:
@@ -227,7 +227,7 @@ assigned_target_re = lazy_regex(
 # what's wrong with a 'return' at the end of an assignment function
 assign_def_return_message = (
     "an assignment function returns its last expression without 'return' (leave off the 'return', or, to"
-    + " use 'return', define the function with 'def f(...):' instead)"
+    + " use 'return', define the function with 'def f(...):', or the case with 'case(...):', instead)"
 )
 
 # the first line of a match expression (the processed '<lhs> = match <value>:', 'return match <value>:',
@@ -413,10 +413,13 @@ import_from_re = lazy_regex(r"import[ \t]+([^\n]+?)[ \t]+from[ \t]+([\w.]+)[ \t]
 import_names_re = lazy_regex(r"(?:lazy[ \t]+)?(?:from[ \t]+\.*[\w.]*[ \t]+)?import[ \t]+", re.U)
 # C's 'for (init; cond; step)' (or without the parentheses, as in Go)
 c_for_re = lazy_regex(r"for[ \t]*(?:\([^;\n]*|[^;:\n]*);[^;\n]*;")
-# a block keyword's line that ends with '{' rather than ':' (where the newlines in brackets are form feeds)
+# a block keyword's line that ends with '{' rather than ':' (where the newlines in brackets are form feeds), but not one that ends
+#  with the start of a set or dict, as in 'def f(x) = {' or 'for x in {'
 brace_block_re = lazy_regex(
-    r"(?:if|elif|else|for|while|with|try|except|finally|(?:(?:async|match|addpattern|copyclosure|recursive|yield)[ \t]+)*(?:def|data)|class|match|case)\b"
-    + r"[^\n\x0c]*\{[ \t]*(?:\x0c|\Z)",
+    r"(?:(?:if|elif|for|while|with|except|(?:(?:async|match|addpattern|copyclosure|recursive|yield)[ \t]+)*(?:def|data)|class|match|case)\b"
+    + r"[^\n\x0c]*(?:[)\]?" + unwrapper + r"]|\.\w+|(?<![\w.])(?!(?:in|is|if|then|else|and|or|not)\b)\w+)|(?:else|try|finally)\b)"
+    + r"[ \t]*\{[ \t]*(?:\x0c|\Z)",
+    re.U,
 )
 brace_block_message = "blocks start with ':' and are indented, rather than being in '{...}'"
 # a block in '{...}' on one line, as in 'def f(x) { return x }' or 'else { y }' (but not a set or dict, as in
@@ -1674,6 +1677,65 @@ def case_def_header(original, loc):
 def in_case_def(original, loc):
     """Whether loc is in the block of cases of a 'case def'."""
     return case_def_header(original, loc) is not None
+
+
+# the start of a case of a 'case def' that gives a value, as in 'case(n if n > 0) =' (with its body on the lines after it)
+value_case_header_re = lazy_regex(r"case[ \t]*\([^\n]*[^=<>!:]=\Z")
+
+
+def value_case_end_message(original, endpoint):
+    """Get (message, where it points) if what ends at endpoint is the block of a 'case(...) =' of a 'case def' and its last
+    statement isn't an expression (or match expression) for the function to return, or None."""
+    after = original[endpoint:]
+    if not re.match(r"[ \t\n]*(?:" + closeindent + r"|\Z)", after):
+        return None
+    stmt = next(previous_lines(original, endpoint), None)
+    header = None if stmt is None else enclosing_header(original, stmt[0])
+    while header is not None and not (value_case_header_re.match(strip_comment(strip_line(header[1]))) and in_case_def(original, header[0])):
+        stmt, header = header, enclosing_header(original, header[0])
+    next_code = re.match(r"[\s" + indent_chars + r"]*", after).end()
+    if header is None or next_code < len(after) and indentation_of(original[slice(*line_bounds(original, endpoint + next_code))]) > indentation_of(header[1]):
+        return None
+    #  (the start of the statement, rather than its last clause, such as its 'else')
+    if re.match(r"(?:elif|else|except|finally)\b", strip_line(stmt[1])):
+        stmt_indent = indentation_of(stmt[1])
+        for start, line in previous_lines(original, stmt[0]):
+            if indentation_of(line) == stmt_indent:
+                stmt = start, line
+                if not re.match(r"(?:elif|else|except|finally)\b", strip_line(line)):
+                    break
+
+    start, line = stmt
+    code = strip_comment(strip_line(line))
+    keyword = re.match(r"(?:async[ \t]+)?(\w*)", code, re.U).group(1)
+    defn_match = final_definition_re.match(code)
+    assign_match = assigned_target_re.match(code)
+    returned = None
+    use = "use 'case(...):' with 'return'"
+    if defn_match:
+        instead, returned = "a '" + defn_match.group(1) + "'", defn_match.group(2)
+    elif assign_match:
+        instead, returned = "an assignment", assign_match.group(1)
+    elif plain_assign_eq_re.search(top_level_text(code)) and keyword != "lambda":
+        instead, use = "an assignment", None
+    elif keyword == "match" and not is_match_header(line):
+        instead = "a destructuring 'match'"
+    elif keyword in hard_keywords and keyword not in ("await", "lambda", "not", "yield"):
+        instead = ("an '" if keyword[0] in "aeiou" else "a '") + keyword + "'"
+        if keyword == "if":
+            use = "use a conditional expression, as in 'if cond then a else b', or 'case(...):' with 'return'"
+        elif keyword == "raise":
+            use = "use '(raise)(...)', which raises its argument, instead"
+        elif keyword not in ("for", "try", "while", "with"):
+            use = "if there's nothing to return, use 'case(...):'"
+    else:
+        return None
+    if returned is not None:
+        use = None if any(c in returned for c in unquotable_chars) else "to return " + returned + ", end with '" + returned + "' on a line of its own"
+    return (
+        "the block of a case with an '=' has to end with an expression for the function to return, not " + instead + ("" if use is None else " (" + use + ")"),
+        start + len(line) - len(strip_line(line)),
+    )
 
 
 def block_keyword_of(line):
@@ -3568,6 +3630,31 @@ def misused_section_dot_message(original, endpoint):
     )
 
 
+# an operator section of an operator that only has one operand, as in '(. not ready)'
+unary_op_section_re = lazy_regex(r"\([ \t]*\.[ \t]*(not\b(?!\W+in\b)|~)[ \t]*")
+
+
+def unary_op_section_message(original, endpoint):
+    """Get the message for an operator section of an operator that only has one operand, as in '(.not `isinstance` int)', on the line
+    that parsing stopped on, or None."""
+    line_start, line_end = line_bounds(original, endpoint)
+    section_match = unary_op_section_re.search(original[line_start:line_end])
+    if section_match is None:
+        return None
+    op = section_match.group(1)
+    start, end = line_start + section_match.start(), line_start + section_match.end()
+    close_loc = closing_bracket(original, end, len(original))
+    rest = "" if close_loc is None else original[end:close_loc].strip()
+    if re.match(r"`|(?:is|in|matches)\b|[<>=!]=|[<>]", rest) and not any(c in rest for c in unquotable_chars):
+        fix = "use '(=> " + op + (" " if op == "not" else "") + "_ " + rest + ")' instead"
+    else:
+        fix = "for a function that applies '" + op + "', use the operator function '(" + op + ")'"
+    return (
+        "an operator section leaves out one of an operator's two operands, and '" + op + "' only has one (" + fix + ")",
+        start + section_match.group(0).index(op),
+    )
+
+
 def unparenthesized_infix_in_section_message(original, endpoint):
     """Get the message for a backtick call (or a custom operator, which has been replaced with one) that's in the operand of
     an operator section without parentheses around it, as in '(. + x `f` y)' or '(x `f` y + .)', or None."""
@@ -5327,7 +5414,11 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
         )
 
     # an operator section's '.' in the middle of a longer expression, as in '(1 + . + 2)', or more than one of them
-    section_dot_message = misused_section_dot_message(original, endpoint) or unparenthesized_infix_in_section_message(original, endpoint)
+    section_dot_message = (
+        unary_op_section_message(original, endpoint)
+        or misused_section_dot_message(original, endpoint)
+        or unparenthesized_infix_in_section_message(original, endpoint)
+    )
     if section_dot_message is not None:
         return section_dot_message
     #  (and any other operator that has to come after an expression, as in 'x => < 0', 'x + /y', or '=> **2')
@@ -5420,6 +5511,15 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
     type_alias_match = re.match(r"(type[ \t]+[^\W\d]\w*(?:[ \t]*\[[^\[\]]*\])?)[ \t]+\Z", line_before, re.U)
     if type_alias_match and not re.match(r"=(?![=>])|\Z", stripped_after):
         return ("expected '=' after '" + type_alias_match.group(1) + "'", len(stripped_before))
+    #  (or of a tuple that isn't in parentheses, as in 'type Pair = int, str')
+    type_tuple_match = re.match(r"(type[ \t]+[^\W\d]\w*(?:[ \t]*\[[^\[\]]*\])?[ \t]*=)(?![=>])[ \t]*([^\n]*)", strip_comment(strip_line(full_line)), re.U)
+    if type_tuple_match:
+        types = [part.strip(" \t\x0c" + indent_chars) for part in split_at_top_level(type_tuple_match.group(2), ",")[0]]
+        if len(types) > 1 and all(types) and not any(c in "".join(types) for c in unquotable_chars + ":="):
+            return (
+                "expected one type after '=' in a 'type' statement (for a tuple type, use '(" + "; ".join(types) + ")')",
+                original.index(",", line_start + full_line.index("=")),
+            )
 
     # a statement that starts with ',' or a None-aware '?', as in ', y = 1, 2', '?.method()', or '?$(x)'
     start_match = re.match(r",|\?(?:\.|\[|\(|\$)", strip_line(full_line))
@@ -5664,6 +5764,9 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
     # a 'case def' case with nothing after its '=', as in 'case(0) =' followed by the next case (or a match expression's
     #  case, as in 'case 0 =')
     if not line_before.strip():
+        value_case_message = value_case_end_message(original, endpoint)
+        if value_case_message is not None:
+            return value_case_message
         prev = next(previous_lines(original, endpoint), None)
         prev_code = None if prev is None else strip_comment(strip_line(prev[1]))
         if (
@@ -5805,6 +5908,11 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
         and not re.search(r"(?:^|[^\w.])(?:" + "|".join(hard_keywords + ("match", "case")) + r")\Z", before[:not_match.end(1)], re.U)
     ):
         return ("'not' can't come right after an expression (use 'is not' or 'not in')", not_match.start(2))
+    #  (or '~', as in 'x ~ y')
+    if re.match(r"~(?!=)", stripped_after) and re.search(r"[\w)\]}" + unwrapper + r"]\Z", stripped_before, re.U) and not re.search(
+        r"(?:^|[^\w.])(?:" + "|".join(hard_keywords + ("match", "case")) + r")\Z", stripped_before, re.U,
+    ):
+        return ("'~' only has one operand, so it can't come right after an expression (for exclusive or, use '^')", len(original) - len(stripped_after))
 
     # 'match' without a value, as in 'match :', or without a pattern, as in 'match in x:'
     if re.match(r"[ \t]*(?:#\d+" + unwrapper + r")?[ \t]*(?:\n|\Z)", after):
@@ -6318,6 +6426,14 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
                     prefix_loc,
                 )
 
+    # a split pattern with a name on both sides after 'matches', as in 'if text matches prefix + rest:'
+    for matches_match in re.finditer(r"\bmatches[ \t]+", original[line_start:line_end]):
+        pattern_start = line_start + matches_match.end()
+        if pattern_start <= endpoint:
+            message_and_loc = bare_split_message(original, pattern_start, line_end, endpoint)
+            if message_and_loc is not None and message_and_loc[1] == pattern_start:
+                return message_and_loc
+
     # two patterns with nothing between them, as in 'case Node(l r):'
     if kwd in ("case", "match") and not is_variant and in_pattern(original, endpoint):
         pattern_start = line_start + len(full_line) - len(full_line.lstrip(" \t" + indent_chars)) + len(kwd)
@@ -6794,6 +6910,12 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
         ):
             outer_header = enclosing_header(original, header[0])
             outer_def = assign_def_header_re.match(strip_comment(strip_line(outer_header[1]))) if outer_header is not None else None
+            if outer_header is not None and value_case_header_re.match(strip_comment(strip_line(outer_header[1]))) and in_case_def(original, outer_header[0]):
+                return (
+                    "the block of a case with an '=' has to end with an expression for the function to return, not a destructuring 'match'"
+                    + " (use 'case(...):' with 'return')",
+                    header[0] + len(header[1]) - len(strip_line(header[1])),
+                )
             if outer_def:
                 return (
                     "an assignment function has to end with an expression for it to return, not a destructuring"

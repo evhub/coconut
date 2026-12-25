@@ -1718,6 +1718,31 @@ if not TYPE_CHECKING and {assign_to} is _coconut_sentinel:
         for i, match in enumerate(matches):
             self.match(match, item + "[" + str(i) + "]")
 
+    def match_data_fields_in(self, pos_matches, star_match, fields, cls_name, item):
+        """Matches pos_matches to the fields of item, an instance of the data type cls_name, and star_match, if it isn't None, to
+        the rest of them, where fields is the tuple of them (which type checkers see as item)."""
+        field_names = self.comp.data_type_fields.get(cls_name) or ()
+        # (type checkers only know that what's past the start of a starred field is one of all of the fields, unless they see it
+        #  as coming from the starred field; Pyright doesn't know what the first item in it is either)
+        star_index = len(field_names) - 1 if field_names and field_names[-1].startswith("*") else None
+
+        def field_expr(i, is_slice):
+            """Get the code for the field at index i, or for all of the fields from it on."""
+            expr = fields + "[" + str(i) + (":" if is_slice else "") + "]"
+            if star_index is None or i < star_index + is_slice:
+                return expr
+            return "({item}.{name}[{index}] if TYPE_CHECKING else {expr})".format(
+                item=item,
+                name=field_names[-1][1:],
+                index=str(i - star_index) + (":" if is_slice else ""),
+                expr=expr,
+            )
+
+        for i, match in enumerate(pos_matches):
+            self.match(match, field_expr(i, is_slice=False))
+        if star_match is not None:
+            self.match(star_match, field_expr(len(pos_matches), is_slice=True))
+
     def check_len_in(self, min_len, max_len, item):
         """Checks that the length of item is in range(min_len, max_len+1)."""
         check = len_check(min_len, max_len, "_coconut.len(" + item + ")")
@@ -3013,9 +3038,12 @@ if not TYPE_CHECKING and {assign_to} is _coconut_sentinel:
 
                 with self.down_a_level():
                     self.add_check(fields + " is not None")
-                    self.match_all_in(pos_matches, fields)
-                    if star_match is not None:
-                        self.match(star_match, fields + "[" + str(num_pos) + ":]")
+                    if see_fields:
+                        self.match_data_fields_in(pos_matches, star_match, fields, cls_name, item)
+                    else:
+                        self.match_all_in(pos_matches, fields)
+                        if star_match is not None:
+                            self.match(star_match, fields + "[" + str(num_pos) + ":]")
 
         with self.down_a_level():
             # handle keyword args
@@ -3154,10 +3182,12 @@ if not TYPE_CHECKING and {assign_to} is _coconut_sentinel:
                     )
                 )
 
-            self.match_all_in(pos_matches, fields)
-
-            if star_match is not None:
-                self.match(star_match, fields + "[" + str(len(pos_matches)) + ":]")
+            if index_as_any:
+                self.match_all_in(pos_matches, fields)
+                if star_match is not None:
+                    self.match(star_match, fields + "[" + str(len(pos_matches)) + ":]")
+            else:
+                self.match_data_fields_in(pos_matches, star_match, fields, cls_name, item)
 
             # handle keyword args
             self.match_class_names(name_matches, item)
@@ -3990,11 +4020,22 @@ if not {check_var} and not TYPE_CHECKING and {old_var} is not _coconut_sentinel:
             )
 
         # commit variable definitions (once this has matched, all of them have been set)
-        name_set_code = [name + " = " + self.get_set_name_var(name) + "\n" for name in self.names]
+        #  (type_checking_shadow binds all of them again if use_mypy_types, so then type checkers don't see this, since MyPy could see
+        #  what a name gets set to here as not narrowed to what the pattern that it's bound to checks, which it'd say is an error)
+        name_set_code = "".join(name + " = " + self.get_set_name_var(name) + "\n" for name in self.names)
+        top_matcher = self.get_top_matcher()
+        hide_name_sets = self.comp.use_mypy_types and top_matcher.include_type_checking_shadow and not top_matcher.hidden_from_all_type_checkers
+        if hide_name_sets and name_set_code and (raise_stmt is not None or body is not None):
+            name_set_code = "if not TYPE_CHECKING:\n" + openindent + name_set_code + closeindent
         if raise_stmt is not None:
-            out += name_set_code
-        elif name_set_code or body is not None:
-            out.append("if " + self.check_var + ":\n" + openindent + "".join(name_set_code) + (closeindent if body is None else ""))
+            out.append(name_set_code)
+        elif body is not None:
+            out.append("if " + self.check_var + ":\n" + openindent + name_set_code)
+        elif name_set_code:
+            out.append(
+                "if " + self.check_var + (" and not TYPE_CHECKING" if hide_name_sets else "") + ":\n"
+                + openindent + name_set_code + closeindent
+            )
 
         # show type checkers more precise types for the names bound at the top level
         if not self.is_child and self.include_type_checking_shadow and not self.hidden_from_all_type_checkers:

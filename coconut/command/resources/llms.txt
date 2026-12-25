@@ -311,9 +311,9 @@ def describe(obj):
     match obj:
         case Point(x, y) if x == y:          # data type patterns, with guards
             return "diagonal point"
-        case {"type": "point", "x": x, **_}: # dict patterns (**_ allows extra keys)
+        case {"type": "point", "x": x}:      # dict patterns, which allow extra keys (**rest gets them, and **{} doesn't allow them)
             return f"point at {x}"
-        case []:
+        case []:                             # (while {} matches any dict, so use {**{}} for an empty one)
             return "empty"
         case [x]:                            # sequence patterns
             return f"one: {x}"
@@ -364,7 +364,7 @@ else:
     print("no match")
 
 [first] + rest = [1, 2, 3]                   # destructuring assignment (raises MatchError on failure)
-{"name": name, **_} = {"name": "x", "age": 3}
+{"name": name} = {"name": "x", "age": 3}
 
 pairs = [Point(1, 2), Point(3, 4)]
 xs = [x for Point(x, y) in pairs if y > 2]   # match comprehensions (raise MatchError on non-matches)

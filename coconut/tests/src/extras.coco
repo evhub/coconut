@@ -194,7 +194,7 @@ def test_setup_none() -> bool:
     assert_raises(-> parse_with_state("f(**x, y)"), CoconutSyntaxError)
     assert_raises(-> parse_with_state("f$(*x, ?)"), CoconutSyntaxError, err_has="can't come after star unpacking")
     assert_raises(-> parse_with_state("f$(?, *x, y, ?)"), CoconutSyntaxError, err_has="can't come after star unpacking")
-    assert_raises(-> parse_with_state("def f(x) = return x"), CoconutSyntaxError, err_has="an assignment function returns its last expression without 'return' (leave off the 'return', or, to use 'return', define the function with 'def f(...):' instead)")
+    assert_raises(-> parse_with_state("def f(x) = return x"), CoconutSyntaxError, err_has="an assignment function returns its last expression without 'return' (leave off the 'return', or, to use 'return', define the function with 'def f(...):', or the case with 'case(...):', instead)")
     assert_raises(-> parse_with_state("def f(x) =\n return x"), CoconutSyntaxError, err_has="an assignment function returns its last expression without 'return'")
     assert_raises(-> parse_with_state("10 20"), CoconutSyntaxError, err_has="expected ',' or an operator between '10' and '20'")
     assert_raises(-> parse_with_state("xs = [1..10]"), CoconutSyntaxError, err_has="'..' composes functions, so '1..10' isn't a range (for the numbers from 1 to 10, use 'range(1, 11)')")
@@ -1044,6 +1044,7 @@ duplicate data field 'x' (line 1)
         ("match x:\n    case [fst, snd]  tail:\n        pass", "expected ',' or an operator (like '::' or '+') between patterns (line 2)"),
         ("lazy import module_name  alias", "expected ',' between imported names"),
         ("if side_effect  not None:\n    pass", "'not' can't come right after an expression (use 'is not' or 'not in')"),
+        ("y = f(x) ~ 1", "'~' only has one operand, so it can't come right after an expression (for exclusive or, use '^')"),
         ("x = [n for n in  if n % head]", "expected an expression after 'in'"),
         ("if  is not None:\n    pass", "expected an expression after 'if'"),
         ("match :\n    case 1:\n        pass", "expected an expression after 'match'"),
@@ -1060,6 +1061,13 @@ duplicate data field 'x' (line 1)
         ("match x:\n    case 1: [int] [z {}]", "expected ',' or an operator between 'z' and '{...}' (only names, attributes, constants, and numbers can be arguments in implicit function application, as in 'f x') (line 2)"),
         ("(x,) + (*xs,) = ys", "a sequence pattern next to a '+' can't have a starred name in it, like '*xs' (instead of '+', use a single sequence pattern with a starred name in it, as in '(x, *xs)')"),
         ("def f([x, *y] :: xs) = x", "a sequence pattern next to a '::' can't have a starred name in it, like '*y' (instead of '::', use a single sequence pattern with a starred name in it, as in '[first, *middle, last]')"),
+        ("if text matches _ + prefix + rest:\n    pass", "the patterns on both sides of '+' are names, but one of them has to be a sequence pattern in brackets (to match the first item, use '[_] + prefix') (line 1)"),
+        ("ys = xs |> filter$(.not `isinstance` str)", "an operator section leaves out one of an operator's two operands, and 'not' only has one (use '(=> not _ `isinstance` str)' instead)"),
+        ("f = (. not == 1)\ng = f", "an operator section leaves out one of an operator's two operands, and 'not' only has one (use '(=> not _ == 1)' instead) (line 1)"),
+        ("f = (.not x)", "an operator section leaves out one of an operator's two operands, and 'not' only has one (for a function that applies 'not', use the operator function '(not)')"),
+        ("ys = xs |> (. ~x)", "an operator section leaves out one of an operator's two operands, and '~' only has one (for a function that applies '~', use the operator function '(~)')"),
+        ("type Pair = int, list[str]", "expected one type after '=' in a 'type' statement (for a tuple type, use '(int; list[str])')"),
+        ("type Pair[T] = (T, int), str\nx = 1", "expected one type after '=' in a 'type' statement (for a tuple type, use '((T, int); str)') (line 1)"),
         ("def f(h + t) = h", "the patterns on both sides of '+' are names, but one of them has to be a sequence pattern in brackets (to match the first item, use '[h] + t')"),
         ("match x:\n    case ==start + rest:\n        pass", "a '==' pattern can't be joined to others with '+' (to match a string that starts with the value of 'start', use a guard, as in 'case s if s.startswith(start)') (line 2)"),
         ("def f(rest + (==end)) = rest", "a '==' pattern can't be joined to others with '+' (to match a string that ends with the value of 'end', use a guard, as in 'def f(s if s.endswith(end))')"),
@@ -1546,7 +1554,7 @@ duplicate data field 'x' (line 1)
     for bad_code, explanation in (
         ("f = (x ->)", "expected an expression after '->' (line 1)"),
         ("f = (x =>)", "expected an expression after '=>' (line 1)"),
-        ("f = (x ~)", "expected an expression after '~' (line 1)"),
+        ("f = (x ~)", "'~' only has one operand, so it can't come right after an expression (for exclusive or, use '^') (line 1)"),
         ("f = (x :=)", "expected an expression after ':=' (line 1)"),
         ("f = (|> g, 1)", "expected an expression before '|>' (line 1)"),
         ("f = (in xs, 1)", "expected an expression before 'in' (line 1)"),
@@ -2381,11 +2389,21 @@ def test_other_language_errors() -> bool:
         ("if let Some(x) = y: pass", "to check whether a value matches a pattern, use '<value> matches <pattern>' (or, to also use the names in the pattern, 'match <pattern> in <value>:') (line 1)", None),
         ("if y match Some(x): pass", "to check whether a value matches a pattern, use '<value> matches <pattern>' (or, to also use the names in the pattern, 'match <pattern> in <value>:') (line 1)", None),
         ("x = (|1, 2, 3)", "expected '|)' to end the lazy list that starts with '(|' (line 1)", (")", "|)")),
-        ("def f(x) =\n    return match x:\n        case 1 = 2", "an assignment function returns its last expression without 'return' (leave off the 'return', or, to use 'return', define the function with 'def f(...):' instead) (line 2)", ("return", "")),
+        ("def f(x) =\n    return match x:\n        case 1 = 2", "an assignment function returns its last expression without 'return' (leave off the 'return', or, to use 'return', define the function with 'def f(...):', or the case with 'case(...):', instead) (line 2)", ("return", "")),
         ("def f(x) =\n    y = match x:\n        case 1 = 2", "an assignment function has to end with an expression for it to return, not an assignment (to return y, end with 'y' on a line of its own) (line 2)", None),
         ("def f(x) =\n    y = a where:\n        a = 1", "an assignment function has to end with an expression for it to return, not an assignment (to return y, end with 'y' on a line of its own) (line 2)", None),
         ("def f(x) =\n    union A:\n        data B()", "an assignment function has to end with an expression for it to return, not a 'union' block (to return A, end with 'A' on a line of its own) (line 2)", None),
         ("def f(x) =\n    async with y:\n        pass", "an assignment function has to end with an expression for it to return, not a 'with' block (use 'def f(...):' with 'return') (line 2)", None),
+        ("case def f:\n    case(0) =\n        if x:\n            1\n        else:\n            2\n    case(_) = 2", "the block of a case with an '=' has to end with an expression for the function to return, not an 'if' (use a conditional expression, as in 'if cond then a else b', or 'case(...):' with 'return') (line 3)", None),
+        ("case def f:\n    case(0) =\n        y = 1\n        for x in y:\n            print(x)", "the block of a case with an '=' has to end with an expression for the function to return, not a 'for' (use 'case(...):' with 'return') (line 4)", None),
+        ("case def f:\n    case(n if n > 0) =\n        y = match n:\n            case 1 = 2\n    case(_) = 2", "the block of a case with an '=' has to end with an expression for the function to return, not an assignment (to return y, end with 'y' on a line of its own) (line 3)", None),
+        ("case def f:\n    case(xs) =\n        [x] + y = xs\n    case(_) = 2", "the block of a case with an '=' has to end with an expression for the function to return, not an assignment (line 3)", None),
+        ("case def f:\n    case(0) =\n        def g() = 1\n\n    case(_) = 2", "the block of a case with an '=' has to end with an expression for the function to return, not a 'def' (to return g, end with 'g' on a line of its own) (line 3)", None),
+        ("case def f:\n    case(0) =\n        raise ValueError()\n    case(_) = 2", "the block of a case with an '=' has to end with an expression for the function to return, not a 'raise' (use '(raise)(...)', which raises its argument, instead) (line 3)", None),
+        ("class A:\n    case def f:\n        case(self, 0) =\n            pass\n\ndef g(a) = {\n    a: 1\n}", "the block of a case with an '=' has to end with an expression for the function to return, not a 'pass' (if there's nothing to return, use 'case(...):') (line 4)", None),
+        ("case def f:\n    case(xs) =\n        match [x] in xs:\n            x\n    case(_) = 2", "the block of a case with an '=' has to end with an expression for the function to return, not a destructuring 'match' (use 'case(...):' with 'return') (line 3)", None),
+        # (a line that ends with the start of a dict or set isn't one that starts a block)
+        ("x = 1 +\ndef f(a) = {\n    a: 1\n}", "expected an expression after '+' (line 1)", None),
         ("def f(x) = match x:\n    case 1 = return a", "the result of a match expression's case doesn't need a 'return' (leave it off) (line 2)", ("return ", "")),
         ("def f(x) = match x:\n    case 1 =\n        return a", "the last line of a match expression's case doesn't need a 'return' (leave it off) (line 3)", ("return ", "")),
         ("def f(x) = match x:\n    case 1 =\n        y = a", "the last line of a match expression's case has to be an expression, not an assignment (line 3)", None),
@@ -2701,6 +2719,46 @@ line 6''')
     assert_raises(-> parse_with_state("y = match x:\n    case z = 1\n    case _ = 2"), CoconutStyleError, err_has="irrefutable pattern makes the remaining cases unreachable")
     assert_raises(-> parse_with_state("y = match x:\n    case z = 1\n    else: 2  # NOQA"), CoconutStyleError, err_has="irrefutable pattern makes the remaining else unreachable")
     assert parse_with_state("match x:\n    case _ if y:\n        pass\n    case 1:\n        pass")
+    # (as can cases after one that matches everything that they do)
+    for case_1, case_2 in (
+        ("{}", '{"a": 1}'),
+        ('{"a": y, **_}', "{'a': 1, 'b': z, **rest} if z"),
+        ("[_, *_]", "[1, *_, 2]"),
+        ("[y] + ys", "[1, 2] + ys"),
+        ("(y, _)", "(1, z)"),
+        ("int(y)", "bool()"),
+        ("class int()", "int(y) and 1"),
+        ("int() | str()", "str(y) if y"),
+        ("class Foo()", "class Foo(a=1)"),
+        ("Foo(*_)", "Foo(1, a=2)"),
+        ("Foo(y, a=_)", "Foo(1, a=2)"),
+        ("(1 | 2, None)", "(2, None)"),
+        ("a.b", "a.b"),
+    ):
+        assert_raises(-> parse_with_state(f"match x:\n    case {case_1}:\n        pass\n    case None:\n        pass\n    case {case_2}:\n        pass"), CoconutStyleError, err_has="this case never runs, since the one on line 2 matches everything that it does")
+    for case_1, case_2 in (
+        ("{**{}}", '{"a": 1}'),
+        ("{} if y", '{"a": 1}'),
+        ('{"a": 1}', '{"a": y}'),
+        ("(y, y)", "(1, 2)"),
+        ("[y, *_, z]", "[y]"),
+        ("bool()", "int()"),
+        ("(y and int(), _)", "('a', _)"),
+        ("Foo()", "Foo(1)"),
+        ("Foo(y)", "Foo(y, z)"),
+        ("Foo(.a=y)", "Foo(.a=y)"),
+        ("==y", "==y"),
+        ("y `f` 1", "y `f` 1"),
+        ("f'{a}'", "f'{a}'"),
+        ("1", "1.0"),
+    ):
+        assert parse_with_state(f"match x:\n    case {case_1}:\n        pass\n    case {case_2}:\n        pass"), (case_1, case_2)
+    assert_raises(-> parse_with_state("case def f:\n    case(_, {}, x) = x\n    case(y, {'a': z}, x) = (y, z, x)"), CoconutStyleError, err_has="this case never runs, since the one on line 2 matches everything that it does ('{}' matches any dict; use '{**{}}' to match an empty one)")
+    assert_raises(-> parse_with_state("case def f:\n    type(a: int, b: int) -> int\n    case(x, y) = x\n    case(y, z) = z"), CoconutStyleError, err_has="this case never runs")
+    # (a case can also match keyword arguments)
+    assert parse_with_state("case def f:\n    case(x) = x\n    case(y) = y")
+    assert parse_with_state("case def f:\n    type(y: int) -> int\n    case(x) = x\n    case(y) = y")
+    assert parse_with_state("case def f:\n    case(0) = 0\n    case(0, 1) = 1\n    case(*xs) = 2\n    case(1) = 3")
     # the deprecated ':' after a case's pattern and 'else' in a match expression are errors
     assert_raises(-> parse_with_state("def f(x) = match x:\n    case 1: 2\n    case _ = 3"), CoconutStyleError, err_has=["'case <pattern>: <result>' in a match expression is deprecated and will be removed in Coconut v4 (use 'case <pattern> = <result>' instead, which 'coconut --format' does for you) (add '# NOQA' to suppress) (remove --strict to downgrade to a warning) (line 2)", "\n  case 1: 2\n        ^~"])
     assert_raises(-> parse_with_state("def f(x) =\n    match x:\n        case 1 = 2\n        case _:\n            3"), CoconutStyleError, err_has="'case <pattern>: <result>' in a match expression is deprecated and will be removed in Coconut v4 (use 'case <pattern> = <result>' instead, which 'coconut --format' does for you) (add '# NOQA' to suppress) (remove --strict to downgrade to a warning) (line 4)")
@@ -2902,6 +2960,17 @@ line 6''')
     variant_total = "        @functools.cached_property\n        def total(self) = 1\n"
     assert_raises(-> parse_with_state("import functools\nunion U:\n    data R(xs):\n    " + cached_total.replace("\n    ", "\n        ") + "    data S()"), CoconutStyleError, err_has="cached_property doesn't work on union variant 'R', since data types have no __dict__")
     assert_raises(-> parse_with_state("import functools\nunion U:\n    data R(xs)\n    data S()\n    with:\n" + variant_total), CoconutStyleError, err_has=["cached_property doesn't work on union 'U', since its variants have no __dict__", "(as in 'union U from Base'", "(line 6)"])
+    # data types that inherit from an exception
+    exc_base_msg = "can't inherit from the exception 'ValueError', since data types are tuples, so defining it raises a TypeError; for an exception, use an ordinary class (as in 'class MyError(ValueError)')"
+    for exc_base_code, exc_base_what in (
+        ("data E(x) from ValueError", "data type"),
+        ("data E(x) from Base, ValueError", "data type"),
+        ("match data E(int(x)) from ValueError", "data type"),
+        ("union U:\n    data E(x) from ValueError\n    data F()", "union variant"),
+    ):
+        assert_raises(-> parse_with_state("class Base\n" + exc_base_code), CoconutStyleError, err_has=("a " + exc_base_what + " " + exc_base_msg, "from "))
+    for exc_base_code in ("data E(x) from ValueError  # NOQA", "from errs import \\ValueError\ndata E(x) from ValueError", "union U from ValueError:\n    class E:\n        x = 1"):
+        assert parse_with_state(exc_base_code)
     # fields in the body of a data type, as in a dataclass
     assert_raises(-> parse_with_state("data P:\n    x: int  # comment\n    y: list[str]"), CoconutStyleError, err_has="data type 'P' has no fields, since they go in parentheses after its name (as in 'data P(x: int, ...)'), rather than in its body")
     for more_data_fields in ("y: str = 'a'", "y: str='a'  # comment", "y: list[int] = [\n        1,\n    ]", "z = 1\n    y: str = f(x=1)"):
@@ -4079,6 +4148,12 @@ found undefined name 'न\u094dx' (use explicit '\\न\u094dx' syntax to bypass)
                 else:
                     parse(greedy_name_code)
             assert not collected, (greedy_name_code, greedy_name_strict, collected)
+    #  (and only one for a name that's both a builtin and imported)
+    if USE_COMPUTATION_GRAPH:
+        setup(line_numbers=False, target="sys")
+        with collect_warnings() as collected:
+            parse("from itertools import count\ncount = 1\nprint(count)\n")
+        assert [warn.bare_message.split(" (")[0] for warn in collected] == ["assignment shadows builtin 'count'"] * 2, collected
     #  (while a statement before one that doesn't parse gets the same warning, once, as any other assignment does)
     if USE_COMPUTATION_GRAPH:
         setup(line_numbers=False, pure=True, target="sys")
@@ -6247,7 +6322,9 @@ class C(_coconut_data_fields_C, _coconut.object):
         # (including in parentheses)
         assert parse(shadow + obj_data.replace("Base, object", "(Base), ( (object) )").replace("from object", "from (object)"), "lenient") == obj_data_compiled, (target, shadow)
     setup(line_numbers=False, target="3.8")
-    assert "if _coconut.isinstance(_coconut_match_to_0, D):\n    _coconut_match_temp_0 = _coconut_match_data_fields(_coconut_match_to_0, D, 'D', 2, star=True)\n    if _coconut_match_temp_0 is not None:\n        _coconut_match_set_name_a = _coconut_match_temp_0[0]\n        _coconut_match_set_name_b = _coconut_match_temp_0[1]\n        _coconut_match_set_name_c = _coconut_match_temp_0[2:]\n" in parse(starred_match_src, "lenient")
+    # (type checkers see what comes from a starred field, other than all of it, as coming from it, since they don't know what's
+    #  where in a tuple with any number of items)
+    assert "if _coconut.isinstance(_coconut_match_to_0, D):\n    _coconut_match_temp_0 = _coconut_match_data_fields(_coconut_match_to_0, D, 'D', 2, star=True)\n    if _coconut_match_temp_0 is not None:\n        _coconut_match_set_name_a = _coconut_match_temp_0[0]\n        _coconut_match_set_name_b = (_coconut_match_to_0.rest[0] if TYPE_CHECKING else _coconut_match_temp_0[1])\n        _coconut_match_set_name_c = (_coconut_match_to_0.rest[1:] if TYPE_CHECKING else _coconut_match_temp_0[2:])\n" in parse(starred_match_src, "lenient")
     # functions only get the fields directly from instances of data types that are known to be plain tuples of them
     for data_src, pattern, reads_directly in (
         ("data D(a, b)", "D(x, y)", True),
@@ -10932,7 +11009,7 @@ def test_shown_patterns() -> bool:
         old_rules_code = parse("match def f(\n    [\n        x,\n        y,\n    ],\n) = x\nmatch [\n    x,\n    y,\n] in foo(\n    1,\n):\n    pass", "lenient")
     for shown in ("match def f([x, y])", "match [x, y] in foo("):
         assert "matching behavior in \\'" + shown + "\\': a string" in old_rules_code, (shown, old_rules_code)
-    #  (but just the pattern for 'matches' and the cases of match expressions, whatever's around it)
+    #  (but just the pattern for 'matches' and for cases, whatever's around it)
     with collect_warnings():
         old_rules_code = parse("""
 def f(xs) = [
@@ -10947,8 +11024,16 @@ def g(z) = match z:
     ] if x = x(
         y)
     case (a, b) or (_, a, b) = a + b
+def h(z):
+    match z:
+        case [c, d] if (
+            c > d
+        ):  # comment
+            pass
+        case [e]:
+            pass
 """, "lenient")
-    for shown in ("x matches [_, y]", "case [x, y] if x", "case (a, b) or (_, a, b)"):
+    for shown in ("x matches [_, y]", "case [x, y]", "case (a, b) or (_, a, b)", "case [c, d]", "case [e]"):
         assert "matching behavior in \\'" + shown + "\\': a string" in old_rules_code, (shown, old_rules_code)
     return True
 
@@ -11651,8 +11736,23 @@ def test_typecheck_messages() -> bool:
         f"data pattern '{cls}(...)' never matches, since it leaves out fields of '{cls}' without defaults or has too many positional patterns"
         + f" (data patterns match all of the data type's fields; use 'class {cls}()' or '{cls}(*_)' to only check the type)"
     )
+    def no_sequence_op(item, op="+") = (
+        f' (a "{item if " " not in item else "(" + item + ")"}[]" can be any kind of sequence, so it has no "{op}"; use a tuple type like "({item}; ...)", or a list type, instead)'
+    )
     # type checkers' messages are put in terms of the Coconut code rather than Coconut's internals
     for message, cleaned in (
+        ('Operator "+" not supported for types "Sequence[str]" and "tuple[str]"', 'Operator "+" not supported for types "Sequence[str]" and "tuple[str]"' + no_sequence_op("str")),
+        ('Operator "+=" not supported for types "tuple[int]" and "Sequence[int | str]"', 'Operator "+=" not supported for types "tuple[int]" and "Sequence[int | str]"' + no_sequence_op("int | str")),
+        (
+            'Unsupported left operand type for < ("Sequence[list[int]]")  [operator]',
+            'Unsupported left operand type for < ("Sequence[list[int]]")' + no_sequence_op("list[int]", "<") + "  [operator]",
+        ),
+        (
+            'Unsupported operand types for + ("tuple[str]" and "Sequence[str]")  [operator]',
+            'Unsupported operand types for + ("tuple[str]" and "Sequence[str]")' + no_sequence_op("str") + "  [operator]",
+        ),
+        ('Operator "+" not supported for types "int" and "str"', 'Operator "+" not supported for types "int" and "str"'),
+        ('Operator "-" not supported for types "Sequence[int]" and "int"', 'Operator "-" not supported for types "Sequence[int]" and "int"'),
         ('Type "_coconut_complex_partial[int]" is not assignable to declared type "int"', 'Type "partial[int]" is not assignable to declared type "int"'),
         (
             'Type "_coconut_operator_section[_coconut_add_func, int]" is not assignable to declared type "int"\n  "_coconut_operator_section[_coconut_add_func, int]" is not assignable to "int"',
@@ -12940,7 +13040,13 @@ def test_formatter() -> bool:
         ("z = obj.method(first_arg).other(second_arg).third()\n", "z = (\n    obj.method(first_arg)\n    .other(second_arg)\n    .third()\n)\n"),
         ("y = f(*args, first_argument, **keyword_args)\n", "y = f(\n    *args,\n    first_argument,\n    **keyword_args,\n)\n"),
         ("y = (|first, second, third, fourth, fifth_x|)\n", "y = (|\n    first,\n    second,\n    third,\n    fourth,\n    fifth_x,\n|)\n"),
-        ("result = (|first_item, second_item, third_item|)\n", "result = (|\n    first_item, second_item, third_item\n|)\n"),
+        ("result = (|first_item, second_item, third_item|)\n", "result = (|\n    first_item,\n    second_item,\n    third_item,\n|)\n"),
+        # (as in Black, the items of a list, dict, set, or tuple always each go on their own line, unlike arguments)
+        ("result = [first_item, second_item, item_3]\n", "result = [\n    first_item,\n    second_item,\n    item_3,\n]\n"),
+        ("assert f(x) == {'a': first_item, 'b': two}\n", "assert f(x) == {\n    'a': first_item,\n    'b': two,\n}\n"),
+        ("result = m{first_item, second_item, three}\n", "result = m{\n    first_item,\n    second_item,\n    three,\n}\n"),
+        ("result = xs[first_item, second_item, three]\n", "result = xs[\n    first_item, second_item, three\n]\n"),
+        ("result = go$(first_item, second_item, three)\n", "result = go$(\n    first_item, second_item, three\n)\n"),
         # (lines inside brackets are split at their commas, or, if they're all that's in the brackets, their loosest operators)
         ("x = [\n    first_item, call(argument_one, argument_two),\n]\n", "x = [\n    first_item,\n    call(argument_one, argument_two),\n]\n"),
         ("xs = some_function(\n    first_argument_value + second_argument_value\n)\n", "xs = some_function(\n    first_argument_value\n    + second_argument_value\n)\n"),
@@ -12965,6 +13071,12 @@ def test_formatter() -> bool:
         ("ys = [x for x in some_iterable if x matches [_, _]]\n", "ys = [\n    x\n    for x in some_iterable\n    if x matches [_, _]\n]\n"),
         ("y = match x:\n    case [a, *_] = go(a, some_long_argument)\n    case _ = first_value or second_value\n", "y = match x:\n    case [a, *_] = go(\n        a, some_long_argument\n    )\n    case _ = (\n        first_value or second_value\n    )\n"),
         ("y = match x:\n    case [a] if a > 0 = first_value_x + a\n", "y = match x:\n    case [a] if a > 0 = (\n        first_value_x + a\n    )\n"),
+        # (cases get parentheses around their guard, if it doesn't fit, or it's longer than the value)
+        ("match x:\n    case [a, b] if a > first and b != second:\n        pass\n", "match x:\n    case [a, b] if (\n        a > first and b != second\n    ):\n        pass\n"),
+        ("match x:\n    case [a] if is_some_type(a, first, second):\n        pass\n", "match x:\n    case [a] if is_some_type(\n        a, first, second\n    ):\n        pass\n"),
+        ("match x:\n    case {'a': first, 'b': second, 'c': d}:\n        pass\n", "match x:\n    case {\n        'a': first,\n        'b': second,\n        'c': d,\n    }:\n        pass\n"),
+        ("y = match x:\n    case [a, b] if a > first and b != 0 = a\n", "y = match x:\n    case [a, b] if (\n        a > first and b != 0\n    ) = a\n"),
+        ("y = match x:\n    case a if a > 0 = first_value + second + a\n", "y = match x:\n    case a if a > 0 = (\n        first_value + second + a\n    )\n"),
         # (what a comprehension loops over gets parentheses if it doesn't fit, as does any other condition than an 'and' or 'or', and
         #  commas between its variables aren't split at)
         ("ys = f(x for x in xs |> filter$(pred) |> list if x)\n", "ys = f(\n    x\n    for x in (\n        xs |> filter$(pred) |> list\n    )\n    if x\n)\n"),

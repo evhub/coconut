@@ -1768,9 +1768,10 @@ class Grammar(object):
         # (every operator starts with one of these, so trying them all fails without getting past where they start
         #  wherever this doesn't match, which, since the left operand of every parenthesized expression is tried as
         #  that of a left operator section, is most places this is tried)
+        # (and those that only have one operand, not, ~, and \u207b, can't leave out one of two)
         partialable_op_start = regex_item(
-            r"[!$%&*+,\-./:<=>?@^`|~\xab\xac\xbb\xd7\xf7\u207b\u2191\u21a4\u21a6\u2218\u2229\u222a\u2260\u2264\u2265\u2286\u2287\u228a\u228b]"
-            r"|(?:and|assert|if|in|is|not|or|raise)\b"
+            r"[!$%&*+,\-./:<=>?@^`|\xab\xac\xbb\xd7\xf7\u2191\u21a4\u21a6\u2218\u2229\u222a\u2260\u2264\u2265\u2286\u2287\u228a\u228b]"
+            r"|(?:and|assert|if|in|is|not(?=\W+in\b)|or|raise)\b"
         )
         partialable_op = FollowedBy(partialable_op_start) + ~keyword("if") + (base_op_item | infix_op)
         partial_op_item_tokens = (

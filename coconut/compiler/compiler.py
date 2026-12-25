@@ -138,6 +138,7 @@ from coconut.constants import (
     reserved_command_symbols,
     streamline_grammar_for_len,
     all_builtins,
+    python_exceptions,
     type_checked_builtins,
     highlight_exceptions,
     pure_mutation_ok_methods,
@@ -524,6 +525,8 @@ from coconut.compiler.case_checks import (
     make_case_code,
     case_code_blocks,
     group_cases,
+    has_empty_dict_pattern,
+    pattern_covers,
     SignatureSeparator,
 )
 from coconut.compiler.header import (
@@ -12502,6 +12505,21 @@ if not TYPE_CHECKING:
             )
         return self.match_data_fields_regex.sub(direct_read, func_code)
 
+    def warn_exception_bases(self, original, loc, bases, what):
+        """Warn about any built-in exceptions in the given base classes of what's defined at loc (what kind of data type it is)."""
+        for base in bases:
+            if base in python_exceptions and not self.is_shadowed_builtin(base):
+                base_loc, endpoint = self.find_span(original, loc, r"\bfrom\b[^:]*?\b(" + base + r")\b")
+                self.strict_err_or_warn(
+                    "a {what} can't inherit from the exception '{base}', since data types are tuples, so defining it raises a TypeError;"
+                    " for an exception, use an ordinary class (as in 'class MyError({base})')".format(what=what, base=base),
+                    original,
+                    base_loc,
+                    noqa_able=True,
+                    endpoint=endpoint,
+                )
+                return
+
     def warn_no_dict_cached_property(self, original, body_loc, what, who, header):
         """Warn about the methods decorated with cached_property in the block whose first statement is at body_loc (or None),
         which defines what (e.g. "data type 'Report'"), since who (e.g. 'data types have') no __dict__. header is how to write
@@ -12756,6 +12774,7 @@ if not TYPE_CHECKING:
             field_names,
         )
         own_bases = self.split_base_classes(inherit)
+        self.warn_exception_bases(original, loc, own_bases, "data type" if variant_of is None else variant_of[2])
         bases = own_bases + ([variant_of[0]] if variant_of is not None else [])
 
         def shared_defines(method_name):
@@ -13930,8 +13949,8 @@ if TYPE_CHECKING:
         """Get the source of the pattern at loc, or of the header of the statement at loc with the pattern (or, if is_match_expr, of a
         match expression), to show in an error: the line that it's on, as it would be if it were on one line. If is_def, it's a
         definition with patterns for its parameters, which is only shown up to the end of those, so that it's always shown the same
-        way, whatever comes after them (or before a statement lambda). The cases of match expressions and, if endpoint is given,
-        what's between loc and it (a 'matches' test) are likewise shown without what's around them."""
+        way, whatever comes after them (or before a statement lambda). Cases and, if endpoint is given, what's between loc and it (a
+        'matches' test) are likewise shown without what's around them, or, for cases, their guard."""
         if endpoint is not None:
             shown = on_one_line(original[loc:endpoint])
         else:
@@ -13945,7 +13964,11 @@ if TYPE_CHECKING:
             pattern_end = line_end if is_match_expr else self.find_pattern_end(original, loc, line_end, is_def)
             if is_def and self.is_lambda_at(original, loc):
                 line_start = loc
-            if is_def or original.startswith("=", pattern_end) and self.case_line_regex.match(original, line_start):
+            is_case = not is_def and self.case_line_regex.match(original, line_start) is not None
+            if is_case:
+                for guard_match in (find_at_top_level(self.if_or_else_regex, original[line_start:pattern_end]) or ())[:1]:
+                    pattern_end = line_start + guard_match.start()
+            if is_def or is_case:
                 shown = on_one_line(original[line_start:pattern_end])
             else:
                 shown = original[line_start:pattern_end]
@@ -14754,6 +14777,32 @@ if TYPE_CHECKING:
 
         signatures = [self.get_case_def_signature(typed_params, loc) for typed_params, _ in all_type_toks]
         err = self.check_case_def_args(original, signatures, [(case_loc, params) for case_loc, params, _ in case_params])
+        if err is not None:
+            return err
+        # (a case can also match arguments passed by the names in its patterns, if the type signatures allow it, except for those
+        #  before a pattern that isn't one; see bind_case_def_case)
+        kwd_names = None
+        if signatures and all(signature is not None and signature[-1] is None for signature in signatures):
+            kwd_names = set(
+                arg_name for sig_params, _, sig_kwd_params, _ in signatures
+                for arg_name in [param[0] for param in sig_params if not param[2]] + [param[0] for param in sig_kwd_params]
+            )
+        err = self.check_covered_cases(
+            original,
+            [
+                (
+                    case_loc,
+                    [
+                        (match, [arg_name for arg_name in names if kwd_names is None or arg_name in kwd_names] if all(later_names for _, _, later_names in params[0][i:]) else [])
+                        for i, (match, _, names) in enumerate(params[0])
+                    ],
+                    cond,
+                )
+                for case_loc, params, cond in case_params
+                if params[1:] == (None, [], None) and not any(has_default for _, has_default, _ in params[0])
+            ],
+            raise_err_func=self.deferred_error,
+        )
         if err is not None:
             return err
 
@@ -15821,7 +15870,8 @@ if TYPE_CHECKING:
         in_class_body = self.current_parsing_context("func", {}).get("in_class_body", False)
         # (otherwise, it's defined in a function of its own; see handle_expr_scope_closure)
         defined_in_class = in_class_body and not self.enclosing_expr_setnames()
-        if typedef is None and "async" not in got_kwds and len(stmts_toks) == 2 and "tests" in stmts_toks and not stmts_toks[0]:
+        # (in on tokens looks for a name rather than an item, as it does for the "tests" in stmts_toks)
+        if typedef is None and "async" not in got_kwds.asList() and len(stmts_toks) == 2 and "tests" in stmts_toks and not stmts_toks[0]:
             if in_class_body or self.is_call_arg_position(original, loc):
                 type_checking_lambda = self.stmt_lambdef_type_checking_lambda(params, stmts_toks[1])
 
@@ -17313,6 +17363,7 @@ if not TYPE_CHECKING:
         """Warn about cases (or an else) that come after a case that always matches, and so can never run
         (which Python makes a syntax error). If given, pattern_endpoints has where each case's pattern (or guard)
         ends (as the location of the '=' or ':' after it); otherwise, it's found from the ':' after it."""
+        num_reachable = len(cases)
         for i, case in enumerate(cases):
             is_last = i == len(cases) - 1
             if is_last and default is None:
@@ -17326,6 +17377,7 @@ if not TYPE_CHECKING:
             except Unanalyzable:
                 irrefutable = False
             if irrefutable:
+                num_reachable = i + 1
                 pattern_loc, pattern_endpoint = self.find_case_pattern(original, int(case_loc))
                 if pattern_endpoints is not None:
                     pattern_endpoint = pattern_endpoints[i]
@@ -17342,6 +17394,42 @@ if not TYPE_CHECKING:
                     endpoint=pattern_endpoint,
                 )
                 break
+        self.check_covered_cases(
+            original,
+            [(case[0], [(case[1], ())], case[2] if len(case) == 4 else None) for case in cases[:num_reachable]],
+            pattern_endpoints,
+        )
+
+    def check_covered_cases(self, original, cases, pattern_endpoints=None, **kwargs):
+        """Warn about cases that can never run since an earlier case matches everything that they do, where each case is (the
+        location, [(a pattern, the names that what it matches can be passed by), ...], the guard or None). Returns an error to
+        return if there is one, otherwise None. See check_unreachable_cases for pattern_endpoints."""
+        for i, (case_loc, patterns, _) in enumerate(cases):
+            for earlier_loc, earlier_patterns, earlier_guard in cases[:i]:
+                if earlier_guard is not None or len(patterns) != len(earlier_patterns):
+                    continue
+                bound_names = []
+                if not all(
+                    set(names).issubset(earlier_names) and pattern_covers(self, earlier, later, bound_names)
+                    for (earlier, earlier_names), (later, names) in zip(earlier_patterns, patterns)
+                ):
+                    continue
+                pattern_loc, pattern_endpoint = self.find_case_pattern(original, int(case_loc))
+                if pattern_endpoints is not None:
+                    pattern_endpoint = pattern_endpoints[i]
+                err = self.strict_err_or_warn(
+                    "this case never runs, since the one on line " + str(self.adjust(lineno(int(earlier_loc), original))) + " matches everything that it does"
+                    + (" ('{}' matches any dict; use '{**{}}' to match an empty one)" if any(has_empty_dict_pattern(earlier) for earlier, _ in earlier_patterns) else ""),
+                    original,
+                    pattern_loc,
+                    noqa_able=True,
+                    endpoint=pattern_endpoint,
+                    **kwargs  # no comma for py2
+                )
+                if err is not None:
+                    return err
+                break
+        return None
 
     def find_case_pattern(self, original, loc):
         """Find the start and end of the pattern of the case whose keyword ends at loc
@@ -21127,6 +21215,7 @@ else:
         ):
             # (importing TYPE_CHECKING from typing, or setting it to False, as is usual in Python, is fine)
             misread_type = misread_type_message(original, loc, name)
+            shadows_builtin = False
             if misread_type is not None and misread_type[2] in self.explained_mistakes:
                 pass
             elif misread_type is not None:
@@ -21142,6 +21231,7 @@ else:
                 if err is not None:
                     return err
             elif name in all_builtins and name not in unshadow_checked_builtins and not keeps_type_checking_false:
+                shadows_builtin = True
                 err = self.strict_err_or_warn(
                     "assignment shadows builtin '{name}' (use explicit '\\{name}' syntax when purposefully assigning to builtin names)".format(name=name),
                     original,
@@ -21165,7 +21255,8 @@ else:
                 and not self.is_same_import(outer_original, imp_loc, outer_loc, name)
                 for imp_loc in name_info["imported_not_as_module" if is_module else "imported"]
             ):
-                err = self.strict_err_or_warn(
+                # (one warning is enough for a name that's both, as after 'from itertools import count')
+                err = None if shadows_builtin else self.strict_err_or_warn(
                     "assignment shadows imported custom operator '{op}' (to redefine it instead, remove the import and declare it with 'operator {op}')".format(op=self.unmangle_custom_ops(name))
                     if name in self.operators else
                     # (an 'addpattern def' of an imported function doesn't add patterns to it, but defines a new function
