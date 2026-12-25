@@ -10,12 +10,15 @@ Authors: Claude
 License: Apache 2.0
 Description: Works out which patterns of a match look at the same iterator, so that all of them see all of its items.
 
-An iterator can only be iterated over once, so a pattern that takes items from one that something else in the same match
-also looks at (such as the pattern of a later case) has to take them through a _coconut_match_iterators (see the header),
-which gives them to everything else that looks at it too. That takes a little longer and more code, so it's only done for
-the patterns that need it, which depends on what else there is in the match, and so can only be worked out once all of it
-has been matched. Until then, each pattern gets the code that it has if nothing else looks at what it does, and is
-remembered along with the code to replace that with (see Matcher.take_from).
+An iterator can only be iterated over once, so when a pattern takes items from one that something else in the same match
+also looks at (such as the pattern of a later case), those items have to be remembered for everything else that looks at it.
+That takes a little longer and more code, so it's only done for the patterns that need it, which depends on what else there
+is in the match, and so can only be worked out once all of it has been matched. Until then, each pattern gets the code that
+it has if nothing else looks at what it does, and an IteratorLook that knows what to replace that with.
+
+In the most common match, such as that of a function that calls itself on what's left of its argument, each case only looks
+at some items at the start of the same thing, so a variable with those items is enough. That's a lot faster than the
+_coconut_match_iterators (see the header) that everything else uses, which works no matter what looks at what.
 
 What's in what's being matched can be the same iterator whenever it's in the same place, whichever case is looking.
 """
@@ -28,10 +31,11 @@ from __future__ import print_function, absolute_import, unicode_literals, divisi
 
 from coconut.root import *  # NOQA
 
+from collections import OrderedDict
+
 from coconut.constants import (
     openindent,
     closeindent,
-    reserved_prefix,
     function_match_error_var,
     match_to_args_var,
     match_to_kwargs_var,
@@ -41,9 +45,6 @@ from coconut.util import lazy_regex
 # -----------------------------------------------------------------------------------------------------------------------
 # LOCATIONS:
 # -----------------------------------------------------------------------------------------------------------------------
-
-# what goes in code for the _coconut_match_iterators of a match until it's known what that's called
-iterators_placeholder = reserved_prefix + "_match_iterators_var"
 
 # the part of a path that means that it could be anything at all in what the path is for so far
 anything_part = ("anything", None)
@@ -81,16 +82,18 @@ class ItemLocation(object):
     anything_part), or nothing if it's something that the match made that isn't an iterator, and containers are the places that its items could be in, each with the index of the first of them there, or None if that's
     not known. matcher is the one that got it, or None if it's from before the match, view_of is the IteratorLook that it's
     what's left of the iterator of, if it is, result_of is the one that called the function that returned it, if one did (which
-    could have been what it got or anything in it), and seen_once is whether it's something else each time that a search gets it."""
-    __slots__ = ("paths", "containers", "matcher", "view_of", "result_of", "seen_once")
+    could have been what it got or anything in it), seen_once is whether it's something else each time that a search gets it,
+    and has_default is whether it could be the default of an argument, which each case makes its own one of."""
+    __slots__ = ("paths", "containers", "matcher", "view_of", "result_of", "seen_once", "has_default")
 
-    def __init__(self, paths, containers=None, matcher=None, view_of=None, result_of=None, seen_once=False):
+    def __init__(self, paths, containers=None, matcher=None, view_of=None, result_of=None, seen_once=False, has_default=False):
         self.paths = paths
         self.containers = [(path, 0) for path in paths] if containers is None else containers
         self.matcher = matcher
         self.view_of = view_of
         self.result_of = result_of
         self.seen_once = seen_once
+        self.has_default = has_default
 
     def get_part(self, kind, key):
         """Get the location of a part of what's here."""
@@ -169,19 +172,18 @@ def locate_item(item, locations, matcher):
 
 
 class IteratorLook(object):
-    """Something in a pattern that looks at what's at loc: if kind is "take", takes items from it, if it's "name", binds name to
-    it, and if it's "call", calls a function on it. code is a list of (what it compiles to, what it compiles to instead if
-    that has to go through a _coconut_match_iterators, which is iterators_placeholder in it). deprecated is whether it only
-    takes items from iterators because of Coconut's old sequence matching rules."""
-    __slots__ = ("kind", "matcher", "loc", "name", "code", "deprecated")
+    """Something in a pattern that looks at what's at loc, which item is code for: if kind is "take", takes items from it (see
+    TakeLook), if it's "name", binds name to it, and if it's "call", calls the function that call is the start of a call of on
+    it."""
+    __slots__ = ("kind", "matcher", "loc", "item", "name", "call")
 
-    def __init__(self, kind, matcher, loc, name=None, code=(), deprecated=False):
+    def __init__(self, kind, matcher, loc, item, name=None, call=None):
         self.kind = kind
         self.matcher = matcher
         self.loc = loc
+        self.item = item
         self.name = name
-        self.code = list(code)
-        self.deprecated = deprecated
+        self.call = call
 
     def can_happen_again(self):
         """Whether a search can get to this more than once with the same thing."""
@@ -195,11 +197,170 @@ class IteratorLook(object):
             matcher = matcher.parent
         return False
 
+    def share(self, shared, view_rest):
+        """Get (old code, new code) for the code of this that has to change for shared, the SharedIterators of its match, to
+        remember what it takes. view_rest is whether anything other than a single name uses what's left after that."""
+        given = shared.either(self.item, shared.var + ".give(" + self.item + ")")
+        return [(self.call + self.item + ")", self.call + given + ")")]
 
-def get_shared_looks(all_looks, guard_names, item_later):
-    """Get (index of its case, look) for each of the looks that can take items that's at something that something else in the match
-    needs those items of too, given the looks of each case, in order, the names that the guard of each case uses, and the
-    location of what gets used if none of the cases match, or None if that doesn't matter."""
+
+class TakeLook(IteratorLook):
+    """An IteratorLook that takes the first num items from item, or all of them if num is None, and assigns them to head_var, for
+    which head_expr is the code if nothing else looks at item, as a list if as_list, or else as a tuple. If there's a rest_var,
+    it's assigned to an iterator over what's left, and if rest_is_name, all that anything does with that is bind names to it. If
+    there's no head_var, then num is 0, and all that this does is assign rest_var. deprecated is whether it only takes items from
+    iterators because of Coconut's old sequence matching rules."""
+    __slots__ = ("num", "head_var", "head_expr", "as_list", "rest_var", "rest_is_name", "deprecated", "copies")
+
+    def __init__(self, matcher, loc, item, num, head_var=None, head_expr=None, as_list=False, rest_var=None, rest_is_name=False, deprecated=False):
+        super(TakeLook, self).__init__("take", matcher, loc, item)
+        self.num = num
+        self.head_var = head_var
+        self.head_expr = head_expr
+        self.as_list = as_list
+        self.rest_var = rest_var
+        self.rest_is_name = rest_is_name
+        self.deprecated = deprecated
+        self.copies = []
+
+    def add_copy(self, method, item, expr):
+        """Remember that expr is code for what the given method of a _coconut_match_iterators does with item, which is code for
+        an iterator over what's left, if nothing else looks at that."""
+        if (method, item, expr) not in self.copies:
+            self.copies.append((method, item, expr))
+
+    def rest_def(self):
+        """Get the code that assigns rest_var if nothing else looks at item."""
+        return self.rest_var + " = _coconut.iter(" + self.item + ")"
+
+    def head_def(self):
+        """Get the code that assigns head_var if nothing else looks at item."""
+        return self.head_var + " = " + self.head_expr
+
+    def share(self, shared, view_rest):
+        """See IteratorLook.share."""
+        copies = [(expr, shared.either(expr, shared.var + "." + method + "(" + item + ")")) for method, item, expr in self.copies]
+        if self.head_var is None:
+            view = shared.var + ".view(_coconut.iter(" + self.item + "), " + self.item + ")"
+            return copies + [(self.rest_def(), self.rest_var + " = " + shared.either("_coconut.iter(" + self.item + ")", view))]
+        iterator = self.rest_var or "_coconut.iter(" + self.item + ")"
+        if shared.item is not None:
+            new_def = "" if shared.item == self.item else shared.item + " = " + self.item + "\n"
+            new_def += self.head_var + " = " + shared.var + " = _coconut_match_take(" + iterator + ", " + self.item + ", " + str(self.num) + ", " + shared.var + ")"
+        else:
+            taken = shared.var + ".take(" + iterator + ", " + self.item + ("" if self.num is None else ", " + str(self.num)) + ")"
+            new_def = self.head_var + " = " + shared.either(self.head_expr, "_coconut.list(" + taken + ")" if self.as_list else taken)
+            if view_rest:
+                view = shared.var + ".view(" + iterator + ", " + self.item + ", " + str(self.num) + ")"
+                new_def += "\n" + self.rest_var + " = " + shared.either(self.rest_var, view)
+        return copies + [(self.head_def(), new_def)]
+
+
+class SharedIterators(object):
+    """What remembers the items that the patterns of a match take from any iterators that something else in it also looks at,
+    which goes in the variable var. If item isn't None, then that's code for the only thing that those can be from (or a variable
+    for the looks to put it in), and var has what _coconut_match_take last returned for it, or None. Otherwise, var has a
+    _coconut_match_iterators, or, if maybe_none, None unless the match is that of a pattern-matching function that got called as
+    one of the patterns of an addpattern function.
+
+    takes_args is whether it's the match of a pattern-matching function that takes items from its arguments. If it's called as one
+    of the patterns of an addpattern function and doesn't match, then the pattern after it has to get all of those items, so what
+    it raises then has them (see _coconut_pattern_iterators)."""
+    __slots__ = ("comp", "var", "item", "maybe_none", "takes_args")
+
+    def __init__(self, comp, item, maybe_none, takes_args):
+        self.comp = comp
+        self.var = comp.get_temp_var("match_iterators" if item is None else "match_taken")
+        self.item = item
+        self.maybe_none = maybe_none
+        self.takes_args = takes_args
+
+    def either(self, unshared_expr, shared_expr):
+        """Get code for whichever of the given expressions to use, the second of which needs var to not be None."""
+        return "(" + unshared_expr + " if " + self.var + " is None else " + shared_expr + ")" if self.maybe_none else shared_expr
+
+    def setup_code(self):
+        """Get the code that goes before the match."""
+        if self.item is not None:
+            return self.var + " = None" + self.comp.wrap_comment(" type: _coconut.typing.Any") + "\n"
+        code = self.var + (" = None" if self.maybe_none else " = _coconut_match_iterators()") + "\n"
+        if self.takes_args:
+            code += (
+                "if " + function_match_error_var + " is not _coconut_MatchError and not TYPE_CHECKING:\n" + openindent
+                + function_match_error_var + " = " + self.var + " = _coconut_pattern_iterators(" + function_match_error_var + ")\n" + closeindent
+            )
+        return code
+
+    def error_code(self):
+        """Get the code that goes before what raises the error if nothing matched, if the function only does that at the end."""
+        if self.item is None or not self.takes_args:
+            return ""
+        return (
+            "if " + self.var + " is not None and " + function_match_error_var + " is not _coconut_MatchError and not TYPE_CHECKING:\n" + openindent
+            + function_match_error_var + " = _coconut_pattern_iterators(" + function_match_error_var + ", " + self.item + ", " + self.var + ")\n" + closeindent
+        )
+
+    def view_code(self, names, definite_names, cond=None):
+        """Get the code that binds the given names, if cond is true, if it's given, to what a guard that uses them should see."""
+        cond = ("" if cond is None else cond + " and ") + (self.var + " is not None and " if self.maybe_none else "")
+        return (
+            "if " + cond + "not TYPE_CHECKING:\n" + openindent
+            + self.replace_names_code("give_all", names, definite_names) + closeindent
+        )
+
+    def finish_code(self, names, definite_names, cond=None):
+        """Get the code for once the match is over, which is if cond is true, if it's given, so that names, which are those that the
+        match might have bound to an iterator that it took items from, get what's left of it, and nothing keeps the items any longer
+        than it has to. names has the TakeLook that each name gets what's left after, or None if that's not needed to know what the
+        name gets, and definite_names has the ones that are always bound."""
+        if self.item is not None and not names:
+            return ""
+        code = "if " + ("" if cond is None else cond + " and ")
+        if self.item is not None:
+            (name, look), = names.items()
+            return (
+                code + "not TYPE_CHECKING:\n" + openindent
+                + name + " = _coconut_match_rest(" + name + ", " + (name + ", 0" if look is None else look.item + ", " + str(look.num)) + ", " + self.var + ")\n"
+                + closeindent
+            )
+        nums = "(" + ", ".join(str(0 if look is None else look.num) for look in names.values()) + ",)"
+        return (
+            code + self.var + " and not TYPE_CHECKING:\n" + openindent
+            + (self.replace_names_code("finish", names, definite_names, [nums]) if names else self.var + ".clear()\n")
+            + closeindent
+        )
+
+    def replace_names_code(self, method, names, definite_names, first_args=[]):
+        """Get the lines of code that bind the given names, if they're bound (which definite_names always are), to what the given
+        method of var, with first_args and then what they're bound to as its arguments, gives for each of them."""
+        lines = []
+        variables = []
+        rebind_lines = []
+        for name in names:
+            if name in definite_names:
+                variables.append(name)
+            else:
+                var = self.comp.get_temp_var("match_unsure")
+                variables.append(var)
+                lines += [
+                    "try:",
+                    openindent + var + " = " + name,
+                    closeindent + "except _coconut.NameError:",
+                    openindent + var + " = _coconut_sentinel" + closeindent,
+                ]
+                rebind_lines += [
+                    "if " + var + " is not _coconut_sentinel:",
+                    openindent + name + " = " + var + closeindent,
+                ]
+        lines.append(", ".join(variables) + ", = " + self.var + "." + method + "(" + ", ".join(first_args + variables) + ")")
+        return "\n".join(lines + rebind_lines) + "\n"
+
+
+def get_shared_looks(all_looks, guard_names, item_later, takes_args):
+    """Get (index of its case, look) for each of the looks that can take items that's at something that something else needs those
+    items of too, given the looks of each case, in order, the names that the guard of each case uses, the location of what gets
+    used if none of the cases match, or None if that doesn't matter, and takes_args (see SharedIterators), along with whether
+    something else needs any of them even if the match isn't one of the patterns of an addpattern function."""
     case_looks = [(i, look) for i, looks in enumerate(all_looks) for look in looks]
 
     def is_shared(i, look):
@@ -216,83 +377,51 @@ def get_shared_looks(all_looks, guard_names, item_later):
     shared = set(look for i, look in case_looks if look.kind != "name" and look.loc.paths and is_shared(i, look))
     # (functions usually don't get iterators, so they aren't worth doing anything for if nothing else iterates over what they get)
     if all(look.kind == "call" for look in shared):
-        return []
-    # (what's left of an iterator that goes through a _coconut_match_iterators has to go through it to get copied)
+        shared = set()
+    always_shared = bool(shared)
+    if takes_args:
+        shared.update(look for _, look in case_looks if look.kind != "name" and look.loc.is_arg())
+    # (what's left of an iterator that items were remembered for only has the items that it should with them)
     for _, look in case_looks:
         if look.kind == "take" and look.loc.view_of in shared:
             shared.add(look)
-    return [(i, look) for i, look in case_looks if look in shared]
+    return [(i, look) for i, look in case_looks if look in shared], always_shared
 
 
-def replace_names_code(comp, call, names, definite_names):
-    """Get the lines of code that bind the given names, if they're bound (which definite_names always are), to what the given
-    call, with what they're bound to as its arguments, gives for each of them."""
-    lines = []
-    variables = []
-    rebind_lines = []
-    for name in names:
-        if name in definite_names:
-            variables.append(name)
-        else:
-            var = comp.get_temp_var("match_unsure")
-            variables.append(var)
-            lines += [
-                "try:",
-                openindent + var + " = " + name,
-                closeindent + "except _coconut.NameError:",
-                openindent + var + " = _coconut_sentinel" + closeindent,
-            ]
-            rebind_lines += [
-                "if " + var + " is not _coconut_sentinel:",
-                openindent + name + " = " + var + closeindent,
-            ]
-    if variables:
-        lines.append(", ".join(variables) + ", = " + call + "(" + ", ".join(variables) + ")")
-    else:
-        lines.append(call + "()")
-    return "\n".join(lines + rebind_lines) + "\n"
+def get_only_item(comp, shared, rests_to_view, names_to_view, names_to_finish, matchers, all_looks, item_later, one_error):
+    """Get the item (see SharedIterators) for the given looks from get_shared_looks, or None if they need a
+    _coconut_match_iterators, given what share_iterators gives each case. one_error is whether, if the match has to raise an
+    error with the items that it took if it doesn't match, it only does that at the end."""
+    if any(names_to_view) or not one_error:
+        return None
+    for _, look in shared:
+        if look.kind != "take" or look.head_var is None or look.as_list or look in rests_to_view or look.can_happen_again():
+            return None
+    locs = [look.loc for _, look in shared]
+    for matcher, looks, names in zip(matchers, all_looks, names_to_finish):
+        # (if several names get what's left, then each of them needs its own copy of it)
+        if len(names) > 1 or any(name not in matcher.definite_names() for name in names):
+            return None
+        locs += [look.loc for look in looks if look.kind == "name" and look.name in names and look.loc.view_of is None]
+    # (what's inside of what's being matched could be something else each time that a pattern gets it, as could a default)
+    first_loc = locs[0]
+    if any(loc.has_default for loc in locs) or len(first_loc.paths[0]) > 1 and not first_loc.is_arg():
+        return None
+    if item_later is not None and item_later.paths != first_loc.paths:
+        return None
+    # (an argument is the same thing for every pattern for the one at that index, as long as they don't have different names)
+    common_paths = [path for path in first_loc.paths if all(path in loc.paths for loc in locs)]
+    if not common_paths or len(set(path for loc in locs for path in loc.paths)) > (2 if common_paths[-1][0] == match_to_args_var else 1):
+        return None
+    items = set(look.item for _, look in shared)
+    return items.pop() if len(items) == 1 else comp.get_temp_var("match_iterable")
 
 
-def match_iterators_def(iterators_var, takes_args=False):
-    """Get the code that goes before a match that share_iterators gave iterators_var for. takes_args is whether it's that of a
-    pattern-matching function that takes items from its arguments. If that's one of the patterns of an addpattern function, then
-    the pattern after it has to get all of those items if it doesn't match, so what it raises then (which is what calling
-    function_match_error_var gives) has the _coconut_match_iterators that has them."""
-    code = "" if iterators_var is None else iterators_var + " = _coconut_match_iterators()\n"
-    if takes_args:
-        call_vars = ", ".join([function_match_error_var, match_to_args_var, match_to_kwargs_var])
-        code += (
-            "if " + function_match_error_var + " is not _coconut_MatchError and not TYPE_CHECKING:\n"
-            + openindent + call_vars + " = _coconut_pattern_call_args(" + call_vars + ")\n"
-            + ("" if iterators_var is None else (
-                "if _coconut.isinstance(" + function_match_error_var + ", _coconut_match_iterators):\n"
-                + openindent + iterators_var + " = " + function_match_error_var + "\n" + closeindent
-            ))
-            + closeindent
-        )
-    return code
-
-
-def finish_iterators_code(comp, iterators_var, names, definite_names, cond=None):
-    """Get the code for once the match that iterators_var is for is over, which is if cond is true, if it's given, so that nothing
-    keeps the items that patterns looked at any longer than it needs them. names are any names that the match bound to iterators
-    that patterns looked at (see replace_names_code), for them to get what those have left.
-    iterators_var is None if there's only a _coconut_match_iterators if match_iterators_def's code for takes_args made one."""
-    if iterators_var is None:
-        iterators_var = function_match_error_var
-        cond = function_match_error_var + " is not _coconut_MatchError and _coconut.isinstance(" + function_match_error_var + ", _coconut_match_iterators)"
-    return (
-        "if " + ("" if cond is None else cond + " and ") + iterators_var + " and not TYPE_CHECKING:\n"
-        + openindent + replace_names_code(comp, iterators_var + ".finish", names, definite_names) + closeindent
-    )
-
-
-def share_iterators(comp, matchers, item_later=None, is_func=False):
+def share_iterators(comp, matchers, item_later=None, is_func=False, one_error=False):
     """Make everything in the given matchers, one for each case of a match, in order, see all of the items of any iterators that
     more than one thing looks at. item_later is the variable that names get bound to if none of them match, if any do. is_func
-    is whether they're those of a function that could be one of the patterns of an addpattern function. Returns the name of the
-    variable that has to be assigned to a _coconut_match_iterators before any of them, if there is one, and whether they take
-    items from the function's arguments (see match_iterators_def)."""
+    is whether they're those of a function that could be one of the patterns of an addpattern function, and one_error is whether
+    that only raises an error at the end. Returns the SharedIterators whose setup_code has to come before any of them, or None."""
     all_looks = []
     for matcher in matchers:
         matcher.iterators_shared = True
@@ -300,39 +429,63 @@ def share_iterators(comp, matchers, item_later=None, is_func=False):
         tree = matcher.get_tree()
         all_looks.append([look for look in matcher.iterator_looks if any(look.matcher is in_tree for in_tree in tree)])
     if not any(look.kind == "take" for looks in all_looks for look in looks):
-        return None, False
+        return None
     takes_args = is_func and any(
         look.kind == "take" and not look.deprecated and look.loc.is_arg()
         for looks in all_looks for look in looks
     )
 
     all_guard_names = [comp.names_used_by(matcher.guards) if matcher.guards else () for matcher in matchers]
-    shared = get_shared_looks(all_looks, all_guard_names, None if item_later is None else ItemLocation([(item_later,)]))
-    if not shared and not takes_args:
-        return None, False
-
-    iterators_var = comp.get_temp_var("match_iterators") if shared else None
+    if item_later is not None:
+        item_later = ItemLocation([(item_later,)])
+    shared, always_shared = get_shared_looks(all_looks, all_guard_names, item_later, takes_args)
+    if not shared:
+        return None
     shared_looks = set(look for _, look in shared)
-    for i, (matcher, looks, guard_names) in enumerate(zip(matchers, all_looks, all_guard_names)):
-        replacements = []
-        replaced_names = set()
-        viewed_names = set()
+
+    # work out what each case needs once it has matched
+    rests_to_view = set()
+    seen_locs = [(i, look.loc) for i, look in shared]
+    all_names_to_view = []
+    all_names_to_finish = []
+    for i, (looks, guard_names) in enumerate(zip(all_looks, all_guard_names)):
+        name_looks = [look for look in looks if look.kind == "name"]
         for look in looks:
-            if look in shared_looks:
-                replacements += look.code
-            elif look.kind == "name":
-                first_ind = next((j for j, other in shared if other.loc.may_be(look.loc)), len(matchers))
-                if look.loc.view_of in shared_looks or first_ind <= i or takes_args and (look.loc.view_of is not None or look.loc.is_arg()):
-                    replaced_names.add(look.name)
-                if first_ind < len(matchers) and look.name in guard_names:
-                    viewed_names.add(look.name)
+            if look in shared_looks and look.kind == "take" and look.rest_var is not None:
+                rest_looks = [other for other in looks if other.loc.view_of is look]
+                if not (
+                    look.rest_is_name and [other.kind for other in rest_looks] == ["name"]
+                    and rest_looks[0].name not in guard_names
+                    and len([other for other in name_looks if other.name == rest_looks[0].name]) == 1
+                ):
+                    rests_to_view.add(look)
+        names_to_view = OrderedDict()
+        names_to_finish = OrderedDict()
+        for look in name_looks:
+            first_ind = min([j for j, loc in seen_locs if loc.may_be(look.loc)] + [len(matchers)])
+            if look.name in guard_names and (first_ind < len(matchers) or takes_args and look.loc.is_arg()):
+                names_to_view[look.name] = names_to_finish[look.name] = None
+                seen_locs.append((i, look.loc))
+            elif first_ind <= i or look.loc.view_of in rests_to_view:
+                names_to_finish[look.name] = None
+            elif look.loc.view_of in shared_looks:
+                names_to_finish[look.name] = look.loc.view_of
+        all_names_to_view.append(names_to_view)
+        all_names_to_finish.append(names_to_finish)
+
+    shared_iterators = SharedIterators(
+        comp,
+        get_only_item(comp, shared, rests_to_view, all_names_to_view, all_names_to_finish, matchers, all_looks, item_later, one_error or not takes_args),
+        not always_shared,
+        takes_args,
+    )
+    for matcher, looks, names_to_view, names_to_finish in zip(matchers, all_looks, all_names_to_view, all_names_to_finish):
         matcher.replace_code([
-            (old_code, new_code.replace(iterators_placeholder, iterators_var))
-            for old_code, new_code in replacements
+            replacement
+            for look in looks if look in shared_looks
+            for replacement in look.share(shared_iterators, look in rests_to_view)
         ])
-        matcher.iterators_var = iterators_var
-        matcher.takes_args = takes_args
-        names = matcher.all_names()
-        matcher.names_to_view = [name for name in names if name in viewed_names]
-        matcher.names_to_finish = [name for name in names if name in replaced_names or name in viewed_names]
-    return iterators_var, takes_args
+        matcher.shared_iterators = shared_iterators
+        matcher.names_to_view = names_to_view
+        matcher.names_to_finish = names_to_finish
+    return shared_iterators

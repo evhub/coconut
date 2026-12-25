@@ -212,8 +212,6 @@ from coconut.terminal import (
     internal_assert,
 )
 from coconut.compiler.match_iterators import (
-    finish_iterators_code,
-    match_iterators_def,
     share_iterators,
 )
 from coconut.compiler.matching import (
@@ -14758,7 +14756,7 @@ if TYPE_CHECKING:
                 if err is not None:
                     return err
                 matchers[case_ind] = matcher
-        iterators_var, takes_args = share_iterators(self, [matchers[case_ind] for case_ind in ordered(matchers)], is_func=True)
+        shared_iterators = share_iterators(self, [matchers[case_ind] for case_ind in ordered(matchers)], is_func=True, one_error=True)
         prefilters = dict(zip(
             ordered(matchers),
             case_prefilters([matchers[case_ind] for case_ind in ordered(matchers)], lambda: self.get_temp_var("case_fact")),
@@ -14958,7 +14956,7 @@ if TYPE_CHECKING:
                 """, add_newline=True).format(args_orig_var=args_orig_var, match_to_args_var=match_to_args_var),
                 args_len_code=match_args_len_code() + "\n" if args_len_used else "",
                 kwargs_store_code=kwargs_store_code,
-                iterators_code=match_iterators_def(iterators_var, takes_args),
+                iterators_code="" if shared_iterators is None else shared_iterators.setup_code(),
             ),
             case_def_ln,
         )
@@ -14973,9 +14971,12 @@ if TYPE_CHECKING:
         last_ln = self.last_ln_in(all_case_code, case_def_ln)
         if separated_vars is not None:
             all_case_code = self.wrap_passthrough(all_case_code, early=True)
+        error = self.match_func_error(original, loc, check_var, matchers[max(matchers)])
+        if shared_iterators is not None:
+            error = self.put_in_block(error, shared_iterators.error_code(), "if " + check_var + " is False")
         after_cases = self.mark_lines_with_ln(
             after_cases.format(
-                error=self.match_func_error(original, loc, check_var, matchers[max(matchers)]),
+                error=error,
             ),
             case_def_ln,
         )
@@ -17752,7 +17753,7 @@ if not TYPE_CHECKING:
         default_binds = bool(bound_names) and not exhaustiveness_code
         if exhaustiveness_code or default_binds or len(matchers) > 1:
             matchers[0].type_checking_setup.append(orig_var + " = " + match_var)
-        iterators_var, _ = share_iterators(self, matchers, match_var if bound_names else None)
+        shared_iterators = share_iterators(self, matchers, match_var if bound_names else None)
         narrowing = self.get_match_narrowing(
             item,
             [(case[1], case[2] if len(case) == 4 else None, case[-1]) for case in cases],
@@ -17771,13 +17772,13 @@ if not TYPE_CHECKING:
         declarations_placeholder = self.type_checking_declarations_placeholder(matchers, check_var)
         match_outs = [matching.out() for matching in matchers]
         out = ""
-        if iterators_var is not None:
-            out += self.mark_lines_with_ln(match_iterators_def(iterators_var), lineno(int(cases[0][0]), original))
+        if shared_iterators is not None:
+            out += self.mark_lines_with_ln(shared_iterators.setup_code(), lineno(int(cases[0][0]), original))
             if default_code:
-                later_names = [match_var] if bound_names else []
+                later_names = {match_var: None} if bound_names else {}
                 default_code = self.put_in_block(
                     default_code,
-                    finish_iterators_code(self, iterators_var, later_names, later_names),
+                    shared_iterators.finish_code(later_names, later_names),
                     "if " + check_var + " is False",
                     None if irrefutable_case is None else lineno(int(irrefutable_case[0]), original),
                 )

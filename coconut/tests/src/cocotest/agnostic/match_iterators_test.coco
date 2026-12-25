@@ -53,6 +53,19 @@ case def heads:
     case ((| _ |) as xs) = ("one", xs)
     case (xs) = ("all", xs)
 
+# (all that the patterns of these do is look at some items at the start of the same thing, which is what's fastest)
+case def starts:
+    case ([0, x] :: rest) = ("zero", x, rest)
+    case ([_, 1] :: _ as xs) = ("one second", xs)
+    case ((| x, y |)) = ("two", x, y)
+    case ([x, _, 2] :: rest) = ("two third", x, rest)
+    case ((| x |)) = ("one", x)
+
+case def start_or_default:
+    case ([0] :: rest, ([x, 3] :: more)=gen([4, 3, 2])) = ("zero", x, rest, more)
+    case ([_] :: rest, ([x, 2] :: more)=gen([1, 2, 3])) = ("two", x, rest, more)
+    case (xs, ys=gen([0])) = ("neither", xs, ys)
+
 case def splits:
     case (before :: [2] :: after if len(before) > 1) = ("late two", before, after)
     case (before :: [2, x] :: after) = ("two and", before, x, after)
@@ -62,11 +75,17 @@ case def splits:
     case ((| *init, last |)) = ("last", init, last)
     case (rest) = ("rest", rest)
 
+case def searches:
+    case ((_ :: [1] :: ([x] :: rest)) as xs) = ("one then", x, rest, xs)
+    case ((_ :: [0] :: rest) and (_ :: [2] :: more)) = ("zero and two", rest, more)
+    case ((_ :: [2] :: ((| x, *_ |) as rest)) as xs) = ("two then", x, rest, xs)
+
 def takes_all(xs) = sum(xs)
 
 # (what a guard that matches takes is still gone after it, as it would be anywhere else)
 case def guards:
     case ([x] :: rest if sum(rest) == x) = ("sum", x)
+    case ([x] :: ((| *_, 2 |) as rest) if takes_all(rest) == 2) = ("rest is two", x)
     case (xs if takes_all(xs) == 4) = "four"
     case ([x] :: rest if takes_all(rest) == 3 or x == 0) = ("rest is three", x)
     case ([_] :: _ as xs) = ("not empty", xs)
@@ -136,6 +155,8 @@ def two_params(([x] :: rest) and (_ :: [y])) = (x, rest, y)
 
 def named([x] :: rest as xs) = (x, rest, xs)
 
+def searched(_ :: [0] :: ([x] :: rest)) = (x, rest)
+
 # (addpattern functions also do that for their arguments, though not for any iterators inside of those)
 
 match def added([] :: _ if False) = "never"
@@ -147,6 +168,15 @@ addpattern def added(xs) = ("all", xs)
 
 match def added_total((||), acc) = acc
 addpattern def added_total([x] :: rest, acc) = added_total(rest, acc + x)
+
+match def added_pair([0] :: rest as xs, ys) = ("zero", rest, ys)
+addpattern def added_pair(xs, [0, _] :: rest as ys) = ("then zero", xs, rest)
+addpattern def added_pair([x] :: rest as xs, (| _ |) as ys) = ("one", x, rest, ys)
+addpattern def added_pair(xs, ys) = ("neither", xs, ys)
+
+starts_then_heads: Any = addpattern(starts, heads)
+searches_then_searched: Any = addpattern(searches, searched, heads)
+added_then_starts: Any = addpattern((def ([] :: _ if False) -> "never"), (def ([1, 1] :: rest) -> ("ones", rest)), starts)
 
 match yield def added_gen([0] :: rest):
     yield from rest
@@ -162,7 +192,7 @@ addpattern yield def added_gen(_):
 
 untyped: Any = ident  # (so that type checkers don't look for the one case that each of the calls below matches)
 
-one_list_functions: Any = [heads, splits, guards, views, ands, ors, match_statement, match_expression, matches_expression, two_params, named, added, added_gen]
+one_list_functions: Any = [heads, starts, start_or_default, starts_then_heads, added_then_starts, splits, searches, searches_then_searched, searched, guards, views, ands, ors, match_statement, match_expression, matches_expression, two_params, named, added, added_gen]
 
 
 def result_of(func, arg):
@@ -183,6 +213,10 @@ def test_same_as_lists():
         assert total(gen(xs), 0) == sum(xs) == total(xs, 0)
         assert added_total(gen(xs), 0) == sum(xs) == added_total(gen(xs), acc=0)
         for ys in all_items[:15]:
+            for func in untyped((added_pair, start_or_default)):
+                expected = freeze(func(xs, ys))
+                assert freeze(func(gen(xs), gen(ys))) == expected == freeze(func(xs, gen(ys))), (func.__name__, xs, ys)
+            assert freeze(untyped(added_pair)(ys=gen(ys), xs=gen(xs))) == freeze(added_pair(xs, ys))
             for func, arg in (
                 (nested, (make) -> [make(xs), make(ys)]),
                 (in_dict, (make) -> {"xs": make(xs), "ys": make(ys)}),
@@ -318,6 +352,10 @@ def test_what_names_get():
     assert x == 1
     assert next(more) == 3 and next(xs) == 1 and next(rest) == 2
     assert (list(rest), list(more), list(xs)) == ([3, 4], [4], [2, 3, 4])
+    # (including when the same iterator is more than one of the arguments)
+    items = gen([1, 2, 3])
+    _, xs, ys = untyped(added_pair)(items, items)
+    assert xs is ys and list(xs) == [1, 2, 3]
     # (what's left looks like the iterator that it's from, including in the messages of MatchErrors)
     items = iter([1, 3])
     assert repr(untyped(after_one)(items)) == repr(items)
