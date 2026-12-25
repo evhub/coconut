@@ -10311,6 +10311,14 @@ if __name__ == "__main__":
             call_python(["-c", "import pkg, pkg.sub; assert pkg.double(2) == 4 and pkg.sub.first([1, 2]) == 1"], cwd=proj_dir)
             assert compiled_target(os.path.join(proj_dir, "pkg", "mod.py")) == sys_target
 
+            # automatic compilation puts what it compiles in __coconut_cache__, which isn't a package of its own
+            cached_init = os.path.join(proj_dir, "pkg", "__coconut_cache__", "__init__.py")
+            if not os.path.isdir(os.path.dirname(cached_init)):
+                os.makedirs(os.path.dirname(cached_init))
+            shutil.copyfile(os.path.join(proj_dir, "pkg", "__init__.py"), cached_init)
+            with using_coconut():
+                assert find_packages(proj_dir) == ["pkg", "pkg.sub"], find_packages(proj_dir)
+
             # the project's configuration can set the target
             with univ_open(os.path.join(proj_dir, "pyproject.toml"), "w") as config_file:
                 config_file.write('[tool.coconut]\ntarget = "2"\n')
