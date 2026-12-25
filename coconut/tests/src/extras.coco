@@ -2955,6 +2955,17 @@ line 6''')
     variant_total = "        @functools.cached_property\n        def total(self) = 1\n"
     assert_raises(-> parse_with_state("import functools\nunion U:\n    data R(xs):\n    " + cached_total.replace("\n    ", "\n        ") + "    data S()"), CoconutStyleError, err_has="cached_property doesn't work on union variant 'R', since data types have no __dict__")
     assert_raises(-> parse_with_state("import functools\nunion U:\n    data R(xs)\n    data S()\n    with:\n" + variant_total), CoconutStyleError, err_has=["cached_property doesn't work on union 'U', since its variants have no __dict__", "(as in 'union U from Base'", "(line 6)"])
+    # data types that inherit from an exception
+    exc_base_msg = "can't inherit from the exception 'ValueError', since data types are tuples, so defining it raises a TypeError; for an exception, use an ordinary class (as in 'class MyError(ValueError)')"
+    for exc_base_code, exc_base_what in (
+        ("data E(x) from ValueError", "data type"),
+        ("data E(x) from Base, ValueError", "data type"),
+        ("match data E(int(x)) from ValueError", "data type"),
+        ("union U:\n    data E(x) from ValueError\n    data F()", "union variant"),
+    ):
+        assert_raises(-> parse_with_state("class Base\n" + exc_base_code), CoconutStyleError, err_has=("a " + exc_base_what + " " + exc_base_msg, "from "))
+    for exc_base_code in ("data E(x) from ValueError  # NOQA", "from errs import \\ValueError\ndata E(x) from ValueError", "union U from ValueError:\n    class E:\n        x = 1"):
+        assert parse_with_state(exc_base_code)
     # fields in the body of a data type, as in a dataclass
     assert_raises(-> parse_with_state("data P:\n    x: int  # comment\n    y: list[str]"), CoconutStyleError, err_has="data type 'P' has no fields, since they go in parentheses after its name (as in 'data P(x: int, ...)'), rather than in its body")
     for more_data_fields in ("y: str = 'a'", "y: str='a'  # comment", "y: list[int] = [\n        1,\n    ]", "z = 1\n    y: str = f(x=1)"):

@@ -138,6 +138,7 @@ from coconut.constants import (
     reserved_command_symbols,
     streamline_grammar_for_len,
     all_builtins,
+    python_exceptions,
     type_checked_builtins,
     highlight_exceptions,
     pure_mutation_ok_methods,
@@ -12499,6 +12500,21 @@ if not TYPE_CHECKING:
             )
         return self.match_data_fields_regex.sub(direct_read, func_code)
 
+    def warn_exception_bases(self, original, loc, bases, what):
+        """Warn about any built-in exceptions in the given base classes of what's defined at loc (what kind of data type it is)."""
+        for base in bases:
+            if base in python_exceptions and not self.is_shadowed_builtin(base):
+                base_loc, endpoint = self.find_span(original, loc, r"\bfrom\b[^:]*?\b(" + base + r")\b")
+                self.strict_err_or_warn(
+                    "a {what} can't inherit from the exception '{base}', since data types are tuples, so defining it raises a TypeError;"
+                    " for an exception, use an ordinary class (as in 'class MyError({base})')".format(what=what, base=base),
+                    original,
+                    base_loc,
+                    noqa_able=True,
+                    endpoint=endpoint,
+                )
+                return
+
     def warn_no_dict_cached_property(self, original, body_loc, what, who, header):
         """Warn about the methods decorated with cached_property in the block whose first statement is at body_loc (or None),
         which defines what (e.g. "data type 'Report'"), since who (e.g. 'data types have') no __dict__. header is how to write
@@ -12753,6 +12769,7 @@ if not TYPE_CHECKING:
             field_names,
         )
         own_bases = self.split_base_classes(inherit)
+        self.warn_exception_bases(original, loc, own_bases, "data type" if variant_of is None else variant_of[2])
         bases = own_bases + ([variant_of[0]] if variant_of is not None else [])
 
         def shared_defines(method_name):
