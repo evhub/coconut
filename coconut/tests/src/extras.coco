@@ -11667,8 +11667,23 @@ def test_typecheck_messages() -> bool:
         f"data pattern '{cls}(...)' never matches, since it leaves out fields of '{cls}' without defaults or has too many positional patterns"
         + f" (data patterns match all of the data type's fields; use 'class {cls}()' or '{cls}(*_)' to only check the type)"
     )
+    def no_sequence_op(item, op="+") = (
+        f' (a "{item if " " not in item else "(" + item + ")"}[]" can be any kind of sequence, so it has no "{op}"; use a tuple type like "({item}; ...)", or a list type, instead)'
+    )
     # type checkers' messages are put in terms of the Coconut code rather than Coconut's internals
     for message, cleaned in (
+        ('Operator "+" not supported for types "Sequence[str]" and "tuple[str]"', 'Operator "+" not supported for types "Sequence[str]" and "tuple[str]"' + no_sequence_op("str")),
+        ('Operator "+=" not supported for types "tuple[int]" and "Sequence[int | str]"', 'Operator "+=" not supported for types "tuple[int]" and "Sequence[int | str]"' + no_sequence_op("int | str")),
+        (
+            'Unsupported left operand type for < ("Sequence[list[int]]")  [operator]',
+            'Unsupported left operand type for < ("Sequence[list[int]]")' + no_sequence_op("list[int]", "<") + "  [operator]",
+        ),
+        (
+            'Unsupported operand types for + ("tuple[str]" and "Sequence[str]")  [operator]',
+            'Unsupported operand types for + ("tuple[str]" and "Sequence[str]")' + no_sequence_op("str") + "  [operator]",
+        ),
+        ('Operator "+" not supported for types "int" and "str"', 'Operator "+" not supported for types "int" and "str"'),
+        ('Operator "-" not supported for types "Sequence[int]" and "int"', 'Operator "-" not supported for types "Sequence[int]" and "int"'),
         ('Type "_coconut_complex_partial[int]" is not assignable to declared type "int"', 'Type "partial[int]" is not assignable to declared type "int"'),
         (
             'Type "_coconut_operator_section[_coconut_add_func, int]" is not assignable to declared type "int"\n  "_coconut_operator_section[_coconut_add_func, int]" is not assignable to "int"',

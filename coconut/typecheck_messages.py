@@ -204,6 +204,13 @@ no_match_args_hint = (
     ' so match its attributes by name instead, as in "{cls}(attr=pattern)")'
 )
 
+# what type checkers say about an operator that tuples and lists have, but that a Sequence (T[] in Coconut) doesn't
+sequence_operand_regex = re.compile(
+    r"""(?:Operator\s+"|Unsupported\s+(?:left\s+)?operand\s+types?\s+for\s+)(?P<op>[+*]|[<>]=?)=?"?(?:\s+not\s+supported\s+for\s+types)?\s+"""
+    + r"""\(?(?:"[^"]*"\s+and\s+)?"Sequence\[(?P<item>[^"]+)\]"(?:\s+and\s+"[^"]*")?\)?"""
+)
+sequence_operand_hint = ' (a "{item}[]" can be any kind of sequence, so it has no "{op}"; use a tuple type like "({item}; ...)", or a list type, instead)'
+
 # where type checkers suggest writing the type of a tuple in Python's syntax rather than Coconut's, for an annotation that's a tuple
 tuple_type_hints = (
     # MyPy
@@ -539,6 +546,18 @@ def add_no_match_args_hint(message):
             return message[:match.end()] + hint + message[match.end():]
     return message
 
+
+def add_sequence_operand_hint(message):
+    """Explain a type checker's message about using an operator on a Sequence that only particular kinds of sequences have, if it's one."""
+    match = sequence_operand_regex.match(message)
+    if match is None:
+        return message
+    item = match.group("item")
+    hint = sequence_operand_hint.format(item=item, op=match.group("op"))
+    if not re.match(r"[\w.]+(?:\[.*\])?\Z", item):
+        hint = hint.replace(item + "[]", "(" + item + ")[]")
+    return message[:match.end()] + hint + message[match.end():]
+
 # -----------------------------------------------------------------------------------------------------------------------
 # MAIN:
 # -----------------------------------------------------------------------------------------------------------------------
@@ -551,6 +570,7 @@ def clean_message(message):
     replaces them all, since they only explain the internals. Anything that isn't recognized is left as-is."""
     message = add_union_attr_hint(message)
     message = add_no_match_args_hint(message)
+    message = add_sequence_operand_hint(message)
     for hint_regex, coconut_hint in tuple_type_hints:
         message = hint_regex.sub(coconut_hint, message)
     if not mentions_internals(message) and "@base" not in message and "match_must_" not in message and "._coconut_op_" not in message:
