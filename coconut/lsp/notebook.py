@@ -356,9 +356,9 @@ def compile_cells(layout, compile_code, cache=None, time_limit=None, on_error=No
 
     compile_code gives what compile_coconut does. cache is a dictionary for what's found out about each cell that doesn't compile, which
     makes the next time that these cells are compiled faster. on_error is called with (the index of the cell, the error) for each new error
-    as soon as it's found. Returns (the result, the text that it's for, {index of a cell that doesn't
-    compile: the error in it}); if the result doesn't have compiled code, there wasn't enough time to find everything that doesn't
-    compile (or there's something wrong other than an error in one of the cells)."""
+    as soon as it's found. Returns (the result, the text that it's for, {index of a cell that doesn't compile: the error in it}); if the
+    result doesn't have compiled code, there wasn't enough time to find everything that doesn't compile (or there's something wrong other
+    than an error in one of the cells)."""
     cache = {} if cache is None else cache
     stop_time = time.time() + time_limit if time_limit is not None else None
     cells = [cell.lines for cell in layout.cells]

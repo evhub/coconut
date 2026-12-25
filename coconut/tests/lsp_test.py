@@ -4040,7 +4040,8 @@ def test_cancel_before_handled():
 
     def slow_hover(params):
         handled.append(params["name"])
-        while server.messages_cond and not (server.cancelled or handled != ["first"]):
+        # (the first one takes until the second one has been cancelled)
+        while handled == ["first"] and not server.cancelled:
             time.sleep(0.01)
         return params["name"]
 
