@@ -10210,6 +10210,7 @@ def test_one_warning_per_mistake() -> bool:
         # patterns and types written as in other languages
         ("[h | t] = [1, 2]", "the name 'h' in a pattern matches anything, so the alternatives after the '|' that comes after it are never used (to match the first item and the rest, use '[h] + t')"),
         ("x = 1\nmatch x:\n    case (y | 1, _): print(y)", "are never used"),
+        ("x = 1\nmatch x:\n    case (y, z or y): print(y, z)", "the name 'z' in a pattern matches anything, so the alternatives after the 'or' that comes after it are never used"),
         ("data Empty()\ndata Node(v, *ws)\nx = Empty()\nmatch x:\n    case Empty: print(1)\n    case _: print(2)", "(to match an instance of 'Empty', use 'Empty()')"),
         ("data Empty()\ndata Node(v, *ws)\nx = Empty()\nmatch x:\n    case Empty(): print(1)\n    case Node: print(2)", "(to match an instance of 'Node', use 'Node(v, *ws)')"),
         ("data Empty()\ncase def f:\n    case(_, Empty) = 1\n    case(1, x) = x", "(to match an instance of 'Empty', use 'Empty()')"),
@@ -10260,6 +10261,13 @@ def test_one_warning_per_mistake() -> bool:
         setup(target="sys", strict=strict)
         for code in (
             "def f(x):\n    x + 1  # NOQA",
+            # (a name that's already bound only matches what's equal to it, so the alternatives after it can be used)
+            "match (x, x or 5) in (1, 5):\n    print(x)",
+            "match (a, [b, a | b]) in (3, [7, 7]):\n    print(a, b)",
+            "match def f(x, y, x or y or None) = (x, y)",
+            "case def g:\n    case(n, n or 0) = n\n    case(_, _) = None",
+            "match [*_, z, *_, z or 9] in [1, 2, 9]:\n    print(z)",
+            "x = 1\nmatch x:\n    case ==x or 5: print(x)",
             "def f(x): print(x)",
             "def f(x): x / 0",
             "def f(x):\n    x + 1\n    print(x)",

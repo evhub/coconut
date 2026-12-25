@@ -3347,19 +3347,28 @@ else:
 
     def warn_irrefutable_alternative(self, tokens):
         """Warn about an alternative of an or-pattern that's just a name, unless it's the last one (Python makes that a syntax error)."""
-        for i, match in enumerate(tokens[:-1]):
+        already_bound = BoundNames(self.names, self.parent_names, self.child_groups)
+        for match in tokens[:-1]:
             match = strip_match_parens(match)
             if "var" not in match:
                 continue
             name, = match
+            # (a name that's already bound, as in '(x, x or 5)', only matches what's equal to it)
+            if name in already_bound:
+                continue
             loc, endpoint = self.loc, None
             # (Haskell's and Elixir's '[x | xs]')
             rest_match = re.compile(r"(?<![\w.)\]}])\[\s*" + re.escape(name) + r"\s*\|\s*([^\W\d]\w*)\s*\]", re.U).search(self.original, self.loc)
-            alternative_match = re.compile(r"(?<![\w.])" + re.escape(name) + r"\s*\|").search(self.original, self.loc)
+            alternative_match = re.compile(r"(?<![\w.])" + re.escape(name) + r"\s*(\||or\b)").search(self.original, self.loc)
+            or_op = "|"
             if alternative_match is not None:
                 loc, endpoint = alternative_match.span()
+                or_op = alternative_match.group(1)
+                # (nor does one that comes earlier in the pattern but gets matched later, as in '[*_, x, *_, x or 9]')
+                if re.compile(r"(?<![\w.])" + re.escape(name) + r"\b", re.U).search(self.original, self.loc, loc):
+                    continue
             self.comp.strict_err_or_warn(
-                "the name '" + name + "' in a pattern matches anything, so the alternatives after the '|' that comes after it are never used"
+                "the name '" + name + "' in a pattern matches anything, so the alternatives after the '" + or_op + "' that comes after it are never used"
                 + (
                     " (to match the first item and the rest, use '[" + name + "] + " + rest_match.group(1) + "')"
                     if len(tokens) == 2 and rest_match is not None
