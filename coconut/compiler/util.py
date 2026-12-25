@@ -3682,8 +3682,9 @@ def is_bool_expr(inputstr):
 
 
 # (the brackets and keywords that decide whether a line of compiled code stores its scope)
-#  (other than the lambdas of None-aware operators, which don't last any longer than the operators do)
-stored_lambda_regex_str = r"\blambda\b(?! " + none_coalesce_var + r":)"
+#  (other than the lambdas of None-aware operators, which don't last any longer than the operators do, and the ones that only
+#  type checkers see in implicit partials and update sections)
+stored_lambda_regex_str = r"\blambda\b(?! (?:" + none_coalesce_var + r":|_coconut_obj:|_coconut_upd_obj,))"
 stores_scope_token_regex = lazy_compile_regex(r"[()\[\]{}]|\bfor\b|" + stored_lambda_regex_str, options=re.U)
 # what comes right before the parentheses of a call that uses up the generator expressions it's given before it returns
 #  (including a built-in in parentheses, which is what piping into it compiles to, the calls that set and dict comprehensions

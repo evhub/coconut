@@ -57,6 +57,13 @@ recursive async def async_count_down(n):
             m = n - 1
     return await async_count_down(n=n - 1) if n else "done"
 
+# (implicit partials and update sections don't hold on to any variables, so tail calls can come after them)
+recursive async def async_sections(n, pt, log) =
+    first = log |> map$(.imag) |> max$(default=0)
+    names = log |> map$(.conjugate()) |> list
+    moved = pt |> (.["x"] += 1)
+    moved["x"] + first + len(names) if n <= 0 else await async_sections(n - 1, moved, log)
+
 recursive async def async_and_or(n) = not n or n > 0 and await async_and_or(n - 1)
 recursive async def async_none(n, x=None) = x ?? await async_none(n - 1, None if n else "none")
 recursive async def async_either(n, acc=0) = await (async_either(n - 1, acc + 1) if n else async_double(acc))
@@ -123,6 +130,7 @@ async def async_recursion_test(asyncio) -> bool:
     assert await async_sum_to(deep) == deep * (deep + 1) // 2
     assert await async_count_down(deep) == "done"
     assert async_count_down.__doc__ == "Count down (with tail recursion elimination)."
+    assert await async_sections(10000, {"x": 1}, [1, 2]) == 10004
     assert await async_and_or(deep) is True
     assert await async_none(deep) == "none"
     assert await async_either(deep) == deep * 2
