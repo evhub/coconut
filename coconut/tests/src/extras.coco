@@ -7629,6 +7629,10 @@ def f[T](x):
         ("print([a for Undef(a) in [Undef(1)]])", ["Undef"] * 2),
         ("print([Undef for Undef(a) in xs for b in xs if a == b])", ["Undef"] * 2),
         ("print([Undef for P(a) in xs for Undef in xs], [P(a) for P(a) in [P(1)]])", []),
+        ("print([a for b in xs for Undef(a) in [Undef(b)]])", ["Undef"] * 2),
+        ("print({*a for b in xs if b for Undef(a) in b for c in Undef})", ["Undef"] * 2),
+        ("print({**Undef for Undef(a) in xs}, [*Undef for Undef(a) in xs])", ["Undef"] * 4),
+        ("print({P(a): Undef for b in xs for P(a) in b for Undef in a}, [(=> a) for b in xs for P(a) in b])  # NOQA", []),
     ):
         with collect_warnings() as collected:
             parse(matches_setup + match_comp_code + "\n")

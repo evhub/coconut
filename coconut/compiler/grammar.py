@@ -1600,7 +1600,6 @@ class Grammar(object):
         # for namedexpr locations that need parentheses below Python 3.10
         new_namedexpr_test = Forward()
         comp_for = Forward()
-        first_comp_for = Forward()
         match_comp_for = Forward()
         normal_comp_expr = Forward()
         comprehension_expr = Forward()
@@ -1669,7 +1668,7 @@ class Grammar(object):
             yield_from_stmt
             | yield_classic
         )
-        normal_dict_comp_ref = test + colon.suppress() + test + (first_comp_for | match_comp_for)
+        normal_dict_comp_ref = test + colon.suppress() + test + (comp_for | match_comp_for)
         # PEP 798 dict unpacking in dict comprehensions
         #  (what's unpacked gets handled as soon as it's parsed, so check that a comprehension follows it first, since
         #   otherwise e.g. the args in (*args, **kwargs) => ... would be handled as a use of that name)
@@ -2865,7 +2864,7 @@ class Grammar(object):
         base_comp_for = Forward()
         base_comp_for_ref = keyword("for") + expr_assignlist + keyword("in") + comp_it_item + Optional(comp_iter)
         async_comp_for_ref = addspace(keyword("async") + base_comp_for)
-        comp_for <<= base_comp_for | async_comp_for
+        comp_for_ref = base_comp_for | async_comp_for
         # (which can't be a lambda, since Python 3.9)
         comp_if = addspace(keyword("if") + test_item + Optional(comp_iter))
         # pattern-matching for clauses only get used if the target isn't a valid assignment target
@@ -2884,7 +2883,7 @@ class Grammar(object):
         ) + Optional(comp_iter, default="")
         # (these have to be one item, and thus one parsing context, so that what comes before the for isn't parsed twice)
         normal_comp_expr_ref = (
-            namedexpr_test + (first_comp_for | match_comp_for)
+            namedexpr_test + (comp_for | match_comp_for)
             # (this can never match, but it's what gets the furthest in (x + for y in z))
             | only_comp_ahead + test_no_infix + partialable_op + dot + rparen
         )
