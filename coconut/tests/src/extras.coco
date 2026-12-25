@@ -2788,6 +2788,8 @@ line 6''')
     # f{} as an empty frozenset is deprecated, since f{k: v} is a frozendict
     assert_raises(-> parse_with_state("f{}"), CoconutStyleError, err_has="use 'fs{}' instead")
     assert_raises(-> parse_with_state("match f{} in x: pass"), CoconutStyleError, err_has="use 'fs{}' instead")
+    assert_raises(-> parse_with_state("match {1, *f{}} in x: pass"), CoconutStyleError, err_has="use 'fs{}' instead")
+    assert parse_with_state("match {1, *fs{}} in x: pass") and parse_with_state("match {1, *()} in x: pass")
     assert parse_with_state("f{}  # NOQA") and parse_with_state("match f{*_} in x: pass")
     # dotted names in patterns should be ==name.attr, unless the pattern binds name, since that can then mean something else
     for dotted_name_pattern in ("[x.y, z]", "{x.y: z}", "s{x.y, *_}", "(z, x.y) | (x.y as z)", "(==x, x.y)", "x.y"):
@@ -3026,6 +3028,11 @@ line 6''')
     assert parse_with_state("from gettext import gettext as _\ndef f(x):\n    match x:\n        case [_, 1]:\n            return _('one')\n        case _:\n            return _('other')\n")
     assert_raises(-> parse_with_state("import copy\nclass A:\n    def m(self):\n        def copy() = 1\n        return copy\n"), CoconutStyleError, err_has="assignment shadows imported 'copy'")
     assert_raises(-> parse_with_state("from gettext import gettext as _\na, _ = 1, 2\nprint(_('x'))\n"), CoconutStyleError, err_has="assignment shadows imported '_'")
+    # (nor by defining an attribute of them, which only uses them)
+    assert parse_with_state("import sys\ndef sys.new_hook() = 5\n")
+    assert parse_with_state("from os import path\naddpattern def path.f(0) = 1\n")
+    assert parse_with_state("def map.new_method(x) = x\n")
+    assert_raises(-> parse("def f():\n    def undefined_obj.method() = 5\n"), CoconutStyleError, err_has="'undefined_obj'")
     # (nor by importing the same thing again)
     assert parse_with_state("from typing import TYPE_CHECKING, cast\nif TYPE_CHECKING:\n    from os import PathLike\nfrom os import sep\nfrom typing import TYPE_CHECKING\nprint(TYPE_CHECKING, cast, sep, PathLike)\n")
     assert_raises(-> parse_with_state("from os import sep\nfrom posixpath import sep\nprint(sep)\n"), CoconutStyleError, err_has="assignment shadows imported 'sep'")
@@ -3720,7 +3727,11 @@ found undefined name 'न\u094dx' (use explicit '\\न\u094dx' syntax to bypass)
     """)
 
     setup(line_numbers=False, strict=True, target="sys")
-    assert_raises(-> parse_with_state("await f x"), CoconutParseError)
+    for bad_await, await_msg in (
+        ("await f x", "implicit function application needs parentheses around it after 'await' (use 'await (f x)' or 'await f(x)' instead)"),
+        ("async def g():\n    return await obj.f 2 x", "(use 'await (obj.f ...)' or 'await obj.f(...)' instead)"),
+    ):
+        assert_raises(-> parse_with_state(bad_await), CoconutParseError, err_has=await_msg)
 
     # match expressions (match isn't mistaken for an undefined name, which would be an error in strict mode)
     assert parse(d"""
@@ -13075,6 +13086,7 @@ def test_formatter() -> bool:
         ("x=1\r\ny=2\r\n", "x = 1\r\ny = 2\r\n"),
         # (deprecated syntax with a direct replacement is replaced, when that doesn't change what the code does)
         ("x = f{}\ny = f{1}\n", "x = fs{}\ny = f{1}\n"),
+        ("{1, *f{}} = x\n", "{1, *fs{}} = x\n"),
         ("f(a, ... = x)\n", "f(a, x=)\n"),
         ("match [=x, 1] in y: pass\n", "match [==x, 1] in y: pass\n"),
         ("def f(=a, x) = 1\ndef g([x, =a]) = 1\n", "def f(==a, x) = 1\ndef g([x, ==a]) = 1\n"),

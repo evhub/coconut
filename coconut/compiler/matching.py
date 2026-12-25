@@ -2783,11 +2783,11 @@ if not TYPE_CHECKING and {assign_to} is _coconut_sentinel:
         elif star == wildcard:
             strict_len = False
         else:
-            internal_assert(star == "()", "invalid set match tokens", tokens)
+            internal_assert(star in ("()", "f{}"), "invalid set match tokens", tokens)
             strict_len = True
 
         # handle set letter
-        if letter == "f" and not match and star is None:
+        if star == "f{}" or letter == "f" and not match and star is None:
             # (pointing at the f{}, if it can be found)
             letter_match = re.compile(r"(?<![\w.])f\{\s*\}").search(self.original, self.loc)
             self.comp.strict_err_or_warn(

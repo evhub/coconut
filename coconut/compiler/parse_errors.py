@@ -6636,6 +6636,19 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
                 return ("to print, use 'print(...)' instead of '" + func + " ...'", False)
             return ("strings can't be arguments in implicit function application (use '" + func + "(...)' instead)", False)
 
+    # implicit function application after 'await', as in 'await f x'
+    await_func_match = re.search(r"\bawait[ \t]+([^\W\d][\w.]*)[ \t]+$", before, re.U)
+    if await_func_match and await_func_match.group(1) not in hard_keywords:
+        arg_match = re.match(r"\w+", stripped_after, re.U)
+        if arg_match and arg_match.group(0) not in hard_keywords:
+            func = await_func_match.group(1)
+            arg = arg_match.group(0) if re.match(r"[ \t]*($|[)\]},;#\r\n])", stripped_after[arg_match.end():]) else "..."
+            return (
+                "implicit function application needs parentheses around it after 'await' (use 'await ("
+                + func + " " + arg + ")' or 'await " + func + "(" + arg + ")' instead)",
+                False,
+            )
+
     # a mapping pattern with '**rest' before other items, as in 'case {**rest, "a": 1}:'
     #  (on this line, or, if the parser got to the start of this line, the one before it)
     pattern_lines = [(line_start, original[line_start:endpoint])]

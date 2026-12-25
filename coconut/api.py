@@ -642,6 +642,9 @@ def _get_package_finder(compile_packages=False):
             @override
             @classmethod
             def _looks_like_package(cls, path, _package_name=None):
+                # (what automatic compilation puts in __coconut_cache__ is only for running the code from here)
+                if os.path.basename(path) == coconut_cache_dir:
+                    return False
                 if any(os.path.isfile(os.path.join(path, "__init__" + ext)) for ext in code_exts):
                     if cls._coconut_compile is not None:
                         cls._coconut_compile(path)
