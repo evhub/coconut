@@ -10794,7 +10794,9 @@ debug_helper.describe(shape) |> print
                             assert stack is not None, debugger.output
                             if stack == [("<module>", "print(x, rest, total)")]:
                                 break
-                            assert stack in ([("<module>", line)] for line in ("rest", "|> sum")), stack
+                            # (each statement of a cell is run by itself, and below Python 3.10, the end of it is on its first line)
+                            step_lines = ("rest", "|> sum") if PY310 else ("rest", "|> sum", "total = (")
+                            assert stack in ([("<module>", line)] for line in step_lines), stack
                         assert debugger.resume("next") is None
                         assert debugger.output == "1 [2, 3] 5\n", debugger.output
                         assert debugger.run_cell("rest |> print") is None
