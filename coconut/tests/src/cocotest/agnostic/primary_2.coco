@@ -2235,7 +2235,7 @@ class SkippingCountdownIter(CountdownIter):
 class PlainIter:
     def __iter__(self) = self
     def __next__(self) -> int = 5
-data CountUpIter(state: list[int]):
+data CountUpIter(state: list):
     def __next__(self) -> int =
         self.state.append(len(self.state))
         self.state[-1]
