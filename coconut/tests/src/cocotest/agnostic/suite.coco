@@ -1383,6 +1383,7 @@ def suite_test_part_4() -> bool:
     assert leftmost(BinNode(BinNode(BinLeaf(1), BinLeaf(2)), BinLeaf(3))) == 1
     assert shape_or_bool(True) == "yes" and shape_or_bool(Square(1)) == "round or square" and shape_or_bool(Rect(1, 2)) == "rect"
     assert int_or_str(1) == "int" and int_or_str("a") == "str"
+    assert (iterable_kind(1), iterable_kind([1]), iterable_kind(iter([1]))) == ("other", "iterable", "iterator")
     assert tree_shape(BinNode(BinLeaf(0), BinLeaf(1))) == "zero and leaf" and tree_shape(BinNode(BinLeaf(1), BinLeaf(1))) == "twins"
     assert tree_shape(BinNode(BinLeaf(1), BinNode(BinLeaf(2), BinLeaf(3)))) == "right-deep" and tree_shape(BinNode(BinLeaf(1), BinLeaf(2))) == "node"
     assert tree_shape(BinLeaf(1)) == "leaf"
