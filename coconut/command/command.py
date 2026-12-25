@@ -182,6 +182,9 @@ mypy_error_count_regex = re.compile(r"^Found (?P<errors>\d+) errors? in (?P<file
 # matches where the message starts in a MyPy error line (after the location and severity)
 mypy_message_start_regex = re.compile(r": (?:error|note|warning):\s+")
 
+# matches the error code of a MyPy message when --pretty puts it on a line of its own
+mypy_wrapped_code_regex = re.compile(r"^ ?\[[\w-]+\]$")
+
 
 # -----------------------------------------------------------------------------------------------------------------------
 # MAIN:
@@ -2352,8 +2355,9 @@ class Command(object):
     def mypy_message_end(self, msg_lines):
         """Get the index of the last line of the message in the lines of a MyPy output line, before any code snippet."""
         # (with --pretty, the message is wrapped, and followed by an indented snippet of the offending code)
+        #  (and the error code at the end of the message can start its line with a space)
         end_of_msg_ind = 0
-        while end_of_msg_ind + 1 < len(msg_lines) and not msg_lines[end_of_msg_ind + 1][:1].isspace():
+        while end_of_msg_ind + 1 < len(msg_lines) and (not msg_lines[end_of_msg_ind + 1][:1].isspace() or mypy_wrapped_code_regex.match(msg_lines[end_of_msg_ind + 1])):
             end_of_msg_ind += 1
         return end_of_msg_ind
 

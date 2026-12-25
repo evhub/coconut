@@ -192,6 +192,41 @@ union_attr_regexes = (
 )
 union_attr_hint = ' (type checkers see a union as the Union of its variants, so if this is one, access "{attr}" through one of its variants instead)'
 
+# what MyPy says, once for each of the classes that a data type gets the method from (tuple, Sequence, ...) and for each data
+#  variant of the union, about a method in the with: block of a union whose types don't match tuple's
+union_method_regex = re.compile(
+    r'^Definition\s+of\s+"(?P<method>\w+)"\s+in\s+base\s+class\s+"_coconut_union_(?P<union>\w+)"\s+is\s+incompatible\s+with\s+definition'
+    r'\s+in\s+base\s+class\s+"(?P<base>\w+)"'
+)
+tuple_base_names = ("tuple", "Sequence", "Reversible", "Collection", "Iterable", "Container")
+# what type checkers say about a method of a data type (or of anything else that inherits from tuple) whose types don't match tuple's
+tuple_method_regexes = (
+    # Pyright
+    re.compile(r'^Method "\w+" overrides class "tuple" in an incompatible manner(?=\n(?:.*\n)*?.* type mismatch: )'),
+    # MyPy
+    re.compile(
+        r'^(?:Argument\s+\d+\s+of\s+"\w+"\s+is\s+incompatible\s+with\s+supertype\s+"(?:builtins\.)?tuple";\s+supertype\s+defines\s+the\s+argument\s+type\s+as\s+"[^"]*"'
+        r'|Return\s+type\s+"[^"]*"\s+of\s+"\w+"\s+incompatible\s+with\s+return\s+type\s+"[^"]*"\s+in\s+supertype\s+"(?:builtins\.)?tuple")'
+    ),
+)
+tuple_method_hint = " (data types are tuples, so to override one of tuple's methods, leave out the types that don't match its)"
+union_method_message = 'Definition of "{method}" in union "{union}" is incompatible with definition in base class "{base}"'
+union_tuple_method_message = 'Definition of "{method}" in union "{union}" is incompatible with the one that its data variants get from "tuple"' + tuple_method_hint
+union_method_copy_regex = re.compile(r'Definition of "\w+" in union "\w+" is incompatible with ')
+
+# what type checkers say about something that can be iterated over, but isn't an iterator, being given a type of Iterator[T] (or
+#  passed to next), which is what's wrong with giving that type to what most of Coconut's lazy built-ins and syntax give
+iterable_type = r'"(?:Iterable|Sequence|[Ll]ist|[Tt]uple|reiterable|flatten|scan|count|cycle|range|reversed|groupsof|windowsof|cartesian_product|multi_enumerate|iterate|unfold|_coconut_\w+)(?:\[[^"]*\])?"'
+pyright_not_an_iterator_regex = re.compile(
+    r'\n\s+"[^"\n]*" is incompatible with protocol "(?:Iterator\[(?P<item>[^"\n]*)\]|SupportsNext\[[^"\n]*)"\n\s+"__next__" is not present(?![\s\S]*"__iter__" is )'
+)
+mypy_not_an_iterator_regexes = (
+    re.compile(iterable_type + r'(?:,\s+variable\s+has\s+type|[,;]\s+expected)\s+"Iterator\[(?P<item>[^"]*)\](?:\s+\|\s+None)?"\)?'),
+    re.compile(r'^No\s+overload\s+variant\s+of\s+"next"\s+matches\s+argument\s+type\s+' + iterable_type),
+)
+iterator_type_hint = ' (it\'s iterable, but it isn\'t an iterator, so write "{coconut_item}$[]" instead of "Iterator[{item}]", or use iter(...) to get an iterator)'
+iterator_next_hint = " (it's iterable, but it isn't an iterator, so use next(iter(...)) instead)"
+
 # what type checkers say about a class pattern with positional arguments for a class that has no __match_args__
 no_match_args_regexes = (
     # Pyright
@@ -209,7 +244,7 @@ sequence_operand_regex = re.compile(
     r"""(?:Operator\s+"|Unsupported\s+(?:left\s+)?operand\s+types?\s+for\s+)(?P<op>[+*]|[<>]=?)=?"?(?:\s+not\s+supported\s+for\s+types)?\s+"""
     + r"""\(?(?:"[^"]*"\s+and\s+)?"Sequence\[(?P<item>[^"]+)\]"(?:\s+and\s+"[^"]*")?\)?"""
 )
-sequence_operand_hint = ' (a "{item}[]" can be any kind of sequence, so it has no "{op}"; use a tuple type like "({item}; ...)", or a list type, instead)'
+sequence_operand_hint = ' (a "{item_atom}[]" can be any kind of sequence, so it has no "{op}"; use a tuple type like "({item}; ...)", or a list type, instead)'
 
 # where type checkers suggest writing the type of a tuple in Python's syntax rather than Coconut's, for an annotation that's a tuple
 tuple_type_hints = (
@@ -337,6 +372,8 @@ class CopiedErrors(object):
         self.first_line_inds = {}
         # {(path, number of a Coconut line): the names of the data types that have a data pattern on it that never matches}
         self.never_matching = {}
+        # the (path, start of the error)s of the errors about a method of a union not matching the one in another class
+        self.union_methods = set()
 
     def is_copy(self, message, path, compiled_lines, line_ind):
         """Whether the given error message for the given line of the compiled Coconut code at the given path is one."""
@@ -359,6 +396,12 @@ class CopiedErrors(object):
             cls = too_many_match.group("cls") or too_many_match.group("indexed_cls")
             if cls in never_matching or cls is None and never_matching:
                 return True
+        union_method = union_method_copy_regex.match(message)
+        if union_method:
+            key = path, union_method.group(0)
+            is_copy = key in self.union_methods
+            self.union_methods.add(key)
+            return is_copy
         # (the other lines of a Pyright message only explain the first)
         message = " ".join(quoted_regex.sub('""', message.split("\n", 1)[0]).split())
         return self.first_line_inds.setdefault((path, compiled_line, message), line_ind) != line_ind
@@ -489,6 +532,25 @@ def render_custom_op(match):
     return "(" + "".join(chr(int(code_point, 16)) for code_point in match.group(1).split("_U")[1:]) + ")"
 
 
+def to_coconut_type(typ):
+    """Write a type from a type checker's message the way that Coconut does, if it's a tuple, Sequence, or Iterable."""
+    match = re.match(r"([Tt]uple|Sequence|Iterable)\[", typ)
+    type_args, end = split_bracketed(typ, match.end()) if match else (None, None)
+    if type_args is None or end != len(typ):
+        return typ
+    if match.group(1) in ("Sequence", "Iterable"):
+        return coconut_type_atom(type_args[0]) + ("[]" if match.group(1) == "Sequence" else "$[]")
+    if type_args == ["()"]:
+        return "(;)"
+    return "(" + "; ".join(to_coconut_type(type_arg) for type_arg in type_args) + (";" if len(type_args) == 1 else "") + ")"
+
+
+def coconut_type_atom(typ):
+    """Do the same as to_coconut_type, but for something that comes before a [] or $[]."""
+    new_typ = to_coconut_type(typ)
+    return new_typ if new_typ != typ or re.match(r"[\w.]+(?:\[.*\])?\Z", typ) else "(" + typ + ")"
+
+
 def rewrite_check_message(message):
     """Rewrite the messages of the checks of pattern-matching that Coconut generates for type checkers, or return None."""
     first_line, newline, rest = message.partition("\n")
@@ -535,6 +597,45 @@ def add_union_attr_hint(message):
     return message
 
 
+def add_tuple_method_hint(message):
+    """Explain a type checker's message about a method that overrides one of tuple's with different types, if it's one."""
+    for regex in tuple_method_regexes:
+        match = regex.match(message)
+        if match:
+            return message[:match.end()] + tuple_method_hint + message[match.end():]
+    return message
+
+
+def rewrite_union_method_message(message):
+    """Rewrite MyPy's message about a method of a union not matching the one in another base class of its variants, if it's one."""
+
+    def rewrite(match):
+        is_tuple_base = match.group("base") in tuple_base_names
+        return (union_tuple_method_message if is_tuple_base else union_method_message).format(**match.groupdict())
+
+    return union_method_regex.sub(rewrite, message)
+
+
+def add_iterator_hint(message):
+    """Explain a type checker's message about using something that isn't an iterator, but can be iterated over, as one, if it's one."""
+    match = pyright_not_an_iterator_regex.search(message)
+    if match:
+        hint_ind = message.index("\n")
+    else:
+        match = next((match for match in (regex.search(message) for regex in mypy_not_an_iterator_regexes) if match), None)
+        if not match:
+            return message
+        hint_ind = match.end()
+    item = match.groupdict().get("item")
+    if item:
+        # (Pyright's names for type variables include the scope they're from)
+        item = re.sub(r"(\w)@\w+", r"\1", item)
+        hint = iterator_type_hint.format(item=item, coconut_item=coconut_type_atom(item))
+    else:
+        hint = iterator_next_hint
+    return message[:hint_ind] + hint + message[hint_ind:]
+
+
 def add_no_match_args_hint(message):
     """Explain a type checker's message about positional arguments in a pattern for a class with no __match_args__, if it's one."""
     for regex in no_match_args_regexes:
@@ -553,9 +654,7 @@ def add_sequence_operand_hint(message):
     if match is None:
         return message
     item = match.group("item")
-    hint = sequence_operand_hint.format(item=item, op=match.group("op"))
-    if not re.match(r"[\w.]+(?:\[.*\])?\Z", item):
-        hint = hint.replace(item + "[]", "(" + item + ")[]")
+    hint = sequence_operand_hint.format(item=to_coconut_type(item), item_atom=coconut_type_atom(item), op=match.group("op"))
     return message[:match.end()] + hint + message[match.end():]
 
 # -----------------------------------------------------------------------------------------------------------------------
@@ -569,6 +668,9 @@ def clean_message(message):
     Pyright messages can have more lines that explain the first; a rewritten exhaustiveness check
     replaces them all, since they only explain the internals. Anything that isn't recognized is left as-is."""
     message = add_union_attr_hint(message)
+    message = rewrite_union_method_message(message)
+    message = add_tuple_method_hint(message)
+    message = add_iterator_hint(message)
     message = add_no_match_args_hint(message)
     message = add_sequence_operand_hint(message)
     for hint_regex, coconut_hint in tuple_type_hints:

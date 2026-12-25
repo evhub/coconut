@@ -11734,7 +11734,7 @@ def test_line_numbers() -> bool:
 
 
 def test_typecheck_messages() -> bool:
-    from coconut.typecheck_messages import clean_message, is_internal_note, mentions_internals
+    from coconut.typecheck_messages import CopiedErrors, clean_message, is_internal_note, mentions_internals
     def no_match_args(cls) = (
         f' (positional arguments in a class pattern match the attributes that the class lists in "__match_args__", and "{cls}" doesn\'t list any,'
         + f' so match its attributes by name instead, as in "{cls}(attr=pattern)")'
@@ -11746,6 +11746,10 @@ def test_typecheck_messages() -> bool:
     def no_sequence_op(item, op="+") = (
         f' (a "{item if " " not in item else "(" + item + ")"}[]" can be any kind of sequence, so it has no "{op}"; use a tuple type like "({item}; ...)", or a list type, instead)'
     )
+    def not_an_iterator(item, coconut_item=None) = (
+        f' (it\'s iterable, but it isn\'t an iterator, so write "{coconut_item ?? item}$[]" instead of "Iterator[{item}]", or use iter(...) to get an iterator)'
+    )
+    tuple_method = " (data types are tuples, so to override one of tuple's methods, leave out the types that don't match its)"
     # type checkers' messages are put in terms of the Coconut code rather than Coconut's internals
     for message, cleaned in (
         ('Operator "+" not supported for types "Sequence[str]" and "tuple[str]"', 'Operator "+" not supported for types "Sequence[str]" and "tuple[str]"' + no_sequence_op("str")),
@@ -11757,6 +11761,11 @@ def test_typecheck_messages() -> bool:
         (
             'Unsupported operand types for + ("tuple[str]" and "Sequence[str]")  [operator]',
             'Unsupported operand types for + ("tuple[str]" and "Sequence[str]")' + no_sequence_op("str") + "  [operator]",
+        ),
+        (
+            'Operator "+" not supported for types "Sequence[tuple[int, str]]" and "list[int]"',
+            'Operator "+" not supported for types "Sequence[tuple[int, str]]" and "list[int]"'
+            + ' (a "(int; str)[]" can be any kind of sequence, so it has no "+"; use a tuple type like "((int; str); ...)", or a list type, instead)',
         ),
         ('Operator "+" not supported for types "int" and "str"', 'Operator "+" not supported for types "int" and "str"'),
         ('Operator "-" not supported for types "Sequence[int]" and "int"', 'Operator "-" not supported for types "Sequence[int]" and "int"'),
@@ -11895,6 +11904,71 @@ def test_typecheck_messages() -> bool:
             'Class "some.long.module.Plain" doesn\'t define\n"__match_args__"',
             'Class "some.long.module.Plain" doesn\'t define\n"__match_args__"' + no_match_args("Plain"),
         ),
+        # (as is what to write instead of the Iterator[T] that isn't the type of a lazy list, a chain, ...)
+        (
+            'Type "flatten[int]" is not assignable to return type "Iterator[int]"\n  "flatten[int]" is incompatible with protocol "Iterator[int]"\n    "__next__" is not present',
+            'Type "flatten[int]" is not assignable to return type "Iterator[int]"' + not_an_iterator("int") + '\n  "flatten[int]" is incompatible with protocol "Iterator[int]"\n    "__next__" is not present',
+        ),
+        (
+            'Argument of type "Iterable[T@f]" cannot be assigned to parameter "x" of type "Iterator[T@f | str]" in function "g"\n  "Iterable[T@f]" is incompatible with protocol "Iterator[T@f | str]"\n    "__next__" is not present',
+            'Argument of type "Iterable[T@f]" cannot be assigned to parameter "x" of type "Iterator[T@f | str]" in function "g"' + not_an_iterator("T | str", "(T | str)") + '\n  "Iterable[T@f]" is incompatible with protocol "Iterator[T@f | str]"\n    "__next__" is not present',
+        ),
+        (
+            'Argument of type "reiterable[int]" cannot be assigned to parameter "i" of type "SupportsNext[_T@next]" in function "next"\n  "reiterable[int]" is incompatible with protocol "SupportsNext[_T@next]"\n    "__next__" is not present',
+            'Argument of type "reiterable[int]" cannot be assigned to parameter "i" of type "SupportsNext[_T@next]" in function "next" (it\'s iterable, but it isn\'t an iterator, so use next(iter(...)) instead)\n  "reiterable[int]" is incompatible with protocol "SupportsNext[_T@next]"\n    "__next__" is not present',
+        ),
+        (
+            'Incompatible return value type (got "reiterable[int]", expected "Iterator[int]")  [return-value]',
+            'Incompatible return value type (got "reiterable[int]", expected "Iterator[int]")' + not_an_iterator("int") + "  [return-value]",
+        ),
+        (
+            'Incompatible return value type (got\n"cartesian_product[tuple[int, str]]", expected "Iterator[tuple[int, str]]")',
+            'Incompatible return value type (got\n"cartesian_product[tuple[int, str]]", expected "Iterator[tuple[int, str]]")' + not_an_iterator("tuple[int, str]", "(int; str)"),
+        ),
+        (
+            'Incompatible types in assignment (expression has type "range", variable has type "Iterator[int] | None")  [assignment]',
+            'Incompatible types in assignment (expression has type "range", variable has type "Iterator[int] | None")' + not_an_iterator("int") + "  [assignment]",
+        ),
+        (
+            'Argument 1 to "g" has incompatible type "Iterable[Sequence[tuple[()]]]"; expected "Iterator[Sequence[tuple[()]]]"  [arg-type]',
+            'Argument 1 to "g" has incompatible type "Iterable[Sequence[tuple[()]]]"; expected "Iterator[Sequence[tuple[()]]]"' + not_an_iterator("Sequence[tuple[()]]", "(;)[]") + "  [arg-type]",
+        ),
+        (
+            'No overload variant of "next" matches argument type "flatten[int]"  [call-overload]',
+            'No overload variant of "next" matches argument type "flatten[int]" (it\'s iterable, but it isn\'t an iterator, so use next(iter(...)) instead)  [call-overload]',
+        ),
+        # (but not of the Iterator[T] that isn't the type of something that isn't iterable, or whose items have another type)
+        (
+            'Type "Literal[5]" is not assignable to return type "Iterator[int]"\n  "Literal[5]" is incompatible with protocol "Iterator[int]"\n    "__next__" is not present\n    "__iter__" is not present',
+            'Type "Literal[5]" is not assignable to return type "Iterator[int]"\n  "Literal[5]" is incompatible with protocol "Iterator[int]"\n    "__next__" is not present\n    "__iter__" is not present',
+        ),
+        (
+            'Type "groupsof[int]" is not assignable to return type "Iterator[int]"\n  "groupsof[int]" is incompatible with protocol "Iterator[int]"\n    "__next__" is not present\n      "__iter__" is an incompatible type',
+            'Type "groupsof[int]" is not assignable to return type "Iterator[int]"\n  "groupsof[int]" is incompatible with protocol "Iterator[int]"\n    "__next__" is not present\n      "__iter__" is an incompatible type',
+        ),
+        ('Incompatible return value type (got "int", expected "Iterator[int]")  [return-value]', 'Incompatible return value type (got "int", expected "Iterator[int]")  [return-value]'),
+        # (as are the methods of data types and unions whose types don't match those of tuple's methods)
+        (
+            'Definition of "__contains__" in base class "_coconut_union_Shape" is incompatible\nwith definition in base class "Container"  [misc]',
+            'Definition of "__contains__" in union "Shape" is incompatible with the one that its data variants get from "tuple"' + tuple_method + "  [misc]",
+        ),
+        (
+            'Definition of "area" in base class "_coconut_union_Shape" is incompatible with definition in base class "HasArea"  [misc]',
+            'Definition of "area" in union "Shape" is incompatible with definition in base class "HasArea"  [misc]',
+        ),
+        (
+            'Argument 1 of "__lt__" is incompatible with supertype "builtins.tuple"; supertype defines the argument type as "tuple[float, ...]"  [override]',
+            'Argument 1 of "__lt__" is incompatible with supertype "builtins.tuple"; supertype defines the argument type as "tuple[float, ...]"' + tuple_method + "  [override]",
+        ),
+        (
+            'Return type "Iterator[str]" of "__iter__" incompatible with\nreturn type "Iterator[float]" in supertype "tuple"',
+            'Return type "Iterator[str]" of "__iter__" incompatible with\nreturn type "Iterator[float]" in supertype "tuple"' + tuple_method,
+        ),
+        (
+            'Method "__lt__" overrides class "tuple" in an incompatible manner\n  Parameter 2 type mismatch: base parameter is type "tuple[int, ...]", override parameter is type "Version"',
+            'Method "__lt__" overrides class "tuple" in an incompatible manner' + tuple_method + '\n  Parameter 2 type mismatch: base parameter is type "tuple[int, ...]", override parameter is type "Version"',
+        ),
+        ('Argument 1 of "f" is incompatible with supertype "Base"; supertype defines the argument type as "int"', 'Argument 1 of "f" is incompatible with supertype "Base"; supertype defines the argument type as "int"'),
         # (anything else is left alone)
         ('Too many positional patterns for class "Point"; expected 2 but received 3', 'Too many positional patterns for class "Point"; expected 2 but received 3'),
         ('Cannot access attribute "x" for class "int"', 'Cannot access attribute "x" for class "int"'),
@@ -11902,6 +11976,20 @@ def test_typecheck_messages() -> bool:
         ('"is_coconut_file" is not defined', '"is_coconut_file" is not defined'),
     ):
         assert clean_message(message) == cleaned, (message, clean_message(message), cleaned)
+    # (MyPy reports a method of a union once for each class that each data variant gets that method from)
+    copied_errors = CopiedErrors()
+    variant_lines = ["class A(_coconut_union_U, _coconut.typing.NamedTuple('A', [])):  #2", "class B(_coconut_union_U, _coconut.typing.NamedTuple('B', [])):  #3"]
+    def union_method_err(name, base="tuple") = f'Definition of "{name}" in base class "_coconut_union_U" is incompatible with definition in base class "{base}"  [misc]'
+    assert [
+        copied_errors.is_copy(err, "u.coco", variant_lines, i)
+        for err, i in (
+            (union_method_err("__iter__"), 0),
+            (union_method_err("__iter__", "Iterable"), 0),
+            (union_method_err("index"), 0),
+            (union_method_err("__iter__"), 1),
+        )
+    ] == [False, True, False, True]
+    assert not copied_errors.is_copy(union_method_err("__iter__"), "other.coco", variant_lines, 0)
     # (MyPy's notes about annotations that it doesn't check are only for those in the Coconut code)
     unchecked_note = "By default the bodies of untyped functions are not checked, consider\nusing --check-untyped-defs  [annotation-unchecked]"
     compiled_lines = ["    _coconut_case_match_check_0 = False  # type: _coconut.bool  #1", "    y = 1  # type: int  #2"]

@@ -522,7 +522,8 @@ def first(xs: int[]) -> int? = xs[0] if xs else None   # int[] = Sequence[int], 
 def apply(f: int -> str, x: int) -> str = f(x)         # int -> str = Callable[[int], str]; also (int, str) -> bool, () -> int, async int -> str
 pair: (int; str) = (1, "a")                            # (int; str) = Tuple[int, str]; also (int;) = Tuple[int], and (int; ...) = Tuple[int, ...] (which has a +, unlike int[])
 empty_or_none: (;)? = ()                               # (;) = Tuple[()], the type of an empty tuple (() is a value, not a type)
-def total(xs: int$[]) -> int = xs |> sum               # int$[] = Iterable[int]
+def total(xs: int$[]) -> int = xs |> sum               # int$[] = Iterable[int], which is also the type to give a lazy list, a ::
+                                                       #  chain, a $[...] slice, or scan(...): they aren't an Iterator[int]
 num: (+) &: (*) = 1                                    # &: intersects protocols; (+) supports +
 def smallest[T <: (<)](xs: T[]) -> T = min(xs)         # (<) is anything that can be sorted (or given to min or max)
 type IntPairs = (int; int)[]                           # aliases need `type` to use Coconut's type syntax; use one wherever a type is
