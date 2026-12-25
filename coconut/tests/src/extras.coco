@@ -10920,7 +10920,7 @@ def test_shown_patterns() -> bool:
         old_rules_code = parse("match def f(\n    [\n        x,\n        y,\n    ],\n) = x\nmatch [\n    x,\n    y,\n] in foo(\n    1,\n):\n    pass", "lenient")
     for shown in ("match def f([x, y])", "match [x, y] in foo("):
         assert "matching behavior in \\'" + shown + "\\': a string" in old_rules_code, (shown, old_rules_code)
-    #  (but just the pattern for 'matches' and the cases of match expressions, whatever's around it)
+    #  (but just the pattern for 'matches' and for cases, whatever's around it)
     with collect_warnings():
         old_rules_code = parse("""
 def f(xs) = [
@@ -10935,8 +10935,16 @@ def g(z) = match z:
     ] if x = x(
         y)
     case (a, b) or (_, a, b) = a + b
+def h(z):
+    match z:
+        case [c, d] if (
+            c > d
+        ):  # comment
+            pass
+        case [e]:
+            pass
 """, "lenient")
-    for shown in ("x matches [_, y]", "case [x, y] if x", "case (a, b) or (_, a, b)"):
+    for shown in ("x matches [_, y]", "case [x, y]", "case (a, b) or (_, a, b)", "case [c, d]", "case [e]"):
         assert "matching behavior in \\'" + shown + "\\': a string" in old_rules_code, (shown, old_rules_code)
     return True
 
@@ -12928,7 +12936,13 @@ def test_formatter() -> bool:
         ("z = obj.method(first_arg).other(second_arg).third()\n", "z = (\n    obj.method(first_arg)\n    .other(second_arg)\n    .third()\n)\n"),
         ("y = f(*args, first_argument, **keyword_args)\n", "y = f(\n    *args,\n    first_argument,\n    **keyword_args,\n)\n"),
         ("y = (|first, second, third, fourth, fifth_x|)\n", "y = (|\n    first,\n    second,\n    third,\n    fourth,\n    fifth_x,\n|)\n"),
-        ("result = (|first_item, second_item, third_item|)\n", "result = (|\n    first_item, second_item, third_item\n|)\n"),
+        ("result = (|first_item, second_item, third_item|)\n", "result = (|\n    first_item,\n    second_item,\n    third_item,\n|)\n"),
+        # (as in Black, the items of a list, dict, set, or tuple always each go on their own line, unlike arguments)
+        ("result = [first_item, second_item, item_3]\n", "result = [\n    first_item,\n    second_item,\n    item_3,\n]\n"),
+        ("assert f(x) == {'a': first_item, 'b': two}\n", "assert f(x) == {\n    'a': first_item,\n    'b': two,\n}\n"),
+        ("result = m{first_item, second_item, three}\n", "result = m{\n    first_item,\n    second_item,\n    three,\n}\n"),
+        ("result = xs[first_item, second_item, three]\n", "result = xs[\n    first_item, second_item, three\n]\n"),
+        ("result = go$(first_item, second_item, three)\n", "result = go$(\n    first_item, second_item, three\n)\n"),
         # (lines inside brackets are split at their commas, or, if they're all that's in the brackets, their loosest operators)
         ("x = [\n    first_item, call(argument_one, argument_two),\n]\n", "x = [\n    first_item,\n    call(argument_one, argument_two),\n]\n"),
         ("xs = some_function(\n    first_argument_value + second_argument_value\n)\n", "xs = some_function(\n    first_argument_value\n    + second_argument_value\n)\n"),
@@ -12953,6 +12967,12 @@ def test_formatter() -> bool:
         ("ys = [x for x in some_iterable if x matches [_, _]]\n", "ys = [\n    x\n    for x in some_iterable\n    if x matches [_, _]\n]\n"),
         ("y = match x:\n    case [a, *_] = go(a, some_long_argument)\n    case _ = first_value or second_value\n", "y = match x:\n    case [a, *_] = go(\n        a, some_long_argument\n    )\n    case _ = (\n        first_value or second_value\n    )\n"),
         ("y = match x:\n    case [a] if a > 0 = first_value_x + a\n", "y = match x:\n    case [a] if a > 0 = (\n        first_value_x + a\n    )\n"),
+        # (cases get parentheses around their guard, if it doesn't fit, or it's longer than the value)
+        ("match x:\n    case [a, b] if a > first and b != second:\n        pass\n", "match x:\n    case [a, b] if (\n        a > first and b != second\n    ):\n        pass\n"),
+        ("match x:\n    case [a] if is_some_type(a, first, second):\n        pass\n", "match x:\n    case [a] if is_some_type(\n        a, first, second\n    ):\n        pass\n"),
+        ("match x:\n    case {'a': first, 'b': second, 'c': d}:\n        pass\n", "match x:\n    case {\n        'a': first,\n        'b': second,\n        'c': d,\n    }:\n        pass\n"),
+        ("y = match x:\n    case [a, b] if a > first and b != 0 = a\n", "y = match x:\n    case [a, b] if (\n        a > first and b != 0\n    ) = a\n"),
+        ("y = match x:\n    case a if a > 0 = first_value + second + a\n", "y = match x:\n    case a if a > 0 = (\n        first_value + second + a\n    )\n"),
         # (what a comprehension loops over gets parentheses if it doesn't fit, as does any other condition than an 'and' or 'or', and
         #  commas between its variables aren't split at)
         ("ys = f(x for x in xs |> filter$(pred) |> list if x)\n", "ys = f(\n    x\n    for x in (\n        xs |> filter$(pred) |> list\n    )\n    if x\n)\n"),

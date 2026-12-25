@@ -13927,8 +13927,8 @@ if TYPE_CHECKING:
         """Get the source of the pattern at loc, or of the header of the statement at loc with the pattern (or, if is_match_expr, of a
         match expression), to show in an error: the line that it's on, as it would be if it were on one line. If is_def, it's a
         definition with patterns for its parameters, which is only shown up to the end of those, so that it's always shown the same
-        way, whatever comes after them (or before a statement lambda). The cases of match expressions and, if endpoint is given,
-        what's between loc and it (a 'matches' test) are likewise shown without what's around them."""
+        way, whatever comes after them (or before a statement lambda). Cases and, if endpoint is given, what's between loc and it (a
+        'matches' test) are likewise shown without what's around them, or, for cases, their guard."""
         if endpoint is not None:
             shown = on_one_line(original[loc:endpoint])
         else:
@@ -13942,7 +13942,11 @@ if TYPE_CHECKING:
             pattern_end = line_end if is_match_expr else self.find_pattern_end(original, loc, line_end, is_def)
             if is_def and self.is_lambda_at(original, loc):
                 line_start = loc
-            if is_def or original.startswith("=", pattern_end) and self.case_line_regex.match(original, line_start):
+            is_case = not is_def and self.case_line_regex.match(original, line_start) is not None
+            if is_case:
+                for guard_match in (find_at_top_level(self.if_or_else_regex, original[line_start:pattern_end]) or ())[:1]:
+                    pattern_end = line_start + guard_match.start()
+            if is_def or is_case:
                 shown = on_one_line(original[line_start:pattern_end])
             else:
                 shown = original[line_start:pattern_end]

@@ -1080,9 +1080,9 @@ Other than replacing deprecated and discouraged syntax (see below), the formatte
   ```
   (except for pipelines with a pattern-matching comprehension or loop (`for <pattern> in <items>`) in them, since it shows the line it's on in its [errors](#matcherror), so that splitting it would change those); and
 - lines that are 90 characters or longer (or as long as the [configured](#formatting) line length, not counting a comment at the end) are split the way Black splits them:
-  - What's inside a pair of brackets goes on its own lines: all on one line if it fits, or else with each item on its own line and a trailing comma.
+  - What's inside a pair of brackets goes on its own lines: all on one line if it fits (unless it's the items of a list, dict, set, or tuple), or else with each item on its own line and a trailing comma.
   - The parameters of a function definition, a `case` or `type` line of a [`case def`](#case-functions), or a [`data`](#data) type, unlike in Black, always each go on their own line (unless the value after them is longer), with a trailing comma unless they end with a guard. The items of a tuple type like `(int; str)`, or the rows of an [array](#multidimensional-array-literalconcatenation-syntax) with semicolons, always each go on their own line too.
-  - The value of an assignment, `return`, `yield`, or `assert`, an expression on its own (like the last one in an [assignment function](#assignment-functions)), the condition of an `if`, `elif`, `while`, or `for`, and what a comprehension loops over get parentheses around them if that's needed to split them (each split at its loosest operators if it doesn't fit on one line).
+  - The value of an assignment, `return`, `yield`, or `assert`, an expression on its own (like the last one in an [assignment function](#assignment-functions)), the condition of an `if`, `elif`, `while`, or `for`, the guard of a `case`, and what a comprehension loops over get parentheses around them if that's needed to split them (each split at its loosest operators if it doesn't fit on one line).
 
   For example:
   ```coconut
@@ -1106,7 +1106,7 @@ Other than replacing deprecated and discouraged syntax (see below), the formatte
               fifth=fifth_argument,
           )
   ```
-  Only lines that are a whole statement, or that are inside brackets and have no unclosed brackets, are split. As with pipelines, lines whose [errors](#matcherror) show them aren't, which are the ones with patterns that aren't after `matches`, in a `case <pattern> = <value>`, or in the parameters of a function or data type.
+  Only lines that are a whole statement, or that are inside brackets and have no unclosed brackets, are split. As with pipelines, lines whose [errors](#matcherror) show them aren't, which are the ones with patterns that aren't after `matches`, in a `case`, or in the parameters of a function or data type.
 
 When the parameters of a definition are already on lines of their own (rather than on the same line as either bracket), each one gets its own line and a trailing comma too, however long those lines are. The formatter doesn't otherwise wrap or join lines (and it can't split lines that have no brackets or operators to split them at), and it leaves the contents of strings, comments (after the space after the `#`), and [passthroughs](#code-passthrough) alone. Since whitespace can matter in Coconut, before writing anything, the formatter checks that the formatted code compiles to the same Python as the original (with the same strings and comments). If changing the spacing of a line would change what the code does, it leaves that line as it was and warns about it. Files that don't compile can't be formatted.
 

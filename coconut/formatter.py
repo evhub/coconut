@@ -1978,12 +1978,12 @@ class LineWrapper(object):
     def shows_its_line(cls, tokens, k):
         """Whether the token at index k starts pattern matching whose errors show the line it's on, so that splitting that line
         would change them. (Those of definitions, as in match def, only show the parameters, as they'd be on one line, and those of
-        'matches' and of the cases of match expressions, as in case <pattern> = <value>, only show the pattern.)"""
+        'matches' and of cases, as in case <pattern> = <value>, only show the pattern.)"""
         return (
             tokens[k].kind in (NAME, KEYWORD) and tokens[k].text in pattern_matching_words
             and not cls.is_name(tokens, k)
             and cls.def_start(tokens[k:]) is None
-            and not (k == 0 and tokens[k].text == "case" and cls.top_level_indices(tokens, lambda tok: tok.text == "="))
+            and not (k == 0 and tokens[k].text == "case")
         )
 
     @staticmethod
@@ -2308,11 +2308,31 @@ class LineWrapper(object):
                     return [indent + render_tokens(tokens[:start]) + " ("] + body + [indent + ")"]
             return None
         value = self.value_range(tokens)
+        # the guard of a case, unless there's a longer value after it that can be split instead
+        guard = self.guard_range(tokens)
+        if guard is not None and self.fits(indent, render_tokens(tokens[:guard[0]]) + " (") and (
+            value is None
+            or len(render_tokens(tokens[value[0]:value[1]])) < len(render_tokens(tokens[guard[0]:guard[1]]))
+            or not self.fits(indent, render_tokens(tokens[:value[0]]) + " (")
+        ):
+            value = guard
         if value is not None:
             new_lines = self.value_lines(tokens, value[0], value[1], indent)
             if new_lines is not None:
                 return new_lines
         return self.right_hand_lines(tokens, indent)
+
+    @classmethod
+    def guard_range(cls, tokens):
+        """Get the (start, end) indices of the guard of a case, as in case <pattern> if <guard>:, or None."""
+        if tokens[0].text != "case" or cls.top_level_indices(tokens, lambda tok: tok.text in lambda_keywords):
+            return None
+        starts = cls.top_level_indices(tokens, lambda tok: tok.kind == KEYWORD and tok.text == "if")
+        ends = [
+            i for i in cls.top_level_indices(tokens, lambda tok: tok.kind == COLON or tok.kind == OP and tok.text == "=")
+            if starts and i > starts[0] + 1
+        ]
+        return (starts[0] + 1, ends[0]) if ends and (tokens[ends[0]].text == "=" or ends[0] == len(tokens) - 1) else None
 
     @classmethod
     def value_range(cls, tokens):
@@ -2398,7 +2418,9 @@ class LineWrapper(object):
         has_comma = bool(self.top_level_indices(value, lambda tok: tok.kind == COMMA))
         body = self.body_lines(value, indent + indent_unit, trailing_comma=has_comma)
         head = render_tokens(tokens[:start])
-        return [indent + (head + " (" if head else "(")] + body + [indent + ")" + render_tokens(tokens[end:])]
+        # (what's after it is only a ':', or, after a case's guard, the '=' before its value)
+        tail = render_tokens(tokens[end:])
+        return [indent + (head + " (" if head else "(")] + body + [indent + ")" + (" " if tail.startswith("=") else "") + tail]
 
     def right_hand_lines(self, tokens, indent, require_fit=False, min_start=0):
         """Get the lines to split tokens into at the last pair of brackets in them (starting at or after min_start) for
@@ -2416,12 +2438,25 @@ class LineWrapper(object):
         start, end = pairs[-1]
         return self.bracket_lines(tokens, start, end, indent)
 
+    def is_display(self, tokens, start, end):
+        """Whether the brackets at tokens[start] and tokens[end] have the items of a list, dict, set, or tuple (or of a pattern for
+        one) in them, rather than the arguments of a call or a subscript."""
+        prev = tokens[start - 1] if start else None
+        if prev is not None and tokens[start].text != "{" and (
+            is_atom_end(prev) and not (start == 1 and prev.text in ("match", "case") and tokens[start].ws)
+            or prev.text in ("$", "?") or prev.role == "partial"
+        ):
+            return False
+        body = tokens[start + 1:end]
+        priorities = [priority for _, priority in self.delimiters(body)]
+        return bool(priorities) and max(priorities) == comma_priority and not self.top_level_indices(body, lambda tok: tok.kind == SEMI)
+
     def bracket_lines(self, tokens, start, end, indent, explode=False):
         """Get the lines to split tokens into to put what's between the brackets at tokens[start] and tokens[end]
-        on their own lines (with each item on its own line, if explode, or if they don't fit on one), with a comma after
-        the last item if each is on its own line."""
+        on their own lines (with each item on its own line, if explode, if they're the items of a list, dict, set, or tuple, as
+        in Black, or if they don't fit on one), with a comma after the last item if each is on its own line."""
         head, body, tail = tokens[:start + 1], tokens[start + 1:end], tokens[end:]
-        body_lines = self.comma_item_lines if explode else self.body_lines
+        body_lines = self.comma_item_lines if explode or self.is_display(tokens, start, end) else self.body_lines
         return (
             self.item_lines(head, indent)
             + body_lines(body, indent + indent_unit, trailing_comma=self.can_have_trailing_comma(tokens, start, end))
