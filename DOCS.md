@@ -2187,7 +2187,8 @@ A name that a pattern binds to an iterator, as in `case [x] :: _ as xs`, also ge
 - To use what was matched after the match, or in the `else` of a `match` statement, use Coconut's [`reiterable`](#reiterable) built-in (as in `xs = reiterable(xs)` before the match), or a name that the pattern binds.
 - If a name gets bound to something that an iterator is in, like `pair` in `case (([x] :: _, y) as pair)`, the iterator that's in it won't have those items anymore.
 - What a guard takes from an iterator, as in `case [x] :: rest if sum(rest) > x`, is gone if the guard is true, but not for the cases after it if it's false.
-- What the function of a [view pattern](#match) takes from an iterator is only given back if something else in the match is a lazy list or an iterable split that's matched against the same iterator, and what the function of an infix check takes never is.
+- What a guard or the function of a [view pattern](#match) takes from an iterator is only given back if something in the match is a lazy list or an iterable split that's matched against the same iterator (otherwise, the match does what it would in Python), and what the function of an infix check takes never is.
+- The patterns of an [`addpattern def`](#addpattern-functions) function, unlike the cases of a `case def`, are matched separately, so they don't get back what the patterns before them took.
 
 ###### Deprecated Sequence Matching Behavior
 
