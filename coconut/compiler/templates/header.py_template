@@ -1805,7 +1805,7 @@ def _coconut_replace_substitutes(cls):
         else:
             return False
     return True
-_coconut_update_plain_fields_cache = {empty_dict}
+_coconut_update_plain_fields_cache = {empty_py_dict}
 def _coconut_update_plain_fields_uncache(ref, cache=_coconut_update_plain_fields_cache):
     cache.pop(ref, None)
 def _coconut_update_plain_fields(cls):
@@ -3418,7 +3418,7 @@ class recursive_generator(_coconut_base_callable):
     __slots__ = ("func", "reit_store", "__dict__")
     def __init__(self, func):
         self.func = func
-        self.reit_store = {empty_dict}
+        self.reit_store = {empty_py_dict}
         _coconut_update_wrapper(self, func)
     def __call__(_coconut_self, *args, **kwargs):
         key = (0, args, _coconut.frozenset(kwargs.items()) if kwargs else _coconut_no_kwargs)
@@ -3431,7 +3431,7 @@ class recursive_generator(_coconut_base_callable):
                 raise _coconut.TypeError("recursive_generator() requires function arguments to be hashable or pickleable"){from_None}
         reit = _coconut_self.reit_store.get(key)
         if reit is None:
-            # (setdefault makes sure all threads get the same reiterable)
+            # (setdefault makes sure all threads get the same reiterable, though not on Python 2's OrderedDict, which is what dict is there)
             reit = _coconut_self.reit_store.setdefault(key, _coconut_caching_reiterable(_coconut_self.func(*args, **kwargs)))
         return reit
     def __repr__(self):
@@ -3725,7 +3725,7 @@ def _coconut_mark_as_match(base_func):{COMMENT._coconut_is_match_is_used_above_a
     base_func._coconut_is_match = True
     return base_func
 _coconut_mark_new_as_match = _coconut_mark_as_match{COMMENT.type_checkers_see_what_this_marks_as_it_is_defined}
-_coconut_match_params_decorators = {empty_dict}
+_coconut_match_params_decorators = {empty_py_dict}
 def _coconut_match_params(all_params, annotations=None, closure=None, classdict=None):
     """Decorator for a pattern-matching function that sets its __signature__ to a _coconut_lazy_signature for all_params
     (or, for just one pattern, its string).
@@ -3945,7 +3945,7 @@ def _coconut_make_lazy_annotations(annotations, globals, classdict=None, closure
     lazy_annotations._coconut_scope = (globals, classdict, closure, _coconut_type_params_dict(type_params) if type_params else (), data_fields)
     lazy_annotations._coconut_pending = None
     return lazy_annotations
-_coconut_shares_annotations, _coconut_shared_annotations = _coconut_sys.version_info[:2] == (3, 12), {empty_dict}
+_coconut_shares_annotations, _coconut_shared_annotations = _coconut_sys.version_info[:2] == (3, 12), {empty_py_dict}
 def _coconut_same_contents(closure, contents):
     """Whether the variables that the given function uses from the functions around it have the given values."""
     try:
@@ -4645,7 +4645,7 @@ def _coconut_memoize_helper(maxsize=None, typed=False):
                     got = func(*args, **kwargs)
                     cache[key] = got
                     return got
-                local.cache = {empty_dict}
+                local.cache = {empty_py_dict}
                 try:
                     return func(*args, **kwargs)
                 finally:

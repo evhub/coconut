@@ -103,6 +103,8 @@ def thread_safety_test() -> bool:
     # recursive generators give every thread the same memoized iterator
     fibs = run_in_threads(_ => fib())
     assert all(f is fibs[0] for f in fibs)
+    # (which its dict has to make sure of, and Coconut's dict on Python 2 doesn't)
+    assert type(getattr(fib, "reit_store")) is py_dict
     assert run_in_threads(ind => fib()$[ind * 50:(ind + 1) * 50] |> list) == [fib()$[ind * 50:(ind + 1) * 50] |> list for ind in range(NUM_THREADS)]
     assert fib()$[:10] |> list == [1, 1, 2, 3, 5, 8, 13, 21, 34, 55]
 
