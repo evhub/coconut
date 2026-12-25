@@ -9540,6 +9540,27 @@ def test_kernel() -> bool:
     assert not collected, collected
     k.shell.ast_node_interactivity = "last_expr"
 
+    # the magics that run code all take Coconut code
+    for cell in (
+        "%time pruned = [1, 2] |> map$(.+1) |> list",
+        "%prun -q pruned = [2, 3] |> map$(.+1) |> list",
+        "%%prun -q\npruned = [3, 4] |> map$(.+1)\npruned |>= list",
+    ):
+        assert k.do_execute(cell, False, True, {}, True) |> unwrap_future$(loop) |> .["status"] == "ok", cell
+    assert k.shell.user_ns["pruned"] == [4, 5], k.shell.user_ns["pruned"]
+    assert k.do_execute("%prun -q pruned |> |> list", False, True, {}, True) |> unwrap_future$(loop) |> .["status"] == "error"
+    debugged = []
+    magics = k.shell.magics_manager.registry["ExecutionMagics"]
+    if hasattr(magics, "_run_with_debugger"):
+        run_with_debugger = magics._run_with_debugger
+        magics._run_with_debugger = (code, ns, *args, **kwargs) => debugged.append(eval(code, ns))
+        try:
+            for cell in ("%debug pruned |>= map$(.+1) ..> list", "%%debug\npruned |>= map$(.+1) ..> list"):
+                assert k.do_execute(cell, False, True, {}, True) |> unwrap_future$(loop) |> .["status"] == "ok", cell
+        finally:
+            magics._run_with_debugger = run_with_debugger
+        assert (debugged, k.shell.user_ns["pruned"]) == ([None, None], [6, 7]), (debugged, k.shell.user_ns["pruned"])
+
     # undefined names that there's more to say about get warnings, unless an earlier cell defined them
     with collect_warnings() as collected:
         assert k.do_execute("cube(n) = n ** 3", False, True, {}, True) |> unwrap_future$(loop) |> .["status"] == "error"

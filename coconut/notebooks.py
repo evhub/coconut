@@ -31,7 +31,7 @@ import json
 # -----------------------------------------------------------------------------------------------------------------------
 
 # the %%cell magics whose cells are run the way that any other cell in the notebook is
-transparent_cell_magics = ("time", "timeit", "capture")
+transparent_cell_magics = ("time", "timeit", "capture", "prun", "debug")
 
 cell_magic_regex = re.compile(r"%%(\w+)(?!\w*\?)")
 # a line that starts with one of the characters that IPython has a use for there, which no line of Coconut can

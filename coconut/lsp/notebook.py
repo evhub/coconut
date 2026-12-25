@@ -39,7 +39,10 @@ SEPARATOR = "pass  # %%"
 INDENTED_SEPARATOR = "if True:  # %%"
 
 # a magic that runs the code after it, up to where that starts
-RUN_MAGIC_RE = re.compile(r"%(?:time|timeit)(?:\s+-[\w-]+(?:\s*\d+)?)*\s+(?=[^\s-])")
+RUN_MAGIC_RE = re.compile(
+    r"%(?:(time)(?:\s+--[\w-]+)*|timeit(?:\s+-\w+(?:\s*\d+)?)*|prun(?:\s+-(?:[lsTD]\s*[^\s-]\S*|[rq]+))*|debug(?:\s+(?:-b|--breakpoint)[\s=]\s*\S+)*)"
+    r"\s+(?=[^\s-])"
+)
 COMPOUND_RE = re.compile(r"(?:if|for|while|with|try|def|class|async|match|case|data|union|@)\b|@")
 HELP_NAME_RE = re.compile(r"\s*([^\W\d]\w*)(?:\.[^\W\d]\w*)*(?=\?\??\s*$)", re.U)
 
@@ -108,7 +111,8 @@ class Cell(object):
         before, magic = line[:col], line[col:]
         runs = RUN_MAGIC_RE.match(magic)
         shown = HELP_NAME_RE.match(line)
-        if runs is not None and COMPOUND_RE.match(magic, runs.end()) is None:
+        # (%time is the only one that gives the value of the code)
+        if runs is not None and COMPOUND_RE.match(magic, runs.end()) is None and (runs.group(1) or not is_value):
             self.lines[first] = before + ("" if is_value else "pass;").ljust(runs.end()) + magic[runs.end():]
             self.masked[first] = col, col + runs.end()
             return

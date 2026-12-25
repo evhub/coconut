@@ -43,6 +43,7 @@ from coconut.lsp import docs  # noqa: E402
 from coconut.lsp.cli import Engine  # noqa: E402
 from coconut.lsp.compiler import compile_coconut, repair_source  # noqa: E402
 from coconut.lsp.intel import Analyzer, jedi_available  # noqa: E402
+from coconut.lsp.notebook import Cell  # noqa: E402
 from coconut.lsp.resolve import Cancelled  # noqa: E402
 from coconut.lsp.sourcemap import CompiledDocument, LineDiff, blank_strings_and_comments, word_occurrences  # noqa: E402
 from coconut.lsp.uris import path_to_uri, uri_to_path  # noqa: E402
@@ -3784,13 +3785,33 @@ def test_cli_notebooks(tmp_path, capsys, monkeypatch):
     assert run("check", "b.ipynb")[:2] == (0, "")
     assert "b.ipynb:cell 1:1:5: warning: found Python-style lambda" in run("check", "b.ipynb", "--strict")[1]
 
+    # the code that magics run is Coconut (but only %time gives its value)
+    write_notebook(tmp_path / "magics.ipynb", [
+        "def f(x: int) -> int = x",
+        "%prun -s cumtime -l 3 nowhere1 |> f",
+        "%debug nowhere2 |> f",
+        "%%prun -q\nnowhere3 |> f",
+        "%%debug\nnowhere4 |> f",
+        "%debug",
+        "%timeit -n1 -r 1 nowhere5 |> f",
+    ])
+    assert [line.split(" (")[0] for line in run("check", "magics.ipynb")[1].splitlines()] == [
+        "magics.ipynb:cell 2:1:23: warning: found undefined name 'nowhere1'",
+        "magics.ipynb:cell 3:1:8: warning: found undefined name 'nowhere2'",
+        "magics.ipynb:cell 4:2:1: warning: found undefined name 'nowhere3'",
+        "magics.ipynb:cell 5:2:1: warning: found undefined name 'nowhere4'",
+        "magics.ipynb:cell 7:1:18: warning: found undefined name 'nowhere5'",
+    ]
+    masked = Cell("", "coconut", "x = %time 1 |> f\ny = %timeit -o 1 |> f\nz = %prun -r 1 |> f", 0).lines
+    assert masked == ["x =       1 |> f", 'y = eval("")', 'z = eval("")'], masked
+
     # the notebooks in a directory are only checked if they have Coconut in them
     write_notebook(tmp_path / "python.ipynb", ["x = = 1"], language="python")
     write_notebook(tmp_path / "magic.ipynb", ["x = 1", "%%coconut\nx |> = 2"], language="python")
     (tmp_path / "empty.ipynb").write_text("")
     code, out, err = run("check", ".", "--json")
     assert code == 1
-    assert json.loads(out)["files_checked"] == 3
+    assert json.loads(out)["files_checked"] == 4
     assert set((os.path.basename(diag["file"]), diag["cell"]) for diag in json.loads(out)["diagnostics"] if diag["severity"] == "error") == set([("a.ipynb", 7), ("magic.ipynb", 2)])
     for name in ("python.ipynb", "empty.ipynb"):
         code, out, err = run("check", name, "-W")
