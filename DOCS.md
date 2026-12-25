@@ -226,9 +226,9 @@ dest                destination directory for compiled files (defaults to
                       --package --line-numbers)
 --pyright             run Pyright on compiled Python (implies --package)
 --pyright-threads N   with --pyright, have Pyright check files in up to N processes at once
-                      (defaults to the same as --jobs, or fewer when there are few files or
-                      there isn't much memory)
---argv, --args ...    set sys.argv to source plus remaining args for use in the Coconut script
+                      (by default, up to 4, depending on how many files, processors, and
+                      how much memory there are)
+--argv, --args ...    set sys.argv to the compiled file plus remaining args for use in the Coconut script
                       being run
 --tutorial            open Coconut's tutorial in the default web browser
 --docs, --documentation
@@ -291,9 +291,9 @@ which will compile and run `<source>`, passing any additional arguments to the s
 
 `coconut-run` can be used to compile and run directories rather than files, again mimicking how the `python` command works. Specifically, Coconut will compile the directory and then run the `__main__.coco` in that directory, which must exist.
 
-As with `python`, the directory of the file being run (or the directory being run) is put first on `sys.path`, such that a script can import the files next to it no matter which directory it is run from. Also as with `python`, `sys.argv[0]` is the path that was passed (on Python 3.7+). The same is true of `coconut --run`.
+As with `python`, the directory of the file being run (or the directory being run) is put first on `sys.path`, such that a script can import the files next to it no matter which directory it is run from. The same is true of `coconut --run`.
 
-Programs that run themselves again with `sys.executable`, as Django's development server does to reload code that's changed, end up passing that path to `python`, which can't run Coconut files. For those, make the file that you run a Python file that starts with `import coconut.api`, which turns on [automatic compilation](#automatic-compilation) for everything that it imports.
+`sys.argv[0]` is the path to the compiled Python, so programs that run themselves again with `[sys.executable] + sys.argv` work, but that runs what's already been compiled, without [automatic compilation](#automatic-compilation). If a program does that to reload code that's changed, as Django's development server does, make the file that you run a Python file that starts with `import coconut.api`, which turns on automatic compilation for everything that it imports each time.
 
 `coconut-run` can be used in a Unix shebang line to create a Coconut script by adding the following line to the start of your script:
 ```bash
@@ -889,7 +889,7 @@ Simply pass `--pyright` to `coconut` to automatically run Pyright on all compile
 
 Coconut remembers what Pyright said about each file (in `~/.coconut_pyright_cache`), so that running `coconut --pyright` again only checks the files whose errors could be different now, which are the ones that have changed and the ones that import something that has (other than in its comments), directly or not, including any stub files and installed packages (or every file, if Pyright itself or its configuration has changed). The errors in the rest of the files are still shown. To have Pyright check every file anyway, pass `--force`, or pass `--no-cache` to also not use or save any results. Some Pyright options that change where it looks for imports (`extends`, `executionEnvironments`, `stubPath`, `typeshedPath`, `venv`, and `venvPath`) turn this off, so that every file is always checked.
 
-On large projects, Coconut has Pyright check files in several processes at once (with Pyright's `--threads`). That can take half as long, but takes more memory, since each process has to know about most of the project: on a project with about 1,800 files, two processes took up to 12 GB in total, rather than 7 GB for just one. How many there are is the same as for [`--jobs`](#usage) by default, but at most one for every 50 files that have to be checked, and only as many as there's probably enough memory for. To set how many there are yourself, pass `--pyright-threads N` (e.g. `--pyright-threads 1` if checking your project takes too much memory). This doesn't change what Pyright finds, except where that depends on the order that it checks files in (see below).
+On large projects, Coconut has Pyright check files in several processes at once (with Pyright's `--threads`). That can take half as long, but takes more memory, since each process has to know about most of the project: on a project with about 1,800 files, two processes took up to 12 GB in total, rather than 7 GB for just one. By default, there's one for every 50 files that have to be checked, up to 4 (more than that rarely helps much), and never more than there are processors, than [`--jobs`](#usage) allows, or than there's probably enough memory for. To set how many there are yourself, pass `--pyright-threads N` (e.g. `--pyright-threads 1` if checking your project takes too much memory). This doesn't change what Pyright finds, except where that depends on the order that it checks files in (see below).
 
 With `--watch`, each file that you save is checked right after it's compiled, and then so are the rest of the files being watched whose errors could be different now, such as those that import the one you saved. For those, only errors that weren't there before are shown. If you save something else while they're being checked, it's compiled and checked first. If the results of checking each file aren't being remembered (such as with `--no-cache`), only the files that you save are checked (and with `--mypy`, only those and what they import).
 

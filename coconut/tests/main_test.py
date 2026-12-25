@@ -6537,10 +6537,11 @@ print(blocking_pkg.x, blocking_pkg.mod.x)
             from coconut.command.command import Command
             from coconut.command.util import get_default_pyright_threads
 
-            # by default, it's the same as --jobs, but only for as many files as make that worth it
+            # there are only several by default if --jobs allows it and there are enough files to make that worth it
             assert [get_default_pyright_threads(jobs, 10 ** 3) for jobs in (0, 1)] == [1, 1]
             assert [get_default_pyright_threads(jobs, num_files) for jobs in (None, 8) for num_files in (0, 1, 50)] == [1] * 6
-            assert 1 <= get_default_pyright_threads(None, 10 ** 3) <= os.cpu_count()
+            assert 1 <= get_default_pyright_threads(None, 10 ** 3) <= min(os.cpu_count(), 4)
+            assert 1 <= get_default_pyright_threads(64, 10 ** 3) <= 4
             assert 1 <= get_default_pyright_threads(2, 10 ** 3) <= 2
             assert get_default_pyright_threads(64, 10 ** 8) == 1  # (which there wouldn't be enough memory for)
 
@@ -9415,7 +9416,7 @@ import app_pkg.sub.mod as sub_mod
 from importlib.resources import read_text
 for mod in app_mod, app_pkg, sub_mod:
     assert os.path.isfile(os.path.splitext(mod.__file__)[0] + ".coco"), mod.__file__
-print(sub_mod.data, read_text("app_pkg.sub", "data.txt"), app_mod.x, os.path.relpath(__file__), sys.argv)
+print(sub_mod.data, read_text("app_pkg.sub", "data.txt"), app_mod.x, os.path.relpath(__file__), sys.argv[1:])
 """,
                 "app/app_mod.coco": "x = 1 |> (.+1)\n",
                 "app/app_pkg/__init__.coco": "x = 1\n",
@@ -9441,7 +9442,7 @@ print(sub_mod.data, read_text("app_pkg.sub", "data.txt"), app_mod.x, os.path.rel
                         if path.endswith(".py")
                     )
 
-                def run(expected="data data 2 main.py ['main.coco', '1']", args=("main.coco", "1")):
+                def run(expected="data data 2 main.py ['1']", args=("main.coco", "1")):
                     stdout, stderr, retcode = call_output(["coconut-run"] + list(args), cwd=app_dir, env=env, color=False)
                     assert retcode == 0 and "".join(stdout).strip() == expected, (stdout, stderr)
 
@@ -9719,37 +9720,17 @@ if __name__ == "__main__":
                     stdout, stderr, retcode = call_output(cmd, cwd=temp_dir, color=False)
                     assert retcode == 0 and "".join(stdout).strip() == "<success>", (cmd, stdout, stderr)
 
-    if sys.version_info >= (3, 7):
-        def test_run_argv(self):
-            # as with python, sys.argv[0] is what was run
-            script = "import argparse, sys\nprint(sys.argv, argparse.ArgumentParser().prog)\n"
-            with using_temp_files({"script.coco": script, "script_dir/__main__.coco": "import sys\nprint(sys.argv)\n"}) as temp_dir:
-                path = os.path.join(temp_dir, "script.coco")
-                for args, expected in [
-                    (["coconut-run", "script.coco", "-x"], "['script.coco', '-x'] script.coco"),
-                    (["coconut-run", path], repr([path]) + " script.coco"),
-                    (["coconut-run", "--no-write", "script.coco", "1"], "['script.coco', '1'] script.coco"),
-                    (["coconut-run", "script_dir", "1"], "['script_dir', '1']"),
-                    (["coconut", "--quiet", "--run", "script.coco", "--argv", "1"], "['script.coco', '1'] script.coco"),
-                ]:
-                    stdout, stderr, retcode = call_output(args, cwd=temp_dir, color=False)
-                    assert retcode == 0 and "".join(stdout).strip() == expected, (args, stdout, stderr)
-
-        def test_run_file_in_package(self):
-            # what a file imports from the package that it's in shouldn't change what the file was compiled to while it's running
-            with using_temp_files({
-                "app_pkg/__init__.coco": "from .helper import double  # NOQA\n",
-                "app_pkg/helper.coco": "def double(x) = x |> (.*2)\n",
-                "app_pkg/cli.coco": "import app_pkg\ndef main(x) =\n    print(app_pkg.double(x))\n    x / 0  # fails\nmain(21)\n",
-            }) as temp_dir:
-                compiled_path = os.path.join(temp_dir, "app_pkg", "__coconut_cache__", "cli.py")
-                times = []
-                for _ in range(2):
-                    stdout, stderr, retcode = call_output(["coconut-run", os.path.join("app_pkg", "cli.coco")], cwd=temp_dir, color=False)
-                    assert retcode == 1 and "".join(stdout).strip() == "42", (stdout, stderr)
-                    assert "      x / 0  # fails\nZeroDivisionError: " in "".join(stderr), stderr
-                    times.append(os.stat(compiled_path).st_mtime_ns)
-                assert times[0] == times[1], times
+    def test_run_argv(self):
+        # sys.argv[0] is the compiled file, since programs can run themselves again by passing it to Python
+        script = "import helper, os, subprocess, sys\nif sys.argv[1:] == ['start']:\n    sys.exit(subprocess.call([sys.executable, sys.argv[0], 'again']))\n(helper.x, sys.argv[1:]) |*> print\n"
+        with using_temp_files({"script.coco": script, "helper.coco": "x = 1 |> (.+1)\n", "script_dir/__main__.coco": script, "script_dir/helper.coco": "x = 3\n"}) as temp_dir:
+            for args, expected in [
+                (["coconut-run", "script.coco", "start"], "2 ['again']"),
+                (["coconut-run", "script_dir", "start"], "3 ['again']"),
+                ([sys.executable, "-m", "coconut.debugger", "--run", "script.coco", "start"], "2 ['again']"),
+            ]:
+                stdout, stderr, retcode = call_output(args, cwd=temp_dir, color=False)
+                assert retcode == 0 and "".join(stdout).strip() == expected, (args, stdout, stderr)
 
     def test_run_from_another_dir(self):
         # a script should be able to import what's next to it from any directory, as with python

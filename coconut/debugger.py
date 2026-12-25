@@ -1783,6 +1783,9 @@ class Target(object):
             # (a SyntaxError is from looking for the module)
             logger.print_exc(show_tb=False if isinstance(err, SyntaxError) else None)
             sys.exit(1)
+        if self.module is None and path != os.path.abspath(self.path):
+            # (as with coconut-run, this is what Python can run)
+            sys.argv[0] = to_native(path)
         main_module = types.ModuleType(py_str("__main__"))
         main_module.__dict__.update({
             "__file__": native_filename(path),
@@ -1889,7 +1892,7 @@ def debug(target, commands=()):
                     break
                 debugger.message("Post mortem debugger finished. The program will be restarted")
         except pdb.Restart:
-            debugger.message("Restarting " + to_text(sys.argv[0]) + " with arguments:\n\t" + " ".join(to_text(arg) for arg in sys.argv[1:]))
+            debugger.message("Restarting " + to_text(target.path if target.module is None else target.module) + " with arguments:\n\t" + " ".join(to_text(arg) for arg in sys.argv[1:]))
 
 
 def parse_args(args):

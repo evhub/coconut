@@ -1380,9 +1380,11 @@ extra_pyright_args = {
 pyright_node_options = (
     "--max-semi-space-size=64",
 )
-# by default, --pyright-threads is the same as --jobs, but no more than there's enough work and memory for: each thread has to
+# by default, --pyright-threads is no more than there's enough work and memory for, or than --jobs allows: each thread has to
 #  load the built-ins and whatever else is imported everywhere for itself, and then keeps the types of most of the files
 min_files_per_pyright_thread = 50
+# (checking about 500 files with 4 threads takes 12% less time than with 2, and each one takes as much memory as the last)
+max_default_pyright_threads = 4
 pyright_thread_memory = 300 * 1024 ** 2
 pyright_thread_memory_per_file = 3 * 1024 ** 2
 # what Pyright says when one of its threads (which are processes) couldn't be started or stopped before it was done

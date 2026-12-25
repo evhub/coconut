@@ -283,14 +283,14 @@ arguments.add_argument(
     "--pyright-threads",
     metavar="N",
     type=positive_int,
-    help="with --pyright, have Pyright check files in up to N processes at once (defaults to the same as --jobs, or fewer when there are few files or there isn't much memory)",
+    help="with --pyright, have Pyright check files in up to N processes at once (by default, up to 4, depending on how many files, processors, and how much memory there are)",
 )
 
 arguments.add_argument(
     "--argv", "--args",
     type=str,
     nargs=argparse.REMAINDER,
-    help="set sys.argv to source plus remaining args for use in the Coconut script being run",
+    help="set sys.argv to the compiled file plus remaining args for use in the Coconut script being run",
 )
 
 arguments.add_argument(
