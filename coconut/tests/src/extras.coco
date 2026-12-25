@@ -246,7 +246,7 @@ mismatched open '[' and close ')' (line 1)
   \~~^
     """.strip())
     assert_raises(-> parse_with_state("[[\n])"), CoconutSyntaxError, err_has="""
-mismatched open '[' and close ')' (line 1)
+mismatched open '[' and close ')' (line 2)
   ])
    ^
     """.strip())
