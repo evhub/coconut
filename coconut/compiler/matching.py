@@ -2608,9 +2608,9 @@ if not TYPE_CHECKING and {assign_to} is _coconut_sentinel:
         else:
             max_items = str(match_len + 1)
             items = checked + "_coconut.itertools.islice(" + item + ", " + max_items + ")"
-            shared_items = iterators_placeholder + ".take(" + item + ", " + max_items + ")"
+            shared_items = checked + iterators_placeholder + ".take(" + item + ", " + max_items + ")"
         make_seq = "_coconut." + seq_type + "("
-        look = self.take_from(item, (var, make_seq + items + ")", make_seq + checked + shared_items + ")"))
+        look = self.take_from(item, (var, make_seq + items + ")", make_seq + shared_items + ")"))
         self.item_locations[var] = look.loc.get_items(0, self)
 
     def match_implicit_tuple(self, tokens, item):
