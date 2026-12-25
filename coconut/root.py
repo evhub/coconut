@@ -142,6 +142,7 @@ class object(object):
         return True
 class int(_coconut_py_int):
     __slots__ = ()
+    _coconut_is_int = True
     __doc__ = getattr(_coconut_py_int, "__doc__", "<see help(py_int)>")
     class __metaclass__(type):
         def __instancecheck__(cls, inst):
@@ -151,11 +152,15 @@ class int(_coconut_py_int):
         def __eq__(cls, other):
             if other is _coconut_py_int or other is _coconut_py_long:
                 return True
+            # (the one that another file compiled with --standalone defines)
+            if _coconut.isinstance(other, _coconut_type) and "_coconut_is_int" in cls.__dict__ and "_coconut_is_int" in other.__dict__:
+                return True
             return _coconut_type.__eq__(cls, other)
         def __hash__(cls):
             return _coconut.hash(_coconut_py_int)
 class bytes(_coconut_py_bytes):
     __slots__ = ()
+    _coconut_is_bytes = True
     __doc__ = getattr(_coconut_py_bytes, "__doc__", "<see help(py_bytes)>")
     class __metaclass__(type):
         def __instancecheck__(cls, inst):
@@ -164,6 +169,9 @@ class bytes(_coconut_py_bytes):
             return _coconut.issubclass(subcls, _coconut_py_bytes)
         def __eq__(cls, other):
             if other is _coconut_py_bytes:
+                return True
+            # (the one that another file compiled with --standalone defines)
+            if _coconut.isinstance(other, _coconut_type) and "_coconut_is_bytes" in cls.__dict__ and "_coconut_is_bytes" in other.__dict__:
                 return True
             return _coconut_type.__eq__(cls, other)
         def __hash__(cls):
