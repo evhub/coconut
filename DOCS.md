@@ -5568,8 +5568,8 @@ Put the case for the result first, since `Expected(error=err)` also matches a re
 An `Expected`'s error has to be an exception. If the errors in your code are data instead, use a [`union`](#union) of your own:
 ```coconut
 union Result[T, E]:
-    Ok(value: T)
-    Err(error: E)
+    data Ok(value: T)
+    data Err(error: E)
 ```
 
 ##### Example

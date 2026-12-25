@@ -362,6 +362,15 @@ no_method_hint = ' (use "{instead}" instead)'
 list_mutators = ("append", "extend", "insert", "remove", "pop", "clear", "sort", "reverse")
 no_mutator_hint = ' (a "{item_atom}[]" can be any kind of sequence, including ones that can\'t change, so use "list[{item}]" for a list)'
 
+# what type checkers say about what's on either side of a '::' when it's not iterable
+chain_regexes = (
+    # Pyright
+    re.compile(r'^Argument of type "reiterable\[[^"]*" cannot be assigned to parameter "iterable" of type "Iterable\[Iterable\[[^"]*" in function "flatten"'),
+    # MyPy
+    re.compile(r'^Generator\s+has\s+incompatible\s+item\s+type\s+"[^"]*";\s+expected\s+"Iterable\[[^"]*"'),
+)
+chain_hint = ' (if this is from "::", both sides of it have to be iterable, so to add one item to an iterable, put the item in brackets, as in "[x] :: xs")'
+
 # what type checkers say about the type argument in Type[()], which is how Python writes the type of an empty tuple only for Tuple[()]
 empty_tuple_type_regexes = (
     # Pyright
@@ -803,15 +812,6 @@ def add_sequence_operand_hint(message):
     return message[:match.end()] + hint + message[match.end():]
 
 
-def add_not_a_sequence_hint(message):
-    """Explain a type checker's message about giving something lazy where there has to be a sequence, if it's one."""
-    for regex in not_a_sequence_regexes:
-        match = regex.match(message)
-        if match:
-            return message[:match.end()] + not_a_sequence_hint + message[match.end():]
-    return message
-
-
 def add_no_method_hint(message):
     """Give what to use instead in a type checker's message about a method from another language that there isn't one of in Python
     or Coconut, or about changing a Sequence, if it's one."""
@@ -833,12 +833,12 @@ def add_no_method_hint(message):
     return message
 
 
-def add_empty_tuple_type_hint(message):
-    """Explain a type checker's message about using () as a type, if it's one."""
-    for regex in empty_tuple_type_regexes:
+def add_simple_hint(message, regexes, hint):
+    """Add the given hint to a type checker's message after what one of the given regexes matches at its start, if any does."""
+    for regex in regexes:
         match = regex.match(message)
         if match:
-            return message[:match.end()] + empty_tuple_type_hint + message[match.end():]
+            return message[:match.end()] + hint + message[match.end():]
     return message
 
 
@@ -880,9 +880,10 @@ def clean_message(message):
     message = add_iterator_hint(message)
     message = add_no_match_args_hint(message)
     message = add_sequence_operand_hint(message)
-    message = add_not_a_sequence_hint(message)
+    message = add_simple_hint(message, not_a_sequence_regexes, not_a_sequence_hint)
     message = add_no_method_hint(message)
-    message = add_empty_tuple_type_hint(message)
+    message = add_simple_hint(message, empty_tuple_type_regexes, empty_tuple_type_hint)
+    message = add_simple_hint(message, chain_regexes, chain_hint)
     message = add_tuple_arg_hint(message)
     for hint_regex, coconut_hint in tuple_type_hints:
         message = hint_regex.sub(coconut_hint, message)
