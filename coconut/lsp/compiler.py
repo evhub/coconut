@@ -728,6 +728,10 @@ def lint_compiled(source, compiled):
 # ERROR-TOLERANT ANALYSIS
 # -----------------------------------------------------------------------------------------------------------------------
 
+# what diagnostics about names that aren't defined say (Coconut's and pyflakes's, Pyright's, and MyPy's)
+undefined_name_regex = re.compile(r"undefined name '(\w+)'|^[\"'](\w+)[\"'] is not defined|^Name \"(\w+)\" is not defined", re.U)
+
+
 def first_error_line(diagnostics):
     lines = [d["range"]["start"]["line"] for d in diagnostics if d.get("severity") == SEVERITY_ERROR and d.get("source") == "coconut"]
     return min(lines) if lines else None

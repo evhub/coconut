@@ -26,8 +26,6 @@ from coconut.root import *  # NOQA
 import re
 import json
 
-from coconut.exceptions import CoconutException, CoconutSyntaxError
-
 # -----------------------------------------------------------------------------------------------------------------------
 # CONSTANTS:
 # -----------------------------------------------------------------------------------------------------------------------
@@ -204,6 +202,8 @@ def format_cell(source, format_code, start=0, operators=(), line_ranges=None):
 
     operators are the custom operators that the cells before it declare or import. If line_ranges is given, only the statements on
     those lines are formatted. As in Black and Ruff, there's no newline at the end of the result."""
+    # (not at the top, since the language server has to be able to import this file even if the compiler can't be loaded)
+    from coconut.exceptions import CoconutException, CoconutSyntaxError
     if "\r\n" in source:
         with_lf = source.replace("\r\n", "\n")
         formatted = format_cell(with_lf, format_code, start, operators, line_ranges)
@@ -409,6 +409,7 @@ def shown_cell(shown_path, i):
 def format_notebook(text, format_code):
     """Format the Coconut code in the text of a notebook, returning (the new text, the cells that were changed as (index, old source,
     new source)s, the cells that couldn't be formatted as (index, error)s)."""
+    from coconut.exceptions import CoconutSyntaxError
     changed, failed = [], []
     # (most notebooks don't have any Coconut in them, which is much faster to find out this way)
     if "coconut" not in text.lower():

@@ -9202,7 +9202,7 @@ assert not imported, imported
             "cells": [
                 {"cell_type": "markdown", "metadata": {}, "source": ["# x=1"]},
                 code_cell(["%matplotlib  inline\n", "import os,sys\n", "!echo  it's  {x}\n", "files  =  !ls  \\\n", "   -a\n", "os.path?\n", "x=1|>str\n", "\n"]),
-                code_cell(["def f(x)=x+1\n", "operator <+>\n", "(a) <+> (b)=a+b"]),
+                code_cell(["def f(x)=x+1\n", "operator <+>\n", "def (a) <+> (b)=a+b"]),
                 code_cell(["1<+>2  ;"]),
                 # (cells that don't compile are left as they are, and so is anything that isn't Coconut)
                 code_cell(["x  =\n"]),
@@ -9221,7 +9221,7 @@ assert not imported, imported
         }
         formatted_sources = {
             1: ["%matplotlib  inline\n", "import os, sys\n", "!echo  it's  {x}\n", "files = !ls  \\\n", "   -a\n", "os.path?\n", "x = 1 |> str"],
-            2: ["def f(x) = x + 1\n", "operator <+>\n", "(a) <+> (b) = a + b"],
+            2: ["def f(x) = x + 1\n", "operator <+>\n", "def (a) <+> (b) = a + b"],
             3: ["1 <+> 2;"],
             6: ["%%time\n", "if x:\n", "    %time   f(  1)\n", "    f('\u00e9\t\U0001f600')\n", "    y = 1"],
             7: "x = 1\ny = 2",

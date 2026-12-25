@@ -851,7 +851,7 @@ Coconut also provides the following commands:
 - `coconut --jupyter console` will launch a Jupyter/IPython console using the Coconut kernel.
 - `coconut --jupyter lab` will ensure that the Coconut kernel is available and launch [JupyterLab](https://github.com/jupyterlab/jupyterlab).
 
-Coconut's [formatter](#formatting) also formats the Coconut code in notebooks, as in `coconut notebook.ipynb --format`.
+Coconut's [formatter](#formatting) also formats the Coconut code in notebooks, as in `coconut notebook.ipynb --format`, and its [language server](#language-server) supports notebooks in editors such as VS Code, with errors, completions, go to definition, and so on in their cells.
 
 Additionally, [Jupytext](https://github.com/mwouts/jupytext) contains special support for the Coconut kernel and Coconut contains special support for [Papermill](https://papermill.readthedocs.io/en/latest/), such that it can pass parameters to Coconut notebooks.
 
@@ -1205,6 +1205,15 @@ How the server finds what it shows:
 - **Inlay hints** only show types that are written in the source: those of the [`data`](#data) fields and tuple items that patterns match, and of what functions that say what they return give. They never run a type checker, and show nothing where they can't tell.
 - **While a file has an error in it,** highlighting, folding, and inlay hints stay as they were on the lines that haven't changed since it last compiled.
 - **Hover, completions, and the other code intelligence features** work by analyzing the compiled Python with `jedi` and mapping the results back to the Coconut source. Compilation happens in a background process that reuses parsing work between edits, and when the current version of a file doesn't compile, the server analyzes it with the broken lines neutralized, so the rest of the file stays analyzable.
+
+The language server also supports [Jupyter notebooks](#ipythonjupyter-support), in editors that send them to language servers (which is part of [version 3.17 of the protocol](https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification/#notebookDocument_synchronization)), such as VS Code with the [Coconut extension](https://marketplace.visualstudio.com/items?itemName=evhub.coconut). Everything above works in the cells whose language is Coconut, which are analyzed together, in the order that they're in in the notebook:
+- Names, imports, and [custom operators](#custom-operators) from one cell are known in the others, and going to a definition, finding references, and renaming work across cells and from and to the files in the workspace. (Only the notebooks that are open are searched.)
+- An error in one cell is only shown in that cell, and everything keeps working in the others.
+- `%magics`, `!commands`, and `obj?` aren't errors, and neither is what's only normal in notebooks: `await` outside of a function, imports that aren't used yet, names that IPython defines (such as `display` and `Out`), and defining a name again in another cell. An undefined name is only shown as one if no cell defines it, since cells can be run in any order.
+- If a magic or shell command, a Python cell, or a cell with an error in it could be using a name, the server doesn't rename it, and says why.
+- Quick fixes put imports in the cell that needs them, and formatting formats one cell at a time.
+- As in the [Coconut kernel](#kernel), the [project configuration](#project-configuration) of a notebook's folder isn't used, except for `line-length`.
+- In Python notebooks, that's only for cells that start with `%%coconut`, if their language has been set to Coconut in the editor.
 
 The same analysis is also available from the command line, for scripts, CI, and AI agents:
 - `python -m coconut.lsp check <files or dirs>` reports errors and warnings (exiting with code 1 on errors; add `--pyright` or `--mypy` to type check),

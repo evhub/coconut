@@ -442,10 +442,10 @@ class Analyzer(object):
         resolver.has_parameter = lambda external, name: bool(self.external_parameters(external, name))
         return resolver
 
-    def missing_cases(self, first=0, last=None):
+    def missing_cases(self, first=0, last=None, cell_lines=None):
         """Find the cases that are missing from the match blocks and case defs with a line of their own (rather than of what's in their
         cases) from first to last, as (title, lines, edits)s: the (first, last) lines of the block's own, and what adds the cases, as
-        (start line, start column, end line, end column, new text)s."""
+        (start line, start column, end line, end column, new text)s. For cell_lines, see imports_for."""
         from coconut.lsp.cases import CannotWrite, CaseFinder, CaseWriter, blocks, describe_cases
         from coconut.lsp.imports import ImportFinder
         resolver = self.resolver()
@@ -470,13 +470,14 @@ class Analyzer(object):
                 col = len(source_lines[-1])
                 edits = [(line - 1, col, line - 1, col, "\n" + code.rstrip("\n"))]
             if writer.imports:
-                adder = ImportFinder(resolver, self.path).adder()
+                adder = ImportFinder(resolver, self.path).adder(cell_lines)
                 edits = adder.add_all(writer.imports) + edits
             found.append((describe_cases(block, patterns), lines, edits))
         return found
 
-    def imports_for(self, line, col, name):
-        """Find what could be imported for a name that isn't defined, as (title, edits)s."""
+    def imports_for(self, line, col, name, cell_lines=None):
+        """Find what could be imported for a name that isn't defined, as (title, edits)s. If the code is a notebook's, cell_lines is
+        the (first, last) lines of the cell to import it in (since it's the cell that's run next)."""
         from coconut.lsp.imports import ImportFinder, attributes_after, describe_import
         source_lines = self.text.split("\n")
         finder = ImportFinder(self.resolver(time_limit=IMPORT_TIME), self.path)
@@ -484,7 +485,7 @@ class Analyzer(object):
         adder = None
         for item in finder.find(name, attributes_after(source_lines, line, col + len(name))):
             if adder is None:
-                adder = finder.adder()
+                adder = finder.adder(cell_lines)
             edits = adder.add(*item)
             if edits:
                 found.append((describe_import(*item), edits))

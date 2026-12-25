@@ -113,6 +113,8 @@ class Engine(object):
         from coconut.lsp.sourcemap import CompiledDocument
         path = os.path.abspath(path)
         if text is None:
+            if path.endswith(NOTEBOOK_EXTENSION):
+                raise RuntimeError("the cells of notebooks can only be formatted from here ('" + path + "' is a notebook)")
             text = read_file(path)
         from coconut.lsp.compiler import first_error_line, project_settings, repair_source
         # only explicitly passed options are in self.settings, so they all take precedence
