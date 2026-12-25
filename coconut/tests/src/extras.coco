@@ -10081,7 +10081,7 @@ def test_reused_iterators() -> bool:
                 # (and what it suggests, or a comment on any of the lines that it's about, gets rid of it)
                 suggestion = collected[0].suggestion
                 assert (suggestion is None) == ("(\n" in code), (code, suggestion)
-                for fixed in ([] if suggestion is None else [code.replace(*suggestion, 1)]) + [
+                for fixed in ([] if suggestion is None else [code.replace(suggestion[0], suggestion[1], 1)]) + [
                     "\n".join(line + "  # NOQA" if i == ln else line for i, line in enumerate(code.split("\n"), 1)) for ln in lns
                 ]:
                     with collect_warnings(strict_errors=True) as collected:
