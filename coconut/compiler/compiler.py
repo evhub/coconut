@@ -21192,12 +21192,17 @@ else:
                                 )
                             # type parameters are renamed when they're compiled to type variables (which is the only time
                             #  that they're in typevar_info), so they can't be reassigned (e.g. by a comprehension) then
+                            # (as in 'def f[T](x: T): T = x')
+                            misread_type = misread_type_message(original, loc, name)
                             return local_raise_or_wrap_error(
                                 CoconutTargetError,
                                 (
                                     "found reassignment of type parameter '{name}' along with Python 3.13 type parameter defaults" if self.backport_type_params
                                     else "found Python 3.12 reassignment of type parameter '{name}'"
-                                ).format(name=name),
+                                ).format(name=name) + (
+                                    "; to give the type of what a function returns, use '->' instead of ':', as in 'def f(x) -> " + name + " = ...'"
+                                    if misread_type is not None and misread_type[2][0] == "return type" else ""
+                                ),
                                 original,
                                 loc,
                                 target="313" if self.backport_type_params else "312",

@@ -10202,7 +10202,6 @@ def test_one_warning_per_mistake() -> bool:
         ("data Empty()\ndata Node(v, *ws)\nx = Empty()\nmatch x:\n    case Empty: print(1)\n    case _: print(2)", "(to match an instance of 'Empty', use 'Empty()')"),
         ("data Empty()\ndata Node(v, *ws)\nx = Empty()\nmatch x:\n    case Empty(): print(1)\n    case Node: print(2)", "(to match an instance of 'Node', use 'Node(v, *ws)')"),
         ("data Empty()\ncase def f:\n    case(_, Empty) = 1\n    case(1, x) = x", "(to match an instance of 'Empty', use 'Empty()')"),
-        ("def f[A](xs: list[A]): A = xs[0]", "to give the type of what a function returns, use '->' instead of ':', as in 'def f(x) -> A = ...'"),
         ("def f[A](xs: list[A]): list[A] = xs", "to give the type of what a function returns, use '->' instead of ':', as in 'def f(...) -> list[A] = ...'"),
         ("def f(x: (int, str)): dict[str, list[int]] = x", "as in 'def f(...) -> dict[str, list[int]] = ...'"),
         ("x = 1\nz = [x * 2 | x <- [1, 2]]", "to loop over a list, use 'for x in [...]'"),
@@ -10236,6 +10235,15 @@ def test_one_warning_per_mistake() -> bool:
                         except CoconutStyleError as err:
                             fixed_collected.append(err)
                     assert (warning.bare_message, warning.location) not in [(warn.bare_message, warn.location) for warn in fixed_collected], (code, warning.suggestion)
+    # (which below Python 3.12, a type parameter can't be reassigned in the first place)
+    returns_type_param = "def f[A](xs: list[A]): A = xs[0]\n"
+    returns_type_param_msg = "to give the type of what a function returns, use '->' instead of ':', as in 'def f(x) -> A = ...'"
+    setup(target="312")
+    with collect_warnings() as collected:
+        parse(returns_type_param, "file")
+    assert len(collected) == 1 and returns_type_param_msg in collected[0].bare_message, collected
+    setup(target="311")
+    assert_raises(-> parse(returns_type_param, "file"), CoconutTargetError, err_has="found Python 3.12 reassignment of type parameter 'A'; " + returns_type_param_msg)
     # but not code that does what it looks like
     for strict in (False, True):
         setup(target="sys", strict=strict)
