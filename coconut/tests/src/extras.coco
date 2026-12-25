@@ -11839,6 +11839,14 @@ def test_typecheck_messages() -> bool:
     def not_an_iterator(item, coconut_item=None) = (
         f' (it\'s iterable, but it isn\'t an iterator, so write "{coconut_item ?? item}$[]" instead of "Iterator[{item}]", or use iter(...) to get an iterator)'
     )
+    not_a_sequence = ' (this is only iterable, not a sequence, so put it in a list first, as in "... |> list")'
+    def no_mutator(item, item_atom=None) = (
+        f' (a "{item_atom ?? item}[]" can be any kind of sequence, including ones that can\'t change, so use "list[{item}]" for a list)'
+    )
+    empty_tuple = ' (if you meant the type of an empty tuple, write "(;)" instead of "()")'
+    def tuple_arg(params) = (
+        f' (this gets called with one tuple, so to take it apart, use another pair of parentheses, as in "def (({params})) => ...")'
+    )
     tuple_method = " (data types are tuples, so to override one of tuple's methods, leave out the types that don't match its)"
     tuple_iter = ' (data types are tuples, so to override tuple\'s __iter__, write the type that it returns as "Iterator[...]", or leave it out)'
     # type checkers' messages are put in terms of the Coconut code rather than Coconut's internals
@@ -12086,6 +12094,58 @@ def test_typecheck_messages() -> bool:
             'Method "__lt__" overrides class "tuple" in an incompatible manner' + tuple_method + '\n  Parameter 2 type mismatch: base parameter is type "tuple[int, ...]", override parameter is type "Version"',
         ),
         ('Argument 1 of "f" is incompatible with supertype "Base"; supertype defines the argument type as "int"', 'Argument 1 of "f" is incompatible with supertype "Base"; supertype defines the argument type as "int"'),
+        # (MyPy's message about adding a Sequence to a list isn't about the operator)
+        (
+            'No overload variant of "__add__" of "list" matches argument type "Sequence[int]"  [operator]',
+            'No overload variant of "__add__" of "list" matches argument type "Sequence[int]"' + no_sequence_op("int") + "  [operator]",
+        ),
+        # lazy things given to what needs a sequence
+        (
+            'Argument of type "map[int]" cannot be assigned to parameter "xs" of type "Sequence[int]" in function "total"\n  "map[int]" is not assignable to "Sequence[int]"',
+            'Argument of type "map[int]" cannot be assigned to parameter "xs" of type "Sequence[int]" in function "total"' + not_a_sequence + '\n  "map[int]" is not assignable to "Sequence[int]"',
+        ),
+        ('Type "Generator[int, None, None]" is not assignable to return type "list[int]"', 'Type "Generator[int, None, None]" is not assignable to return type "list[int]"' + not_a_sequence),
+        ('Argument 1 to "total" has incompatible type "filter[int]";\nexpected "Sequence[int]"  [arg-type]', 'Argument 1 to "total" has incompatible type "filter[int]";\nexpected "Sequence[int]"' + not_a_sequence + "  [arg-type]"),
+        ('Incompatible return value type (got "map[int]", expected "Sequence[int]")  [return-value]', 'Incompatible return value type (got "map[int]", expected "Sequence[int]")' + not_a_sequence + "  [return-value]"),
+        (
+            'Incompatible types in assignment (expression has type "map[int]", variable has type "list[int]")  [assignment]',
+            'Incompatible types in assignment (expression has type "map[int]", variable has type "list[int]")' + not_a_sequence + "  [assignment]",
+        ),
+        ('Type "tuple[int]" is not assignable to return type "list[int]"', 'Type "tuple[int]" is not assignable to return type "list[int]"'),
+        # methods that a Sequence doesn't have, and those of other languages
+        ('Cannot access attribute "append" for class "Sequence[int]"\n  Attribute "append" is unknown', 'Cannot access attribute "append" for class "Sequence[int]"' + no_mutator("int") + '\n  Attribute "append" is unknown'),
+        ('"Sequence[int | str]" has no attribute "sort"  [attr-defined]', '"Sequence[int | str]" has no attribute "sort"' + no_mutator("int | str", "(int | str)") + "  [attr-defined]"),
+        ('Cannot access attribute "map" for class "list[int]"', 'Cannot access attribute "map" for class "list[int]" (use "xs |> map$(f)" instead)'),
+        ('"list[int]" has no attribute "push"; maybe "pop"?  [attr-defined]', '"list[int]" has no attribute "push"; maybe "pop"? (use "xs.append(x)" instead)  [attr-defined]'),
+        ('"map[int]" has no attribute "filter"  [attr-defined]', '"map[int]" has no attribute "filter" (use "xs |> filter$(f)" instead)  [attr-defined]'),
+        ('Cannot access attribute "length" for class "str"', 'Cannot access attribute "length" for class "str" (use "len(s)" instead)'),
+        ('Cannot access attribute "flatMap" for class "Expected[int]"', 'Cannot access attribute "flatMap" for class "Expected[int]" (use "exp.and_then(f)" instead)'),
+        ('"map" is not a known attribute of "None"', '"map" is not a known attribute of "None" (use "x |?> f" instead)'),
+        ('Item "None" of "int | None" has no attribute "unwrap_or"  [union-attr]', 'Item "None" of "int | None" has no attribute "unwrap_or" (use "x ?? default" instead)  [union-attr]'),
+        ('Cannot access attribute "map" for class "Box[int]"', 'Cannot access attribute "map" for class "Box[int]"'),
+        ('Cannot access attribute "map" for class "type[list[int]]"', 'Cannot access attribute "map" for class "type[list[int]]"'),
+        ('"name" is not a known attribute of "None"', '"name" is not a known attribute of "None"'),
+        # () as a type
+        ('Too few type arguments provided for "list"; expected 1 but received 0', 'Too few type arguments provided for "list"; expected 1 but received 0' + empty_tuple),
+        ('Expected class but received "tuple[()]"', 'Expected class but received "tuple[()]"' + empty_tuple),
+        ('"list" expects 1 type argument, but none given  [type-arg]', '"list" expects 1 type argument, but none given' + empty_tuple + "  [type-arg]"),
+        ('Too few type arguments provided for "Pair"; expected 2 but received 1', 'Too few type arguments provided for "Pair"; expected 2 but received 1'),
+        # functions of several arguments that get called with one tuple
+        (
+            'Argument of type "(i: Tuple[int, str], x: Unknown) -> str" cannot be assigned to parameter "function" of type "(_T1@__new__) -> _T@map" in function "__new__"'
+            + '\n  Type "(i: Tuple[int, str], x: Unknown) -> str" is not assignable to type "(Tuple[int, str]) -> str"\n    Extra parameter "x"',
+            'Argument of type "(i: Tuple[int, str], x: Unknown) -> str" cannot be assigned to parameter "function" of type "(_T1@__new__) -> _T@map" in function "__new__"' + tuple_arg("i, x")
+            + '\n  Type "(i: Tuple[int, str], x: Unknown) -> str" is not assignable to type "(Tuple[int, str]) -> str"\n    Extra parameter "x"',
+        ),
+        (
+            'Argument 1 to "map" has incompatible type "Callable[[Any, Any], str]";\nexpected "Callable[[tuple[int,\nstr]], str]"  [arg-type]',
+            'Argument 1 to "map" has incompatible type "Callable[[Any, Any], str]";\nexpected "Callable[[tuple[int,\nstr]], str]"' + tuple_arg("a, b") + "  [arg-type]",
+        ),
+        # (only if there are as many of them as there are things in the tuple)
+        (
+            'Argument 1 to "map" has incompatible type "Callable[[Any, Any, Any], str]"; expected "Callable[[tuple[int, str]], str]"  [arg-type]',
+            'Argument 1 to "map" has incompatible type "Callable[[Any, Any, Any], str]"; expected "Callable[[tuple[int, str]], str]"  [arg-type]',
+        ),
         # (anything else is left alone)
         ('Too many positional patterns for class "Point"; expected 2 but received 3', 'Too many positional patterns for class "Point"; expected 2 but received 3'),
         ('Cannot access attribute "x" for class "int"', 'Cannot access attribute "x" for class "int"'),
