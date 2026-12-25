@@ -318,6 +318,9 @@ def test_what_names_get():
     assert x == 1
     assert next(more) == 3 and next(xs) == 1 and next(rest) == 2
     assert (list(rest), list(more), list(xs)) == ([3, 4], [4], [2, 3, 4])
+    # (what's left looks like the iterator that it's from, including in the messages of MatchErrors)
+    items = iter([1, 3])
+    assert repr(untyped(after_one)(items)) == repr(items)
 
 
 def match_iterators_test() -> bool:

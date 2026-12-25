@@ -5442,6 +5442,8 @@ class _coconut_match_proxy{object}:
     __slots__ = ("iterator", "__weakref__")
     def __iter__(self):
         return self
+    def __repr__(self):
+        return _coconut.repr(self.iterator)
     @_coconut.property
     def __class__(self):
         return self.iterator.__class__
