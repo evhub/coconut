@@ -711,7 +711,9 @@ def class_pattern_covers(comp, tokens, other_tokens, names):
         not pos_matches and ("class" in tokens or is_builtin or star_matches)
         or len(pos_matches) == 1 and is_builtin and not star_matches
     ) and all("var" in strip_parens(match) for match in pos_matches + star_matches):
-        return cls_name == other_cls_name or is_builtin and cls_name == "int" and other_cls_name == "bool" and "bool" not in comp.data_type_fields
+        return (
+            cls_name == other_cls_name or is_builtin and cls_name == "int" and other_cls_name == "bool" and "bool" not in comp.data_type_fields
+        ) and all(pattern_covers(comp, match, match, names) for match in pos_matches + star_matches)
 
     return (
         cls_name == other_cls_name
@@ -764,6 +766,16 @@ def same_literal(comp, const, other_const):
     return reftype == other_reftype == "str" and data[0] == other_data[0] and str_matches[0].group(1) == str_matches[1].group(1)
 
 
+def any_pattern_covers(comp, pairs, names):
+    """Whether pattern_covers holds for any of the given (pattern, other pattern) pairs (which adds only that one's names to names)."""
+    for tokens, other_tokens in pairs:
+        new_names = names[:]
+        if pattern_covers(comp, tokens, other_tokens, new_names):
+            names[:] = new_names
+            return True
+    return False
+
+
 def pattern_covers(comp, tokens, other_tokens, names):
     """Whether the first of the given patterns definitely matches everything that the second one does, where names is a list of
     the names that the first one has already bound (which this adds to), since if it binds one twice, it checks that both are equal."""
@@ -783,11 +795,17 @@ def pattern_covers(comp, tokens, other_tokens, names):
     if any(kind in other_tokens for kind in ("paren", "as", "infix", "isinstance_is")):
         return pattern_covers(comp, tokens, other_tokens[0], names)
     if "or" in other_tokens:
-        return all(pattern_covers(comp, tokens, match, names[:]) for match in other_tokens)
+        # (which names tokens binds can depend on which of the alternatives it is)
+        all_names = [names[:] for _ in other_tokens]
+        if not all(pattern_covers(comp, tokens, match, new_names) for match, new_names in zip(other_tokens, all_names)):
+            return False
+        for new_names in all_names:
+            names += [name for name in new_names if name not in names]
+        return True
     if "and" in other_tokens:
-        return any(pattern_covers(comp, tokens, match, names[:]) for match in other_tokens)
+        return any_pattern_covers(comp, [(tokens, match) for match in other_tokens], names)
     if "or" in tokens:
-        return any(pattern_covers(comp, match, other_tokens, names[:]) for match in tokens)
+        return any_pattern_covers(comp, [(match, other_tokens) for match in tokens], names)
 
     if "is" in tokens and "is" in other_tokens:
         return tokens[0] == other_tokens[0] and tokens[0] in ("None", "True", "False")
