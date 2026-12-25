@@ -4653,6 +4653,8 @@ def misread_syntax_message(original, endpoint):
         re.match(r"\$(?!\w)|[ \t]*\$[ \t]", before[-1:] + after)
         # (including before a string, which can't be an argument in implicit function application, as in 'f $ "a"')
         or stripped_before.endswith("$") and stripped_after.startswith((strwrapper, "{"))
+        # (or a call, as in 'f $ g(x)' or 'f $ g$(x) $ y')
+        or re.search(r"[ \t]\$[ \t]+[^\W\d][\w.]*[ \t]*\Z", before, re.U) and stripped_after.startswith(("(", "$", "[", "{"))
     ):
         return (
             "'$' is for partial application, as in 'f$(x)' (to call a function with what comes after it, use '<|', as in 'f <| (g <| x)')",

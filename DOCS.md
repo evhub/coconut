@@ -5563,6 +5563,14 @@ match some_expected:
     case Expected(error=err):
         print("error:", err)
 ```
+Put the case for the result first, since `Expected(error=err)` also matches a result of `None`.
+
+An `Expected`'s error has to be an exception. If the errors in your code are data instead, use a [`union`](#union) of your own:
+```coconut
+union Result[T, E]:
+    Ok(value: T)
+    Err(error: E)
+```
 
 ##### Example
 

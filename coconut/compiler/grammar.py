@@ -4297,7 +4297,7 @@ class Grammar(object):
         # (or after the name that a statement starts with, as in 'x <- 5')
         left_arrow_assign_regex = lazy_compile_regex(r"(?:^|(?<=[;" + openindent + closeindent + r"]))[ \t]*([^\W\d]\w*)([ \t]+<-[ \t]+)(?=\S)", re.U | re.M)
         # '$' with spaces around it before something other than a call's '(' or an index's '[', as in Haskell's 'f $ x'
-        spaced_partial_regex = lazy_compile_regex(r"((?<![\w.])[^\W\d]\w*|[)\]}])([ \t]+\$[ \t]+)([^\W\d]\w*|(?=\d))", re.U)
+        spaced_partial_regex = lazy_compile_regex(r"((?<![\w.])[^\W\d][\w.]*|\.[^\W\d]\w*|[)\]}])([ \t]+\$[ \t]+)([^\W\d]\w*|(?=\d))", re.U)
         # a condition that's just a lambda, as in 'if x => 2:' with the '>=' written backwards
         lambda_condition_regex = lazy_compile_regex(
             r"(?<![\w.])(?:if|elif|while|assert)[ \t]+([^\W\d][\w.]*)([ \t]*=>[ \t]*)(-?\w[\w.]*)[ \t]*(?=[:,)\]}\n]|(?:then|else|and|or)\b|\Z)",

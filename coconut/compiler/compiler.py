@@ -3952,7 +3952,7 @@ class Compiler(Grammar, CompilerSettings):
             if func in all_keywords or arg in all_keywords:
                 continue
             dollar_loc = dollar_match.start(2) + dollar_match.group(2).index("$")
-            func, arg = func if func[0] not in ")]}" else "f", arg or "x"
+            func, arg = func if func[0] not in ")]}." else "f", arg or "x"
             self.strict_err_or_warn(
                 (
                     "found '$' with spaces around it, which is partial application, as in '{func}$', rather than a call (to call '{func}' with"

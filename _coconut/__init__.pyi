@@ -183,12 +183,25 @@ class data_fields_of(data_fields, _t.Generic[_Tco_data_fields]):
     methods give instead of as the tuple of their fields, which is what this is generic in, for data patterns to use.
 
     Only used in code that only type checkers see, so it doesn't exist at runtime."""
+_Tco_pattern_class = _t.TypeVar("_Tco_pattern_class", covariant=True)
+_Tco_pattern_fields = _t.TypeVar("_Tco_pattern_fields", covariant=True)
+class _DataTypeWithPattern(_t.Protocol[_Tco_pattern_class, _Tco_pattern_fields]):
+    """What data types whose fields have narrower types in a pattern than as attributes (which is only Expected, whose result and
+    error can each be None, but not when a pattern matches) look like to type checkers: _coconut_pattern_class is what patterns see
+    the class as, and _coconut_pattern_fields the tuple of what its positional patterns match."""
+    @property
+    def _coconut_pattern_class(self) -> _Tco_pattern_class: ...
+    @property
+    def _coconut_pattern_fields(self) -> _Tco_pattern_fields: ...
+_T_pattern = _t.TypeVar("_T_pattern")
 _T_instance = _t.TypeVar("_T_instance")
 # (it's Any for a class that MyPy only sees as a data_fields_of since it has a base class that MyPy doesn't know anything about)
 _T_fields_tuple = _TypeVar("_T_fields_tuple", default=_t.Any)
 @_t.overload
 def data_fields_tuple(item: data_fields_of[_T_fields_tuple]) -> _T_fields_tuple:
     """What type checkers see a data pattern as getting the fields from, which, for most data types, is the data type itself."""
+@_t.overload
+def data_fields_tuple(item: _DataTypeWithPattern[_t.Any, _T_pattern]) -> _T_pattern: ...
 @_t.overload
 def data_fields_tuple(item: _T_instance) -> _T_instance: ...
 class data_own:
@@ -344,6 +357,8 @@ _P_cls = _ParamSpec("_P_cls")
 #  types as a list of plain tuple types, which Python's class patterns match as themselves)
 @_t.overload
 def match_class(cls: _t.Type[_StarredDataType], cls_again: object) -> _t.Any: ...
+@_t.overload
+def match_class(cls: _t.Type[_DataTypeWithPattern[_T_pattern, _t.Any]], cls_again: object) -> _t.Type[_T_pattern]: ...
 @_t.overload
 def match_class(cls: _T_data, cls_again: _t.Callable[_P_cls, object]) -> _T_data: ...
 @_t.overload
