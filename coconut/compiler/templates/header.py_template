@@ -5424,6 +5424,177 @@ def _coconut_self_match(cls, item):
     if _coconut.isinstance(cls, _coconut_type):
         return _coconut.issubclass(cls, _coconut_self_match_types) and not _coconut.hasattr(cls, "__match_args__")
     return _coconut_type(item) in _coconut_self_match_types
+class _coconut_match_proxy{object}:
+    """Base class of what patterns replace the iterators that they take items from with, which otherwise acts like iterator."""
+    __slots__ = ("iterator", "__weakref__")
+    def __iter__(self):
+        return self
+    @_coconut.property
+    def __class__(self):
+        return self.iterator.__class__
+    def __getattr__(self, name):{COMMENT.such_as_send_for_a_generator_or_name_for_a_file}
+        if name.startswith("__"):
+            raise _coconut.AttributeError(name)
+        return _coconut.getattr(self.iterator, name)
+class _coconut_match_iterator(_coconut_match_proxy):
+    """An iterator that gives items (in reverse order) that the patterns of a match took from iterator, and then the ones from source, which is where to get the rest of them."""
+    __slots__ = ("source", "items")
+    def __init__(self, iterator, source, items):
+        self.iterator = iterator
+        self.source = source
+        self.items = items
+    def __next__(self):
+        return self.items.pop() if self.items else _coconut.next(self.source)
+{py2_next}    def __copy__(self):{COMMENT.which_itertools_tee_uses_if_there_is_one}
+        self.source, = _coconut.itertools.tee(self.source, 1)
+        return _coconut_match_iterator(self.iterator, _coconut.itertools.tee(self.source)[1], _coconut.list(self.items))
+    def __reduce__(self):
+        return (_coconut_match_iterator, (self.iterator, self.source, self.items))
+class _coconut_match_buffer(_coconut.list):
+    """The items that the patterns of a match took from iterator, which is None once the match is over, where source is where to get more of them."""
+    __slots__ = ("iterator", "source")
+    def get_items(self, index, num):
+        """Get the num items from index on, or as many as there are, or, if num is None, all of them."""
+        if num is None:
+            self.extend(self.source)
+            return self[index:]
+        num_more = index + num - _coconut.len(self)
+        if num_more > 0:
+            self.extend(_coconut.itertools.islice(self.source, num_more))
+        return self[index:index + num]
+class _coconut_match_view(_coconut_match_proxy):
+    """What a pattern, or code in one, gets in place of an iterator that others also look at: gives the items in its buffer from index on, and, until the match is over, adds any more that it takes to it. If a name was bound to this, then buffer is None after that, and iterator is what the name got bound to instead."""
+    __slots__ = ("buffer", "index")
+    def __init__(self, buffer, index):
+        self.iterator = buffer.iterator
+        self.buffer = buffer
+        self.index = index
+    def __next__(self):
+        buffer = self.buffer
+        if buffer is None:
+            return _coconut.next(self.iterator)
+        index = self.index
+        if index < _coconut.len(buffer):
+            item = buffer[index]
+        else:
+            item = _coconut.next(buffer.source)
+            if buffer.iterator is None:
+                return item
+            buffer.append(item)
+        self.index = index + 1
+        return item
+{py2_next}    def __copy__(self):
+        buffer = self.buffer
+        if buffer is None:
+            self.iterator, = _coconut.itertools.tee(self.iterator, 1)
+            return _coconut.itertools.tee(self.iterator)[1]
+        if buffer.iterator is not None:
+            return _coconut_match_view(buffer, self.index)
+        buffer.source, = _coconut.itertools.tee(buffer.source, 1)
+        return _coconut_match_iterator(self.iterator, _coconut.itertools.tee(buffer.source)[1], buffer[self.index:][::-1])
+    def __reduce__(self):
+        if self.buffer is None:
+            return (_coconut.iter, (self.iterator,))
+        return (_coconut_match_iterator, (self.iterator, self.buffer.source, self.buffer[self.index:][::-1]))
+class _coconut_match_iterators(_coconut_py_dict):
+    """What lets everything in a match that looks at the same iterator see all of its items: the _coconut_match_buffer of each iterator (as opposed to anything that can be iterated over again) that patterns took items from, by its id."""
+    __slots__ = ()
+    def look(self, iterator):
+        """Get the buffer for the given iterator, and the index in it of the iterator's next item."""
+        cls = _coconut_type(iterator)
+        if cls is _coconut_match_view:
+            buffer = iterator.buffer
+            if buffer is not None and self.get(_coconut.id(buffer.iterator)) is buffer:
+                return buffer, iterator.index
+        iterator_id = _coconut.id(iterator)
+        buffer = self.get(iterator_id)
+        if buffer is None:
+            buffer = self[iterator_id] = _coconut_match_buffer()
+            buffer.iterator = source = iterator
+            while cls is _coconut_match_iterator and not source.items or cls is _coconut_match_view and source.buffer is None:{COMMENT.so_that_this_doesnt_go_through_something_for_each_match_that_the_iterator_has_been_in}
+                source = source.source if cls is _coconut_match_iterator else source.iterator
+                cls = _coconut_type(source)
+            buffer.source = source
+        return buffer, 0
+    def iter(self, iterable):
+        """Get an iterator over iterable."""
+        iterator = _coconut.iter(iterable)
+        if iterator is not iterable:
+            return iterator
+        buffer, index = self.look(iterator)
+        return _coconut_match_view(buffer, index)
+    def head(self, iterator, num):
+        """Get a tuple of the first num items, or as many as there are, from an iterator from iter."""
+        if _coconut_type(iterator) is not _coconut_match_view:
+            return _coconut.tuple(_coconut.itertools.islice(iterator, num))
+        items = iterator.buffer.get_items(iterator.index, num)
+        iterator.index += _coconut.len(items)
+        return _coconut.tuple(items)
+    def take(self, iterable, num=None):
+        """Get the first num items of iterable, or all of them."""
+        iterator = _coconut.iter(iterable)
+        if iterator is not iterable:
+            return iterator if num is None else _coconut.itertools.islice(iterator, num)
+        buffer, index = self.look(iterator)
+        return buffer.get_items(index, num)
+    def tee(self, iterator):
+        """Get something to use in place of an iterator from iter or copy that copy can copy."""
+        return iterator if _coconut_type(iterator) is _coconut_match_view else _coconut.itertools.tee(iterator, 1)[0]
+    def copy(self, iterator):
+        """Get another iterator over what's left of something from tee."""
+        return _coconut_match_view(*self.look(iterator)) if _coconut_type(iterator) is _coconut_match_view else _coconut.itertools.tee(iterator)[1]
+    def give(self, value):
+        """Get what to give a function or guard for value, so that anything that it takes from value, if that's an iterator, is still there for everything else."""
+        if not _coconut.isinstance(value, _coconut.abc.Iterator) or _coconut.iter(value) is not value:
+            return value
+        return _coconut_match_view(*self.look(value))
+    def give_all(self, *values):
+        """Get what to give a guard for each of the given values."""
+        return [self.give(value) for value in values]
+    def finish(self, *values):
+        """End the match, and get what names that got bound to the given values should be bound to after it, which, for each of the iterators, is one that gives everything that it should (the iterator itself if possible) without keeping any more than that."""
+        results = []
+        copied = []
+        for i, value in _coconut.enumerate(values):
+            if i and _coconut.any(value is other for other in values[:i]):
+                results.append([result for other, result in _coconut.zip(values, results) if value is other][0])
+                continue
+            if _coconut_type(value) is _coconut_match_view:
+                buffer, index = value.buffer, value.index
+                if buffer is None or self.get(_coconut.id(buffer.iterator)) is not buffer:{COMMENT.from_a_match_that_this_one_is_inside_of}
+                    results.append(value)
+                    continue
+            else:
+                buffer, index = self.get(_coconut.id(value)), 0
+                if buffer is None:
+                    results.append(value)
+                    continue
+            iterator = buffer.iterator
+            source = buffer.source
+            for other in values[i + 1:]:
+                if other is not value and (other is iterator or _coconut_type(other) is _coconut_match_view and other.buffer is buffer):
+                    buffer.source, = _coconut.itertools.tee(source, 1)
+                    source = _coconut.itertools.tee(buffer.source)[1]
+                    copied.append(iterator)
+                    break
+            items = buffer[index:]
+            if not items:
+                iterator = source
+            else:
+                items.reverse()
+                is_match_iterator = _coconut_type(iterator) is _coconut_match_iterator
+                if is_match_iterator and not _coconut.any(iterator is other for other in copied):{COMMENT.put_the_items_back_where_they_came_from_so_that_it_doesnt_get_deeper_with_each_match}
+                    iterator.items.extend(items)
+                else:
+                    iterator = _coconut_match_iterator(iterator.iterator if is_match_iterator else iterator, source, items)
+            results.append(iterator)
+            if _coconut_type(value) is _coconut_match_view:{COMMENT.for_anything_else_that_still_has_it}
+                value.buffer = None
+                value.iterator = iterator
+        for buffer in self.values():
+            buffer.iterator = None
+        self.clear()
+        return results
 def _coconut_caught(types):
     """A tuple of the exception being handled if an except clause for types would catch it, and otherwise an empty tuple."""
     exc_type, exc = _coconut_sys.exc_info()[:2]
