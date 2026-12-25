@@ -1245,7 +1245,7 @@ class Expected(_t.Tuple[_t.Optional[_Tco], _t.Optional[BaseException]], _t.Gener
     @property
     def _coconut_pattern_class(self) -> _coconut_patterns.Expected[_t.Any]: ...
     @property
-    def _coconut_pattern_fields(self) -> _t.Tuple[_Tco, _t.Optional[BaseException]]: ...
+    def _coconut_pattern_fields(self) -> _coconut_patterns.fields.Expected[_Tco]: ...
     # (with Expected's own type variable, so that Expected[int](...), and subclasses of Expected[int], check the result
     #  they're given; MyPy before 2.5 also wrongly rejects a __new__ of a generic tuple class that returns the class with
     #  a type variable of the __new__'s own)
@@ -1337,6 +1337,10 @@ class _coconut_patterns:
         def error(self) -> BaseException: ...
         @property
         def _coconut_error_or_none(self) -> _t.Optional[BaseException]: ...
+    class fields:
+        """What type checkers see as the tuple of the fields that positional patterns match, also under the same name (which is how
+        Coconut knows that an error about there not being that many fields is about a pattern that never matches)."""
+        class Expected(_t.Tuple[_Tco, _t.Optional[BaseException]], _t.Generic[_Tco]): ...
 
 
 @_t.overload
