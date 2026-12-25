@@ -112,12 +112,22 @@ class LineDiff(object):
             self.identical = True
             return
         self.identical = False
-        matcher = difflib.SequenceMatcher(None, old_lines, new_lines, autojunk=False)
-        for tag, i1, i2, j1, j2 in matcher.get_opcodes():
-            if tag == "equal":
-                for k in range(i2 - i1):
-                    self.old_to_new_map[i1 + k] = j1 + k
-                    self.new_to_old_map[j1 + k] = i1 + k
+        # (what's the same at the start and the end doesn't have to be looked for, which takes a while in a long file)
+        shortest = min(len(old_lines), len(new_lines))
+        first = next((i for i in range(shortest) if old_lines[i] != new_lines[i]), shortest)
+        last = next((i for i in range(shortest - first) if old_lines[-1 - i] != new_lines[-1 - i]), shortest - first)
+        old_end, new_end = len(old_lines) - last, len(new_lines) - last
+        self.add(0, 0, first)
+        matcher = difflib.SequenceMatcher(None, old_lines[first:old_end], new_lines[first:new_end], autojunk=False)
+        for i, j, size in matcher.get_matching_blocks():
+            self.add(first + i, first + j, size)
+        self.add(old_end, new_end, last)
+
+    def add(self, old, new, size):
+        """Note that size lines are the same, starting at the given ones."""
+        for k in range(size):
+            self.old_to_new_map[old + k] = new + k
+            self.new_to_old_map[new + k] = old + k
 
     def old_to_new(self, line):
         if self.identical:

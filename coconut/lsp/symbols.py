@@ -361,8 +361,10 @@ class WorkspaceIndex(object):
             for name, kind, line, col, container in syms:
                 if fuzzy_match(query, name):
                     results.append((name, kind, path, line, col, container))
+        paths = set()
         for root in roots:
             for path in iter_coconut_files(root):
+                paths.add(path)
                 if os.path.normcase(os.path.abspath(path)) in seen_paths:
                     continue
                 seen_paths.add(os.path.normcase(os.path.abspath(path)))
@@ -371,6 +373,8 @@ class WorkspaceIndex(object):
                         results.append((name, kind, path, line, col, None))
                 if len(results) >= limit:
                     return results[:limit]
+        for path in set(self.cache) - paths:
+            del self.cache[path]
         return results[:limit]
 
 

@@ -636,10 +636,37 @@ def _map_line_ref(doc, compiled_lineno):
     return "line " + str(src + 1) if src is not None else "line " + str(compiled_lineno) + " of the compiled code"
 
 
+def fast_checker(tree):
+    """A pyflakes Checker that doesn't go through everything that's defined each time that a name isn't, which it does when there's an
+    import *, as there is in Coconut's header."""
+    import ast
+    from pyflakes import checker
+
+    class FastChecker(checker.Checker):
+        stars_used = False  # whether all of the import *s so far have been marked as used
+
+        def addBinding(self, node, value):
+            if isinstance(value, checker.StarImportation):
+                self.stars_used = False
+            super(FastChecker, self).addBinding(node, value)
+
+        def handleNodeLoad(self, node, *args):
+            is_unknown = (
+                isinstance(node, ast.Name) and node.id != "__class__" and self.scopeStack[0].importStarred
+                and not any(node.id in scope for scope in self.scopeStack)
+            )
+            # (all that's left to do then is to report that it could be from one of the import *s, which isn't shown)
+            if not is_unknown or not self.stars_used:
+                super(FastChecker, self).handleNodeLoad(node, *args)
+                self.stars_used = self.stars_used or is_unknown
+
+    return FastChecker(tree, filename="<coconut>")
+
+
 def lint_compiled(source, compiled):
     """Run pyflakes (if available) over the compiled Python and map its messages back to source."""
     try:
-        from pyflakes import checker
+        import pyflakes.checker  # noqa
     except Exception:
         return []
     import ast
@@ -657,7 +684,7 @@ def lint_compiled(source, compiled):
             tree = ast.parse(checked)
     except SyntaxError:
         return []
-    w = checker.Checker(tree, filename="<coconut>")
+    w = fast_checker(tree)
     doc = CompiledDocument(source, compiled)
     diagnostics = []
     seen = set()
