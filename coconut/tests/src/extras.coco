@@ -197,7 +197,7 @@ def test_setup_none() -> bool:
     assert_raises(-> parse_with_state("def f(x) = return x"), CoconutSyntaxError, err_has="an assignment function returns its last expression without 'return' (leave off the 'return', or, to use 'return', define the function with 'def f(...):', or the case with 'case(...):', instead)")
     assert_raises(-> parse_with_state("def f(x) =\n return x"), CoconutSyntaxError, err_has="an assignment function returns its last expression without 'return'")
     assert_raises(-> parse_with_state("10 20"), CoconutSyntaxError, err_has="expected ',' or an operator between '10' and '20'")
-    assert_raises(-> parse_with_state("xs = [1..10]"), CoconutSyntaxError, err_has="'..' composes functions, so '1..10' isn't a range (for the numbers from 1 to 10, use 'range(1, 11)')")
+    assert_raises(-> parse_with_state("xs = [1..10]"), CoconutSyntaxError, err_has="'..' composes functions, so '1..10' isn't a range (for the numbers from 1 to 10, use 'range(1, 11)', or, to leave out 10, 'range(1, 10)')")
     for step_range, step_hint in (
         ("[1, 3 .. 9]", "for the numbers from 1 to 9 by 2, use 'range(1, 10, 2)'"),
         ("[10, 9 .. 1]", "for the numbers from 10 to 1, use 'range(10, 0, -1)'"),
@@ -574,8 +574,8 @@ duplicate data field 'x' (line 1)
         ("h = f >>> g", "unknown operator '>>>' (to compose functions, use '..>', as in 'f ..> g', or, to shift bits, use '>>')"),
         ("h = f &&& g", "unknown operator '&&&' (to call two functions on the same value, use 'lift(,)(f, g)')"),
         ("x = y <|> z", "unknown operator '<|>' (to use another value when the first is None, use '??', as in 'x ?? y')"),
-        ("x = f <*> y", "unknown operator '<*>' (to use it as a custom operator, declare it first with 'operator <*>')"),
-        ("operator >=>\nx = f >=> g <*> h", "unknown operator '<*>' (to use it as a custom operator, declare it first with 'operator <*>') (line 2)"),
+        ("x = f <*> y", "unknown operator '<*>' (to use it as a custom operator, declare it first with 'operator <*>', or import it with 'from <module> import operator <*>')"),
+        ("operator >=>\nx = f >=> g <*> h", "unknown operator '<*>' (to use it as a custom operator, declare it first with 'operator <*>', or import it with 'from <module> import operator <*>') (line 2)"),
         ("x = 1 <= > 2", "expected an expression between '<=' and '>'"),
         # (an augmented assignment isn't an expression)
         ("x = m >>= f", "'>>=' is an assignment, so it can't go inside an expression (to pass a value on to a function, use '|>', or '|?>' if it can be None)"),
@@ -619,6 +619,8 @@ duplicate data field 'x' (line 1)
         # (Haskell's '$', ranges, and lambdas)
         ("x = f $ g $ y", "'$' is for partial application, as in 'f$(x)' (to call a function with what comes after it, use '<|', as in 'f <| (g <| x)')"),
         ('print $ "a"', "'$' is for partial application, as in 'f$(x)'"),
+        ("x = print $ f(1)", "'$' is for partial application, as in 'f$(x)' (to call a function with what comes after it, use '<|', as in 'f <| (g <| x)')"),
+        ("x = sum $ map$(str) $ xs", "'$' is for partial application, as in 'f$(x)'"),
         ("x = 1 if y => 2 else 3", "'=>' makes a lambda, which can't be a condition here (to check whether something is greater than or equal to something else, use '>=')"),
         ("y = [x for x in xs if x => 2]", "'=>' makes a lambda, which can't be a condition here"),
         ("if len(x) => 2:\n    pass", "'=>' makes a lambda, which can't be a condition here"),
@@ -742,12 +744,12 @@ duplicate data field 'x' (line 1)
         ("x = 1 <|| f", "unknown operator '<||' (did you mean '<|'?)"),
         ("x = 1 |>* f", "unknown operator '|>*' (did you mean '|*>'?)"),
         ("x = 1 !== 2", "unknown operator '!==' (did you mean '!='?)"),
-        ("x = 1 <+> 2", "unknown operator '<+>' (to use it as a custom operator, declare it first with 'operator <+>')"),
-        ("def (x) <+> (y) = x", "unknown operator '<+>' (to use it as a custom operator, declare it first with 'operator <+>')"),
+        ("x = 1 <+> 2", "unknown operator '<+>' (to use it as a custom operator, declare it first with 'operator <+>', or import it with 'from <module> import operator <+>')"),
+        ("def (x) <+> (y) = x", "unknown operator '<+>' (to use it as a custom operator, declare it first with 'operator <+>', or import it with 'from <module> import operator <+>')"),
         ("def (x) <:> (y) = x", "unknown operator '<:>' (which can't be a custom operator, as those can't contain ':', which always separates what's before and after it, as in 'xs[i:j]')"),
-        ("if x <+>: pass", "unknown operator '<+>' (to use it as a custom operator, declare it first with 'operator <+>')"),
-        ("def (x) +++ (y) = x", "unknown operator '+++' (to use it as a custom operator, declare it first with 'operator +++')"),
-        ("def x +/ y = x", "unknown operator '+/' (to use it as a custom operator, declare it first with 'operator +/')"),
+        ("if x <+>: pass", "unknown operator '<+>' (to use it as a custom operator, declare it first with 'operator <+>', or import it with 'from <module> import operator <+>')"),
+        ("def (x) +++ (y) = x", "unknown operator '+++' (to use it as a custom operator, declare it first with 'operator +++', or import it with 'from <module> import operator +++')"),
+        ("def x +/ y = x", "unknown operator '+/' (to use it as a custom operator, declare it first with 'operator +/', or import it with 'from <module> import operator +/')"),
         ("match {\"a\": 1}:\n    case {\"b\": 2, a: x} if x:\n        pass", "a dict pattern's keys can't be plain names like 'a' (use '\"a\"' for the string key, or '==a' for the key that a holds)"),
         ("addpattern f(0) = 1", "expected 'def' after 'addpattern' (as in 'addpattern def f(...) = ...')"),
         ("copyclosure f() = 1", "expected 'def' after 'copyclosure'"),
@@ -2226,6 +2228,50 @@ def test_other_language_errors() -> bool:
         ("match x:\n    case (x: int, y): pass", "patterns can't have type annotations (use 'int(x)' to match an instance of 'int' and call it 'x') (line 2)", ("x: int", "int(x)")),
         ("match x:\n    case Circle(r: float): pass", "patterns can't have type annotations (use 'float(r)' to match an instance of 'float' and call it 'r') (line 2)", ("r: float", "float(r)")),
         ("y = match x:\n    case n: int = 1", "patterns can't have type annotations (use 'int(n)' to match an instance of 'int' and call it 'n') (line 2)", ("n: int", "int(n)")),
+        # types and definitions
+        ("def f(x: int): int[] = [x]", "to give the type of what a function returns, use '->' instead of ':', as in 'def f(...) -> int[] = ...' (line 1)", (": int[]", " -> int[]")),
+        ("def f[T](x: T): T? = x", "to give the type of what a function returns, use '->' instead of ':', as in 'def f(...) -> T? = ...' (line 1)", (": T?", " -> T?")),
+        ("def f(x: (int, str)): dict[str, list[int]][] = x", "to give the type of what a function returns, use '->' instead of ':', as in 'def f(...) -> dict[str, list[int]][] = ...' (line 1)", (": dict[str, list[int]][]", " -> dict[str, list[int]][]")),
+        ("def f(x: int): (int; str) = (x, 1)", "to give the type of what a function returns, use '->' instead of ':', as in 'def f(...) -> (int; str) = ...' (line 1)", (": (int; str)", " -> (int; str)")),
+        ("let mutable x = 1", "use 'x = ...' instead of 'let mutable x = ...' (variables don't need declaring) (line 1)", ("let mutable x", "x")),
+        ("fact 0 = 1\nfact n = n", "functions are defined with 'def' (for one with several cases, use 'case def fact:', followed by an indented block with a line like 'case(0) = ...' for each one) (line 1)", None),
+        ("def f(x)\n    | x > 0 = 1\n    | True = 2", "for a function with guards, use 'case def f:', followed by an indented block with a line like 'case(x if x > 0) = 1' for each one (line 1)", None),
+        ("def f(x):\n    | x > 0 = 1\n    | True = 2", "for a function with guards, use 'case def f:', followed by an indented block with a line like 'case(x if x > 0) = 1' for each one (line 2)", None),
+        ("def f(x) when x > 0 do\n    x", "a guard ('if <cond>') goes inside the parentheses, after the last argument (as in 'def f(x if x > 0)') (line 1)", ("(x) when x > 0 do", "(x if x > 0):")),
+        ("operator >>-\ndef (p: A) >>- [A, B](f: A -> B) = f(p)", "a function defined between its parameters can't have type parameters after its name (define it like any other function instead, as in 'def (<+>)[T](x: T, y: T)' for an operator) (line 2)", None),
+        ("type P = { x: int; y: int }", "for a type with fields, use 'data P(x: <type>, ...)' (line 1)", None),
+        ("class A:\n    def f(self) -> int\n    def g(self) = 1", "expected ':' and then the function's body (which is just '...' for one that only declares its type, as in a Protocol) (line 2)", None),
+        ("def f(x) -> int\n    return x", "expected ':' (line 1)", ("int", "int:")),
+        ("if x do\n    print(x)", "use ':' instead of 'do' after the condition of an 'if' statement (line 1)", (" do", ":")),
+        # patterns
+        ("y = match x:\n    case n @ [1, _] = n", "to give a name to all of what a pattern matches, use 'as' after the pattern instead of '@' before it (as in '[x, *xs] as n') (line 2)", None),
+        ("case def f:\n    case(n @ [1]) = n", "to give a name to all of what a pattern matches, use 'as' after the pattern instead of '@' before it (as in '[x, *xs] as n') (line 2)", None),
+        ("case def f:\n    case(h :: t) = h", "the patterns on both sides of '::' are names, but one of them has to be a sequence pattern in brackets (to match the first item, use '[h] :: t') (line 2)", ("h :: t", "[h] :: t")),
+        ("y = match x:\n    case '0'..='9' = 1", "a pattern can't be a range (use a guard, as in 'case n if \"a\" <= n <= \"z\"') (line 2)", None),
+        # expressions
+        ("for i in 0..=10: pass", "for the numbers from 0 to 10, use 'range(0, 11)' (line 1)", None),
+        ("for i in 0..=n: pass", "for the numbers from 0 to n, use 'range(0, n + 1)' (line 1)", None),
+        ("y = xs[0..=2]", "for a slice, use ':', as in 'xs[0:3]' (line 1)", None),
+        ("for i in 0..10: pass", "'..' composes functions, so '0..10' isn't a range (for the numbers from 0 to 10, use 'range(0, 11)', or, to leave out 10, 'range(0, 10)') (line 1)", None),
+        ("println!(x)", "to print, use 'print(...)' (line 1)", ("println!", "print")),
+        ("y = vec![1, 2]", "a '!' can't come after a value (for a list, use '[...]') (line 1)", None),
+        ("save!(x)", "a '!' can't come after a value (leave off the '!', since there are no macros) (line 1)", None),
+        ("y = x!", "a '!' can't come after a value (line 1)", ("!", "")),
+        ("y = for (x <- xs) yield x", "'for' can't start an expression (use a comprehension, as in '[f(x) for x in xs]') (line 1)", None),
+        ("y = [= for x in xs]", "parsing failed (possible cause: misplaced assignment (maybe should be '==')) (line 1)", None),
+        ("def f(x, :y): pass", "expected a parameter before ':' (line 1)", None),
+        ("match x:\n    case Point@(y): pass", "parsing failed (line 2)", None),
+        ("y = :ok", "there are no atoms like ':ok' (use a string, a member of an 'enum.Enum', or the variants of a 'union') (line 1)", None),
+        ("y = if x then :ok else :error", "there are no atoms like ':ok' (use a string, a member of an 'enum.Enum', or the variants of a 'union') (line 1)", None),
+        ("y = {:ok, 1}", "there are no atoms like ':ok' (use a string, a member of an 'enum.Enum', or the variants of a 'union') (line 1)", None),
+        ("y = %{x: 1}", "a dict doesn't have a '%' before it, and its keys need quotes if they're strings, as in '{\"x\": 1}' (line 1)", None),
+        ("y = %User{x: 1}", "the fields of a data type or class go in parentheses, as in 'User(x=1)' (line 1)", None),
+        ('y = s"hello $x"', "to put values in a string, use an f-string, as in 'f\"hello {name}\"' (line 1)", None),
+        ('y = $"hello {x}"', "to put values in a string, use an f-string, as in 'f\"hello {name}\"' (line 1)", None),
+        ('y = "a" <> x', "use '!=' instead of '<>' (or, to join strings or lists, '+') (line 1)", ("<>", "+")),
+        ("y = x <> z", "use '!=' instead of '<>' (or, to join strings or lists, '+') (line 1)", ("<>", "!=")),
+        ("y = f(x)?", "None-coalescing '?' must have something after it (to pass on the error of a function that returns an 'Expected', as Rust's '?' does, put what comes next in '.and_then(...)') (line 1)", None),
+        ("operator >>=", "cannot redefine existing operator '>>=' (use one that Coconut and Python don't already use, or, to change what a Python operator does for a class, define its method, as in '__add__' for '+') (line 1)", None),
         ("match x:\n    case x > 5: pass", "a pattern can't have a comparison in it (use a guard, as in 'case x if x > 5') (line 2)", None),
         ("match x:\n    case > 5: pass", "a pattern can't have a comparison in it (use a guard, as in 'case n if n > 5') (line 2)", None),
         ("match x:\n    case n == 0: pass", "a pattern can't have a comparison in it (use a guard, as in 'case n if n == 0') (line 2)", None),
@@ -5202,8 +5248,8 @@ found undefined name 'न\u094dx' (use explicit '\\न\u094dx' syntax to bypass)
         # and tail recursion elimination has to be something that's done on the function
         (recursive_func("yield n", "return f(n - 1)"), no_tre + "isn't done on generators (functions with 'yield' in them)", 1, "f"),
         ("recursive yield def f(n):\n    return f(n - 1)\n", no_tre + "isn't done on generators (functions with 'yield' in them)", 1, "f"),
-        ("recursive async def f(n):\n    return f(n - 1)\n", no_tre + "isn't done on async functions", 1, "f"),
-        ("async recursive def f(n):\n    return f(n - 1)\n", no_tre + "isn't done on async functions", 1, "f"),
+        ("recursive async def f(n):\n    return f(n - 1)\n", no_tre + "isn't done on async functions (use a loop instead, as in 'while True:')", 1, "f"),
+        ("async recursive def f(n):\n    return f(n - 1)\n", no_tre + "isn't done on async functions (use a loop instead, as in 'while True:')", 1, "f"),
         ("@memoize()\nrecursive def f(n):\n    return f(n - 1) if n else 0\n", no_tre + "isn't done on decorated functions (decorate a function that calls this one instead)", 1, "@memoize()"),
         ("class A:\n    @staticmethod\n    recursive def f(n):\n        return A.f(n - 1) if n else 0\n", no_tre + "isn't done on static methods and class methods (do the recursion in a function outside of the class, and call that)", 2, "@staticmethod"),
         ("match def f(0) = 0\nrecursive addpattern def f(n) = f(n - 1)\n", no_tre + "isn't done on 'addpattern def' functions (put all of the patterns of 'f' in one 'case def f:' instead)", 2, "f"),
@@ -5216,7 +5262,7 @@ found undefined name 'न\u094dx' (use explicit '\\न\u094dx' syntax to bypass)
         ("class A:\n    case recursive def f:\n        case(_, 0) = 0\n        case(*args) = args[0].f(*args[1:])\n", no_tre + "isn't done on pattern-matching methods whose patterns don't give their first argument a name to call themselves on (give it one, as in 'case(self, ...)')", 2, "f"),
         ("class A:\n    recursive match def f(_, n) = 0\n", no_tre + "isn't done on pattern-matching methods whose patterns don't give their first argument a name to call themselves on (give it one, as in 'def f(self, ...)')", 2, "f"),
         ("class A:\n    recursive case def f:\n        case(self, 0) = 0\n        case(self, n) = 1 + self.f(n - 1)\n", all_of_recursion.replace("return f(", "return self.f(") + not_tail_call, 4, "self.f(n - 1)"),
-        ("class A:\n    async recursive case def f:\n        case(self, 0) = 0\n        case(self, n) = self.f(n - 1)\n", no_tre + "isn't done on async functions", 2, "f"),
+        ("class A:\n    async recursive case def f:\n        case(self, 0) = 0\n        case(self, n) = self.f(n - 1)\n", no_tre + "isn't done on async functions (use a loop instead, as in 'while True:')", 2, "f"),
         ("class A:\n    @staticmethod\n    case recursive def f:\n        case(0) = 0\n        case(n) = A.f(n - 1)\n", no_tre + "isn't done on static methods and class methods (do the recursion in a function outside of the class, and call that)", 2, "@staticmethod"),
         ("class A: pass\nrecursive def A.f(self, n):\n    return self.f(n - 1) if n else 0\n", no_tre + "can't be relied on for functions defined with a dotted name (define 'f' in the body of its class instead)", 2, "A.f"),
     ):
@@ -10135,7 +10181,43 @@ def test_one_warning_per_mistake() -> bool:
         ("z = Math.floor(1.5)", "did you mean 'math.floor', from 'import math'?"),
         ("z = JSON.parse('1')", "did you mean 'json.loads', from 'import json'?"),
         ("z = Math.foo(1)", "found undefined name 'Math' (use explicit"),
+        ("type P = {x: int, y: int}", "for a type with fields, use 'data P(x: <type>, ...)'"),
         ("z = Some(1)", "use just the value itself, or 'None' for no value"),
+        ("z = Ok(1)", "Coconut has no built-in 'Ok', so for a result or an exception, use 'Expected(result)'"),
+        ("x = 1\nmatch x:\n    case Err(e): print(e)", "for a result or an exception, use 'Expected(error=err)'"),
+        ("z = Ok\n", "found undefined name 'Ok' (use explicit"),
+        ("z = foldr((a, b) => a, 0, [1])", "use 'xs |> reversed |> reduce$((acc, x) => ..., ?, init)'"),
+        ("z = [[1]] |> concatMap$(abs)", "use 'xs |> map$(f) |> flatten'"),
+        ("z = [1] |> head", "to get the first item, use 'xs[0]'"),
+        ("z = head\n", "found undefined name 'head' (use explicit"),
+        ("z = 5 `mod` 2", "for the remainder, use 'x % y'"),
+        ("def f(x):\n    panic('x')\n    print(x)", "to raise an error, use 'raise ValueError(...)'"),
+        ("z = [1] |> List.map(abs)", "did you mean 'map'?"),
+        ("z = Enum.foo(1)", "found undefined name 'Enum' (to use the one from 'enum', add 'from enum import Enum')"),
+        # types from other languages, and what's in the standard library
+        ("def f(x: String) = x", "did you mean 'str'?"),
+        ("def f(x) -> i32 = x", "did you mean 'int'?"),
+        ("z: string = 'a'", "did you mean 'str'?"),
+        ("def f(x, y: number = 1) = x", "did you mean 'float'?"),
+        ("print(number)", "found undefined name 'number' (use explicit"),
+        ("z = string.digits", "found undefined name 'string' (use explicit"),
+        ("z = Array(5)", "found undefined name 'Array' (use explicit"),
+        ("def f(x: Option[int]) = x", "put a '?' after its type, as in 'int?'"),
+        ("def f(x) -> Result[int, str] = x", "for a result or an exception, use 'Expected[T]'"),
+        ("class A(Protocol): pass", "to use the one from 'typing', add 'from typing import Protocol'"),
+        ("z = math.pi", "to use the 'math' module, add 'import math'"),
+        ("z = math", "found undefined name 'math' (use explicit"),
+        # patterns and types written as in other languages
+        ("[h | t] = [1, 2]", "the name 'h' in a pattern matches anything, so the alternatives after the '|' that comes after it are never used (to match the first item and the rest, use '[h] + t')"),
+        ("x = 1\nmatch x:\n    case (y | 1, _): print(y)", "are never used"),
+        ("data Empty()\ndata Node(v, *ws)\nx = Empty()\nmatch x:\n    case Empty: print(1)\n    case _: print(2)", "(to match an instance of 'Empty', use 'Empty()')"),
+        ("data Empty()\ndata Node(v, *ws)\nx = Empty()\nmatch x:\n    case Empty(): print(1)\n    case Node: print(2)", "(to match an instance of 'Node', use 'Node(v, *ws)')"),
+        ("data Empty()\ncase def f:\n    case(_, Empty) = 1\n    case(1, x) = x", "(to match an instance of 'Empty', use 'Empty()')"),
+        ("def f[A](xs: list[A]): list[A] = xs", "to give the type of what a function returns, use '->' instead of ':', as in 'def f(...) -> list[A] = ...'"),
+        ("def f(x: (int, str)): dict[str, list[int]] = x", "as in 'def f(...) -> dict[str, list[int]] = ...'"),
+        ("x = 1\nz = [x * 2 | x <- [1, 2]]", "to loop over a list, use 'for x in [...]'"),
+        ("x = f = abs\nz = x |?> f ?? 1", "for a default for the result of the whole pipe, wrap the pipe instead, as in '(x |?> f) ?? default'"),
+        ("xs = f = [str]\nz = \"\".join $ xs", "(to call 'f' with what comes after it, use '<|', as in 'f <| xs', or, for a partial, use 'f$(xs)')"),
         ("z = Some\nprint(Nothing)", "found undefined name 'Some' (use explicit", "did you mean 'None'?"),
         ("data Shape:\n    '''doc'''\n    data Circle(r)\n\n    data Square(s)\n    data Empty", "use 'union Shape:' instead"),
         ("data Shape:\n    match data Circle(int(r)):  # c\n        def f(self) = 1\n    @dec\n    data Square(s)\n", "found undefined name 'dec'"),
@@ -10164,6 +10246,15 @@ def test_one_warning_per_mistake() -> bool:
                         except CoconutStyleError as err:
                             fixed_collected.append(err)
                     assert (warning.bare_message, warning.location) not in [(warn.bare_message, warn.location) for warn in fixed_collected], (code, warning.suggestion)
+    # (which below Python 3.12, a type parameter can't be reassigned in the first place)
+    returns_type_param = "def f[A](xs: list[A]): A = xs[0]\n"
+    returns_type_param_msg = "to give the type of what a function returns, use '->' instead of ':', as in 'def f(x) -> A = ...'"
+    setup(target="312")
+    with collect_warnings() as collected:
+        parse(returns_type_param, "file")
+    assert len(collected) == 1 and returns_type_param_msg in collected[0].bare_message, collected
+    setup(target="311")
+    assert_raises(-> parse(returns_type_param, "file"), CoconutTargetError, err_has="found Python 3.12 reassignment of type parameter 'A'; " + returns_type_param_msg)
     # but not code that does what it looks like
     for strict in (False, True):
         setup(target="sys", strict=strict)
@@ -10192,6 +10283,11 @@ def test_one_warning_per_mistake() -> bool:
             "def f(a, b) = (a, b => a + b)",
             "a = 1\nz = [a, b => a + b]",
             "z = [1] |> map$(. * 2) |> map$((.*2)) |> max$(+1)",
+            "x = 1\nmatch x:\n    case [1, y] | y: print(y)",
+            "data Empty()\nx = Empty()\nmatch x:\n    case Empty() if x == Empty(): print(Empty)",
+            "caches = [{}]\ndef f(k, v): caches[0] = {k: v}",
+            "class A:\n    def f(self): self.x = list[int]",
+            "xs = [1, 2]\nz = 0 < -xs[0]",
             "x = y = 1\nz = x is (y)",
         ):
             with collect_warnings() as collected:
@@ -11850,6 +11946,15 @@ def test_typecheck_messages() -> bool:
     def not_an_iterator(item, coconut_item=None) = (
         f' (it\'s iterable, but it isn\'t an iterator, so write "{coconut_item ?? item}$[]" instead of "Iterator[{item}]", or use iter(...) to get an iterator)'
     )
+    not_a_sequence = ' (this is only iterable, not a sequence, so put it in a list first, as in "... |> list")'
+    def no_mutator(item, item_atom=None) = (
+        f' (a "{item_atom ?? item}[]" can be any kind of sequence, including ones that can\'t change, so use "list[{item}]" for a list)'
+    )
+    empty_tuple = ' (if you meant the type of an empty tuple, write "(;)" instead of "()")'
+    not_chainable = ' (if this is from "::", both sides of it have to be iterable, so to add one item to an iterable, put the item in brackets, as in "[x] :: xs")'
+    def tuple_arg(params) = (
+        f' (this gets called with one tuple, so to take it apart, use another pair of parentheses, as in "def (({params})) => ...")'
+    )
     tuple_method = " (data types are tuples, so to override one of tuple's methods, leave out the types that don't match its)"
     tuple_iter = ' (data types are tuples, so to override tuple\'s __iter__, write the type that it returns as "Iterator[...]", or leave it out)'
     # type checkers' messages are put in terms of the Coconut code rather than Coconut's internals
@@ -12097,6 +12202,64 @@ def test_typecheck_messages() -> bool:
             'Method "__lt__" overrides class "tuple" in an incompatible manner' + tuple_method + '\n  Parameter 2 type mismatch: base parameter is type "tuple[int, ...]", override parameter is type "Version"',
         ),
         ('Argument 1 of "f" is incompatible with supertype "Base"; supertype defines the argument type as "int"', 'Argument 1 of "f" is incompatible with supertype "Base"; supertype defines the argument type as "int"'),
+        # (MyPy's message about adding a Sequence to a list isn't about the operator)
+        (
+            'No overload variant of "__add__" of "list" matches argument type "Sequence[int]"  [operator]',
+            'No overload variant of "__add__" of "list" matches argument type "Sequence[int]"' + no_sequence_op("int") + "  [operator]",
+        ),
+        # lazy things given to what needs a sequence
+        (
+            'Argument of type "map[int]" cannot be assigned to parameter "xs" of type "Sequence[int]" in function "total"\n  "map[int]" is not assignable to "Sequence[int]"',
+            'Argument of type "map[int]" cannot be assigned to parameter "xs" of type "Sequence[int]" in function "total"' + not_a_sequence + '\n  "map[int]" is not assignable to "Sequence[int]"',
+        ),
+        ('Type "Generator[int, None, None]" is not assignable to return type "list[int]"', 'Type "Generator[int, None, None]" is not assignable to return type "list[int]"' + not_a_sequence),
+        ('Argument 1 to "total" has incompatible type "filter[int]";\nexpected "Sequence[int]"  [arg-type]', 'Argument 1 to "total" has incompatible type "filter[int]";\nexpected "Sequence[int]"' + not_a_sequence + "  [arg-type]"),
+        ('Incompatible return value type (got "map[int]", expected "Sequence[int]")  [return-value]', 'Incompatible return value type (got "map[int]", expected "Sequence[int]")' + not_a_sequence + "  [return-value]"),
+        (
+            'Incompatible types in assignment (expression has type "map[int]", variable has type "list[int]")  [assignment]',
+            'Incompatible types in assignment (expression has type "map[int]", variable has type "list[int]")' + not_a_sequence + "  [assignment]",
+        ),
+        ('Type "tuple[int]" is not assignable to return type "list[int]"', 'Type "tuple[int]" is not assignable to return type "list[int]"'),
+        # methods that a Sequence doesn't have, and those of other languages
+        ('Cannot access attribute "append" for class "Sequence[int]"\n  Attribute "append" is unknown', 'Cannot access attribute "append" for class "Sequence[int]"' + no_mutator("int") + '\n  Attribute "append" is unknown'),
+        ('"Sequence[int | str]" has no attribute "sort"  [attr-defined]', '"Sequence[int | str]" has no attribute "sort"' + no_mutator("int | str", "(int | str)") + "  [attr-defined]"),
+        ('Cannot access attribute "map" for class "list[int]"', 'Cannot access attribute "map" for class "list[int]" (use "xs |> map$(f)" instead)'),
+        ('"list[int]" has no attribute "push"; maybe "pop"?  [attr-defined]', '"list[int]" has no attribute "push"; maybe "pop"? (use "xs.append(x)" instead)  [attr-defined]'),
+        ('"map[int]" has no attribute "filter"  [attr-defined]', '"map[int]" has no attribute "filter" (use "xs |> filter$(f)" instead)  [attr-defined]'),
+        ('Cannot access attribute "length" for class "str"', 'Cannot access attribute "length" for class "str" (use "len(s)" instead)'),
+        ('Cannot access attribute "flatMap" for class "Expected[int]"', 'Cannot access attribute "flatMap" for class "Expected[int]" (use "exp.and_then(f)" instead)'),
+        ('"map" is not a known attribute of "None"', '"map" is not a known attribute of "None" (use "x |?> f" instead)'),
+        ('Item "None" of "int | None" has no attribute "unwrap_or"  [union-attr]', 'Item "None" of "int | None" has no attribute "unwrap_or" (use "x ?? default" instead)  [union-attr]'),
+        ('Cannot access attribute "map" for class "Box[int]"', 'Cannot access attribute "map" for class "Box[int]"'),
+        ('Cannot access attribute "map" for class "type[list[int]]"', 'Cannot access attribute "map" for class "type[list[int]]"'),
+        ('"name" is not a known attribute of "None"', '"name" is not a known attribute of "None"'),
+        # () as a type
+        ('Too few type arguments provided for "list"; expected 1 but received 0', 'Too few type arguments provided for "list"; expected 1 but received 0' + empty_tuple),
+        ('Expected class but received "tuple[()]"', 'Expected class but received "tuple[()]"' + empty_tuple),
+        ('"list" expects 1 type argument, but none given  [type-arg]', '"list" expects 1 type argument, but none given' + empty_tuple + "  [type-arg]"),
+        ('Too few type arguments provided for "Pair"; expected 2 but received 1', 'Too few type arguments provided for "Pair"; expected 2 but received 1'),
+        # what's on either side of a '::'
+        (
+            'Argument of type "reiterable[int | list[int]]" cannot be assigned to parameter "iterable" of type "Iterable[Iterable[_T]]" in function "flatten"\n  "reiterable[int | list[int]]" is not assignable to "Iterable[Iterable[_T]]"',
+            'Argument of type "reiterable[int | list[int]]" cannot be assigned to parameter "iterable" of type "Iterable[Iterable[_T]]" in function "flatten"' + not_chainable + '\n  "reiterable[int | list[int]]" is not assignable to "Iterable[Iterable[_T]]"',
+        ),
+        ('Generator has incompatible item type "int | list[int]";\nexpected "Iterable[Any]"  [misc]', 'Generator has incompatible item type "int | list[int]";\nexpected "Iterable[Any]"' + not_chainable + "  [misc]"),
+        # functions of several arguments that get called with one tuple
+        (
+            'Argument of type "(i: Tuple[int, str], x: Unknown) -> str" cannot be assigned to parameter "function" of type "(_T1@__new__) -> _T@map" in function "__new__"'
+            + '\n  Type "(i: Tuple[int, str], x: Unknown) -> str" is not assignable to type "(Tuple[int, str]) -> str"\n    Extra parameter "x"',
+            'Argument of type "(i: Tuple[int, str], x: Unknown) -> str" cannot be assigned to parameter "function" of type "(_T1@__new__) -> _T@map" in function "__new__"' + tuple_arg("i, x")
+            + '\n  Type "(i: Tuple[int, str], x: Unknown) -> str" is not assignable to type "(Tuple[int, str]) -> str"\n    Extra parameter "x"',
+        ),
+        (
+            'Argument 1 to "map" has incompatible type "Callable[[Any, Any], str]";\nexpected "Callable[[tuple[int,\nstr]], str]"  [arg-type]',
+            'Argument 1 to "map" has incompatible type "Callable[[Any, Any], str]";\nexpected "Callable[[tuple[int,\nstr]], str]"' + tuple_arg("a, b") + "  [arg-type]",
+        ),
+        # (only if there are as many of them as there are things in the tuple)
+        (
+            'Argument 1 to "map" has incompatible type "Callable[[Any, Any, Any], str]"; expected "Callable[[tuple[int, str]], str]"  [arg-type]',
+            'Argument 1 to "map" has incompatible type "Callable[[Any, Any, Any], str]"; expected "Callable[[tuple[int, str]], str]"  [arg-type]',
+        ),
         # (anything else is left alone)
         ('Too many positional patterns for class "Point"; expected 2 but received 3', 'Too many positional patterns for class "Point"; expected 2 but received 3'),
         ('Cannot access attribute "x" for class "int"', 'Cannot access attribute "x" for class "int"'),

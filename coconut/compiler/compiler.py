@@ -114,10 +114,17 @@ from coconut.constants import (
     lazy_get_func,
     anon_namedtuple_typevar_prefix,
     reserved_vars,
+    often_unimported_modules,
+    often_unimported_names,
+    other_language_annotations,
     other_language_constants,
+    other_language_function_advice,
     other_language_functions,
+    other_language_generic_types,
     other_language_module_functions,
     other_language_optional_types,
+    other_language_results,
+    other_language_types,
     deprecated_builtin_replacements,
     deprecated_builtin_aliases,
     coconut_type_syntax_forms,
@@ -292,6 +299,8 @@ from coconut.compiler.parse_errors import (
     placeholder_lambda_arg,
     piped_placeholder,
     misread_names_message,
+    is_annotation,
+    foreign_return_type_message,
     misread_type_message,
     def_without_return,
     other_language_prints,
@@ -3952,7 +3961,7 @@ class Compiler(Grammar, CompilerSettings):
             if func in all_keywords or arg in all_keywords:
                 continue
             dollar_loc = dollar_match.start(2) + dollar_match.group(2).index("$")
-            func, arg = func if func[0] not in ")]}" else "f", arg or "x"
+            func, arg = func if func[0] not in ")]}." else "f", arg or "x"
             self.strict_err_or_warn(
                 (
                     "found '$' with spaces around it, which is partial application, as in '{func}$', rather than a call (to call '{func}' with"
@@ -3977,6 +3986,16 @@ class Compiler(Grammar, CompilerSettings):
                 endpoint=condition_match.end(3),
                 suggestion=(param + arrow + body, param + arrow.replace("=>", ">=") + body),
             )
+        for def_match in self.def_with_colon_generic_regex.finditer(original) if "def" in original else ():
+            func, type_name = def_match.groups()
+            self.strict_err_or_warn(
+                "this function's body just assigns to '" + type_name + "' (to give the type of what a function returns, use '->' instead of ':', as in 'def "
+                + func + "(...) -> " + type_name + " = ...')",
+                original,
+                def_match.start(2),
+                noqa_able=True,
+                endpoint=def_match.end(2),
+            )
         assigned_locs = set()
         for left_arrow_match in self.left_arrow_assign_regex.finditer(original) if "<-" in original else ():
             name = left_arrow_match.group(1)
@@ -3998,9 +4017,9 @@ class Compiler(Grammar, CompilerSettings):
             arrow_loc = left_arrow_match.start(2) + left_arrow_match.group(2).index("<-")
             self.strict_err_or_warn(
                 (
-                    "found '<-', which is '<' followed by unary '-', as in '{first} < -{second}' (to loop over '{second}',"
+                    "found '<-', which is '<' followed by unary '-', as in '{first} < -{second}' (to loop over {looped},"
                     + " use 'for {first} in {second}', as in '[f({first}) for {first} in {second}]')"
-                ).format(first=first, second=second),
+                ).format(first=first, second=second or "[...]", looped="'" + second + "'" if second else "a list"),
                 original,
                 arrow_loc,
                 noqa_able=True,
@@ -4884,7 +4903,10 @@ class Compiler(Grammar, CompilerSettings):
         if op.isdigit():
             raise operator_err("cannot redefine number " + repr(op))
         if self.existing_operator_regex.match(op):
-            raise operator_err("cannot redefine existing operator " + repr(op))
+            raise operator_err(
+                "cannot redefine existing operator " + repr(op) + " (use one that Coconut and Python don't already use, or, to change what a Python"
+                + " operator does for a class, define its method, as in '__add__' for '+')"
+            )
         # (strings and code passthroughs have already been replaced with references to them)
         ref_match = self.hidden_code_regex.search(op)
         if ref_match:
@@ -6931,7 +6953,7 @@ else:
         # handle async functions
         if is_async:
             if is_recursive:
-                raise self.recursive_err(original, loc, no_tre_because or "isn't done on async functions", no_tre_ln)
+                raise self.recursive_err(original, loc, no_tre_because or "isn't done on async functions (use a loop instead, as in 'while True:')", no_tre_ln)
             force_gen = False
             if not self.target:
                 raise self.make_err(
@@ -8482,8 +8504,10 @@ if TYPE_CHECKING:
         None), suggesting parentheses around it."""
         _, stop = parse_where(StartOfStrGrammar(self.none_coalesce_expr), original[loc:])
         self.strict_err_or_warn(
-            "unparenthesized None-coalescing operator '??' next to '{op}' will group differently in Coconut v4, which, like Python 3.16, gives '??' a lower precedence than 'or' (wrap the '??' expression in parentheses to keep its current meaning, which 'coconut --format' does for you)".format(
+            "unparenthesized None-coalescing operator '??' next to '{op}' will group differently in Coconut v4, which, like Python 3.16, gives '??' a lower precedence than 'or' (wrap the '??' expression in parentheses to keep its current meaning, which 'coconut --format' does for you{for_pipe})".format(
                 op=op or "an operator",
+                # (which is what's usually meant, but not what it currently means)
+                for_pipe="; for a default for the result of the whole pipe, wrap the pipe instead, as in '(x " + op + " f) ?? default'" if op in ("|>", "|?>", "|*>", "|?*>", "|**>", "|?**>") else "",
             ),
             original,
             loc,
@@ -8863,7 +8887,7 @@ if TYPE_CHECKING:
             if re.search(r"[\w)\]]\[\s*\Z", original[:loc], re.U):
                 instead = "for a slice, use ':', as in 'xs[" + start + ":" + stop + "]'"
             else:
-                instead = "for the numbers from {first} to {stop}{by}, use 'range({first}, {end}{step})'".format(
+                instead = "for the numbers from {first} to {stop}{by}, use 'range({first}, {end}{step})', or, to leave out {stop}, 'range({first}, {stop}{step})'".format(
                     first=first,
                     stop=stop,
                     by=" by " + str(step) if abs(step) != 1 else "",
@@ -9798,6 +9822,16 @@ if TYPE_CHECKING:
                                 loc,
                                 span_regex=r"\?[ \t]*:",
                                 suggestion=(elvis_match.group(1), "??"),
+                            )
+                        # (a return type after a ':', as in 'def f(x): int? = x', and Rust's 'f(x)?')
+                        return_type_message = foreign_return_type_message(original, loc)
+                        if return_type_message is not None:
+                            raise CoconutDeferredSyntaxError(return_type_message[0], loc, suggestion=return_type_message[2])
+                        if i > 0 and isinstance(tokens[i - 1], str) and tokens[i - 1].startswith("("):
+                            raise CoconutDeferredSyntaxError(
+                                "None-coalescing '?' must have something after it (to pass on the error of a function that returns an 'Expected', as Rust's '?' does,"
+                                " put what comes next in '.and_then(...)')",
+                                loc,
                             )
                         raise CoconutDeferredSyntaxError(
                             "None-coalescing '?' must have something after it (or, if it's in a type outside of a type annotation, 'type' before that type, as in 'type int?')",
@@ -17616,7 +17650,7 @@ if not TYPE_CHECKING:
                 if pattern_endpoints is not None:
                     pattern_endpoint = pattern_endpoints[i]
                 # (that one gets a warning about the name, as in 'case int:')
-                if misread_type_message(original, pattern_loc, original[pattern_loc:pattern_endpoint].strip()) is not None:
+                if misread_type_message(original, pattern_loc, original[pattern_loc:pattern_endpoint].strip(), self.data_type_fields) is not None:
                     break
                 self.strict_err_or_warn(
                     "irrefutable pattern makes the remaining {what} unreachable (Python makes this a syntax error)".format(
@@ -21162,12 +21196,17 @@ else:
                                 )
                             # type parameters are renamed when they're compiled to type variables (which is the only time
                             #  that they're in typevar_info), so they can't be reassigned (e.g. by a comprehension) then
+                            # (as in 'def f[T](x: T): T = x')
+                            misread_type = misread_type_message(original, loc, name)
                             return local_raise_or_wrap_error(
                                 CoconutTargetError,
                                 (
                                     "found reassignment of type parameter '{name}' along with Python 3.13 type parameter defaults" if self.backport_type_params
                                     else "found Python 3.12 reassignment of type parameter '{name}'"
-                                ).format(name=name),
+                                ).format(name=name) + (
+                                    "; to give the type of what a function returns, use '->' instead of ':', as in 'def f(x) -> " + name + " = ...'"
+                                    if misread_type is not None and misread_type[2][0] == "return type" else ""
+                                ),
                                 original,
                                 loc,
                                 target="313" if self.backport_type_params else "312",
@@ -21457,7 +21496,7 @@ else:
             and not self.in_del_target(original, loc)
         ):
             # (importing TYPE_CHECKING from typing, or setting it to False, as is usual in Python, is fine)
-            misread_type = misread_type_message(original, loc, name)
+            misread_type = misread_type_message(original, loc, name, self.data_type_fields)
             shadows_builtin = False
             if misread_type is not None and misread_type[2] in self.explained_mistakes:
                 pass
@@ -22306,6 +22345,22 @@ else:
         # what other languages wrap optional values in, as in 'Some(x)'
         if name in other_language_optional_types and suggestion is None and re.match(name + r"[ \t]*\(", original[loc:]):
             message = "found undefined name '{name}' (Coconut doesn't wrap optional values in anything, so use just the value itself, or 'None' for no value)".format(name=name)
+        # and what they wrap the results of functions that can fail in, as in 'Ok(x)'
+        if name in other_language_results and suggestion is None and re.match(name + r"[ \t]*\(", original[loc:]):
+            message = (
+                "found undefined name '{name}' (Coconut has no built-in '{name}', so for a result or an exception, use '{instead}', or, for other"
+                + " kinds of errors, define a 'union' of your own)"
+            ).format(name=name, instead=other_language_results[name])
+        # types from other languages, as in 'x: i32' or 'x: Option[int]'
+        if name in other_language_generic_types and suggestion is None and original.startswith(name + "[", loc):
+            message = "found undefined name '{name}' ({advice})".format(name=name, advice=other_language_generic_types[name])
+        if suggestion is None and original.startswith(name, loc) and not re.match(r"[ \t]*[.(]", original[loc + len(name):]) and (
+            name in other_language_types
+            or name in other_language_annotations and is_annotation(original, loc)
+        ):
+            typ = other_language_types.get(name) or other_language_annotations[name]
+            message = "found undefined name '{name}' (did you mean '{typ}'?)".format(name=name, typ=typ)
+            suggestion = (name, typ)
         # 'end' on its own line, as in Ruby or Lua, which ends a block
         if name == "end" and suggestion is None and re.match(r"[ \t" + openindent + closeindent + r"]*end[ \t]*(?:#\d+" + unwrapper + r")?(?:\n|\Z)", original[original.rfind("\n", 0, loc) + 1:]):
             message = "found undefined name 'end' (blocks end where their indentation does, so they don't need an 'end')"
@@ -22318,16 +22373,19 @@ else:
                 return
             message = "found undefined name '{name}' ({message})".format(name=name, message=misread_message)
         # functions from other languages, as in 'typeof(x)' or 'xs |> length'
-        if suggestion is None and misread is None and name in other_language_functions and original.startswith(name, loc) and not self.may_get_defined_later(scope, expr_setnames_context) and (
+        if suggestion is None and misread is None and (name in other_language_functions or name in other_language_function_advice) and original.startswith(name, loc) and not self.may_get_defined_later(scope, expr_setnames_context) and (
             re.match(r"[ \t]*[$(]|[ \t]+(?!(?:in|is|if|and|or|not|else|for|then|as)\b)\w|[ \t]*`", original[loc + len(name):], re.U)
             or re.search(r"(?:>|\.\.|`)[ \t]*\Z", original[:loc])
         ):
-            func = other_language_functions[name]
+            func = other_language_functions.get(name)
             # (as in JavaScript's 'x instanceof C')
             if name == "instanceof" and re.search(r"[\w)\]}][ \t]+\Z", original[:loc], re.U) and not original.startswith("(", loc + len(name)):
                 func = "`" + func + "`"
-            message = "found undefined name '{name}' (did you mean '{func}'?)".format(name=name, func=func)
-            suggestion = (name, func)
+            if func is None:
+                message = "found undefined name '{name}' ({advice})".format(name=name, advice=other_language_function_advice[name])
+            else:
+                message = "found undefined name '{name}' (did you mean '{func}'?)".format(name=name, func=func)
+                suggestion = (name, func)
         # deprecated built-ins, as in 'of' (for 'call'), which aren't defined with --strict
         if suggestion is None and misread is None and name in deprecated_builtin_replacements:
             message = "found deprecated Coconut built-in '{name}'{disabled} (use '{replacement}' instead)".format(
@@ -22341,6 +22399,15 @@ else:
         if suggestion is None and name in other_language_constants:
             message = "found undefined name '{name}' (did you mean '{constant}'?)".format(name=name, constant=other_language_constants[name])
             suggestion = (name, other_language_constants[name])
+        # names from the standard library that haven't been imported, as in 'math.pi' or 'class A(Protocol)'
+        if message == generic_message and not self.may_get_defined_later(scope, expr_setnames_context):
+            if name in often_unimported_names:
+                message = "found undefined name '{name}' (to use the one from '{module}', add 'from {module} import {name}')".format(
+                    name=name,
+                    module=often_unimported_names[name],
+                )
+            elif name in often_unimported_modules and original.startswith(name + ".", loc):
+                message = "found undefined name '{name}' (to use the '{name}' module, add 'import {name}')".format(name=name)
         # Python 2's 'except E, e:'
         except_match = self.except_comma_match(original, loc, name) if suggestion is None else None
         if except_match:

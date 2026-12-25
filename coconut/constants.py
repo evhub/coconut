@@ -726,10 +726,130 @@ other_language_functions = {
     "putStrLn": "print",
     "printf": "print",
     "printfn": "print",
+    "groupBy": "collectby",
+    "group_by": "collectby",
+    "chunksOf": "groupsof",
+    "chunk_every": "groupsof",
+}
+
+# functions from other languages that can't be replaced with just another name, when they're used as functions, and what to do instead
+other_language_function_advice = {
+    "foldr": "to fold from the right, use 'xs |> reversed |> reduce$((acc, x) => ..., ?, init)'",
+    "fold": "to fold from the left, use 'xs |> reduce$((acc, x) => ..., ?, init)'",
+    "fold_left": "to fold from the left, use 'xs |> reduce$((acc, x) => ..., ?, init)'",
+    "concatMap": "use 'xs |> map$(f) |> flatten'",
+    "flatMap": "use 'xs |> map$(f) |> flatten'",
+    "flat_map": "use 'xs |> map$(f) |> flatten'",
+    "head": "to get the first item, use 'xs[0]', or 'xs$[0]' for any iterable, or 'match [x] + rest in xs:' for both the first item and the rest",
+    "tail": "to get everything after the first item, use 'xs[1:]', or 'xs$[1:]' for any iterable, or 'match [x] + rest in xs:' for both the first item and the rest",
+    "fst": "to get the first item of a pair, use 'pair[0]', or '.[0]' as a function",
+    "snd": "to get the second item of a pair, use 'pair[1]', or '.[1]' as a function",
+    "tap": "to call a function on a value for its side effects and keep the value, use 'x |> ident$(side_effect=f)'",
+    "replicate": "to repeat an item, use '[x] * n'",
+    "mapM_": "to call a function for each item for its side effects, use 'for x in xs: f(x)'",
+    "forM_": "to do something for each item for its side effects, use 'for x in xs:'",
+    "sprintf": "to put values in a string, use an f-string, as in 'f\"{x}\"'",
+    "failwith": "to raise an error, use 'raise ValueError(...)'",
+    "failwithf": "to raise an error, use 'raise ValueError(...)'",
+    "panic": "to raise an error, use 'raise ValueError(...)'",
+    "mod": "for the remainder, use 'x % y'",
+    "div": "for integer division, use 'x // y'",
+}
+
+# what other languages call the results of functions that can fail, when they're used like classes, and what to do instead
+other_language_results = {
+    "Ok": "Expected(result)",
+    "Err": "Expected(error=err)",
+    "Right": "Expected(result)",
+    "Left": "Expected(error=err)",
+}
+
+# types from other languages, and the types to use instead
+other_language_types = dict(
+    ((name, "int") for name in ("i8", "i16", "i32", "i64", "i128", "u8", "u16", "u32", "u64", "u128", "usize", "isize", "Int", "Integer")),
+    f32="float",
+    f64="float",
+    Double="float",
+    String="str",
+    Bool="bool",
+    Boolean="bool",
+    Vec="list",
+    Array="list",
+    HashMap="dict",
+    HashSet="set",
+)
+# (these are also likely names for something else, so they're only taken to be types in type annotations)
+other_language_annotations = {
+    "number": "float",
+    "string": "str",
+    "boolean": "bool",
+    "double": "float",
+    "void": "None",
+    "unit": "None",
+}
+other_language_generic_types = {
+    "Option": "for the type of a value that can be None, put a '?' after its type, as in 'int?'",
+    "Maybe": "for the type of a value that can be None, put a '?' after its type, as in 'int?'",
+    "Result": "for a result or an exception, use 'Expected[T]', or, for other kinds of errors, define a 'union' of your own",
+    "Either": "for a result or an exception, use 'Expected[T]', or, for other kinds of errors, define a 'union' of your own",
+}
+
+# what's often used from the standard library without remembering to import it, and where it's from
+often_unimported_names = dict(
+    ((name, "typing") for name in (
+        "Any", "Callable", "ClassVar", "Final", "Generic", "Iterable", "Iterator", "List", "Dict", "Literal", "Mapping", "NamedTuple", "Optional",
+        "Protocol", "Self", "Sequence", "TypedDict", "TypeVar", "Union",
+    )),
+    dataclass="dataclasses",
+    Enum="enum",
+    ABC="abc",
+    abstractmethod="abc",
+    Path="pathlib",
+    defaultdict="collections",
+    deque="collections",
+)
+# (as in 'math.pi')
+often_unimported_modules = ("asyncio", "functools", "itertools", "json", "math", "operator", "os", "random", "re", "sys", "time")
+
+# (in the modules that functional languages have for lists and other collections)
+other_language_collection_functions = {
+    "map": "map",
+    "filter": "filter",
+    "fold": "reduce",
+    "foldl": "reduce",
+    "fold_left": "reduce",
+    "reduce": "reduce",
+    "scan": "scan",
+    "length": "len",
+    "sum": "sum",
+    "max": "max",
+    "min": "min",
+    "sort": "sorted",
+    "sorted": "sorted",
+    "rev": "reversed",
+    "reverse": "reversed",
+    "zip": "zip",
+    "concat": "flatten",
+    "group_by": "collectby",
+    "groupBy": "collectby",
+    "chunk_every": "groupsof",
+    "chunkBySize": "groupsof",
+    "windowed": "windowsof",
+    "to_list": "list",
+    "toList": "list",
+    "ofSeq": "list",
 }
 
 # functions (and constants) that other languages have in modules that are always available, and what to use instead
 other_language_module_functions = {
+    "List": other_language_collection_functions,
+    "Seq": other_language_collection_functions,
+    "Array": other_language_collection_functions,
+    "Enum": other_language_collection_functions,
+    "Stream": other_language_collection_functions,
+    "IO": {
+        "puts": "print",
+    },
     "Math": dict(
         ((name, "math." + name) for name in (
             "floor", "ceil", "trunc", "sqrt", "pow", "exp", "log", "log2", "log10", "hypot", "sin", "cos", "tan", "asin", "acos", "atan", "atan2",

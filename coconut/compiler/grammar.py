@@ -4295,12 +4295,19 @@ class Grammar(object):
         unary_section_arg_regex = lazy_compile_regex(
             r"(?<![\w.])(?:map|filter|fmap|starmap|takewhile|dropwhile|thread_map|process_map)[ \t]*\$?[ \t]*\([ \t]*([+*][ \t]*\d[\w.]*)[ \t]*(?=[,)])",
         )
-        # '<-' with spaces around it between two names, as in Haskell's '[x * 2 | x <- xs]'
-        left_arrow_regex = lazy_compile_regex(r"((?<![\w.])[^\W\d]\w*)([ \t]+<-[ \t]+)([^\W\d]\w*)", re.U)
+        # '<-' with spaces around it between two names, as in Haskell's '[x * 2 | x <- xs]', or before a list, which can't be negated
+        left_arrow_regex = lazy_compile_regex(r"((?<![\w.])[^\W\d]\w*)([ \t]+<-[ \t]+)([^\W\d]\w*|(?=\[))", re.U)
         # (or after the name that a statement starts with, as in 'x <- 5')
         left_arrow_assign_regex = lazy_compile_regex(r"(?:^|(?<=[;" + openindent + closeindent + r"]))[ \t]*([^\W\d]\w*)([ \t]+<-[ \t]+)(?=\S)", re.U | re.M)
+        # a one-line function that starts with an assignment to a type with arguments, as in 'def f(x: T): list[T] = [x]' (these can't
+        #  be what's really being assigned to, since classes don't support item assignment)
+        def_with_colon_generic_regex = lazy_compile_regex(
+            r"(?<![\w.])def[ \t]+([^\W\d][\w.]*)[ \t]*(?:\[(?:[^\[\]\n]|\[[^\[\]\n]*\])*\][ \t]*)?\((?:[^()\n]|\([^()\n]*\))*\)[ \t]*:[ \t]*"
+            + r"((?:list|dict|set|frozenset|tuple|type)\[(?:[^\[\]\n]|\[(?:[^\[\]\n]|\[[^\[\]\n]*\])*\])*\])[ \t]*=(?!=)",
+            re.U,
+        )
         # '$' with spaces around it before something other than a call's '(' or an index's '[', as in Haskell's 'f $ x'
-        spaced_partial_regex = lazy_compile_regex(r"((?<![\w.])[^\W\d]\w*|[)\]}])([ \t]+\$[ \t]+)([^\W\d]\w*|(?=\d))", re.U)
+        spaced_partial_regex = lazy_compile_regex(r"((?<![\w.])[^\W\d][\w.]*|\.[^\W\d]\w*|[)\]}])([ \t]+\$[ \t]+)([^\W\d]\w*|(?=\d))", re.U)
         # a condition that's just a lambda, as in 'if x => 2:' with the '>=' written backwards
         lambda_condition_regex = lazy_compile_regex(
             r"(?<![\w.])(?:if|elif|while|assert)[ \t]+([^\W\d][\w.]*)([ \t]*=>[ \t]*)(-?\w[\w.]*)[ \t]*(?=[:,)\]}\n]|(?:then|else|and|or)\b|\Z)",

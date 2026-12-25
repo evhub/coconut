@@ -30,7 +30,7 @@ A `Shape` is either a `Circle` or a `Rect`, `area` has one case for each of them
 
 ### How to Use This Tutorial
 
-You need to know Python for this tutorial, but you don't need to know anything about functional programming. After [setting up Coconut](#starting-out), most of the tutorial is a series of case studies, each of which shows how to use Coconut to solve a particular problem. They build on each other, so it's best to go through them in order. If you want to add Coconut to a project that you already have, see [Using Coconut in a Project](#using-coconut-in-a-project).
+You need to know Python for this tutorial, but you don't need to know anything about functional programming. (If you do already know a functional language, such as Haskell, F#, or Elixir, [this table](./DOCS.md#coming-from-another-functional-language) shows how to write what you're used to in Coconut.) After [setting up Coconut](#starting-out), most of the tutorial is a series of case studies, each of which shows how to use Coconut to solve a particular problem. They build on each other, so it's best to go through them in order. If you want to add Coconut to a project that you already have, see [Using Coconut in a Project](#using-coconut-in-a-project).
 
 The best way to follow along is to run each example yourself, either by pasting it into the Coconut interpreter (which we'll set up in a moment) or by putting it in a `.coco` file. The comments after `print`s show what gets printed. A comment like `# TypeError` means that the line raises that error, which stops whatever comes after it, so those lines are always the last ones of an example.
 

@@ -67,6 +67,22 @@ def err_args(err: Exception) -> Tuple[Any, ...] = err.args
 def wrap_err(err: BaseException) -> BaseException = RuntimeError(err)
 def recover(err: BaseException) -> Expected[str] = Expected("recovered")
 def maybe_show(x: int) -> Expected[str] = Expected(str(x))
+# (what an Expected pattern matches isn't None, unlike the attributes of an Expected)
+def result_or_num_args(exp: Expected[int]) -> int = match exp:
+    case Expected(res) = res + 1
+    case Expected(error=err) = len(err.args)
+def negative_result_or_zero(exp: Expected[int]) -> int:
+    match exp:
+        case Expected(result=res):
+            return -res
+        case Expected(_, OSError()):
+            return 1
+    return 0
+case def result_or_shown_error:
+    type(exp: Expected[str]) -> str
+    case(Expected(res, None)) = res.upper()
+    case(Expected(error=ValueError() as err)) = str(err.args[0])
+    case(Expected(error=err)) = str(err.with_traceback(None))
 def is_pos_and_show(x: int) -> (bool; str) = (is_pos(x), show(x))
 def pos_or_none(x: int) -> int? = x if x > 0 else None
 def int_and_str() -> (int; str) = (1, "a")
@@ -1509,6 +1525,15 @@ def expected_typing_test() -> bool:
     assert safe_call(int, "11", base=2) == Expected(3)
     assert good.and_then(safe_call$(show)) == Expected("1")
     assert Expected("a").and_then(safe_call$(int)).error `isinstance` ValueError
+    Expected(good_res) = good
+    assert good_res + 1 == 2 == result_or_num_args(good)
+    assert result_or_num_args(bad) == 1
+    assert negative_result_or_zero(good) == -1
+    assert negative_result_or_zero(Expected(error=OSError())) == 1
+    assert negative_result_or_zero(bad) == 0
+    assert result_or_shown_error(Expected("a")) == "A"
+    assert result_or_shown_error(bad) == "bad"
+    assert result_or_shown_error(Expected(error=KeyError(1))) == "1"
     return True
 
 

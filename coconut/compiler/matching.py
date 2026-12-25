@@ -3345,8 +3345,37 @@ else:
         for match in tokens:
             self.match(match, item)
 
+    def warn_irrefutable_alternative(self, tokens):
+        """Warn about an alternative of an or-pattern that's just a name, unless it's the last one (Python makes that a syntax error)."""
+        for i, match in enumerate(tokens[:-1]):
+            match = strip_match_parens(match)
+            if "var" not in match:
+                continue
+            name, = match
+            loc, endpoint = self.loc, None
+            # (Haskell's and Elixir's '[x | xs]')
+            rest_match = re.compile(r"(?<![\w.)\]}])\[\s*" + re.escape(name) + r"\s*\|\s*([^\W\d]\w*)\s*\]", re.U).search(self.original, self.loc)
+            alternative_match = re.compile(r"(?<![\w.])" + re.escape(name) + r"\s*\|").search(self.original, self.loc)
+            if alternative_match is not None:
+                loc, endpoint = alternative_match.span()
+            self.comp.strict_err_or_warn(
+                "the name '" + name + "' in a pattern matches anything, so the alternatives after the '|' that comes after it are never used"
+                + (
+                    " (to match the first item and the rest, use '[" + name + "] + " + rest_match.group(1) + "')"
+                    if len(tokens) == 2 and rest_match is not None
+                    else ""
+                ),
+                self.original,
+                loc,
+                noqa_able=True,
+                endpoint=endpoint,
+            )
+            return
+
     def match_or(self, tokens, item):
         """Matches or."""
+        self.warn_irrefutable_alternative(tokens)
+
         def do_match(matcher):
             matcher.match_or(tokens, item)
         if self.child_groups and self.match_in_children(self.get_name_uses([tokens]), [tokens], do_match):

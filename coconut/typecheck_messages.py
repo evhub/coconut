@@ -256,6 +256,147 @@ sequence_operand_regex = re.compile(
 )
 sequence_operand_hint = ' (a "{item_atom}[]" can be any kind of sequence, so it has no "{op}"; use a tuple type like "({item}; ...)", or a list type, instead)'
 
+# what MyPy says about adding a Sequence to a list or a tuple (where it doesn't know which overload of __add__ was meant)
+sequence_add_regex = re.compile(
+    r'^No\s+overload\s+variant\s+of\s+"__add__"\s+of\s+"(?:list|tuple)"\s+matches\s+argument\s+type\s+"Sequence\[(?P<item>[^"]+)\]"'
+)
+
+# what type checkers say about something that can be iterated over, but isn't a sequence, being given the type of one
+lazy_type = r'"(?P<lazy>Iterable|Iterator|Generator|map|filter|zip|zip_longest|enumerate|reversed|reiterable|flatten|scan|cycle|groupsof|windowsof|starmap|cartesian_product|multi_enumerate)\['
+sequence_type = r'"(?:Sequence|[Ll]ist)\['
+not_a_sequence_regexes = (
+    # Pyright
+    re.compile(r'^(?:Argument of type|Type) ' + lazy_type + r'[^"]*" (?:cannot be assigned to parameter "[^"]*" of type|is not assignable to (?:declared|return) type) ' + sequence_type + r'[^"]*"(?: in function "[^"]*")?'),
+    # MyPy
+    re.compile(r'^Argument\s+(?:\d+|"[^"]*")\s+to\s+"[^"]*"(?:\s+of\s+"[^"]*")?\s+has\s+incompatible\s+type\s+' + lazy_type + r'[^"]*";\s+expected\s+' + sequence_type + r'[^"]*"'),
+    re.compile(r'^Incompatible\s+return\s+value\s+type\s+\(got\s+' + lazy_type + r'[^"]*",\s+expected\s+' + sequence_type + r'[^"]*"\)'),
+    re.compile(r'^Incompatible\s+types\s+in\s+assignment\s+\(expression\s+has\s+type\s+' + lazy_type + r'[^"]*",\s+variable\s+has\s+type\s+' + sequence_type + r'[^"]*"\)'),
+)
+not_a_sequence_hint = ' (this is only iterable, not a sequence, so put it in a list first, as in "... |> list")'
+
+# what type checkers say about a method that the class of an object doesn't have
+no_method_regexes = (
+    # Pyright
+    re.compile(r'^Cannot access attribute "(?P<attr>\w+)" for class "(?P<cls>\w+)(?:\[(?P<args>[^"]*)\])?"'),
+    re.compile(r'^"(?P<attr>\w+)" is not a known attribute of "(?P<cls>None)"'),
+    # MyPy
+    re.compile(r'^"(?P<cls>\w+)(?:\[(?P<args>[^"]*)\])?"\s+has\s+no\s+attribute\s+"(?P<attr>\w+)"(?:;\s+maybe\s+"[^"]*"(?:(?:,|\s+or|,\s+or)\s+"[^"]*")*\?)?'),
+    re.compile(r'^Item\s+"(?P<cls>None)"\s+of\s+"[^"]*"\s+has\s+no\s+attribute\s+"(?P<attr>\w+)"'),
+)
+# {what class it's a method of in other languages: {its name: what to use in Coconut}}
+iterable_method_hints = {
+    ("map", "select"): 'xs |> map$(f)',
+    ("filter", "where"): 'xs |> filter$(f)',
+    ("reduce", "fold", "foldl", "foldLeft", "fold_left", "inject"): 'xs |> reduce$(f, ?, init)',
+    ("flatMap", "flat_map", "concatMap", "bind"): 'xs |> map$(f) |> flatten',
+    ("forEach", "for_each", "foreach", "each", "iter"): 'for x in xs: f(x)',
+    ("collect", "toList", "to_list", "toArray", "to_vec"): 'xs |> list',
+    ("length", "size", "len"): 'len(xs)',
+    ("take",): 'xs$[:n]',
+    ("drop", "skip"): 'xs$[n:]',
+    ("head", "first"): 'xs$[0]',
+    ("tail",): 'xs$[1:]',
+    ("zip", "zipWith", "zip_with"): 'zip(xs, ys)',
+    ("enumerate", "zipWithIndex", "with_index", "withIndex"): 'enumerate(xs)',
+    ("takeWhile", "take_while"): 'takewhile(f, xs)',
+    ("dropWhile", "drop_while", "skip_while"): 'dropwhile(f, xs)',
+    ("contains", "includes", "member"): 'x in xs',
+    ("some", "exists"): 'any(f(x) for x in xs)',
+    ("every", "forall", "forAll"): 'all(f(x) for x in xs)',
+    ("mkString", "join"): '", ".join(xs)',
+    ("groupBy", "group_by"): 'xs |> collectby$(f)',
+    ("sortBy", "sort_by", "sorted", "sortWith"): 'xs |> sorted$(key=f)',
+    ("sum",): 'sum(xs)',
+}
+string_method_hints = {
+    ("length", "size", "len"): 'len(s)',
+    ("toUpperCase", "to_uppercase", "toUpper", "upcase"): 's.upper()',
+    ("toLowerCase", "to_lowercase", "toLower", "downcase"): 's.lower()',
+    ("trim",): 's.strip()',
+    ("trimStart", "trim_start"): 's.lstrip()',
+    ("trimEnd", "trim_end"): 's.rstrip()',
+    ("startsWith", "starts_with"): 's.startswith(...)',
+    ("endsWith", "ends_with"): 's.endswith(...)',
+    ("contains", "includes"): 'sub in s',
+    ("chars",): 'list(s)',
+    ("replaceAll",): 's.replace(...)',
+    ("toInt", "parseInt"): 'int(s)',
+    ("substring", "slice"): 's[i:j]',
+}
+list_method_hints = {
+    ("push", "push_back", "add"): 'xs.append(x)',
+    ("unshift",): 'xs.insert(0, x)',
+    ("concat",): 'xs + ys',
+    ("indexOf",): 'xs.index(x)',
+    ("reversed",): 'reversed(xs)',
+}
+none_method_hints = {
+    ("map",): 'x |?> f',
+    ("bind", "flatMap", "flat_map", "and_then", "andThen"): 'x |?> f',
+    ("unwrap_or", "getOrElse", "get_or_else", "withDefault", "or_else", "orElse", "getOrDefault"): 'x ?? default',
+    ("is_some", "isSome", "isDefined", "nonEmpty"): 'x is not None',
+    ("is_none", "isNone"): 'x is None',
+}
+expected_method_hints = {
+    ("map",): 'exp |> fmap$(f)',
+    ("bind", "flatMap", "flat_map", "andThen", "chain"): 'exp.and_then(f)',
+    ("map_err", "mapError", "mapLeft"): 'exp.map_error(f)',
+    ("unwrap_or", "getOrElse", "get_or_else", "withDefault", "getOrDefault"): 'exp.result_or(default)',
+    ("unwrap_or_else",): 'exp.result_or_else(f)',
+    ("is_ok", "isOk", "isRight", "isSuccess"): 'if exp',
+    ("is_err", "isErr", "isError", "isLeft", "isFailure"): 'if not exp',
+    ("value", "ok"): 'exp.result',
+    ("get",): 'exp.unwrap()',
+    ("err",): 'exp.error',
+    ("orElse",): 'exp.or_else(f)',
+}
+iterable_classes = (
+    "list", "List", "tuple", "Tuple", "set", "frozenset", "deque", "range", "Sequence", "Iterable", "Iterator", "Generator", "Collection",
+    "map", "filter", "zip", "zip_longest", "enumerate", "reversed", "reiterable", "flatten", "scan", "count", "cycle", "groupsof", "windowsof", "starmap",
+)
+method_hints_for = {"str": (string_method_hints,), "None": (none_method_hints,), "Expected": (expected_method_hints,)}
+method_hints_for.update((cls, (iterable_method_hints,)) for cls in iterable_classes)
+method_hints_for["list"] = method_hints_for["List"] = (list_method_hints, iterable_method_hints)
+no_method_hint = ' (use "{instead}" instead)'
+# the methods of lists that change them, which a Sequence (T[] in Coconut) doesn't have
+list_mutators = ("append", "extend", "insert", "remove", "pop", "clear", "sort", "reverse")
+no_mutator_hint = ' (a "{item_atom}[]" can be any kind of sequence, including ones that can\'t change, so use "list[{item}]" for a list)'
+
+# what type checkers say about what's on either side of a '::' when it's not iterable
+chain_regexes = (
+    # Pyright
+    re.compile(r'^Argument of type "reiterable\[[^"]*" cannot be assigned to parameter "iterable" of type "Iterable\[Iterable\[[^"]*" in function "flatten"'),
+    # MyPy
+    re.compile(r'^Generator\s+has\s+incompatible\s+item\s+type\s+"[^"]*";\s+expected\s+"Iterable\[[^"]*"'),
+)
+chain_hint = ' (if this is from "::", both sides of it have to be iterable, so to add one item to an iterable, put the item in brackets, as in "[x] :: xs")'
+
+# what type checkers say about the type argument in Type[()], which is how Python writes the type of an empty tuple only for Tuple[()]
+empty_tuple_type_regexes = (
+    # Pyright
+    re.compile(r'^Too few type arguments provided for "[^"]*"; expected \d+ but received 0'),
+    re.compile(r'^Zero-length tuple is not allowed in this context'),
+    re.compile(r'^Expected class but received "tuple\[\(\)\]"'),
+    # MyPy
+    re.compile(r'^"[^"]*"\s+expects\s+\d+\s+type\s+arguments?,\s+but\s+none\s+given'),
+)
+empty_tuple_type_hint = ' (if you meant the type of an empty tuple, write "(;)" instead of "()")'
+
+# what type checkers say about a function that takes several arguments being given to something that calls it with one tuple
+tuple_arg_regexes = (
+    # Pyright (whose message can have lines about something else after the first)
+    re.compile(
+        r'^Argument of type "\((?P<params>\w+: [Tt]uple\[[^"]*)\) -> [^"]*" cannot be assigned to parameter "[^"]*" of type "\([^",()]*\) -> [^"]*" in function "[^"]*"'
+        r'(?=\n[^\n]*(?:\n[^\n]*)?\n\s+Extra parameter ")'
+    ),
+    # MyPy
+    re.compile(
+        r'^Argument\s+(?:\d+|"[^"]*")\s+to\s+"[^"]*"\s+has\s+incompatible\s+type\s+"Callable\[\[Any(?P<more_params>(?:,\s+Any)+)\],\s+[^"]*";'
+        r'\s+expected\s+"Callable\[\[tuple\[(?P<items>[^"]*)"'
+    ),
+)
+tuple_arg_hint = ' (this gets called with one tuple, so to take it apart, use another pair of parentheses, as in "def (({params})) => ...")'
+
 # where type checkers suggest writing the type of a tuple in Python's syntax rather than Coconut's, for an annotation that's a tuple
 tuple_type_hints = (
     # MyPy
@@ -663,12 +804,63 @@ def add_no_match_args_hint(message):
 
 def add_sequence_operand_hint(message):
     """Explain a type checker's message about using an operator on a Sequence that only particular kinds of sequences have, if it's one."""
-    match = sequence_operand_regex.match(message)
+    match = sequence_operand_regex.match(message) or sequence_add_regex.match(message)
     if match is None:
         return message
-    item = match.group("item")
-    hint = sequence_operand_hint.format(item=to_coconut_type(item), item_atom=coconut_type_atom(item), op=match.group("op"))
+    item = " ".join(match.group("item").split())
+    hint = sequence_operand_hint.format(item=to_coconut_type(item), item_atom=coconut_type_atom(item), op=match.groupdict().get("op", "+"))
     return message[:match.end()] + hint + message[match.end():]
+
+
+def add_no_method_hint(message):
+    """Give what to use instead in a type checker's message about a method from another language that there isn't one of in Python
+    or Coconut, or about changing a Sequence, if it's one."""
+    for regex in no_method_regexes:
+        match = regex.match(message)
+        if not match:
+            continue
+        cls, attr = match.group("cls"), match.group("attr")
+        hint = None
+        if cls == "Sequence" and attr in list_mutators and match.group("args"):
+            item = " ".join(match.group("args").split())
+            hint = no_mutator_hint.format(item=to_coconut_type(item), item_atom=coconut_type_atom(item))
+        for method_hints in method_hints_for.get(cls, ()):
+            for names, instead in method_hints.items():
+                if hint is None and attr in names:
+                    hint = no_method_hint.format(instead=instead)
+        if hint is not None:
+            return message[:match.end()] + hint + message[match.end():]
+    return message
+
+
+def add_simple_hint(message, regexes, hint):
+    """Add the given hint to a type checker's message after what one of the given regexes matches at its start, if any does."""
+    for regex in regexes:
+        match = regex.match(message)
+        if match:
+            return message[:match.end()] + hint + message[match.end():]
+    return message
+
+
+def add_tuple_arg_hint(message):
+    """Explain a type checker's message about a function of several arguments that gets called with one tuple, if it's one."""
+    for regex in tuple_arg_regexes:
+        match = regex.match(message)
+        if not match:
+            continue
+        groups = match.groupdict()
+        if groups.get("params"):
+            # (split_bracketed splits up what's in the brackets, so this gives it the end of them too)
+            params, _ = split_bracketed(groups["params"] + "]", 0)
+            names = [param.split(":")[0].strip() for param in params or ()]
+            items, _ = split_bracketed(params[0], params[0].index("[") + 1) if params else (None, None)
+        else:
+            items, _ = split_bracketed(" ".join(groups["items"].split()), 0)
+            names = list("abcdefgh"[:groups["more_params"].count("Any") + 1])
+        if items is None or len(items) != len(names) or not all(re.match(r"\w+\Z", name, re.U) for name in names):
+            continue
+        return message[:match.end()].rstrip() + tuple_arg_hint.format(params=", ".join(names)) + message[match.end():]
+    return message
 
 # -----------------------------------------------------------------------------------------------------------------------
 # MAIN:
@@ -688,6 +880,11 @@ def clean_message(message):
     message = add_iterator_hint(message)
     message = add_no_match_args_hint(message)
     message = add_sequence_operand_hint(message)
+    message = add_simple_hint(message, not_a_sequence_regexes, not_a_sequence_hint)
+    message = add_no_method_hint(message)
+    message = add_simple_hint(message, empty_tuple_type_regexes, empty_tuple_type_hint)
+    message = add_simple_hint(message, chain_regexes, chain_hint)
+    message = add_tuple_arg_hint(message)
     for hint_regex, coconut_hint in tuple_type_hints:
         message = hint_regex.sub(coconut_hint, message)
     if not mentions_internals(message) and "@base" not in message and "match_must_" not in message and "._coconut_op_" not in message:

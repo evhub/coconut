@@ -31,6 +31,45 @@ Though Coconut syntax is primarily based on that of Python, other languages that
 If you want to try Coconut in your browser, use the playground on [Coconut's website](http://coconut-lang.org/#playground), which runs the latest released version of Coconut (see [In the Browser](#in-the-browser) for how to do the same on your own page).
 
 
+#### Coming from Another Functional Language
+
+If you already know a language like Haskell, F#, OCaml, Scala, Rust, or Elixir, here's how what you're used to is written in Coconut:
+
+| Elsewhere | In Coconut |
+| --- | --- |
+| algebraic data types (`data T = A Int \| B`, `type T = A of int \| B`, `enum`, `sealed trait`) | [`union Shape:`](#union) with a `data Circle(r: float)` or `data Empty()` line for each variant (`Empty()` needs its parentheses in patterns too) |
+| records, structs, and case classes | [`data Point(x: int, y: int)`](#data), and `p \|> (.x = 3)` for a [copy with a field changed](#update-sections) |
+| functions with several cases or guards | [`case def fact:`](#case-functions) with a line like `case(0) = 1` or `case(n if n > 0) = n * fact(n - 1)` for each case |
+| `case x of`, `match x with`, `match x { ... }` | a [`match` expression](#match-expressions): `match x:` with a line like `case [y] = y` for each case |
+| `x:xs`, `x :: xs`, and `[h \| t]` in a pattern | `[x, *xs]` or `[x] + xs` for sequences, `[x] :: xs` for any iterable |
+| `n@p` and `n @ p` in a pattern | `p as n` |
+| `let x = ... in ...`, `... where x = ...` | [`... where:`](#where) with the assignments in an indented block after it |
+| `f $ x`, `f <\| x`, `f @@ x` | [`f <\| x`](#pipes), which is left-associative, so for more than one, use `f <\| (g <\| x)` or `x \|> g \|> f` |
+| `x & f`, `x \|> f`, `x.pipe(f)` | [`x \|> f`](#pipes), `x \|> f$(1)` for `f(1, x)`, `x \|> f$(?, 1)` for `f(x, 1)`, and `x \|> .f(1)` for `x.f(1)` |
+| `g . f`, `f >> g`, `f andThen g` | [`f ..> g` or `g <.. f`](#function-composition) |
+| currying, as in `add 1` | [`add$(1)`](#partial-application), or `add$(?, 1)` to leave out the first argument |
+| `(+ 1)`, `_ + 1`, `&(&1 + 1)` | [`(.+1)`](#implicit-partial-application) |
+| `\x -> x + 1`, `fun x -> x + 1`, `\|x\| x + 1` | [`x => x + 1`](#lambdas), and [`def ((a, b)) => a + b`](#statement-lambdas) to destructure a tuple |
+| `xs ++ ys`, `xs @ ys`, `s <> t`, `s ^ t` | `xs + ys`, or [`xs :: ys`](#iterator-chaining) for any iterables |
+| `Maybe a`, `'a option`, `Option<A>` | [`A?`](#enhanced-type-annotation) and `None`, with [`x ?? default`](#none-coalescing), `x \|?> f`, and `x?.attr` |
+| `Either e a`, `Result<A, E>`, `{:ok, a}` | [`Expected[A]`](#expected) if the error is an exception, with `safe_call(f, x)`, `r.and_then(f)`, `r \|> fmap$(f)`, and `r.result_or(default)`, or a `union Result[T, E]` of your own if it isn't |
+| `do` for lists, `for ... yield`, `for x <- xs, do: ...` | a comprehension: `[a + b for a in xs for b in ys if a != b]` |
+| `[1..10]`, `1 to 10`, `1..=10`, `[1..]` | `range(1, 11)`, and [`count(1)`](#count) for an infinite one |
+| `foldl`, `scanl`, `concatMap`, `zipWith` | [`reduce(f, xs, init)`](#reduce), [`scan(f, xs, init)`](#scan), `xs \|> map$(f) \|> flatten`, and `map(f, xs, ys)` |
+| `groupBy`, `chunksOf` | [`collectby(f, xs)`](#collectby-and-mapreduce) (a `dict`), [`groupsof(n, xs)`](#groupsof) |
+| the types `Int -> Int`, `(Int, String)`, `[Int]`, and `()` | [`int -> int`, `(int; str)`, `int[]` (or `int$[]` for any iterable), and `(;)`](#enhanced-type-annotation) |
+| type classes, traits, protocols, and interfaces | `class HasArea(Protocol):`, using `Protocol` from `typing` |
+| defining operators | [`operator <+>`](#custom-operators), then `def (<+>)(x, y) = ...`, and `from <module> import operator <+>` to use it in another file |
+
+Some things that work differently from most of those languages:
+- `map`, `filter`, and the other iterator built-ins are lazy, so use `|> list` where you need a `list`, such as to match the result against `[x, *xs]` or to return an `int[]`.
+- A plain name in a pattern, even a capitalized one, matches anything and gets assigned to it. To compare to a value, use `==name`, and to match a variant, use `Variant()`.
+- A function's return type comes after `->`, as in `def f(x: int) -> str = ...`.
+- Functions defined with `def f(x):` need a `return`. Those defined with [`def f(x) =`](#assignment-functions) return their last expression.
+- All [custom operators](#precedence) have the same precedence, so chains that mix them may need parentheses.
+- `f >> g` shifts bits and `f . g` looks up an attribute, so neither composes functions.
+- Tail calls [don't use up the stack](#tail-call-optimization), except in `async` functions, where a loop that never ends has to be a `while True:`.
+
 ## Installation
 
 ```{contents}
@@ -4295,7 +4334,7 @@ depth: 1
 Coconut will perform automatic [tail call](https://en.wikipedia.org/wiki/Tail_call) optimization and tail recursion elimination on any function that meets the following criteria:
 
 1. it must directly return (using either `return` or [assignment function notation](#assignment-functions)) a call to itself (tail recursion elimination, the most powerful optimization) or another function (tail call optimization), a conditional expression with such a call as any of its values (as in `def count_down(n) = n if n <= 0 else count_down(n - 1)`), an `and`, `or`, or [`??`](#none-coalescing) with such a call as its last operand (as in `def all_even(xs) = not xs or xs[0] % 2 == 0 and all_even(xs[1:])`), or any combination of these,
-2. it must not be a generator (uses `yield`) or an asynchronous function (uses `async`).
+2. it must not be a generator (uses `yield`) or an asynchronous function (uses `async`), since `return await f(...)` has to wait for `f`. An `async` function that would call itself many times, such as one that handles messages forever, should use a `while` loop instead.
 
 The call can also be written as a [pipe](#pipes) or an [infix call](#infix-functions), as in `return n - 1 |> count_down` or `return n - 1 |> sum_to$(?, acc + n)`, and can have a [`where`](#where) block, as in `return count_down(m) where: m = n - 1`.
 
@@ -5577,6 +5616,14 @@ match some_expected:
         print("result:", res)
     case Expected(error=err):
         print("error:", err)
+```
+Put the case for the result first, since `Expected(error=err)` also matches a result of `None`.
+
+An `Expected`'s error has to be an exception. If the errors in your code are data instead, use a [`union`](#union) of your own:
+```coconut
+union Result[T, E]:
+    data Ok(value: T)
+    data Err(error: E)
 ```
 
 ##### Example

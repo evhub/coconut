@@ -1242,6 +1242,10 @@ class Expected(_t.Tuple[_t.Optional[_Tco], _t.Optional[BaseException]], _t.Gener
     _coconut_is_data: bool
     __match_args__ = ("result", "error")
     _coconut_data_defaults: _t.Mapping[int, None] = ...
+    @property
+    def _coconut_pattern_class(self) -> _coconut_patterns.Expected[_t.Any]: ...
+    @property
+    def _coconut_pattern_fields(self) -> _coconut_patterns.fields.Expected[_Tco]: ...
     # (with Expected's own type variable, so that Expected[int](...), and subclasses of Expected[int], check the result
     #  they're given; MyPy before 2.5 also wrongly rejects a __new__ of a generic tuple class that returns the class with
     #  a type variable of the __new__'s own)
@@ -1317,6 +1321,26 @@ class Expected(_t.Tuple[_t.Optional[_Tco], _t.Optional[BaseException]], _t.Gener
         ...
 
 _coconut_Expected = Expected
+
+_coconut_ExpectedOf = Expected[_Tco]
+
+class _coconut_patterns:
+    """What type checkers see as the class in patterns for a data type whose fields have narrower types in them (see
+    _DataTypeWithPattern in the _coconut stub), under the same name, since that's what their messages show."""
+    class Expected(_coconut_ExpectedOf[_Tco], _t.Generic[_Tco]):
+        """An Expected(res) pattern only matches if there's no error, and an Expected(error=err) pattern only if there's no result, so
+        err is only None for a result of None if there wasn't an Expected(res) case first."""
+        __match_args__ = ("result", "_coconut_error_or_none")
+        @property
+        def result(self) -> _Tco: ...
+        @property
+        def error(self) -> BaseException: ...
+        @property
+        def _coconut_error_or_none(self) -> _t.Optional[BaseException]: ...
+    class fields:
+        """What type checkers see as the tuple of the fields that positional patterns match, also under the same name (which is how
+        Coconut knows that an error about there not being that many fields is about a pattern that never matches)."""
+        class Expected(_t.Tuple[_Tco, _t.Optional[BaseException]], _t.Generic[_Tco]): ...
 
 
 @_t.overload
