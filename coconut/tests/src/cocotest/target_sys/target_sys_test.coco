@@ -105,9 +105,8 @@ async def async_finally(n, log):
 async def async_not_awaited(n) = n if n > 1 else async_not_awaited(n + 1)
 
 async def async_rebound(n):
-    global async_rebound
     if n == 2:
-        async_rebound = async_double
+        globals()["async_rebound"] = async_double
     return await async_rebound(n - 1)
 
 async def async_arg_order(n, log):
