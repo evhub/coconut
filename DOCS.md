@@ -465,7 +465,7 @@ Coconut makes the built-in types that are passed between such pieces of code wor
 
 These are instances of each other's classes only when they're the same version of that type (which a version of Coconut that changes what one of them has or does increases). Each object is still an object of the class that made it, which is the class it is pickled and copied as (so that, for example, unpickling an `Expected` made by a library doesn't need a different package that happened to be imported first), and all of this only applies to the classes themselves, not to subclasses of them: an object of a subclass of one copy's `Expected` is an instance of every copy's `Expected`, but an `Expected` is only an instance of that subclass if it was made by it. Coconut's other built-in types (such as `map`, `count`, or `reiterable`) are different classes in each copy of the header, so an `isinstance` check against one of them only accepts objects made by code that uses the same copy, though such objects can otherwise be used by any Coconut (or Python) code as usual.
 
-The above requires all of the code involved to have been compiled by Coconut 3.4.0 or later. Code compiled by Coconut 3.3.1 or older only shares `MatchError` (not `CoconutWarning`), and not from a file compiled in standalone mode, whose `MatchError` other copies of the header can't find; its `Expected`s, `multiset`s, and `frozendict`s are only instances of their own copy's classes. Each such copy of the header also changes the module that the shared `MatchError` says it's from to its own when it's loaded.
+The above requires all of the code involved to have been compiled by Coconut 3.4.0 or later. Code compiled by Coconut 3.3.1 or older only shares `MatchError` (not `CoconutWarning`), and not from a file compiled in standalone mode, whose `MatchError` other copies of the header can't find; its `Expected`s, `multiset`s, and `frozendict`s are only instances of their own copy's classes. [`addpattern`](#addpattern) can't add to its pattern-matching functions either, as they'd raise the `MatchError` instead of trying the new pattern. Each such copy of the header also changes the module that the shared `MatchError` says it's from to its own when it's loaded.
 
 #### Compatible Python Versions
 
@@ -676,6 +676,21 @@ The supported flags are `--strict`, `--pure`, `--no-tco`, `--no-wrap-types`, and
 A `# coconut:` comment that isn't entirely made of flags (e.g. `# coconut: a functional language`) isn't a directive, but an unsupported flag in a directive is a syntax error.
 
 Note that in [`--package`](#usage) mode (the default when compiling a directory), the `__coconut__.py` header that all of a package's files share isn't affected by any one file's directives, so e.g. a `--strict` directive doesn't remove the deprecated built-ins that `--strict` removes from that header (as it does from the header of a file compiled on its own, which is part of the compiled file).
+
+#### Environment Variables
+
+Coconut reads these environment variables when it starts. The ones that turn something on or off accept `true`/`false`, `yes`/`no`, `on`/`off`, and `1`/`0`.
+
+- `COCONUT_HOME`: the directory where Coconut keeps the interpreter's history, the type stubs that `--mypy` and `--pyright` use, and what `--pyright` remembers between runs. Defaults to your home directory. If you type-check with different versions of Coconut at the same time, give each its own, since they'd otherwise replace each other's stubs.
+- `COCONUT_HISTORY_FILE`: the file for the interpreter's history. Defaults to `.coconut_history` in `COCONUT_HOME`.
+- `COCONUT_STYLE`: the default for [`--style`](#usage), the Pygments style that the interpreter highlights code with.
+- `COCONUT_VI_MODE`: whether the interpreter uses vi mode by default, as with [`--vi-mode`](#usage).
+- `COCONUT_USE_COLOR`: whether messages are colored. By default, they are when they're shown in a terminal, unless `PYTHON_COLORS`, `NO_COLOR`, or `FORCE_COLOR` says otherwise.
+- `COCONUT_USE_CACHE_DIR`: whether [automatic compilation](#automatic-compilation) puts compiled files in `__coconut_cache__` directories (the default) or next to their source files.
+- `COCONUT_XONSH_EXEC`: whether to compile `xonsh`'s scripts and rc files too (see [`xonsh` Support](#xonsh-support)).
+- `COCONUT_INCREMENTAL_PARSING`: whether to parse files incrementally, which is off by default since it's usually slower (see [`use_incremental_parsing`](#use_incremental_parsing)).
+- `COCONUT_LS_LOG`: a file for the [language server](#language-server) to log to, along with stderr.
+- `COCONUT_PURE_PYTHON`: whether to use the pure-Python `pyparsing` even if the much faster [`cPyparsing`](https://github.com/evhub/cpyparsing) is installed. Off by default.
 
 #### Backports
 
