@@ -4242,6 +4242,8 @@ colon_return_type_re = lazy_regex(
     r"((?:[^\W\d][\w.]*(?:\[(?:[^\[\]=\n]|\[[^\[\]=\n]*\])*\])?(?=[$\[?])|\([^()=\n]*;[^()=\n]*\))(?:\$?\[\]|\?)*)[ \t]*=(?![=>])",
     re.U,
 )
+# a name for what the pattern after it matches, as in Haskell's 'xs@(x:_)' and Rust's 'n @ 1'
+as_pattern_re = lazy_regex(r"(?<![\w.])([^\W\dA-Z]\w*)[ \t]*(@)[ \t]*(?=[\w(\[{'\"" + strwrapper + r"])", re.U)
 # Rust's macros, and what to do instead
 macro_re = lazy_regex(r"(?<![\w.])([^\W\d]\w*)!(?=[(\[{])", re.U)
 macro_advice = {
@@ -4258,10 +4260,10 @@ macro_advice = {
 # Scala's 'for (x <- xs) yield x' and 'for { x <- xs } yield x' where an expression goes
 for_yield_re = lazy_regex(r"(?:=(?![=>])|(?<![\w.])return\b)[ \t]*(for\b)", re.U)
 # Elixir's atoms, and its maps and structs
-atom_re = lazy_regex(r"(?:^|[=({,>]|(?<![\w)\]])\[|(?<![\w.])return\b)[ \t]*(:[^\W\d]\w*)", re.U)
+atom_re = lazy_regex(r"(?:[=({,>]|(?<![\w)\]])\[|(?<![\w.])(?:return|then)\b)[ \t]*(:[^\W\d]\w*)(?=[ \t]*(?:[,)\]}]|=>|\|>|\Z)|[ \t]+(?:if|else)\b)", re.U)
 percent_map_re = lazy_regex(r"(?:^|[=(\[{,>]|(?<![\w.])return\b)[ \t]*(%([^\W\d][\w.]*)?\{)", re.U)
 # a function defined by the arguments that it's for, as in Haskell's 'fact 0 = 1'
-haskell_case_re = lazy_regex(r"([^\W\d]\w*)((?:[ \t]+(?:\d+|[^\W\d]\w*|\[\]))*[ \t]+(?:\d+|\[\])(?:[ \t]+(?:\d+|[^\W\d]\w*|\[\]))*)[ \t]*=(?![=>])", re.U)
+haskell_case_re = lazy_regex(r"([^\W\d]\w*)((?:[ \t]+(?:\d+|[^\W\d]\w*|\[\]))*[ \t]+(?:\d+|\[\])(?:[ \t]+(?:\d+|[^\W\d]\w*|\[\]))*)[ \t]+=(?![=>])", re.U)
 
 
 def foreign_return_type_message(original, loc):
@@ -4286,11 +4288,13 @@ def foreign_idiom_message(original, endpoint):
     code_start, code = code_line_at(original, endpoint)
     stopped_at = endpoint - code_start
 
+    not_names = hard_keywords + reserved_vars + ("do", "then")
+
     # definitions
     message = foreign_return_type_message(original, endpoint)
     if message is not None:
         return message
-    found = re.match(r"def[ \t]+(?:\([^()]*\)|[^\W\d]\w*)[ \t]*(?:`\w+`|[" + re.escape(op_chars) + r"]+)[ \t]*(\[)[^\[\]]*\][ \t]*\(", code, re.U)
+    found = re.match(r"def[ \t]+(?:\([^()]*\)|[^\W\d]\w*)[ \t]*(?:`\w+`|[" + re.escape(op_chars) + r"]{2,})[ \t]*(\[)[^\[\]]*\][ \t]*\(", code, re.U)
     if found and stopped_at <= found.end():
         return (
             "a function defined between its parameters can't have type parameters after its name (define it like any other function instead,"
@@ -4302,7 +4306,7 @@ def foreign_idiom_message(original, endpoint):
         name = found.group(1)
         return ("use '" + name + " = ...' instead of 'let mutable " + name + " = ...' (variables don't need declaring)", code_start, (code[:found.end(1)], name))
     found = haskell_case_re.match(code)
-    if found and stopped_at <= found.end() and not any(word in hard_keywords + reserved_vars for word in re.findall(r"[^\W\d]\w*", found.group(0), re.U)):
+    if found and stopped_at <= found.end() and not any(word in not_names for word in re.findall(r"[^\W\d]\w*", found.group(0), re.U)):
         name, args = found.groups()
         return (
             "functions are defined with 'def' (for one with several cases, use 'case def " + name + ":', followed by an indented block with a line like 'case("
@@ -4322,10 +4326,10 @@ def foreign_idiom_message(original, endpoint):
         return ("for a type with fields, use 'data " + found.group(1) + "(" + found.group(2) + ": <type>, ...)'", code_start)
 
     # patterns
-    found = re.compile(r"(?<![\w.])([^\W\d]\w*)[ \t]*(@)(?!=)", re.U).search(code, max(0, len(code[:stopped_at].rstrip(" \t@")) - 1))
+    found = as_pattern_re.search(code, max(0, len(code[:stopped_at].rstrip(" \t@")) - 1))
     if not found:
-        found = re.compile(r"(?<![\w.])([^\W\d]\w*)[ \t]*(@)(?!=)", re.U).search(code)
-    if found and found.start() <= stopped_at <= found.end() + 1 and in_pattern(original, code_start + found.start(1)):
+        found = as_pattern_re.search(code)
+    if found and found.start() <= stopped_at <= found.end() + 1 and found.group(1) not in not_names and in_pattern(original, code_start + found.start(1)):
         return ("to give a name to all of what a pattern matches, use 'as' after the pattern instead of '@' before it (as in '[x, *xs] as " + found.group(1) + "')", code_start + found.start(2))
 
     #  (Rust's '0..=9'; see foreign_pattern_message for the other ways to write a range)
@@ -4340,17 +4344,21 @@ def foreign_idiom_message(original, endpoint):
             if name in ("print", "println", "eprint", "eprintln"):
                 return ("to print, use 'print(...)'", loc, (name + "!", "print"))
             return (
-                "a '!' can't come after a value (" + (macro_advice.get(name) or "there are no macros; to call '" + name + "', leave off the '!'") + ")",
+                "a '!' can't come after a value (" + (macro_advice.get(name) or "leave off the '!', since there are no macros") + ")",
                 loc,
             )
     for found in for_yield_re.finditer(code):
-        if stopped_at <= found.end(1):
+        # (not in a comprehension with something missing before it)
+        if stopped_at <= found.end(1) and unclosed_bracket(code, found.start(1)) is None:
             return ("'for' can't start an expression (use a comprehension, as in '[f(x) for x in xs]')", code_start + found.start(1))
     for found in atom_re.finditer(code):
         # (but not what's after the ':' in e.g. 'if x:', 'x[1, :n]', or 'lambda:x')
         open_index = unclosed_bracket(code, found.start(1))
         if (
             found.start(1) - 1 <= stopped_at <= found.start(1) + 1
+            and found.group(1)[1:] not in not_names
+            and not re.match(r"(?:from|import)\b", code)
+            and not (open_index is not None and is_param_list(code, open_index))
             and (open_index is None or code[open_index] != "[" or not re.search(r"[\w)\]}$][ \t]*\Z", code[:open_index], re.U))
         ):
             return ("there are no atoms like '" + found.group(1) + "' (use a string, a member of an 'enum.Enum', or the variants of a 'union')", code_start + found.start(1))
