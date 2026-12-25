@@ -3142,6 +3142,60 @@ line 6''')
         import json
     fmt = "json"
     """, "block"), CoconutStyleError, err_has="unused import 'json'")
+    # imports that are only there to see whether they work, or for other modules, aren't unused
+    assert parse(d"""
+    try:
+        import zlib, bz2
+        del zlib, bz2
+    except ImportError:
+        pass
+    try: from json import loads
+    except ImportError: loads = None
+    try:
+        from json import dumps
+    except ImportError:
+        def dumps(x) = str(x)
+    """, "block")
+    assert_raises(-> parse("import zlib\nxs = {}\ndel xs[1]\ndel xs.zlib", "block"), CoconutStyleError, err_has="unused import 'zlib'")
+    # code that handles NameErrors can use names that might not be defined
+    assert parse(d"""
+    try:
+        unicode
+    except NameError:
+        unicode = str
+    try: long
+    except (NameError, KeyError): pass
+    def f():
+        try:
+            for x in (1, 2):
+                if x:
+                    return get_ipython()
+        except ValueError:
+            return x
+        except:
+            return None
+    """, "block")
+    # the names that Python defines in classes and methods are only defined there
+    assert parse(d"""
+    class A:
+        x = __module__ + __qualname__
+        def f(self) = __class__
+        def g(self):
+            def h() = [__class__ for _ in range(1)]
+            return h
+    """, "block")
+    assert_raises(-> parse("x = __class__", "block"), CoconutStyleError, err_has="found undefined name '__class__'")
+    assert_raises(-> parse("class A:\n    x = __class__", "block"), CoconutStyleError, err_has="found undefined name '__class__'")
+    assert_raises(-> parse("class A:\n    def f(self) = __qualname__", "block"), CoconutStyleError, err_has="found undefined name '__qualname__'")
+    for undefined_code in (
+        "try:\n    abc\nexcept KeyError: pass",
+        "try: pass\nexcept NameError: abc",
+        "try: pass\nexcept NameError: pass\nelse: abc",
+        "try:\n    f = -> abc()\nexcept KeyError:\n    try: pass\n    except NameError: pass",
+        "try:\n    def f() = abc\nexcept NameError: pass",
+        "try:\n    abc\nfinally:\n    try: pass\n    except NameError: pass",
+    ):
+        assert_raises(-> parse(undefined_code, "block"), CoconutStyleError, err_has="found undefined name 'abc'")
     try:
         parse(d"""
         1
@@ -3275,6 +3329,14 @@ found undefined name 'न\u094dx' (use explicit '\\न\u094dx' syntax to bypass)
         parse("from os import *  # NOQA\nx = 1\n")
     assert not collected, collected
     assert_raises(-> parse_with_state('["abc", "def" "ghi"]'), CoconutStyleError, err_has="implicit string concatenation")
+
+    # a star import doesn't also import the built-ins that the header puts in a compiled module, unless that's what it's for
+    star_import_out = "_coconut_star_import_0 = _coconut_star_import(_coconut.globals(), \"{}\"{})\nfrom {} import *\n_coconut_star_import_0.finish()\n"
+    for star_imported, mod_name, level in (("foo", "foo", ""), ("foo.bar", "foo.bar", ""), (".", "", ", level=1"), ("..foo", "foo", ", level=2")):
+        assert star_import_out.format(mod_name, level, star_imported) in parse("from " + star_imported + " import *  # NOQA", "block").replace("  # NOQA", "")
+        assert "\n    _coconut_star_import_0.finish()" in parse("if x: from " + star_imported + " import *  # NOQA", "block")
+    for star_imported in ("typing", "__coconut__", "coconut.__coconut__", "queue", "xmlrpc.client"):
+        assert "_coconut_star_import" not in parse("from " + star_imported + " import *  # NOQA", "block")
 
     # scope-aware undefined name tests
     assert_raises(-> parse("abc"), CoconutStyleError, err_has="undefined name")
@@ -3463,6 +3525,20 @@ found undefined name 'न\u094dx' (use explicit '\\न\u094dx' syntax to bypass)
         for shadowing_code in ("import xml.sax\n", "if xml:\n    import xml.sax\n"):
             assert_raises(-> parse(shadowed_import + "\n" + shadowing_code), CoconutStyleError, err_has="assignment shadows imported 'xml'")
         assert_raises(-> parse("import xml.sax\nif xml:\n    " + shadowed_import + "\n"), CoconutStyleError, err_has="assignment shadows imported 'xml'")
+    #  (and importing the same module under the same name again doesn't shadow anything)
+    assert parse(d"""
+    import os.path as p
+    def f():
+        import sys, os.path as p
+        return p, sys
+    def g() = p
+    """)
+    assert_raises(-> parse(d"""
+    import os.path as p
+    def f():
+        import os as p
+        return p
+    """), CoconutStyleError, err_has="assignment shadows imported 'p'")
     # class attribute shadowing should be allowed (not module-level shadowing)
     # (use NOQA to suppress unused import warning since we're intentionally shadowing)
     assert parse(d"""
@@ -4305,11 +4381,21 @@ found undefined name 'न\u094dx' (use explicit '\\न\u094dx' syntax to bypass)
     assert "    @_coconut_def_params(pos_only=1, kwd_only=2, required=(0,), dubstar_arg=True)\n    def f(a, b=1, c=_coconut_sentinel, d=2, kw=_coconut_sentinel):\n" in kwd_only_code, kwd_only_code
     assert "    def f(\n        __a,  # type: int\n" in kwd_only_code, kwd_only_code
     assert "        _coconut_keyword_only=_coconut_sentinel,  # type: _coconut.typing.Never\n" in kwd_only_code, kwd_only_code
-    assert "        c=_coconut_sentinel,  # type: str\n        d=2, **kw):\n# type: (...) -> int\n        a = __a\n" in kwd_only_code, kwd_only_code
+    assert "        c=_coconut_sentinel,  # type: str\n        d=2, **kw):\n        # type: (...) -> int\n        a = __a\n" in kwd_only_code, kwd_only_code
     # (which can't be the same function with a starred parameter)
     star_arg_code = parse("def f(*args: int, b: str) = args, b", "lenient")
     assert "    @_coconut_def_params(kwd_only=1, required=(0,), star_arg=True)\n    def f(b=_coconut_sentinel, args=_coconut_sentinel):\n" in star_arg_code, star_arg_code
     assert '        b = _coconut_kwargs["b"]  # type: str\n' in star_arg_code, star_arg_code
+    # type comments are always on one line, even if there are strings on several lines in the type
+    multiline_typedef = '\n'.join(('Annotated[int, """a\\\\', '"b"\\n', '\\', 'c""", r"""\\d\'', '"""]'))
+    one_line_typedef = 'Annotated[int, """a\\\\\\n"b"\\n\\nc""", """\\\\d\\\'\\n"""]'
+    for typed_code, in_typed_out in (
+        ("x: " + multiline_typedef + " = 1", "x = 1  # type: " + one_line_typedef + "\n"),
+        ("def f(x: " + multiline_typedef + "): pass", "    x  # type: " + one_line_typedef + "\n"),
+        ("def f(x) -> " + multiline_typedef + ": pass", "\n    # type: (...) -> " + one_line_typedef + "\n"),
+    ):
+        typed_out = parse("from typing import Annotated\n" + typed_code, "lenient")
+        assert in_typed_out in typed_out, typed_out
     # (parameters that aren't valid Python are errors on every target)
     for bad_params, err_has in (
         ("*, **kw", "star separator must come before keyword-only arguments"),
@@ -4648,6 +4734,32 @@ found undefined name 'न\u094dx' (use explicit '\\न\u094dx' syntax to bypass)
         parse_with_state("from foo import *  # NOQA", "block")
         assert "_coconut_tail_call" in parse_with_state("def f(xs) = max(xs)", "block")
         assert "_coconut_tail_call" not in parse("def f(xs) = len(xs)", "block")
+        # (functions that look at the frames of what called them aren't tail call optimized at all, however they do it)
+        for looking_code in (
+            "import sys\ndef f(x) =\n    y = sys._getframe(1)\n    g(y, x)",
+            "from sys import _getframe as frame\ndef f(x) = g(frame().f_back)",
+            "def f(x):\n    import inspect as i\n    return g(i.stack()[1])",
+            "import inspect\ndef f(x):\n    y = inspect . currentframe ( )\n    return g(y)",
+            "from traceback import extract_stack\nf = def x -> y = extract_stack(); g(y)",
+            "def f(x):\n    warn('x', stacklevel = 2)\n    return g(x)",
+            "def f(x):\n    log.info(\n        'x',\n        stacklevel=2,\n    )\n    return g(x)",
+            "import warnings\ndef f(x):\n    warnings.warn(h(x), DeprecationWarning, 2)\n    return g(x)",
+            "from warnings import warn as w\ndef f(x):\n    if x: w('x', None, 3)\n    return g(x)",
+            "import sys\ndef f(n, x):\n    if n == 0: return g(sys._getframe(1))\n    return f(n - 1, x)",
+        ):
+            assert "_coconut_tail_call" not in parse(looking_code, "block") and "_coconut_tco" not in parse(looking_code, "block"), looking_code
+        for not_looking_code in (
+            "import warnings\ndef f(x):\n    warnings.warn(h(x, 2))\n    return g(x)",
+            "import warnings\ndef f(x):\n    warnings.warn('x', DeprecationWarning)\n    h(x, 2)\n    return g(x)",
+            "import inspect\ndef f(x) = g(inspect.signature(x))",
+            "import inspect\ndef f(inspect) = g(inspect.stack())",
+            "import inspect\ndef f(x) = g(x.inspect.stack(), x.stack())",
+            "from foo import stack, _getframe\ndef f(x) = g(stack(_getframe(1)))",
+            "def f(x) = g('stacklevel=2', x.stacklevel == 2)",
+        ):
+            assert "_coconut_tail_call" in parse(not_looking_code, "block"), not_looking_code
+        parse_with_state("import inspect", "block")
+        assert "_coconut_tail_call" not in parse_with_state("def f(x) = g(inspect.stack())", "block")
         # (tail calls to classes that the code defines aren't optimized either, wherever they're defined)
         for class_code, class_call in (
             ("class A", "A(x)"),
@@ -5605,11 +5717,11 @@ class Some(_coconut_union_Opt[_coconut_typevar_T_0], _coconut_data_fields_Some[_
     mypy_univ_odd_data = parse(odd_data_src, "lenient")
     assert """            @_coconut.property
             def cls(self):
-# type: (...) -> _coconut_typevar_T_0
+                # type: (...) -> _coconut_typevar_T_0
                 raise _coconut.NotImplementedError()
             @_coconut.property
             def count(self):  # type: ignore
-# type: (...) -> int
+                # type: (...) -> int
                 raise _coconut.NotImplementedError()
 """ in mypy_univ_odd_data, mypy_univ_odd_data
     assert "_coconut.typing.Tuple['_coconut_typevar_T_0', 'int', '_coconut.typing.Any'], _coconut.data_fields, _coconut.typing.Generic[_coconut_typevar_T_0]):" in mypy_univ_odd_data
@@ -6845,8 +6957,10 @@ class Color(enum.Enum):
             ("copyclosure def f(x) = x", "\n    else:\n        __coconut_func_vars_0__ = _coconut.globals().copy()\n"),
             ("def f(self, n) = self.f(n - 1) if n else 0", "    if not TYPE_CHECKING:\n        global _coconut_recursive_func_0\n        _coconut_recursive_func_0 = f\n"),
         ):
-            in_class_out = parse(f"class A(P):\n    {in_class_code}\n", "lenient")
+            in_class_out = parse(f"class A(P):\n    {in_class_code}\n", "lenient") + "\n"
             assert for_type_checkers in in_class_out, in_class_out
+            # (what's set as a global isn't in the class, so there's nothing for a Protocol to delete from it)
+            assert "global " not in for_type_checkers or "hide_temp_vars" not in in_class_out, in_class_out
         assert parse("class A(P):\n    copyclosure def f(x) = x\n", "lenient").count("func_vars") == 4
         # the names that a where block in the body of an enum binds aren't members of it either, however they're bound
         setup(line_numbers=False, target="3.6")
@@ -10504,6 +10618,78 @@ def outer(xs, y, log):
     return True
 
 
+# modules from the standard library that test_stdlib_asts compiles
+stdlib_modules = (
+    "argparse", "ast", "asyncio.base_events", "calendar", "concurrent.futures.thread", "configparser", "contextlib", "copy", "csv",
+    "difflib", "enum", "fractions", "functools", "inspect", "ipaddress", "json.decoder", "logging", "optparse", "pdb", "pickle",
+    "queue", "random", "shutil", "socketserver", "string", "subprocess", "tempfile", "textwrap", "threading", "tokenize", "types",
+    "unittest.case", "urllib.parse", "uuid", "weakref", "zipfile",
+)
+
+
+def test_stdlib_asts() -> bool:
+    """Test that compiling modules from Python's standard library for the Python that they're from doesn't change them."""
+    # (compiling for older Pythons, or for the ones below this, changes more)
+    if not CPYTHON or sys.version_info < (3, 12):
+        return True
+    import ast
+    from importlib.util import find_spec
+
+    class PlainAST(ast.NodeTransformer):
+        """Undoes, in the syntax tree of compiled code, everything that Coconut is supposed to do to Python code that the version of
+        Python it's compiled for can already run (and splits imports into one for each name in either tree)."""
+
+        def visit_Import(self, node):
+            return [ast.Import([alias]) for alias in node.names]
+
+        def visit_ImportFrom(self, node):
+            if node.module == "__future__":
+                return []
+            # (TYPE_CHECKING is already defined in compiled code)
+            names = [alias for alias in node.names if node.module != "typing" or alias.name != "TYPE_CHECKING"]
+            return [ast.ImportFrom(node.module, [alias], node.level) for alias in names]
+
+        def visit_Assign(self, node: Any):
+            self.generic_visit(node)
+            # (what's before and after each star import)
+            return [] if isinstance(node.value, ast.Call) and ast.unparse(node.value.func).startswith("_coconut_star_import") else node
+
+        visit_Expr = visit_Assign
+
+        def visit_If(self, node):
+            self.generic_visit(node)
+            # (typing, which is Coconut's version of it when the code runs, is imported as it is for type checkers)
+            for_runtime = "\n".join(ast.unparse(stmt) for stmt in node.orelse)
+            return node.body if ast.unparse(node.test) == "TYPE_CHECKING" and "_coconut" in for_runtime else node
+
+        def visit_Assert(self, node):
+            self.generic_visit(node)
+            if node.msg is not None and "_coconut_assert_msg(" in ast.unparse(node.msg):
+                node.msg = None
+            return node
+
+    setup(target="sys", line_numbers=False, no_tco=True, no_wrap=True)
+    try:
+        for module in stdlib_modules:
+            spec = find_spec(module)
+            assert spec is not None and spec.origin is not None, module
+            with open(spec.origin, "rb") as module_file:
+                source = module_file.read().decode("utf-8")
+            with collect_warnings():
+                compiled = parse(source, "lenient")
+            source_tree, compiled_tree = (PlainAST().visit(ast.parse(code)) for code in (source, compiled))
+            assert len(source_tree.body) == len(compiled_tree.body), module
+            for statement, compiled_statement in zip(source_tree.body, compiled_tree.body):
+                expected, got = ast.dump(statement), ast.dump(compiled_statement)
+                # (match statements and tail recursion are always compiled to something else)
+                if "Match(" in expected or "_coconut_recursive_func_" in got:
+                    continue
+                assert got == expected, f"{module} changed from:\n{ast.unparse(statement)}\nto:\n{ast.unparse(compiled_statement)}"
+    finally:
+        setup()
+    return True
+
+
 def test_shown_patterns() -> bool:
     import ast
     import io
@@ -12888,6 +13074,8 @@ def test_extras() -> bool:
         assert test_annotation_typing_forms() is True
         assert test_type_exprs() is True
     assert test_doctest() is True
+    if not SKIP_API_TESTS:
+        assert test_stdlib_asts() is True
     assert test_one_warning_per_mistake() is True
     assert test_interpreter_input() is True
     assert test_interpreter_warnings() is True

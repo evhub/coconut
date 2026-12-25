@@ -931,6 +931,35 @@ def lines_after_block(original, header):
         start = end + 1
 
 
+# the header of a try statement and that of an except clause that handles NameErrors
+try_header_re = lazy_regex(r"try[ \t]*:")
+except_name_error_re = lazy_regex(r"except\b[ \t]*(?:\*[ \t]*)?(?::|[^\n:]*(?<!\w)NameError\b)")
+function_header_re = lazy_regex(r"(?:(?:async|match|addpattern|case|copyclosure|recursive|yield)[ \t]+)*def\b")
+
+
+def in_try_for_name_error(original, loc):
+    """Whether the code at loc runs in the body of a try statement that handles any NameError that it raises."""
+    line_start, _ = line_bounds(original, loc)
+    header = (line_start, original[line_start:loc])
+    while header is not None:
+        code = strip_line(header[1])
+        # (a function doesn't run where it's defined)
+        if function_header_re.match(code):
+            return False
+        if try_header_re.match(code):
+            header_indent = indentation_of(header[1])
+            for _, line in lines_after_block(original, header):
+                clause = strip_line(line)
+                if indentation_of(line) > header_indent:
+                    continue
+                if indentation_of(line) < header_indent or not clause.startswith("except"):
+                    break
+                if except_name_error_re.match(clause):
+                    return True
+        header = enclosing_header(original, header[0])
+    return False
+
+
 # a 'where:' on a line of its own (rather than after the statement whose names its block defines)
 where_line_re = lazy_regex(r"where[ \t]*:\Z")
 # a 'where:' at the end of a line, whether on its own or after its statement

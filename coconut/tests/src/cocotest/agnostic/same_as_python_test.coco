@@ -1,0 +1,206 @@
+"""Tests that valid Python code means the same thing in Coconut."""
+
+import doctest
+import inspect
+import os.path as imported_path
+import sys
+import textwrap
+import traceback
+import warnings
+from typing import Any, List
+
+if TYPE_CHECKING:
+    # (type checkers don't know that a module can use the names of built-ins for something else)
+    from .star_exports import star_exported
+else:
+    from .star_exports import *  # NOQA
+# (this has the same built-ins as every other compiled module, and nothing else by the names of the functions above)
+from .util import *  # NOQA
+
+
+# star imports
+
+def star_import_test() -> bool:
+    """Test that a star import of a compiled module only imports what the module defines, not its built-ins."""
+    assert flatten([[1], [2]]) == "star_exports.flatten"
+    assert scan((+), [1, 2]) == "star_exports.scan"
+    assert star_exported() == 1
+    assert map is \map and reduce((+), [1, 2]) == 3
+    return True
+
+
+# looking at frames
+
+def current_name() = sys._getframe(0).f_code.co_name
+def name_of_caller():
+    frame = sys._getframe(1)
+    return str(frame.f_code.co_name)
+def name_by_stack():
+    names = [entry[2] for entry in traceback.extract_stack()]
+    return str(names[-2])
+def warn_deprecated(func, arg):
+    warnings.warn("use something else", DeprecationWarning, stacklevel=2)
+    return func(arg)
+def warn_positional(func, arg):
+    warnings.warn("use something else", DeprecationWarning, 2)
+    return func(arg)
+def warn_loop(n):
+    if n == 0:
+        warnings.warn("done", DeprecationWarning, stacklevel=2)
+        return str(n)
+    return warn_loop(n - 1)
+def not_looking(func, arg):
+    warnings.warn("here")
+    return func(arg)
+
+def frames_test(using_tco: bool) -> bool:
+    """Test that functions that look at the frames of their callers see them, rather than one from tail call optimization, where
+    using_tco is whether they were compiled with it."""
+    assert current_name() == "current_name"
+    assert name_of_caller() == "frames_test"
+    assert name_by_stack() == "frames_test"
+    for warn in (warn_deprecated$(str), warn_positional$(str), warn_loop):
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            assert warn(0) == "0"
+        # (the warning is about the line that warn(0) is on)
+        assert len(caught) == 1 and caught[0].lineno > frames_test.__code__.co_firstlineno, warn
+        assert [warning.filename.rsplit(".", 1)[0] for warning in caught] == [__file__.rsplit(".", 1)[0]], warn
+    assert not hasattr(warn_deprecated, "_coconut_tco_func")
+    assert not hasattr(warn_loop, "_coconut_tco_func")
+    assert hasattr(not_looking, "_coconut_tco_func") is using_tco
+    return True
+
+
+# looking at functions
+
+def with_defaults(func, x=1, y=[2]):
+    return func(x, y)
+
+def function_attrs_test() -> bool:
+    """Test that tail call optimized functions have the attributes that they would otherwise."""
+    defaults: Any = with_defaults.__defaults__
+    assert defaults == (1, [2])
+    # (which Python makes once, so that changing them changes every call that uses them)
+    defaults[1].append(3)
+    assert with_defaults((,)) == (1, [2, 3])
+    assert with_defaults.__name__ == "with_defaults"
+    assert star_exported.__defaults__ is None
+    return True
+
+class HasSource:
+    def method(self, x):
+        # a comment
+        result = x
+        if result:
+            # (another one)
+            result += 1
+        # (a third one)
+        return result
+
+def source_test() -> bool:
+    """Test that the source of functions with comments on lines of their own can be dedented."""
+    source = textwrap.dedent(inspect.getsource(HasSource.method))
+    assert source.startswith("def method(")
+    # (minified code doesn't have comments)
+    if "# a comment" in source:
+        assert "\n    # a comment\n    result = x" in source
+        assert "\n        # (another one)\n        result += 1" in source
+        assert "\n    # (a third one)\n    return result" in source
+    return True
+
+
+# the namespaces that metaclasses see
+
+namespaces: List[List[str]] = []
+
+class NamespaceMeta(type):
+    def __new__(cls, name, bases, namespace):
+        namespaces.append([attr for attr in namespace if not attr.startswith("__")])
+        return super().__new__(cls, name, bases, namespace)
+
+class Countdown(metaclass=NamespaceMeta):
+    start = 5
+    def count(self, n):
+        if n == 0:
+            return "done"
+        return self.count(n - 1)
+
+def metaclass_test() -> bool:
+    """Test that metaclasses only see the names that a class defines."""
+    assert namespaces |> map$(sorted) |> list == [["count", "start"]]
+    assert Countdown().count(5000) == "done"
+    return True
+
+
+# imports
+
+fake_package: Any = type(sys)("coconut_fake_package")
+fake_package.__path__ = []
+fake_package.sub = "attribute"
+fake_submodule: Any = type(sys)("coconut_fake_package.other")
+
+def import_attribute_as():
+    import coconut_fake_package.sub as sub  # type: ignore
+    return sub
+
+def import_as_test() -> bool:
+    """Test that 'import a.b as b' is an import of the module a.b, rather than 'from a import b'."""
+    assert imported_path is __import__("os").path
+    sys.modules["coconut_fake_package"] = fake_package
+    sys.modules["coconut_fake_package.other"] = fake_submodule
+    try:
+        fake_package.other = fake_submodule
+        import coconut_fake_package.other as other  # type: ignore
+        assert other is fake_submodule
+        # (which is an attribute, but not a module)
+        assert_raises(import_attribute_as, ImportError)
+        from coconut_fake_package import sub  # type: ignore
+        assert sub == "attribute"
+    finally:
+        del sys.modules["coconut_fake_package"], sys.modules["coconut_fake_package.other"]
+    return True
+
+
+# built-ins
+
+def strict_zip_error(*iterables) -> str:
+    try:
+        zip(*iterables, strict=True) |> list
+    except ValueError as err:
+        return str(err)
+    return "no error"
+
+def strict_zip_test() -> bool:
+    """Test that zip(..., strict=True) raises the same errors on every version."""
+    assert strict_zip_error() == strict_zip_error([1]) == strict_zip_error([], []) == strict_zip_error([1], [2], [3]) == "no error"
+    assert strict_zip_error([1, 2], [3]) == "zip() argument 2 is shorter than argument 1"
+    assert strict_zip_error([1], [2], []) == "zip() argument 3 is shorter than arguments 1-2"
+    assert strict_zip_error([], [1]) == strict_zip_error([1], [2, 3]) == "zip() argument 2 is longer than argument 1"
+    assert strict_zip_error([1], [2], [3, 4]) == "zip() argument 3 is longer than arguments 1-2"
+    # (what comes after an iterator that's too short isn't touched)
+    first, last = iter([1, 2]), iter([3, 4])
+    assert strict_zip_error(first, [5], last) == "zip() argument 2 is shorter than argument 1"
+    assert list(first) == [] and list(last) == [4]
+    return True
+
+def builtin_docs_test() -> bool:
+    """Test that running a module's doctests, which includes those of the built-ins that the header defines in a standalone module,
+    doesn't run ones for something else."""
+    for builtin in (multiset, map, zip, reversed, enumerate, flatten):
+        for test in doctest.DocTestFinder(recurse=False).find(builtin, "builtin", globs={"zip": zip, "multiset": multiset}):
+            assert doctest.DocTestRunner(verbose=False).run(test, out=(def (_) -> None)).failed == 0, builtin
+    return True
+
+
+def same_as_python_test(using_tco: bool) -> bool:
+    """Run the tests, where using_tco is whether they were compiled with tail call optimization."""
+    assert star_import_test() is True
+    assert frames_test(using_tco) is True
+    assert function_attrs_test() is True
+    assert source_test() is True
+    assert metaclass_test() is True
+    assert import_as_test() is True
+    assert strict_zip_test() is True
+    assert builtin_docs_test() is True
+    return True

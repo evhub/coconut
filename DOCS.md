@@ -736,7 +736,7 @@ To publish it, run `python -m build` (from the [`build`](https://build.pypa.io/)
 Some things to keep in mind:
 - **The target.** Code compiled for a target only runs on that version of Python and up, so use the oldest version that the library supports. The default [target](#allowable-targets), `universal`, works everywhere, but on targets below `3`, `help()`, `inspect.signature`, and documentation generators can't see type annotations.
 - **Dependencies.** If the library uses any newer features that need [backports](#backports) on some of the Pythons that it supports, add those backports to its `dependencies`, e.g. `"exceptiongroup; python_version < '3.11'"`.
-- **Public names.** Since Coconut's built-ins are imported into every module, set `__all__` in any module that people might use `from my_library import *` with.
+- **Public names.** Since Coconut's built-ins are imported into every module, set `__all__` in any module that Python code might use `from my_library import *` with. (In Coconut code, a `*` import at the top level of a module leaves out the built-ins of the module that it imports from.)
 - **Types.** The empty [`py.typed`](https://peps.python.org/pep-0561/) file tells type checkers to use the library's type annotations. They work for ordinary functions and classes without Coconut, but anything whose type comes from Coconut, such as [`data`](#data) types and partial application, is only checked for people who also have Coconut's stub files, which `pip install coconut --no-deps` is enough for.
 - **Compiled files.** They go next to the Coconut code, so you'll probably want to add them (including each `__coconut__.py`) and `__coconut_cache__` to your `.gitignore`. If you rename or delete a Coconut file, delete what it was compiled to as well, since it can still be imported (Coconut warns about any such files whenever it compiles the folder that the Coconut file was in, including with `--watch`).
 - **Checking what was built.** To make sure that nothing's missing, install the wheel in a new virtual environment without Coconut and try it there, e.g. with `uv run --isolated --no-project --with dist/my_library-0.1.0-py3-none-any.whl python -c "import my_library"`.
@@ -4294,6 +4294,15 @@ When the `--no-tco` flag is disabled, Coconut will attempt to do all types of ta
 
 To have the compiler check that tail recursion elimination turns _all_ of a function's recursion into a loop, define it with [`recursive def`](#recursive-functions).
 
+##### Code that inspects functions or the stack
+
+A tail call optimized function is called by a loop, which is a function of its own (with the same name, docstring, annotations, defaults, etc., and the original function as its `__wrapped__`). That doesn't change what any of the functions return or raise, but code that looks at functions themselves or at the stack can see it:
+- `__code__` (and so `inspect.getfullargspec`) and `inspect.signature(..., follow_wrapped=False)` are those of the loop, which takes `*args` and `**kwargs` (plain `inspect.signature` gives the original function's signature), and assigning to `__code__`, `__defaults__`, or `__kwdefaults__` doesn't change the original function. Don't call the function in `__wrapped__` (or what `inspect.unwrap` returns), since it returns its tail calls rather than making them.
+- The stack has the frame of the loop in it as well, but not those of functions that have already made their tail calls. So that functions that look at what called them work, functions that call `sys._getframe`, `inspect.currentframe`, `inspect.stack`, or the functions in `traceback` that get the stack, or that pass a `stacklevel` to `warnings.warn` or a logger, aren't tail call optimized, but a function that calls another one that does so to look further up the stack can still be.
+- Recursion that isn't in a tail call uses two frames for each call rather than one if the function also makes a tail call that's optimized, so it reaches Python's recursion limit sooner.
+
+For code that this matters to, use `--no-tco`, which can also be turned on for just one file with a [`# coconut: --no-tco` comment](#file-directives).
+
 #### Tail Recursion Elimination and Python lambdas
 
 Coconut does not perform tail recursion elimination on tail calls that come after a lambda, generator expression, inner function, [type expression](#type-expressions), or `type` statement in the same function (or on the same line as one, or in the statement of a [`where`](#where) block with one in it). Tail calls that come before the first of those are still eliminated, and list, set, and dictionary comprehensions and [`matches`](#matches) tests, which are evaluated right away, don't get in the way unless one of those (e.g. a lambda) is inside of them. This is because of the way that Python handles lambdas, and everything else that's only evaluated later.
@@ -5981,7 +5990,7 @@ Additionally, when the iterables they're given support `len` and indexing (e.g. 
 Coconut's `map`, `zip`, `filter`, `reversed`, and `enumerate` objects are enhanced versions of their Python equivalents that support all of the [features of iterator built-ins](#features-of-iterator-built-ins) above, including:
 
 - The ability to be iterated over multiple times if the underlying iterators can be iterated over multiple times.
-  - _Note: This can lead to different behavior between Coconut built-ins and Python built-ins. Use `py_` versions if the Python behavior is necessary._
+  - _Note: This is the main way in which Coconut can do something different for what's valid Python: code that takes some items from one of these objects (with `next`, or with a `for` loop that it leaves with `break`) and then iterates over the same object again, expecting only the items that are left, gets all of them again instead. To get an iterator that remembers where it is, as Python's versions are, use `iter`, as in `items = iter(enumerate(xs))`, or the `py_` versions._
 - `in`, `.count()`, and `.index()`
 - `reversed`
 - `repr`

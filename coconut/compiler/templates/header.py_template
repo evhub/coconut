@@ -259,7 +259,7 @@ class _coconut{object}:{COMMENT.EVERYTHING_HERE_MUST_BE_COPIED_TO_STUB_FILE}
     fmappables = list, tuple, dict, set, frozenset, bytes, bytearray, UserDict, UserList
 {set_mappings_from_dicts}
     abc.Sequence.register(collections.deque)
-    Ellipsis, NotImplemented, NotImplementedError, BaseException, Exception, AttributeError, ImportError, IndexError, KeyError, NameError, TypeError, ValueError, StopIteration, GeneratorExit, RuntimeError, TimeoutError, all, any, bool, bytes, callable, chr, classmethod, complex, dict, dir, enumerate, eval, filter, float, frozenset, getattr, hasattr, hash, id, int, isinstance, issubclass, iter, len, list, locals, globals, map, min, max, next, object, ord, property, range, reversed, set, setattr, slice, sorted, str, sum, super, tuple, vars, zip, repr, ascii, print, bytearray, StopAsyncIteration = Ellipsis, NotImplemented, NotImplementedError, BaseException, Exception, AttributeError, ImportError, IndexError, KeyError, NameError, TypeError, ValueError, StopIteration, GeneratorExit, RuntimeError, TimeoutError, all, any, bool, bytes, callable, chr, classmethod, complex, dict, dir, enumerate, eval, filter, float, frozenset, getattr, hasattr, hash, id, int, isinstance, issubclass, iter, len, list, locals, globals, map, {lstatic}min{rstatic}, {lstatic}max{rstatic}, next, object, ord, property, range, reversed, set, setattr, slice, sorted, str, sum, {lstatic}super{rstatic}, tuple, vars, zip, {lstatic}repr{rstatic}, {lstatic}ascii{rstatic}, {lstatic}print{rstatic}, bytearray, StopAsyncIteration
+    Ellipsis, NotImplemented, NotImplementedError, BaseException, Exception, AttributeError, ImportError, IndexError, KeyError, NameError, TypeError, ValueError, StopIteration, GeneratorExit, RuntimeError, TimeoutError, all, any, bool, bytes, callable, chr, classmethod, complex, dict, dir, enumerate, eval, filter, float, frozenset, getattr, hasattr, hash, id, int, isinstance, issubclass, iter, len, list, locals, globals, map, min, max, next, object, ord, property, range, reversed, set, setattr, slice, sorted, str, sum, super, tuple, vars, zip, repr, ascii, print, bytearray, StopAsyncIteration, __import__ = Ellipsis, NotImplemented, NotImplementedError, BaseException, Exception, AttributeError, ImportError, IndexError, KeyError, NameError, TypeError, ValueError, StopIteration, GeneratorExit, RuntimeError, TimeoutError, all, any, bool, bytes, callable, chr, classmethod, complex, dict, dir, enumerate, eval, filter, float, frozenset, getattr, hasattr, hash, id, int, isinstance, issubclass, iter, len, list, locals, globals, map, {lstatic}min{rstatic}, {lstatic}max{rstatic}, next, object, ord, property, range, reversed, set, setattr, slice, sorted, str, sum, {lstatic}super{rstatic}, tuple, vars, zip, {lstatic}repr{rstatic}, {lstatic}ascii{rstatic}, {lstatic}print{rstatic}, bytearray, StopAsyncIteration, __import__
     str_like_types = str, bytes, bytearray
     at_runtime = True{COMMENT.which_type_checkers_see_as_False}
     @staticmethod
@@ -855,8 +855,10 @@ def _coconut_tco(func):
         tail_caller{COMMENT.never_run_but_puts_tail_caller_in_the_closure_where_coconut_tail_call_of_finds_it}
     if _coconut_knows_copied_func_attrs:
         _coconut_update_wrapper(tail_call_optimized_func, func)
+        tail_call_optimized_func.__kwdefaults__ = func.__kwdefaults__
     else:
         _coconut.functools.update_wrapper(tail_call_optimized_func, func)
+    tail_call_optimized_func.__defaults__ = func.__defaults__{COMMENT.only_for_code_that_looks_at_these_since_the_parameters_that_have_them_are_those_of_func}
     tail_call_optimized_func._coconut_tco_func = func{COMMENT._coconut_tco_func_attr_is_used_in_main_coco}
     return tail_call_optimized_func
 _coconut_has_param_kinds = _coconut_sys.version_info >= (3, 8) and _coconut_sys.implementation.name == "cpython"{COMMENT.other_implementations_might_not_look_at_what_the_code_object_that_replaces_a_functions_says_its_parameters_are}
@@ -2593,10 +2595,26 @@ class thread_map(_coconut_base_parallel_map):
 map.using_processes = process_map
 map.using_threads = thread_map
 def _coconut_strict_zip_iter(iters):{COMMENT.zip_strict_below_3_10}
-    for items in _coconut.zip_longest(*iters, fillvalue=_coconut_sentinel):
-        if _coconut.any(x is _coconut_sentinel for x in items):
-            raise _coconut.ValueError("zip(..., strict=True) arguments have mismatched lengths")
-        yield items
+    iters = [_coconut.iter(it) for it in iters]
+    while iters:
+        items = []
+        for it in iters:
+            item = _coconut.next(it, _coconut_sentinel)
+            if item is _coconut_sentinel:
+                break
+            items.append(item)
+        else:{COMMENT.no_break}
+            yield _coconut.tuple(items)
+            continue
+        ind, how = _coconut.len(items), "shorter"
+        if not ind:
+            for ind, it in _coconut.enumerate(iters):
+                if ind and _coconut.next(it, _coconut_sentinel) is not _coconut_sentinel:
+                    how = "longer"
+                    break
+            else:{COMMENT.no_break}
+                return
+        raise _coconut.ValueError("zip() argument %s is %s than argument%s%s" % (ind + 1, how, " " if ind == 1 else "s 1-", ind))
 class zip(_coconut_baseclass, _coconut.zip):
     __slots__ = ("iters", "strict")
     __doc__ = getattr(_coconut.zip, "__doc__", "<see help(py_zip)>")
@@ -4325,7 +4343,10 @@ starmap.using_threads = staticmethod(_coconut_partial(_coconut_parallel_starmap,
 class multiset(_coconut.collections.Counter, _coconut_shared_builtin{comma_object}):
     __slots__ = ()
     _coconut_shared_as = "multiset:1"
-    __doc__ = getattr(_coconut.collections.Counter, "__doc__", "multiset is a version of set that counts the number of times each element is added.")
+    __doc__ = """multiset is a version of set that counts the number of times each element is added.
+
+    Subclass of collections.Counter that additionally implements the full Set and MutableSet
+    interfaces (and is registered as a collections.abc.MutableSet)."""{COMMENT.not_Counters_since_doctest_would_run_the_examples_in_it_as_examples_of_every_module_with_a_multiset}
     def add(self, item):
         """Add an element to a multiset."""
         self[item] += 1
@@ -4629,6 +4650,42 @@ def _coconut_memoize_helper(maxsize=None, typed=False):
     else:
         return _coconut.functools.lru_cache(maxsize, typed)
 {def_call_set_names}
+class _coconut_yield_from{object}:
+    """What to iterate over to yield from an iterable below Python 3.3 (PEP 380). It gives each item to yield, and has to be told
+    what each yield did: sent has to be set to what it gave, or throw called with what it raised."""
+    __slots__ = ("iter", "sent", "thrown", "done", "result")
+    def __init__(self, iterable):
+        self.iter = _coconut.iter(iterable)
+        self.sent = self.result = None
+        self.thrown = ()
+        self.done = False
+    def __iter__(self):
+        return self
+    def __next__(self):
+        if self.thrown:
+            (item,), self.thrown = self.thrown, ()
+            return item
+        if self.done:
+            raise _coconut.StopIteration()
+        try:
+            return _coconut.next(self.iter) if self.sent is None else self.iter.send(self.sent)
+        except _coconut.StopIteration as stop:
+            self.result = stop.args[0] if stop.args else None
+            raise
+{py2_next}    def throw(self, err):{COMMENT.called_while_err_is_being_handled}
+        if _coconut.isinstance(err, _coconut.GeneratorExit):
+            close = _coconut.getattr(self.iter, "close", None)
+            if close is not None:
+                close()
+            raise
+        throw = _coconut.getattr(self.iter, "throw", None)
+        if throw is None:
+            raise
+        try:
+            self.thrown = (throw(err) if _coconut_sys.version_info >= (3,) else throw(*_coconut_sys.exc_info()),)
+        except _coconut.StopIteration as stop:
+            self.result = stop.args[0] if stop.args else None
+            self.done = True
 {def_returning_gen}{def_async_gen_helpers}{def_lazy_pattern_helpers}class override(_coconut_baseclass):
     """Declare a method in a subclass as an override of a parent class method.
     Enforces at runtime that the parent class has such a method to be overwritten."""
@@ -5510,6 +5567,23 @@ def _coconut_match_fields(item, cls, cls_name, num_pos, names=(), star=False, du
             return None
         fields.append(field)
     return _coconut.tuple(fields)
+class _coconut_star_import{object}:
+    """Made before, and finished after, 'from name import *' in compiled code, to keep it from also importing the built-ins that Coconut's header put in the given module if it's compiled Coconut code without an __all__, since those would replace anything with the same names that's already in namespace."""
+    __slots__ = ("namespace", "name", "level", "old_vars")
+    def __init__(self, namespace, name, level=0):
+        self.namespace, self.name, self.level, self.old_vars = namespace, name, level, _coconut_py_dict(namespace)
+    def finish(self):
+        old_vars, self.old_vars = self.old_vars, None
+        mod = _coconut.__import__(self.name, self.namespace, None, (_coconut_py_str("__name__"),), self.level)
+        mod_vars = _coconut.getattr(mod, "__dict__", ())
+        if "_coconut_header_vars" not in mod_vars or _coconut.hasattr(mod, "__all__"):
+            return
+        for name, value in mod_vars["_coconut_header_vars"].items():
+            if mod_vars.get(name, _coconut_sentinel) is value:{COMMENT.otherwise_the_module_defines_something_else_by_that_name}
+                if name in old_vars:
+                    self.namespace[name] = old_vars[name]
+                else:
+                    self.namespace.pop(name, None)
 _coconut_match_data_fields = _coconut_match_fields{COMMENT.what_patterns_for_data_types_defined_in_the_same_file_use_which_type_checkers_see_as_returning_the_item}
 _coconut_matched_fields = _coconut.tuple{COMMENT.what_type_comments_say_that_the_result_of__coconut_match_fields_is}
 TYPE_CHECKING, _coconut_Expected, _coconut_MatchError, _coconut_cartesian_product, _coconut_count, _coconut_cycle, _coconut_enumerate, _coconut_flatten, _coconut_fmap, _coconut_filter, _coconut_groupsof, _coconut_ident, _coconut_lift, _coconut_map, _coconut_mapreduce, _coconut_multiset, _coconut_frozendict, _coconut_range, _coconut_reiterable, _coconut_reversed, _coconut_scan, _coconut_starmap, _coconut_tee, _coconut_windowsof, _coconut_zip, _coconut_zip_longest, _coconut_lambda_partial, _coconut_builtin_partial, _coconut_left_section, _coconut_update_target, _coconut_mk_dict, _coconut_match_signature = False, Expected, MatchError, cartesian_product, count, cycle, enumerate, flatten, fmap, filter, groupsof, ident, lift, map, mapreduce, multiset, frozendict, range, reiterable, reversed, scan, starmap, tee, windowsof, zip, zip_longest, _coconut_partial, _coconut_partial, _coconut_partial, ident, _coconut.dict, ident{COMMENT.anything_added_here_should_be_copied_to_stub_file}

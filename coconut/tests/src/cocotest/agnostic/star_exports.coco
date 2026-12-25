@@ -1,0 +1,5 @@
+"""What same_as_python_test star imports, which has functions with the names of some of Coconut's built-ins, but no __all__."""
+
+def \flatten(xs) = "star_exports.flatten"
+def \scan(func, xs) = "star_exports.scan"
+def star_exported() = 1

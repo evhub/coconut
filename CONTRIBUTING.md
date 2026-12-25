@@ -140,6 +140,7 @@ The suite is also type checked, with Pyright by `make test` and with MyPy by `ma
   - Feature-specific files:
     - `shadowed_builtins_test.coco` shadows every builtin and Coconut built-in with an object that fails when used, so it catches compiled code that looks one up by name rather than through `_coconut`.
     - `shadowed_tail_calls_test.coco` defines its own functions with the names of built-ins, to test that tail call optimization and tail recursion elimination don't take them for the built-ins.
+    - `same_as_python_test.coco` tests that Python code that looks at how it's run (such as its stack frames, its functions' attributes, or its classes' namespaces) sees what it would in Python.
     - `thread_safety_test.coco` has many threads use the same built-in objects at once. It really runs them in parallel on free-threaded Python, and it doesn't run on WebAssembly.
     - `newer_syntax_test.coco` tests that syntax that only newer Pythons have is backported to every target.
     - `matches_test.coco`, `except_guard_test.coco`, `frozendict_test.coco`, `sentinel_test.coco`, `lazy_type_alias_test.coco`, and `type_expr_test.coco`.

@@ -168,6 +168,9 @@ def run_main(outer_MatchError, test_easter_eggs=False) -> bool:
     from .shadowed_tail_calls_test import shadowed_tail_calls_test
     assert shadowed_tail_calls_test(using_tco) is True
 
+    from .same_as_python_test import same_as_python_test
+    assert same_as_python_test(using_tco) is True
+
     # (WebAssembly builds of Python, such as the one that runs in the browser, can't start threads)
     if sys.platform not in ("emscripten", "wasi"):
         from .thread_safety_test import thread_safety_test
