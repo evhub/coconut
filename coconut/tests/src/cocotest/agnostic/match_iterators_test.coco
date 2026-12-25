@@ -1,0 +1,330 @@
+"""Tests for matching iterators that can only be iterated over once, all of whose items every pattern of a match has to see."""
+
+import collections.abc
+import gc
+import itertools
+import platform
+import weakref
+from typing import Any
+
+from .util import assert_raises
+
+
+def gen(items) = (x for x in items)
+
+
+def freeze(value):
+    """Turn anything that a match gave into something that can be compared, by going through any iterators in it."""
+    match value:
+        case str() or bytes():
+            return value
+        case {**items}:
+            return {key: freeze(val) for key, val in items.items()}
+        case _ if value `isinstance` collections.abc.Iterable:
+            return [freeze(item) for item in value]
+        case _:
+            return value
+
+
+class Counting:
+    """An iterator that counts how many items were taken from it."""
+    def __init__(self, items):
+        self.items = iter(items)
+        self.taken = 0
+    def __iter__(self) = self
+    def __next__(self):
+        item = next(self.items)
+        self.taken += 1
+        return item
+
+
+# each of these gets something to match, and should do the same thing for an iterator as for a list of the same items (or
+#  a lazy list, for those that only match iterables)
+
+case def total:
+    case ((||), acc) = acc
+    case ([x] :: rest, acc) = total(rest, acc + x)
+
+case def heads:
+    case ([] :: _ if False) = "never"
+    case ([x, y, z] :: rest) = ("three", x, y, z, rest)
+    case ([x, 1] :: rest) = ("one second", x, rest)
+    case ([0] :: rest as xs) = ("zero first", rest, xs)
+    case ((| _ |) as xs) = ("one", xs)
+    case (xs) = ("all", xs)
+
+case def splits:
+    case (before :: [2] :: after if len(before) > 1) = ("late two", before, after)
+    case (before :: [2, x] :: after) = ("two and", before, x, after)
+    case (before :: [2]) = ("two last", before)
+    case ((| x, *middle, y |) if x == y) = ("same ends", middle)
+    case (_ :: [x, ==x] :: rest) = ("twice", x, rest)
+    case ((| *init, last |)) = ("last", init, last)
+    case (rest) = ("rest", rest)
+
+def takes_all(xs) = sum(xs)
+
+# (what a guard that matches takes is still gone after it, as it would be anywhere else)
+case def guards:
+    case ([x] :: rest if sum(rest) == x) = ("sum", x)
+    case (xs if takes_all(xs) == 4) = "four"
+    case ([x] :: rest if takes_all(rest) == 3 or x == 0) = ("rest is three", x)
+    case ([_] :: _ as xs) = ("not empty", xs)
+    case ((||)) = "empty"
+
+case def views:
+    case ((sum) -> 3) = "sum is three"
+    case ((list) -> [x, y]) = ("two", x, y)
+    case ((.$[1:]) -> ([2] :: rest)) = ("two second", rest)
+    case ([x] :: rest) = ("some", x, rest)
+    case (xs) = ("none", xs)
+
+case def ands:
+    case (([x] :: rest) and (_ :: [2] :: after)) = ("both", x, rest, after)
+    case (([1] :: _) and (| *xs |) and ys) = ("one first", xs, ys)
+    case (([x, _] :: _) and ([_, y] :: rest)) = ("two", x, y, rest)
+    case (xs and (| _ |)) = ("one", xs)
+    case (xs) = ("other", xs)
+
+case def ors:
+    case (([0, 1] :: rest) or ([0] :: rest) or ([_, 0] :: rest)) = ("matched", rest)
+    case ((([1] :: _) or ([2] :: _)) and ((| x, 1 |) or (| x, 2, *_ |))) = ("inner", x)
+
+case def nested:
+    case ([[0] :: _, _]) = "zero"
+    case ([(||), xs]) = ("empty", xs)
+    case ([[x] :: rest, [y] :: more] if x == y) = ("same", x, rest, more)
+    case ([xs, [2] :: _ as ys]) = ("two", xs, ys)
+    case ([_ :: [x] :: (||), ys]) = ("last", x, ys)
+
+case def in_dict:
+    case ({"xs": [0] :: rest, **_}) = ("zero", rest)
+    case ({"xs": [x, y] :: rest}) = ("two", x, y, rest)
+    case ({"xs": xs, "ys": [_] :: _}) = ("one", xs)
+    case ({"xs": (||), **more}) = ("empty", more)
+
+data Holder(items, name="holder")
+
+case def in_data:
+    case (Holder([0] :: rest)) = ("zero", rest)
+    case (data Holder((| x, y |), _)) = ("two", x, y)
+    case (Holder(items=[x] :: rest, name="other")) = ("other", x, rest)
+    case (class Holder(items=xs)) = ("items", xs)
+
+def match_statement(xs):
+    match xs:
+        case [0, x] :: rest:
+            result: Any = ("zero", x, rest)
+        case [x, 0] :: rest if x > 1:
+            result = ("then zero", x, rest)
+        case (| x |):
+            result = ("one", x)
+        case ys:
+            result = ("all", ys)
+    return result
+
+def match_expression(xs) = match xs:
+    case [0, x] :: rest = ("zero", x, rest)
+    case (| x, y |) = ("two", x, y)
+    case [x] :: rest = ("one", x, rest)
+    case _ = "empty"
+
+def matches_expression(xs) =
+    "yes" if xs matches (([0] :: _) or (| _, 1 |) or (| _, _, _ |)) else "no"
+
+def two_params(([x] :: rest) and (_ :: [y])) = (x, rest, y)
+
+def named([x] :: rest as xs) = (x, rest, xs)
+
+# (addpattern functions also do that for their arguments, though not for any iterators inside of those)
+
+match def added([] :: _ if False) = "never"
+addpattern def added([x, y, z] :: rest) = ("three", x, y, z, rest)
+addpattern def added([x, 1] :: rest if sum(rest) == 0) = ("one second", x)
+addpattern def added([0] :: rest as xs) = ("zero first", rest, xs)
+addpattern def added((| _ |) as xs) = ("one", xs)
+addpattern def added(xs) = ("all", xs)
+
+match def added_total((||), acc) = acc
+addpattern def added_total([x] :: rest, acc) = added_total(rest, acc + x)
+
+match yield def added_gen([0] :: rest):
+    yield from rest
+addpattern yield def added_gen([x, 0] :: rest):
+    yield "then zero"
+    yield x
+    yield from rest
+addpattern yield def added_gen([x] :: rest):
+    yield x
+    yield from rest
+addpattern yield def added_gen(_):
+    yield "empty"
+
+untyped: Any = ident  # (so that type checkers don't look for the one case that each of the calls below matches)
+
+one_list_functions: Any = [heads, splits, guards, views, ands, ors, match_statement, match_expression, matches_expression, two_params, named, added, added_gen]
+
+
+def result_of(func, arg):
+    try:
+        return freeze(func(arg))
+    except MatchError:
+        return "no match"
+
+
+def test_same_as_lists():
+    all_items = [list(items) for n in range(5) for items in itertools.product(range(3), repeat=n)]
+    for func in one_list_functions:
+        for items in all_items:
+            expected = result_of(func, reiterable(gen(items)))
+            for make in (gen, iter, map$(ident) ..> iter):
+                assert result_of(func, make(items)) == expected, (func.__name__, items)
+    for xs in all_items[:40]:
+        assert total(gen(xs), 0) == sum(xs) == total(xs, 0)
+        assert added_total(gen(xs), 0) == sum(xs) == added_total(gen(xs), acc=0)
+        for ys in all_items[:15]:
+            for func, arg in (
+                (nested, (make) -> [make(xs), make(ys)]),
+                (in_dict, (make) -> {"xs": make(xs), "ys": make(ys)}),
+                (in_dict, (make) -> {"xs": make(xs)}),
+                (in_data, (make) -> Holder(make(xs))),
+                (in_data, (make) -> Holder(make(xs), name="other")),
+            ):
+                assert result_of(func, arg(gen)) == result_of(func, arg(gen ..> reiterable)), (func.__name__, xs, ys)
+
+
+def test_other_matches():
+    assert [rest |> list for [0] :: rest or (| _, *rest |) in map(gen, [[0, 1], [1, 2, 3]])] == [[1], [2, 3]]
+    found = []
+    match for ([0] :: rest) or ([_] :: rest) in map(gen, [[0, 1], [1, 2, 3]]):
+        found.append(list(rest))
+    assert found == [[1], [2, 3]]
+    match ([0] :: rest) or ([_] :: _ as rest) in gen([1, 2]):
+        assert list(rest) == [1, 2]
+    else:
+        assert False
+    assert ((def (([0] :: _) or (| _, 6 |)) -> "yes") <| gen([5, 6])) == "yes"
+    :match ([x] :: _) and (| *xs |) = gen([1, 2])
+    assert (x, xs) == (1, [1, 2])
+    data Checked(([_] :: rest) and (| *items |))
+    checked = Checked(gen([1, 2]))
+    assert (list(checked.rest), checked.items) == ([2], [1, 2])
+
+
+def test_errors():
+    def fails(xs):
+        yield 1
+        raise ValueError("ran out")
+    # (what the first case raises is what a list would make it raise, and the second one never gets to anything)
+    assert heads(iter([0])) |> freeze == ["zero first", [], [0]]
+    assert_raises(-> total(fails([]), 0), ValueError)
+    assert_raises(-> total(gen([1, None]), 0), TypeError)
+
+
+# matching never takes any more items than the patterns need
+
+case def first_two:
+    case ([0] :: _) = "zero"
+    case ([x, 0] :: _) = ("then zero", x)
+    case ([x, y] :: rest) = (x, y, rest)
+
+def is_even(n) = n % 2 == 0
+
+case def first_even:
+    case ([] :: _ if False) = None
+    case ([1, 1] :: _) = "ones"
+    case (_ :: [((is_even) -> True) and n] :: rest) = (n, rest)
+
+def test_lazy():
+    counting = Counting(itertools.count())
+    assert first_two(counting) == "zero"
+    assert counting.taken == 1
+    counting = Counting(itertools.count(1))
+    x, y, rest = untyped(first_two)(counting)
+    assert (x, y) == (1, 2) and counting.taken == 2
+    assert next(rest) == 3 and counting.taken == 3
+    counting = Counting(itertools.count(1))
+    n, rest = untyped(first_even)(counting)
+    assert n == 2 and counting.taken == 2
+    assert [next(rest), next(rest)] == [3, 4] and counting.taken == 4
+    counting = Counting([])
+    assert heads(counting) |> freeze == ["all", []]
+    assert counting.taken == 0
+
+
+# once a case has matched, nothing keeps any of the items that the patterns looked at, and what the names that it bound are
+#  bound to is the iterator itself, if there's nothing left of what the patterns took from it, or never has more than one
+#  thing around it otherwise, no matter how many matches it's been in
+
+items_alive: Any = weakref.WeakSet()
+
+class Item:
+    def __init__(self):
+        items_alive.add(self)
+
+case def count_items:
+    case ((||), n) = n
+    case ([_, None] :: _, _) = None
+    case ([_] :: rest, n) = count_items(rest, n + 1)
+
+case def most_alive:
+    case ([None] :: _) = None
+    case ([_, None] :: _) = None
+    case ([_] :: rest):
+        most = 0
+        for i, _ in enumerate(rest):
+            if i % 50 == 0:
+                gc.collect()
+                most = max(most, len(items_alive))
+        return most
+
+case def rest_of:
+    case ((||)) = None
+    case ([_] :: rest) = rest
+
+def test_no_leaks():
+    assert count_items(gen(range(20000)), 0) == 20000
+    assert total(gen(range(20000)), 0) == 199990000
+    # (its patterns are separate functions, so this is only optimized with --tco)
+    num_added = 20000 if "_coconut_tco" in globals() else 20
+    assert added_total(gen(range(num_added)), 0) == sum(range(num_added))
+    xs = gen([1, 2, 3])
+    assert rest_of(xs) is xs
+    assert added(gen([1, 2, 3, 4])) |> freeze == ["three", 1, 2, 3, [4]]
+    # (other implementations of Python might not free things as soon as they're collected)
+    if platform.python_implementation() in ("CPython", "PyPy"):
+        assert untyped(most_alive)(Item() for _ in range(200)) <= 10
+
+
+def test_what_names_get():
+    def echo():
+        got = yield 1
+        while True:
+            got = yield got
+    case def after_one:
+        case ([1, 2] :: rest) = rest
+        case ([1] :: rest) = rest
+    sent = untyped(after_one)(echo())
+    assert sent `isinstance` collections.abc.Iterator
+    assert iter(sent) is sent
+    left = untyped(after_one)(gen([1, 3, 4, 5]))
+    assert next(left) == 3
+    one, two = tee(left)
+    assert list(one) == [4, 5] == list(two)
+    case def both:
+        case ([x, y, z] :: _ if x == z) = "never"
+        case (([x] :: rest) and ([_, _] :: more) as xs) = (x, rest, more, xs)
+    x, rest, more, xs = untyped(both)(gen([1, 2, 3, 4]))
+    assert x == 1
+    assert next(more) == 3 and next(xs) == 1 and next(rest) == 2
+    assert (list(rest), list(more), list(xs)) == ([3, 4], [4], [2, 3, 4])
+
+
+def match_iterators_test() -> bool:
+    test_same_as_lists()
+    test_other_matches()
+    test_errors()
+    test_lazy()
+    test_no_leaks()
+    test_what_names_get()
+    return True

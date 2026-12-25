@@ -2002,9 +2002,9 @@ def suite_test_part_4() -> bool:
     assert iter_shape([1, 2]) == "two" == iter_shape((1, 2))
     assert iter_shape([1, 2, 3]) == "three"
     assert iter_shape(iter([1, 2, 3])) == "three"
-    # (the first case consumes the iterator, so the second sees what's left of it)
-    assert iter_shape(iter([1, 2])) == "empty"
-    assert iter_shape(x for x in [1, 2, 3, 4]) == "empty"
+    # (every case sees all of the iterator's items, no matter how many of them the cases before it took)
+    assert iter_shape(iter([1, 2])) == "two"
+    assert iter_shape(x for x in [1, 2, 3, 4]) == "other"
     assert iter_shape([]) == "empty"
     assert iter_shape(1) == "other"
     assert split_shape([1, 2, 3]) == ("two and", 1, 2, [3])

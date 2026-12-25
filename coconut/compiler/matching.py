@@ -65,6 +65,16 @@ from coconut.compiler.exhaustiveness import (
     is_any,
     pattern_coverage,
 )
+from coconut.compiler.match_iterators import (
+    ItemLocation,
+    IteratorLook,
+    finish_iterators_code,
+    iterators_placeholder,
+    locate_item,
+    match_iterators_def,
+    replace_names_code,
+    share_iterators,
+)
 from coconut.compiler.util import (
     lineno,
     paren_join,
@@ -725,6 +735,15 @@ class Matcher(object):
         "params",
         "param_ln_markers",
         "guard_ln_marker",
+        "item_locations",
+        "iterator_looks",
+        "is_search",
+        "iterators_shared",
+        "iterators_var",
+        "takes_args",
+        "setup_code",
+        "names_to_view",
+        "names_to_finish",
         "is_def",
         "shown_endpoint",
     )
@@ -883,6 +902,21 @@ class Matcher(object):
         self.params = {}
         self.param_ln_markers = []
         self.guard_ln_marker = None
+        # (where the variables that this matcher and its children use for parts of what's being matched got them from, and what looks
+        #  at something that could be an iterator, for share_iterators, which has to be called on this and any other matchers for the
+        #  same match before out(), or out() does it for just this one; whether this runs for each place that a search tries; and
+        #  what share_iterators sets: the variable for the match's _coconut_match_iterators, if it has one, which names have to
+        #  get what the guards should see from it, and which names have to get what they end up as from it, if it has to be told
+        #  that this matched)
+        self.item_locations = {}
+        self.iterator_looks = []
+        self.is_search = False
+        self.iterators_shared = False
+        self.iterators_var = None
+        self.takes_args = False
+        self.setup_code = None
+        self.names_to_view = ()
+        self.names_to_finish = ()
         # (whether this matches the parameters of a definition)
         self.is_def = False
         # (where what errors show of this ends, if it isn't the header of a statement)
@@ -955,6 +989,8 @@ class Matcher(object):
         child.in_starred_search = self.in_starred_search
         # (python_cases, which only the top-level matcher uses, needs any or pattern that gets matched by a child)
         child.or_branches = self.or_branches
+        child.item_locations = self.item_locations
+        child.iterator_looks = self.iterator_looks
         return child
 
     def all_names(self):
@@ -1017,7 +1053,7 @@ class Matcher(object):
         """Create a pseudo-child-group parameterized by `for <parameterization>:`. See branches for do_match.
         setup_defs has to be any defs that this matcher only has for the sake of the child."""
         parameterized_child = self.make_child()
-        parameterized_child.can_be_retried = True
+        parameterized_child.can_be_retried = parameterized_child.is_search = True
         self.child_groups.append((parameterization, parameterized_child))
         self.child_group_matches.append((setup_defs, [self.make_child_match(do_match)]))
         return parameterized_child
@@ -1537,6 +1573,7 @@ if not TYPE_CHECKING and {assign_to} is _coconut_sentinel:
         elif self.match_in_children([varname], [tokens], lambda child: child.match_var(tokens, item, bind_wildcard)):
             pass
         else:
+            self.iterator_looks.append(IteratorLook("name", self, self.locate(item), name=varname))
             set_name_def = set_name_var + " = " + item
             # (an argument of a function, or the arguments after some of them, is just taken out of its arguments)
             if is_simple_name(item) or item.startswith(match_to_args_var + "["):
@@ -1621,6 +1658,51 @@ if not TYPE_CHECKING and {assign_to} is _coconut_sentinel:
                 parent = parent.parent
         return position
 
+    def locate(self, item):
+        """Get the ItemLocation of what the given code gets."""
+        return locate_item(item, self.item_locations, self)
+
+    def take_from(self, item, *var_defs):
+        """Add defs for a pattern that takes items from item, each of which is (the variable, what it's assigned to, what it's
+        assigned to if something else looks at the same iterator, which uses iterators_placeholder)."""
+        code = []
+        for var, expr, shared_expr in var_defs:
+            self.add_def(var + " = " + expr)
+            code.append((var + " = " + expr, var + " = " + shared_expr))
+        look = IteratorLook("take", self, self.locate(item), code=code)
+        self.iterator_looks.append(look)
+        return look
+
+    def tee_expr(self, item):
+        """Get code for something to use in place of the iterator item, which take_from made, that copy_expr can copy."""
+        expr = "_coconut.itertools.tee(" + item + ", 1)[0]"
+        self.locate(item).view_of.code.append((expr, iterators_placeholder + ".tee(" + item + ")"))
+        return expr
+
+    def copy_expr(self, item):
+        """Get code for a copy of what's left of item, which tee_expr made."""
+        expr = "_coconut.itertools.tee(" + item + ")[1]"
+        loc = self.locate(item)
+        loc.view_of.code.append((expr, iterators_placeholder + ".copy(" + item + ")"))
+        self.item_locations[expr] = loc.get_view(expr, 0, self, loc.view_of)
+        return expr
+
+    def replace_code(self, replacements):
+        """Make the given (old code, new code) replacements in the checks and defs of this matcher and all its children."""
+        def replace(code):
+            for old_code, new_code in replacements:
+                code = code.replace(old_code, new_code)
+            return code
+        for checks, defs in self.checkdefs:
+            defs[:] = [replace(def_item) for def_item in defs]
+        self.params = dict((replace(code), param) for code, param in self.params.items())
+        for child in self.iter_children():
+            child.replace_code(replacements)
+
+    def get_tree(self):
+        """Get this matcher and all of its children, and all of theirs."""
+        return [self] + [matcher for child in self.iter_children() for matcher in child.get_tree()]
+
     def add_iterable_check(self, item):
         """Check that item is iterable, before matching what it iterates over (which might consume it)."""
         self.runs_other_code = True
@@ -1681,12 +1763,13 @@ if not TYPE_CHECKING and {assign_to} is _coconut_sentinel:
         self.param_ln_markers = ln_markers if len(ln_markers) == num_params else [None] * num_params
 
         if include_setup:
-            self.add_def(match_funcdef_setup_code(
+            self.setup_code = match_funcdef_setup_code(
                 first_arg,
                 args,
                 annotated=self.comp.match_func_params_annotated(),
                 first_has_default=any(isinstance(arg, tuple) for arg in (list(pos_only_match_args) + list(match_args))[:1]),
-            ))
+            )
+            self.add_def(self.setup_code)
 
         with self.down_a_level() if include_setup else noop_ctx():
 
@@ -1753,6 +1836,7 @@ if not TYPE_CHECKING and {assign_to} is _coconut_sentinel:
                         self.kwargs_may_change = True
                         arg_checks.append(exactly_one_check([args_len() + " > " + str(i)] + ['"' + name + '" in ' + kwargs for name in names]))
                         tempvar = self.get_temp_var()
+                        self.item_locations[tempvar] = self.locate_arg(kwargs, names, args, i)
                         self.add_pure_def(
                             tempvar + " = "
                             + args + "[" + str(i) + "] if " + args_len() + " > " + str(i) + " else "
@@ -1767,12 +1851,14 @@ if not TYPE_CHECKING and {assign_to} is _coconut_sentinel:
                 else:
                     if not names:
                         tempvar = self.get_temp_var()
+                        self.item_locations[tempvar] = self.locate_arg(kwargs, names, args, i)
                         self.add_pure_def(tempvar + " = " + args + "[" + str(i) + "] if " + args_len() + " > " + str(i) + " else _coconut_sentinel")
                         self.match_with_default(match, tempvar, default)
                     else:
                         self.kwargs_may_change = True
                         arg_checks.append(at_most_one_check([args_len() + " > " + str(i)] + ['"' + name + '" in ' + kwargs for name in names]))
                         tempvar = self.get_temp_var()
+                        self.item_locations[tempvar] = self.locate_arg(kwargs, names, args, i)
                         self.add_pure_def(
                             tempvar + " = "
                             + args + "[" + str(i) + "] if " + args_len() + " > " + str(i) + " else "
@@ -1797,6 +1883,13 @@ if not TYPE_CHECKING and {assign_to} is _coconut_sentinel:
             # (the case fact is only the length, since that's all that makes it safe to check the arguments in args)
             self.add_fact_check(check, CaseFact(key=("arity", check_len), def_expr=check_len, stable=True) if check_len is not None else None)
 
+    def locate_arg(self, kwargs, names, args=None, index=None):
+        """Get the location of an argument that can be passed by any of the given names, or, if given, at the given index of args."""
+        paths = [path + (("key", (False, name)),) for path in self.locate(kwargs).paths for name in names]
+        if args is not None:
+            paths += self.locate(args).get_item(index).paths
+        return ItemLocation(paths)
+
     def match_with_default(self, match, item, default):
         """Match a function argument with a default value, where item is _coconut_sentinel if it wasn't passed."""
         # (a default that uses a name that a child binds can only be evaluated in that child)
@@ -1817,6 +1910,7 @@ if not TYPE_CHECKING and {assign_to} is _coconut_sentinel:
         # (each place that a search finds has its own default)
         child_item = self.get_temp_var()
         with self.down_to_end():
+            self.item_locations[child_item] = self.locate(item)
             self.add_def(child_item + " = " + item)
             with self.down_a_level():
                 self.match_with_default(match, child_item, default)
@@ -1839,6 +1933,7 @@ if not TYPE_CHECKING and {assign_to} is _coconut_sentinel:
             if allow_others and len(names) > 1:
                 self.add_check(at_most_one_check(['"' + name + '" in ' + kwargs for name in names]))
             tempvar = self.get_temp_var()
+            self.item_locations[tempvar] = self.locate_arg(kwargs, names)
             self.add_pure_def(
                 tempvar + " = "
                 + "".join(
@@ -1892,17 +1987,20 @@ if not TYPE_CHECKING and {assign_to} is _coconut_sentinel:
         seen_keys = {}
         for pair in matches:
             k = self.comp.reformat(pair[0], ignore_errors=True, for_display=True)
-            # (literals are duplicates if they're equal, as in Python, except that, on Python 2, so are 'a' and b'a')
-            if self.is_literal_const(pair[0]):
-                value = self.literal_value(pair[0])
-                key = (isinstance(value, bytes), value)
-            else:
-                key = k
+            key = self.get_key_id(pair[0])
             if key in seen_keys:
                 equal_msg = "" if seen_keys[key] == k else " (it's equal to '" + seen_keys[key] + "')"
                 raise CoconutDeferredSyntaxError("duplicate key '" + k + "' in dictionary pattern" + equal_msg, self.loc)
             seen_keys[key] = k
         self.match_dict_pairs(matches, None if rest == wildcard else rest, [], item)
+
+    def get_key_id(self, key):
+        """Get something that's equal for any two keys of dictionary patterns that are the same."""
+        # (literals are duplicates if they're equal, as in Python, except that, on Python 2, so are 'a' and b'a')
+        if self.is_literal_const(key):
+            value = self.literal_value(key)
+            return isinstance(value, bytes), value
+        return self.comp.reformat(key, ignore_errors=True, for_display=True)
 
     def match_dict_pairs(self, pairs, rest, matched_keys, item):
         """Matches the pairs of a dictionary pattern, each of whose keys can use the names that the ones before it bound, and
@@ -1921,6 +2019,7 @@ if not TYPE_CHECKING and {assign_to} is _coconut_sentinel:
                 self.match_in_child_group([self.make_match("dict", left if rest is not None else left[:1])], do_match)
                 return
             k = self.get_code_to_run(k, is_outer=bool(outer_code))
+            loc = self.locate(item).get_part("key", self.get_key_id(pair[0]))
             with self.down_to(position):
                 if rest is not None and not self.is_literal_const(k):
                     # (the key can use a name that gets assigned before rest is matched)
@@ -1929,6 +2028,7 @@ if not TYPE_CHECKING and {assign_to} is _coconut_sentinel:
                     k = k_var
                 matched_keys.append(k)
                 key_var = self.get_temp_var()
+                self.item_locations[key_var] = loc
                 self.add_def(key_var + " = " + item + ".get(" + k + ", _coconut_sentinel)")
                 with self.down_a_level():
                     self.add_check(key_var + " is not _coconut_sentinel")
@@ -2052,9 +2152,18 @@ if not TYPE_CHECKING and {assign_to} is _coconut_sentinel:
                 self.match_all_in(matches, item)
             elif matches:
                 iterable_var = self.get_temp_var()
-                self.add_def(iterable_var + " = _coconut.iter(" + item + ")")
                 head_var = self.get_temp_var()
-                self.add_def(head_var + " = _coconut.tuple(_coconut_iter_getitem(" + iterable_var + ", _coconut.slice(None, " + str(len(matches)) + ")))")
+                look = self.take_from(
+                    item,
+                    (iterable_var, "_coconut.iter(" + item + ")", iterators_placeholder + ".iter(" + item + ")"),
+                    (
+                        head_var,
+                        "_coconut.tuple(_coconut_iter_getitem(" + iterable_var + ", _coconut.slice(None, " + str(len(matches)) + ")))",
+                        iterators_placeholder + ".head(" + iterable_var + ", " + str(len(matches)) + ")",
+                    ),
+                )
+                self.item_locations[iterable_var] = look.loc.get_view(iterable_var, len(matches), self, look)
+                self.item_locations[head_var] = look.loc.get_items(0, self)
                 with self.down_a_level():
                     self.add_check("_coconut.len(" + head_var + ") == " + str(len(matches)))
                     self.match_all_in(matches, head_var)
@@ -2143,6 +2252,7 @@ if not TYPE_CHECKING and {assign_to} is _coconut_sentinel:
             # cache middle
             if cache_mid_item:
                 cached_mid_item = self.get_temp_var()
+                self.item_locations[cached_mid_item] = self.locate(item).get_items(start_ind if isinstance(start_ind, int) else None, self)
                 self.add_def(cached_mid_item + " = " + mid_item)
                 mid_item = cached_mid_item
 
@@ -2165,7 +2275,11 @@ if not TYPE_CHECKING and {assign_to} is _coconut_sentinel:
                     if iter_match and iterable_var is None:
                         # ensure we have an iterator to work with
                         iterable_var = self.get_temp_var()
-                        self.add_def(iterable_var + " = _coconut.iter(" + mid_item + ")")
+                        look = self.take_from(
+                            mid_item,
+                            (iterable_var, "_coconut.iter(" + mid_item + ")", iterators_placeholder + ".iter(" + mid_item + ")"),
+                        )
+                        self.item_locations[iterable_var] = look.loc.get_view(iterable_var, 0, self, look)
                         mid_item = iterable_var
                     self.handle_search_pattern(seq_type, seq_groups, mid_item, iter_match)
 
@@ -2219,7 +2333,8 @@ if not TYPE_CHECKING and {assign_to} is _coconut_sentinel:
                     tee_vars.append(self.get_temp_var())
                     orig_position = self.position
                     self.set_position(position)
-                    self.add_def(tee_vars[0] + " = _coconut.itertools.tee(" + item + ", 1)[0]")
+                    self.add_def(tee_vars[0] + " = " + self.tee_expr(item))
+                    self.item_locations[tee_vars[0]] = self.locate(item)
                     self.set_position(orig_position)
                 matcher.handle_copy_search_pattern(seq_type, seq_groups, tee_vars[0])
             else:
@@ -2237,7 +2352,9 @@ if not TYPE_CHECKING and {assign_to} is _coconut_sentinel:
     def handle_copy_search_pattern(self, seq_type, seq_groups, tee_item):
         """handle_search_pattern on a copy of the given itertools.tee iterator."""
         copy_var = self.get_temp_var()
-        self.add_def(copy_var + " = _coconut.itertools.tee(" + tee_item + ")[1]")
+        copy_expr = self.copy_expr(tee_item)
+        self.add_def(copy_var + " = " + copy_expr)
+        self.item_locations[copy_var] = self.locate(copy_expr)
         with self.down_a_level():
             self.handle_search_pattern(seq_type, seq_groups, copy_var, iter_match=True)
 
@@ -2291,6 +2408,7 @@ if not TYPE_CHECKING and {assign_to} is _coconut_sentinel:
             matcher.in_starred_search = (self.in_starred_search or not self.search_depth) and "paren" not in capture
             if "paren" in capture and "var" not in stripped_capture:
                 capture_var = matcher.get_temp_var()
+                self.item_locations[capture_var] = matcher.locate(capture_item)
                 matcher.add_def(capture_var + " = " + capture_item)
                 with matcher.down_a_level():
                     matcher.match(stripped_capture, capture_var)
@@ -2352,19 +2470,20 @@ if not TYPE_CHECKING and {assign_to} is _coconut_sentinel:
             #  so that the search can go on if it doesn't
             last_capture = strip_match_parens(captures[-1])
             if "var" not in last_capture:
-                copy_item = "_coconut.itertools.tee({item})[1]"
+                copy_item = "{copy}"
             elif last_capture[0] != wildcard:
                 if (
                     last_capture[0] in BoundNames(self.names, self.parent_names, self.child_groups)
                     or self.get_name_uses(captures + get_search_matches(separators))[last_capture[0]] > 1
                 ):
                     # (it's only equal to the captures before the last one, which are lists, if it's one too)
-                    copy_item = "_coconut.list(_coconut.itertools.tee({item})[1])"
+                    copy_item = "_coconut.list({copy})"
                 elif self.get_whole_name_uses().get(last_capture[0], 0) > 1:
-                    copy_item = "_coconut.itertools.tee({item})[1]"
+                    copy_item = "{copy}"
             if copy_item is not None:
                 tee_var = self.get_temp_var()
-                setup_defs.append(tee_var + " = _coconut.itertools.tee(" + item + ", 1)[0]")
+                setup_defs.append(tee_var + " = " + self.tee_expr(item))
+                self.item_locations[tee_var] = self.locate(item)
                 self.add_def(setup_defs[-1])
                 item = tee_var
 
@@ -2384,6 +2503,7 @@ if not TYPE_CHECKING and {assign_to} is _coconut_sentinel:
 
                 # create a cache variable to store elements so far
                 iter_cache_var = self.get_temp_var()
+                self.item_locations[iter_cache_var] = self.locate(item).get_items(None, self)
                 setup_defs.append(iter_cache_var + " = []")
                 matcher.add_def(setup_defs[-1])
 
@@ -2423,6 +2543,8 @@ if not TYPE_CHECKING and {assign_to} is _coconut_sentinel:
 
             # match the separator in the child
             search_item = self.get_temp_var()
+            # (with just one item at a time to look at, it's never the same one, unless another search goes through them again)
+            self.item_locations[search_item] = self.locate(item).get_items(None, matcher, seen_once=sep_len == 1 and not self.search_depth)
             matcher.add_def(search_item + " = " + searching_through)
             matcher.increment()
             if capture_first:
@@ -2432,7 +2554,10 @@ if not TYPE_CHECKING and {assign_to} is _coconut_sentinel:
         if not iter_match:
             capture_items.append(item + "[" + start_ind + ":]")
         elif copy_item is not None:
-            capture_items.append(copy_item.format(item=item))
+            copy_expr = matcher.copy_expr(item)
+            capture_items.append(copy_item.format(copy=copy_expr))
+            if capture_items[-1] != copy_expr:
+                self.item_locations[capture_items[-1]] = matcher.locate(copy_expr).get_items(0, matcher)
         else:
             capture_items.append(item)
 
@@ -2473,16 +2598,26 @@ if not TYPE_CHECKING and {assign_to} is _coconut_sentinel:
 
         # match sequence
         temp_item_var = self.get_temp_var()
-        self.add_def(temp_item_var + " = " + self.tuple_to_match(item, len(matches)))
+        self.take_items_from(item, temp_item_var, "tuple", len(matches))
         with self.down_a_level():
             self.handle_sequence(False, [["elem_matches", matches]], temp_item_var)
 
-    def tuple_to_match(self, item, match_len):
-        """Get code for a tuple of the items of an iterable that's only matched if there are match_len of them, without going
-        through more of it (which could be infinite) than it takes to see whether there are."""
+    def take_items_from(self, item, var, seq_type, match_len=None, deprecated=False):
+        """Assign var to a tuple or list (whichever seq_type is) of the items of an iterable, without, if it's only matched if there
+        are match_len of them, going through more of it (which could be infinite) than it takes to see whether there are."""
         # (checking for tuples and lists makes matching them about twice as fast)
-        limited = "_coconut.itertools.islice(" + item + ", " + str(match_len + 1) + ")"
-        return "_coconut.tuple(" + item + " if " + is_tuple_or_list_check(item) + " else " + limited + ")"
+        checked = item + " if " + is_tuple_or_list_check(item) + " else "
+        if match_len is None:
+            items = item
+            shared_items = iterators_placeholder + ".take(" + item + ")"
+        else:
+            max_items = str(match_len + 1)
+            items = checked + "_coconut.itertools.islice(" + item + ", " + max_items + ")"
+            shared_items = checked + iterators_placeholder + ".take(" + item + ", " + max_items + ")"
+        make_seq = "_coconut." + seq_type + "("
+        look = self.take_from(item, (var, make_seq + items + ")", make_seq + shared_items + ")"))
+        look.deprecated = deprecated
+        self.item_locations[var] = look.loc.get_items(0, self)
 
     def match_implicit_tuple(self, tokens, item):
         """Matches an implicit tuple."""
@@ -2500,7 +2635,7 @@ if not TYPE_CHECKING and {assign_to} is _coconut_sentinel:
 
         # match sequence
         temp_item_var = self.get_temp_var()
-        self.add_def(temp_item_var + " = _coconut.tuple(" + item + ")")
+        self.take_items_from(item, temp_item_var, "tuple", deprecated=True)
         with self.down_a_level():
             self.handle_sequence(False, [["elem_matches", tokens]], temp_item_var)
 
@@ -2513,7 +2648,7 @@ if not TYPE_CHECKING and {assign_to} is _coconut_sentinel:
         # TODO: in Coconut v4, switch to PEP 634 rules and only match non-string sequences here
         self.add_old_rule_check(item, allow_non_sequences=True)
 
-        self.handle_star_sequence(tokens, item)
+        self.handle_star_sequence(tokens, item, deprecated=True)
 
     def match_lazy_star(self, tokens, item):
         """Matches starred lazy list patterns."""
@@ -2524,14 +2659,14 @@ if not TYPE_CHECKING and {assign_to} is _coconut_sentinel:
 
         self.handle_star_sequence(tokens, item)
 
-    def handle_star_sequence(self, tokens, item):
+    def handle_star_sequence(self, tokens, item, deprecated=False):
         """Match the contents of a starred pattern against any iterable."""
         # extract groups
         _, seq_groups = self.proc_sequence_match(tokens)
 
         # match sequence
         temp_item_var = self.get_temp_var()
-        self.add_def(temp_item_var + " = _coconut.list(" + item + ")")
+        self.take_items_from(item, temp_item_var, "list", deprecated=deprecated)
         with self.down_a_level():
             self.handle_sequence(None, seq_groups, temp_item_var)
 
@@ -2561,8 +2696,7 @@ if not TYPE_CHECKING and {assign_to} is _coconut_sentinel:
         _, seq_groups = self.proc_sequence_match(tokens, iter_match=True)
         if seq_groups[-1][0] == "elem_matches":  # tail pattern
             temp_item_var = self.get_temp_var()
-            all_items = self.tuple_to_match(item, len(seq_groups[0][1])) if len(seq_groups) == 1 else "_coconut.tuple(" + item + ")"
-            self.add_def(temp_item_var + " = " + all_items)
+            self.take_items_from(item, temp_item_var, "tuple", len(seq_groups[0][1]) if len(seq_groups) == 1 else None)
             with self.down_a_level():
                 self.handle_sequence(None, seq_groups, temp_item_var)
         else:
@@ -2744,9 +2878,11 @@ if not TYPE_CHECKING and {assign_to} is _coconut_sentinel:
         with self.down_a_level():
             self.match(dubstar_match, rest_var)
 
-    def match_class_attr(self, match, attr, item):
-        """Match an attribute for a class match where attr is an expression that evaluates to the attribute name."""
+    def match_class_attr(self, match, name, item):
+        """Match the attribute with the given name for a class match."""
+        attr = ascii(self.comp.restore_name_chars(name))
         attr_var = self.get_temp_var()
+        self.item_locations[attr_var] = self.locate(item + "." + name)
         self.add_def(attr_var + " = _coconut.getattr(" + item + ", " + attr + ", _coconut_sentinel)")
         with self.down_a_level():
             self.add_check(attr_var + " is not _coconut_sentinel")
@@ -2758,7 +2894,7 @@ if not TYPE_CHECKING and {assign_to} is _coconut_sentinel:
             if strict:
                 self.match(match, item + "." + name)
             else:
-                self.match_class_attr(match, ascii(self.comp.restore_name_chars(name)), item)
+                self.match_class_attr(match, name, item)
 
     @contextmanager
     def item_as_name(self, item):
@@ -2775,6 +2911,7 @@ if not TYPE_CHECKING and {assign_to} is _coconut_sentinel:
     def item_as_new_name(self, item):
         """Give item a new name first, even if it's already a name."""
         item_var = self.get_temp_var()
+        self.item_locations[item_var] = self.locate(item)
         fact_item = self.resolve_fact_item(item)
         if fact_item is None:
             self.add_def(item_var + " = " + item)
@@ -2871,6 +3008,7 @@ if not TYPE_CHECKING and {assign_to} is _coconut_sentinel:
                 if len(match_fields_args) == 4 and not known_data and not maybe_builtin:
                     # (which makes a pattern that never matches an error there; see _coconut_NeverMatches in the stub file)
                     fields_def += " " + self.comp.wrap_comment(" type: _coconut_matched_fields")
+                self.item_locations[fields] = self.locate(item).get_items(0, self)
                 self.add_def(fields_def)
 
                 with self.down_a_level():
@@ -2992,6 +3130,7 @@ if not TYPE_CHECKING and {assign_to} is _coconut_sentinel:
             else:
                 type_checking_lines.append(narrowed_item_def)
             runtime_lines.append(narrowed_item_def)
+            self.item_locations[narrowed_item] = self.locate(item)
             item = narrowed_item
 
         # a data type is the tuple of its fields, but it can define its own __getitem__ and __len__, so its fields get read
@@ -2999,6 +3138,7 @@ if not TYPE_CHECKING and {assign_to} is _coconut_sentinel:
         #  data types as the tuples of their fields anyway, see it as indexed directly, so that they see each field's type),
         #  but this can match an object that isn't a tuple, whose fields are what it is as a sequence
         fields = self.get_temp_var()
+        self.item_locations[fields] = self.locate(item).get_items(0, self)
         type_checking_lines.append(fields + " = " + item)
         runtime_lines.append(fields + " = _coconut_tuple_getitem(" + item + ", _coconut_all_fields) if _coconut.isinstance(" + item + ", _coconut.tuple) else " + item)
         fields_len = "_coconut.len(" + fields + ")"
@@ -3208,6 +3348,11 @@ else:
         self.runs_other_code = True
 
         func_result_var = self.get_temp_var()
+        view_func = self.get_code_to_run(view_func)
+        call = func_result_var + " = (" + view_func + ")("
+        look = IteratorLook("call", self, self.locate(item), code=[(call + item + ")", call + iterators_placeholder + ".give(" + item + "))")])
+        self.iterator_looks.append(look)
+        self.item_locations[func_result_var] = look.loc.get_result(look)
         self.add_def(
             handle_indentation(
                 """
@@ -3221,7 +3366,7 @@ except _coconut.Exception as _coconut_view_func_exc:
                 """,
             ).format(
                 func_result_var=func_result_var,
-                view_func=self.get_code_to_run(view_func),
+                view_func=view_func,
                 item=item,
                 # (a pattern-matching function that raises a MatchError for what's being matched, which here just means
                 #  that the view pattern doesn't match, has a signature that type checkers see, which can say that it
@@ -3690,7 +3835,7 @@ except _coconut.Exception as _coconut_view_func_exc:
         end_checks()
         return "".join(out)
 
-    def out(self, old_rules_flag=None, body=None, raise_stmt=None):
+    def out(self, old_rules_flag=None, body=None, raise_stmt=None, is_func=False):
         """Return pattern-matching code assuming check_var starts False.
 
         If raise_stmt is passed, it's what to do if anything doesn't match, which is done right there, in which case check_var
@@ -3700,11 +3845,21 @@ except _coconut.Exception as _coconut_view_func_exc:
         If body is passed, it's put where it runs once everything has matched, in the same block as what binds the names, which
         is faster than putting it in one after this, but type checkers then only know what the names are in it.
 
+        is_func is whether this is the matcher of a pattern-matching function (see share_iterators).
+
         If old_rules_flag is passed, this matcher is a child matcher, and old_rules_flag will be set to True
         if this matcher succeeds using Coconut's old sequence matching rules. Otherwise, this matcher
         is the top-level matcher and will issue a deprecation warning if it succeeds using those rules."""
         out = []
         old_rule_conds = self.old_rule_conds[:]
+        if not self.is_child and not self.iterators_shared:
+            iterators_var, takes_args = share_iterators(self.comp, [self], is_func=is_func)
+            iterators_code = match_iterators_def(iterators_var, takes_args)
+            if takes_args:
+                # (which has to come after what gets function_match_error_var)
+                self.replace_code([(self.setup_code, self.setup_code + iterators_code)])
+            else:
+                out.append(iterators_code)
 
         # remember what the names that might get assigned before this fails were
         old_vars = []
@@ -3846,6 +4001,12 @@ if not {check_var} and not TYPE_CHECKING and {old_var} is not _coconut_sentinel:
             out.append(self.type_checking_shadow())
 
         # handle guards
+        if self.names_to_view:
+            out.append(
+                "if " + ("" if raise_stmt is not None or body is not None else self.check_var + " and ") + "not TYPE_CHECKING:\n" + openindent
+                + replace_names_code(self.comp, self.iterators_var + ".give_all", self.names_to_view, self.definite_names())
+                + closeindent
+            )
         guards = paren_join(self.guards, "and")
         if self.hides_guards:
             # (MyPy also checks the side of a conditional expression that TYPE_CHECKING rules out, but not that of an and)
@@ -3871,6 +4032,16 @@ if {check_var} and not ({guards}):
                     guards=guards,
                 )
             )
+
+        # what's left of the iterators that patterns looked at has to be put back together before anything uses it
+        if self.iterators_var is not None or self.takes_args:
+            out.append(finish_iterators_code(
+                self.comp,
+                self.iterators_var,
+                self.names_to_finish,
+                self.definite_names(),
+                self.check_var if raise_stmt is None and body is None else None,
+            ))
 
         # the code after the checks (that of the children, the shadow, and the guards) only runs when they all pass, which
         #  type checkers can't tell, so the temporary variables that the checks define and it reads get declared first

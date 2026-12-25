@@ -182,6 +182,9 @@ def run_main(outer_MatchError, test_easter_eggs=False) -> bool:
     from .matches_test import matches_test
     assert matches_test() is True
 
+    from .match_iterators_test import match_iterators_test
+    assert match_iterators_test() is True
+
     from .frozendict_test import frozendict_test
     assert frozendict_test() is True
 

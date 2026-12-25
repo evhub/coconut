@@ -109,6 +109,13 @@ def asyncio_test() -> bool:
     match def sync_then_async_pats(0) = "zero"
     async addpattern def sync_then_async_pats(x) = x
     async_pats_log = []
+    # (each pattern sees all of an iterator's items)
+    async match def iter_pats([0, 0] :: rest) = ("zeros", list(rest))
+    async addpattern def iter_pats([0] :: rest):
+        await asyncio.sleep(0)
+        return ("zero", list(rest))
+    async addpattern def iter_pats([x, 0] :: rest) = ("then zero", list(rest))
+    async addpattern def iter_pats(xs) = ("all", list(xs))
     async match def cancelled_pats(0):
         try:
             await asyncio.sleep(100)
@@ -124,6 +131,11 @@ def asyncio_test() -> bool:
         assert await async_pats(1) == "one"
         assert await async_pats(3) == "one"
         assert await async_pats(9) == "big"
+        any_iter_pats: Any = iter_pats
+        assert await any_iter_pats(iter([0, 0, 1])) == ("zeros", [1])
+        assert await any_iter_pats(iter([0, 1, 2])) == ("zero", [1, 2])
+        assert await any_iter_pats(iter([1, 0, 2])) == ("then zero", [2])
+        assert await any_iter_pats(iter([1, 2, 3])) == ("all", [1, 2, 3])
         assert await asyncio.gather(async_pats(0), async_pats(1), async_pats(2), async_pats(7)) == ["zero", "one", "one", "big"]
         try:
             await async_pats(None)

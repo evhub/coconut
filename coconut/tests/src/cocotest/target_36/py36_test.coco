@@ -131,7 +131,26 @@ async addpattern def agen_pats(int() as x):
         await asyncio.sleep(0)
         yield i
 
+# (each pattern sees all of an iterator's items)
+async match yield def iter_agen_pats([0, 0] :: _):
+    yield "zeros"
+async addpattern yield def iter_agen_pats([0] :: rest):
+    yield "zero"
+    for x in rest:
+        yield x
+async addpattern yield def iter_agen_pats([x, 0] :: rest):
+    yield "then zero"
+    for x in rest:
+        yield x
+async addpattern yield def iter_agen_pats(xs):
+    for x in xs:
+        yield x
+
 async def agen_pats_test():
+    assert [x async for x in iter_agen_pats(iter([0, 0]))] == ["zeros"]
+    assert [x async for x in iter_agen_pats(iter([0, 1]))] == ["zero", 1]
+    assert [x async for x in iter_agen_pats(iter([1, 0, 2]))] == ["then zero", 2]
+    assert [x async for x in iter_agen_pats(iter([1, 2]))] == [1, 2]
     assert [x async for x in agen_pats(0)] == ["zero", ("got", None)]
     assert [x async for x in agen_pats(1)] == ["one"]
     assert await pep828_collect(agen_pats(2)) == (["two"], "returned")
