@@ -61,6 +61,7 @@ from coconut.terminal import (
 from coconut.constants import (
     PY34,
     PY35,
+    PY37,
     package_name,
     default_encoding,
     fixpath,
@@ -136,6 +137,7 @@ from coconut.command.util import (
     get_default_pyright_threads,
     Runner,
     multiprocess_wrapper,
+    exit_with_parent,
     Prompt,
     BrokenProcessPoolException,
     handling_broken_process_pool,
@@ -1491,7 +1493,7 @@ class Command(object):
                 self.job_futures = []
                 self.broken_jobs = None
                 self.shown_broken_jobs = False
-                self.executor = ProcessPoolExecutor(self.get_max_workers())
+                self.executor = ProcessPoolExecutor(self.get_max_workers(), **(dict(initializer=exit_with_parent) if PY37 else {}))
                 thread_wakeup = getattr(self.executor, "_queue_management_thread_wakeup", None)
                 try:
                     with self.executor:

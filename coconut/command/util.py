@@ -29,6 +29,7 @@ import threading
 import json
 import linecache
 import signal
+import time
 import warnings
 from select import select
 from contextlib import contextmanager
@@ -67,10 +68,12 @@ from coconut.constants import (
     PYPY,
     kill_children_max_rounds,
     kill_children_timeout,
+    parent_check_interval,
     PY26,
     PY32,
     PY34,
     PY37,
+    PY38,
     PY310,
     fixpath,
     base_dir,
@@ -1531,6 +1534,32 @@ def highten_process():
                 p.nice(-10)
         except Exception:
             logger.log_exc()
+
+
+def exit_with_parent():
+    """Have this process, which another one started to compile files for it, exit once that one has, since if it gets killed, it can't
+    stop this one, which would otherwise wait for another file forever."""
+    import multiprocessing
+    if WINDOWS or multiprocessing.get_start_method() == "forkserver":
+        # (os.getppid doesn't change on Windows, and gives the forkserver, which only exits once all of these processes have)
+        if not PY38:
+            return
+        wait_for_parent = multiprocessing.parent_process().join
+    else:
+        parent_pid = os.getppid()
+
+        # (when forking, the parent's other processes can hold open the pipe that parent_process() waits for)
+        def wait_for_parent():
+            while os.getppid() == parent_pid:
+                time.sleep(parent_check_interval)
+
+    def exit_after_parent():
+        wait_for_parent()
+        os._exit(1)
+
+    thread = threading.Thread(target=exit_after_parent)
+    thread.daemon = True
+    thread.start()
 
 
 class multiprocess_wrapper(pickleable_obj):

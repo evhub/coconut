@@ -8520,6 +8520,32 @@ assert not imported, imported
             finally:
                 shutil.rmtree(watch_dir)
 
+    if PY37 and not WINDOWS:
+        def test_kill_watch(self):
+            # (a killed process can't stop the ones that it started to compile files for it, so they have to exit by themselves)
+            with using_temp_files({"src/a.coco": "a = 1\n", "src/b.coco": "b = 1\n"}) as temp_dir:
+                watch_args = [os.path.join(temp_dir, "src"), os.path.join(temp_dir, "dest"), "--jobs", "2"]
+                with running_watch(watch_args, os.path.join(temp_dir, "watch.log")) as watch:
+                    # (it starts them when a file changes)
+                    with univ_open(os.path.join(temp_dir, "src", "a.coco"), "w") as opened:
+                        opened.write("changed = 1\n")
+
+                    def recompiled():
+                        with univ_open(os.path.join(temp_dir, "dest", "a.py"), "r") as opened:
+                            return "changed = 1" in opened.read()
+                    watch.wait_for("a file to be recompiled", recompiled)
+
+                    watch.proc.kill()
+                    watch.proc.wait()
+                    stop_time = time.time() + watch.timeout
+                    while True:
+                        try:
+                            os.killpg(watch.proc.pid, 0)
+                        except OSError:  # there's nothing left in its process group
+                            break
+                        assert time.time() < stop_time, "processes are still running after coconut --watch was killed:\n" + watch.read_log()
+                        time.sleep(watch.poll_interval)
+
     def test_type_checker_arg_conflicts(self):
         src_dir = tempfile.mkdtemp()
         try:
