@@ -4382,6 +4382,14 @@ match data Checked(int() as n):
     def __iter__(self) -> Iterator[str] = iter([str(self.n)])  # NOQA
 data Rest[T](first: int, *rest: T):
     def __iter__(self) -> Iterator[T] = iter(self.rest)  # NOQA
+data Constrained[T: (int, str)](x: T, *rest: T):
+    def get(self) -> T = self.x
+    def bad(self) -> int = "a"  # ERR
+union Maybe[T: (int, str)]:
+    data Just(x: T)
+    data Nothing
+    with:
+        def is_just(self) -> bool = isinstance(self, Just)
 data BadLen(x: int):
     def __len__(self) -> int = "a"  # ERR
 data BadLenType(x: int):
@@ -4432,6 +4440,8 @@ ok2: float = sum(Row("a", [1.0])) + Row("a", [1.0])["a"]
 ok3: str = Row("a", [1.0]).index(1.0) + Named(1, "a").name()
 ok4: List[str] = list(Checked(1)) + list(Rest(1, "a"))
 ok5: Version = max(Version(1, 2), Version(3, 4))
+ok6: str = Constrained("a", "b").get()
+ok7: bool = Just(1).is_just()
 ok8: Stack[int] = Push(1, Push(2, Bottom()))
 err1 = Version(1, 2) < 1  # ERR
 err2: List[int] = list(Named(1, "a"))  # ERR

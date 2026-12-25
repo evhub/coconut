@@ -6237,6 +6237,10 @@ match a.b:
     ):
         derived_data = parse(f"@derive_data_methods\ndata P(x: int, y: str):\n    {getitem_src}\n    def __len__(self) = 1\n", "lenient")
         assert iter_fields(item_type) in derived_data, (getitem_src, derived_data)
+    # (MyPy rejects every method of a class with constrained type parameters that inherits from a tuple of known types)
+    constrained_data = parse("data P[T: (int, str)](x: T, y: str)\n", "lenient")
+    assert constrained_data.count("(_coconut.typing.Tuple['_coconut.typing.Union[T, str]', ...], _coconut.data_fields_of[_coconut.typing.Tuple['T', 'str']]):") == 1 == constrained_data.count("(_coconut.typing.Tuple['T', 'str'], _coconut.data_fields):"), constrained_data
+    assert "data_fields_of" not in parse("data P[T <: int](x: T, y: str)\n", "lenient")
     #  (a comment that's already there gets merged into that one, since type checkers only read the first one on a line)
     for own_ignore, merged_ignore in (
         ("type: ignore", "type: ignore"),

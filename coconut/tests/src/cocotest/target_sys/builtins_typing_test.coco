@@ -287,6 +287,8 @@ data Spaces(start: int, stop: int):
     def __getitem__(self, i: int | slice) -> str | List[str] =
         [" " * n for n in range(self.start, self.stop)][i] if isinstance(i, slice) else " " * range(self.start, self.stop)[i]
     def __len__(self) -> int = self.stop - self.start
+data PairsOf[K: (int, str)](key: K, value: bool):
+    def flipped(self) -> (bool; K) = (self.value, self.key)
 
 # (at the top level of a module, what a match in a loop does to its names can depend on what it did the last time around, which
 #  Pyright has to be able to work out)
@@ -1367,6 +1369,7 @@ def data_methods_typing_test() -> bool:
         assert_type(list(spaces), List[str])
         assert_type(spaces[0], str)
         assert_type(spaces[1:], List[str])
+        assert_type(PairsOf(1, True).flipped(), Tuple[bool, int])
     assert list(nums) == [1, 2] == [x for x in nums] and sum(nums) == 3 and len(nums) == 2 == nums.total_len() and nums[1] == 2
     assert 2 in nums and 3 not in nums and nums.count(1) == 1 and nums.index(2) == 1 and list(Nil()) == []
     assert nums |> map$(show) |> list == ["1", "2"]
@@ -1376,6 +1379,7 @@ def data_methods_typing_test() -> bool:
     assert fmap(inc, Release(1, 0)) == Release(2, 1)
     assert list(cols) == ["a", "b"] and cols["b"] == 2 and "a" in cols and list(reversed(cols)) == ["b", "a"]
     assert list(spaces) == [" ", "  ", "   "] and spaces[-1] == "   " and spaces[1:] == ["  ", "   "] and "  " in spaces
+    assert PairsOf("a", True).flipped() == (True, "a")
     return True
 
 

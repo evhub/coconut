@@ -10400,9 +10400,10 @@ if TYPE_CHECKING:
         if name_prefix is None:
             name_prefix = self.current_parsing_context("class")["name_prefix"]
         item_type = self.data_item_type(name_prefix, decorators, body_code, shared_code, types, None, len(fields))
-        if item_type is not None:
+        mypy_item_type = self.data_mypy_item_type(item_type, types, None, len(fields))
+        if mypy_item_type is not None:
             data_ln = lineno(self.get_data_loc(original, loc, decorators), original)
-            return self.make_data_fields_base(name, fields, types, types, paramdefs, generic_args, data_ln, data_own_bases=data_own_bases, item_type=item_type)
+            return self.make_data_fields_base(name, fields, types, types, paramdefs, generic_args, data_ln, data_own_bases=data_own_bases, item_type=item_type, mypy_item_type=mypy_item_type)
         if data_own_bases:
             return self.make_data_own_base(name, fields, types, namedtuple_call, data_own_bases)
         return "", namedtuple_call
@@ -11612,15 +11613,16 @@ if not TYPE_CHECKING:
         data_own_bases = self.data_own_bases(body_code, shared_code)
         # (and what a data type that defines some of its sequence methods is a tuple of to type checkers)
         item_type = self.data_item_type(name_prefix, decorators, body_code, shared_code, types, starred_typedefs[0], len(namedtuple_args))
+        mypy_item_type = self.data_mypy_item_type(item_type, types, starred_typedefs[0], len(namedtuple_args))
 
         fields_def = ""
-        if types and generic_args or starred_arg is not None or item_type is not None:
+        if types and generic_args or starred_arg is not None or mypy_item_type is not None:
             # type checkers need a class of their own to see the fields as coming from when the fields' types refer to
             #  type parameters, since a functional NamedTuple can't be generic (the type parameters have no meaning in
             #  its field types), such that e.g. Box[int]().x is an int, when there's a starred field, since the data type
             #  is then the tuple of its other fields followed by the starred field's elements, which no NamedTuple is, and
             #  when they see it as a tuple of something other than its fields
-            fields_def, namedtuple_call = self.make_data_fields_base(name, namedtuple_args, types, body_types, paramdefs, generic_args, data_ln, starred_arg, starred_typedefs, new_return_type, data_own_bases, item_type)
+            fields_def, namedtuple_call = self.make_data_fields_base(name, namedtuple_args, types, body_types, paramdefs, generic_args, data_ln, starred_arg, starred_typedefs, new_return_type, data_own_bases, item_type, mypy_item_type)
         else:
             namedtuple_call = self.make_namedtuple_call(name, namedtuple_args, types)
             if data_own_bases:
@@ -11868,13 +11870,14 @@ if not TYPE_CHECKING:
             param_args.append(param_name.lstrip("*") if param_name.startswith("**") else param_name)
         return param_args
 
-    def make_data_fields_base(self, name, namedtuple_args, types, body_types, paramdefs, generic_args, data_ln, starred_arg=None, starred_typedefs=(None, None), new_return_type=None, data_own_bases=(), item_type=None):
+    def make_data_fields_base(self, name, namedtuple_args, types, body_types, paramdefs, generic_args, data_ln, starred_arg=None, starred_typedefs=(None, None), new_return_type=None, data_own_bases=(), item_type=None, mypy_item_type=None):
         """Define a class with the given fields for a data type that is generic, has a starred field, or has sequence methods of
         its own to inherit from, where body_types are their types in the body of a class (see type_in_data_body),
         starred_typedefs is as for make_data_fields_class, data_ln is the line number that the data type's generated code goes
         with, new_return_type is what type checkers should see the data type's constructor return (see data_new_return_type),
-        data_own_bases is what they should see it get its own versions of tuple's methods from first (see data_own_bases), and
-        item_type is what they should see it as a tuple of, if that isn't its fields (see data_item_type).
+        data_own_bases is what they should see it get its own versions of tuple's methods from first (see data_own_bases),
+        item_type is what they should see it as a tuple of, if that isn't its fields (see data_item_type), and mypy_item_type
+        is that for MyPy (see data_mypy_item_type).
 
         Returns (definition, base class)."""
         base_name = data_fields_prefix + name
@@ -11914,17 +11917,17 @@ if not TYPE_CHECKING:
             #  which these are, and the data type has its own for all the fields with types, which are evaluated properly)
             set_name_stmt += base_name + ".__annotations__ = _coconut.dict.fromkeys(" + base_name + "._fields, _coconut.typing.Any)\n"
 
-        def get_type_checking_def(for_mypy=False):
+        def get_type_checking_def(item_type, for_mypy=False):
             header_types = [types.get(i, "_coconut.typing.Any") for i in range(len(namedtuple_args))]
             return self.make_data_fields_class(class_name, generic, namedtuple_args, header_types, field_types, data_ln, starred_arg, starred_typedefs, new_return_type, data_own_bases, item_type, for_mypy)
-        type_checking_def = get_type_checking_def()
+        type_checking_def = get_type_checking_def(item_type)
         if self.use_mypy_types:
-            if starred_arg is None and item_type is None and self.target_info >= (3, 6):
+            if starred_arg is None and mypy_item_type is None and self.target_info >= (3, 6):
                 # (a NamedTuple made with the class syntax can't have other base classes, so this doesn't get data_own_bases,
                 #  which only help type checkers other than MyPy anyway)
                 mypy_def = self.make_namedtuple_class(class_name, generic, namedtuple_args, field_types)
             else:
-                mypy_def = get_type_checking_def(for_mypy=True)
+                mypy_def = get_type_checking_def(mypy_item_type, for_mypy=True)
             type_checking_def = self.show_only_mypy(mypy_def, type_checking_def)
 
         if not is_generic:
@@ -12306,6 +12309,16 @@ if not TYPE_CHECKING:
         if starred_typedef is not None:
             field_types[-1] = starred_typedef
         return self.union_of_types(list(OrderedDict.fromkeys(field_types))) if field_types else "_coconut.typing.NoReturn"
+
+    def data_mypy_item_type(self, item_type, types, starred_typedef, num_fields):
+        """Get what data_item_type gives, but for what MyPy should see the data type that it gave item_type for as.
+
+        MyPy checks each method of a class whose type parameters have constraints once for each of those, and in a tuple of known
+        types (as opposed to of any number of one type), it then says that self has the wrong type in all of them."""
+        typevar_info = self.current_parsing_context("typevars")
+        if item_type is None and self.use_mypy_types and typevar_info is not None and typevar_info["has_constraints"]:
+            return self.data_any_field_type(types, starred_typedef, num_fields)
+        return item_type
 
     # what a class statement, a type statement, or an import in compiled code defines
     defined_name_regex = lazy_compile_regex(r"\b(?:class|type|import|as)[ \t]+(\w+)", re.U)
@@ -19899,6 +19912,9 @@ else:
             bound_op_type = "constraint"
             name_loc, name, bound_op, constraints = toks
             constraints = [place_protocols(constraint) for constraint in constraints]
+            typevar_info = self.current_parsing_context("typevars")
+            if typevar_info is not None:
+                typevar_info["has_constraints"] = True
             # for_py_typedef is different in the two cases here as above
             # constraints must be parenthesized (a tuple), else they'd be parsed as multiple type params
             #  (including a single constraint, which needs a trailing comma to stay a tuple)
@@ -20457,6 +20473,8 @@ else:
                 #  {each one: the stars before it}
                 "own_type_params": [],
                 "own_type_param_stars": {},
+                # (on any target) whether any of the scope's own type parameters has constraints, as in 'T: (int, str)'
+                "has_constraints": False,
                 # (on any target) {the compiled name of each of the scope's own type parameters: (its name in the source, which
                 #  kind of type variable it is, the code that defines it, without its default)}
                 "type_param_info": OrderedDict(),
