@@ -1897,8 +1897,10 @@ class FileScopes(object):
                 elif item.text == "(":
                     self.arguments(item, None, scope, types)
                 else:
+                    # (a : at the start of a subscript is a slice's, not a :type's)
+                    inside = item.items[1:] if is_trailer and item.text == "[" and item.items and item.items[0].is_op(":") else item.items
                     # (the strings in Literal["a"] aren't types)
-                    self.expr(item.items, scope, types and item.text not in ("f", "{f") and not (is_trailer and items[i - 1].is_name("Literal")))
+                    self.expr(inside, scope, types and item.text not in ("f", "{f") and not (is_trailer and items[i - 1].is_name("Literal")))
                 if not is_trailer:
                     atom_start = i
             elif item.kind == CUSTOM_OP:
@@ -1938,9 +1940,12 @@ class FileScopes(object):
         following = items[i + 1]
         if following.kind == NAME:
             return following.escaped or following.text not in KEYWORDS or following.text == "None"
+        if following.kind == GROUP and i and items[i - 1].is_op(":") and (i == 1 or items[i - 2].is_op("=", ",") or items[i - 2].is_name("return")):
+            # (as opposed to the : of a dictionary, a slice, or a lambda)
+            return True
         if following.is_group("("):
-            return i + 2 < len(items) and items[i + 2].is_op(*(ARROWS + ("?",)))
-        return following.kind == STRING or bool(i) and items[i - 1].is_op(":") and following.kind == GROUP
+            return any(item.is_op(";") for item in following.items) or i + 2 < len(items) and items[i + 2].is_op(*(ARROWS + ("?",)))
+        return following.kind == STRING
 
     def string_type(self, item, scope):
         """Go through a type that's in a string."""

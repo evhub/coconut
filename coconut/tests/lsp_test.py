@@ -46,6 +46,7 @@ from coconut.lsp.intel import Analyzer, jedi_available  # noqa: E402
 from coconut.lsp.notebook import Cell  # noqa: E402
 from coconut.lsp import resolve  # noqa: E402
 from coconut.lsp.resolve import Cancelled  # noqa: E402
+from coconut.lsp.scopes import FileScopes  # noqa: E402
 from coconut.lsp.sourcemap import CompiledDocument, LineDiff, blank_strings_and_comments, word_occurrences  # noqa: E402
 from coconut.lsp.uris import path_to_uri, uri_to_path  # noqa: E402
 from coconut.util import python_module_argv  # noqa: E402
@@ -4206,9 +4207,11 @@ def test_docs():
     assert docs.keyword_entry("union = {1} | {2}", 0, 5) is None
     for type_expr in ("type int?", "type (int; str)", "type (int) -> str", "type 'T'", "type None", ":type (+)"):
         type_line = "x = cast(" + type_expr + ", y)"
+        assert not any(use.name == "type" for uses in FileScopes(type_line).uses.values() for use in uses), type_line
         assert docs.keyword_entry(type_line, type_line.index("type"), type_line.index("type") + 4) == "type", type_line
     for type_call in ("type(y)", "type (y)", "type [y]", "type if y else z", "type is y", "type, y", "type", "y.type", "y[:type(z)]"):
         type_line = "x = cast(" + type_call + ")"
+        assert any(use.name == "type" for uses in FileScopes(type_line).uses.values() for use in uses), type_line
         assert docs.keyword_entry(type_line, type_line.index("type"), type_line.index("type") + 4) is None, type_line
     assert docs.lookup("type")["url"].endswith("#type-expressions")
     # (the name a definition declared final defines, as in 'def final f', is the one after 'final')
