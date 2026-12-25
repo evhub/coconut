@@ -264,6 +264,9 @@ def map_expr_line_numbers(expr, ln, get_source_line):
                 to_visit.append((node, node_ln, call_ln))
             if isinstance(node, ast.Call):
                 call_ln = node_ln
+        else:
+            # (such as a pattern, which is a single step)
+            set_line_number(node, ln)
         to_visit += [(child, None, call_ln) for child in reversed(children)]
 
     for child, start_ln in run_later:

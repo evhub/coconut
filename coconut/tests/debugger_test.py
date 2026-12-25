@@ -34,6 +34,7 @@ import time
 import pytest
 
 from coconut.constants import CPYTHON
+from coconut.debugger import get_source_file
 from coconut.util import univ_open
 
 try:
@@ -499,6 +500,14 @@ def test_stepping_through_expressions(code_dir):
         ("next", "ZeroDivisionError"),
         ("quit", ""),
     ])
+
+
+def test_lines_with_code(code_dir):
+    lines = get_source_file(os.path.join(code_dir, "main.coco")).lines
+    source_lines = main_code.splitlines()
+    assert all(ln <= len(source_lines) and source_lines[ln - 1] for ln in lines), sorted(lines)
+    # (the only things that aren't statements of their own are in total, the blocks of a match, and the string)
+    assert {1, 2, 4, 5, 6, 8, 9, 10, 11, 12, 13, 15, 16, 22, 23, 30, 33, 45} <= lines, sorted(lines)
 
 
 def test_breakpoints_on_functions(code_dir):
