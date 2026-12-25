@@ -180,6 +180,10 @@ def sum_up_to[T <: Summable](xs: T[], limit: T) -> T:
         total += x
     return total
 
+# (a list with its own __fmap__ isn't just a list to fmap)
+class ListBox[T](List[T]):
+    def __fmap__[U](self, func: T -> U) -> "ListBox[U]" = ListBox([func(x) for x in self])
+
 # (an __fmap__ that isn't generic only takes functions that return what it wants, or a subtype of it)
 class FloatBox:
     def __init__(self, item: float) -> None:
@@ -1211,6 +1215,10 @@ def fmap_typing_test() -> bool:
         assert_type(fmap(x -> str(x), NamedParamBox(1)), NamedParamBox[str])
         named_param_box_of_str: NamedParamBox[str] = fmap(str, NamedParamBox(1))
         assert_type(named_param_box_of_str, NamedParamBox[str])
+        assert_type(fmap(show, ListBox([1])), ListBox[str])
+        assert_type(fmap(x -> str(x), ListBox([1])), ListBox[str])
+        list_box_of_str: ListBox[str] = fmap(str, ListBox([1]))
+        assert_type(list_box_of_str, ListBox[str])
         # (a partial of fmap with a lambda can be used on anything, and what it gives back is an Any)
         assert_type(fmap$(x -> x + 1)([1, 2]), Any)
         assert_type(fmap(fmap$(x -> str(x)), Box(Box(1))), Box[Any])
@@ -1227,6 +1235,9 @@ def fmap_typing_test() -> bool:
         assert_type([1, 2] |> fmap$(.==1), List[bool])
         assert_type(m{1} |> fmap$(.+1), multiset[int])
         assert_type(["a"] |> fmap$(.*2), List[str])
+        # (if a type checker had to get past too many overloads of fmap to get to the one for lists, these would take it minutes)
+        assert_type([1] |> fmap$(inc) |> fmap$(inc) |> fmap$(show), List[str])
+        assert_type([1] |> fmap$(.+1) |> fmap$(.*2), List[int])
         fmap(to_upper, [1])  # type: ignore[arg-type]
         fmap((.+1), 1)  # type: ignore[call-overload]
         fmap(show, "ab")  # type: ignore[arg-type]
@@ -1245,6 +1256,9 @@ def fmap_typing_test() -> bool:
         assert_type(fmap(x -> int(x), FloatBox(1)), FloatBox)
         fmap(x -> str(x), FloatBox(1))  # type: ignore[arg-type, return-value]
     assert fmap(inc, [1, 2]) == [2, 3]
+    list_box = fmap(inc, ListBox([1, 2]))
+    assert list_box == [2, 3]
+    assert list_box `isinstance` ListBox
     assert fmap(inc, (1, 2)) == (2, 3)
     assert fmap(inc, {1, 2}) == {2, 3}
     assert fmap(kv_swap, {1: "a"}) == {"a": 1}
