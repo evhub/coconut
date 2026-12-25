@@ -4662,7 +4662,7 @@ def _coconut_memoize_helper(maxsize=None, typed=False):
         return memoizer
     else:
         return _coconut.functools.lru_cache(maxsize, typed)
-{def_call_set_names}
+{def_add_py2_names}{def_call_set_names}
 class _coconut_yield_from{object}:
     """What to iterate over to yield from an iterable below Python 3.3 (PEP 380). It gives each item to yield, and has to be told
     what each yield did: sent has to be set to what it gave, or throw called with what it raised."""

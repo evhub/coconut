@@ -500,7 +500,7 @@ To make Coconut built-ins universal across Python versions, Coconut makes availa
 
 _Note: Coconut's `repr` can be somewhat tricky, as it will attempt to remove the `u` before reprs of unicode strings on Python 2, but will not always be able to do so if the unicode string is nested. `!r`, `!a`, and `=` in f-strings use Coconut's `repr` on Python 2 as well._
 
-_Note: on Python 2, Coconut's `object` is a subclass of Python 2's `object` that gives classes inheriting from it Python 3's `__ne__` and `__bool__`. Thus, on Python 2, `isinstance(x, object)` (and the class pattern `object()`) is only true for instances of classes that inherit from Coconut's `object`, not for built-in values like `5` or `"abc"`. To check for any object on every Python version, use `py_object` instead._
+_Note: on Python 2, Coconut's `object` is a subclass of Python 2's `object` that gives classes inheriting from it Python 3's `__ne__` and `__bool__` (while `__next__` works in any class compiled with Coconut). Thus, on Python 2, `isinstance(x, object)` (and the class pattern `object()`) is only true for instances of classes that inherit from Coconut's `object`, not for built-in values like `5` or `"abc"`. To check for any object on every Python version, use `py_object` instead._
 
 Similarly, exception classes added in later Python versions are available on every Python version, as aliases of the class they subclass on Pythons that don't have them:
 - on Python 2 and Python 3.2, `FileNotFoundError`, `PermissionError`, `TimeoutError`, and the other `OSError` subclasses added in Python 3.3 are `EnvironmentError` (and the `ConnectionError` subclasses are `ConnectionError`);

@@ -12832,10 +12832,6 @@ if not TYPE_CHECKING:
                 "if _coconut.namedtuple_fields_use_overrides: "
                 + "(" + ", ".join(getter_names) + ",) = _coconut.data_field_getters(" + str(len(getter_names)) + ")"
             )
-        # (Python 2 calls __bool__ something else, which only Coconut's object knows, and which its base classes might not have; see
-        #  add_base_classes)
-        if own_bases and variant_of is None and not self.target.startswith("3") and is_own("__bool__") and not is_own("__nonzero__"):
-            own_methods.append("def __nonzero__(self): return self.__bool__()")
         # create class
         #  (the generated code before the class body goes with the data line, rather than whatever line comes before it)
         data_ln = lineno(self.get_data_loc(original, loc, decorators), original)

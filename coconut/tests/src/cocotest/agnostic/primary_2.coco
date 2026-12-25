@@ -2219,12 +2219,43 @@ union FromObjectUnion from MaybeObject:
     data ObjVariant(x)
     class ObjClassVariant
 
+# (Python 2 calls __next__ next and __bool__ __nonzero__)
+class CountdownIter(collections.abc.Iterator):
+    def __init__(self, start: int):
+        self.left = start
+    def __next__(self) -> int:
+        if not self.left:
+            raise StopIteration
+        self.left -= 1
+        return self.left
+class SkippingCountdownIter(CountdownIter):
+    def __next__(self) -> int =
+        super().__next__()
+        super().__next__()
+class PlainIter:
+    def __iter__(self) = self
+    def __next__(self) -> int = 5
+data CountUpIter(state: list[int]):
+    def __next__(self) -> int =
+        self.state.append(len(self.state))
+        self.state[-1]
+class FalseDict(dict):
+    def __bool__(self) -> bool = False
+class OnlyNextCalled(collections.abc.Iterator):
+    """Still abstract, since it doesn't define __next__."""
+
 def object_bases_test() -> bool:
     assert FromMaybeObject(1) == FromMaybeObject(1) != FromMaybeObject(2)
     assert FromMaybeObject(0) and FromHasLabel(1) and not FromHasLabel(0)
     assert FromHasLabel(1).label() == "base" == GenericFromMaybeObject(1, 2).label()
     assert not FromBoth(-1) and FromBoth(1).label() == "base"
     assert ObjVariant(1) `isinstance` FromObjectUnion and ObjClassVariant() `isinstance` FromObjectUnion
+    assert CountdownIter(3) |> list == [2, 1, 0] and SkippingCountdownIter(6) |> list == [4, 2, 0]
+    assert PlainIter() |> next == 5 and PlainIter()$[:2] |> list == [5, 5]
+    up = CountUpIter([])
+    assert (next(up), next(up)) == (0, 1)
+    assert not FalseDict(a=1) and FalseDict(a=1) == {"a": 1}
+    assert_raises(OnlyNextCalled, TypeError)
     return True
 
 def primary_test_2() -> bool:

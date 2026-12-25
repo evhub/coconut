@@ -810,7 +810,8 @@ return _coconut.types.MethodType(self.func, obj)
         for k, v in _coconut.vars(cls).items():
             set_name = _coconut.getattr(v, "__set_name__", None)
             if set_name is not None:
-                set_name(cls, k)'''
+                set_name(cls, k)
+        _coconut_add_py2_names(cls)'''
             if target.startswith("2") else
             r'''def _coconut_call_set_names(cls): pass'''
             if target_info >= (3, 6) else
@@ -819,7 +820,27 @@ return _coconut.types.MethodType(self.func, obj)
         for k, v in _coconut.vars(cls).items():
             set_name = _coconut.getattr(v, "__set_name__", None)
             if set_name is not None:
-                set_name(cls, k)'''
+                set_name(cls, k)''' + (
+                r'''
+        if _coconut_sys.version_info < (3,):
+            _coconut_add_py2_names(cls)'''
+                if not target else ""
+            )
+        ),
+        def_add_py2_names=(
+            r'''def _coconut_add_py2_names(cls):
+    """Give a class that defines __next__ or __bool__ what Python 2 calls them too."""
+    defined = _coconut.vars(cls)
+    if "__next__" in defined and "next" not in defined:
+        cls.next = defined["__next__"]
+        # (which Python 2's Iterator has as an abstract method)
+        abstract_methods = _coconut.getattr(cls, "__abstractmethods__", ())
+        if "next" in abstract_methods and not _coconut.getattr(cls.next, "__isabstractmethod__", False):
+            cls.__abstractmethods__ = _coconut.frozenset(name for name in abstract_methods if name != "next")
+    if "__bool__" in defined and "__nonzero__" not in defined:
+        cls.__nonzero__ = _coconut.vars(_coconut.object)["__nonzero__"]
+'''
+            if target.startswith("2") or not target else ""
         ),
         def_returning_gen=(
             r'''class _coconut_gen_return(_coconut.StopIteration):
