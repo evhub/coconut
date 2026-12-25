@@ -2166,14 +2166,28 @@ base_pattern ::= (
     * There can also be multiple separators, each with a capture on both sides of it (e.g. `<capture1> + <list/tuple> + <capture2> + <list/tuple> + <capture3>` or `(*<var1>, <patterns>, *<var2>, <patterns>, *<var3>)`). Then, each separator is found at its first occurrence after the one before it, which only takes linear time. So that there can't be a match that this doesn't find, all of the captures have to be just names, and neither they nor any names that the separators bind can be used anywhere else in the pattern. To use other patterns or repeated names, search for one separator at a time instead, which tries every place: for example, `x + "," + (y + "," + x)` matches `"a,b,c,a"` with `x = "a"` and `y = "b,c"`.
     * Guards are only checked once everything else has matched, as in Python, so if a guard fails, no other places are tried.
   - Head-Last Search Splits (`<list/tuple> + <capture> + <list/tuple> + <capture> + <list/tuple>` or `(<patterns>, *<var>, <patterns>, *<var>, <patterns>)`): the combination of a head-last split and a search split, which searches what's in between the head and the last part.
-  - Iterable Splits (`<list/tuple/lazy list> :: <capture> :: <list/tuple/lazy list> :: <capture> :: <list/tuple/lazy list>`): same as other sequence destructuring, but works on any iterable (`collections.abc.Iterable`), including infinite iterators (note that if an iterator is matched against it will be modified unless it is [`reiterable`](#reiterable)). Search splits only go through the iterable until they've found a match, and the last `<capture>` is matched against an iterator over the rest of it, while any others are matched against `list`s. If there's a `<list/tuple/lazy list>` at the end, however, the whole iterable has to be gone through, and every `<capture>` is matched against a `tuple`.
+  - Iterable Splits (`<list/tuple/lazy list> :: <capture> :: <list/tuple/lazy list> :: <capture> :: <list/tuple/lazy list>`): same as other sequence destructuring, but works on any iterable (`collections.abc.Iterable`), including infinite iterators (see [matching iterators](#matching-iterators) for what happens to an iterator that's matched against). Search splits only go through the iterable until they've found a match, and the last `<capture>` is matched against an iterator over the rest of it, while any others are matched against `list`s. If there's a `<list/tuple/lazy list>` at the end, however, the whole iterable has to be gone through, and every `<capture>` is matched against a `tuple`.
   - Complex String Matching (`<string> + <capture> + <string> + <capture> + <string>`): string matching supports the same destructuring options as above, including search splits (e.g. `year + "-" + month + "-" + day`) and parenthesized captures (e.g. `(int -> n) + "px"`). F-strings in a string pattern can use names that were bound before the string pattern, but not ones that are bound by it.
 
 The parts of a pattern are matched from left to right, and code in a pattern (a view pattern's function, an infix check, or an equality or identity check for more than just a name) only runs once what's before it has matched. For example, `[int(n), ==(n + 1)]` never tries to add `1` to something that isn't an `int`. Or patterns and search splits, however, can be matched after the parts that come after them, and in a different order than they're written in. For [pattern-matching functions](#pattern-matching-functions), whether there are any unexpected keyword arguments is only checked at the end.
 
 If there's any way for a whole pattern to match, one is always found. If there are several, each or pattern uses its first alternative, and each search split its first place, that the whole pattern matches with, unless that depends on what another or pattern or search split in it uses, in which case it's unspecified which way for the whole pattern to match is used.
 
-_Note: Like [iterator slicing](#iterator-slicing), iterator and lazy list matching make no guarantee that the original iterator matched against be preserved (to preserve the iterator, use Coconut's [`reiterable`](#reiterable) built-in)._
+###### Matching Iterators
+
+Lazy lists and iterable splits take the items that they look at from what they're matched against, which something that can only be iterated over once, such as a generator, then no longer has. Within a match, that never makes a difference: every case, every side of an `or` or `and` pattern, and every guard sees all of the items of each iterator, including any that's inside of what's being matched, no matter what the patterns before it looked at. So, for example, it doesn't matter which case comes first in
+```coconut
+case def total:
+    case ((||), acc) = acc
+    case ([x] :: rest, acc) = total(rest, acc + x)
+```
+No items are ever taken that the patterns don't need, and once a case has matched, nothing keeps any of them other than the names that it binds, so `total` can go through an iterator of any length.
+
+A name that a pattern binds to an iterator, as in `case [x] :: _ as xs`, also gets all of its items, or, after a `::`, all that are left. Everything else that has the iterator doesn't get back any items that the patterns took, so:
+- To use what was matched after the match, or in the `else` of a `match` statement, use Coconut's [`reiterable`](#reiterable) built-in (as in `xs = reiterable(xs)` before the match), or a name that the pattern binds.
+- If a name gets bound to something that an iterator is in, like `pair` in `case (([x] :: _, y) as pair)`, the iterator that's in it won't have those items anymore.
+- What a guard takes from an iterator, as in `case [x] :: rest if sum(rest) > x`, is gone if the guard is true, but not for the cases after it if it's false.
+- What the function of a [view pattern](#match) takes from an iterator is only given back if something else in the match is a lazy list or an iterable split that's matched against the same iterator, and what the function of an infix check takes never is.
 
 ###### Deprecated Sequence Matching Behavior
 
@@ -2245,11 +2259,11 @@ _Showcases head-tail splitting, one of the most common uses of pattern-matching,
 
 ```coconut
 case def sieve:
+    case((||)) = []
     case([head] :: tail) =
         [head] :: sieve(n for n in tail if n % head)
-    case((||)) = []
 ```
-_Showcases how to match against iterators, namely that the empty iterator case (`(||)`) must come last, otherwise that case will exhaust the whole iterator before any other pattern has a chance to match against it._
+_Showcases how to match against iterators. Checking for the empty iterator (`(||)`) first is fine, since every case sees [all of the iterator's items](#matching-iterators)._
 
 ```coconut
 def odd_primes(p=3) =
@@ -6085,18 +6099,21 @@ print(product(range(1, 10)))
 
 **Coconut:**
 ```coconut
-def list_type(xs):
-    match reiterable(xs):
-        case [fst, snd] :: tail:
-            return "at least 2"
-        case [fst] :: tail:
-            return "at least 1"
-        case (| |):
-            return "empty"
+def percentages(xs):
+    xs = reiterable(xs)
+    total = sum(xs)
+    return (100 * x / total for x in xs)
 ```
 
 **Python:**
-_Can't be done without a long series of checks for each `match` statement. See the compiled code for the Python syntax._
+```coconut_python
+from itertools import tee
+
+def percentages(xs):
+    xs, xs_again = tee(xs)
+    total = sum(xs_again)
+    return (100 * x / total for x in xs)
+```
 
 #### `starmap`
 

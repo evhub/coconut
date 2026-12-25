@@ -5,7 +5,7 @@ import pickle
 import shutil
 import subprocess
 import tempfile
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from typing import Any
 
 os.environ["COCONUT_USE_COLOR"] = "False"
@@ -10014,6 +10014,64 @@ def test_one_warning_per_mistake() -> bool:
     return True
 
 
+def test_match_iterators() -> bool:
+    """Tests that random patterns match an iterator that can only be iterated over once in the same way as one that can be iterated over again."""
+    import warnings
+    # (random gives different numbers for the same seed on Python 2)
+    states = iterate(x => (1103515245 * x + 12345) % 2**31, 0) |> iter
+    below = n => (next(states) >> 16) % n
+    choose = options => options[below(len(options))]
+    names = iter(map("n{}".format, count()))
+    next_name = () => next(names)
+    def pattern(depth) -> str:
+        def items(least, most) = [
+            pattern(depth - 1) if depth and below(5) == 0 else choose(["0", "1", "_", next_name()])
+            for _ in range(least + below(most - least + 1))
+        ]
+        last_capture = () => choose([next_name(), "_", "(" + pattern(0) + ")"])
+        kind = below(10)
+        if kind < 2:
+            return "(| " + ", ".join(items(0, 3)) + " |)"
+        if kind < 5:
+            return "([" + ", ".join(items(1, 2)) + "] :: " + last_capture() + ")"
+        if kind == 5:
+            return "(" + next_name() + " :: [" + ", ".join(items(1, 2)) + "] :: " + last_capture() + ")"
+        if kind == 6:
+            return "(| " + ", ".join(items(0, 2) + ["*" + next_name()] + items(0, 1)) + " |)"
+        if kind == 9:
+            return "(" + pattern(0) + " as " + next_name() + ")"
+        return "(" + pattern(0) + (" and " if kind == 7 else " or ") + pattern(0) + ")"
+    all_cases = [[pattern(1) for _ in range(below(4) + 1)] for _ in range(60)]
+    code = "".join(
+        f"case def f{i}:\n" + "".join(f"    case ({case}) = ({j}, locals())\n" for j, case in enumerate(cases))
+        for i, cases in enumerate(all_cases)
+    )
+    setup(target="sys")
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        code_vars = {}
+        exec(parse(code, "exec"), code_vars)
+        def result_of(func, cases, make, items):
+            """Get which of the given cases func uses for items, with make called on it and on each item that's a list, and what that binds."""
+            try:
+                case_ind, bound = func(make([make(item) if isinstance(item, list) else item for item in items]))
+            except code_vars["MatchError"]:
+                return None
+            bound = {name: val for name, val in bound.items() if name in re.findall(r"\bn\d+", cases[case_ind])}
+            # (names can be bound to the same iterator, and the ones that are bound to what an iterator is in don't get all of its items)
+            iterables = {id(val): val for val in bound.values() if isinstance(val, Iterable)}
+            lists = {val_id: ["iterable" if isinstance(x, Iterable) else x for x in val] for val_id, val in iterables.items()}
+            return case_ind, {name: lists.get(id(val), val) for name, val in bound.items()}
+        num_matched = 0
+        for i, cases in enumerate(all_cases):
+            for _ in range(8):
+                items = [choose([0, 1, 1, [], [0], [1, 0]]) for _ in range(below(5))]
+                expected = result_of(code_vars[f"f{i}"], cases, reiterable, items)
+                assert result_of(code_vars[f"f{i}"], cases, iter, items) == expected, (items, cases, expected)
+                num_matched += expected is not None
+        assert num_matched > len(all_cases), num_matched
+    return True
+
 def test_reused_iterators() -> bool:
     for code, *lns in (
         # (code that iterates over the items again, the lines that the warning is about, starting with the one that it's on)
@@ -13172,6 +13230,7 @@ def test_extras() -> bool:
     if not SKIP_API_TESTS:
         assert test_stdlib_asts() is True
     assert test_one_warning_per_mistake() is True
+    assert test_match_iterators() is True
     assert test_reused_iterators() is True
     assert test_interpreter_input() is True
     assert test_interpreter_warnings() is True
