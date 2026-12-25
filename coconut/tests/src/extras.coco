@@ -2429,6 +2429,12 @@ def test_other_language_errors() -> bool:
         ("x = [x * 2 for x <- xs]", "use 'in' instead of '<-' after 'for' (as in 'for x in xs') (line 1)", ("<-", "in")),
         ("for x <- xs: print(x)", "use 'in' instead of '<-' after 'for' (as in 'for x in xs') (line 1)", ("<-", "in")),
         ("for x in xs if x > 0: pass", "a 'for' loop can't have an 'if' in its header (put an 'if' statement in the loop, or loop over a comprehension, as in 'for x in [x for x in xs if x > 0]:') (line 1)", None),
+        ("for x in xs if x: pass", "a 'for' loop can't have an 'if' in its header (put an 'if' statement in the loop, or loop over a comprehension, as in 'for x in [x for x in xs if x > 0]:') (line 1)", None),
+        ("async for x in f(xs) if g(x): pass", "a 'for' loop can't have an 'if' in its header (put an 'if' statement in the loop, or loop over a comprehension, as in 'for x in [x for x in xs if x > 0]:') (line 1)", None),
+        ("f = g ..> await", "'await' isn't a function, so it can't be composed (to compose an async function 'f' with a function 'g' that takes what awaiting it gives, use 'f `and_then` g', or 'f `and_then_await` g' if 'g' is async too) (line 1)", None),
+        ("ys = map(await, xs)", "'await' isn't a function, so it can't be passed to one (use a comprehension, as in '[await x for x in xs]', or, to call an async function on every item at the same time, 'await async_map(f, xs)') (line 1)", None),
+        ("with cm as P(a, b): pass", "'with ... as' can't take a pattern, only something that can be assigned to (use a name, and match it in the body, as in 'with cm as x:' and then 'Point(a, b) = x') (line 1)", None),
+        ("async with cm as [a] + b: pass", "'with ... as' can't take a pattern, only something that can be assigned to (use a name, and match it in the body, as in 'with cm as x:' and then 'Point(a, b) = x') (line 1)", None),
         ("unless x: pass", "use 'if not ...:' instead of 'unless ...:' (line 1)", ("unless x", "if not x")),
         ("until x: pass", "use 'while not ...:' instead of 'until ...:' (line 1)", ("until x", "while not x")),
         ("if x: pass\nelseif y: pass", "use 'elif' instead of 'elseif' (line 2)", ("elseif", "elif")),
@@ -4684,7 +4690,12 @@ found undefined name 'न\u094dx' (use explicit '\\न\u094dx' syntax to bypass)
     assert "lambda _coconut_x" in parse("x = f()?.y", "block")
     assert "lambda _coconut_x" not in parse("x = f?.y", "block")
     assert_raises(-> parse("async def f(g, h):\n    return g()?.x(await h())"), CoconutSyntaxError, err_has="can't be used after a None-coalescing '?' here")
-    assert_raises(-> parse("def f(g):\n    yield g() ?? (yield)"), CoconutSyntaxError, err_has="can't be used with the None-coalescing operator here")
+    assert_raises(-> parse("def f(g):\n    yield g() ?? (yield)"), CoconutSyntaxError, err_has="'yield' can't be used with the None-coalescing operator here")
+    # (including where await gets compiled to a yield)
+    for await_target in ("2.7", "3", "3.5"):
+        setup(line_numbers=False, target=await_target)
+        assert_raises(-> parse("async def f(g, h) = g() ?? await h()"), CoconutSyntaxError, err_has="'await' can't be used with the None-coalescing operator here")
+    setup(line_numbers=False, target="3.6")
     assert "a[(*b,)]" in parse("a[*b]")
     assert "@" not in parse("async def f(x): yield x")
 
@@ -7984,6 +7995,20 @@ def f[T](x):
     ambiguous_err = error_of("x = 1\nreturn x\nreturn x\n")
     assert ambiguous_err.location is None
     assert "in the compiled Python" in str(ambiguous_err), str(ambiguous_err)
+    if PY38:
+        # (and explains how to await something in a lambda)
+        setup(line_numbers=False, target="sys")
+        async_lambda_message = "(a lambda is only async if it's written with 'async def', as in 'async def (x) => await f(x)')"
+        for await_code, in_lambda in (
+            ("async def f(g) = x => await g(x)\n", True),
+            ("async def f(g) = def (x) => await g(x)\n", True),
+            ("async def f(g):\n    return map(def (x) => await g(x); 1, [1])\n", True),
+            ("def f(g) = await g()\n", False),
+            ("def f(g):\n    x = y => y\n    return await g(x)\n", False),
+        ):
+            await_message = error_of(await_code).bare_message
+            assert (async_lambda_message in await_message) is in_lambda, (await_code, await_message)
+        setup(line_numbers=False)
     #  (which found that f-strings and bytes at the start of a file were put before its __future__ imports, as if they were docstrings)
     assert parse('f"{1}"\nx = 1\n', "file")
     assert parse('b"x"\nx = 1\n', "file")

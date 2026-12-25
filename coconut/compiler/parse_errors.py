@@ -4803,6 +4803,17 @@ def with_assign_message(original, loc):
     )
 
 
+# a 'with' that gives what it opens to a pattern, rather than to something that can be assigned to
+with_as_pattern_re = lazy_regex(
+    r"(?:async[ \t]+)?with\b.*?[\w)\]}" + unwrapper + r"][ \t]+as[ \t]+"
+    + r"([^\W\d][\w.]*\([^()]*\)[ \t]*(?=[+,:)])|(?:\([^()]*\)|\[[^\[\]]*\])[ \t]*(?=\+|::)|\{|\(\||" + strwrapper + r")",
+    re.U,
+)
+# 'await' used as if it were a function, by composing it or passing it to another function
+composed_await_re = lazy_regex(r"(?:\.\.\??\*{0,2}>[ \t\x0c]*)(await)\Z")
+passed_await_re = lazy_regex(r"[(,][ \t\x0c]*(await)\Z")
+
+
 def misread_syntax_message(original, endpoint):
     """Get (message, where it points[, suggestion]) for code that uses another language's meaning for something, or puts something
     where only something similar can go, as in '[1..]', 'xs.[0]', 'with f = open(x):', or 'x = head:tail', or None."""
@@ -4879,10 +4890,32 @@ def misread_syntax_message(original, endpoint):
     async_match = re.search(r"(?<![\w.])async[ \t]+\Z", before + after[:len(after) - len(after.lstrip(" \t"))], re.U)
     if async_match and re.match(r"(?!(?:def|for|with|match|copyclosure|addpattern|recursive|yield|case)\b)[^\W\d][\w.]*[ \t]*\(", stripped_after, re.U):
         return ("'async' goes before a 'def', 'for', or 'with' (to wait for what an async function returns, use 'await')", async_match.start(), ("async ", "await "))
+    # 'await' where a function goes, as in 'f = g ..> await' or 'map(await, xs)'
+    await_match = composed_await_re.search(stripped_before)
+    if await_match:
+        return (
+            "'await' isn't a function, so it can't be composed (to compose an async function 'f' with a function 'g' that takes"
+            + " what awaiting it gives, use 'f `and_then` g', or 'f `and_then_await` g' if 'g' is async too)",
+            await_match.start(1),
+        )
+    await_match = passed_await_re.search(stripped_before)
+    if await_match and re.match(r"[),]", stripped_after):
+        return (
+            "'await' isn't a function, so it can't be passed to one (use a comprehension, as in '[await x for x in xs]',"
+            + " or, to call an async function on every item at the same time, 'await async_map(f, xs)')",
+            await_match.start(1),
+        )
     # assignments in headers
     message = with_assign_message(original, endpoint)
     if message is not None:
         return message
+    with_match = with_as_pattern_re.match(code)
+    if with_match and code_start + with_match.start(1) <= endpoint:
+        return (
+            "'with ... as' can't take a pattern, only something that can be assigned to (use a name, and match it in the body,"
+            + " as in 'with cm as x:' and then 'Point(a, b) = x')",
+            code_start + with_match.start(1),
+        )
     match_match = match_assign_block_re.match(code)
     if match_match and code_start + match_match.end() > endpoint - 1:
         pattern, value = match_match.groups()
@@ -5043,9 +5076,9 @@ def foreign_expression_message(original, endpoint):
         if ":" in top_level_text(code).replace("::", "") and block_keyword_of(stripped_after) is None and not re.match(r"(?:do|then)\b", stripped_after):
             return ("an 'else' can't have a condition (use 'elif <cond>:' instead)", code_start, ("else", "elif"))
         return ("expected ':' after 'else'", code_start + len("else") - 1)
-    if re.match(r"for\b", code) and open_index is None and stripped_after.startswith(":"):
-        found = re.match(r"for\b.*[^\w.]in\b.*[^\w.](if)\b", top_level_text(code_before), re.U)
-        if found:
+    if re.match(r"(?:async[ \t]+)?for\b", code) and open_index is None:
+        found = re.match(r"(?:async[ \t]+)?for\b[^:]*[^\w.]in\b[^:]*[^\w.](if)\b([^:]*):", top_level_text(code), re.U)
+        if found and not re.search(r"(?<![\w.])else\b", found.group(2)):
             return (
                 "a 'for' loop can't have an 'if' in its header (put an 'if' statement in the loop, or loop over a comprehension, as in"
                 + " 'for x in [x for x in xs if x > 0]:')",

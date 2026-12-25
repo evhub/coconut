@@ -8271,6 +8271,22 @@ if TYPE_CHECKING:
             endpoint = line_start + len(source_line.rstrip())
         return original, loc, endpoint, ln
 
+    def is_in_sync_lambda(self, code_lines, line_ind, col):
+        """Whether the given place in the lines of compiled code is in a lambda that isn't async, rather than in a function with a
+        name."""
+        if in_lambda(code_lines[line_ind], col, body_only=True):
+            return True
+        # (statement lambdas are compiled to functions, so find the definition that the line is in)
+        level = len(code_lines[line_ind]) - len(code_lines[line_ind].lstrip())
+        for line in reversed(code_lines[:line_ind + 1]):
+            line_level = len(line) - len(line.lstrip())
+            is_def = re.match(r"\s*(?:async\s+)?def\s+(\w+)", line, re.U)
+            if line.strip() and (line_level < level or is_def and line_level == level and line is code_lines[line_ind]):
+                level = line_level
+                if is_def:
+                    return is_def.group(1).startswith("_coconut_lambda")
+        return False
+
     def make_python_syntax_err(self, err, code):
         """Make a CoconutSyntaxError for a SyntaxError that Python's compiler raised for compiled code,
         pointing at the Coconut source line that the compiled line came from."""
@@ -8280,6 +8296,8 @@ if TYPE_CHECKING:
         code_lines = code.split("\n")
         line_ind = clip((err.lineno or 1) - 1, min=0, max=len(code_lines) - 1)
         compiled_line = code_lines[line_ind]
+        if message.endswith((" async function", " asynchronous function")) and self.is_in_sync_lambda(code_lines, line_ind, (err.offset or 1) - 1):
+            message += " (a lambda is only async if it's written with 'async def', as in 'async def (x) => await f(x)')"
 
         # find the text that the error points at in the compiled line
         text = ""
@@ -10227,7 +10245,12 @@ if TYPE_CHECKING:
             disallowed = "assignment expressions"
         else:
             await_yield_match = self.await_yield_regex.search(shown_body)
-            disallowed = None if await_yield_match is None else "'" + await_yield_match.group(0) + "'"
+            # (below --target 3.3, await compiles to a yield; see await_expr_handle)
+            disallowed = (
+                None if await_yield_match is None
+                else "'await'" if shown_body.startswith("yield _coconut.asyncio_From", await_yield_match.start())
+                else "'" + await_yield_match.group(0) + "'"
+            )
         if disallowed is not None:
             raise CoconutDeferredSyntaxError(
                 "{disallowed} can't be used {where} here, since that requires compiling it to an assignment expression, which needs"
