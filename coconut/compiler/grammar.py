@@ -3031,11 +3031,14 @@ class Grammar(object):
             | complex_number
             | Optional(match_number_sign) + number
         ) | match_dotted_const
-        empty_const = fixto(
-            lparen + rparen
-            | lbrack + rbrack
-            | set_letter + lbrace + rbrace,
-            "()",
+        empty_const = (
+            fixto(set_f + lbrace + rbrace, "f{}")  # (which is deprecated)
+            | fixto(
+                lparen + rparen
+                | lbrack + rbrack
+                | set_letter + lbrace + rbrace,
+                "()",
+            )
         )
 
         # (None, True, and False are only equality checks where they're in a dictionary or set)
