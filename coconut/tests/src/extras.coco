@@ -6067,18 +6067,34 @@ class Pair[A, B](_coconut_data_fields_Pair[A, B]):
     assert "\n        def count(self) -> 'int':  # type: ignore\n" in parse(odd_data_src, "lenient")
     # except when compiling for MyPy, which treats the type parameters of data types as invariant either way,
     #  and so sees a NamedTuple class wherever one can be written (i.e. from 3.6), while other type checkers, which take
-    #  _coconut.only_for_mypy() to never return, still see the same class as above
+    #  _coconut.only_for_mypy() to never return, still see the same class as above; from 3.10, it also sees the class inherit from
+    #  one that has the same fields but no type parameters, for patterns to match, since it otherwise loses what those are
     for target_, plain_data_src in ("3.8", py38_generic_data), ("3.12", py312_generic_data):
         setup(line_numbers=False, target=target_, use_mypy_types=True)
         mypy_generic_data = parse(generic_data_src, "lenient")
         type_params, generic_base = ("[A, B]", "") if target_ == "3.12" else ("", ", _coconut.typing.Generic[_coconut_typevar_A_0, _coconut_typevar_B_0]")
         field_types = ("A", "B") if target_ == "3.12" else ("_coconut_typevar_A_0", "_coconut_typevar_B_0")
         plain_fields = plain_data_src.split("if TYPE_CHECKING:\n")[1].split("\nelse:\n")[0]
+        pattern_classes = """
+        class _coconut_data_pattern_Pair:
+            class _coconut_data_pattern(_coconut.data_pattern):
+                __match_args__ = ('x', 'y')
+                @_coconut.property
+                def _coconut_matched_any(self) -> 'Pair[_coconut.typing.Any, _coconut.typing.Any]':
+                    raise _coconut.NotImplementedError()
+                @_coconut.property
+                def x(self) -> '_coconut.typing.Any':
+                    raise _coconut.NotImplementedError()
+                @_coconut.property
+                def y(self) -> '_coconut.typing.Any':
+                    raise _coconut.NotImplementedError()
+        class _coconut_data_fields_Pair[A, B](_coconut_data_items_Pair[A, B], _coconut.data_with_pattern, _coconut_data_pattern_Pair._coconut_data_pattern, _coconut_data_pattern_Pair):  # pyright: ignore[reportIncompatibleMethodOverride, reportIncompatibleVariableOverride, reportRedeclaration]
+            pass""" if target_ == "3.12" else ""
         assert f"""if TYPE_CHECKING:
     if _coconut.MYPY:
-        class _coconut_data_fields_Pair{type_params}(_coconut.NamedTuple{generic_base}):  # pyright: ignore[reportRedeclaration]
+        class _coconut_data_{"items" if pattern_classes else "fields"}_Pair{type_params}(_coconut.NamedTuple{generic_base}):  # pyright: ignore[reportRedeclaration]
             x: {field_types[0]}
-            y: {field_types[1]}
+            y: {field_types[1]}{pattern_classes}
         _coconut.only_for_mypy()
     else:
     """ + plain_fields.replace("\n", "\n    ") + "\nelse:\n" + plain_data_src.split("\nelse:\n")[1].split("\nclass Pair")[0] + "\nclass Pair" in mypy_generic_data, mypy_generic_data

@@ -4607,6 +4607,41 @@ match def double(int(n)) -> int:
     bad7: str = n  # ERR
     return n * 2
 
+data Item[T](item: T, label: str)
+
+def item_or_len(x: Item[int], y: Item[Item[str]]) -> int:
+    match x, y:
+        case Item(n, "a"), _:
+            bad11: str = n  # ERR
+            return n
+        case _, Item(Item(s, _), item_label) as whole:
+            bad12: int = s  # ERR
+            bad13: int = item_label  # ERR
+            same: Item[Item[str]] = whole
+            return len(s)
+    return 0
+
+# (what an earlier case handled is no longer possible, which MyPy can't tell, so it doesn't get told what type the field has)
+def after_none(x: Item[int?], y: Item[Item[int]?]) -> int:
+    match x:
+        case Item(None, _):
+            return 0
+        case Item(n, _):
+            total = n + 1
+    match y:
+        case Item(Item(m, _), _):
+            bad14: str = m  # ERR
+        case Item(nothing, nothing_label):
+            is_none: None = nothing
+            bad15: int = nothing_label  # ERR
+    return total
+case def after_checked:
+    type(x: Item[int?]) -> int
+    case(Item(item=n) if n is not None) = n
+    case(Item(nothing, _)) =
+        is_none: None = nothing
+        0
+
 def nested(xs: typing.Tuple[int | str, int | str]) -> int:
     match xs:
         case (int() as n, _) | (_, int() as n):

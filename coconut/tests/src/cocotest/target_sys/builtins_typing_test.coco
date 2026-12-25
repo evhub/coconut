@@ -16,6 +16,7 @@ things like `x == 1` narrows the type of x.
 import array
 import collections
 import functools
+import sys
 import types
 from datetime import date
 
@@ -69,7 +70,10 @@ def recover(err: BaseException) -> Expected[str] = Expected("recovered")
 def maybe_show(x: int) -> Expected[str] = Expected(str(x))
 # (what an Expected pattern matches isn't None, unlike the attributes of an Expected)
 def result_or_num_args(exp: Expected[int]) -> int = match exp:
-    case Expected(res) = res + 1
+    case Expected(res) =
+        if TYPE_CHECKING and sys.version_info >= (3, 10):
+            assert_type(res, int)
+        res + 1
     case Expected(error=err) = len(err.args)
 def negative_result_or_zero(exp: Expected[int]) -> int:
     match exp:
@@ -675,6 +679,66 @@ def after_first_pair(pairs: (int; str)[]) -> List[(int; str)] = match pairs:
 def before_last_pair(pairs: List[(int; str)]) -> List[(int; str)] = match pairs:
     case rest + [(n, _)] if n > 0 = rest
     case _ = []
+
+# what a pattern for a generic data type binds the fields to has the type that they have in what's matched, including for unions,
+#  recursive types, inside of other patterns, and with keywords
+#  (on 3.10+, for MyPy, which sees matching a generic NamedTuple in Python as giving Any for whatever uses its type parameters)
+data Labeled[T](item: T, others: T[], label: str):
+    # (this is a string for --no-wrap, as above)
+    def swapped(self) -> "Labeled[T]" = match self:
+        case Labeled(x, [first, *rest], label) =
+            if TYPE_CHECKING and sys.version_info >= (3, 10):
+                assert_type(x, T)
+                assert_type(first, T)
+            Labeled(first, [x, *rest], label)
+        case _ = self
+def labeled_len(labeled: Labeled[Opt[str]], tree: KeyTree[str, int], res: InClass.Res[float]) -> int:
+    match labeled:
+        case Labeled(Som(s), others, label):
+            if TYPE_CHECKING and sys.version_info >= (3, 10):
+                assert_type(s, str)
+                assert_type(others, Sequence[Opt[str]])
+                assert_type(label, str)
+                s + 1  # type: ignore[operator]
+            size = len(s) + len(others)
+        case Labeled(label=name, **_):
+            size = len(name)
+    match tree:
+        case KeyBranch(KeyBranch(_, inner_key, _) as inner, key, value=num):
+            if TYPE_CHECKING and sys.version_info >= (3, 10):
+                assert_type(inner_key, str)
+                assert_type(key, str)
+                assert_type(num, int)
+            size += len(inner_key + key) + num + inner.value
+        case KeyBranch(_, other_key, _) as branch:
+            if TYPE_CHECKING and sys.version_info >= (3, 10):
+                assert_type(other_key, str)
+            match KeyBranch(left, _, _) in branch:
+                size -= len(other_key)
+        case KeyLeaf():
+            pass
+    match InClass.Good(amount) in res:
+        if TYPE_CHECKING and sys.version_info >= (3, 10):
+            assert_type(amount, float)
+        size += int(amount)
+    return size
+case def opt_or[T]:
+    type(opt: Opt[T], default: T) -> T
+    case(Som(value), _):
+        if TYPE_CHECKING and sys.version_info >= (3, 10):
+            assert_type(value, T)
+        return value
+    case(Non(), default) = default
+# (one name for differently typed things in different cases can still be narrowed in any of them)
+def second_or_error(first: Labeled[int | Som[str]], second: int | Som[bytes]) -> Som[bytes] = match first, second:
+    case Labeled(x, *_), 0 = Som(repr(x).encode())
+    case Labeled(_, *_), x if isinstance(x, Som) = x
+    case _ = Som(b"")
+# (a name for all of what's matched, or for something in it, can be used as having any type parameters that allow what's in it)
+def first_som[T, U](opt: Opt[T], other: Opt[U]) -> Opt[T | U] = match opt, other:
+    case Som(_) as some, _ = some
+    case _, Som(_) as some = some
+    case _ = Non()
 
 # (or that the second item is only 0 where the first alternative matches)
 data ZeroAnd(pair)
@@ -1463,6 +1527,18 @@ def match_narrowing_test() -> bool:
     assert [beside_zero(x) for x in (((0, "a"), 1), {"k": ("b", 0)}, ZeroAnd((0, "c")), [{"s": "d"}, 2], 0)] == ["A", "B", "C", ("D", [2]), None]
     assert [keyword_and_rest(toks) for toks in (("let", "x"), ("x", "y", "."), ("x",), ())] == [("let", 1), ("end", 1), ("", 0), ("", 0)]
     assert after_first_pair([(1, "a"), (2, "b")]) == [(2, "b")] and before_last_pair([(1, "a"), (2, "b")]) == [(1, "a")]
+    labeled = Labeled(1, [2, 3], "a")
+    if TYPE_CHECKING:
+        assert_type(labeled.swapped(), Labeled[int])
+        assert_type(opt_or(some_opt(1), 2), int)
+    assert labeled.swapped() == Labeled(2, [1, 3], "a") and Labeled(1, [], "a").swapped() == Labeled(1, [], "a")
+    key_branch = KeyBranch(KeyBranch(KeyLeaf(), "a", 1), "bc", 2)
+    assert labeled_len(Labeled(Som("abc"), [Non()], "de"), key_branch, InClass.Good(1.5)) == 11
+    assert labeled_len(Labeled(Non(), [], "de"), KeyBranch(KeyLeaf(), "a", 1), InClass.NoRes()) == 1
+    assert opt_or(some_opt(1), 2) == 1 == opt_or(Non(), 1)
+    int_or_som: Labeled[int | Som[str]] = Labeled(1, [], "a")
+    assert second_or_error(int_or_som, 0) == Som(b"1") and second_or_error(int_or_som, Som(b"a")) == Som(b"a") == second_or_error(int_or_som, 1) |> fmap$(.+b"a")
+    assert first_som(some_opt(1), Som("a")) == Som(1) and first_som(Non(), Som("a")) == Som("a") and first_som(Non(), Non()) == Non()
     # a frozendict can't change, so its values can be of any more specific type
     circs: frozendict[str, Circ] = frozendict(a=Circ(1))
     if TYPE_CHECKING:

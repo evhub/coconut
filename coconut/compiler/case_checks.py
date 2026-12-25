@@ -150,6 +150,9 @@ isinstance_guard_regex = lazy_regex(r"(?:_coconut\.)?\(?isinstance\)?\(([^\W\d]\
 # what a guard checks what type something is with
 narrowing_regex = lazy_regex(r"\b(?:isinstance|issubclass|callable)\b|\bis (?:not )?None\b", re.U)
 
+# a name that something checks the class of
+isinstance_name_regex = lazy_regex(r"\b(?:isinstance|issubclass|callable)\)?\(+([^\W\d]\w*)\b", re.U)
+
 # a guard that only checks that something is None
 none_guard_regex = lazy_regex(r"([^\W\d]\w*(?:\.[^\W\d]\w*)?) is None\Z", re.U)
 
@@ -1301,15 +1304,16 @@ class CaseChecks(object):
                         return None
         return left
 
-    def get_parts(self, pos, known):
+    def get_parts(self, pos, known, as_narrowed=False):
         """Get a TypePart for each type that the given thing could be of, given the checks that it and what it's in are known to
-        pass."""
+        pass. With as_narrowed, that's what type checkers know about it from what they narrowed what's matched to for those checks,
+        rather than what could actually match."""
         if len(pos) == 1:
             type_text = self.arg_types.get(pos[0])
             parts = get_type_parts(self.comp, type_text) if type_text is not None else []
         else:
             parts = []
-            for parent in self.get_parts(pos[:-1], known):
+            for parent in self.get_parts(pos[:-1], known, as_narrowed):
                 type_text = parent.get_type(pos[-1])
                 parts += get_type_parts(self.comp, type_text) if type_text else [unknown_part]
         checks = known.get(pos, ())
@@ -1318,8 +1322,9 @@ class CaseChecks(object):
         for check in checks:
             if check[0] == "class" and any(self.compare_to_check(part.checks, check) is True for part in parts):
                 parts = [part for part in parts if self.compare_to_check(part.checks, check) != "unknown"]
-        # (MyPy doesn't keep the type arguments of a data type that it's checked whether something is one of)
-        if self.comp.use_mypy_types and any(kind == "class" for kind, _ in checks):
+        # (MyPy doesn't keep the type arguments of a data type that it's checked whether something is one of, which for the names that
+        #  patterns bind only matters without a match statement; see Matcher.can_be_mypy_pattern)
+        if self.comp.use_mypy_types and (as_narrowed or self.comp.target_info < (3, 10)) and any(kind == "class" for kind, _ in checks):
             parts = [
                 without_args for part in parts for without_args in
                 (get_type_parts(self.comp, part.checks[0][1]) if self.comp.generic_type_params.get(part.checks[0][1]) else [part])
@@ -1436,6 +1441,20 @@ class CaseChecks(object):
             ):
                 names.append(name)
         return names
+
+    def names_maybe_narrowed(self, earlier):
+        """Get the names that this case binds to something that might not be able to be everything that its type allows, since any of
+        the given CaseChecks of the earlier cases checks what type that is, or since this one does in a way that type checkers
+        can't see. Unlike names_not_to_check, this doesn't need to know what the types of what's matched are."""
+        return list(OrderedDict.fromkeys(
+            name for name, pos in self.names
+            if name in self.guard_aliases or self.is_unseen(pos, lambda field: False) or any(
+                pos in other.guard_checked or any(
+                    kind != "value" or not all(map(is_literal, value)) for kind, value in other.checks.get(pos, ())
+                    if kind != "other"
+                ) for other in earlier
+            )
+        ))
 
     def excludes_by_items(self, pos):
         """Whether what this case checks about anything in the given thing, or in anything that it's in, says that that isn't of
@@ -1571,7 +1590,7 @@ class CaseChecks(object):
             # (and MyPy doesn't know whether anything handles what's of the type that a type parameter is for)
             self.compare_to_check(part.checks, check) == "unknown"
             for other_pos in self.checks if len(other_pos) > 1 and other_pos[:1] == pos
-            for part in self.get_parts(other_pos, self.known_except(other_pos))
+            for part in self.get_parts(other_pos, self.known_except(other_pos), as_narrowed=True)
             for check in self.checks[other_pos]
         ):
             return False
@@ -1734,6 +1753,60 @@ def group_cases(all_needs_passed, optional_params):
     return tuple(map(tuple, groups.values()))
 
 
+class MatchCases(object):
+    """The cases of a match, for working out which of the names they bind MyPy shouldn't know the types of when the cases bind them
+    to something whose type uses the type parameters of a generic data type (see Matcher.can_be_mypy_pattern), which it always sees
+    as Any without our help, since it would report valid code if it did."""
+
+    def __init__(self, comp, matchers, bodies):
+        self.comp = comp
+        self.matchers = matchers
+        self.bodies = bodies
+        # (what follows is only made if it's needed)
+        self.checks = None
+        self.narrowed_names = None
+
+    def make_checks(self):
+        """Work out what all of the cases check, and narrowed_names, the names that several of them bind that any of them narrows to
+        a class, since MyPy narrows what a name could be in any of the cases, not just in that one, e.g. to a Some[A] | Some[B],
+        which isn't a Some[B]."""
+        self.checks = []
+        num_cases = {}
+        narrowed_names = set()
+        for i, (matcher, body) in enumerate(zip(self.matchers, self.bodies)):
+            guard = " and ".join(matcher.guards) or None
+            checks = CaseChecks(
+                self.comp,
+                i,
+                [(strip_parens(match), item, item) for match, item in matcher.top_level_matches],
+                needs_passed={},
+                defaults={},
+                guard=guard,
+                arg_types={},
+            )
+            self.checks.append(checks)
+            for name, pos in OrderedDict.fromkeys(checks.names):
+                if any(kind in ("class", "sequence", "dict") for kind, _ in checks.checks.get(pos, ())):
+                    narrowed_names.add(name)
+            for name in OrderedDict.fromkeys(name for name, _ in checks.names):
+                num_cases[name] = num_cases.get(name, 0) + 1
+            for code in (guard or "", body):
+                narrowed_names.update(isinstance_name_regex.findall(code))
+        self.narrowed_names = set(name for name in narrowed_names if num_cases.get(name, 0) > 1)
+
+    def names_hidden_from_mypy(self, matcher):
+        """Get the names that the case with the given matcher binds that MyPy shouldn't know the types of."""
+        if self.checks is None:
+            self.make_checks()
+        case_ind = next(i for i, other in enumerate(self.matchers) if other is matcher)
+        checks = self.checks[case_ind]
+        hidden_names = checks.names_maybe_narrowed(self.checks[:case_ind])
+        return hidden_names + [
+            name for name in OrderedDict.fromkeys(name for name, _ in checks.names)
+            if name in self.narrowed_names and name not in hidden_names
+        ]
+
+
 def make_case_code(matcher, bound_args, takes_all, needs_passed, defaults, guard, body, param_types, earlier):
     """Make the CaseCode for the case with the given matcher, guard, and body whose patterns match what bind_case_args returned,
     where param_types is what Compiler.case_def_param_types returned for the signature, and earlier has the CaseCode for each of the
@@ -1849,6 +1922,8 @@ def add_python_match(code, matcher, match, item, old_names, new_names, hidden_na
     bound = old_names[:]
     class_vars = {}
     shadow = ""
+    # (hidden_names has any of these already)
+    mypy_hidden_names, matcher.mypy_hidden_names = matcher.mypy_hidden_names, ()
     # (MyPy thinks that the keys and values that those get when it doesn't know what's matched are objects, rather than Anys)
     cases = matcher.python_cases(match, bound, class_vars, suppress=hidden_names + (dict_rest_names(match) if matcher.comp.use_mypy_types else []))
     if len(cases) == 1:
@@ -1867,8 +1942,9 @@ def add_python_match(code, matcher, match, item, old_names, new_names, hidden_na
             finally:
                 matcher.top_level_matches = top_level_matches
                 matcher.shares_subject = shares_subject
-    for cls_name, cls_var in class_vars.items():
-        code.pre += cls_var + " = _coconut.match_class(" + cls_name + ", " + cls_name + ")\n"
+    matcher.mypy_hidden_names = mypy_hidden_names
+    for cls, cls_var in class_vars.items():
+        code.pre += cls_var + " = " + cls + "\n"
     if pattern != wildcard:
         code.matches.append((item, pattern))
     code.setup += shadow

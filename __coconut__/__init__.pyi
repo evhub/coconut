@@ -1209,7 +1209,26 @@ class _coconut_SupportsResult(_t.Protocol[_Tco]):
     @property
     def result(self) -> _t.Optional[_Tco]: ...
 
-class Expected(_t.Tuple[_t.Optional[_Tco], _t.Optional[BaseException]], _t.Generic[_Tco]):
+if MYPY:
+    class _coconut_ExpectedPattern(__coconut.data_pattern):
+        """What MyPy sees positional patterns for Expected match (see data_pattern in the _coconut stub)."""
+        __match_args__ = ("_coconut_result", "_coconut_error")
+        # (as in _coconut_patterns below)
+        @property
+        def _coconut_result(self) -> _t.Any: ...
+        @property
+        def _coconut_error(self) -> _t.Optional[BaseException]: ...
+    class _coconut_ExpectedWithPattern(__coconut.data_with_pattern, _coconut_ExpectedPattern, _t.Generic[_Tco]):
+        @property
+        def _coconut_result(self) -> _Tco: ...
+        @property
+        def _coconut_data_pattern(self) -> _t.Type[_coconut_ExpectedPattern]: ...
+        @property
+        def _coconut_matched_any(self) -> Expected[_t.Any]: ...
+else:
+    class _coconut_ExpectedWithPattern(_t.Generic[_Tco]): ...
+
+class Expected(_t.Tuple[_t.Optional[_Tco], _t.Optional[BaseException]], _coconut_ExpectedWithPattern[_Tco], _t.Generic[_Tco]):
     '''Coconut's Expected built-in is a Coconut data that represents a value
     that may or may not be an error, similar to Haskell's Either.
 

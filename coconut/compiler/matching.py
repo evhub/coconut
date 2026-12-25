@@ -222,6 +222,13 @@ def get_match_names(match):
     return sorted(set(names), key=names.index)
 
 
+def could_match_none(match):
+    """Whether the given match, or any of its alternatives, is just None."""
+    if "paren" in match or "or" in match:
+        return any(could_match_none(submatch) for submatch in match)
+    return ("const" in match or "is" in match) and match[0] == "None"
+
+
 def get_all_match_names(match):
     """Get all the names that the given match might bind."""
     names = []
@@ -540,16 +547,20 @@ def type_checking_declarations(matchers, mark_case=None, unavailable=(), same_su
         all_parts = []
         for matcher in matchers:
             parts = []
-            for tokens, bound, class_names, item, uses_copy, _ in matcher.type_checking_shadow_info:
-                bound = bound[:]
-                num_bound = len(bound)
-                class_vars = {}
-                class_var_defs = []
-                for cls_name in class_names:
-                    class_vars[cls_name] = matcher.comp.get_temp_var("match_decl")
-                    class_var_defs.append(class_vars[cls_name] + " = _coconut.match_class(" + cls_name + ", " + cls_name + ")\n")
-                # (class_vars has all the classes that the patterns need already, so no more get added)
-                cases = matcher.python_cases(tokens, bound, class_vars, suppress=undeclared)
+            for tokens, bound_before, class_names, item, uses_copy, _ in matcher.type_checking_shadow_info:
+                num_bound = len(bound_before)
+                while True:
+                    bound = bound_before[:]
+                    class_vars = {}
+                    class_var_defs = []
+                    for cls in class_names:
+                        class_vars[cls] = matcher.comp.get_temp_var("match_decl")
+                        class_var_defs.append(class_vars[cls] + " = " + cls + "\n")
+                    cases = matcher.python_cases(tokens, bound, class_vars, suppress=undeclared)
+                    # (leaving out some of the names can make a pattern need a class that it didn't before)
+                    if len(class_vars) == len(class_names):
+                        break
+                    class_names = class_names + [cls for cls in class_vars if cls not in class_names]
                 if len(bound) > num_bound:
                     subject = matcher.comp.get_temp_var("match_decl") if uses_copy else item
                     parts.append((item, subject, class_var_defs, [(pattern, irrefutable) for pattern, _, irrefutable, _ in cases]))
@@ -699,6 +710,10 @@ class Matcher(object):
         "is_child",
         "top_level_matches",
         "or_branches",
+        "match_cases",
+        "mypy_hidden_names",
+        "names_being_hidden",
+        "names_hidden",
         "type_checking_shadow_info",
         "type_checking_shadow_names",
         "names_declaration",
@@ -838,6 +853,12 @@ class Matcher(object):
         # (the or patterns this matcher matched and the child group it matched their alternatives with, for
         #  type_checking_shadow_stmts, which needs to know which names each alternative binds)
         self.or_branches = []
+        # (the MatchCases for the match that this is for a case of, if any, the names that that hides from MyPy for this, or None
+        #  before it's needed, and, for can_bind, which of those are in a mypy_pattern, and which that has left out so far)
+        self.match_cases = None
+        self.mypy_hidden_names = None
+        self.names_being_hidden = ()
+        self.names_hidden = set()
         # (for type_checking_declarations: for each match statement of the type checking shadow, (the tokens it matched, the
         #  names bound before it, the classes its patterns need class_vars for, what it matched, whether its match statement
         #  matches a copy of that, the names that an alternative can bind without its pattern binding them), and the names
@@ -3513,7 +3534,7 @@ except _coconut.Exception as _coconut_view_func_exc:
         """Whether the given name of a class or constant in the pattern uses one of bound_names, or uses what a name was before
         the match where that isn't what type checkers would see it as."""
         name = dotted_name.split(".", 1)[0]
-        return name in bound_names or self.hides_outer_names() and name in self.get_whole_pattern_names()
+        return name in bound_names or name in self.names_hidden or self.hides_outer_names() and name in self.get_whole_pattern_names()
 
     def python_literal_pattern(self, const, bound_names):
         """Get the Python literal or value pattern for the given match constant, or None if there isn't one. bound_names are the
@@ -3524,42 +3545,102 @@ except _coconut.Exception as _coconut_view_func_exc:
             return None if self.uses_bound_name(const, bound_names) else const
         return None
 
-    def python_class_pattern(self, cls_name, class_vars, bound_names):
+    def python_class_pattern(self, cls_name, class_vars, bound_names, mypy_pattern=False):
         """Get the start of a Python class pattern for the given class, or None if there isn't one.
 
         Since a name used as a class in a Coconut pattern might not be a class (it can be anything
         isinstance accepts, e.g. a tuple of classes) or might be a data type with a starred field
         (whose positional patterns match differently), classes that aren't built-in or data types
         defined in this file are matched through variables assigned to _coconut.match_class(cls, cls),
-        which type checkers see as Any in those cases. class_vars maps those classes to their variables, which
-        are assigned before the match, so there isn't a pattern for a class that uses any of bound_names, the
-        names that the match has already bound."""
+        which type checkers see as Any in those cases. class_vars maps what those variables are assigned to to them, which
+        happens before the match, so there isn't a pattern for a class that uses any of bound_names, the
+        names that the match has already bound.
+
+        With mypy_pattern, MyPy sees what the class has for its patterns to match, if anything (see make_mypy_pattern_data)."""
         if not python_dotted_name_regex.match(cls_name) or cls_name in ("None", "True", "False"):
             return None
         if self.uses_bound_name(cls_name, bound_names):
             return None
-        if cls_name in self_match_types or cls_name in self.comp.data_type_fields:
+        is_known = cls_name in self_match_types or cls_name in self.comp.data_type_fields
+        if is_known and not mypy_pattern:
             return cls_name + "("
-        if cls_name not in class_vars:
-            class_vars[cls_name] = self.get_temp_var()
-        return class_vars[cls_name] + "("
+        cls = "_coconut.pattern_class(" + cls_name + ")" if mypy_pattern else cls_name
+        if not is_known:
+            cls = "_coconut.match_class(" + cls + ", " + cls_name + ")"
+        if cls not in class_vars:
+            class_vars[cls] = self.get_temp_var()
+        return class_vars[cls] + "("
 
-    def python_pattern(self, tokens, bound, class_vars, suppress=()):
+    def can_be_mypy_pattern(self, tokens, captured):
+        """Whether MyPy should see the class of the given class or data pattern as what python_class_pattern's mypy_pattern is for,
+        where captured is whether what matches the pattern also gets bound to a name.
+
+        For a data type that might not have that, whether it does is up to pattern_class in Coconut's stubs, but only MyPy knows if
+        it does, and it doesn't have any attributes other than the fields. (And what an Expected has for its patterns to match,
+        whose result is never None, isn't right for Expected(None, err).)"""
+        if not self.comp.use_mypy_types:
+            return False
+        cls_name, matches = tokens
+        pos_matches, name_matches, _, _ = self.split_data_or_class_matches(matches)
+        # (it only makes a difference to the types of the names that the pattern binds)
+        if not captured and not any(get_all_match_names(match) for match in pos_matches + [match for match, _ in name_matches.values()]):
+            return False
+        if cls_name in self.comp.mypy_pattern_data_types:
+            return all(name in self.comp.data_type_fields[cls_name] for name in name_matches)
+        if cls_name in self_match_types or cls_name in self.comp.data_type_fields and cls_name not in self.comp.maybe_mypy_pattern_data_types:
+            return False
+        return not name_matches and not captured and not any(could_match_none(match) for match in pos_matches)
+
+    def python_captured_pattern(self, match, names, bound, class_vars, suppress, captured):
+        """Get what python_pattern does for the given match, but with a pattern that also binds what matches to the given names
+        (which are already in bound)."""
+        inner_match = match
+        while "paren" in inner_match:
+            inner_match, = inner_match
+        if (
+            names
+            and not captured
+            and ("class" in inner_match or "data" in inner_match or "data_or_class" in inner_match)
+            and inner_match[0] in self.comp.mypy_pattern_data_types
+            and self.can_be_mypy_pattern(inner_match, True)
+        ):
+            return self.python_pattern(inner_match, bound, class_vars, suppress, capture_names=names)
+        pattern, irrefutable = self.python_pattern(match, bound, class_vars, suppress, captured or bool(names))
+        return self.add_as_names(pattern, names), irrefutable
+
+    def can_bind(self, varname, bound, suppress):
+        """Whether the pattern that python_pattern is making should bind the given name next, given python_pattern's arguments."""
+        if varname == wildcard or varname in bound or varname in suppress or varname in self.names_hidden:
+            return False
+        if varname in self.names_being_hidden:
+            self.names_hidden.add(varname)
+            return False
+        return True
+
+    def add_as_names(self, pattern, names):
+        """Make the given Python pattern also bind what it matches to the given names."""
+        for varname in names:
+            pattern = "(" + pattern + ") as " + varname
+        return pattern
+
+    def python_pattern(self, tokens, bound, class_vars, suppress=(), captured=False, capture_names=()):
         """Translate the given match tokens into a Python (PEP 634) pattern for type checkers to see.
 
         The pattern must match everything the Coconut pattern matches (it can be more general) and
         must bind each name it binds to the same value, so anything else becomes a wildcard. Names
         in suppress also become wildcards, and the names the pattern binds get added to bound.
+        captured is whether the caller binds what matches to a name itself, and capture_names are names (already in bound) for a
+        class pattern that can_be_mypy_pattern to bind it to (see python_captured_pattern).
         See python_class_pattern for class_vars. Returns (pattern, irrefutable)."""
         if "var" in tokens:
             varname, = tokens
-            if varname == wildcard or varname in bound or varname in suppress:
+            if not self.can_bind(varname, bound, suppress):
                 return wildcard, True
             bound.append(varname)
             return varname, True
 
         if "paren" in tokens:
-            pattern, irrefutable = self.python_pattern(tokens[0], bound, class_vars, suppress)
+            pattern, irrefutable = self.python_pattern(tokens[0], bound, class_vars, suppress, captured)
             return "(" + pattern + ")", irrefutable
 
         if "isinstance_is" in tokens:
@@ -3579,13 +3660,10 @@ except _coconut.Exception as _coconut_view_func_exc:
             # (Coconut binds the as names first, so they're the ones that get captured)
             new_names = []
             for varname in as_names:
-                if varname != wildcard and varname not in bound and varname not in suppress:
+                if self.can_bind(varname, bound, suppress):
                     bound.append(varname)
                     new_names.append(varname)
-            pattern, irrefutable = self.python_pattern(match, bound, class_vars, suppress)
-            for varname in new_names:
-                pattern = "(" + pattern + ") as " + varname
-            return pattern, irrefutable
+            return self.python_captured_pattern(match, new_names, bound, class_vars, suppress, captured)
 
         if "and" in tokens or "infix" in tokens:
             if "infix" in tokens:
@@ -3615,15 +3693,20 @@ except _coconut.Exception as _coconut_view_func_exc:
                     if varname != wildcard:
                         as_names.append(varname)
                 elif main_pattern is None:
-                    main_pattern, irrefutable = self.python_pattern(part, bound, class_vars, suppress)
-            if main_pattern is None:
-                main_pattern = wildcard
-            for varname in as_names:
-                if main_pattern == wildcard:
-                    main_pattern = varname
-                else:
-                    main_pattern = "(" + main_pattern + ") as " + varname
-            return main_pattern, irrefutable
+                    other_names = [other_part[0] for other_part in parts if not isinstance(other_part, str) and "var" in other_part]
+                    if self.comp.use_mypy_types and not any(name in get_all_match_names(part) for name in other_names):
+                        # (so that MyPy can see the whole pattern match a mypy_pattern)
+                        for name in other_names:
+                            if self.can_bind(name, bound, suppress):
+                                bound.append(name)
+                                as_names.append(name)
+                        main_pattern, irrefutable = self.python_captured_pattern(part, as_names, bound, class_vars, suppress, captured)
+                        as_names = []
+                    else:
+                        main_pattern, irrefutable = self.python_pattern(part, bound, class_vars, suppress, captured or bool(other_names))
+            if main_pattern is None or main_pattern == wildcard:
+                main_pattern = as_names.pop(0) if as_names else wildcard
+            return self.add_as_names(main_pattern, as_names), irrefutable
 
         if "or" in tokens:
             # Python requires every alternative to bind the same names, which MyPy can think they
@@ -3705,14 +3788,15 @@ except _coconut.Exception as _coconut_view_func_exc:
                 key = self.python_literal_pattern(k, () if "dotted_const" in pair else bound + list(suppress))
                 if key is not None:
                     items.append(key + ": " + self.python_pattern(v, bound, class_vars, suppress)[0])
-            if rest is not None and rest not in (wildcard, "{}") and rest not in bound and rest not in suppress:
+            if rest is not None and rest != "{}" and self.can_bind(rest, bound, suppress):
                 bound.append(rest)
                 items.append("**" + rest)
             return "{" + ", ".join(items) + "}", False
 
         if "class" in tokens or "data" in tokens or "data_or_class" in tokens:
             cls_name, matches = tokens
-            cls_pattern_start = self.python_class_pattern(cls_name, class_vars, bound + list(suppress))
+            mypy_pattern = not captured and self.can_be_mypy_pattern(tokens, bool(capture_names))
+            cls_pattern_start = self.python_class_pattern(cls_name, class_vars, bound + list(suppress), mypy_pattern)
             if cls_pattern_start is None:
                 return wildcard, True
             pos_matches, name_matches, _, _ = self.split_data_or_class_matches(matches)
@@ -3725,6 +3809,10 @@ except _coconut.Exception as _coconut_view_func_exc:
                 # data patterns match positional patterns to the data type's elements, which Python's
                 #  class patterns only do for data types without a starred field
                 pos_matches = []
+            # (without a mypy_pattern, MyPy sees anything whose type uses the class's type parameters as Any)
+            if mypy_pattern and self.mypy_hidden_names is None:
+                self.mypy_hidden_names = self.comp.names_hidden_from_mypy(self)
+            old_names_being_hidden, self.names_being_hidden = self.names_being_hidden, self.mypy_hidden_names if mypy_pattern else ()
             args = [self.python_pattern(match, bound, class_vars, suppress)[0] for match in pos_matches]
             for name, (match, _) in name_matches.items():
                 if name == "_":
@@ -3734,6 +3822,9 @@ except _coconut.Exception as _coconut_view_func_exc:
                     #  parser can't anywhere
                     continue
                 args.append(name + "=" + self.python_pattern(match, bound, class_vars, suppress)[0])
+            self.names_being_hidden = old_names_being_hidden
+            if capture_names:
+                args.append("_coconut_matched_any=" + self.add_as_names(capture_names[0], capture_names[1:]))
             return cls_pattern_start + ", ".join(args) + ")", False
 
         return wildcard, True
@@ -3748,6 +3839,7 @@ except _coconut.Exception as _coconut_view_func_exc:
             tokens = tokens[0]
         if "or" not in tokens:
             num_bound = len(bound)
+            self.names_hidden.clear()
             pattern, irrefutable = self.python_pattern(tokens, bound, class_vars, suppress)
             # (any names the pattern doesn't bind are ones that no case binds)
             return [(pattern, bound[num_bound:], irrefutable, [])]
@@ -3760,6 +3852,7 @@ except _coconut.Exception as _coconut_view_func_exc:
         all_bound = bound[:]
         for i, match in enumerate(tokens):
             alt_bound = bound[:]
+            self.names_hidden.clear()
             pattern, irrefutable = self.python_pattern(match, alt_bound, class_vars, suppress)
             alt_names = alt_bound[len(bound):]
             if alt_matchers is None:
@@ -3842,11 +3935,16 @@ except _coconut.Exception as _coconut_view_func_exc:
             match_stmt = ""
             if (
                 after_checks
-                and any(starred_name_regex.search(pattern) for pattern, _, _, _ in cases)
+                and (
+                    any(starred_name_regex.search(pattern) for pattern, _, _, _ in cases)
+                    or any("_coconut.pattern_class(" in cls for cls in class_vars)
+                )
                 and re.match(r"\w+", item, re.U).group() not in self.names_assigned_by_checks()
             ):
                 # (Pyright gets the items of a tuple whose items are tuples themselves wrong in a pattern with a star in it
-                #  once it's seen a check of how long the tuple is, so this matches what it was before Coconut checked that)
+                #  once it's seen a check of how long the tuple is, so this matches what it was before Coconut checked that;
+                #  likewise, MyPy sees checking for a generic data type as changing its type parameters to Any (see
+                #  make_mypy_pattern_data))
                 subject = self.get_temp_var()
                 self.type_checking_decls.append(subject + " = " + item)
             elif self.shares_subject:
@@ -3865,8 +3963,8 @@ except _coconut.Exception as _coconut_view_func_exc:
             else:
                 match_stmt += "case _:\n" + openindent + bind_others(new_names) + closeindent
             match_stmt += closeindent
-            for cls_name, cls_var in class_vars.items():
-                match_stmt = cls_var + " = _coconut.match_class(" + cls_name + ", " + cls_name + ")\n" + match_stmt
+            for cls, cls_var in class_vars.items():
+                match_stmt = cls_var + " = " + cls + "\n" + match_stmt
             match_stmts.append(match_stmt)
 
             self.type_checking_shadow_info.append((tokens, bound[:num_bound], list(class_vars), item, subject != item, lost_names))

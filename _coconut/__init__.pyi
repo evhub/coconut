@@ -175,6 +175,9 @@ class data_fields:
     @classmethod
     def _make(cls, iterable: _t.Iterable[_t.Any]) -> _Self: ...
     def _asdict(self) -> _t.Dict[str, _t.Any]: ...
+    # (see _DataTypeWithBasePattern)
+    @property
+    def _coconut_matched_any(self) -> _Self: ...
     def _replace(self, **kwargs: _t.Any) -> _Self: ...
     def __replace__(self, **kwargs: _t.Any) -> _Self: ...
 _Tco_data_fields = _t.TypeVar("_Tco_data_fields", covariant=True)
@@ -193,6 +196,33 @@ class _DataTypeWithPattern(_t.Protocol[_Tco_pattern_class, _Tco_pattern_fields])
     def _coconut_pattern_class(self) -> _Tco_pattern_class: ...
     @property
     def _coconut_pattern_fields(self) -> _Tco_pattern_fields: ...
+class data_pattern:
+    """The base class of what MyPy sees patterns match generic data types as. That's a base class of the data type that isn't generic
+    and that has the same fields, since MyPy sees matching a generic data type itself as matching it with Any for its type
+    parameters, whatever they are in what's matched, but doesn't change the type of something that's always an instance.
+
+    Only used in code that only MyPy sees, so it doesn't exist at runtime."""
+    _coconut_is_data: bool
+class data_with_pattern:
+    """What the classes that MyPy sees the fields of those data types as coming from have in addition to their data_pattern.
+
+    Only used in code that only MyPy sees, so it doesn't exist at runtime."""
+    @property
+    def _coconut_matched_as(self) -> _t.Callable[[_Self], None]: ...
+_Tco_pattern = _t.TypeVar("_Tco_pattern", covariant=True)
+_T_with_pattern = _t.TypeVar("_T_with_pattern")
+class _DataTypeWithBasePattern(_t.Protocol[_T_with_pattern, _Tco_pattern]):
+    """What those data types look like to MyPy (but not what their subclasses do, which can't use the same data_pattern: for those,
+    _coconut_matched_as only takes instances of the subclass, but _coconut_matched_any is still an instance of the data type)."""
+    # (the data type with Any for its type parameters, which patterns also bind names for all of what they match to, just as they do
+    #  when they match the data type itself: MyPy sees data types as invariant, so if they bound them to the data type with its own
+    #  type parameters, MyPy would reject valid code, such as returning a Some[T] as an Option[T | U])
+    @property
+    def _coconut_matched_any(self) -> _T_with_pattern: ...
+    @property
+    def _coconut_matched_as(self) -> _t.Callable[[_T_with_pattern], None]: ...
+    @property
+    def _coconut_data_pattern(self) -> _Tco_pattern: ...
 _T_pattern = _t.TypeVar("_T_pattern")
 _T_instance = _t.TypeVar("_T_instance")
 # (it's Any for a class that MyPy only sees as a data_fields_of since it has a base class that MyPy doesn't know anything about)
@@ -367,6 +397,14 @@ def match_class(cls: _t.Type[_t.Tuple[_t.Any, ...]], cls_again: object) -> _t.An
 def match_class(cls: _T_cls, cls_again: _t.Callable[_P_cls, object]) -> _T_cls: ...
 @_t.overload
 def match_class(cls: object, cls_again: object) -> _t.Any: ...
+# pattern_class(cls) is what MyPy sees patterns that match cls as matching instead (see data_pattern), if there's something
+if MYPY:
+    @_t.overload
+    def pattern_class(cls: _t.Type[_DataTypeWithBasePattern[_T_with_pattern, _T_pattern]]) -> _T_pattern: ...
+    @_t.overload
+    def pattern_class(cls: _T_instance) -> _T_instance: ...
+else:
+    def pattern_class(cls: _T_instance) -> _T_instance: ...
 _Tco_fields = _t.TypeVar("_Tco_fields", covariant=True)
 class _DataTypeWithFields(_t.Protocol[_Tco_fields]):
     """What data types whose __match_args__ has the given type look like to type checkers."""
