@@ -21,6 +21,8 @@ from coconut.root import *  # NOQA
 
 import sys
 import ast
+import atexit
+import inspect
 import types
 import os
 import subprocess
@@ -361,16 +363,73 @@ def display_value(value):
         logger.print(repr(value))
 
 
-def compile_exec_and_eval(code, filename=None):
+def compile_exec_and_eval(code, filename=None, flags=0):
     """Compile the given code to code to execute and then code to evaluate for the value of the expression at the end of it, which is
     None if there isn't one. (An expression in Coconut can compile to statements that define what an expression after them uses.)"""
     if filename is None:
         filename = py_str("<string>")
     tree = compile(code, filename, "exec", ast.PyCF_ONLY_AST)
     last_expr = tree.body.pop() if tree.body and isinstance(tree.body[-1], ast.Expr) else None
-    exec_code = compile(tree, filename, "exec")
-    eval_code = None if last_expr is None else compile(ast.Expression(last_expr.value), filename, "eval")
+    exec_code = compile(tree, filename, "exec", flags)
+    eval_code = None if last_expr is None else compile(ast.Expression(last_expr.value), filename, "eval", flags)
     return exec_code, eval_code
+
+
+class TopLevelAwaiter(object):
+    """Runs code that uses await outside of a function, as notebooks and 'python -m asyncio' do, in an event loop that all of
+    the code entered in the interpreter shares (so that e.g. one input can await a task that another one started)."""
+
+    def __init__(self):
+        self.loop = None
+
+    @staticmethod
+    def compile_flags():
+        """Get the flags to compile code with to allow it to use await outside of a function."""
+        # (code can't wait for an event loop to finish something from inside of one that's already running)
+        asyncio = sys.modules.get("asyncio")
+        if not PY38 or asyncio is not None and asyncio._get_running_loop() is not None:
+            return 0
+        return getattr(ast, "PyCF_ALLOW_TOP_LEVEL_AWAIT", 0)
+
+    def run(self, run_func, code, in_vars):
+        """Run the given code object with run_func (exec or eval), waiting for it if it uses await."""
+        if not PY38 or not code.co_flags & inspect.CO_COROUTINE:
+            return run_func(code, in_vars)
+        import asyncio
+        if self.loop is None:
+            self.loop = asyncio.new_event_loop()
+            atexit.register(self.close)
+        # (exec would throw away the coroutine)
+        task = self.loop.create_task(eval(code, in_vars))
+        # (waiting for the task and then getting its result keeps asyncio's own code out of the tracebacks of any errors)
+        try:
+            self.loop.run_until_complete(asyncio.wait([task]))
+        except BaseException:
+            if not task.done():
+                task.cancel()
+                self.loop.run_until_complete(asyncio.wait([task]))
+            # (mark what's being raised as seen, so that asyncio doesn't also say that nothing ever looked at it)
+            elif not task.cancelled():
+                task.exception()
+            raise
+        return task.result()
+
+    def close(self):
+        """Cancel whatever is still running, as asyncio.run does, and close the event loop."""
+        import asyncio
+        loop, self.loop = self.loop, None
+        try:
+            tasks = asyncio.all_tasks(loop)
+            for task in tasks:
+                task.cancel()
+            if tasks:
+                loop.run_until_complete(asyncio.wait(tasks))
+            loop.run_until_complete(loop.shutdown_asyncgens())
+        finally:
+            loop.close()
+
+
+top_level_awaiter = TopLevelAwaiter()
 
 
 def interpret(code, in_vars, filename=None, ignore_warnings=False):
@@ -379,10 +438,10 @@ def interpret(code, in_vars, filename=None, ignore_warnings=False):
     if filename is not None:
         filename = register_code(code, filename)
     with ignoring_compile_warnings(ignore_warnings):
-        exec_code, eval_code = compile_exec_and_eval(code, filename)
-    _coconut_exec(exec_code, in_vars)
+        exec_code, eval_code = compile_exec_and_eval(code, filename, top_level_awaiter.compile_flags())
+    top_level_awaiter.run(_coconut_exec, exec_code, in_vars)
     if eval_code is not None:
-        result = eval(eval_code, in_vars)
+        result = top_level_awaiter.run(eval, eval_code, in_vars)
         display_value(result)
         return result
 

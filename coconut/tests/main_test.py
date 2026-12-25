@@ -8119,6 +8119,20 @@ assert not imported, imported
             assert interpret("_ + 'a'") == "'\xe9a'\n"
             import builtins
             del builtins._
+        if PY38:
+            # await can be used outside of a function, with everything in the same event loop
+            interpret("import asyncio\nasync def add1(x) = x + 1\nasync def start(x) = asyncio.create_task(add1(x))")
+            assert interpret("await add1(1)") == "2\n"
+            interpret("task = await start(2)")
+            assert interpret("await task") == "3\n"
+            assert interpret("[await add1(x) for x in range(2)]") == "[1, 2]\n"
+            assert interpret("x = await add1(5)\nx |> add1 |> await") == "7\n"
+            assert interpret("match 1 in await add1(0):\n    print('matched')") == "matched\n"
+            # (errors are shown, without stopping the interpreter)
+            assert interpret("1 / await add1(-1)") == ""
+            # (while the user can still run their own)
+            assert interpret("asyncio.run(add1(1))") == "2\n"
+            del builtins._
 
     def test_highlighter(self):
         from pygments.lexers import Python3Lexer
