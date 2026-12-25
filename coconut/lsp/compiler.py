@@ -280,12 +280,17 @@ def _set_incremental(code):
         traceback.print_exc(file=sys.stderr)
 
 
+def compile_options(settings):
+    """Get (target, strict, pure, use_mypy_types), which are all that compiled code depends on the settings for."""
+    # compile types in a form MyPy can check when type checking with MyPy
+    #  (no_infer_variance is the deprecated name of use_mypy_types)
+    return (str(settings.get("target") or "sys"), bool(settings.get("strict")), bool(settings.get("pure")), bool(settings.get("mypy") or settings.get("use_mypy_types") or settings.get("no_infer_variance")))
+
+
 def _setup(settings):
     global _current_setup
     from coconut.api import setup
-    # compile types in a form MyPy can check when type checking with MyPy
-    #  (no_infer_variance is the deprecated name of use_mypy_types)
-    key = (str(settings.get("target") or "sys"), bool(settings.get("strict")), bool(settings.get("pure")), bool(settings.get("mypy") or settings.get("use_mypy_types") or settings.get("no_infer_variance")))
+    key = compile_options(settings)
     if key != _current_setup:
         setup(target=key[0], strict=key[1], pure=key[2], use_mypy_types=key[3], line_numbers=True, keep_lines=False, no_wrap=True, minify=False)
         _current_setup = key

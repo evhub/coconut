@@ -1319,6 +1319,10 @@ def forget_parsed(max_age, keep=()):
         kept_dir = os.path.join(os.path.dirname(os.path.abspath(jedi.__file__)), "")
         oldest = time.time() - max_age
         for items in parser_cache.values():
+            for item in items.values():
+                if not hasattr(item, "coconut_seen"):
+                    # (what's read from disk has when it was last used by whatever wrote it there)
+                    item.coconut_seen, item.last_used = True, time.time()
             for path in [path for path, item in items.items() if item.last_used < oldest and path is not None and str(path) not in keep and not str(path).startswith(kept_dir)]:
                 del items[path]
                 forgotten = True

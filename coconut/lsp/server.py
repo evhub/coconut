@@ -182,7 +182,7 @@ class CoconutLanguageServer(object):
         self.shutting_down = False
         self.exit_code = None
         self.index = WorkspaceIndex()
-        self.overlay = Overlay(self.compile_for_overlay, get_settings=self.overlay_settings)
+        self.overlay = Overlay(self.compile_for_overlay, get_settings=lambda: self.settings)
         self.files = Files(coconut_source_for)
         self.info = None
         self.reported_fatal = False
@@ -1042,9 +1042,6 @@ class CoconutLanguageServer(object):
                 doc.mypy_source = source
             self.publish(doc)
 
-    def overlay_settings(self):
-        return dict(self.settings, lint=False)
-
     def compile_for_overlay(self, text):
         # (documents that are being edited go first)
         with self.cond:
@@ -1053,7 +1050,7 @@ class CoconutLanguageServer(object):
                 if not self.is_compiling and not any(doc.needs_compile and doc.compile_after <= now for doc in self.docs.values()):
                     break
                 self.cond.wait(1.0)
-        result = self.compiler.call("compile", {"code": text, "settings": self.overlay_settings()})
+        result = self.compiler.call("compile", {"code": text, "settings": dict(self.settings, lint=False)})
         return result.get("compiled")
 
     def repaired_compile(self, text, diagnostics, settings, is_outdated):

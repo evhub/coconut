@@ -78,6 +78,7 @@ SOURCE_EXTENSIONS = COCONUT_EXTENSIONS + (".py",)
 
 MAX_FILES = 10000  # in a workspace
 MAX_CACHED_FILES = 1200  # whose FileScopes are kept
+MAX_CACHED_SIZE = 12 * 1000 * 1000  # characters in those files, each of which takes about 40 bytes
 MAX_TEXT_CACHED = 100 * 1000 * 1000  # characters
 MAX_DEPTH = 24  # of following names to other names
 MAX_GUESSES = 3  # how many classes with an attribute of the right name there can be when what it's an attribute of isn't known
@@ -256,7 +257,9 @@ class Files(object):
         self.open_paths = []  # (which might not have been saved yet)
         self.texts = OrderedDict()  # path -> (stamp, text)
         self.texts_size = 0
-        self.scopes = OrderedDict()  # path -> (stamp or text, FileScopes, when it was last used), starting with the ones last used the longest ago
+        self.scopes = OrderedDict()  # path -> (stamp or text, FileScopes, the size of the text, when it was last used), starting with the ones last used the longest ago
+        self.scopes_size = 0
+        self.garbage_size = 0  # of the texts of the ones that have been forgotten but might still take memory
         self.listed = None  # (when, the roots that they're in, the workspace's files)
         self.has_all = True  # whether that's all of them, rather than only MAX_FILES
         self.compiled = {}  # path -> (stamp, whether it's Python that was compiled by Coconut)
@@ -315,11 +318,20 @@ class Files(object):
         with self.lock:
             oldest = time.time() - max_age
             size = len(self.scopes)
-            while self.scopes and next(iter(self.scopes.values()))[2] < oldest:
-                self.scopes.popitem(last=False)
+            while self.scopes and next(iter(self.scopes.values()))[3] < oldest:
+                self.forget_oldest_scopes()
             if self.listed is not None and self.listed[0] < oldest:
                 self.listed = None
             return len(self.scopes) < size
+
+    def forget_oldest_scopes(self):
+        _, (_, _, size, _) = self.scopes.popitem(last=False)
+        self.scopes_size -= size
+        self.garbage_size += size
+        if self.garbage_size > MAX_CACHED_SIZE // 2:
+            # (without_gc might have turned off what would do this)
+            self.garbage_size = 0
+            gc.collect()
 
     def get(self, path):
         """The FileScopes of a file (or None)."""
@@ -330,14 +342,17 @@ class Files(object):
         opened = self.open_texts.get(self.key(path))
         stamp = opened if opened is not None else self.stamp(path)
         cached = self.scopes.pop(path, None)
+        if cached is not None:
+            self.scopes_size -= cached[2]
         if cached is None or cached[0] != stamp:
             text = self.text(path)
             if text is None:
                 return None
-            cached = (stamp, FileScopes(text, self.reader(text) if opened is not None else None))
-        self.scopes[path] = cached[:2] + (time.time(),)
-        while len(self.scopes) > MAX_CACHED_FILES:
-            self.scopes.popitem(last=False)
+            cached = (stamp, FileScopes(text, self.reader(text) if opened is not None else None), len(text))
+        self.scopes[path] = cached[:3] + (time.time(),)
+        self.scopes_size += cached[2]
+        while len(self.scopes) > 1 and (len(self.scopes) > MAX_CACHED_FILES or self.scopes_size > MAX_CACHED_SIZE):
+            self.forget_oldest_scopes()
         return cached[1]
 
     def reader(self, text):

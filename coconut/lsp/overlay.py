@@ -40,6 +40,7 @@ import tempfile
 import threading
 import time
 
+from coconut.lsp.compiler import compile_options
 from coconut.lsp.symbols import COCONUT_EXTENSIONS
 from coconut.lsp.uris import source_encoding
 
@@ -297,7 +298,7 @@ class Overlay(object):
             return None
         if self.compiler_key is None:
             self.compiler_key = compiler_key()
-        return hashlib.sha1(json.dumps([self.compiler_key, self.get_settings(), text], sort_keys=True).encode("utf-8")).hexdigest()
+        return hashlib.sha1(json.dumps([self.compiler_key, compile_options(self.get_settings()), text]).encode("utf-8")).hexdigest()
 
     @staticmethod
     def _last_line(path):
