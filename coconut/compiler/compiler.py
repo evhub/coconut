@@ -11935,16 +11935,15 @@ if not TYPE_CHECKING:
 
         def get_type_checking_def(item_type, for_mypy=False):
             header_types = [types.get(i, "_coconut.typing.Any") for i in range(len(namedtuple_args))]
-            items_def, items_tuple = "", None
-            if item_type is not None:
-                items_tuple = "_coconut.typing.Tuple[" + self.wrap_typedef(item_type, for_py_typedef=False, duplicate=True, always_wrap=True) + ", ...]"
-                # (a sequence pattern in another module that this doesn't match makes Pyright see a tuple of any number of items that
-                #  doesn't depend on any type parameters as another one wherever it's inherited from, which it then rejects in
-                #  the class with it as a base if that has any others, so that's a class of its own)
-                if not for_mypy and not any(has_name(arg, item_type) for arg in generic_args):
-                    items_def = "class " + data_items_prefix + name + "(" + items_tuple + "):\n" + openindent + "pass\n" + closeindent
-                    items_tuple = data_items_prefix + name
-            return items_def + self.make_data_fields_class(class_name, generic, namedtuple_args, header_types, field_types, data_ln, starred_arg, starred_typedefs, new_return_type, data_own_bases, items_tuple, for_mypy)
+            # (a sequence pattern in another module that this doesn't match makes Pyright see a tuple of any number of items that
+            #  doesn't depend on any type parameters as another one wherever it's inherited from, which it then rejects in
+            #  the class with it as a base if that has any others, so that's a class of its own)
+            tuple_class_name = None
+            if not for_mypy and (item_type is not None or starred_arg is not None):
+                item_types = header_types[:-1] + [starred_typedefs[0] or ""] if item_type is None else [item_type]
+                if not any(has_name(arg, typedef) for arg in generic_args for typedef in item_types):
+                    tuple_class_name = data_items_prefix + name
+            return self.make_data_fields_class(class_name, generic, namedtuple_args, header_types, field_types, data_ln, starred_arg, starred_typedefs, new_return_type, data_own_bases, item_type, tuple_class_name, for_mypy)
         type_checking_def = get_type_checking_def(item_type)
         if self.use_mypy_types:
             if starred_arg is None and mypy_item_type is None and self.target_info >= (3, 6):
@@ -12035,13 +12034,13 @@ if not TYPE_CHECKING:
         which, as for a NamedTuple made by calling it, shouldn't see a field that replaces one of tuple's methods as an error."""
         return " " + self.type_ignore_comment() if argname in ("count", "index") else ""
 
-    def make_data_fields_class(self, class_name, generic, namedtuple_args, header_types, field_types, data_ln, starred_arg=None, starred_typedefs=(None, None), new_return_type=None, data_own_bases=(), items_tuple=None, for_mypy=False):
+    def make_data_fields_class(self, class_name, generic, namedtuple_args, header_types, field_types, data_ln, starred_arg=None, starred_typedefs=(None, None), new_return_type=None, data_own_bases=(), item_type=None, tuple_class_name=None, for_mypy=False):
         """Define the class that type checkers (or just MyPy, if for_mypy) see the fields of a data type as coming from where
         they can't be shown a NamedTuple: a tuple of the fields' types whose constructor and attributes are the fields
         (everything else that a NamedTuple has comes from _coconut.data_fields, which only exists for type checkers), which
         gets the data type's own versions of tuple's methods from the given classes first (see data_own_bases), and which, given
-        an items_tuple, is that tuple of any number of what data_item_type gives instead, with the tuple of the fields' types in
-        its _coconut.data_fields_of, for data patterns.
+        an item_type (see data_item_type), is a tuple of any number of those instead, with the tuple of the fields' types in its
+        _coconut.data_fields_of, for data patterns. If there's a tuple_class_name, it gets that tuple from a class with that name.
 
         A starred field, which is always the last one, is the tuple of all the elements after the other fields.
 
@@ -12083,11 +12082,16 @@ if not TYPE_CHECKING:
         if for_mypy:
             new_def_line = self.ignore_untyped_def(new_def_line, new_return_type)
         fields_tuple = "_coconut.typing.Tuple[" + (", ".join(tuple_types) or "()") + "]"
-        bases = list(data_own_bases) + (
-            [fields_tuple, "_coconut.data_fields"] if items_tuple is None
-            else [items_tuple, "_coconut.data_fields_of[" + fields_tuple + "]"]
-        ) + ([generic] if generic else [])
-        out = [
+        if item_type is None:
+            tuple_base, fields_base = fields_tuple, "_coconut.data_fields"
+        else:
+            tuple_base, fields_base = "_coconut.typing.Tuple[" + always_wrap(item_type) + ", ...]", "_coconut.data_fields_of[" + fields_tuple + "]"
+        out = []
+        if tuple_class_name is not None:
+            out += ["class ", tuple_class_name, "(", tuple_base, "):\n", openindent, "pass\n", closeindent]
+            tuple_base = tuple_class_name
+        bases = list(data_own_bases) + [tuple_base, fields_base] + ([generic] if generic else [])
+        out += [
             "class ", class_name, "(", ", ".join(bases), "):\n",
             openindent,
             # (as at runtime, a starred field can't be matched positionally by a class pattern)

@@ -4520,7 +4520,8 @@ err3 = Row("a", [1.0])[0]  # ERR
 
 imported_data_iter_snip = '''
 from typing import Iterator
-from .{other} import {other}_letters
+from .{other} import {other}_letters, {other}_numbers
+data {name}_numbers(first: int, *rest: int)
 data {name}_letters(word: str, count: int):
     def __iter__(self) -> Iterator[str] = iter(self.word * self.count)  # NOQA
 def first_of(x: {other}_letters) -> str:
@@ -4529,6 +4530,12 @@ def first_of(x: {other}_letters) -> str:
             return first
         case {other}_letters(word, _):
             return word
+def last_of(xs: {other}_numbers) -> int:
+    match xs:
+        case [_, _, last]:
+            return last
+        case {other}_numbers(first, *_):
+            return first
 '''
 
 mypy_match_bindings_snip = '''
