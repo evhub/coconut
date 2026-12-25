@@ -2573,7 +2573,7 @@ c: int = add$(?, 1)
 '''
 
 pyright_sections_snip = '''
-from typing import Dict, List, NamedTuple, Tuple
+from typing import Awaitable, Dict, List, NamedTuple, Tuple
 class P(NamedTuple):
     x: int
     name: str
@@ -2653,6 +2653,8 @@ bi: List[Tuple[str, int, float]] = zip$(["a"])([1], [2.5]) |> list
 bj: List[Tuple[str, int]] = zip$(["a"], [2.5])([1]) |> list  # ERR
 bk = zip$(["a"])(1)  # ERR
 bl = zip$(1)(["a"])  # ERR
+bm: List[Awaitable[int]] = [1] |> map$(async def (x) => x + 1) |> list
+bn: List[int] = [1] |> map$(async def (x) => x + 1) |> list  # ERR
 '''
 
 pyright_dict_literals_snip = '''
@@ -3931,8 +3933,13 @@ def matches(s: Seq[int], d: D, g: G[str], v: V) -> int:
     match Seq(x, *ys) in s:
         matched_x: int = x
         matched_ys_len: int = len(ys)
+    match D(_, "x", rest0, rest1, *rests) in d:
+        matched_rest0: float = rest0
+        matched_rest1: float = rest1
+        matched_rests: typing.Tuple[float, ...] = rests
     match G(a, b, c) in g:
         matched_g: int = a
+        matched_g_rest: str = b + c
     match D(a=aa, rest=rr) in d:
         matched_aa: int = aa
     match V(a1, *_) in v:
@@ -4419,6 +4426,15 @@ def statements(x: int | str, y: int | str) -> int:
 match def double(int(n)) -> int:
     bad7: str = n  # ERR
     return n * 2
+
+def nested(xs: typing.Tuple[int | str, int | str]) -> int:
+    match xs:
+        case (int() as n, _) | (_, int() as n):
+            bad10: str = n  # ERR
+            return n
+        case (_, s and str()):
+            return len(s)
+    return 0
 
 def destructure(xs: typing.Tuple[int, str], p: Point) -> int:
     (int(a), str(b)) = xs

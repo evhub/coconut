@@ -3865,11 +3865,22 @@ if not {check_var} and not TYPE_CHECKING and {old_var} is not _coconut_sentinel:
             )
 
         # commit variable definitions (once this has matched, all of them have been set)
-        name_set_code = [name + " = " + self.get_set_name_var(name) + "\n" for name in self.names]
+        #  (type_checking_shadow binds all of them again if use_mypy_types, so then type checkers don't see this, since MyPy could see
+        #  what a name gets set to here as not narrowed to what the pattern that it's bound to checks, which it'd say is an error)
+        name_set_code = "".join(name + " = " + self.get_set_name_var(name) + "\n" for name in self.names)
+        top_matcher = self.get_top_matcher()
+        hide_name_sets = self.comp.use_mypy_types and top_matcher.include_type_checking_shadow and not top_matcher.hidden_from_all_type_checkers
+        if hide_name_sets and name_set_code and (raise_stmt is not None or body is not None):
+            name_set_code = "if not TYPE_CHECKING:\n" + openindent + name_set_code + closeindent
         if raise_stmt is not None:
-            out += name_set_code
-        elif name_set_code or body is not None:
-            out.append("if " + self.check_var + ":\n" + openindent + "".join(name_set_code) + (closeindent if body is None else ""))
+            out.append(name_set_code)
+        elif body is not None:
+            out.append("if " + self.check_var + ":\n" + openindent + name_set_code)
+        elif name_set_code:
+            out.append(
+                "if " + self.check_var + (" and not TYPE_CHECKING" if hide_name_sets else "") + ":\n"
+                + openindent + name_set_code + closeindent
+            )
 
         # show type checkers more precise types for the names bound at the top level
         if not self.is_child and self.include_type_checking_shadow and not self.hidden_from_all_type_checkers:
