@@ -5235,6 +5235,7 @@ found undefined name 'न\u094dx' (use explicit '\\न\u094dx' syntax to bypass)
     assert parse("del \\TYPE_CHECKING", "block") == "del TYPE_CHECKING\n"
     assert parse("class C:\n    TYPE_CHECKING = False\n    del TYPE_CHECKING", "block").endswith("\n    del TYPE_CHECKING\n")
     from types import ModuleType
+    setup(line_numbers=False, target="sys")
     try:
         for value in (False, True):
             sys.modules["coconut_fake_flags"] = fake_flags = ModuleType(py_str("coconut_fake_flags"))
@@ -5247,6 +5248,7 @@ found undefined name 'न\u094dx' (use explicit '\\न\u094dx' syntax to bypass)
                     import_flag()
     finally:
         del sys.modules["coconut_fake_flags"]
+        setup(line_numbers=False, target="3.8")
     for redefinition in (
         "TYPE_CHECKING = True",
         "def f(TYPE_CHECKING) = 1",
