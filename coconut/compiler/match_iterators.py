@@ -188,35 +188,31 @@ class IteratorLook(object):
 
 
 def get_shared_looks(all_looks, guard_names, item_later):
-    """Get which of the looks that can take items look at something that something else in the match needs those items of too,
-    given the looks of each case, in order, the names that the guard of each case uses, and the location of what gets used if
-    none of the cases match, or None if that doesn't matter."""
-    shared = []
-    for i, looks in enumerate(all_looks):
-        for look in looks:
-            if look.kind == "name" or not look.loc.paths:
-                continue
-            is_shared = look.can_happen_again() or item_later is not None and look.loc.may_be(item_later)
-            for j, other_looks in enumerate(all_looks):
-                for other in other_looks:
-                    if (
-                        not is_shared and other is not look
-                        # (what a guard takes from it is something that this needs)
-                        and (other.kind != "name" or j >= i or other.name in guard_names[j])
-                        and look.loc.result_of is not other and other.loc.result_of is not look
-                    ):
-                        is_shared = look.loc.may_be(other.loc, same_matcher=look.matcher is other.matcher)
-            if is_shared:
-                shared.append(look)
+    """Get (index of its case, look) for each of the looks that can take items that's at something that something else in the match
+    needs those items of too, given the looks of each case, in order, the names that the guard of each case uses, and the
+    location of what gets used if none of the cases match, or None if that doesn't matter."""
+    case_looks = [(i, look) for i, looks in enumerate(all_looks) for look in looks]
+
+    def is_shared(i, look):
+        """Whether anything else needs the items that the given look at something in the ith case takes from it."""
+        return look.can_happen_again() or item_later is not None and look.loc.may_be(item_later) or any(
+            other is not look
+            # (what a guard takes from it is something that this needs)
+            and (other.kind != "name" or j >= i or other.name in guard_names[j])
+            and look.loc.result_of is not other and other.loc.result_of is not look
+            and look.loc.may_be(other.loc, same_matcher=look.matcher is other.matcher)
+            for j, other in case_looks
+        )
+
+    shared = set(look for i, look in case_looks if look.kind != "name" and look.loc.paths and is_shared(i, look))
     # (functions usually don't get iterators, so they aren't worth doing anything for if nothing else iterates over what they get)
     if all(look.kind == "call" for look in shared):
         return []
     # (what's left of an iterator that goes through a _coconut_match_iterators has to go through it to get copied)
-    for looks in all_looks:
-        for look in looks:
-            if look.kind == "take" and look.loc.view_of in shared and look not in shared:
-                shared.append(look)
-    return shared
+    for _, look in case_looks:
+        if look.kind == "take" and look.loc.view_of in shared:
+            shared.add(look)
+    return [(i, look) for i, look in case_looks if look in shared]
 
 
 def replace_names_code(comp, call, names, definite_names):
@@ -283,19 +279,17 @@ def share_iterators(comp, matchers, item_later=None):
         return None
 
     iterators_var = comp.get_temp_var("match_iterators")
+    shared_looks = set(look for _, look in shared)
     for i, (matcher, looks, guard_names) in enumerate(zip(matchers, all_looks, all_guard_names)):
         replacements = []
         replaced_names = set()
         viewed_names = set()
         for look in looks:
-            if look in shared:
+            if look in shared_looks:
                 replacements += look.code
             elif look.kind == "name":
-                first_ind = min([
-                    j for j, other_looks in enumerate(all_looks) for other in other_looks
-                    if other in shared and other.loc.may_be(look.loc)
-                ] + [len(matchers)])
-                if look.loc.view_of in shared or first_ind <= i:
+                first_ind = next((j for j, other in shared if other.loc.may_be(look.loc)), len(matchers))
+                if look.loc.view_of in shared_looks or first_ind <= i:
                     replaced_names.add(look.name)
                 if first_ind < len(matchers) and look.name in guard_names:
                     viewed_names.add(look.name)
