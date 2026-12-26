@@ -1775,6 +1775,10 @@ class Grammar(object):
             r"|(?:and|assert|if|in|is|not(?=\W+in\b)|or|raise)\b"
         )
         partialable_op = FollowedBy(partialable_op_start) + ~keyword("if") + (base_op_item | infix_op)
+        # (a custom operator, which has been replaced with its name in backticks)
+        quoted_custom_op = FollowedBy(regex_item(r"`" + custom_op_var)) + backtick.suppress() + custom_op_name + backtick.suppress()
+        # (directly in backticks, any other backtick is the one that closes them, so x `.` f `y` z can't be x `(. `f` y)` z)
+        partialable_op_in_backticks = FollowedBy(partialable_op_start) + ~keyword("if") + (base_op_item | quoted_custom_op)
         # (the stored locations are used to check that the operand doesn't bind less tightly than the operator)
         # ('.$[' always starts an iterator indexing implicit partial, never a right partial of '$' given a list: otherwise
         #  (.$[0]) would be both, and which one it was compiled as would depend on the order any_of tries its alternatives
@@ -1783,6 +1787,12 @@ class Grammar(object):
         partial_op_item_tokens = (
             right_partial_tokens
             | ~only_comp_ahead + labeled_group(stores_loc_item + test_no_infix + stores_loc_item + partialable_op + stores_loc_item + dot.suppress(), "left partial")
+        )
+        right_partial_tokens_in_backticks = labeled_group(~(dot + dollar + lbrack) + dot.suppress() + stores_loc_item + partialable_op_in_backticks + stores_loc_item + test_no_infix + stores_loc_item, "right partial")
+        partial_op_item_in_backticks = Forward()
+        partial_op_item_in_backticks_ref = (
+            right_partial_tokens_in_backticks
+            | ~only_comp_ahead + labeled_group(stores_loc_item + test_no_infix + stores_loc_item + partialable_op_in_backticks + stores_loc_item + dot.suppress(), "left partial")
         )
         partial_op_item = Forward()
         # (.<path> <op> <value>); like operator sections, these need their own parentheses
@@ -1970,15 +1980,15 @@ class Grammar(object):
 
         # paths are attribute names (as strings) and indices (as groups)
         update_section_index = Group(lbrack.suppress() + tokenlist(subscriptgroup, comma, suppress=False) + rbrack.suppress())
-        update_section_tokens <<= (
+        update_section_start = (
             dot.suppress()
             + Group(
                 (unsafe_name | update_section_index)
                 + ZeroOrMore(dot.suppress() + unsafe_name | update_section_index)
             )
             + (augassign | equals)
-            + test
         )
+        update_section_tokens <<= update_section_start + test
 
         anon_namedtuple = Forward()
         maybe_typedef = Optional(colon.suppress() + typedef_test)
@@ -2438,10 +2448,18 @@ class Grammar(object):
             allow_trailing=False,
         )
 
-        # (the backticks work as the parentheses that an operator section would need anywhere else)
+        # (the backticks work as the parentheses that operator functions and sections need anywhere else)
         infix_op <<= backtick.suppress() + (
-            test_no_infix + backtick.suppress()
-            | partial_op_item + backtick.suppress()
+            # (before the first backtick of a custom operator is taken for the one that closes these)
+            FollowedBy(regex_item(r"[^`]*`" + custom_op_var)) + partial_op_item_in_backticks + backtick.suppress()
+            | test_no_infix + backtick.suppress()
+            | (
+                # (this has the same order as op_item)
+                partial_op_item_in_backticks
+                | attach(update_section_start + test_no_infix, update_section_handle)
+                | base_op_item
+                | quoted_custom_op
+            ) + backtick.suppress()
         )
         infix_expr = Forward()
         infix_item = attach(
@@ -3067,7 +3085,7 @@ class Grammar(object):
         # (an operator section, as in x `. > 2` or x `(. > 2)`, is the same check as x `(>)` 2, just without making a partial for it)
         section_check = Forward()
         section_check_ref = backtick.suppress() + (
-            right_partial_tokens
+            right_partial_tokens_in_backticks
             | lparen.suppress() + right_partial_tokens + rparen.suppress()
         ) + backtick.suppress()
         infix_check = Group(section_check | infix_op + Optional(negable_atom_item))

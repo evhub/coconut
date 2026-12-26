@@ -4172,10 +4172,7 @@ def foreign_code_message(original, endpoint):
         found = backtick_ops[0]
         dot, op, operand = found.groups()
         op = " ".join(op.split())
-        if not operand:
-            fixed = "`(" + op + ")`"
-            return ("an operator in '`'s needs parentheses (as in '" + fixed + "')", code_start + found.start(), (found.group(0), fixed))
-        if not dot and not re.search(r"[<>]", operand):  # (HTML)
+        if operand and not dot and not re.search(r"[<>]", operand):  # (HTML)
             fixed = "`. " + op + " " + operand + "`"
             return ("an operator section needs a '.' for its argument (as in '" + fixed + "')", code_start + found.start(), (found.group(0), fixed))
         if dot and re.search(r"(?:^|[ \t(])\.(?=[ \t]|[<>=!])", operand):

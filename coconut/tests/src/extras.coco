@@ -2279,8 +2279,6 @@ def test_other_language_errors() -> bool:
         ("match x:\n    case [*_, > 2, *_]: pass", "a pattern can't have a comparison in it (use an infix check, as in '`. > 2`') (line 2)", None),
         ("match x:\n    case (n in xs, m): pass", "a pattern can't have a comparison in it (use an infix check, as in 'n `. in xs`') (line 2)", None),
         ("match x:\n    case Some(n > f(1)): pass", "a pattern can't have a comparison in it (use an infix check, as in 'n `. > ...`') (line 2)", None),
-        ("match x:\n    case `>`: pass", "an operator in '`'s needs parentheses (as in '`(>)`') (line 2)", ("`>`", "`(>)`")),
-        ("y = x `+` 3", "an operator in '`'s needs parentheses (as in '`(+)`') (line 1)", ("`+`", "`(+)`")),
         ("match x:\n    case [n `> 2`]: pass", "an operator section needs a '.' for its argument (as in '`. > 2`') (line 2)", ("`> 2`", "`. > 2`")),
         ("match x:\n    case `. > 2 and . < 6`: pass", "an operator section can only use its argument once (use a function, as in '`x => x > 2 and x < 6`') (line 2)", None),
         ("match x:\n    case not None: pass", "a pattern can't have a 'not' in it (use a guard, as in 'case x if x is not None') (line 2)", None),
@@ -8782,11 +8780,11 @@ def f[T](x):
             parse(code)
         [warn.bare_message for warn in collected if "operator partial" in warn.bare_message]
     assert partial_warnings("f = (.%2==0)") |> .[0] |> .startswith("ambiguous operator partial '(.%2==0)', which means 'x => x%(2==0)', not 'x => x%2==0'")
-    #  (which are errors in backticks without parentheses, since those are new)
+    #  (backticks work as parentheses)
     for code in ("match xs:\n    case [*_, n `. % 2 == 0`]: pass", "y = 5 `. % 2 == 0`"):
-        assert_raises(-> parse(code), CoconutSyntaxError, err_has="ambiguous operator section '. % 2 == 0' (use '`. % (2 == 0)`' for 'x => x % (2 == 0)', or '`x => x % 2 == 0`' for that)")
+        assert partial_warnings(code) |> .[0] |> .startswith("ambiguous operator partial '`. % 2 == 0`', which means 'x => x % (2 == 0)', not 'x => x % 2 == 0', since its operand extends to the closing backtick")
     # infix checks with operator sections call the operator's function directly
-    for check in ("`. > 2`", "`(. > 2)`", "`(>)` 2"):
+    for check in ("`. > 2`", "`(. > 2)`", "`>` 2", "`(>)` 2"):
         assert re.search(r"\(_coconut\.operator\.gt\)+\(_coconut_match_to_\d+, 2\)", parse("y = 3 matches " + check, "lenient"))
     assert partial_warnings("x = 3 |> (.*2+1)") |> .[0] |> .startswith("ambiguous operator partial '(.*2+1)', which means 'x => x*(2+1)'")
     assert "write '(. % (2 == 0))' to keep the current meaning" in partial_warnings("f = (. % 2 == 0)")[0]

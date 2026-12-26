@@ -1820,6 +1820,7 @@ class Compiler(Grammar, CompilerSettings):
         cls.return_typedef <<= attach(cls.return_typedef_ref, cls.method("signature_typedef_handle"))
         cls.power_in_impl_call <<= attach(cls.power, cls.method("power_in_impl_call_check"))
         cls.partial_op_item <<= attach(cls.partial_op_item_tokens, cls.method("partial_op_item_handle"))
+        cls.partial_op_item_in_backticks <<= attach(cls.partial_op_item_in_backticks_ref, cls.method("partial_op_item_handle"))
         cls.section_check <<= attach(cls.section_check_ref, cls.method("section_check_handle"))
 
         # handle all atom + trailers constructs with item_handle
@@ -23109,25 +23110,17 @@ else:
             ):
                 self.warn_none_coalesce_operand(original, arg_start, raw_op.strip())
             return
-        # (this will be an error everywhere in v4, but no code from before sections could go in backticks without parentheses uses it there)
-        if original[:partial_loc].rstrip(" \t").endswith("`"):
-            raise self.make_err(
-                CoconutSyntaxError,
-                "ambiguous operator section '{section}' (use '`{explicit}`' for 'x => {means}', or '`x => {reads_as}`' for that)".format(
-                    section=self.reformat(raw_partial, ignore_errors=True).strip()[1:-1],
-                    explicit=self.reformat(raw_explicit, ignore_errors=True).strip()[1:-1],
-                    means=means,
-                    reads_as=reads_as,
-                ),
-                original,
-                partial_loc,
-            )
+        partial, explicit = (self.reformat(code, ignore_errors=True).strip() for code in (raw_partial, raw_explicit))
+        in_backticks = original[:partial_loc].rstrip(" \t").endswith("`")
+        if in_backticks:
+            partial, explicit = ("`" + code[1:-1] + "`" for code in (partial, explicit))
         self.strict_err_or_warn(
-            "ambiguous operator partial '{partial}', which means 'x => {means}', not 'x => {reads_as}', since its operand extends to the closing parenthesis (this will be a syntax error in Coconut v4); write '{explicit}' to keep the current meaning, or use a lambda or function composition instead".format(
-                partial=self.reformat(raw_partial, ignore_errors=True).strip(),
+            "ambiguous operator partial '{partial}', which means 'x => {means}', not 'x => {reads_as}', since its operand extends to the closing {closing} (this will be a syntax error in Coconut v4); write '{explicit}' to keep the current meaning, or use a lambda or function composition instead".format(
+                partial=partial,
                 means=means,
                 reads_as=reads_as,
-                explicit=self.reformat(raw_explicit, ignore_errors=True).strip(),
+                closing="backtick" if in_backticks else "parenthesis",
+                explicit=explicit,
             ),
             original,
             partial_loc,
