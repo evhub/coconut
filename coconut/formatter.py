@@ -470,7 +470,7 @@ class CustomOperators(object):
         rest = match.group(1)
         op = rest.strip()
         # (as in the compiler, 'operator = 1', 'operator (x)', 'operator' on its own, and 'operator x \\' aren't declarations)
-        if not op or op.endswith("\\") or any_whitespace_regex.search(op) or self.import_finder.after_name_regex.match(op):
+        if not op or op.endswith("\\") or any_whitespace_regex.search(op) or self.import_finder.comes_after_name(op, stripped == base):
             return []
         start = len(base) - len(stripped) + match.start(1) + len(rest) - len(rest.lstrip())
         return [(start, start + len(op))]

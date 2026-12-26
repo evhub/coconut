@@ -321,6 +321,13 @@ case def f[T]:
         ("x = [\noperator ,\n]", "x = [operator,]"),
         ("x = y['(', (),\n    operator :1]", "x = y['(', (), operator:1]"),
         ("x = 1 + \\\n    operator .add", "x = 1 + operator.add"),
+        ("operator (\n    1)", "operator(1)"),
+        ("if x:\n    operator >y\n    operator -1", "if x:\n    operator > y\n    operator - 1"),
+        ("operator =x", "operator = x"),
+        ("operator =-1", "operator = -1"),
+        ("operator =(1)", "operator = (1)"),
+        ("operator .x=y", "operator.x = y"),
+        ("if x:\n    operator =5\n    operator +=1\n    operator ='a'", "if x:\n    operator = 5\n    operator += 1\n    operator = 'a'"),
     ):
         assert parse(code, "block").strip() == compiled, code
     # (a colon that's Python's isn't there to say that matches after it is a keyword, whether or not there's a space between them)

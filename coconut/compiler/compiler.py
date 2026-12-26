@@ -5130,7 +5130,7 @@ class Compiler(Grammar, CompilerSettings):
             #  an operator declaration (e.g. it's something like "operator = 1" instead)
             if op is not None:
                 op = op.strip()
-                if not op or op.endswith("\\") or self.whitespace_regex.search(op) or import_finder.after_name_regex.match(op):
+                if not op or op.endswith("\\") or self.whitespace_regex.search(op) or import_finder.comes_after_name(op, stripped_line == base_line):
                     op = None
 
             if op is not None:
