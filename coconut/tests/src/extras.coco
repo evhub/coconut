@@ -6115,7 +6115,7 @@ class Pair[A, B](_coconut_data_fields_Pair[A, B]):
         assert "):  # type: ignore[misc]  # pyright: ignore[reportRedeclaration]\n" in parse(generic_data_src.rstrip() + "  # type: ignore[misc]", "lenient")
         # (which MyPy also sees everything else that a match does as checking for)
         mypy_match = parse(generic_data_src + "def f(x) = match x:\n    case Pair(a, _) = a\n", "lenient")
-        assert "    if _coconut.isinstance(_coconut_case_match_to_0, Pair if not TYPE_CHECKING else _coconut.pattern_class(Pair)):\n" in mypy_match, mypy_match
+        assert "    if _coconut.isinstance(_coconut_case_match_to_0, Pair if not TYPE_CHECKING else _coconut.isinstance_class(Pair)):\n" in mypy_match, mypy_match
     setup(line_numbers=False, target="3.8")
     # type-checker-only exhaustiveness checks (see test_exhaustiveness in main_test.py for the type checking itself)
     two_cases = "def f(x):\n    match x:\n        case Circle(r):\n            pass\n        case Square(s):\n            pass\n"

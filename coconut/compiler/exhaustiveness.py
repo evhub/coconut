@@ -148,7 +148,7 @@ def mypy_class(cls, pattern_data_types):
     if pattern_data_types is None:
         return cls
     if cls.startswith(unhandled_class_func) or cls in pattern_data_types:
-        return "(" + cls + " if not _coconut.MYPY else _coconut.mypy_pattern_class(" + cls + "))"
+        return "(" + cls + " if not _coconut.MYPY else _coconut.mypy_isinstance_class(" + cls + "))"
     return cls
 
 
@@ -415,9 +415,11 @@ class TreeBuilder(object):
         """The condition for whether expr is something that the constructor with the given key matches."""
         if key[0] == "class":
             cls = handled_class(key[1], key[2])
+            cond = "_coconut.isinstance(" + expr + ", " + cls + ")"
             if self.pattern_data_types is not None and key[1] in self.pattern_data_types:
-                cls = mypy_class(cls, self.pattern_data_types)
-            return "_coconut.isinstance(" + expr + ", " + cls + ")"
+                # (this leaves only the variants that the second check is quick for, which gives its fields the right types)
+                cond = "_coconut.isinstance(" + expr + ", " + mypy_class(cls, self.pattern_data_types) + ") and " + cond
+            return cond
         if key[0] == "tuple":
             return "_coconut.isinstance(" + expr + ", _coconut.tuple) and _coconut.len(" + expr + ") == " + str(key[1])
         _, op, value = key
@@ -467,17 +469,14 @@ class TreeBuilder(object):
         field_exprs = tuple(self.get_temp_var("exhaustiveness_field") for _ in all_fields)
         if self.is_unknown_class(key):
             expr = fields_func + "(" + key[1] + ")(" + expr + ")"
-        attr_expr = fields_expr = expr
-        if key[0] == "class" and self.pattern_data_types is not None and key[1] in self.pattern_data_types:
-            attr_expr = "_coconut.matched_any(" + expr + ")"
-            fields_expr = "_coconut.matched_items(" + expr + ")"
+        fields_expr = expr
         if key[0] == "class" and not self.is_field_tuple.get(key[1]):
-            fields_expr = fields_tuple_func + "(" + fields_expr + ")"
+            fields_expr = fields_tuple_func + "(" + expr + ")"
         return (
             exprs[:col] + field_exprs + exprs[col + 1:],
             [row[:col] + tuple(fields.get(field, ANY) for field in all_fields) + row[col + 1:] for fields, row in new_rows],
             "".join(
-                self.line(field_expr + " = " + (attr_expr + "." + ref if by_name else fields_expr + "[" + str(ref) + "]"))
+                self.line(field_expr + " = " + (expr + "." + ref if by_name else fields_expr + "[" + str(ref) + "]"))
                 for field_expr, (by_name, ref) in zip(field_exprs, all_fields)
             ),
         )

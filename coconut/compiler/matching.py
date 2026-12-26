@@ -2988,7 +2988,7 @@ if not TYPE_CHECKING and {assign_to} is _coconut_sentinel:
             and cls_name not in self_match_types
             and (cls_name not in self.comp.data_type_fields or cls_name in self.comp.maybe_mypy_pattern_data_types)
         ):
-            cls = cls + " if not TYPE_CHECKING else _coconut.pattern_class(" + cls + ")"
+            cls = cls + " if not TYPE_CHECKING else _coconut.isinstance_class(" + cls + ")"
         self.add_fact_check("_coconut.isinstance(" + item + ", " + cls + ")", fact)
         return has_pattern
 

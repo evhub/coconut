@@ -785,6 +785,27 @@ def untyped_or(x: UntypedOr[UntypedOr[int]]) -> None:
         case NotUntyped(NotUntyped(_)):
             pass
 
+def untyped_or_returning(x: UntypedOr[UntypedOr[int]]) -> int:
+    match x:
+        case IsUntyped():
+            return 1
+        case NotUntyped(IsUntyped()):
+            return 2
+        case NotUntyped(NotUntyped(n)):
+            return n
+
+# (where, as far as type checkers know, any variant could also be any other one)
+union FromUntyped[T] from untyped_base:
+    data OneField(x: T)
+    data TwoFields(x: T, y: int)
+
+def from_untyped(x: FromUntyped[int]) -> int:
+    match x:
+        case OneField(a):
+            return a
+        case TwoFields(a, b):
+            return a + b
+
 case def any_lengths_def:
     type(x: Any, y: Any | None) -> int
     case((_, _), _) = 1

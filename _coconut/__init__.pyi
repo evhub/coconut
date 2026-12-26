@@ -408,13 +408,28 @@ if MYPY:
     def pattern_class(cls: _t.Type[_DataTypeWithBasePattern[_T_with_pattern, _T_pattern]]) -> _T_pattern: ...
     @_t.overload
     def pattern_class(cls: _T_instance) -> _T_instance: ...
-    mypy_pattern_class = pattern_class
 else:
     # (what comes after the overloads can't be a def, which would be taken to be their implementation)
     pattern_class = _same_instance
-    # (this never returns so that Pyright sees `cls if not _coconut.MYPY else _coconut.mypy_pattern_class(cls)` as just cls,
-    #  since it only takes what fails an isinstance check not to be a cls if that's a class or a union rather than a call)
-    def mypy_pattern_class(cls: object) -> _t.NoReturn: ...
+# isinstance_class(cls) is the same for an isinstance check of what a pattern for cls is for, except that it gives cls if that inherits from
+#  something that MyPy doesn't know the type of: as far as MyPy knows, such a class has every attribute, which pattern_class gives an Any
+#  for if it isn't a data type, and could inherit from any other class, so checking for one variant of a union would leave all of the
+#  others that do. mypy_isinstance_class is for `cls if not _coconut.MYPY else _coconut.mypy_isinstance_class(cls)`, which Pyright then
+#  sees as just cls, since it only takes what fails a check not to be a cls if it sees a class there, not a call.
+if MYPY:
+    class _ClassWithUnknownBase(_t.Protocol):
+        _coconut_only_in_an_unknown_base: object
+    _T_unknown_base = _t.TypeVar("_T_unknown_base", bound=_t.Type[_ClassWithUnknownBase])
+    @_t.overload
+    def isinstance_class(cls: _T_unknown_base) -> _T_unknown_base: ...
+    @_t.overload
+    def isinstance_class(cls: _t.Type[_DataTypeWithBasePattern[_T_with_pattern, _T_pattern]]) -> _T_pattern: ...
+    @_t.overload
+    def isinstance_class(cls: _T_instance) -> _T_instance: ...
+    mypy_isinstance_class = isinstance_class
+else:
+    isinstance_class = _same_instance
+    def mypy_isinstance_class(cls: object) -> _t.NoReturn: ...
 # how MyPy sees Coconut's own matching code get what's in something that it saw match a pattern_class: its attributes from
 #  matched_any(item), which has Any for its type parameters, as it does for whatever matches a generic data type, and its items from
 #  matched_items(item), which is the same if all that MyPy knows about item is that it matched, and item itself otherwise
