@@ -4809,9 +4809,16 @@ class Grammar(object):
         namedexpr_op_regex = lazy_compile_regex(r"[ \t]*:=")
         # (the headers of blocks with their own scope)
         scope_header_regex = lazy_compile_regex(r"(?:(?:async|match|addpattern|case|copyclosure|recursive|yield)[ \t]+)*(?:def|class|data)\b")
-        type_checking_false_regex = lazy_compile_regex(r"TYPE_CHECKING[ \t]*=[ \t]*(?:False|(?:typing|typing_extensions)[ \t]*\.[ \t]*TYPE_CHECKING)[ \t]*(?:$|[\n;#])", re.M)
+        # (by the time that these are used, a backslash continuation is just a non_syntactic_newline)
+        type_checking_false_regex = lazy_compile_regex(
+            r"TYPE_CHECKING\s*(?::[^\n;#=]*)?=\s*(?:\w+\s*=\s*)*(?:False|(?:typing|typing_extensions)\s*\.\s*TYPE_CHECKING)[ \t]*(?:$|[\n;#])",
+        )
+        # (matches what can come before that in the same line)
+        before_assign_regex = lazy_compile_regex(r"(?:.*[;:])?[\s" + openindent + closeindent + r"]*(?:\w+\s*=\s*)*$", options=re.S)
         # (matches up to the name being imported, from the start of a from import statement)
-        from_import_prefix_regex = lazy_compile_regex(r"(?:^|[\n;:])[ \t" + openindent + closeindent + r"]*(?:lazy[ \t]+)?from[ \t]+([\w. \t]+?)[ \t]+import[ \t]*(?:\([^()]*|[^\n;()]*)$", options=re.U)
+        from_import_prefix_regex = lazy_compile_regex(
+            r"(?:^|[\n;:])[\s" + openindent + closeindent + r"]*(?:lazy\s+)?from\s*((?:\.|(?<=\s)\w)[\w.\s]*?)(?<=[\s.])import\b\s*(?:\([^()]*|[^\n;()]*)$",
+        )
 
         # (as in Python, a colon followed by an equals sign starts a format spec, e.g. f"{x:=10}" pads x to 10 characters;
         #  assignment expressions have to be parenthesized, and so does Coconut's iterator chain operator, since f"{x::>10}" pads

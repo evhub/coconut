@@ -5743,12 +5743,28 @@ found undefined name 'न\u094dx' (use explicit '\\न\u094dx' syntax to bypass)
     assert "import TYPE_CHECKING\n" in parse("class C:\n    from typing import TYPE_CHECKING", "block")
     assert parse("\\TYPE_CHECKING = True", "block")
     assert parse("import typing\nTYPE_CHECKING = typing.TYPE_CHECKING", "block")
+    #  (however it's written)
+    for keeps_false in (
+        "TYPE_CHECKING: bool = False",
+        "TYPE_CHECKING \\\n    = \\\n    False",
+        "x = 1; TYPE_CHECKING = False",
+        "if x: TYPE_CHECKING = False",
+        "TYPE_CHECKING = x = False",
+        "x = TYPE_CHECKING = False",
+        "from typing \\\n    import TYPE_CHECKING",
+        "from \\\n    typing import x, TYPE_CHECKING",
+        "from typing import TYPE_CHECKING \\\n    as TYPE_CHECKING",
+    ):
+        assert not re.search(r"(?:^|; |= ) *TYPE_CHECKING *[:=]", parse(keeps_false, "block"), re.M), keeps_false
     assert parse("import typing_extensions\nTYPE_CHECKING = typing_extensions.TYPE_CHECKING", "block")
     #  (importing it from anywhere else checks that that's what it is, and deleting it does nothing)
     for type_checking_import, module in (
         ("from a import TYPE_CHECKING, b", "a"),
         ("from a import (\n    b,\n    TYPE_CHECKING as TYPE_CHECKING,\n)", "a"),
         ("lazy from .a import TYPE_CHECKING, b", ".a"),
+        ("from.a import(b, TYPE_CHECKING)", ".a"),
+        ("from . a import b, TYPE_CHECKING", ".a"),
+        ("from..import TYPE_CHECKING, b", ".."),
         ("def f():\n    from .. import TYPE_CHECKING, b\n    return TYPE_CHECKING", ".."),
     ):
         import_out = parse(type_checking_import + "\nif TYPE_CHECKING: print(b)", "block")
@@ -5781,6 +5797,8 @@ found undefined name 'न\u094dx' (use explicit '\\न\u094dx' syntax to bypass)
         "import TYPE_CHECKING",
         "TYPE_CHECKING = foo.TYPE_CHECKING",
         "TYPE_CHECKING = typing.TYPE_CHECKING or True",
+        "TYPE_CHECKING: bool = True",
+        "TYPE_CHECKING = x = True",
         "from typing import Any as TYPE_CHECKING",
         "class C:\n    TYPE_CHECKING = 1",
         "class C:\n    from foo import TYPE_CHECKING",

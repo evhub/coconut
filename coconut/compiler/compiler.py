@@ -22354,20 +22354,19 @@ else:
             return True
         line_start = original.rfind("\n", 0, loc) + 1
         # TYPE_CHECKING = False (or typing.TYPE_CHECKING)
-        if not original[line_start:loc].strip(" \t" + openindent + closeindent) and self.type_checking_false_regex.match(original, loc):
+        if self.type_checking_false_regex.match(original, loc) and self.before_assign_regex.match(original[line_start:loc]):
             return True
         # from typing import TYPE_CHECKING (or as TYPE_CHECKING), including in parenthesized multi-line imports
-        before = original[:loc].rstrip()
-        if before.endswith(" as") or before.endswith("\tas"):
-            if not before[:-2].rstrip().endswith("TYPE_CHECKING"):
-                return False
+        import_words = original[line_start:loc].split()
+        if import_words[-1:] == ["as"] and not import_words[-2:-1][0].endswith("TYPE_CHECKING"):
+            return False
         module = self.type_checking_import_module(original, loc)
         return module is not None and (not is_class_attr or module in ("typing", "typing_extensions"))
 
     def type_checking_import_module(self, original, loc):
         """Get the module that the TYPE_CHECKING at loc is being imported from, or None."""
-        import_match = self.from_import_prefix_regex.search(original, max(0, loc - 4096), loc)
-        return import_match and import_match.group(1)
+        import_match = self.from_import_prefix_regex.search(original[original.rfind("\n", 0, loc) + 1:loc])
+        return import_match and "".join(import_match.group(1).split())
 
     @contextmanager
     def typedef_manage(self, original, loc, item):
