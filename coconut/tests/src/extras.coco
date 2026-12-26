@@ -13836,6 +13836,9 @@ def test_formatter() -> bool:
         ("f('a '\n  'b', 'c', x='d'\n  'e', y='f ' 'g')\n", "f('a '\n  'b', 'c', x='d'\n  'e', y='f ' 'g')\n"),
         ("f('a '\n  'b')  # NOQA\n", "f('a '\n  'b')  # NOQA\n"),
         ("def f():\n    ('a '\n     'b')\n", "def f():\n    ('a '\n     'b')\n"),
+        #  (including the deprecated '=x' patterns for the value of a field)
+        ("Point(x= =y) = p\nmatch p:\n    case Point(x= =y, z= =-1): pass\n", "Point(x= ==y) = p\nmatch p:\n    case Point(x= ==y, z= ==-1): pass\n"),
+        ("Point(x= =y) = p  # fmt: skip\n", "Point(x= =y) = p  # fmt: skip\n"),
         #  (old names of built-ins, unless the new name is something else)
         ("of(f, 1) |> parallel_map$(f)\n", "call(f, 1) |> process_map$(f)\n"),
         ("call = 1\nof(f, 1)\n", "call = 1\nof(f, 1)\n"),

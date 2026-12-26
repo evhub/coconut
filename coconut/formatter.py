@@ -1366,8 +1366,8 @@ class Formatter(object):
         if sep == "" and b.ws and a is not None and (a.kind in custom_op_kinds or b.kind in custom_op_kinds) and not custom_op_stays(a, b):
             return " "
         # (an equality pattern or an implicit lambda for a keyword argument, as in Point(x= ==y) or f(x= => _), where === or ==>
-        #  would be something else, and the same goes for an implicit lambda after a colon)
-        if sep == "" and a is not None and (a.role == "keyword arg" and b.text == "==" or a.text in ("=", ":") and b.text == "=>"):
+        #  would be something else, as would the deprecated Point(x= =y), and the same goes for an implicit lambda after a colon)
+        if sep == "" and a is not None and (a.role == "keyword arg" and b.text in ("==", "=") or a.text in ("=", ":") and b.text == "=>"):
             return " "
         return sep
 
@@ -2672,7 +2672,8 @@ def deprecated_syntax_fixes(tokens):
         # =x as an equality pattern -> ==x
         elif (
             tok.kind == OP and tok.text == "="
-            and prev is not None and can_come_before_pattern(prev)
+            #  (which can come after the = of a field's name, as in Point(x= =y))
+            and prev is not None and (can_come_before_pattern(prev) or depth > 0 and prev.kind == OP and prev.text == "=")
             # (not the = of an assignment to a name like match, of 'x, = y', or of a keyword argument like match=y)
             and not (depth == 0 and (prev.kind == COMMA or prev.text in pattern_soft_keywords) and ends_with_value(tokens, i))
             and not (depth > 0 and prev.text in pattern_soft_keywords and tokens[meaningful[n - 2]].kind in (OPEN, COMMA))
