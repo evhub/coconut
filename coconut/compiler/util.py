@@ -2988,7 +2988,9 @@ class CompAhead(ScannedToken):
                         or self.dict_comp and not (dict_comp_colon or starts_with_dubstar)
                         or self.only_dict_comp and (could_be_other or walrus or not dict_comp_colon or self.star_regex.match(instring, loc))
                     )
-                    return (loc if matches else None), match.end()
+                    # (an async or a match without a for after it might just be a name, as in '{x.match: x for x in xs}')
+                    if matches or token == "for":
+                        return (loc if matches else None), match.end()
                 elif token == "lambda":
                     open_lambdas += 1
                 elif token == ":=":
@@ -3075,6 +3077,84 @@ class NamedTupleAhead(ScannedToken):
                 if item_start_match.lastindex is None:
                     return None, min(item_start_match.end() + 1, len(instring) - 1)
         return None, len(instring) - 1
+
+
+class PythonNameAhead(ScannedToken):
+    """PyParsing token that matches, without consuming anything, where there's a keyword that can also be a name, given with
+    everything that can be right before it, that has to be a name there since what it's in is then valid Python (which always
+    means what it does in Python), rather than the keyword.
+
+    With after_colon, that's where the colon right before the name (which could instead be there to say that what's after it is a
+    keyword) is Python's, as in 'xs[0:matches]', '{x:matches}', or 'if x:matches(y)', but not in '(x :matches (1, 2))'. Otherwise,
+    it's where a colon is what comes after the name, and that colon is a slice's, as in 'xs[\u03bb:]'."""
+    # (a keyword that can come after an operand can't be what a pattern starts with, unlike anything else that starts like this)
+    pattern_start_regex = lazy_regex(
+        r"[ \t\f]*(?!(?:and|or|if|else|in|is|not|for|async)\b)[\w'\"\\{" + strwrapper + r"]",
+        re.U,
+    )
+    subscripted_regex = lazy_regex(
+        r"(?:[" + re.escape(close_chars) + unwrapper + r"]|(?<!\w)(?!(?<!\.)(?:" + "|".join(keyword_vars) + r")\b)\w+)[ \t\f]*\Z",
+        re.U,
+    )
+    incomplete_item_regex = lazy_regex(r"\b(?:if|for)\b(?!.*\belse\b)", re.U)
+    block_regex = lazy_regex(r"[^\w]*(?:if|elif|while|for|with|case|async|class|except|else|try|finally|def|match)\b", re.U)
+
+    def __init__(self, regex, after_colon=False):
+        super(PythonNameAhead, self).__init__("name")
+        self.name_regex = lazy_regex(r"[ \t\f]*" + regex, re.U)
+        self.after_colon = after_colon
+
+    @staticmethod
+    def find_open_char(instring, loc):
+        """Get the index of the innermost bracket that loc is in, or of the end of the line before it if there isn't one."""
+        depth = 0
+        for i in range(loc - 1, -1, -1):
+            if instring[i] == "\n":
+                return i
+            elif instring[i] in close_chars:
+                depth += 1
+            elif instring[i] in open_chars:
+                if depth == 0:
+                    return i
+                depth -= 1
+        return -1
+
+    def find_end(self, instring, loc):
+        """Get (loc if there is such a name there else None, how far in instring that depended on)."""
+        name_match = self.name_regex.match(instring, loc)
+        if name_match is None:
+            return None, loc
+        furthest_loc = min(name_match.end() + 1, len(instring) - 1)
+        open_loc = self.find_open_char(instring, loc)
+        open_char = instring[open_loc] if open_loc >= 0 else "\n"
+        in_subscript = open_char == "[" and self.subscripted_regex.search(instring[:open_loc]) is not None
+        if not self.after_colon:
+            return (loc if in_subscript else None), furthest_loc
+        if (
+            self.pattern_start_regex.match(instring, name_match.end())
+            or open_char in "([" and not in_subscript
+            or open_char == "\n" and self.block_regex.match(instring, open_loc + 1) is None
+        ):
+            return None, furthest_loc
+
+        # everything that's separated by commas has to be able to have a colon in it (or, for a block, there aren't any commas)
+        items, end = split_at_top_level(instring, "," if open_char != "\n" else "", open_loc + 1, stop_at=close_chars + "\n")
+        furthest_loc = min(end + 1, len(instring) - 1)
+        start = open_loc + 1
+        for item in items:
+            if start <= loc <= start + len(item):
+                before = split_at_top_level(item[:loc - start], ":")[0]
+                after = split_at_top_level(item[name_match.end() - start:], ":")[0]
+                if (
+                    # (the only place for a slice's or a pair's colon in 'x if y else z' is after it)
+                    open_char != "\n" and self.incomplete_item_regex.search(before[-1])
+                    or not in_subscript and (len(before) > 1 or len(after) > 1 and after[0].strip() and "lambda" not in after[0])
+                ):
+                    return None, furthest_loc
+            elif open_char == "{" and item.strip() and not item.lstrip().startswith("**") and len(split_at_top_level(item, ":")[0]) == 1:
+                return None, furthest_loc
+            start += len(item) + 1
+        return loc, furthest_loc
 
 
 def regex_item(regex, options=None):

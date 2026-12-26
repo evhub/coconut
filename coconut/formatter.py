@@ -461,16 +461,16 @@ class CustomOperators(object):
         base = line
         for comment_char in comment_chars:
             base = base.split(comment_char, 1)[0]
-        in_import_parens = self.import_finder.in_parens_of is not None and base[:1].isspace()
+        in_stmt = self.import_finder.in_stmt or self.import_finder.in_parens_of is not None and base[:1].isspace()
         imported = [op_match.span(1) for _, _, op_match in self.import_finder.find(base)]
         stripped = base.lstrip()
-        match = None if in_import_parens else operator_stmt_regex.match(stripped)
+        match = None if in_stmt else operator_stmt_regex.match(stripped)
         if match is None:
             return imported
         rest = match.group(1)
         op = rest.strip()
-        # (as in the compiler, 'operator = 1', 'operator' on its own, and 'operator x \\' aren't declarations)
-        if not op or op.endswith("\\") or any_whitespace_regex.search(op):
+        # (as in the compiler, 'operator = 1', 'operator (x)', 'operator' on its own, and 'operator x \\' aren't declarations)
+        if not op or op.endswith("\\") or any_whitespace_regex.search(op) or self.import_finder.comes_after_name(op, stripped == base):
             return []
         start = len(base) - len(stripped) + match.start(1) + len(rest) - len(rest.lstrip())
         return [(start, start + len(op))]
@@ -3174,7 +3174,8 @@ def suggested_fixes(formatter):
     starts, ends = {}, {}
     loc = 0
     for i, tok in enumerate(tokens):
-        loc += len(tok.ws)
+        # (tokens leave out any whitespace at the end of the line before them)
+        loc = code.index(tok.text, loc)
         starts[loc] = i
         loc += len(tok.text)
         ends[loc] = i
@@ -3734,6 +3735,9 @@ def format_code(code, verify=True, line_length=None, line_ranges=None):
     if formatted != unsplit:
         # (there are more blank lines around definitions that have been split)
         formatted = normalize_blank_lines(formatted)
+        if verify and runs is None:
+            # (splitting a long line can put strings that were next to each other on lines of their own)
+            formatted = apply_fixes(Formatter(formatted), lambda formatter: string_concat_fixes(formatter.tokens)).code
     if runs is not None:
         formatted = unmark_line_ranges(formatted, runs)
     while coding_ln is None and get_source_encoding(formatted.encode(default_encoding, "replace"))[0] != encoding:

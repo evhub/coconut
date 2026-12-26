@@ -668,6 +668,22 @@ def fast_checker(tree):
     return FastChecker(tree, filename="<coconut>")
 
 
+def drop_runtime_imports(tree, doc):
+    """Drop what the imports in the compiled code that's parsed as tree are when it runs where that's different from the imports
+    that type checkers see, so that pyflakes can tell where what's imported is from, as it has to for typing's overload and cast."""
+    import ast
+
+    for node in ast.walk(tree):
+        if (
+            isinstance(node, ast.If) and isinstance(node.test, ast.Name) and node.test.id == "TYPE_CHECKING" and node.orelse
+            and all(isinstance(stmt, (ast.Import, ast.ImportFrom)) for stmt in node.body)
+        ):
+            # (all of it is from the same line of the source only if it's the compiler that put it there)
+            lines = set(doc.line_map[line - 1] if line <= len(doc.line_map) else None for line in (node.lineno, node.orelse[-1].lineno))
+            if len(lines) == 1:
+                node.orelse = []
+
+
 def lint_compiled(source, compiled):
     """Run pyflakes (if available) over the compiled Python and map its messages back to source."""
     try:
@@ -689,8 +705,9 @@ def lint_compiled(source, compiled):
             tree = ast.parse(checked)
     except SyntaxError:
         return []
-    w = fast_checker(tree)
     doc = CompiledDocument(source, compiled)
+    drop_runtime_imports(tree, doc)
+    w = fast_checker(tree)
     diagnostics = []
     seen = set()
     for message in w.messages:
