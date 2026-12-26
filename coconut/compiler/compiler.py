@@ -427,6 +427,7 @@ from coconut.compiler.util import (
     current_alternatives,
     are_alternatives,
     strip_enclosing_parens,
+    get_raise_call,
     whole_pattern,
     current_pattern_start,
     same_line,
@@ -5973,6 +5974,10 @@ else:
             #  lines that don't end with a call don't need to be parsed, unless parsing them could change the packrat cache)
             if ("return" not in base or not base.rstrip().endswith(")")) and not packrat_cache_in_use():
                 return None, False
+            if self.return_regex.match(base):
+                raise_call = get_raise_call(assert_remove_prefix(base, "return"))
+                if raise_call is not None:
+                    return raise_call, False
             if attempt_tre:
                 tre_base = self.tre_transform(tre_return_grammar, base, is_async)
                 if tre_base is not None:
@@ -6209,7 +6214,7 @@ else:
                         tre = True
                         # when tco is available, tre falls back on it if the function is changed
                         tco = tco or not no_tco
-                    else:
+                    elif "_coconut_tail_call_of(" in new_base:
                         tco = True
 
             # record what became of the function's references to itself in this line, including in the code that

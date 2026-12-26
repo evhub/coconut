@@ -152,6 +152,7 @@ from coconut.compiler.util import (
     alternative,
     whole_pattern,
     strip_enclosing_parens,
+    get_raise_call,
     split_at_top_level,
 )
 from coconut.compiler.parse_errors import (
@@ -832,7 +833,7 @@ def make_suite_handle(tokens):
 def implicit_return_handle(tokens):
     """Add an implicit return."""
     expr, = tokens
-    return "return " + expr
+    return get_raise_call(expr) or "return " + expr
 
 
 def math_funcdef_handle(tokens):

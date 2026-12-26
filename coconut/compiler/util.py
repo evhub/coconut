@@ -3462,6 +3462,22 @@ def strip_enclosing_parens(inputstr):
     return inputstr
 
 
+raise_call_regex = lazy_compile_regex(r"(\(*)_coconut_raise(\)*)(?=\()")
+
+
+def get_raise_call(expr):
+    """If the given (compiled) expression is just a call of (raise), get it without any parentheses around it, or else None. Since it
+    never returns, it doesn't need a return, which MyPy would give an error for in a function that returns None."""
+    inner_expr = strip_enclosing_parens(expr)
+    raise_call = raise_call_regex.match(inner_expr)
+    if raise_call and len(raise_call.group(1)) == len(raise_call.group(2)):
+        args = inner_expr[raise_call.end():]
+        # (if there's anything after the call, its parentheses don't enclose all of that)
+        if strip_enclosing_parens(args) != args:
+            return inner_expr
+    return None
+
+
 # (anything at the top level of an expression that means it isn't just a conditional expression to split)
 tail_ternary_token_regex = lazy_compile_regex(r"[()\[\]{}]|,|:=|\b(?:if|else|lambda|for|yield)\b", options=re.U)
 
