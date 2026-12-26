@@ -3582,6 +3582,27 @@ def split_f_str_field(string_parts, depths, i, raw):
 f_str_field_end_regex = lazy_compile_regex(r"(?:![rsa])?([}:])")
 
 
+# the conversion after an expression in an f-string, if it has one
+f_str_conversion_regex = lazy_compile_regex(r"!([^:{}]*)")
+
+
+def f_str_text_error(string_parts, depths, raw):
+    """Say what's wrong with the text before, between, and after the expressions of an f-string, where depths has the depth of
+    the replacement field for each expression (see next_f_str_field_depth), or return None if nothing is."""
+    for i, part in enumerate(string_parts):
+        depth = 0
+        if i > 0:
+            depth = depths[i - 1]
+            conversion = f_str_conversion_regex.match(part)
+            if conversion is not None and conversion.group(1).rstrip() not in ("r", "s", "a"):
+                return "invalid conversion '!" + conversion.group(1).strip() + "' in format string (expected '!r', '!s', or '!a')"
+        close_braces = tuple(f_str_close_braces(part, raw))[depth:]
+        # (outside of a replacement field, each '}' has to be escaped by another one right after it)
+        if len(close_braces) % 2 or any(end != start + 1 for start, end in zip(close_braces[::2], close_braces[1::2])):
+            return "single '}' in format string (escape braces by doubling to '{{' and '}}')"
+    return None
+
+
 def is_old_f_str_text(string_parts):
     """Whether the given text before, between, and after the expressions of an f-string is valid on a target below 3.12."""
     # how many fields the format spec that we're in is nested in

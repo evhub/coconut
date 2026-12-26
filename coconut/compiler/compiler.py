@@ -345,6 +345,7 @@ from coconut.compiler.util import (
     make_old_f_str_expr,
     is_old_f_str_text,
     next_f_str_field_depth,
+    f_str_text_error,
     split_f_str_field,
     get_old_f_str_quotes,
     split_none_aware_lambda,
@@ -3183,6 +3184,10 @@ class Compiler(Grammar, CompilerSettings):
 
     # what could be a starred item of a tuple in a replacement field
     f_str_star_regex = lazy_compile_regex(r"(?:^|,)\s*\*(?!\*)")
+    # the conversion after a replacement field's expression, with spaces after it
+    f_str_conversion_spaces_regex = lazy_compile_regex(r"\A(![rsa])\s+")
+    # a lambda that a replacement field's expression ends before the ':' of
+    f_str_lambda_params_regex = lazy_compile_regex(r"(?<![\w.])lambda\b[^:()\[\]{}]*\Z", options=re.U)
 
     def compile_f_str_expr(self, original, loc, co_expr, expr_ind):
         """Compile the given expression, which is the one at index expr_ind of the f-string at loc.
@@ -3218,6 +3223,11 @@ class Compiler(Grammar, CompilerSettings):
             except CoconutDeferredSyntaxError as err:
                 raise self.make_syntax_err(err, inner_original)
             except ParseBaseException as err:
+                if not co_expr.strip():
+                    raise CoconutDeferredSyntaxError("empty expression in format string", loc)
+                # (the ':' of a lambda that isn't in parentheses starts the format specification)
+                if self.f_str_lambda_params_regex.search(co_expr):
+                    raise CoconutDeferredSyntaxError("a 'lambda' in a format string has to be in parentheses, since the first ':' starts the format specification (or use '=>', as in f'{x => x + 1}')", loc)
                 diagnosis = self.diagnose_parse_err(inner_original, err.loc)
                 raise CoconutDeferredSyntaxError(
                     "parsing failed for format string expression: " + co_expr + ("" if diagnosis is None else " (" + diagnosis[0] + ")"),
@@ -18744,6 +18754,9 @@ if not TYPE_CHECKING:
             raise CoconutDeferredSyntaxError("imbalanced braces in format string (escape braces by doubling to '{{' and '}}')", loc)
         if max(depths or [0]) > 3:
             raise CoconutDeferredSyntaxError("format specifications can only be nested two deep, as in f'{x:{y:{z}}}'", loc)
+        text_error = f_str_text_error(string_parts, depths, raw)
+        if text_error is not None:
+            raise CoconutDeferredSyntaxError(text_error, loc)
 
         # handle Python 3.8 f string = specifier
         for i, expr in enumerate(exprs):
@@ -18818,6 +18831,9 @@ if not TYPE_CHECKING:
         """Compile an f-string to a call of str.format, where args are its compiled expressions and depths are how deep each of
         them is (see next_f_str_field_depth)."""
         string_parts, args, depths = list(string_parts), list(args), list(depths)
+        # (which also doesn't support any spaces after a conversion, as in f'{x!r }')
+        for i in range(1, len(string_parts)):
+            string_parts[i] = self.f_str_conversion_spaces_regex.sub(r"\1", string_parts[i], count=1)
         # (str.format doesn't support anything three deep, so what that's in has to be formatted first, by a call of its own)
         for i in reversed(range(len(args))):
             if depths[i] == 2 and depths[i + 1:i + 2] == [3]:
