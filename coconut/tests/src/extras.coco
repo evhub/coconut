@@ -7992,6 +7992,108 @@ def f[T](x):
     with collect_warnings() as collected:
         parse('# coconut: --strict\nxs = [1, 2]\n:match [a, b] = xs\nprint(a, b)\n')
     assert not collected, collected
+    #  (even if there's one with more targets after it, or a ':' before it that starts a block, where it needs another ':')
+    with collect_warnings() as collected:
+        parse("xs = [[1, 2], 3]\nmatch [a, b], c = xs\n")
+    assert "use ':match [...] = ...'" in collected[0].bare_message, collected
+    assert collected[0].suggestion == ("match [a, b]", ":match [a, b]"), collected
+    with collect_warnings() as collected:
+        parse("xs = [1, 2]\nif xs :match [a, b] = xs\n")
+    assert len(collected) == 1 and "use ': :match [...] = ...'" in collected[0].bare_message, collected
+    assert collected[0].suggestion == (" :match [a, b]", ": :match [a, b]"), collected
+    for has_colon, match_var_code in (
+        (False, "match = {}\nmatch [1, 2] = 3\n"),
+        (False, "xs = [1, 2]\ndef f(match):\n    match [a, b], c = xs, 3\na = b = 1\n"),
+        (True, "match = {}\nif match :match [1] = 3\n"),
+    ):
+        with collect_warnings() as collected:
+            parse(match_var_code)
+        assert len(collected) == 1 and "which assigns to an item of the variable 'match', as in Python" in collected[0].bare_message, (match_var_code, collected)
+        assert ("write ': :match [...] = ...'" in collected[0].bare_message) is has_colon, (match_var_code, collected)
+    for match_var_code in (
+        "match = {}\nmatch[1, 2] = 3\nmatch[1], x = 3, 4\nmatch [1] = 3\nif match: match [1] = 3\n",
+        "match = {}\nmatch [1, 2] = 3  # NOQA\n\\match [1, 2] = 3\nx = match [1, 2] == 3\nprint(match [1, 2], sep=x)\n",
+        "xs = [1, 2]\nif xs: :match [a, b] = xs\n",
+    ):
+        with collect_warnings() as collected:
+            parse(match_var_code)
+        assert not collected, (match_var_code, collected)
+    # ('matches' after a ':' that's Python's is a variable, which is only clear if it isn't written like a test)
+    for matches_code, what, for_python, for_test in (
+        ("{x :matches (1, 2)}", "is between a dict's key and value", "x: matches(1, 2)", "(x matches (1, 2))"),
+        ("{x :matches [1, 2] for y in x}", "is between a dict's key and value", "x: matches[1, 2]", "(x matches [1, 2])"),
+        ("{not x :matches -1}", "is between a dict's key and value", "not x: matches -1", "(not x matches -1)"),
+        ("{\n    'x' :matches (1, 2),  # comment\n}", "is between a dict's key and value", "...: matches(...)", "(... matches (...))"),
+        ("x[1, x :matches (1, 2)]", "is a slice's", "x: matches(1, 2)", "(x matches (1, 2))"),
+        ("if x: x()\nelif x[1] :matches (1, 2)", "starts a block", "x[1]: matches(1, 2)", "(x[1] matches (1, 2))"),
+        ("while x :matches (1, 2)", "starts a block", "x: matches(1, 2)", "(x matches (1, 2))"),
+        ("x() ; x :matches ==x", "starts a type annotation", "x: matches ==x", "(x matches ==x)"),
+    ):
+        with collect_warnings() as collected:
+            parse("x = matches = max\nprint(" + matches_code + ")" if matches_code[0] == "{" else "x = matches = max\n" + matches_code)
+        assert len(collected) == 1 and collected[0].bare_message == (
+            "found ':matches', where the ':' " + what + ", as in Python, so 'matches' is a variable (to use the variable, write '"
+            + for_python + "'; for a 'matches' test, write '" + for_test + "') (add '# NOQA' to suppress)"
+        ), (matches_code, collected)
+        with collect_warnings() as collected:
+            parse("x = max\nprint(" + matches_code + ")" if matches_code[0] == "{" else "x = max\n" + matches_code)
+        assert len(collected) == 1 and collected[0].bare_message == (
+            "found undefined name 'matches' (the ':' before it " + what + ", as in Python, so for a 'matches' test, use '" + for_test + "') (add '# NOQA' to suppress)"
+        ), (matches_code, collected)
+    assert_raises(
+        => parse("# coconut: --strict\nx = matches = max\nprint({x :matches (1, 2)})\n"),
+        CoconutStyleError,
+        err_has="where the ':' is between a dict's key and value",
+    )
+    for matches_code in (
+        "{x: matches (1, 2)}",
+        "{x:matches (1, 2)}",
+        "{x :matches(1, 2)}",
+        "{x :matches (1, 2), 'y': 2}",
+        "{x :matches (1, 2), **x}",
+        "{x :matches (1, 2)[0]}",
+        "{x :matches [1:2]}",
+        "{x :matches (key=1)}",
+        "{x :matches}",
+        "{x :matches or x}",
+        "{x :\\matches (1, 2)}",
+        "{x :matches (1, 2)}  # NOQA",
+        "x[x: matches (1, 2)]",
+        "x[1:x :matches (1, 2)]",
+        "x[:matches (1, 2)]",
+        "x[1 :matches]",
+        "{(x matches (1, 2)), (x :matches [])}",
+        "{x :matches (1, 2): 3}",
+        "(def (x) => x :matches (1, 2))(1)",
+        "f'{x:matches (1, 2)}'",
+        "f'{x :matches}'",
+        "f'{(x matches (1, 2))}'",
+    ):
+        with collect_warnings() as collected:
+            parse("x = matches = max\nprint(" + matches_code.replace("  #", ")  #") + (")" if "#" not in matches_code else ""))
+        assert not collected, (matches_code, collected)
+    for matches_code in ("if x :matches (1, 2): print(x)", "for y in x :matches (1, 2)", "class y :matches (1, 2)", "x :matches (1, 2) = 3", "def y(x :matches (1, 2)) = x"):
+        with collect_warnings() as collected:
+            parse("x = matches = max\n" + matches_code)
+        assert not collected, (matches_code, collected)
+    with collect_warnings() as collected:
+        parse("x = 1\nprint({x :matches (1, 2)})")
+    assert collected[0].suggestion == ("x :matches (1, 2)", "(x matches (1, 2))"), collected
+    with collect_warnings() as collected:
+        parse("x = 1\nprint(f'{x :matches int()}')")
+    assert len(collected) == 1 and "found ':matches' after 'x' in f-string, where the first ':' starts the format specification" in collected[0].bare_message, collected
+    #  (and neither is ':type' a type expression where it starts a slice)
+    for type_code in ("[:type (int)]", "[1, :type (int)]", "[:type (int) | None]"):
+        with collect_warnings() as collected:
+            parse("x = max\nprint(x" + type_code + ")")
+        assert len(collected) == 1 and "found ':type (...)' with a ':' that starts a slice, as in Python" in collected[0].bare_message, (type_code, collected)
+    for type_code in ("[:type(int)]", "[1:type (int)]", "[:type (x)(x)]", "[:type (x).__name__]", "[(:type (int))]", "[1, (:type (int))]", "[type (int)]"):
+        with collect_warnings() as collected:
+            parse("x = max\nprint(x" + type_code + ")")
+        assert not collected, (type_code, collected)
+    with collect_warnings() as collected:
+        parse("x = 1\nprint({x :type (+)})")
+    assert len(collected) == 1 and "use '(:type (+))' for the type" in collected[0].bare_message, collected
     #  (and a function definition without 'def' is a destructuring assignment with a class pattern, so it suggests adding
     #  the 'def', unless the name is capitalized, like a class)
     with collect_warnings() as collected:
@@ -14037,6 +14139,12 @@ def test_formatter() -> bool:
         ("f = (x)=>x\ng = x=>x\n", "f = (x) => x\ng = x => x\n"),
         ("x = cast( type  int|str? ,y )\nclass A(B[ type (int,str)->(A ;int) ])\n", "x = cast(type int | str?, y)\nclass A(B[type (int, str) -> (A; int)])\n"),
         ("x = type(y)+type -1\ny = :type (+)\n", "x = type(y) + type - 1\ny = :type (+)\n"),
+        # (a ':' that can't be there to say that what's after it is a keyword is formatted as in Python)
+        ("def f(x:type, y:case=1): return {x:type(y), 'a' :data, 'b':match[0]}\n", "def f(x: type, y: case = 1): return {x: type(y), 'a': data, 'b': match[0]}\n"),
+        ("if x:type(y)\nelse:\n    :match [a, b] = y\n", "if x: type(y)\nelse:\n    :match [a, b] = y\n"),
+        ("copyclosure :match def f(x) = x\nx = [y :async for y in z]\n", "copyclosure :match def f(x) = x\nx = [y :async for y in z]\n"),
+        ("Box[:type (int)]\nif x :match [a] = y\n", "Box[:type (int)]\nif x :match [a] = y\n"),
+        ("{x :matches (1, 2)}\n(x :matches (1, 2))\n", "{x :matches (1, 2)}\n(x :matches (1, 2))\n"),
         ("match [a,b] in x:\n  pass\n", "match [a, b] in x:\n    pass\n"),
         ("match x:\n    case -1:\n        pass\n    case ==y:\n        pass\n", "match x:\n    case -1:\n        pass\n    case ==y:\n        pass\n"),
         ("assert p matches Point(==want, _)\n", "assert p matches Point(==want, _)\n"),

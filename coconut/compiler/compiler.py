@@ -295,6 +295,8 @@ from coconut.compiler.parse_errors import (
     closing_bracket,
     top_level_text,
     split_top_level,
+    max_quoted_params_len,
+    unquotable_chars,
     previous_lines,
     why_no_colon_in_op,
     line_bounds,
@@ -9972,10 +9974,25 @@ if TYPE_CHECKING:
             shown = "type (" + type_call_match.group("op") + ")"
         elif len(trailers) > 1 and not isinstance(trailers[1], str) and trailers[1][0] in ("[]", "$[]"):
             shown = "type (...)" + trailers[1][0]
+        # (in 'Box[:type (int)]', the ':' starts a slice, so it's not the one that makes 'type' the keyword; nothing more than that
+        #  is a type, as in 'xs[:type (x)(y)]')
+        elif len(trailers) == 1 and re.search(r"[\[,]\s*:\Z", original[:loc]):
+            self.strict_err_or_warn(
+                "found ':type (...)' with a ':' that starts a slice, as in Python, so this calls the built-in 'type' (for a type expression, put parentheses around it, as in '[(:type (...))]'; for the slice, remove the space, as in '[:type(...)]')",
+                original,
+                loc - 1,
+                noqa_able=True,
+                endpoint=loc + len("type"),
+            )
+            return
         else:
             return
         self.strict_err_or_warn(
-            "'{shown}' calls the built-in 'type' rather than being a type expression, since parentheses after 'type' are those of a call in Python (use ':{shown}' for the type, or remove the space for the call)".format(shown=shown),
+            "'{shown}' calls the built-in 'type' rather than being a type expression, since parentheses after 'type' are those of a call in Python (use '{for_type}' for the type, or remove the space for the call)".format(
+                shown=shown,
+                # (if there's a ':' already, it means something else there, as in '{x :type (+)}')
+                for_type=("(:{shown})" if original.startswith(":", loc - 1) else ":{shown}").format(shown=shown),
+            ),
             original,
             loc,
             noqa_able=True,
@@ -19003,6 +19020,7 @@ if not TYPE_CHECKING:
     # the rest of a replacement field after its expression when that was probably supposed to go on with a :: operator
     #  (rather than having a format spec that starts with a colon, as in f"{x::>10}")
     f_str_chain_regex = lazy_compile_regex(r"::\s*[\w(\[]", re.U)
+    f_str_matches_regex = lazy_compile_regex(r":matches[ \t]+\S")
 
     def f_string_handle(self, original, loc, tokens, is_t=False):
         """Process Python 3.6 format strings and Python 3.14 template strings."""
@@ -19037,6 +19055,17 @@ if not TYPE_CHECKING:
             if self.f_str_chain_regex.match(rest):
                 self.strict_err_or_warn(
                     "found '::' after '{expr}' in {kind}-string, where the first ':' starts the format specification, as in Python (put the whole expression in parentheses to use Coconut's '::' operator)".format(
+                        expr=expr.strip(),
+                        kind="t" if is_t else "f",
+                    ),
+                    original,
+                    loc,
+                    noqa_able=True,
+                )
+            # (and about 'matches' with a ':' before it to say that it's a keyword)
+            elif expr[-1:].isspace() and self.f_str_matches_regex.match(rest):
+                self.strict_err_or_warn(
+                    "found ':matches' after '{expr}' in {kind}-string, where the first ':' starts the format specification, as in Python (for a 'matches' test, remove the ':')".format(
                         expr=expr.strip(),
                         kind="t" if is_t else "f",
                     ),
@@ -22107,6 +22136,10 @@ else:
             ) or any(typedef_context["is_type_expr"] for typedef_context in self.parsing_context["typedef"])
             parent_scope["callbacks"].append(partial(self.check_undefined_name, original, loc, name, scope, expr_setnames_context, self.outer_ln, handled_early))
 
+        # a variable that looks like the keyword, whether or not it's defined
+        if name in ("matches", "match") and not assign and not escaped and USE_COMPUTATION_GRAPH and safe_to_show_warnings:
+            self.root_scope(scope)["callbacks"].append(partial(self.check_python_keyword_name, original, loc, name, scope, expr_setnames_context, self.outer_ln))
+
         # in --pure mode, _ is never reassigned however many times it's bound, as a name for what goes unused, so reading it
         #  could get any of the values that it's been bound to (other than in an implicit lambda, as in '=> _ + 1', where _ is
         #  the lambda's parameter, which is bound anew every time the lambda is called)
@@ -22610,13 +22643,148 @@ else:
     except_comma_regex = lazy_compile_regex(r"[ \t" + openindent + closeindent + r"]*except\*?[ \t]+[^\n]*?[^\s,(]([ \t]*,[ \t]*)\Z")
 
     def match_list_pattern_end(self, original, loc, name):
-        """Get the index of the end of the pattern if the given name, at loc, is the 'match' of 'match [...] = ...', which assigns to
-        an item of a variable named 'match', since anything that's valid Python keeps its Python meaning, else None."""
+        """Get the index of the end of the pattern if the given name, at loc, is the 'match' of 'match [...] = ...' (or of
+        'match [...], x = ...'), which assigns to an item of a variable named 'match', since anything that's valid Python keeps its
+        Python meaning, else None."""
         subscript_match = re.match(r"match[ \t]+\[", original[loc:loc + 100]) if name == "match" else None
         if not subscript_match:
             return None
-        close_index = closing_bracket(original, loc + subscript_match.end(), line_bounds(original, loc)[1])
-        return close_index + 1 if close_index is not None and re.match(r"[ \t]*=(?![=>])", original[close_index + 1:]) else None
+        line_start, line_end = line_bounds(original, loc)
+        close_index = closing_bracket(original, loc + subscript_match.end(), line_end)
+        if close_index is None:
+            return None
+        after = original[close_index + 1:line_end]
+        if re.match(r"[ \t]*=(?![=>])", after) or (
+            re.match(r"[ \t]*,[^=;]*(?<![-+*/%@&|^<>!:=])=(?![=>])", after)
+            and re.search(r"(?:^|[;:])[ \t" + openindent + closeindent + r"]*\Z", original[line_start:loc])
+            and unclosed_bracket(original[line_start:loc], loc - line_start) is None
+        ):
+            return close_index + 1
+        return None
+
+    # 'matches' and then what could be either a pattern or what comes after a variable in Python, with a ':' before it
+    colon_matches_regex = lazy_compile_regex(r":matches(?P<space>[ \t]*)(?P<start>[(\[]|-[ \t]*\d[\w.]*|==[ \t]*[\w.]+(?![\w.]*[ \t]*[(\[]))", re.U)
+    # what a condition that a ':' ends starts with
+    condition_start_regex = lazy_compile_regex(r"(?:(?:el)?if|while|case\b[^\n]*?[ \t]if)\b", re.U)
+
+    def misread_matches(self, original, loc):
+        """If the name 'matches', at loc, has a ':' right before it that's part of the code around it, as anything that's valid Python
+        keeps its Python meaning, but that looks like it's there to say that 'matches' is the keyword, as in '{x :matches (1, 2)}',
+        get (the code to replace with a test, if it could be, what the ':' is, how to write it for Python's meaning, how to write a
+        test, whether it has all the whitespace of a test, as opposed to just some of it), else None."""
+        colon_loc = loc - 1
+        matches_match = self.colon_matches_regex.match(original, colon_loc) if colon_loc > 0 else None
+        if not matches_match:
+            return None
+        line_start, line_end = line_bounds(original, loc)
+        pattern_end = matches_match.end()
+        if matches_match.group("start") in ("(", "["):
+            close_index = closing_bracket(original, pattern_end, line_end)
+            if close_index is None:
+                return None
+            in_brackets, pattern_end = original[pattern_end:close_index], close_index + 1
+            # (these can't be patterns)
+            if (
+                re.search(r"\blambda\b", in_brackets)
+                or ":" in top_level_text(in_brackets)
+                or find_top_level_assign(in_brackets) != -1
+                or re.match(r"[ \t]*[(\[.]", original[pattern_end:line_end])
+            ):
+                return None
+
+        # find what the ':' is part of, where a test could have been meant
+        open_index = unclosed_bracket(original[line_start:colon_loc], colon_loc - line_start)
+        if open_index is None:
+            value_start = colon_loc - len(split_top_level(original[line_start:colon_loc], ";")[-1])
+            value_start += len(original[value_start:colon_loc]) - len(strip_line(original[value_start:colon_loc]))
+            condition_match = self.condition_start_regex.match(original, value_start, colon_loc)
+            if condition_match:
+                value_start = condition_match.end()
+                what = "starts a block"
+            elif plain_name_regex.match(original[value_start:colon_loc].rstrip()):
+                what = "starts a type annotation"
+            else:
+                return None
+            # (a test can't be assigned to, and has nothing else that a ':' could be part of around it)
+            around = original[value_start:colon_loc] + split_top_level(original[pattern_end:line_end], ";")[0]
+            if find_top_level_assign(around) != -1 or ":" in top_level_text(around):
+                return None
+        elif original[line_start + open_index] in "{[":
+            close_index = closing_bracket(original, pattern_end, line_end)
+            if close_index is None:
+                return None
+            is_dict = original[line_start + open_index] == "{"
+            what = "is between a dict's key and value" if is_dict else "is a slice's"
+            item_start = line_start + open_index + 1
+            for item in split_top_level(original[item_start:close_index], ","):
+                if item_start <= colon_loc < item_start + len(item):
+                    value_start = item_start
+                    if len(split_top_level(item, ":")) != 2:
+                        return None
+                # (any other item with a key, and '**', make it clear that it's a dict)
+                elif is_dict and ":matches" not in item and (len(split_top_level(item, ":")) != 1 or item.lstrip().startswith("**")):
+                    return None
+                item_start += len(item) + 1
+        else:
+            return None
+
+        value, pattern = original[value_start:colon_loc].strip(), original[matches_match.start("start"):pattern_end]
+        space_before, space_after = original[colon_loc - 1].isspace(), bool(matches_match.group("space"))
+        # (what a test couldn't be of, since it has the precedence of a comparison)
+        if not value or not (space_before or space_after) or re.search(r"\b(?:lambda|in|is)\b|[!=]=|[ \t][<>]=?[ \t]", top_level_text(value)):
+            return None
+        found = original[value_start:pattern_end].strip() if what != "starts a block" else None
+        if any(len(code) > max_quoted_params_len or any(c in code for c in unquotable_chars) for code in (value, pattern)):
+            found, value, pattern = None, "...", pattern[0] + "..." + pattern[-1] if pattern[0] in "([" else "..."
+        return (
+            found,
+            what,
+            value + ": matches" + (pattern if pattern[0] in "([" else " " + pattern),
+            "(" + value + " matches " + pattern + ")",
+            space_before and space_after,
+        )
+
+    def check_python_keyword_name(self, original, loc, name, scope, expr_setnames_context, outer_ln):
+        """Run a deferred check for the given name, at loc, being used as a variable, as Python would, where it looks like the keyword.
+        That's only an unusual way to write it if it's a variable, so what it looks like has to be clear from how it's spaced. If
+        it's undefined, check_undefined_name says so instead."""
+        if not original.startswith(name, loc):
+            return
+        if name == "matches":
+            misread = self.misread_matches(original, loc)
+            if misread is None or not misread[-1]:
+                return
+            _, what, for_python, for_test, _ = misread
+            message = (
+                "found ':matches', where the ':' {what}, as in Python, so 'matches' is a variable (to use the variable, write"
+                + " '{for_python}'; for a 'matches' test, write '{for_test}')"
+            ).format(what=what, for_python=for_python, for_test=for_test)
+            has_colon = True
+        else:
+            pattern_end = self.match_list_pattern_end(original, loc, name)
+            if pattern_end is None:
+                return
+            has_colon = original.startswith(":", loc - 1) and original[:loc - 1][-1:].isspace()
+            # (without a ':', it's only not what Python code would have if it couldn't be an ordinary item)
+            if not has_colon and len(split_top_level(original[original.index("[", loc) + 1:pattern_end - 1], ",")) == 1:
+                return
+            message = (
+                "found '{found}[...] = ...', which assigns to an item of the variable 'match', as in Python (for that, write"
+                + " 'match[...] = ...'; for destructuring assignment with a list pattern, write '{for_pattern}[...] = ...')"
+            ).format(
+                found=":match " if has_colon else "match ",
+                for_pattern=": :match " if has_colon else ":match ",
+            )
+        if self.is_undefined_name(original, loc, name, scope, expr_setnames_context):
+            return
+        self.strict_err_or_warn(
+            message,
+            original,
+            loc - 1 if has_colon else loc,
+            ln=outer_ln,
+            noqa_able=True,
+            endpoint=loc + len(name),
+        )
 
     def is_missing_def(self, original, loc, name):
         """Determine whether the given name, at loc, is that of a function definition without 'def', as in 'square(n) = n * n', which
@@ -22740,7 +22908,23 @@ else:
             message = "found undefined name 'match' (" + match_after_for_message + ")"
         # a list pattern in destructuring assignment, as in 'match [a, b] = xs', where ':match' always means the keyword
         match_pattern_end = self.match_list_pattern_end(original, loc, name)
-        if match_pattern_end is not None:
+        misread_matches = self.misread_matches(original, loc) if name == "matches" and original.startswith(name, loc) else None
+        if match_pattern_end is not None and original.startswith(":", loc - 1):
+            message = (
+                "found undefined name 'match' (the ':' in ':match [...] = ...' is the one that starts the block, so it assigns to an item of"
+                + " a variable named 'match', and for destructuring assignment with a list pattern, use ': :match [...] = ...')"
+            )
+            space_before = original[len(original[:loc - 1].rstrip(" \t")):loc - 1]
+            suggestion = tuple(colons + self.reformat(original[loc:match_pattern_end], ignore_errors=True) for colons in (space_before + ":", ": :"))
+        # (and a test, as in '{x :matches (1, 2)}', whose ':' is Python's)
+        elif misread_matches is not None:
+            found, what, _, for_test, _ = misread_matches
+            message = "found undefined name 'matches' (the ':' before it {what}, as in Python, so for a 'matches' test, use '{for_test}')".format(
+                what=what,
+                for_test=for_test,
+            )
+            suggestion = (found, for_test) if found is not None else None
+        elif match_pattern_end is not None:
             message = (
                 "found undefined name 'match' ('match [...] = ...' assigns to an item of a variable named 'match', so for"
                 + " destructuring assignment with a list pattern, use ':match [...] = ...')"

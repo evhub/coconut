@@ -84,6 +84,8 @@ pattern_soft_keywords = frozenset(("match", "case", "cases"))
 
 # keywords that can be written with a colon before them to force them to be keywords (e.g. :match)
 explicit_prefix_keywords = frozenset(reserved_vars + allow_explicit_keyword_vars)
+# which of those can come after an operand, as in '(x :matches (1, 2))'
+after_operand_keywords = frozenset(("matches", "then", "where", "async"))
 
 # token kinds
 NAME = "name"
@@ -1234,7 +1236,14 @@ class Formatter(object):
                 return "binary" if is_operand_start(nxt) else "custom postfix"
             return "custom prefix" if is_operand_start(nxt) else "atom"
         if kind == COLON:
-            if nxt is not None and not nxt.ws and nxt.text in explicit_prefix_keywords:
+            if nxt is not None and not nxt.ws and nxt.text in explicit_prefix_keywords and not (
+                # (after an operand, this can only be Python's ':', as in '{x:type(y)}', unless what's after it can come after one)
+                nxt.text not in after_operand_keywords
+                and is_atom_end(prev)
+                and prev.text not in explicit_prefix_keywords
+                # (which 'if x :match [y] = z' gets a warning about, which changing how it's spaced could hide)
+                and not (nxt.text == "match" and tok.ws)
+            ):
                 return "keyword prefix"
             if frame.kind == "subscript" and not frame.in_lambda_params:
                 return "complex slice" if frame.complex_slice else "slice"
