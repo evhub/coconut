@@ -69,8 +69,8 @@ fields_func = "_coconut.fields_of"
 #  sequence methods of its own
 fields_tuple_func = "_coconut.data_fields_tuple"
 
-# the same for an Expected, whose result, if it doesn't have an error, isn't None unless its type allows that
-expected_fields_tuple_func = "_coconut.expected_fields_tuple"
+# whether the type checker is MyPy
+is_mypy = "_coconut.MYPY"
 
 # gives a tuple of the class, or None, unless the class is a data type that has more or fewer fields than the given number of
 #  positional patterns, which a data pattern with only those doesn't match every instance of (since the fields that it leaves out
@@ -381,6 +381,8 @@ class TreeBuilder(object):
         #  handles are unreachable (which lets type checkers see when the code after a match is)
         self.unmatched = unmatched
         self.num_branches = 0
+        # the names of what might be the results of Expecteds
+        self.expected_results = set()
 
     def line(self, code):
         """A single line of code."""
@@ -455,11 +457,13 @@ class TreeBuilder(object):
                     raise Unanalyzable()
 
         field_exprs = tuple(self.get_temp_var("exhaustiveness_field") for _ in all_fields)
+        if is_expected:
+            self.expected_results.update(field_expr for field_expr, field in zip(field_exprs, all_fields) if field == (0, 0))
         if self.is_unknown_class(key):
             expr = fields_func + "(" + key[1] + ")(" + expr + ")"
         fields_expr = expr
         if key[0] == "class" and not self.is_field_tuple.get(key[1]):
-            fields_expr = (expected_fields_tuple_func if is_expected else fields_tuple_func) + "(" + expr + ")"
+            fields_expr = fields_tuple_func + "(" + expr + ")"
         return (
             exprs[:col] + field_exprs + exprs[col + 1:],
             [row[:col] + tuple(fields.get(field, ANY) for field in all_fields) + row[col + 1:] for fields, row in new_rows],
@@ -537,6 +541,10 @@ class TreeBuilder(object):
                 default_body = self.handled()
         else:
             default_body = self.check(expr, checked_len=any(key[0] == "tuple" for key in keys))
+        if expr in self.expected_results:
+            # (MyPy sees the result of any Expected without an error as something that can be None, even if its type doesn't allow
+            #  that, so a result of None never counts as left over for MyPy, even if its type does allow that)
+            default_body = self.block("if " + is_mypy + ":", self.line("assert " + expr + " is not None")) + default_body
         out.append(self.block("else:", default_body) if keys else default_body)
         return "".join(out)
 
