@@ -327,12 +327,11 @@ with_single_constraint: _t.Any = ...
 # (this is True at runtime; it's for expressions where MyPy doesn't take not TYPE_CHECKING to be False)
 at_runtime: _t.Literal[False] = ...
 # type-checker-only (see Compiler.show_only_mypy); MyPy takes MYPY to always be true, and other type checkers go by the last of
-#  the definitions of only_for_mypy (but in `... if not _coconut.MYPY else ...`, MyPy goes by the type of MYPY)
+#  the definitions of only_for_mypy
+MYPY: bool = ...
 if MYPY:
-    MYPY: _t.Literal[True] = ...
     def only_for_mypy() -> None: ...
 else:
-    MYPY: bool = ...
     def only_for_mypy() -> _t.NoReturn: ...
 
 # type-checker-only exhaustiveness checking (see coconut/compiler/exhaustiveness.py);
@@ -415,7 +414,7 @@ else:
 #  inherits from something that MyPy doesn't know the type of: as far as MyPy knows, such a class has every attribute, which
 #  pattern_class gives an Any for if it isn't a data type, and could inherit from any other class, so checking for one variant of a
 #  union would leave all of the others that do. mypy_isinstance_class is for
-#  `cls if not _coconut.MYPY else _coconut.mypy_isinstance_class(cls)`, which Pyright then sees as just cls, since it only takes what
+#  `not _coconut.MYPY and cls or _coconut.mypy_isinstance_class(cls)`, which Pyright then sees as just cls, since it only takes what
 #  fails a check not to be a cls if it sees a class there, not a call.
 if MYPY:
     class _OwnIsinstanceClass(_t.Protocol):

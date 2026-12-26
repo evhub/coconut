@@ -2988,7 +2988,9 @@ if not TYPE_CHECKING and {assign_to} is _coconut_sentinel:
             and cls_name not in self_match_types
             and (cls_name not in self.comp.data_type_fields or cls_name in self.comp.maybe_mypy_pattern_data_types)
         ):
-            cls = cls + " if not TYPE_CHECKING else _coconut.isinstance_class(" + cls + ")"
+            # (this isn't a conditional expression since MyPy's optional check for redundant ones would report it, and it uses tuples
+            #  since cls could be false, such as when it's an empty tuple)
+            cls = "(not TYPE_CHECKING and (" + cls + ",) or (_coconut.isinstance_class(" + cls + "),))[0]"
         self.add_fact_check("_coconut.isinstance(" + item + ", " + cls + ")", fact)
         return has_pattern
 

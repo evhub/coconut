@@ -148,7 +148,8 @@ def mypy_class(cls, pattern_data_types):
     if pattern_data_types is None:
         return cls
     if cls.startswith(unhandled_class_func) or cls in pattern_data_types:
-        return "(" + cls + " if not _coconut.MYPY else _coconut.mypy_isinstance_class(" + cls + "))"
+        # (this isn't a conditional expression since MyPy's optional check for redundant ones would report it)
+        return "(not _coconut.MYPY and (" + cls + ") or _coconut.mypy_isinstance_class(" + cls + "))"
     return cls
 
 
@@ -411,15 +412,19 @@ class TreeBuilder(object):
         """Whether the given key is for a class that we don't know to be a data type or a built-in type."""
         return key[0] == "class" and key[1] not in self.data_type_fields and key[1] not in self_match_types
 
+    def class_conds(self, expr, key):
+        """The conditions that cond puts together for a class."""
+        cls = handled_class(key[1], key[2])
+        conds = ["_coconut.isinstance(" + expr + ", " + cls + ")"]
+        if self.pattern_data_types is not None and key[1] in self.pattern_data_types:
+            # (this leaves only the variants that the second check is quick for, which gives its fields the right types)
+            conds.insert(0, "_coconut.isinstance(" + expr + ", " + mypy_class(cls, self.pattern_data_types) + ")")
+        return conds
+
     def cond(self, expr, key):
         """The condition for whether expr is something that the constructor with the given key matches."""
         if key[0] == "class":
-            cls = handled_class(key[1], key[2])
-            cond = "_coconut.isinstance(" + expr + ", " + cls + ")"
-            if self.pattern_data_types is not None and key[1] in self.pattern_data_types:
-                # (this leaves only the variants that the second check is quick for, which gives its fields the right types)
-                cond = "_coconut.isinstance(" + expr + ", " + mypy_class(cls, self.pattern_data_types) + ") and " + cond
-            return cond
+            return " and ".join(self.class_conds(expr, key))
         if key[0] == "tuple":
             return "_coconut.isinstance(" + expr + ", _coconut.tuple) and _coconut.len(" + expr + ") == " + str(key[1])
         _, op, value = key
@@ -529,15 +534,6 @@ class TreeBuilder(object):
                     "(" + " or ".join(overlapping_conds) + ")" if len(overlapping_conds) > 1 else overlapping_conds[0]
                 ))
 
-        out = []
-        if handled_conds:
-            out.append(self.block("if " + " or ".join(handled_conds) + ":", self.handled()))
-        for key, body in zip(partial_keys, partial_bodies):
-            if out and (len(exprs) > 1 or self.is_unknown_class(key)):
-                # (if the earlier branches got everything, then nothing that isn't known to come from expr needs checking here)
-                body = self.line(unhandled_func + "(" + expr + ")") + body
-            out.append(self.block(("elif " if out else "if ") + self.cond(expr, key) + ":", body))
-
         # everything else in this column
         default_rows = [row[:col] + row[col + 1:] for row in rows if is_any(row[col])]
         default_exprs = exprs[:col] + exprs[col + 1:]
@@ -549,6 +545,22 @@ class TreeBuilder(object):
                 default_body = self.handled()
         else:
             default_body = self.check(expr, checked_len=any(key[0] == "tuple" for key in keys))
+
+        out = []
+        if handled_conds:
+            out.append(self.block("if " + " or ".join(handled_conds) + ":", self.handled()))
+        for key, body in zip(partial_keys, partial_bodies):
+            if out and (len(exprs) > 1 or self.is_unknown_class(key)):
+                # (if the earlier branches got everything, then nothing that isn't known to come from expr needs checking here)
+                body = self.line(unhandled_func + "(" + expr + ")") + body
+            cond = self.cond(expr, key)
+            if key == partial_keys[-1] and key[0] == "class" and not (default_rows and default_exprs):
+                # (nothing but this might be left, which MyPy's optional check for redundant expressions would report for an `and`)
+                conds = self.class_conds(expr, key)
+                if len(conds) > 1:
+                    cond, inner_cond = conds
+                    body = self.block("if " + inner_cond + ":", body) + self.block("else:", default_body)
+            out.append(self.block(("elif " if out else "if ") + cond + ":", body))
         out.append(self.block("else:", default_body) if keys else default_body)
         return "".join(out)
 
