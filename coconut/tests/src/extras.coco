@@ -2628,7 +2628,7 @@ def test_other_language_errors() -> bool:
             assert parse_block(bad_code.replace(suggestion[0], suggestion[1], 1)), bad_code
     # (pointing at what's wrong)
     # (a function type whose parameters all have defaults parses, since they look like an anonymous namedtuple)
-    for bad_type in ("(a: int = 1) -> int", "(a=1) => int", "((a=1, b=2), int) -> int", "int | ((a=1) => int)", "async (a=1) -> int"):
+    for bad_type in ("(a: int = 1) -> int", "(a=1) -> int", "((a=1, b=2), int) -> int", "int | ((a=1) -> int)", "async (a=1) -> int"):
         for bad_code in (f"type F = {bad_type}", f"x: {bad_type} = f", f"x = cast(type {bad_type}, f)"):
             assert_raises(=> parse_block(bad_code), CoconutSyntaxError, err_has=function_type_err + " (line 1)")
     assert parse_block("case def f:\n    type(a: int, *args: int, b: str = ...) -> int\n    case(_, *_, b=_) = 1")
@@ -2822,8 +2822,65 @@ def test_mistake_errors() -> bool:
         ('print(x, end "")', "strings can't be arguments in implicit function application (use 'end(...)', or 'end=...' for a keyword argument, instead)", None, None),
         ("async for x in xs: print(x) else: pass", "'else' has to start a new line, at the same indentation as the block it continues", (0, 28), None),
         ("match x:\n    case 1:\n        pass\nelse\n    pass", "expected ':'", (3, 3), ("else", "else:")),
+        # (patterns, including those after 'with ... as' and 'match for')
+        ("s{a, *_} = d", "a set pattern's items can't be plain names like 'a' (use '==a' for the value that a holds)", (0, 2), None),
+        ("s{(a, b), *_} = d", "the constants in a dict or set pattern can't be plain names like 'a' (use '==a' for the value that a holds)", (0, 3), None),
+        ("match d:\n    case {a, 1}: pass", "a set pattern's items can't be plain names like 'a' (use '==a' for the value that a holds)", (1, 10), None),
+        ("match s{1, a} in d: pass", "a set pattern's items can't be plain names like 'a' (use '==a' for the value that a holds)", (0, 11), None),
+        ("x = d matches s{a, *_}", "a set pattern's items can't be plain names like 'a' (use '==a' for the value that a holds)", (0, 16), None),
+        ("with f() as s{a, *_}: pass", "a set pattern's items can't be plain names like 'a' (use '==a' for the value that a holds)", (0, 14), None),
+        ("{1, *rest} = d", "a set pattern can't bind the rest of the items (use '*_' to allow other items without binding them)", (0, 4), None),
+        ("{f(x), 1} = d", "a set pattern's items have to be constants or '==' checks (as in '==f(x)')", (0, 1), None),
+        ("s{a.b, 1} = d", "an attribute in the pattern of a destructuring assignment needs '==' to check for its value (as in '==a.b')", (0, 2), ("a.b", "==a.b")),
+        ("{(1, _): y} = d", "the constants in a dict or set pattern can't be '_', since they have to be what to look for", (0, 5), None),
+        ("{(1, *x): y} = d", "the constants in a dict or set pattern can't have '*x' in them", (0, 5), None),
+        ("{[1, 2]: y} = d", "a dict pattern's keys can't be lists, which aren't hashable (for a tuple, use '(...)')", (0, 1), None),
+        ("{(1, 1 + 1): y} = d", "the items of a tuple in a dict or set pattern have to be constants or '==' checks (as in '==(1 + 1)')", (0, 5), None),
+        ('{"a": y, *rest} = d', "use '**rest' instead of '*rest' for the rest of the items in a dict pattern", (0, 9), ("*rest", "**rest")),
+        ('{"a": y, ...} = d', "a dict pattern doesn't need '...', since it already allows any other items", (0, 9), None),
+        ('match d:\n    case {"a" = y}: pass', "a dict pattern's items use ':' rather than '=' (as in '{\"a\": x}')", (1, 14), None),
+        ("with f() as x + y: pass", "the patterns on both sides of '+' are names, but one of them has to be a sequence pattern in brackets (to match the first item, use '[x] + y')", (0, 12), ("x + y", "[x] + y")),
+        ("match for x + y in zs: pass", "the patterns on both sides of '+' are names, but one of them has to be a sequence pattern in brackets (to match the first item, use '[x] + y')", (0, 10), ("x + y", "[x] + y")),
+        ("for x + y in zs: pass", "the patterns on both sides of '+' are names, but one of them has to be a sequence pattern in brackets (to match the first item, use '[x] + y')", (0, 4), ("x + y", "[x] + y")),
+        ("with f() as (Point(x y), z): pass", "expected ',' between patterns", (0, 21), None),
+        ("with f() as Point x y: pass", "a class pattern's arguments go in parentheses (as in 'Point(x, y)')", (0, 12), ("Point x y", "Point(x, y)")),
+        ("with f() as int x: pass", "use 'int(x)' to match an instance of 'int' and call it 'x'", (0, 12), ("int x", "int(x)")),
+        ("with f() as x > 5: pass", "a pattern can't have a comparison in it (use an 'if' in the block of the 'with' instead)", (0, 14), None),
+        ("with f() as Point(x, ...rest): pass", "use '*rest' instead of '...rest' to match any number of items", (0, 21), ("...rest", "*rest")),
+        ("with f() as x: int:\n    pass", "the name that a 'with' block assigns to can't have a type annotation (put it on a line before the block, as in 'x: int')", (0, 13), None),
+        ("for x: int in xs:\n    pass", "the name that a 'for' block assigns to can't have a type annotation (put it on a line before the block, as in 'x: int')", (0, 5), None),
+        ("with Point(x, y) = f(): pass", "'with' gives what it opens a name with 'as' (as in 'with f() as Point(x, y):')", (0, 5), None),
+        ("match x:\n    case Point(x=y + 1): pass", "a pattern can't do math (to check for equality with the value of an expression, use '==(y + 1)')", (1, 17), ("=y + 1", "= ==(y + 1)")),
+        ("def fact(n + 1) = n * fact(n)", "a pattern can't do math (to check for equality with the value of an expression, use '==(n + 1)')", (0, 9), ("n + 1", "==(n + 1)")),
+        ("a or b => c", "a lambda after 'or' has to be in parentheses (as in 'a or (b => c)')", (0, 5), ("b => c", "(b => c)")),
+        ("a and not x => x", "a lambda after 'not' has to be in parentheses (as in 'not (x => x)')", (0, 10), ("x => x", "(x => x)")),
+        ("x + y => z", "a lambda after '+' has to be in parentheses (as in 'x + (y => z)')", (0, 4), ("y => z", "(y => z)")),
+        ("x == lambda y: y", "a lambda after '==' has to be in parentheses (as in 'x == (lambda y: y)')", (0, 5), ("lambda y: y", "(lambda y: y)")),
+        ("a or def (x) => x", "a lambda after 'or' has to be in parentheses (as in 'a or (def (x) => x)')", (0, 5), ("def (x) => x", "(def (x) => x)")),
+        ("type Pair[T: int = str = 5]", "expected ',' or ']' after the type parameter's default, not another '='", (0, 23), None),
+        ("def f[T = int = 5](x) = x", "expected ',' or ']' after the type parameter's default, not another '='", (0, 14), None),
+        ("x = final 5", "'final' goes before the name of a variable, not before its value (as in 'final x = 5')", (0, 4), None),
+        ("def f(*xs*) = xs", "expected ',' or ')' after the parameter '*xs'", (0, 9), None),
+        ("def f(xs*) = xs", "the '*' of a parameter goes before its name (as in '*xs')", (0, 8), None),
+        ("def f(*xs = 5) = xs", "a parameter with a '*' can't have a default value", (0, 10), None),
+        ("yield from def f()", "a function in an expression can't have a name (define it before this, and then use 'yield from f(...)')", (0, 15), None),
+        ("x = y or def f(x): return x", "a function in an expression can't have a name (use a statement lambda, as in 'def (x) => x + 1')", (0, 13), None),
+        ("yield from for x in y: x", "expected an expression after 'yield from'", (0, 11), None),
+        ("f = (. match int())", "an operator section that tests a pattern uses 'matches', not 'match' (as in '(. matches <pattern>)')", (0, 7), ("match", "matches")),
+        ("if x matches 1, 2: pass", "a tuple pattern after 'matches' needs parentheses around it (as in 'x matches (1, 2)')", (0, 14), None),
+        ("f = (. matches not int())", "use 'not matches' instead of 'matches not' (as in 'x not matches <pattern>')", (0, 7), ("matches not", "not matches")),
+        ("x = y matches not int()", "use 'not matches' instead of 'matches not' (as in 'x not matches <pattern>')", (0, 6), ("matches not", "not matches")),
+        ("f = (. not matches)", "expected a pattern after 'matches' (an operator section of 'matches' can only leave out the value, as in '(. matches <pattern>)')", (0, 18), None),
+        ("f(x: int = 5)", "a keyword argument can't have a type annotation (as in 'f(x=...)')", (0, 3), None),
+        ("data union Shape:\n    data A()", "a union is defined with just 'union' (as in 'union Shape:')", (0, 0), None),
+        ("type Shape = union:\n    data A()", "a union is defined with just 'union' (as in 'union Shape:')", (0, 0), None),
+        ("case def f:\n    def (0) = 1", "expected 'case' rather than 'def' (the cases of a 'case def' look like 'case(...) = ...')", (1, 4), ("def (", "case(")),
+        ("f = (x => y => (b, 1) => 2)", "a lambda that pattern-matches its arguments has to be a statement lambda ('def (b, 1) => ...')", None, None),
+        ("match int x in d: pass", "use 'int(x)' to match an instance of 'int' and call it 'x'", (0, 6), ("int x", "int(x)")),
+        ("match Point(x, ...) in d:\n    pass", "use '*_' instead of '...' to match any number of items", (0, 15), ("...", "*_")),
+        ("match x > 5 in d:\n    pass", "a pattern can't have a comparison in it (use an 'if' in the block of the 'match' instead)", (0, 8), None),
+        ("match x + y in d: pass", "the patterns on both sides of '+' are names, but one of them has to be a sequence pattern in brackets (to match the first item, use '[x] + y')", (0, 6), ("x + y", "[x] + y")),
         ("f = async x => x", "an async lambda is written with 'async def' (as in 'async def (x) => ...')", (0, 4), ("async x", "async def (x)")),
-        ("match with open(x) as (a, b): pass", "there's no 'match with' (use a name after 'as', and match it in the body, as in 'with cm as x:' and then 'Point(a, b) = x')", (0, 0), None),
         ('x = f"{}"', "empty expression in format string", (0, 7), None),
         ('x = f"{ }"', "empty expression in format string", None, None),
         ('x = f"{y!z}"', "invalid conversion '!z' in format string (expected '!r', '!s', or '!a')", None, None),
@@ -7800,8 +7857,14 @@ def f[T](x):
         assert len(collected) == 1 and "found '.matches', which accesses an attribute called 'matches' (for an operator section" in collected[0].bare_message, collected
         assert collected[0].suggestion == (".matches", ". matches"), collected
     with collect_warnings() as collected:
-        parse("x = (. matches)\ny = (x\n    .matches (4))\nz = [x[...] matches 4, (.matches (4)), (. matches 4), (.matches), x.matches]\nz = x |> .matches[0] |> (.matches [0])")
+        parse("x = (.matches)\ny = (x\n    .matches (4))\nz = [x[...] matches 4, (.matches (4)), (. matches 4), (.matches), x.matches]\nz = x |> .matches[0] |> (.matches [0])")
     assert not collected, collected
+    #  (or one that's missing its pattern, which would be the same attribute access)
+    for matches_code in ("f = (. matches)", "f = [1] |> filter$(. matches)", "f = [(.  matches ), 1]"):
+        with collect_warnings() as collected:
+            parse(matches_code)
+        assert len(collected) == 1 and "found '. matches' without a pattern, which accesses an attribute called 'matches'" in collected[0].bare_message, collected
+        assert collected[0].suggestion is None, collected
     # (like tests, operator sections of 'matches' with a pattern that always matches do too)
     with collect_warnings() as collected:
         parse("x = int\nf = (. not matches x)")

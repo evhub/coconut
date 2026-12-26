@@ -282,6 +282,8 @@ from coconut.compiler.parse_errors import (
     match_after_for_message,
     matches_section_re,
     no_matches_section_space_message,
+    no_pattern_section_re,
+    no_section_pattern_message,
     lambda_blocks,
     opening_bracket,
     unclosed_bracket,
@@ -3904,7 +3906,7 @@ class Compiler(Grammar, CompilerSettings):
         expressions, as in 'xs ++ ys' (concatenation in Haskell, but '+' followed by unary '+' here), and '<-' between
         two names, as in '[x * 2 | x <- xs]' (iteration in Haskell, but '<' followed by unary '-' here), and Haskell's
         operator sections '(+ 1)' and '(* 2)', and its 'f $ x' (a partial application of f that's called with x here). Also warn on
-        '(.matches x)', where '(. matches x)' would be an operator section, and on 'if x => 2:', whose condition is a lambda."""
+        '(.matches x)', where '(. matches x)' would be an operator section, on '(. matches)', which isn't one, and on 'if x => 2:', whose condition is a lambda."""
         # (looking for just the operators first is much faster than looking for what's around them too)
         for spaced_dot_match in self.spaced_dot_regex.finditer(original) if re.search(r"[ \t]\.[ \t]", original) else ():
             first, second = spaced_dot_match.group(1), spaced_dot_match.group(3)
@@ -3933,6 +3935,15 @@ class Compiler(Grammar, CompilerSettings):
                     endpoint=section_match.end(1),
                     suggestion=(section_match.group(1), ". matches"),
                 )
+        #  (and '(. matches)', without a pattern)
+        for section_match in no_pattern_section_re.finditer(original) if re.search(r"\.[ \t]+matches", original) else ():
+            self.strict_err_or_warn(
+                no_section_pattern_message,
+                original,
+                section_match.start(1),
+                noqa_able=True,
+                endpoint=section_match.end(1),
+            )
         for double_plus_match in self.double_plus_regex.finditer(original) if "++" in original else ():
             plus_loc = double_plus_match.start(2) + double_plus_match.group(2).index("++")
             self.strict_err_or_warn(
