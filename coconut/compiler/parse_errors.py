@@ -2307,6 +2307,8 @@ def missing_else_message(original, endpoint):
         message += ", or, since the pattern of a 'matches' test can't have a guard, use " + (
             "a lambda and 'and' (as in 'x => x matches int() and x > 0')" if guard_match.group(1) else "'and' (as in 'x matches int() and x > 0')"
         )
+    elif unclosed_bracket(original, endpoint) is not None and in_pattern(original, endpoint):
+        message += ", or, for a guard, put the 'if' after the whole pattern (or, to check just one item, use an infix check, as in '[*_, x `. > 0`, *_]')"
     return message, False
 
 
