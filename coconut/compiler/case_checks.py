@@ -67,6 +67,8 @@ from coconut.compiler.matching import (
     const_code,
     get_match_names,
     get_all_match_names,
+    matches_as_sequence,
+    text_check,
     python_str_pattern_regex,
 )
 from coconut.compiler.util import split_at_top_level
@@ -1812,10 +1814,10 @@ class MatchCases(object):
         ]
 
 
-def make_case_code(matcher, bound_args, takes_all, needs_passed, defaults, guard, body, param_types, earlier):
+def make_case_code(matcher, bound_args, takes_all, needs_passed, defaults, guard, body, param_types, earlier, is_only_signature):
     """Make the CaseCode for the case with the given matcher, guard, and body whose patterns match what bind_case_args returned,
-    where param_types is what Compiler.case_def_param_types returned for the signature, and earlier has the CaseCode for each of the
-    cases before it."""
+    where param_types is what Compiler.case_def_param_types returned for the signature, earlier has the CaseCode for each of the
+    cases before it, and is_only_signature is whether there are no other signatures that the case could be for."""
     comp = matcher.comp
     data_type_fields = comp.data_type_fields
     code = CaseCode()
@@ -1879,6 +1881,10 @@ def make_case_code(matcher, bound_args, takes_all, needs_passed, defaults, guard
                 code.aliases.append((new_names[0], item))
             continue
 
+        if item is not None and is_only_signature:
+            if matches_as_sequence(match):
+                code.pre += text_check(item) + "\n"
+            code.pre += matcher.nested_text_checks(match, item)
         if item is None:
             # (what it checks still says what what it binds is)
             item = any_item

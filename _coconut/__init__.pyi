@@ -620,6 +620,26 @@ def only_for_never(unhandled: _t.NoReturn) -> None:  # type: ignore[overload-ove
 @_t.overload
 def only_for_never(unhandled: object) -> _t.NoReturn: ...
 
+# type-checker-only checking of sequence patterns (see text_check in coconut/compiler/matching.py), none of which exists at runtime:
+#  matched_text((item,)) gives a MatchedText for an item whose type only allows strings, which a sequence pattern (other than under
+#  Coconut's old rules, until v4) doesn't match, and must_not_be_text doesn't take one of those, unless the item could
+#  also be an Any (as in a str | Any), which could be an object
+#  (the item goes in a tuple so that type checkers check its whole type at once, rather than each of the types in a union on its own)
+_T_text = _t.TypeVar("_T_text", bound=_t.Union[_builtins.str, _builtins.bytes, _builtins.bytearray])
+_Tcontra_text = _t.TypeVar("_Tcontra_text", contravariant=True)
+@_t.final
+class MatchedText(_t.Generic[_Tcontra_text]):
+    """What matched_text returns for a string."""
+    def match(self, item: _Tcontra_text) -> None: ...
+@_t.overload
+def matched_text(item: _t.Tuple[_t.NoReturn]) -> None: ...  # type: ignore[overload-overlap]
+@_t.overload
+def matched_text(item: _t.Tuple[_T_text]) -> MatchedText[_T_text]: ...  # type: ignore[overload-overlap]
+@_t.overload
+def matched_text(item: object) -> None: ...
+def must_not_be_text(text: _t.Optional[MatchedText[object]]) -> _t.Literal[False]:
+    """Rejects matching a sequence pattern against something that can only be a string."""
+
 Ellipsis = _builtins.Ellipsis
 NotImplemented = _builtins.NotImplemented
 NotImplementedError = _builtins.NotImplementedError

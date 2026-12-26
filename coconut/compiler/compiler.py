@@ -238,6 +238,9 @@ from coconut.compiler.matching import (
     get_match_names,
     get_all_match_names,
     get_match_class,
+    matches_as_sequence,
+    text_check,
+    empty_collection_regex,
     narrowing_lines,
     type_checking_block,
 )
@@ -14747,6 +14750,7 @@ if TYPE_CHECKING:
         matching = self.get_matcher(original, loc, match_check_var)
         if stmts is None:
             matching.left_out_var = self.get_temp_var("match_left_out", loc)
+        matching.could_match_text = empty_collection_regex.match(item) is None
         matching.match(matches, match_to_var)
         if cond:
             matching.add_guard(cond)
@@ -16073,6 +16077,7 @@ if TYPE_CHECKING:
                     body=cases[i][2],
                     param_types=sig_types[-1],
                     earlier=list(sig_codes[-1].values()),
+                    is_only_signature=len(signatures) == 1,
                 )
 
         # with several signatures, work out which of the cases are for which of them
@@ -17217,6 +17222,7 @@ def {builder_name}({params}):
 
         matcher = self.get_matcher(original, loc, check_var)
         matcher.shown_endpoint = int(pattern_end)
+        matcher.could_match_text = False
         matcher.match(pattern, match_to_var)
         match_code = matcher.build()
         disallow_yield_and_await(self.with_f_str_exprs(match_code), loc, "a 'matches' pattern", "patterns in expressions are matched in a function of their own")
@@ -17300,7 +17306,11 @@ def {name}({params}):{type_comment}
         checks = implied_checks(pattern)
         if expr is None or expr.startswith(reserved_prefix) or checks is None or usable_checks(checks, self.names_bound_by_patterns([pattern])) != checks:
             return "_coconut.bool", None
-        return "_coconut.bool", implied_cond(expr, checks, self.data_type_fields)
+        implied = implied_cond(expr, checks, self.data_type_fields)
+        if implied is not None and matches_as_sequence(pattern):
+            # (Pyright would otherwise take text_check as possibly being true without what implied checks being so)
+            implied = text_check(expr) + " and False or " + implied
+        return "_coconut.bool", implied
 
     def match_func_signature(self, loc, matches):
         """Get the parameters of a function with the signature that a pattern-matching function's patterns give it, for
@@ -18473,6 +18483,7 @@ if not TYPE_CHECKING:
         match_cases = MatchCases(self, matchers, ["".join(case[-1]) for case in cases])
         for i, matching in enumerate(matchers):
             matching.match_cases = match_cases
+            matching.could_match_text = empty_collection_regex.match(item) is None
             matching.subject_check = narrowing.matched[i]
             matching.hides_guards = narrowing.hides_guards[i]
             if i > 0:

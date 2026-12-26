@@ -185,6 +185,21 @@ never_matches_message = (
 never_matches_copy_regex = re.compile(r"data pattern '(?P<cls>\w+)\(\.\.\.\)' never matches")
 too_many_patterns_regex = re.compile(r'Too many positional patterns for class (?:pattern|"(?P<cls>\w+))|Index -?\d+ is out of range for type (?P<indexed_cls>\w+)|Tuple index out of range')
 
+# what type checkers say about a sequence pattern that something that can only be a string gets matched against (see matched_text in
+#  Coconut's stubs)
+text_check_regexes = (
+    # Pyright
+    re.compile(r'^Argument of type "MatchedText\[(?P<type>.*?)\]" cannot be assigned to parameter "text"'),
+    # MyPy
+    re.compile(r'^Argument 1 to "must_not_be_text" has incompatible type\s+"MatchedText\[(?P<type>.*?)\]";\s+expected\s'),
+)
+text_check_message = (
+    "sequence pattern for something of type {type}, but sequence patterns don't match strings (they still do until Coconut v4, with a deprecation"
+    " warning, but the rest of the string is then a list); use 's[0]' and 's[1:]' after a 'case \"\":' instead, or a string pattern like '\"prefix\" + rest'"
+)
+# (what Pyright sees something as after a check that it can't pass)
+impossible_subclass_regex = re.compile(r"<subclass of [^>]*>\s*\|\s*")
+
 # what Pyright and MyPy say about an attribute of a Union type itself, which is what a union is to them,
 #  so they report accessing the static methods, class methods, and class attributes of a union
 #  (a generic union on a target of 3.12+ is defined with a type statement, so it's a TypeAliasType)
@@ -744,6 +759,12 @@ def rewrite_check_message(message):
         if match:
             code_match = mypy_error_code_regex.search(message)
             return never_matches_message.format(cls=match.group("cls")) + ("  " + code_match.group(0).strip() if code_match else "")
+    for regex in text_check_regexes:
+        match = regex.match(first_line) or regex.match(message)
+        if match:
+            code_match = mypy_error_code_regex.search(message)
+            typ = " ".join(impossible_subclass_regex.sub("", match.group("type")).split())
+            return text_check_message.format(type=typ) + ("  " + code_match.group(0).strip() if code_match else "")
     return None
 
 
@@ -904,7 +925,10 @@ def clean_message(message):
     message = add_tuple_arg_hint(message)
     for hint_regex, coconut_hint in tuple_type_hints:
         message = hint_regex.sub(coconut_hint, message)
-    if not mentions_internals(message) and "@base" not in message and "match_must_" not in message and "._coconut_op_" not in message:
+    if (
+        not mentions_internals(message)
+        and not any(internal in message for internal in ("@base", "match_must_", "must_not_be_text", "._coconut_op_"))
+    ):
         return message
 
     check_message = rewrite_check_message(message)

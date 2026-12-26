@@ -2751,6 +2751,109 @@ b: int = (a=1, b="x")
 c: int = add$(?, 1)
 '''
 
+# (type checkers should report the sequence patterns that only match strings under Coconut's old rules, but no others)
+string_patterns_snip = '''
+from typing import Any, Dict, Iterable, List, Sequence, Tuple, Union
+from typing_extensions import Literal
+data Token(text: str)
+data Tokens(texts: List[str])
+data Box[T](item: T)
+def tokenize(source: str) -> List[str] = match source:
+    case "" = []
+    case [c] + rest = [c] + tokenize(rest)  # ERR
+def stmts(source: str, data_: bytes, letter: Literal["a", "b"], sources: List[str]) -> int:
+    match source:
+        case "":
+            return 0
+        case [_, _]:  # ERR
+            return 2
+        case "a" + rest:
+            return len(rest)
+    [first] + rest = source  # ERR
+    :match [_, *_] = data_  # ERR
+    match [_] in letter:  # ERR
+        return 1
+    match (a, b) not in source:  # ERR
+        return 3
+    for [x] + y in sources:  # ERR
+        print(x, y)
+    if source matches [_, _]:  # ERR
+        return 4
+    return 5 if source not matches [_] + _ else 6  # ERR
+case def count:
+    type (source: str) -> int
+    case("") = 0
+    case([_] + rest) = 1 + count(rest)  # ERR
+def ignored(source: str) -> bool:
+    match source:
+        case [c] + rest:  # type: ignore
+            print(c, rest)
+    return source matches [_]  # type: ignore
+def not_strings(
+    anything: Any,
+    obj: object,
+    either: Union[str, List[str]],
+    maybe: Union[str, Any],
+    seq: Sequence[str],
+    it: Iterable[str],
+    pair: Tuple[str, str],
+    untyped,
+):
+    match anything:
+        case [x] + _: print(x)
+    match obj:
+        case [x] + _: print(x)
+    match either:
+        case [x] + _: print(x)
+    match either:
+        case str(): print("string")
+        case [_, _]: print("list")
+    match maybe:
+        case [x] + _: print(x)
+    match seq:
+        case [x] + _: print(x)
+    match it:
+        case [x] + _: print(x)
+    match pair:
+        case (x, y): print(x, y)
+    match untyped:
+        case [x] + _: print(x)
+    print(anything matches [_], obj matches [_], either matches [_], maybe matches [_], seq matches [_], it matches [_])
+case def either_way:
+    type (source: str, n: int) -> int
+    type (source: List[str], n: int) -> int
+    case("", _) = 0
+    case([_] + _, _) = 1
+    case(_, n) = n
+def nested_token(token: Token) -> str = match token:
+    case Token([c] + _) = c  # ERR (nested)
+    case _ = ""
+def nested_box(box: Box[str]) -> int = match box:
+    case Box([c]) or Box(["a", c]) = len(c)  # ERR (nested)
+    case _ = 0
+def nested_items(sources: List[str]) -> int = match sources:
+    case [[c, _], _] = len(c)  # ERR (nested)
+    case _ = 0
+def nested_values(sources: Dict[str, str]) -> int = match sources:
+    case {"a": [c, _]} = len(c)  # ERR (nested)
+    case _ = 0
+def not_none(maybe_strs: Union[List[str], None], both: Union[List[str], int, None]) -> int:
+    if both not matches [_, *_] or int():
+        return 0
+    strs_len = len(maybe_strs) if maybe_strs matches [_, *_] else 0
+    return strs_len + (both if both matches int() else len(both))
+def nested_not_strings(tokens: Tokens, box: Box[List[str]], either: Box[Union[str, List[str]]], anything: Any):
+    match tokens:
+        case Tokens([c] + _): print(c)
+    match box:
+        case Box([c] + _): print(c)
+    match either:
+        case Box([c] + _): print(c)
+    match anything:
+        case Box([c] + _): print(c)
+        case [[c], _]: print(c)
+'''
+
 pyright_sections_snip = '''
 from typing import Awaitable, Dict, List, NamedTuple, Tuple
 class P(NamedTuple):
@@ -7448,6 +7551,33 @@ print('{"generalDiagnostics": ["no threads"]}')
                     assert "_coconut" not in output, (type_checking_args, output)
             finally:
                 shutil.rmtree(messages_dir)
+
+        def test_string_patterns_type_check(self):
+            string_patterns_dir = tempfile.mkdtemp()
+            try:
+                string_patterns_coco = os.path.join(string_patterns_dir, "string_patterns_test.coco")
+                with open(string_patterns_coco, "w") as string_patterns_file:
+                    string_patterns_file.write(string_patterns_snip)
+                expected_errors = set(i + 1 for i, line in enumerate(string_patterns_snip.splitlines()) if "# ERR" in line)
+                nested_errors = set(i + 1 for i, line in enumerate(string_patterns_snip.splitlines()) if "# ERR (nested)" in line)
+                for type_checking_args in (
+                    ["--pyright"],
+                    # (MyPy's cache can report stale errors for files of the same name in other directories)
+                    ["--mypy", "--cache-dir", os.path.join(string_patterns_dir, ".mypy_cache")],
+                ):
+                    # (patterns inside of others are only checked if there are Python match statements to check them with)
+                    for target, target_errors in (("3.12", expected_errors), ("3.9", expected_errors - nested_errors)):
+                        stdout, stderr, retcode = call_output(
+                            ["coconut", string_patterns_coco, "--force", "--no-cache", "--target", target] + type_checking_args,
+                            color=False,
+                        )
+                        output = "".join(stdout + stderr)
+                        error_lines = set(int(ln) for ln in re.findall(r"string_patterns_test\.coco:([0-9]+): error: sequence\s+pattern\s+for", output))
+                        assert error_lines == target_errors, (type_checking_args, target, error_lines, target_errors, output)
+                        all_error_lines = set(int(ln) for ln in re.findall(r"string_patterns_test\.coco:([0-9]+): error:", output))
+                        assert all_error_lines == target_errors, (type_checking_args, target, all_error_lines, target_errors, output)
+            finally:
+                shutil.rmtree(string_patterns_dir)
 
         def test_pyright_node_options(self):
             pyright_dir = tempfile.mkdtemp()
