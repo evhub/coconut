@@ -231,6 +231,11 @@ def could_match_none(match):
     return ("const" in match or "is" in match) and match[0] == "None"
 
 
+def could_only_match_none(match):
+    """Whether the given match is just None."""
+    return could_only_match_none(match[0]) if "paren" in match else ("const" in match or "is" in match) and match[0] == "None"
+
+
 def get_all_match_names(match):
     """Get all the names that the given match might bind."""
     names = []
@@ -243,7 +248,8 @@ def get_all_match_names(match):
     for toks in match:
         if not isinstance(toks, str):
             names.extend(get_all_match_names(toks))
-    return [name for name in names if name != wildcard]
+    # (a dictionary pattern's rest is "{}" for **{}, which doesn't bind anything)
+    return [name for name in names if name not in (wildcard, "{}")]
 
 
 def consts_in(item):
@@ -3245,8 +3251,11 @@ if not TYPE_CHECKING and {assign_to} is _coconut_sentinel:
     def warn_never_matching_data(self, cls_name, pos_matches, name_matches, star_match, dubstar_match):
         """Warn about a data pattern that leaves out required fields of its data type, which never matches,
         since the fields that a data pattern leaves out have to have their defaults."""
+        if star_match is not None or dubstar_match is not None:
+            return
         required_fields = self.comp.get_data_type_required_fields(cls_name)
-        if not required_fields or star_match is not None or dubstar_match is not None:
+        if not required_fields:
+            self.warn_only_matches_defaults(cls_name, required_fields, pos_matches, name_matches)
             return
         if not pos_matches and not name_matches:
             loc, endpoint = self.data_pattern_span(cls_name, name_matches)
@@ -3274,6 +3283,34 @@ if not TYPE_CHECKING and {assign_to} is _coconut_sentinel:
                 noqa_able=True,
                 endpoint=endpoint,
             )
+
+    def warn_only_matches_defaults(self, cls_name, required_fields, pos_matches, name_matches):
+        """Warn about a data pattern that looks like it only checks the type, or that an Expected has a result, but only matches
+        if the fields that it leaves out have their defaults."""
+        if pos_matches:
+            return
+        if required_fields is not None:
+            fields = self.comp.get_data_type_fields(cls_name)
+            # (an empty pattern is the clearest one for a data type that can be empty)
+            if name_matches or not fields or any(field.startswith("*") for field in fields):
+                return
+            message = (
+                "data pattern " + repr(cls_name + "()") + " only matches if all of the fields of " + repr(cls_name) + " have their defaults"
+                " (data patterns match the data type's fields; use " + repr("class " + cls_name + "()") + " or " + repr(cls_name + "(*_)")
+                + " to only check the type, or " + repr("==" + cls_name + "()") + " to check for the defaults)"
+            )
+        elif cls_name == "Expected" and not self.comp.is_shadowed_builtin(cls_name):
+            if name_matches and (list(name_matches) != ["error"] or not could_only_match_none(name_matches["error"][0])):
+                return
+            message = (
+                "data pattern " + repr("Expected(error=None)" if name_matches else "Expected()") + " only matches a result of None"
+                " (data patterns match all of the data type's fields; use 'Expected(_)' or 'Expected(result)' to match any result,"
+                " or 'Expected(None)' for just None)"
+            )
+        else:
+            return
+        loc, endpoint = self.data_pattern_span(cls_name, name_matches)
+        self.comp.strict_err_or_warn(message, self.original, loc, noqa_able=True, endpoint=endpoint)
 
     def data_pattern_span(self, cls_name, name_matches):
         """Get (loc, endpoint) for the first data pattern of cls_name from self.loc on with exactly the given keyword arguments

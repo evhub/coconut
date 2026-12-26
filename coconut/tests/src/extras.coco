@@ -3269,7 +3269,16 @@ line 6''')
     assert_raises(=> parse_with_state("data Const(name)\nmatch Const() in Const('a'):\n    pass"), CoconutStyleError, err_has="never matches")
     assert parse_with_state("data Const(name)\nmatch class Const() in Const('a'):\n    pass")
     assert parse_with_state("data Const(name)\nmatch Const(*_) in Const('a'):\n    pass")
-    assert parse_with_state("data Const(name='a')\nmatch Const() in Const():\n    pass")
+    # (and a pattern that looks like it checks the type, or for any result, only matches the defaults if all of the fields have them)
+    for only_defaults in ("Const()", "[Const()]", "Expected()", "Expected(error=None)", "Expected(error=(None))"):
+        only_defaults_code = "data Const(name='a')\nmatch " + only_defaults + " in x:{noqa}\n    pass"
+        assert_raises(=> parse_with_state(only_defaults_code.format(noqa="")), CoconutStyleError, err_has="only matches")
+        assert parse_with_state(only_defaults_code.format(noqa="  # NOQA")), only_defaults
+    for not_only_defaults in (
+        "class Const()", "Const(*_)", "Const(**_)", "Const(name='a')", "==Const()", "Unit()", "Vec()", "Opt()",
+        "Expected(None)", "Expected(_)", "Expected(error=err)", "Expected(error=None, **_)", "Expected(1, error=None)",
+    ):
+        assert parse_with_state("data Const(name='a')\ndata Unit()\ndata Vec(*xs)\ndata Opt(a=1, *xs)\nmatch " + not_only_defaults + " in x:\n    pass"), not_only_defaults
     # (the same goes for data patterns that leave out some of the required fields)
     assert_raises(=> parse_with_state("data Pair(a, b)\nmatch Pair(a=x) in Pair(1, 2):\n    pass"), CoconutStyleError, err_has=["never matches, since it leaves out the required field 'b' of 'Pair'", "to match any value of it, use 'class Pair(...)', or add 'b=_' or '**_'", "\n        ^~~~~~~~~/"])
     # (including with a comment in brackets that the pattern is in a lambda in, or after a call of one)
@@ -5420,12 +5429,10 @@ found undefined name 'न\u094dx' (use explicit '\\न\u094dx' syntax to bypass)
     tre_no_args_out = parse("def f():\n    return f(1)\n", "block")
     assert "_coconut_mock_0(1)" in tre_no_args_out and "= _coconut_mock_0" not in tre_no_args_out and "def _coconut_mock_0():" in tre_no_args_out, tre_no_args_out
     assert "_coconut_mock" not in parse("def f():\n    return f()\n", "block")
-    # (type checkers only see the ordinary call when that's what binds the arguments, or there are many of them, which Pyright can
-    #  take forever to work out the types of in a loop)
-    for tre_args, is_shown in (("a, b, c", True), ("a, b, c, d", False), ("a, b=1", False)):
+    # (type checkers only see the ordinary call, since Pyright can take forever to work out the types of variables in a loop)
+    for tre_args in ("a", "a, b, c, d", "a, b=1"):
         tre_loop_out = parse("def f(" + tre_args + "):\n    return f(" + tre_args.replace("=1", "=b") + ")\n", "block")
-        assert ("    if _coconut_tre_check_0:\n" in tre_loop_out) is is_shown, tre_loop_out
-        assert ("    if not TYPE_CHECKING and _coconut_tre_check_0:\n" in tre_loop_out) is not is_shown, tre_loop_out
+        assert "    if not TYPE_CHECKING and _coconut_tre_check_0:\n" in tre_loop_out, tre_loop_out
     # piping into a partial with one ? is just a call, unless that would evaluate anything in a different order
     for placeholder_pipe, placeholder_call in (
         ("x |> f$(?, y)", "(f)(x, y)"),
@@ -12243,7 +12250,7 @@ def f(x):  #1
             _coconut_tre_check_0 = f is _coconut_recursive_func_0  #4
         except _coconut.NameError:  #4
             _coconut_tre_check_0 = False  #4
-        if _coconut_tre_check_0:  #4
+        if not TYPE_CHECKING and _coconut_tre_check_0:  #4
             (x,) = (  #4
                     x.parent,)  #5
             continue  #4

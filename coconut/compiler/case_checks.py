@@ -652,7 +652,7 @@ def is_not_text_type(type_text, data_type_fields):
 
 def dict_rest_names(tokens):
     """Get the names that '**name' in any dictionary pattern in the given pattern binds."""
-    names = [tokens[1]] if "dict" in tokens and len(tokens) > 1 else []
+    names = [tokens[1]] if "dict" in tokens and len(tokens) > 1 and tokens[1] != "{}" else []
     for toks in tokens:
         if not isinstance(toks, str):
             names += dict_rest_names(toks)

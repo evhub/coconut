@@ -1006,7 +1006,7 @@ def int_named_total_complete(x: int | str) -> int = match x:
 
 # (the result of an Expected is None if and only if it has an error, unless its type allows that)
 def expected_missing_result(x: Expected[int, ValueError]) -> int = match x:  # ERR
-    case Expected(error=None) = 1
+    case Expected(None) = 1
     case Expected(error=err) = len(err.args)
     case _ = assert_never(x)
 

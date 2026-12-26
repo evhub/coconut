@@ -2596,6 +2596,36 @@ class CaseMethods[T]:
         case(True) = False
         case(x) = not x
 
+case def only_key:
+    type(value: object) -> int
+    case({"a": int(x), **{}}) = x
+    case({**{}}) = 0
+    case(_) = -1
+
+
+data Deliveries(count: int, names: (str; ...), errors: (str; ...))
+
+
+# (Pyright took forever to check a loop like the one that this gets compiled to, and said that these attributes were an object's)
+def deliver(event: str, pending: str[], so_far: Deliveries) -> Deliveries:
+    match pending:
+        case [handler, *rest]:
+            outcome = safe_call(int, handler + event)
+            next_so_far = so_far |> (.count += 1) if handler else so_far
+            match outcome:
+                case Expected(0):
+                    return next_so_far |> (.names += (handler,))
+                case Expected(1):
+                    return deliver(event, rest, next_so_far)
+                case Expected(result):
+                    delivered = next_so_far |> (.names += (str(result),))
+                    return deliver(event, rest, delivered)
+                case Expected(error=err):
+                    failed = next_so_far |> (.errors += (type(err).__name__,))
+                    return deliver(event, rest, failed)
+    return so_far
+
+
 def case_def_typing_test() -> bool:
     """The cases of case defs with type(...) signatures."""
     if TYPE_CHECKING:
@@ -2622,6 +2652,8 @@ def case_def_typing_test() -> bool:
     assert CaseMethods(1).get(None) == 1 == CaseMethods(2).get(1)
     assert [box.item for box in CaseMethods.make("a", 2)] == ["a", "a"]
     assert CaseMethods.flip(False) and not CaseMethods.flip(True)
+    assert [only_key(value) for value in ({"a": 1}, {"a": 1, "b": 2}, {}, 1)] == [1, -1, 0, -1]
+    assert deliver("1", ["", "2", "x"], Deliveries(0, (), ())) == Deliveries(2, ("21",), ("ValueError",))
     return True
 
 

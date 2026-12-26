@@ -5863,20 +5863,18 @@ class Compiler(Grammar, CompilerSettings):
             tco_recurse = "return _coconut_tail_call_of(" + func_ref + ")(" + args + ")"
 
         num_func_args = len(func_args.split(",")) if func_args else 0
-        # (Pyright can take forever to work out the types of many variables that depend on each other in a loop, so type checkers
-        #  only see the ordinary call after the else then; hiding a loop with few arguments would make it slower for nothing)
-        hide_loop = num_func_args > 3
         if func_args == rebind_args:
             tre_recurse = "continue"
         # the arguments can only be rebound directly if they're exactly the function's positional arguments; anything else
         #  (defaults, keyword or starred arguments, or the wrong number of arguments, which has to raise a TypeError) goes
         #  through the mock, which binds the arguments the way the function does
         elif always_mock or not is_plain_positional_args(rebind_args, num_func_args):
-            hide_loop = True
             tre_recurse = (tuple_str_of_str(func_args) + " = " if func_args else "") + mock_var + "(" + rebind_args + ")" + "\ncontinue"
         else:
             tre_recurse = tuple_str_of_str(func_args) + " = " + tuple_str_of_str(rebind_args) + "\ncontinue"
 
+        # (type checkers only see the ordinary call after the else, since Pyright can take forever to work out the types of variables
+        #  that depend on each other in a loop, or lose track of them)
         tre_check_var = self.get_temp_var("tre_check", loc)
         return pre_check + handle_indentation(
             """
@@ -5884,14 +5882,13 @@ try:
     {tre_check_var} = {tre_check}
 except {check_errs}:
     {tre_check_var} = False
-if {hide_loop}{tre_check_var}:
+if not TYPE_CHECKING and {tre_check_var}:
     {tre_recurse}
 else:
     {tco_recurse}
             """,
             add_newline=True,
         ).format(
-            hide_loop="not TYPE_CHECKING and " if hide_loop else "",
             tre_check_var=tre_check_var,
             tre_check=tre_check,
             check_errs=check_errs,
@@ -10967,6 +10964,17 @@ if not TYPE_CHECKING:
         optional_fields.add(getattr(cls, "_coconut_data_star_field", None))
         # (on Python 2, the names of the fields are byte strings)
         return tuple(str(field) for field in cls._fields if field not in optional_fields)
+
+    def get_data_type_fields(self, name):
+        """Get the names of the fields of the data type with the given name (with a * before a starred one), or None if they aren't
+        known or it isn't known to be a data type."""
+        if name in self.data_type_fields:
+            return self.data_type_fields[name]
+        cls = self.get_interpreter_value(name)
+        if not isinstance(cls, type) or is_data_var not in vars(cls):
+            return None
+        star_field = getattr(cls, "_coconut_data_star_field", None)
+        return tuple(("*" if field == star_field else "") + str(field) for field in cls._fields)
 
     def union_class_variant_handle(self, original, loc, tokens):
         """Process the class variants of unions, in their own parsing context, for the handler
