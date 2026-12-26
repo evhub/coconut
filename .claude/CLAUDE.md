@@ -38,8 +38,8 @@ Don't propose these again:
 - `--no-write` taking extra positional sources (use `--and`).
 - Generating data-type methods based on which ones the user defined.
 - New syntax for chained destructuring like `x = [a] + rest = xs` (an `and` pattern already does it).
-- Making `->` lambdas or top-level `case` blocks `--strict` errors.
-- A lambda with several cases (use `addpattern((def (0) -> 1), (def (n) -> n * 2))`).
+- Making top-level `case` blocks `--strict` errors.
+- A lambda with several cases (use `addpattern((def (0) => 1), (def (n) => n * 2))`).
 - Repeated `_` parameters in ordinary functions and lambdas, as in `(_, x, _) => x` (it conflicts with Python's lambdas, and `_` can be a real parameter; pattern-matching functions already allow it).
 - Name elision in dictionary displays and patterns, as in `{name=}` (use `dict(name=)`).
 - A way to register `fmap` implementations for types you don't own ("too magical"; add support for standard types that lack it instead).

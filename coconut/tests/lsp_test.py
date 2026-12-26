@@ -1293,7 +1293,7 @@ print([‹elem› + ‹inner:comp.inner› for «elem» in range(3) if ‹elem�
 print([«got» := 3, ‹got›], {‹kk›: ‹vv› for «kk», «vv» in {}.items()})
 
 # lambdas
-print((«l1», «l2»=1) => ‹l1› + ‹l2›, («l3») -> ‹l3›, «l4» => «l5» => ‹l4› + ‹l5›, lambda «l6»: ‹l6›)
+print((«l1», «l2»=1) => ‹l1› + ‹l2›, («l3») => ‹l3›, «l4» => «l5» => ‹l4› + ‹l5›, lambda «l6»: ‹l6›)
 print(def ([«d1», «d2»]) => ‹d1› + ‹d2›)
 print(match def («d3», ==‹d3›) => «d4» = ‹d3›; ‹d4›)
 «composed» = ‹area› ..> (. + ‹first›) ..> («l7» => ‹l7›)
@@ -4453,7 +4453,7 @@ def test_incremental_skipped_failures(incremental_compiles, monkeypatch):
         + "            return acc\n"
         + "        acc.append(n)\n"
         + "        return count_down(n - 1)\n\n"
-        + "def firsts() = [(def -> fst)() for TestPair(fst, snd) in test_pairs]\n\n"
+        + "def firsts() = [(def => fst)() for TestPair(fst, snd) in test_pairs]\n\n"
         + "nested = list((def => (def => x)())() for x in range(2))\n"
         # (a type expression in a lambda, which is parsed more than once, takes the lambda's variables that it uses as arguments)
         + "type_of = (self, typ) => (type typ, [type (typ, str) -> int for _ in range(2)])\n"

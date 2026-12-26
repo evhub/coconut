@@ -90,9 +90,9 @@ def lazy_type_alias_test() -> bool:
     assert pair_of_ints.__origin__ is Pair and pair_of_ints.__args__ == (int,)
     (B,) = any_of(Bounded).__type_params__
     assert B.__bound__ in (int, typing.ForwardRef("int"))
-    assert_raises(-> rec_list[int], TypeError)
+    assert_raises(=> rec_list[int], TypeError)
     if sys.version_info < (3, 11) and "typing_extensions" in hidden_modules:
-        assert_needs_package(-> any_of(IntsTuple).__value__, "typing_extensions", "typing.Unpack needs")
+        assert_needs_package(=> any_of(IntsTuple).__value__, "typing_extensions", "typing.Unpack needs")
     else:
         ints_tuple_args = any_of(IntsTuple).__value__.__args__
         assert ints_tuple_args[0] is int and len(ints_tuple_args) == 2, ints_tuple_args

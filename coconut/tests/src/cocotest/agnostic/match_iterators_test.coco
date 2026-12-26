@@ -176,7 +176,7 @@ addpattern def added_pair(xs, ys) = ("neither", xs, ys)
 
 starts_then_heads: Any = addpattern(starts, heads)
 searches_then_searched: Any = addpattern(searches, searched, heads)
-added_then_starts: Any = addpattern((def ([] :: _ if False) -> "never"), (def ([1, 1] :: rest) -> ("ones", rest)), starts)
+added_then_starts: Any = addpattern((def ([] :: _ if False) => "never"), (def ([1, 1] :: rest) => ("ones", rest)), starts)
 
 match yield def added_gen([0] :: rest):
     yield from rest
@@ -218,11 +218,11 @@ def test_same_as_lists():
                 assert freeze(func(gen(xs), gen(ys))) == expected == freeze(func(xs, gen(ys))), (func.__name__, xs, ys)
             assert freeze(untyped(added_pair)(ys=gen(ys), xs=gen(xs))) == freeze(added_pair(xs, ys))
             for func, arg in (
-                (nested, (make) -> [make(xs), make(ys)]),
-                (in_dict, (make) -> {"xs": make(xs), "ys": make(ys)}),
-                (in_dict, (make) -> {"xs": make(xs)}),
-                (in_data, (make) -> Holder(make(xs))),
-                (in_data, (make) -> Holder(make(xs), name="other")),
+                (nested, (make) => [make(xs), make(ys)]),
+                (in_dict, (make) => {"xs": make(xs), "ys": make(ys)}),
+                (in_dict, (make) => {"xs": make(xs)}),
+                (in_data, (make) => Holder(make(xs))),
+                (in_data, (make) => Holder(make(xs), name="other")),
             ):
                 assert result_of(func, arg(gen)) == result_of(func, arg(gen ..> reiterable)), (func.__name__, xs, ys)
 
@@ -237,7 +237,7 @@ def test_other_matches():
         assert list(rest) == [1, 2]
     else:
         assert False
-    assert ((def (([0] :: _) or (| _, 6 |)) -> "yes") <| gen([5, 6])) == "yes"
+    assert ((def (([0] :: _) or (| _, 6 |)) => "yes") <| gen([5, 6])) == "yes"
     :match ([x] :: _) and (| *xs |) = gen([1, 2])
     assert (x, xs) == (1, [1, 2])
     data Checked(([_] :: rest) and (| *items |))
@@ -251,8 +251,8 @@ def test_errors():
         raise ValueError("ran out")
     # (what the first case raises is what a list would make it raise, and the second one never gets to anything)
     assert heads(iter([0])) |> freeze == ["zero first", [], [0]]
-    assert_raises(-> total(fails([]), 0), ValueError)
-    assert_raises(-> total(gen([1, None]), 0), TypeError)
+    assert_raises(=> total(fails([]), 0), ValueError)
+    assert_raises(=> total(gen([1, None]), 0), TypeError)
 
 
 # matching never takes any more items than the patterns need

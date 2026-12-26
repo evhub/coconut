@@ -660,7 +660,7 @@ The style issues which will cause `--strict` to throw an error are:
 - use of `:` instead of `<:` to specify upper bounds in [Coconut's type parameter syntax](#type-parameter-syntax)
 - use of the forms of `typing` that [Coconut's type syntax](#enhanced-type-annotation) replaces (`Callable`, `Optional`, `Union`, fixed-length `Tuple`, `Sequence`, and `Iterable`) in type annotations, `type` statements, and [type expressions](#type-expressions), as in `Optional[int]` rather than `int?` (the error says what to write instead)
 - calls of the built-in `type` that look like [type expressions](#type-expressions), such as `type (+)` or `type (int)[]` (use `:type (+)` for the type, or `type(+)`, without the space, for the call)
-- lambdas that look like function types and [implicit partials](#implicit-partial-application) that look like sequence types in the subscripts of base classes, as in `class T(Box[int -> str])` or `class T(Box[int[]])`, and implicit partials that index built-in types, or types that the same file defines, anywhere else outside of a type annotation, as in `Ints = int[]` or `cast(Item[], xs)` (use a [type expression](#type-expressions), as in `class T(Box[type int -> str])` or `cast(type Item[], xs)`)
+- lambdas that look like function types outside of a type annotation, as in `cast(int -> str, f)` or `class T(Box[int -> str])`, [implicit partials](#implicit-partial-application) that look like sequence types in the subscripts of base classes, as in `class T(Box[int[]])`, and implicit partials that index built-in types, or types that the same file defines, anywhere else outside of a type annotation, as in `Ints = int[]` or `cast(Item[], xs)` (use a [type expression](#type-expressions), as in `class T(Box[type int -> str])` or `cast(type Item[], xs)`)
 - ambiguous [operator implicit partials](#implicit-partial-application) whose operand binds less tightly than their operator, as in `(.%2==0)` (which means `x => x % (2==0)`; these will be a syntax error in Coconut v4)
 - unreachable code after a `return`, `raise`, `break`, or `continue` statement in the same block (other than a bare `yield`, or a `yield` of an empty value like `None` or `b""`, the standard way to make a function that returns or raises a generator)
 - `return`, `break`, or `continue` statements that exit a `finally` block, which silently swallow any exception being raised (Python 3.14 warns about these, per [PEP 765](https://peps.python.org/pep-0765/); Coconut warns about them on every target)
@@ -672,6 +672,7 @@ The style issues which will cause `--strict` to throw an error are:
 - `case`s that can never match because an earlier unguarded `case` has an irrefutable pattern such as `_` or a bare variable (Python makes these a syntax error in its `match` statement) or a pattern that matches everything that theirs do (e.g. `case {}` before `case {"a": a}`, since `{}` matches any mapping, or `case int()` before `case bool()`)
 - `case`s of a [`case def`](#case-functions) that take a different number of arguments (or different keyword arguments) than any call that its `type(...)` signatures allow, as in `case(0)` under `type(x: int, y: int) -> int`
 - unparenthesized [`??`](#none-coalescing) expressions next to an operator that binds less tightly than `??` does now but more tightly than it will in Coconut v4 (comparisons, pipes, `not`, `and`, and `or`; see [PEP 824](https://peps.python.org/pep-0824/)), which `coconut --format` adds the parentheses to
+- use of `->` rather than `=>` for [lambdas](#lambdas) and [statement lambdas](#statement-lambdas), which is deprecated (`->` is for types and [view patterns](#match)) and which `coconut --format` rewrites
 - [`case data`](#case-data-deprecated), which will be removed in Coconut v4 (use [`union`](#union) instead, which `coconut --format` rewrites it to)
 - a `:` after a case's pattern in a [`match` expression](#match-expressions) (`case <pattern>: <result>`) and an `else` inside one, [which will be removed in Coconut v4](#old-match-expression-syntax-deprecated) (use `case <pattern> = <result>` and a final `case _ = <result>` instead, which `coconut --format` rewrites them to)
 - binding a [`final`](#final) variable in a loop, as in `for final i in items` or a `final y = ...` in the body of a `for` or `while` loop, which rebinds it on every iteration ([which will be an error in Coconut v4](#loops); bind it outside of the loop, or use a comprehension, recursion, or a built-in like `map`, `reduce`, `scan`, `iterate`, or `unfold` instead of the loop)
@@ -1194,7 +1195,7 @@ The formatter also replaces deprecated syntax that has a direct replacement: `f{
 
 Likewise, where Coconut gives a warning (or an [error with `--strict`](#strict-mode)) about code that there's a clearer way to write, and it can't be about a mistake that rewriting the code would hide, the formatter rewrites the code:
 - a [`??`](#none-coalescing) expression next to an operator that will group it differently in Coconut v4 gets parentheses that keep what it means now, as in `(d ?? 1) == 1` for `d ?? 1 == 1`;
-- Python-style lambdas become [Coconut ones](#lambdas), as in `x => x + 1` for `lambda x: x + 1`;
+- Python-style lambdas and ones with the deprecated `->` become [`=>` lambdas](#lambdas), as in `x => x + 1` for `lambda x: x + 1` or `x -> x + 1`;
 - backslash continuations become [parentheses](#enhanced-parenthetical-continuation) around the value they continue, with the same line breaks (or no line break, for a backslash right before a value that fits on the line, as in `x = \`), except in statements that can't have parentheses there;
 - `from __future__` imports are removed (except for `annotations`, which keeps [annotations](#enhanced-type-annotation) as strings, and ones with comments that could be about them), as are the `(object)` of a class that only inherits from `object`, the `u` of strings like `u"abc"`, and semicolons at the ends of lines (except at the very end of the code, where a semicolon hides the value of a notebook's cell);
 - dotted names in patterns get the `==` that shows that they aren't bound, as in `case ==a.b:` for `case a.b:`;
@@ -1418,7 +1419,7 @@ Additionally, Coconut also supports an implicit usage of the `=>` operator of th
 
 _Note: If normal lambda syntax is insufficient, Coconut also supports an extended lambda syntax in the form of [statement lambdas](#statement-lambdas). Statement lambdas support full statements rather than just expressions and allow for the use of [pattern-matching function definition](#pattern-matching-functions)._
 
-_Deprecated: `->` can be used as an alternative to `=>`, though `->`-based lambdas are disabled inside type annotations to avoid conflicting with Coconut's [enhanced type annotation syntax](#enhanced-type-annotation)._
+_Deprecated: `->` can be used as an alternative to `=>`, though `->`-based lambdas are disabled inside type annotations to avoid conflicting with Coconut's [enhanced type annotation syntax](#enhanced-type-annotation). Coconut warns about each one (an error with [`--strict`](#strict-mode)), and [`coconut --format`](#formatting) turns them into `=>` lambdas, except for ones like `(x) -> Foo => x`, which is a lambda that returns the lambda `Foo => x`, though it was most likely meant to have a return type, which only a [statement lambda](#type-annotations) can have (as in `def (x) -> Foo => x`)._
 
 ##### Rationale
 
@@ -3386,7 +3387,7 @@ Statement lambdas also support implicit lambda syntax such that `def => _` is eq
 
 Type checkers also see the equivalent lambda, when there is one, for a statement lambda directly in a class body, which would otherwise be a method to them (making its first parameter `self`), whereas, at runtime, a statement lambda in a class body behaves just like a lambda in a class body would: `f = def (x) => x * 2` in a class `C` can be called as `C.f(2)`.
 
-_Deprecated: Statement lambdas also support `->` instead of `=>`. Note that when using `->`, any lambdas in the body of the statement lambda must also use `->` rather than `=>`._
+_Deprecated: Statement lambdas also support `->` instead of `=>`, with the same warning as for [other lambdas](#lambdas). Note that when using `->`, any lambdas in the body of the statement lambda must also use `->` rather than `=>`._
 
 ##### Example
 

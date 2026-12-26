@@ -112,6 +112,7 @@ from coconut.constants import (
     funcwrapper,
     non_syntactic_newline,
     max_shown_pattern_len,
+    max_shown_lambda_params_len,
     lazy_get_func,
     anon_namedtuple_typevar_prefix,
     reserved_vars,
@@ -281,6 +282,7 @@ from coconut.compiler.parse_errors import (
     match_after_for_message,
     matches_section_re,
     lambda_blocks,
+    opening_bracket,
     unclosed_bracket,
     closing_bracket,
     top_level_text,
@@ -433,6 +435,7 @@ from coconut.compiler.util import (
     current_pattern_start,
     same_line,
     is_same_bracket_level,
+    nested_brackets_pattern,
     get_comp_async_kind,
     async_or_await_regex,
     assignment_expr_target_regex,
@@ -1957,6 +1960,7 @@ class Compiler(Grammar, CompilerSettings):
         cls.global_stmt <<= attach(cls.global_stmt_ref, cls.method("global_check"))
         cls.nonlocal_stmt <<= attach(cls.nonlocal_stmt_ref, cls.method("nonlocal_check"))
         cls.keyword_lambdef <<= attach(cls.keyword_lambdef_ref, cls.method("lambdef_check"))
+        cls.lambda_dash_arrow <<= attach(cls.lambda_dash_arrow_ref, cls.method("lambda_dash_arrow_check"))
         cls.endline_semicolon <<= attach(cls.endline_semicolon_ref, cls.method("endline_semicolon_check"))
         cls.async_stmt <<= attach(cls.async_stmt_ref, cls.method("async_stmt_check"))
         cls.async_comp_for <<= attach(cls.async_comp_for_ref, cls.method("async_comp_check"))
@@ -12729,14 +12733,7 @@ if not TYPE_CHECKING:
     # what can come before a type in the subscript of a base class (in the source, starting from the base classes, which end before
     #  any ':' or '='), other than a type expression, which it could be part of
     before_type_arg = r"(?:(?!\btype\b)[^()\n:=])*"
-    # a function type from and to built-in types in the subscript of a base class
-    callable_type_arg_regex = lazy_compile_regex(
-        r"\s*\(?{before}\[(?:{before},)?\s*(?P<type>(?:\((?:\s*(?:{type})\s*(?:,|(?=\))))*\s*\)|(?:{type})\b)\s*(?:->|\u2192)\s*(?:{type})\b)".format(
-            before=before_type_arg,
-            type="|".join(("None", "object") + self_match_types),
-        ),
-    )
-    # a sequence type (possibly in a union) in the subscript of a base class, as for callable_type_arg_regex
+    # a sequence type (possibly in a union) in the subscript of a base class
     sequence_type_arg_regex = lazy_compile_regex(
         r"\s*\(?{before}\[(?:{before},)?\s*(?P<type>(?:{type}\s*\|\s*)*(?P<seq>{name}(?:\[\])+)(?:\s*\|\s*{type})*)\s*[\],]".format(
             before=before_type_arg,
@@ -12787,17 +12784,6 @@ if not TYPE_CHECKING:
                     loc,
                     r"(?:\btype|:type)\b",
                 )
-        callable_type_match = self.callable_type_arg_regex.match(original, loc)
-        if callable_type_match:
-            callable_type = callable_type_match.group("type")
-            self.strict_err_or_warn(
-                "'{callable_type}' is a lambda rather than a type here, since the subscripts of base classes are ordinary expressions (use a type expression, 'type {callable_type}', for the type of a function)".format(callable_type=callable_type),
-                original,
-                callable_type_match.start("type"),
-                endpoint=callable_type_match.end("type"),
-                noqa_able=True,
-                suggestion=(callable_type, "type " + callable_type),
-            )
         sequence_type_match = self.sequence_type_arg_regex.match(original, loc)
         if sequence_type_match:
             full_type = sequence_type_match.group("type")
@@ -22918,6 +22904,118 @@ else:
             suggestion=None if endpoint is None else self.arrow_lambda_suggestion,
             keeps_meaning=True,
         )
+
+    def lambda_dash_arrow_check(self, original, loc, tokens):
+        """Check for the deprecated -> in a lambda, but only once the parse that it's in is final (see WarningsNode), since what's
+        parsed as one in another parse can turn out to be a view pattern, as in 'match f -> y = x'."""
+        if self.raises_style_errs or not USE_COMPUTATION_GRAPH:
+            err = self.warn_lambda_dash_arrow(original, loc)
+            return [] if err is None else err
+        return WarningsNode([], (ComputationNode(self.method("warn_lambda_dash_arrow"), original, loc, ParseResults([]), trim_arity=False),))
+
+    def warn_lambda_dash_arrow(self, original, loc, tokens=()):
+        """Warn (or get an error to return, if it's one with --strict) about the lambda with the deprecated -> at loc."""
+        loc = move_loc_to_non_whitespace(original, loc)
+        arrow = "->" if original.startswith("->", loc) else "\u2192"
+        arrow_end = loc + len(arrow)
+        params, params_start = self.lambda_params_before(original, loc)
+        new_arrow = "=>" if arrow == "->" else "\u21d2"
+        # (after another operator, as in 'f(key=-> _)', it needs a space, since '==>' would be something else)
+        needs_space = arrow == "->" and re.search(r"[^\w\s()\[\]{},;]\Z", original[:loc]) is not None
+        if needs_space:
+            new_arrow = " " + new_arrow
+        kwargs = {"endpoint": arrow_end, "suggestion": (arrow, new_arrow), "keeps_meaning": True}
+
+        return_type_match = None
+        if not (params + " ").startswith("def "):
+            # what looks like the type of a function
+            callable_type_match = self.callable_type_regex.match(original, params_start)
+            if callable_type_match and callable_type_match.end("arrow") == arrow_end:
+                in_base_class = self.base_class_subscript_regex.match(original[original.rfind("\n", 0, loc) + 1:params_start])
+                if params != "()" or in_base_class:
+                    callable_type = self.reformat(on_one_line(callable_type_match.group("type")), ignore_errors=True)
+                    kwargs.update(
+                        endpoint=callable_type_match.end("type"),
+                        suggestion=(callable_type_match.group("type"), "type " + callable_type),
+                        keeps_meaning=False,
+                    )
+                    return self.strict_err_or_warn(
+                        "'{callable_type}' is a lambda rather than a type here, since {reason} (use a type expression, 'type {callable_type}', for the type of a function{or_lambda})".format(
+                            callable_type=callable_type,
+                            reason="the subscripts of base classes are ordinary expressions" if in_base_class else "it isn't in a type annotation",
+                            or_lambda="" if in_base_class else ", or '=>' rather than the deprecated '->' for a lambda",
+                        ),
+                        original,
+                        params_start,
+                        noqa_able=True,
+                        raise_err_func=self.deferred_error,
+                        **kwargs
+                    )
+            # what looks like a return type, as in '(x) -> int => x'
+            return_type_match = self.lambda_return_type_regex.match(original, arrow_end)
+
+        if return_type_match:
+            return_type = self.shown_lambda_params(return_type_match.group("params"))
+            message = (
+                "'->' for lambdas is deprecated, and '{params}-> {return_type} => ...' is a lambda that returns the lambda '{return_type} => ...', rather than one whose return type is '{return_type}'"
+                + " (use '{params}=> {return_type} => ...' for that, or a statement lambda, 'def {params}-> {return_type} => ...', to give a return type)"
+            ).format(params=params + " " if params else "", return_type=return_type)
+            kwargs["keeps_meaning"] = False
+        else:
+            shown_params = params + " " if params else ""
+            message = (
+                "'->' for lambdas is deprecated (use '" + shown_params + "=> ...'"
+                + (", with a space before it," if needs_space else "")
+                + " instead of '" + shown_params + "-> ...'"
+            )
+            # (it doesn't change what's in strings)
+            if not isinstance(original, InnerText):
+                message += ", which 'coconut --format' does for you"
+            message += ")"
+        return self.strict_err_or_warn(message, original, loc, noqa_able=True, raise_err_func=self.deferred_error, **kwargs)
+
+    # a type that could be the parameter of a lambda: a built-in one, or a name like SomeClass
+    type_like_name = r"(?:None|object|" + "|".join(self_match_types) + r"|[A-Z]\w*[a-z]\w*)\b"
+    # a lambda that looks like the type of a function, as in 'int -> str' or '(int, SomeClass) -> bool'
+    callable_type_regex = lazy_compile_regex(
+        r"(?P<type>(?:\((?:\s*{type}\s*(?:,|(?=\))))*\s*\)|{type})\s*(?P<arrow>->|\u2192)\s*{type})(?!\s*(?:[.(]|=>|\u21d2))".format(type=type_like_name),
+        re.U,
+    )
+    # what comes before an item of the subscript of a base class
+    base_class_subscript_regex = lazy_compile_regex(r"\W*(?:\w+[ \t]+)*(?:class|data|union)[ \t][^:=]*\[[^()\[\]:=]*\Z", re.U)
+    # what comes after the arrow of a lambda whose whole body is another lambda with =>
+    lambda_return_type_regex = lazy_compile_regex(r"\s*(?P<params>\\?[^\W\d]\w*|" + nested_brackets_pattern("(", ")") + r")\s*(?:=>|\u21d2)", re.U)
+
+    # the parameter of a lambda or the def before its parameters, right before a loc
+    word_before_regex = lazy_compile_regex(r"\\?\w+\Z", re.U)
+    def_before_regex = lazy_compile_regex(r"(?<!\w)def\s*\Z", re.U)
+
+    def lambda_params_before(self, original, arrow_loc):
+        """Get (how to show what's before the arrow at arrow_loc of a lambda, where that starts), including the def of a statement
+        lambda, but not any other keywords, and without anything if it's an implicit lambda."""
+        line_start = original.rfind("\n", 0, arrow_loc) + 1
+        before = original[line_start:arrow_loc].rstrip()
+        start = None
+        if before.endswith(")"):
+            start = opening_bracket(before, len(before) - 1)
+        else:
+            word_match = self.word_before_regex.search(before)
+            if word_match and word_match.group(0) == "def":
+                return "def", line_start + word_match.start()
+            if word_match and word_match.group(0) not in keyword_vars:
+                start = word_match.start()
+        if start is None:
+            return "", arrow_loc
+        params = self.shown_lambda_params(before[start:])
+        def_match = self.def_before_regex.search(before, 0, start)
+        if def_match:
+            return "def " + params, line_start + def_match.start()
+        return params, line_start + start
+
+    def shown_lambda_params(self, params):
+        """Get how to show the given source of a lambda's parameters in a message."""
+        shown = self.reformat(on_one_line(params), ignore_errors=True, for_display=True)
+        return shown if len(shown) <= max_shown_lambda_params_len else "(...)"
 
     # what can come before the end of a lambda's parameters or in brackets in them
     lambda_params_regex = lazy_compile_regex(r"\blambda\b|[:()\[\]{}]")

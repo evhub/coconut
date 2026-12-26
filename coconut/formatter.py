@@ -1363,8 +1363,9 @@ class Formatter(object):
         # (whitespace next to a custom operator is only taken out if it's still a custom operator without it)
         if sep == "" and b.ws and a is not None and (a.kind in custom_op_kinds or b.kind in custom_op_kinds) and not custom_op_stays(a, b):
             return " "
-        # (an equality pattern for a keyword argument, as in Point(x= ==y), where === would be something else)
-        if sep == "" and a is not None and a.role == "keyword arg" and b.text == "==":
+        # (an equality pattern or an implicit lambda for a keyword argument, as in Point(x= ==y) or f(x= => _), where === or ==>
+        #  would be something else, and the same goes for an implicit lambda after a colon)
+        if sep == "" and a is not None and (a.role == "keyword arg" and b.text == "==" or a.text in ("=", ":") and b.text == "=>"):
             return " "
         return sep
 
@@ -3179,6 +3180,16 @@ def suggested_fixes(formatter):
         start += len(old) - len(old.lstrip())
         first_token, last_token = starts.get(start), ends.get(end)
         if first_token is None:
+            # (what's in backticks is all one token, as in the `(x, f) -> f(x)` of 'x `(x, f) -> f(x)` y')
+            token_start = max(loc for loc in starts if loc < start)
+            first_token = starts[token_start]
+            token_text = tokens[first_token].text
+            if not token_text.startswith("`") or end >= token_start + len(token_text):
+                continue
+            fix = [(first_token, None, token_text[:start - token_start] + new.strip() + token_text[end - token_start:])]
+            if first_token not in covered:
+                covered.add(first_token)
+                fixes.append(fix)
             continue
         first_text = tokens[first_token].text
         if last_token is None:

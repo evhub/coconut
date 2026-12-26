@@ -36,7 +36,7 @@ class NotYet:
 
 
 # methods can use names from the class body
-def method_deco(func) = functools.wraps(func)(def (*args) -> func(*args))
+def method_deco(func) = functools.wraps(func)(def (*args) => func(*args))
 
 class WithClassNames:
     class U:
@@ -79,7 +79,7 @@ class WithPrivateNames:
         case(self, u) = u
     def get_U(self) = self.__U
     def get_attr_func(self) -> typing.Any =
-        def (u: WithPrivateNames.__U) -> u
+        def (u: WithPrivateNames.__U) => u
 
 
 # closures, including in classes in functions, and with decorators
@@ -95,7 +95,7 @@ def make_closures() -> typing.Any:
         match def matched_p(self, Inner.__Private() as p) -> __Private = p
         @staticmethod
         def s() -> Local = Local()
-    def deco(func) = functools.wraps(func)(def (*args) -> func(*args))
+    def deco(func) = functools.wraps(func)(def (*args) => func(*args))
     @deco
     def wrapped(x: Local) -> Local = x
     def inner(x: Local, y: typing.List[Local] = []) -> None:
@@ -112,7 +112,7 @@ class Holder:
 
 def Holder.dotted(x: Later) -> Later = x
 
-stmt_lambda = def (x: Later) -> x
+stmt_lambda = def (x: Later) => x
 
 def tco_func(n: int) -> int = n if n <= 0 else tco_func(n - 1)
 

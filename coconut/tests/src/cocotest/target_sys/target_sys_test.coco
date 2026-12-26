@@ -100,7 +100,7 @@ class AsyncSubLoops(AsyncLoops):
 async def async_closures(n, funcs=()):
     if n > 5:
         return await async_closures(n - 1, funcs)
-    get_n = def () -> n
+    get_n = def () => n
     return funcs if not n else await async_closures(n - 1, funcs + (get_n,))
 
 async def async_finally(n, log):
@@ -194,7 +194,7 @@ async def async_recursion_test(asyncio) -> bool:
 def asyncio_test() -> bool:
     import asyncio
 
-    def toa(f) = async def (*args, **kwargs) -> f(*args, **kwargs)
+    def toa(f) = async def (*args, **kwargs) => f(*args, **kwargs)
 
     async def async_map_0(args):
         return thread_map(args[0], *args[1:])
@@ -211,18 +211,18 @@ def asyncio_test() -> bool:
             assert (await ((pow$(2), range(5)) |> async_map_)) |> tuple == (1, 2, 4, 8, 16)
         True
 
-    async def aplus(x) = y -> x + y
-    aplus_: async int -> int -> int = async def x -> y -> x + y
+    async def aplus(x) = y => x + y
+    aplus_: async int -> int -> int = async def x => y => x + y
 
     if sys.version_info >= (3, 5) or TYPE_CHECKING:
         type AsyncNumFunc[T <: int | float] = async T -> T  # pyright: ignore[reportGeneralTypeIssues]
-    aplus1: AsyncNumFunc[int] = async def x -> x + 1
+    aplus1: AsyncNumFunc[int] = async def x => x + 1
 
     def and_then_[**T, U, V](
         first_async_func: async (**T) -> U,
         second_func: U -> V,
     ) -> async (**T) -> V =
-        async def (*args, **kwargs) -> (
+        async def (*args, **kwargs) => (
             first_async_func(*args, **kwargs)
             |> await
             |> second_func
@@ -231,7 +231,7 @@ def asyncio_test() -> bool:
         first_async_func: async (**T) -> U,
         second_async_func: async U -> V,
     ) -> async (**T) -> V =
-        async def (*args, **kwargs) -> (
+        async def (*args, **kwargs) => (
             first_async_func(*args, **kwargs)
             |> await
             |> second_async_func
@@ -319,10 +319,10 @@ def asyncio_test() -> bool:
         assert await async_recursion_test(asyncio)
         assert `(+)$(1) .. await (aplus 1)` 1 == 3
         assert `(.+1) .. await (aplus_ 1)` 1 == 3
-        assert await (async def (x, y) -> x + y)(1, 2) == 3
-        assert await (async def (int(x), int(y)) -> x + y)(1, 2) == 3
-        assert await (async match def (int(x), int(y)) -> x + y)(1, 2) == 3
-        assert await (match async def (int(x), int(y)) -> x + y)(1, 2) == 3
+        assert await (async def (x, y) => x + y)(1, 2) == 3
+        assert await (async def (int(x), int(y)) => x + y)(1, 2) == 3
+        assert await (async match def (int(x), int(y)) => x + y)(1, 2) == 3
+        assert await (match async def (int(x), int(y)) => x + y)(1, 2) == 3
         assert await (aplus1 2) == 3
         assert (
             10
@@ -361,12 +361,12 @@ def asyncio_test() -> bool:
         )
         assert (
             4
-            |> toa(x -> (1, 2, 3, x))
+            |> toa(x => (1, 2, 3, x))
             `and_then` (ident ..*> (,))
             |> await
         ) == (1, 2, 3, 4) == (
             4
-            |> toa(x -> (1, 2, 3, x))
+            |> toa(x => (1, 2, 3, x))
             `and_then_` (ident ..*> (,))
             |> await
         )

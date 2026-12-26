@@ -105,7 +105,7 @@ async def pep828_test():
     assert await pep828_collect(pep828_expr_yield_from()) == ([1, 1], [None, None])
     assert await pep828_collect(pep828_match([1, 2])) == ([1], 2)
     assert [x async for x in pep828_delegate_to(pep828_ints(range(3)))] == [0, 1, 2]
-    stmt_lambda = async def (xs) -> yield from pep828_ints(xs); return len(xs)
+    stmt_lambda = async def (xs) => yield from pep828_ints(xs); return len(xs)
     assert await pep828_collect(stmt_lambda([5, 6])) == ([5, 6], 2)
     return True
 
@@ -277,7 +277,7 @@ def py36_test() -> bool:
     async def outer_func():
         funcs = []
         for x in range(5):
-            funcs.append(async copyclosure def -> x)
+            funcs.append(async copyclosure def => x)
         return funcs
     async def await_all(xs) = [await x for x in xs]
     async def aplus1(x) = x + 1
@@ -377,7 +377,7 @@ def py36_test() -> bool:
     assert loop.run_until_complete(closing_fmap())
     if "anyio" in hidden_modules:
         async def needs_anyio() = await async_map(aplus1, [1])
-        assert_needs_package(-> loop.run_until_complete(needs_anyio()), "anyio", "async_map needs")
+        assert_needs_package(=> loop.run_until_complete(needs_anyio()), "anyio", "async_map needs")
     else:
         loop.run_until_complete(atest())
     assert loop.run_until_complete(pep828_test())

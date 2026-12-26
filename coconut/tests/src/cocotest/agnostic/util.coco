@@ -106,8 +106,8 @@ plus1sq_1 = square..plus1
 sqplus1_1 = plus1
 sqplus1_1 ..= square
 
-plus1sq_2 = (x) -> x |> plus1 |> square
-sqplus1_2 = (x) -> x |> square |> plus1
+plus1sq_2 = (x) => x |> plus1 |> square
+sqplus1_2 = (x) => x |> square |> plus1
 
 plus1sq_3 = square <.. plus1
 sqplus1_3 = plus1
@@ -126,7 +126,7 @@ def sqplus1_5(x) = z where:
 
 square_times2_plus1 = square ..> times2 ..> plus1
 square_times2_plus1_ = plus1 <.. times2 <.. square
-plus1_cube = plus1 ..> x -> x**3
+plus1_cube = plus1 ..> x => x**3
 
 def plus1_all(*args) = map(plus1, args)
 def square_all(*args) = map(square, args)
@@ -156,18 +156,18 @@ starmap_ = lift_apart(map)((<*|)$, ident)
 # Basic Functions:
 product = reduce$((*), ?, 1)
 product_ = reduce$(*)
-def zipwith(f, *args) = map((items) -> f(*items), zip(*args))
+def zipwith(f, *args) = map((items) => f(*items), zip(*args))
 def zipwith_(f, *args) = starmap$(f)..zip <*| args  # pyright: ignore[reportArgumentType]
 zipsum = zip ..> map$(sum)
-ident_ = (x) -> x
+ident_ = (x) => x
 @ ident .. ident
 def plus1_(x: int) -> int = x + 1
 def sqrt(x: int) -> float = x**0.5
 def sqrt_(x) = x**0.5
-clean = (s) -> s.strip()
-add2 = (x) -> (y) -> x + y
-def swap2(f) = (x, y) -> f(y, x)
-swap2_ = (f) -> (x, y) -> f(y, x)
+clean = (s) => s.strip()
+add2 = (x) => (y) => x + y
+def swap2(f) = (x, y) => f(y, x)
+swap2_ = (f) => (x, y) => f(y, x)
 def same(iter1, iter2) = map((==), iter1, iter2)
 def chain2(a, b):
     yield from a
@@ -231,7 +231,7 @@ add_ = zipwith_$(+)
 
 # Operators:
 operator <$  # fmapConst
-def x <$ xs = fmap(-> x, xs)
+def x <$ xs = fmap(=> x, xs)
 
 operator !!  # bool
 (!!) = bool
@@ -577,15 +577,15 @@ class partial_down_method:
     def down(self, acc, n) = (self, acc) if n == 0 else call_next(self.down$(acc + 1), n)
 def composed_down(n) = "done" if n == 0 else call_next(ident ..> ident ..> composed_down, n)
 def back_composed_down(n) = "done" if n == 0 else call_next(back_composed_down <.. ident, n)
-def star_composed_down(acc, n) = acc if n == 0 else call_next((m -> (acc + 1, m)) ..*> star_composed_down, n)
-def dubstar_composed_down(acc, n) = acc if n == 0 else call_next((m -> {"n": m, "acc": acc + 1}) ..**> dubstar_composed_down, n)
-def none_composed_down(n) = call_next((m -> m if m >= 0 else None) ..?> none_composed_down, n)
+def star_composed_down(acc, n) = acc if n == 0 else call_next((m => (acc + 1, m)) ..*> star_composed_down, n)
+def dubstar_composed_down(acc, n) = acc if n == 0 else call_next((m => {"n": m, "acc": acc + 1}) ..**> dubstar_composed_down, n)
+def none_composed_down(n) = call_next((m => m if m >= 0 else None) ..?> none_composed_down, n)
 # (tail calls of what Coconut's syntax compiles to calls of, and of lambdas, which can't return tail calls, aren't tail call optimized)
 def tail_call_partial(f, x) = f$(x)
 def tail_call_section(x) = (.+x)
-def tail_call_lambda(x) = (y -> y + 1)(x)
+def tail_call_lambda(x) = (y => y + 1)(x)
 def tail_call_partial_call(f, x) = f$(x)()
-def tail_call_lambda_call(f, x) = (-> f)()(x)
+def tail_call_lambda_call(f, x) = (=> f)()(x)
 
 # (each case of a case def sees all the keyword arguments, whatever the cases before it did with them)
 case def kwargs_cases:
@@ -638,14 +638,14 @@ class methtest:
 
 def meth(self, arg) = arg
 
-def un_treable_func1(x, g=-> _):
+def un_treable_func1(x, g= => _):
     if x == 0:
         return g(x)
-    px = y -> y + x
-    gp = y -> px(g(y))
+    px = y => y + x
+    gp = y => px(g(y))
     return un_treable_func1(x-1, gp)
 
-def un_treable_func2(x, g=-> _):
+def un_treable_func2(x, g= => _):
     if x == 0:
         return g(x)
     def px(y): return y + x
@@ -740,9 +740,9 @@ def tre_list_comps(num, lists=()):
 def tre_pattern_funcs(num, funcs):
     if num == 0:
         return funcs
-    assert funcs matches (.append(-> num)) -> None
-    assert funcs matches (.append(def () -> num)) -> None
-    funcs.append(def () -> [num] matches [==num] and num)
+    assert funcs matches (.append(=> num)) -> None
+    assert funcs matches (.append(def () => num)) -> None
+    funcs.append(def () => [num] matches [==num] and num)
     return tre_pattern_funcs(num - 1, funcs)
 
 # tail calls in where statements
@@ -766,9 +766,9 @@ def where_tre_funcs(n, funcs=()):
         def func() = n
     return where_tre_funcs(n - 1, new_funcs) if n else funcs
 def where_tre_lambdas(n, funcs=()) = where_tre_lambdas(n - 1, funcs + (func,)) if n else funcs where:
-    func = -> n
-def where_tco_funcs(n, k=(-> 0)) = where_tco_funcs(n - 1, func) if n > 0 else k where:
-    func = -> n
+    func = => n
+def where_tco_funcs(n, k=(=> 0)) = where_tco_funcs(n - 1, func) if n > 0 else k where:
+    func = => n
 # (and where statements can have what makes a function a generator in them)
 def where_yields(n):
     x = got + 1 where:
@@ -1197,9 +1197,9 @@ def list_type(xs):
             return "empty"
 
 # Unicode Functions:
-square_u = (x) → x ↑ 2
+square_u = (x) ⇒ x ↑ 2
 def neg_u(x) = ⁻x
-neg_square_u = (x) → x ↦ square_u ↦ neg_u
+neg_square_u = (x) ⇒ x ↦ square_u ↦ neg_u
 
 # In-Place Functions:
 def pipe(a, b):
@@ -1313,7 +1313,7 @@ def a `tuple2` b = a, b
 def tuple2_(a, b) = a, b
 
 # Enhanced Decorators:
-@ (f) -> f
+@ (f) => f
 def dectest(x) = x
 
 # Match Function Definition:
@@ -1380,7 +1380,7 @@ class inh_A(clsA):
         super().true()
     def inh_true4(self) =
         py_super(inh_A, self).true()  # pyright: ignore[reportAttributeAccessIssue]
-    inh_true5 = def (self) -> super().true()
+    inh_true5 = def (self) => super().true()
     @classmethod
     def inh_cls_true(cls) = super().cls_true()
 class clsB:
@@ -1462,7 +1462,7 @@ def parallel_grid_map(func, gridsample):
 
 def grid_trim(gridsample, xmax, ymax):
     """Convert a grid to a list of lists up to xmax and ymax."""
-    return gridsample$[:xmax] |> map$((l) -> l$[:ymax] |> list) |> list
+    return gridsample$[:xmax] |> map$((l) => l$[:ymax] |> list) |> list
 
 # Physics function:
 
@@ -1624,7 +1624,7 @@ if TYPE_CHECKING or sys.version_info >= (3, 5):
     #  the typing_extensions stuff we need, so also then import those
     from typing import *
     if sys.version_info < (3, 8) and "typing_extensions" in hidden_modules:
-        assert_needs_package((def -> from typing import Protocol), "typing_extensions", "typing.Protocol needs")
+        assert_needs_package((def => from typing import Protocol), "typing_extensions", "typing.Protocol needs")
         # (Coconut's version of typing has something in its place, so that classes that use it still work)
         \Protocol = typing.Protocol
     else:
@@ -1803,8 +1803,8 @@ data lenient_2vec(int -> x, int -> y)
 
 # Type-Checking Tests
 
-any_to_ten: -> int = (*args, **kwargs) -> 10
-none_to_ten: () -> int = () -> 10
+any_to_ten: -> int = (*args, **kwargs) => 10
+none_to_ten: () -> int = () => 10
 
 def int_map(f: int->int, xs: int[]) -> int[]: return list(map(f, xs))
 
@@ -1826,7 +1826,7 @@ def sum2(ab) = a + b where:
 import functools
 
 if "backports.functools_lru_cache" in hidden_modules:
-    assert_needs_package(-> memoize(ident), "backports.functools-lru-cache", "memoize needs")
+    assert_needs_package(=> memoize(ident), "backports.functools-lru-cache", "memoize needs")
     # (so that the rest of what uses memoize can still be tested)
     def lru_cache_without_package(maxsize=None, typed=False):
         def memoizer(func):
@@ -1840,7 +1840,7 @@ if "backports.functools_lru_cache" in hidden_modules:
                 else:
                     cache[key] = func(*args)
                 return cache[key]
-            setattr(memoized_func, "cache_info", -> (hits=len(hits)))
+            setattr(memoized_func, "cache_info", => (hits=len(hits)))
             return memoized_func
         return memoizer
     setattr(functools, "lru_cache", lru_cache_without_package)
@@ -1893,7 +1893,7 @@ def fib_alt2(n if n < 2) = n
 addpattern def fib_alt2(n) = fib_alt2(n-1) + fib_alt2(n-2)  # type: ignore
 
 # MapReduce
-join_pairs1 = reduce$((def (acc, (k, v)) ->
+join_pairs1 = reduce$((def (acc, (k, v)) =>
     acc[k] += v;
     acc
 ), ?, defaultdict(list))
@@ -1933,7 +1933,7 @@ data intdata_(class int(x))
 def tuplify(*args) = args
 
 class descriptor_test:
-    lam = self -> self
+    lam = self => self
     comp = tuplify .. ident
 
     @recursive_generator
@@ -2030,7 +2030,7 @@ def resps(client):
 def strict_client(init, [resp] :: resps) =
     [init] :: strict_client$ (nxt resp) (resps)
 def lazy_client(init, all_resps) =
-    [init] :: (def ([resp] :: resps) -> lazy_client$ (nxt resp) (resps))(all_resps)
+    [init] :: (def ([resp] :: resps) => lazy_client$ (nxt resp) (resps))(all_resps)
 def lazy_client_(init, all_resps):
     yield init
     yield from lazy_client$ (nxt resp) (resps) where:
@@ -2053,7 +2053,7 @@ class Meta(type):
         return super(Meta, self).__init__(*args)  # drop kwargs
 
 # View
-def only_match_if(x) = def (==x) -> x
+def only_match_if(x) = def (==x) => x
 
 def only_match_int(int() as x) = x
 
@@ -2176,7 +2176,7 @@ def maxdiff1(ns) = (
     |> scan$(min)
     |> zip$(ns)
     |> starmap$(-)
-    |> filter$(->_ != 0)
+    |> filter$(=>_ != 0)
     |> reduce$(max, ?, -1)
 )
 
@@ -2196,29 +2196,29 @@ maxdiff3 = (
     ..> reduce$(max, ?, -1)
 )
 
-def S_(binop, unop) = x -> binop(x, unop(x))
+def S_(binop, unop) = x => binop(x, unop(x))
 
 maxdiff_ = (
     reduce$(max, ?, -1)
-    <.. filter$(->_ != 0)
+    <.. filter$(=>_ != 0)
     <.. starmap$(-)
     <.. S_(zip, scan$(min))
 )
 
 # matching parens
 matching_parens_1 = (
-    map$(-> if _ == "(" then 1 else
+    map$(=> if _ == "(" then 1 else
         if _ == ")" then -1 else 0)
     ..> scan$(+)
     ..> (::)$([0], ?)
     ..> reiterable
-    ..> -> min(_) == 0 == _$[-1]
+    ..> => min(_) == 0 == _$[-1]
 )
 
-def multi_func(*funcs) = (*args, **kwargs) -> (f(*args, **kwargs) for f in funcs)
+def multi_func(*funcs) = (*args, **kwargs) => (f(*args, **kwargs) for f in funcs)
 
 matching_parens_2 = (
-    map$(->
+    map$(=>
         if _ == "(" then 1 else
         if _ == ")" then -1 else 0
     ) ..> scan$(+)
@@ -2264,14 +2264,14 @@ matching_parens_4 = (
 odd_digits_to_chars = (
     groupsof$(2)
     ..> starmap$(
-        (c, x=None) ->
+        (c, x=None) =>
             c + chr(ord(c) + int(x)) if x is not None else c
     )
     ..> "".join
 )
 
 truncate_sentence = (
-    k ->
+    k =>
     .split( )
     ..> .$[:k]
     ..> " ".join
@@ -2336,7 +2336,7 @@ proc_moves = (
     ..> .splitlines()
     ..> map$(
         .split()
-        ..*> (def (move, num) ->
+        ..*> (def (move, num) =>
             n = int(num);
             # (horizontal, vertical)
             (n, 0) if move == "forward" else
@@ -2357,7 +2357,7 @@ final_pos = (
 final_aim = (
     proc_moves
     ..> reduce$(
-        (def ((hpos, vpos, aim), (hmov, amov)) ->
+        (def ((hpos, vpos, aim), (hmov, amov)) =>
             (hpos + hmov, vpos + hmov * aim, aim + amov)
         ),
         ?,
@@ -2416,7 +2416,7 @@ split_in_half = lift(groupsof)(
 
 def arr_of_prod(arr) = (
     range(len(arr))
-    |> map$(i ->
+    |> map$(i =>
         arr[:i] :: arr[i+1:]
         |> reduce$(*)
     )
@@ -2501,7 +2501,7 @@ def split1_comma(s):
         return s, ""
 
 def odd_primes(p=3) =
-    (p,) :: filter(-> _ % p != 0, odd_primes(p + 2))
+    (p,) :: filter(=> _ % p != 0, odd_primes(p + 2))
 
 def primes() =
     (2,) :: odd_primes()
@@ -2639,7 +2639,7 @@ def outer_func_1():
 def outer_func_2():
     funcs = []
     for x in range(5):
-        funcs.append(copyclosure def -> x)
+        funcs.append(copyclosure def => x)
     return funcs
 
 def outer_func_3():

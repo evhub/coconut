@@ -46,7 +46,7 @@ def status(err: Exception) -> str:
         return "missing"
     except HttpError as e if e.args matches (==limits[1], _) or e.args matches (501, ==e.msg):
         return "server"
-    except HttpError as e if (def (low, high) -> low < e.code < high)(*limits):
+    except HttpError as e if (def (low, high) => low < e.code < high)(*limits):
         return "client"
     except HttpError as e if any(e.code + n == 600 for n in range(3)) and [n for n in limits if n < e.code]:
         return "almost 600"
@@ -137,7 +137,7 @@ class ClassBody:
         raise HttpError(404)
     except HttpError as e if e.code == 500:
         found = "500"
-    except HttpError as e if e matches HttpError(code=404) and (def (x) -> x)(e.code) == 404:
+    except HttpError as e if e matches HttpError(code=404) and (def (x) => x)(e.code) == 404:
         found = "404"
 
     def method(self) -> str:
@@ -170,8 +170,8 @@ def except_guard_test() -> bool:
     assert classify(HttpError(403)) == ("http", 403)
     assert classify(ValueError("a")) == ("one arg", "a")
     assert classify(IndexError()) == "no args"
-    assert_raises(-> classify(ValueError(1, 2)), ValueError)
-    assert_raises(-> classify(KeyboardInterrupt()), KeyboardInterrupt)
+    assert_raises(=> classify(ValueError(1, 2)), ValueError)
+    assert_raises(=> classify(KeyboardInterrupt()), KeyboardInterrupt)
 
     assert status(HttpError(404)) == "missing"
     assert status(HttpError(500)) == "server"
@@ -180,8 +180,8 @@ def except_guard_test() -> bool:
     assert status(HttpError(599)) == "almost 600"
     assert status(ValueError(400)) == "limit"
     assert status(ValueError("yes")) == "yes"
-    assert_raises(-> status(ValueError(401)), ValueError)
-    assert_raises(-> status(HttpError(300)), HttpError)
+    assert_raises(=> status(ValueError(401)), ValueError)
+    assert_raises(=> status(HttpError(300)), HttpError)
 
     # an exception that no clause handles isn't changed at all
     err = ValueError("untouched")
@@ -193,7 +193,7 @@ def except_guard_test() -> bool:
         assert getattr(e, "__cause__", None) is None
     else:
         assert False
-    guarded_frames, unguarded_frames = frames(-> not_caught(ValueError())), frames(-> not_caught_unguarded(ValueError()))
+    guarded_frames, unguarded_frames = frames(=> not_caught(ValueError())), frames(=> not_caught_unguarded(ValueError()))
     assert guarded_frames[-4:] == ["not_caught", "raise_from_depth", "raise_from_depth", "raise_from_depth"], guarded_frames
     assert guarded_frames[-3:] == unguarded_frames[-3:] and len(guarded_frames) == len(unguarded_frames), unguarded_frames
 
@@ -275,7 +275,7 @@ def except_guard_test() -> bool:
     assert catches(KeyError(), FakeError) is (sys.version_info < (3,))
     if sys.version_info >= (3,):
         for bad_types in (5, int, None, [KeyError], (KeyError, 5), (KeyError, (IndexError,))):
-            assert_raises(-> catches(KeyError(), bad_types), TypeError)
+            assert_raises(=> catches(KeyError(), bad_types), TypeError)
 
     assert ClassBody.found == "404"
     assert ClassBody().method() == "bad gateway"
@@ -293,7 +293,7 @@ def except_guard_test() -> bool:
                     raise ValueError(outer.code)
                 except ValueError as inner if inner.args[0] == outer.code == 1:
                     got.append((outer.code, inner.args))
-                except ValueError as inner if (-> outer.code + inner.args[0])() == 4:
+                except ValueError as inner if (=> outer.code + inner.args[0])() == 4:
                     got.append("four")
             except HttpError:
                 got.append(None)

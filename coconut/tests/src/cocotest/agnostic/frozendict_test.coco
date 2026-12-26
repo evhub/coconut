@@ -45,8 +45,8 @@ def frozendict_test() -> bool:
     a = frozendict({"a": 1}, b=2)
     assert a == {"a": 1, "b": 2} == frozendict([("a", 1), ("b", 2)]) == frozendict(a=1, b=2)
     assert frozendict(a) is a and frozendict() == {} and frozendict([["k", "v"]]) == {"k": "v"}  # type: ignore
-    assert_raises(-> frozendict({}, {}), TypeError)  # type: ignore
-    assert_raises(-> frozendict(1), TypeError)  # type: ignore
+    assert_raises(=> frozendict({}, {}), TypeError)  # type: ignore
+    assert_raises(=> frozendict(1), TypeError)  # type: ignore
     assert frozendict.fromkeys("ab", 0) == {"a": 0, "b": 0} and type(frozendict.fromkeys("a")) is frozendict
 
     # the mapping interface
@@ -54,7 +54,7 @@ def frozendict_test() -> bool:
     assert "a" in a and "z" not in a and len(a) == 2
     assert list(a) == ["a", "b"] and list(a.keys()) == ["a", "b"] and list(a.values()) == [1, 2]
     assert list(a.items()) == [("a", 1), ("b", 2)] and list(reversed(a)) == ["b", "a"]
-    assert_raises(-> a["z"], KeyError)
+    assert_raises(=> a["z"], KeyError)
     assert isinstance(a, Mapping) and isinstance(a, Hashable) and not isinstance(a, dict)
     assert total(fd{"x": 1, "y": 2}) == 3
     match {"a": x, **rest} in a:
@@ -79,15 +79,15 @@ def frozendict_test() -> bool:
     assert list(b) == ["b", "a"]
     assert hash(a) == hash(b) == hash(frozenset(a.items()))
     assert {a: "x"}[b] == "x" and len({a, b, fd{}}) == 2
-    assert_raises(-> hash(fd{"a": []}), TypeError)
+    assert_raises(=> hash(fd{"a": []}), TypeError)
     if sys.version_info >= (3,):  # (Python 2 orders any two objects)
-        assert_raises(-> a < b, TypeError)  # type: ignore
+        assert_raises(=> a < b, TypeError)  # type: ignore
 
     # | makes a new frozendict (or dict when the dict comes first)
     assert a | {"c": 3} == {"a": 1, "b": 2, "c": 3} and type(a | {"c": 3}) is frozendict
     assert a | fd{"a": 0} == {"a": 0, "b": 2} and type(a | fd{}) is frozendict
     assert type({"c": 3} | a) is dict and {"a": 0, "c": 3} | a == {"a": 1, "c": 3, "b": 2}
-    assert_raises(-> a | [("c", 3)], TypeError)  # type: ignore
+    assert_raises(=> a | [("c", 3)], TypeError)  # type: ignore
     c = a
     c |= {"c": 3}
     assert c == {"a": 1, "b": 2, "c": 3} and a == {"a": 1, "b": 2} and type(c) is frozendict
@@ -105,9 +105,9 @@ def frozendict_test() -> bool:
     assert repr(fd{}) == "frozendict()" and repr(fd{1: 2}) == "frozendict({1: 2})"
 
     # fmap and makedata keep frozendicts frozen
-    assert fmap(kv -> (kv[0], kv[1] * 10), a) == {"a": 10, "b": 20}
+    assert fmap(kv => (kv[0], kv[1] * 10), a) == {"a": 10, "b": 20}
     assert type(fmap(ident, a)) is frozendict
-    assert fmap((k, v) -> (k + k, v), a, starmap_over_mappings=True) == {"aa": 1, "bb": 2}
+    assert fmap((k, v) => (k + k, v), a, starmap_over_mappings=True) == {"aa": 1, "bb": 2}
     assert makedata(frozendict, ("k", 1)) == {"k": 1}
 
     # subclasses

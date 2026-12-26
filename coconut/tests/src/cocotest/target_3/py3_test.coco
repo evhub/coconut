@@ -233,7 +233,7 @@ def no_exc_groups_test() -> bool:
         except (BaseExceptionGroup, ValueError):
             return "value error"
     assert caught_as(ValueError(1)) == "value error"
-    assert_raises(-> caught_as(KeyError(1)), KeyError)
+    assert_raises(=> caught_as(KeyError(1)), KeyError)
     assert all_args(ValueError(1)) == (1,)
     match ValueError(1):
         case ExceptionGroup():
@@ -252,12 +252,12 @@ def no_exc_groups_test() -> bool:
             handled = "value error"
         return handled
     assert handle(None) == "nothing"
-    assert_raises(-> handle(KeyError(1)), KeyError)
+    assert_raises(=> handle(KeyError(1)), KeyError)
     for needs_groups in (
-        -> handle(ValueError(1)),
-        -> ExceptionGroup("a", [ValueError(1)]),
-        -> BaseExceptionGroup("a", [ValueError(1)]),
-        -> SubGroup("a", [ValueError(1)]),
+        => handle(ValueError(1)),
+        => ExceptionGroup("a", [ValueError(1)]),
+        => BaseExceptionGroup("a", [ValueError(1)]),
+        => SubGroup("a", [ValueError(1)]),
     ):
         assert_needs_package(needs_groups, "exceptiongroup", "except* clauses and ExceptionGroup need")
     return True
@@ -343,7 +343,7 @@ def py3_test() -> bool:
         head, *tail = l
         return head, tail
     assert head_tail((|1, 2, 3|)) == (1, [2, 3])
-    assert py_map((x) -> x+1, range(4)) |> tuple == (1, 2, 3, 4)
+    assert py_map((x) => x+1, range(4)) |> tuple == (1, 2, 3, 4)
     assert py_zip(range(3), range(3)) |> tuple == ((0, 0), (1, 1), (2, 2))
     def keyword_only(*, a) = a
     assert keyword_only(a=10) == 10
@@ -369,7 +369,7 @@ def py3_test() -> bool:
         def \exec(self, x) = x()
     has_exec = HasExecMethod()
     assert hasattr(has_exec, "exec")
-    assert has_exec.exec(-> 1) == 1
+    assert has_exec.exec(=> 1) == 1
     def exec_rebind_test():
         \exec = 1  # pyright: ignore[reportAssignmentType]
         assert exec + 1 == 2  # pyright: ignore[reportOperatorIssue]

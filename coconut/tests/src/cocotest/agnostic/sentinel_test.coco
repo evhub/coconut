@@ -57,11 +57,11 @@ def sentinel_test() -> bool:
         assert copy.copy(obj) is obj is copy.deepcopy(obj) and copy.deepcopy([obj])[0] is obj
         for protocol in range(pickle.HIGHEST_PROTOCOL + 1):
             assert pickle.loads(pickle.dumps(obj, protocol=protocol)) is obj
-    assert_raises(-> pickle.dumps(make_local()), pickle.PicklingError)
+    assert_raises(=> pickle.dumps(make_local()), pickle.PicklingError)
 
     # as a default, in patterns, and in types (see also sentinel_snip in main_test.py)
     assert lookup({"a": 1}, "a") == 1 and lookup({}, "a", 2) == 2
-    assert_raises(-> lookup({}, "a"), KeyError)
+    assert_raises(=> lookup({}, "a"), KeyError)
     assert [MISSING, NOT_GIVEN, None, "MISSING"] |> map$(describe) |> list == ["missing", "not given", "none", "something else"]
     for get_union in (=> untyped_missing | None, => None | untyped_missing, => int | untyped_missing):
         if sys.version_info >= (3, 5):
