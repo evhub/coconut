@@ -73,6 +73,7 @@ from coconut.compiler.util import (
     get_psf_target,
 )
 from coconut.constants import (
+    base_stub_dir,
     ai_docs_file,
     ai_docs_newest_python_marker,
     LSP,
@@ -5887,7 +5888,7 @@ print("<success>")
         try:
             install_code = """import os, sys, time
 import coconut.command.util as util
-kind, go_path = sys.argv[1:]
+kind, go_path, util.base_stub_dir = sys.argv[1:]
 if "copy" in kind:
     # as on Windows when making links isn't allowed
     def symlink(*args, **kwargs):
@@ -5899,14 +5900,46 @@ print("ready")
 sys.stdout.flush()
 while not os.path.exists(go_path):
     time.sleep(0.01)
-for i in range(5):
-    util.update_pyright_config("3." + str(8 + i))
+for i in range(20):
+    util.update_pyright_config("3." + str(8 + i % 5))
     stubs_dir = util.set_mypy_path()
     # what one process is using is never gone because of another one (where links can be replaced, and they all do the same thing)
     if kind in ("link", "copy"):
         for name in ("__coconut__/__init__.pyi", "_coconut/__init__.pyi", "coconut/api.pyi"):
             assert os.path.getsize(os.path.join(stubs_dir, name)), name
 """
+            # (a small copy of what's installed, so that a mistake in installing it can't change the code that's being tested)
+            src_dir = os.path.join(test_dir, "src")
+            for stub_name in ("__coconut__", "_coconut"):
+                shutil.copytree(os.path.join(base_stub_dir, stub_name), os.path.join(src_dir, stub_name))
+            for path in (("api.pyi",), ("command", "command.pyi"), ("tests", "main_test.py"), ("tests", "src", "main.coco"), ("__pycache__", "api.pyc")):
+                path = os.path.join(src_dir, "coconut", *path)
+                if not os.path.exists(os.path.dirname(path)):
+                    os.makedirs(os.path.dirname(path))
+                with open(path, "w") as opened:
+                    opened.write("source")
+
+            def get_src_contents():
+                contents = {}
+                for dirpath, _, filenames in os.walk(src_dir):
+                    for name in filenames:
+                        with open(os.path.join(dirpath, name), "rb") as opened:
+                            contents[os.path.join(dirpath, name)] = opened.read()
+                return contents
+
+            src_contents = get_src_contents()
+            if not WINDOWS:
+                # (as when another process makes it a link right after this one looked at whether it was)
+                from coconut.command.util import copy_stubs
+                linked_dir = os.path.join(test_dir, "linked")
+                os.symlink(os.path.join(src_dir, "coconut"), linked_dir)
+                old_islink = os.path.islink
+                os.path.islink = lambda path: False
+                try:
+                    copy_stubs(os.path.join(src_dir, "coconut"), linked_dir, os.path.join(test_dir, "temp"))
+                finally:
+                    os.path.islink = old_islink
+                assert get_src_contents() == src_contents
             for i, kinds in enumerate((("link",), ("copy",), ("link", "mixed copy"), ("windows",), ("windows copy",))):
                 coconut_home = os.path.join(test_dir, str(i))
                 stubs_dir = os.path.join(coconut_home, ".coconut_stubs")
@@ -5922,7 +5955,7 @@ for i in range(5):
                 env = os.environ.copy()
                 env["COCONUT_HOME"] = coconut_home
                 procs = [
-                    subprocess.Popen([sys.executable, "-c", install_code, kind, go_path], env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                    subprocess.Popen([sys.executable, "-c", install_code, kind, go_path, src_dir], env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
                     for kind in kinds * (8 // len(kinds))
                 ]
                 try:
@@ -5938,6 +5971,8 @@ for i in range(5):
                         if proc.poll() is None:
                             proc.kill()
                             proc.communicate()
+                # what's installed never gets changed, even when it's a link to it that gets replaced or removed
+                assert get_src_contents() == src_contents, kinds
                 # everything's there, and nothing else is
                 assert sorted(os.listdir(coconut_home)) == [".coconut_pyrightconfig.json", ".coconut_stubs", "go"], os.listdir(coconut_home)
                 assert sorted(os.listdir(stubs_dir)) == ["__coconut__", "_coconut", "coconut"], os.listdir(stubs_dir)

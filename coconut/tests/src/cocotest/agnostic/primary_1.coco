@@ -332,7 +332,7 @@ def primary_test_1() -> bool:
     assert s == "hello"
     assert pow$(?, 2)(3) == 9
     assert [] |> reduce$((+), ?, ()) == ()
-    assert pow$(?, 2) |> repr == "<built-in function pow>$(?, 2)"
+    assert divmod$(?, 2) |> repr == "<built-in function divmod>$(?, 2)"
     assert pow$(?, 2).args == (None, 2)
     assert range(20) |> filter$((x) -> x < 5) |> reversed |> tuple == (4,3,2,1,0) == (0,1,2,3,4,5,6,7,8,9) |> filter$((x) -> x < 5) |> reversed |> tuple
     assert (range(10) |> map$((x) -> x) |> reversed) `isinstance` map

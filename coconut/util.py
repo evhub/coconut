@@ -704,6 +704,8 @@ def write_atomically(path, contents):
     import threading
     # (if it's a link, what it links to is what gets written to)
     real_path = os.path.realpath(path)
+    # (json.dumps gives bytes on Python 2)
+    contents = str(contents)
     if not os.path.exists(real_path) or os.path.isfile(real_path):
         temp_path = real_path + "." + str(os.getpid()) + "." + str(threading.current_thread().ident) + ".tmp"
         try:

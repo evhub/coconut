@@ -672,7 +672,8 @@ def test_stepping_over_generators(code_dir):
         ("continue", "generators.coco(9)outer()\n-> xs = sum(delegating())"),
         ("next", "generators.coco(10)outer()\n-> ys = list(delegating())"),
         ("next", "generators.coco(11)outer()\n-> yield xs, ys"),
-        ("next", "generators.coco(12)outer()\n-> yield 3"),
+        # (Python 2's pdb stops at what a generator yields as if the generator returned it)
+        ("next", "generators.coco(12)outer()\n-> yield 3" if not PY2 else "--Return--\n"),
         ("quit", ""),
     ])
 

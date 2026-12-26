@@ -763,7 +763,12 @@ def link_stubs(stub_dir, installed_dir, temp_path):
             if os.path.islink(old_dir):
                 os.unlink(old_dir)
             else:
-                shutil.rmtree(old_dir, ignore_errors=True)
+                # (another process that was copying a file into it when it got moved can still add that)
+                for _ in range(install_stubs_attempts):
+                    shutil.rmtree(old_dir, ignore_errors=True)
+                    if not os.path.exists(old_dir):
+                        break
+                    time.sleep(install_stubs_retry_interval)
         move_onto(temp_path, installed_dir)
     finally:
         if os.path.islink(temp_path):
@@ -792,7 +797,9 @@ def copy_stubs(stub_dir, installed_dir, temp_path):
                         os.remove(temp_path)
         for name in os.listdir(installed_dirpath):
             installed_path = os.path.join(installed_dirpath, name)
-            if name not in dirnames and name not in filenames and name != "__pycache__":
+            # (another process could make installed_dir a link to stub_dir at any time, even right after this, so this must never
+            #  delete anything that's also in stub_dir, including what isn't copied, since that would delete it from there)
+            if name != "__pycache__" and not os.path.lexists(os.path.join(dirpath, name)):
                 if os.path.isdir(installed_path):
                     shutil.rmtree(installed_path)
                 else:
