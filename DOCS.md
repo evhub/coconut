@@ -52,7 +52,7 @@ If you already know a language like Haskell, F#, OCaml, Scala, Rust, or Elixir, 
 | `\x -> x + 1`, `fun x -> x + 1`, `\|x\| x + 1` | [`x => x + 1`](#lambdas), and [`def ((a, b)) => a + b`](#statement-lambdas) to destructure a tuple |
 | `xs ++ ys`, `xs @ ys`, `s <> t`, `s ^ t` | `xs + ys`, or [`xs :: ys`](#iterator-chaining) for any iterables |
 | `Maybe a`, `'a option`, `Option<A>` | [`A?`](#enhanced-type-annotation) and `None`, with [`x ?? default`](#none-coalescing), `x \|?> f`, and `x?.attr` |
-| `Either e a`, `Result<A, E>`, `{:ok, a}` | [`Expected[A]`](#expected) if the error is an exception, with `safe_call(f, x)`, `r.and_then(f)`, `r \|> fmap$(f)`, and `r.result_or(default)`, or a `union Result[T, E]` of your own if it isn't |
+| `Either e a`, `Result<A, E>`, `{:ok, a}` | [`Expected[A, E]`](#expected) if the error is an exception, with `safe_call(f, x)`, `r.and_then(f)`, `r \|> fmap$(f)`, and `r.result_or(default)`, or a `union Result[T, E]` of your own if it isn't |
 | `do` for lists, `for ... yield`, `for x <- xs, do: ...` | a comprehension: `[a + b for a in xs for b in ys if a != b]` |
 | `[1..10]`, `1 to 10`, `1..=10`, `[1..]` | `range(1, 11)`, and [`count(1)`](#count) for an infinite one |
 | `foldl`, `scanl`, `concatMap`, `zipWith` | [`reduce(f, xs, init)`](#reduce), [`scan(f, xs, init)`](#scan), `xs \|> map$(f) \|> flatten`, and `map(f, xs, ys)` |
@@ -5646,35 +5646,35 @@ Coconut's `Expected` built-in is a Coconut [`data` type](#data) that represents 
 
 `Expected` is effectively equivalent to the following:
 ```coconut
-data Expected[T](result: T? = None, error: BaseException? = None):
+data Expected[T, E <: BaseException = BaseException](result: T? = None, error: E? = None):
     def __bool__(self) -> bool:
         return self.error is None
-    def __fmap__[U](self, func: T -> U) -> Expected[U]:
+    def __fmap__[U](self, func: T -> U) -> Expected[U, E]:
         """Maps func over the result if it exists.
 
         __fmap__ should be used directly only when fmap is not available (e.g. when consuming an Expected in vanilla Python).
         """
         return self.__class__(func(self.result)) if self else self
-    def and_then[U](self, func: T -> Expected[U]) -> Expected[U]:
+    def and_then[U, F <: BaseException](self, func: T -> Expected[U, F]) -> Expected[U, E | F]:
         """Maps a T -> Expected[U] over an Expected[T] to produce an Expected[U].
         Implements a monadic bind. Equivalent to fmap ..> .join()."""
         return self |> fmap$(func) |> .join()
-    def join(self: Expected[Expected[T]]) -> Expected[T]:
+    def join[F <: BaseException](self: Expected[Expected[T, F], E]) -> Expected[T, E | F]:
         """Monadic join. Converts Expected[Expected[T]] to Expected[T]."""
         if not self:
             return self
         if not self.result `isinstance` Expected:
             raise TypeError("Expected.join() requires an Expected[Expected[_]]")
         return self.result
-    def map_error(self, func: BaseException -> BaseException) -> Expected[T]:
+    def map_error[F <: BaseException](self, func: E -> F) -> Expected[T, F]:
         """Maps func over the error if it exists."""
         return self if self else self.__class__(error=func(self.error))
-    def handle(self, err_type, handler: BaseException -> T) -> Expected[T]:
+    def handle[U, F <: BaseException](self, err_type: type[F], handler: F -> U) -> Expected[T | U, E]:
         """Recover from the given err_type by calling handler on the error to determine the result."""
         if not self and isinstance(self.error, err_type):
             return self.__class__(handler(self.error))
         return self
-    def expect_error(self, *err_types: type[BaseException]) -> Expected[T]:
+    def expect_error[F <: BaseException](self, *err_types: type[F]) -> Expected[T, F]:
         """Raise any errors that do not match the given error types."""
         if not self and not isinstance(self.error, err_types):
             raise self.error
@@ -5684,10 +5684,10 @@ data Expected[T](result: T? = None, error: BaseException? = None):
         if not self:
             raise self.error
         return self.result
-    def or_else[U](self, func: BaseException -> Expected[U]) -> Expected[T | U]:
+    def or_else[U, F <: BaseException](self, func: E -> Expected[U, F]) -> Expected[T | U, F]:
         """Return self if no error, otherwise return the result of evaluating func on the error."""
         return self if self else func(self.error)
-    def result_or_else[U](self, func: BaseException -> U) -> T | U:
+    def result_or_else[U](self, func: E -> U) -> T | U:
         """Return the result if it exists, otherwise return the result of evaluating func on the error."""
         return self.result if self else func(self.error)
     def result_or[U](self, default: U) -> T | U:
@@ -5716,6 +5716,34 @@ match some_expected:
         print("error:", err)
 ```
 Put the case for the result first, since `Expected(error=err)` also matches a result of `None`.
+
+To say what kind of error an `Expected` can have, give its type a second argument, which type checkers use as the type of `err` above (`Expected[T]` by itself means `Expected[T, BaseException]`):
+```coconut
+class ParseError(Exception):
+    def __init__(self, line: int) -> None:
+        super().__init__(f"syntax error on line {line}")
+        self.line = line
+
+def parse(text: str) -> Expected[str[], ParseError]:
+    lines = text.splitlines()
+    for i, line in enumerate(lines, start=1):
+        if line.endswith("\\"):
+            return Expected(error=ParseError(i))
+    return Expected(lines)
+
+def add_up(lines: str[]) -> Expected[int, ValueError] =
+    safe_call(-> sum(map(int, lines))).expect_error(ValueError)
+
+def describe(text: str) -> str:
+    match parse(text).and_then(add_up):  # an Expected[int, ParseError | ValueError]
+        case Expected(total):
+            return f"adds up to {total}"
+        case Expected(error=ParseError() as err):
+            return f"line {err.line} never ends"
+        case Expected(error=ValueError()):
+            return "has something that isn't a number"
+```
+Since it could catch any error, `safe_call` gives an `Expected[T]`, which `.expect_error` then narrows down to the errors that it's given (raising any others). `and_then` and `join` can give either of the two errors, and `or_else` and `map_error` only the new one. An `Expected` that's made with a result can be used as one with any type of error, so for type checkers to check the errors of a variable that starts out as one, annotate it, as in `total: Expected[int, ParseError] = Expected(0)`.
 
 An `Expected`'s error has to be an exception. If the errors in your code are data instead, use a [`union`](#union) of your own:
 ```coconut

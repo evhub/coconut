@@ -37,6 +37,7 @@ from coconut.exceptions import (
     CoconutSyntaxWarning,
 )
 from coconut.constants import (
+    named_field_prefix,
     wildcard,
     openindent,
     closeindent,
@@ -596,13 +597,18 @@ def type_checking_declarations(matchers, mark_case=None, unavailable=(), same_su
 
     def declaration_match(subject, cases_by_matcher):
         """Get a match statement that matches subject against the given cases, for each matcher, in order.
-        (Python only allows a case that always matches as the last case, unless it has a guard, so the others get one.)"""
+        (Python only allows a case that always matches as the last case, unless it has a guard, so the others get one, as do
+        the ones before the last keyword pattern for an Expected, since MyPy would otherwise think that nothing gets there after a
+        case for Expected(res).)"""
         last = (len(cases_by_matcher) - 1, len(cases_by_matcher[-1]) - 1)
+        last_named = max([
+            (i, j) for i, cases in enumerate(cases_by_matcher) for j, (pattern, _) in enumerate(cases) if named_field_prefix in pattern
+        ] or [(-1, -1)])
         code = mark_case("match " + subject + ":\n", 0) + openindent
         for i, cases in enumerate(cases_by_matcher):
             case_code = ""
             for j, (pattern, irrefutable) in enumerate(cases):
-                guard = " if TYPE_CHECKING" if irrefutable and (i, j) != last else ""
+                guard = " if TYPE_CHECKING" if irrefutable and (i, j) != last or (i, j) < last_named else ""
                 case_code += "case " + pattern + guard + ":\n" + openindent + "pass\n" + closeindent
             code += mark_case(case_code, i)
         return code + closeindent
@@ -3575,7 +3581,8 @@ except _coconut.Exception as _coconut_view_func_exc:
         happens before the match, so there isn't a pattern for a class that uses any of bound_names, the
         names that the match has already bound.
 
-        With mypy_pattern, MyPy sees what the class has for its patterns to match, if anything (see make_mypy_pattern_data)."""
+        With mypy_pattern, MyPy sees what the class has for its patterns to match, if anything (see make_mypy_pattern_data), or for its
+        keyword patterns to match if mypy_pattern is "named"."""
         if not python_dotted_name_regex.match(cls_name) or cls_name in ("None", "True", "False"):
             return None
         if self.uses_bound_name(cls_name, bound_names):
@@ -3583,7 +3590,9 @@ except _coconut.Exception as _coconut_view_func_exc:
         is_known = cls_name in self_match_types or cls_name in self.comp.data_type_fields
         if is_known and not mypy_pattern:
             return cls_name + "("
-        cls = "_coconut.pattern_class(" + cls_name + ")" if mypy_pattern else cls_name
+        cls = cls_name
+        if mypy_pattern:
+            cls = "_coconut.pattern_class" + ("_for_names" if mypy_pattern == "named" else "") + "(" + cls_name + ")"
         if not is_known:
             cls = "_coconut.match_class(" + cls + ", " + cls_name + ")"
         if cls not in class_vars:
@@ -3596,7 +3605,10 @@ except _coconut.Exception as _coconut_view_func_exc:
 
         For a data type that might not have that, whether it does is up to pattern_class in Coconut's stubs, but only MyPy knows if
         it does, and it doesn't have any attributes other than the fields. (And what an Expected has for its patterns to match,
-        whose result is never None, isn't right for Expected(None, err).)"""
+        whose result is never None, isn't right for Expected(None, err).)
+
+        Is "named" for a pattern that needs the class's names for its keyword patterns to match, which only Expected has: its error
+        is None if it has a result, but not when Expected(error=err) matches."""
         if not self.comp.use_mypy_types:
             return False
         cls_name, matches = tokens
@@ -3608,7 +3620,13 @@ except _coconut.Exception as _coconut_view_func_exc:
             return all(name in self.comp.data_type_fields[cls_name] for name in name_matches)
         if cls_name in self_match_types or cls_name in self.comp.data_type_fields and cls_name not in self.comp.maybe_mypy_pattern_data_types:
             return False
-        return not name_matches and not captured and not any(could_match_none(match) for match in pos_matches)
+        if captured or any(could_match_none(match) for match in pos_matches):
+            return False
+        if name_matches:
+            return cls_name == "Expected" and not pos_matches and len(name_matches) == 1 and all(
+                name in ("result", "error") and not could_match_none(match) for name, (match, _) in name_matches.items()
+            ) and "named"
+        return True
 
     def python_captured_pattern(self, match, names, bound, class_vars, suppress, captured):
         """Get what python_pattern does for the given match, but with a pattern that also binds what matches to the given names
@@ -3840,7 +3858,7 @@ except _coconut.Exception as _coconut_view_func_exc:
                     #  versions without the fix for gh-163121 can't right after a positional pattern, and MyPy 2.4's
                     #  parser can't anywhere
                     continue
-                args.append(name + "=" + self.python_pattern(match, bound, class_vars, suppress)[0])
+                args.append((named_field_prefix if mypy_pattern == "named" else "") + name + "=" + self.python_pattern(match, bound, class_vars, suppress)[0])
             self.names_being_hidden = old_names_being_hidden
             if capture_names:
                 args.append("_coconut_matched_any=" + self.add_as_names(capture_names[0], capture_names[1:]))
@@ -3956,7 +3974,7 @@ except _coconut.Exception as _coconut_view_func_exc:
                 after_checks
                 and (
                     any(starred_name_regex.search(pattern) for pattern, _, _, _ in cases)
-                    or any("_coconut.pattern_class(" in cls for cls in class_vars)
+                    or any("_coconut.pattern_class" in cls for cls in class_vars)
                 )
                 and re.match(r"\w+", item, re.U).group() not in self.names_assigned_by_checks()
             ):

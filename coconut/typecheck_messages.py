@@ -131,6 +131,8 @@ anon_namedtuple_regex = re.compile(r"(?<![\w.])_coconut_anon_namedtuple((?:_\d+\
 builtin_regex = re.compile(r"(?<![\w.])_coconut_(" + "|".join(builtin_names) + r"|Supports\w+)\b")
 renamed_regex = re.compile(r"(?<![\w.])(" + "|".join(sorted(renamed_names, key=len, reverse=True)) + r")\b")
 quoted_compose_regex = re.compile(r'"_coconut_base_compose"')
+# (after which it can have the type of its error, which is BaseException if it's left out)
+expected_type_regex = re.compile(r"(?<![\w.])(?:__coconut__\.)?(?:_coconut_)?Expected\[")
 # the name of a custom operator's function: _coconut_op, then _U and the hex code point of each of its characters,
 #  as in _coconut_op_U3c_U2b_U3e for <+>
 custom_op_regex = re.compile(r"(?<!\w)_coconut_op((?:_U[0-9a-f]+)+)\b")
@@ -654,6 +656,18 @@ def render_old_section(match, type_args):
         return "(. " + op + " " + operand + ")"
 
 
+def leave_out_default_errors(message):
+    """Write Expected[int, BaseException] as it's usually written, Expected[int]."""
+
+    def render(match, type_args):
+        if len(type_args) != 2:
+            return None
+        result, error = map(leave_out_default_errors, type_args)
+        return "Expected[" + result + ("" if error == "BaseException" else ", " + error) + "]"
+
+    return rewrite_generics(message, expected_type_regex, render)
+
+
 def rewrite_anon_namedtuples(message):
     """Rewrite anonymous namedtuple types into what they'd look like in Coconut."""
     pieces = []
@@ -873,6 +887,7 @@ def clean_message(message):
 
     Pyright messages can have more lines that explain the first; a rewritten exhaustiveness check
     replaces them all, since they only explain the internals. Anything that isn't recognized is left as-is."""
+    message = leave_out_default_errors(message)
     message = add_union_attr_hint(message)
     message = rewrite_union_method_message(message)
     message = own_contains_regex.sub(r'\1tuple"', message)

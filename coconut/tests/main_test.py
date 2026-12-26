@@ -1338,6 +1338,23 @@ def built_in_fields(x: Expected[int]) -> int:
             return 2
     return 3
 
+def error_types(x: Expected[int, KeyError | ValueError]) -> int:
+    match x:
+        case Expected(n):
+            return n
+        case Expected(error=KeyError()):
+            return 1
+        case Expected(_, ValueError()):
+            return 2
+
+def error_type_left_out(x: Expected[int, KeyError | ValueError]) -> int:
+    match x:  # PURE
+        case Expected(n):
+            return n
+        case Expected(error=KeyError()):
+            return 1
+    return 2
+
 def starred_field_left_out(x: Starred) -> int:
     match x:  # PURE
         case Starred(_) | Starred(_, _):

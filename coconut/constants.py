@@ -352,6 +352,8 @@ union_base_prefix = reserved_prefix + "_union_"
 data_fields_prefix = reserved_prefix + "_data_fields_"
 data_items_prefix = reserved_prefix + "_data_items_"
 data_pattern_prefix = reserved_prefix + "_data_pattern_"
+# (for the fields that MyPy sees keyword patterns for an Expected as matching)
+named_field_prefix = reserved_prefix + "_named_"
 custom_op_var = reserved_prefix + "_op"
 data_defaults_var = reserved_prefix + "_data_defaults"
 
@@ -792,8 +794,8 @@ other_language_annotations = {
 other_language_generic_types = {
     "Option": "for the type of a value that can be None, put a '?' after its type, as in 'int?'",
     "Maybe": "for the type of a value that can be None, put a '?' after its type, as in 'int?'",
-    "Result": "for a result or an exception, use 'Expected[T]', or, for other kinds of errors, define a 'union' of your own",
-    "Either": "for a result or an exception, use 'Expected[T]', or, for other kinds of errors, define a 'union' of your own",
+    "Result": "for a result or an exception, use 'Expected[T, E]', or, for other kinds of errors, define a 'union' of your own",
+    "Either": "for a result or an exception, use 'Expected[T, E]', or, for other kinds of errors, define a 'union' of your own",
 }
 
 # what's often used from the standard library without remembering to import it, and where it's from

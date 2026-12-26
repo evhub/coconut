@@ -188,12 +188,14 @@ class data_fields_of(data_fields, _t.Generic[_Tco_data_fields]):
     Only used in code that only type checkers see, so it doesn't exist at runtime."""
 _Tco_pattern_class = _t.TypeVar("_Tco_pattern_class", covariant=True)
 _Tco_pattern_fields = _t.TypeVar("_Tco_pattern_fields", covariant=True)
-class _DataTypeWithPattern(_t.Protocol[_Tco_pattern_class, _Tco_pattern_fields]):
+class _DataTypeWithPattern(_t.Protocol[_Tco_pattern_class]):
     """What data types whose fields have narrower types in a pattern than as attributes (which is only Expected, whose result and
     error can each be None, but not when a pattern matches) look like to type checkers: _coconut_pattern_class is what patterns see
     the class as, and _coconut_pattern_fields the tuple of what its positional patterns match."""
     @property
     def _coconut_pattern_class(self) -> _Tco_pattern_class: ...
+class _DataTypeWithPatternFields(_t.Protocol[_Tco_pattern_fields]):
+    # (separate since an Expected only has this for other type checkers than MyPy)
     @property
     def _coconut_pattern_fields(self) -> _Tco_pattern_fields: ...
 class data_pattern:
@@ -223,6 +225,11 @@ class _DataTypeWithBasePattern(_t.Protocol[_T_with_pattern, _Tco_pattern]):
     def _coconut_matched_as(self) -> _t.Callable[[_T_with_pattern], None]: ...
     @property
     def _coconut_data_pattern(self) -> _Tco_pattern: ...
+class _DataTypeWithNamedPattern(_t.Protocol[_Tco_pattern]):
+    """What data types that have a data_pattern with a _coconut_named_ version of each field for keyword patterns to match look like
+    to MyPy (which is only Expected, for the same reason as in _DataTypeWithPattern)."""
+    @property
+    def _coconut_named_data_pattern(self) -> _Tco_pattern: ...
 _T_pattern = _t.TypeVar("_T_pattern")
 _T_instance = _t.TypeVar("_T_instance")
 # (it's Any for a class that MyPy only sees as a data_fields_of since it has a base class that MyPy doesn't know anything about)
@@ -231,7 +238,7 @@ _T_fields_tuple = _TypeVar("_T_fields_tuple", default=_t.Any)
 def data_fields_tuple(item: data_fields_of[_T_fields_tuple]) -> _T_fields_tuple:
     """What type checkers see a data pattern as getting the fields from, which, for most data types, is the data type itself."""
 @_t.overload
-def data_fields_tuple(item: _DataTypeWithPattern[_t.Any, _T_pattern]) -> _T_pattern: ...
+def data_fields_tuple(item: _DataTypeWithPatternFields[_T_pattern]) -> _T_pattern: ...
 @_t.overload
 def data_fields_tuple(item: _T_instance) -> _T_instance: ...
 class data_own:
@@ -388,7 +395,7 @@ _P_cls = _ParamSpec("_P_cls")
 @_t.overload
 def match_class(cls: _t.Type[_StarredDataType], cls_again: object) -> _t.Any: ...
 @_t.overload
-def match_class(cls: _t.Type[_DataTypeWithPattern[_T_pattern, _t.Any]], cls_again: object) -> _t.Type[_T_pattern]: ...
+def match_class(cls: _t.Type[_DataTypeWithPattern[_T_pattern]], cls_again: object) -> _t.Type[_T_pattern]: ...
 @_t.overload
 def match_class(cls: _T_data, cls_again: _t.Callable[_P_cls, object]) -> _T_data: ...
 @_t.overload
@@ -403,8 +410,14 @@ if MYPY:
     def pattern_class(cls: _t.Type[_DataTypeWithBasePattern[_T_with_pattern, _T_pattern]]) -> _T_pattern: ...
     @_t.overload
     def pattern_class(cls: _T_instance) -> _T_instance: ...
+    # (the same for keyword patterns for what's called Expected, which might not be the built-in)
+    @_t.overload
+    def pattern_class_for_names(cls: _t.Type[_DataTypeWithNamedPattern[_T_pattern]]) -> _T_pattern: ...
+    @_t.overload
+    def pattern_class_for_names(cls: object) -> _t.Any: ...
 else:
     def pattern_class(cls: _T_instance) -> _T_instance: ...
+    def pattern_class_for_names(cls: _T_instance) -> _T_instance: ...
 _Tco_fields = _t.TypeVar("_Tco_fields", covariant=True)
 class _DataTypeWithFields(_t.Protocol[_Tco_fields]):
     """What data types whose __match_args__ has the given type look like to type checkers."""
