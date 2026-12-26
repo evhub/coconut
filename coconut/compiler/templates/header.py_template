@@ -1793,7 +1793,7 @@ def _coconut_update_copy(obj, new_obj, updates, items_only=False):
         step = updates[i][0][0]
         is_item = _coconut.isinstance(step, _coconut.list)
         if items_only and not is_item:
-            raise _coconut_update_error(obj, step, " (only the items of lists, dicts, and tuples can be updated)")
+            raise _coconut_update_error(obj, step, " (only the items of lists, dicts, frozendicts, and tuples can be updated)")
         if is_item and _coconut.len(updates[i][0]) == 1 and updates[i][1] == "=":{COMMENT.the_common_case_of_just_setting_an_item}
             new_obj[step[0]] = updates[i][2]
             i += 1
@@ -1914,6 +1914,10 @@ def _coconut_update(obj, *updates, **kwargs):
     else:
         kind = "copy"
     if kind == "copy":
+        if _coconut.isinstance(obj, {_coconut_}frozendict):
+            new_items = _coconut.dict(obj)
+            _coconut_update_copy(obj, new_items, updates, items_only=True)
+            return obj | new_items
         new_obj = _coconut.copy.copy(obj)
         if new_obj is obj:
             raise _coconut_update_error(obj, updates[0][0][0], " without mutating it, since copy.copy doesn't make a new copy of it")

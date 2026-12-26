@@ -2437,6 +2437,11 @@ def test_other_language_errors() -> bool:
         ("y = match x:\n    case P(a, b if a < b) = a", "expected 'else' in conditional expression ('a if cond else b'), or, for a guard, put the 'if' after the pattern (as in 'case (a, b) if a < b') (line 2)", None),
         ("if (match (a, b if a < b) in x): pass", "expected 'else' in conditional expression ('a if cond else b'), or, for a guard, put the 'if' after the value to match (as in 'match (a, b) in x if a < b') (line 1)", None),
         ("match (a, b if a < b):\n    case _: pass", "expected 'else' in conditional expression ('a if cond else b') (line 1)", None),
+        # (or a guard on parameters or fields that have type annotations, rather than being patterns)
+        ("data D(a, n: int if n > 0)", "expected 'else' in conditional expression ('a if cond else b'), or, for a guard, leave out the type annotations, since a guard makes the data type's fields patterns, which can't have them (use 'int(n)' to match an instance of 'int' and call it 'n') (line 1)", None),
+        ("f = def (p: Point, n: int if n > 0) => n", "since a guard makes the function's arguments patterns, which can't have them (use 'Point() as p' to match an instance of 'Point' and call it 'p') (line 1)", None),
+        ("def f(n: (int; str) if n) = n", "patterns, which can't have them; to give the function a type signature, write it as a 'case def' with a 'type(...) -> <type>' line (line 1)", None),
+        ("def f(a, n: int = 1 if a) = n", "expected 'else' in conditional expression ('a if cond else b') (line 1)", None),
         ("match data D(x, y: str)", "the fields of a 'match data' are patterns, which can't have type annotations (use 'str(y)' to match an instance of 'str' and call it 'y'; for annotations that aren't checked at runtime, leave off the 'match') (line 1)", ("y: str", "str(y)")),
         ("match data D[T](x: T, int() as n)", "a 'match data' can't have type parameters, since its fields are patterns, which can't have type annotations (a pattern like 'int(n)' or 'Point() as p' matches an instance of a class) (line 1)", None),
         ("match data D[T](x: T)", "a 'match data' can't have type parameters, since its fields are patterns, which can't have type annotations (a pattern like 'int(n)' or 'Point() as p' matches an instance of a class; for annotations that aren't checked at runtime, leave off the 'match') (line 1)", None),
@@ -3489,6 +3494,9 @@ line 6''')
     assert_raises(=> parse_with_state("f = filter$(not .x('a'))"), CoconutStyleError, err_has="'not' with implicit partial '.x(...)' checks the function itself, which is always true, not what it returns; to check what it returns, use an implicit lambda ('(=> not _.x(...))') or function composition ('(.x(...)) ..> (not)')")
     assert_raises(=> parse_with_state("f = filter$(.x and .y or .z)"), CoconutStyleError, err_has="'and' with implicit partial '.x' checks the function itself, which is always true, not what it returns; to check what it returns, use an implicit lambda ('(=> _.x and ...)') (add")
     assert_raises(=> parse_with_state("f = filter$((.y) and .[0] or .z)"), CoconutStyleError, err_has="'or' with implicit partial '.[...]'")
+    assert_raises(=> parse_with_state("f = filter$(.x matches int())"), CoconutStyleError, err_has="'matches' with implicit partial '.x' checks the function itself, not what it returns; to check what it returns, use an implicit lambda ('(=> _.x matches ...)') or function composition ('(.x) ..> (. matches ...)')")
+    assert_raises(=> parse_with_state("f = filter$(.[0] not matches int())"), CoconutStyleError, err_has="'not matches' with implicit partial '.[...]'")
+    assert parse_with_state("f = (.x) matches int()") and parse_with_state("f = (.x) ..> (. matches int())") and parse_with_state("f = (=> _.x matches int())")
     assert parse_with_state("def f(key) = key or .x") and parse_with_state("f = (.x) and (.y)")
     assert parse_with_state("f = (.x) ..> (. + 1)") and parse_with_state("f = (.+1) ..> (.x)")
     assert_raises(=> parse_with_state("f = map(-.x, [])"), CoconutStyleError, err_has="'-' with implicit partial '.x' applies '-' to the function itself, not what it returns, which raises a TypeError (this will be a syntax error in Coconut v4); to apply '-' to what it returns, use an implicit lambda ('(=> -_.x)') or function composition ('(.x) ..> (-)')")

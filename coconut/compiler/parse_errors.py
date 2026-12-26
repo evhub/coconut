@@ -2309,6 +2309,28 @@ def matches_pattern_kwd_message(original, endpoint):
     return None
 
 
+def annotated_guard_advice(original, open_index, endpoint):
+    """Get what to add to the message for an 'if' without an 'else' before endpoint if it could be meant to be a guard after the
+    last of the parameters or fields that start at open_index, which are only patterns (and so can only have one) without type
+    annotations, as in 'data D(n: int if n > 0)' or 'def f(n: int if n > 0) = n', or None."""
+    if original[open_index] != "(" or not original.startswith(")", endpoint):
+        return None
+    header = pattern_params_header(original, open_index)
+    top_params = top_level_text(original[open_index + 1:endpoint])
+    last_param = top_params.rsplit(",", 1)[-1]
+    annotated_match = re.search(r"(?:^|,)[ \t\x0c]*([^\W\d]\w*)[ \t\x0c]*:(?![:=])[ \t\x0c]*([^\W\d][\w.]*)?", top_params, re.U)
+    # (an 'if' in a default isn't meant to be a guard)
+    if header is None or annotated_match is None or re.search(r"(?<![=!<>])=(?!=)", last_param):
+        return None
+    header, kind, item_kind = header
+    name, cls = annotated_match.groups()
+    return (
+        ", or, for a guard, leave out the type annotations, since a guard makes the " + kind + "'s " + item_kind + "s patterns, which can't have them"
+        + (" (use '" + class_instance_pattern(cls, name) + "' to match an instance of '" + cls + "' and call it '" + name + "')" if cls else "")
+        + ("; to give the function a type signature, write it as a 'case def' with a 'type(...) -> <type>' line" if re.search(r"def[ \t]+\w", header) else "")
+    )
+
+
 def missing_else_message(original, endpoint):
     """Get the message (and where it is) for an 'if' without an 'else' before endpoint, which could be meant to be a guard in a
     'matches' test, as in 'x matches n if n > 1'."""
@@ -2321,8 +2343,11 @@ def missing_else_message(original, endpoint):
         )
     else:
         open_index = unclosed_bracket(original, endpoint)
+        advice = None if open_index is None else annotated_guard_advice(original, open_index, endpoint)
         # (an 'if' in a default isn't meant to be a guard)
-        if (
+        if advice is not None:
+            message += advice
+        elif (
             open_index is not None
             and in_pattern(original, endpoint)
             and not re.search(r"(?<![=!<>])=(?!=)", top_level_text(original[open_index + 1:endpoint]).rsplit(",", 1)[-1])

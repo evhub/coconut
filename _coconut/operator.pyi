@@ -25,7 +25,6 @@ from operator import (
     contains as contains,
     countOf as countOf,
     delitem as delitem,
-    getitem as getitem,
     iadd as iadd,
     iand as iand,
     iconcat as iconcat,
@@ -423,6 +422,13 @@ ne: _coconut_ne_func
 
 _T = _t.TypeVar("_T")
 _V_co = _t.TypeVar("_V_co", covariant=True)
+
+# (typeshed's first overload is the one for slices, and MyPy takes a partial of an overloaded function, which is what d[]
+#  is, to return what the first one that could match does, so it took keys |> map$(d[]) to give Sequence[Any]s)
+@_t.overload
+def getitem(a: _SupportsGetItem[_T_contra, _T_co], b: _T_contra, /) -> _T_co: ...
+@_t.overload
+def getitem(a: _t.Sequence[_T], b: slice, /) -> _t.Sequence[_T]: ...
 
 class _coconut_complex_partial_of(_t.Generic[_T]):
     """What __coconut__._coconut_complex_partial returns (an instance of itself at runtime)."""

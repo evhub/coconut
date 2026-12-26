@@ -463,6 +463,21 @@ def strip_in_parens_handle(tokens):
     return "(" + strip_parens_handle(tokens).strip() + ")"
 
 
+# the compiled code of a (. matches <pattern>) section (see Compiler.matches_test_handle)
+matches_section_regex = lazy_regex(r"\(*_coconut_matches(?:_section)?_[0-9]+\)*\Z")
+
+
+def composed_func_code(func):
+    """Get the code to use for a function that another function is composed with, given its compiled code.
+
+    Pyright takes a composition to have the type that its last function returns, so, for a (. matches <pattern>) section, which
+    says what its argument is, it'd take the composition to say what its own argument is (e.g. .x ..> (. matches P()) to say
+    that what it's given is a P, not that its .x is), so type checkers see one that just returns a bool instead."""
+    if not matches_section_regex.match(func):
+        return func
+    return "((lambda _coconut_obj: _coconut.bool(" + func + "(_coconut_obj))) if TYPE_CHECKING else " + func + ")"
+
+
 def comp_pipe_handle(loc, tokens):
     """Process pipe function composition."""
     internal_assert(len(tokens) >= 3 and len(tokens) % 2 == 1, "invalid composition pipe tokens", tokens)
@@ -486,7 +501,7 @@ def comp_pipe_handle(loc, tokens):
     if not func_infos:
         return func
     return "_coconut_base_compose(" + func + ", " + ", ".join(
-        "(%s, %s, %s)" % (f, stars, none_aware) for f, (stars, none_aware) in func_infos
+        "(%s, %s, %s)" % (composed_func_code(f), stars, none_aware) for f, (stars, none_aware) in func_infos
     ) + ")"
 
 
