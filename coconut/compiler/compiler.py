@@ -16290,7 +16290,7 @@ if TYPE_CHECKING:
                 return "_coconut.set()"
             elif set_type in ("f", "fs"):
                 if set_type == "f":
-                    self.strict_err_or_warn("'f{}' as an empty frozenset is deprecated, since f{k: v} is a frozendict (use 'fs{}' instead)", original, loc, noqa_able=True, suggestion=("f{}", "fs{}"))
+                    self.strict_err_or_warn("'f{}' as an empty frozenset is deprecated, since f{k: v} is a frozendict (use 'fs{}' instead, or 'fd{}' for an empty frozendict)", original, loc, noqa_able=True, suggestion=("f{}", "fs{}"))
                 return "_coconut.frozenset()"
             elif set_type == "m":
                 return "_coconut_multiset()"
