@@ -218,7 +218,7 @@ def shadowed_builtins_test() -> bool:
     copyclosure def adder(x) = x + base
     base = 100
     assert adder(2) == 3
-    assert (def (x) -> x + 1)(1) == 2
+    assert (def (x) => x + 1)(1) == 2
     assert ((x) => x * 3)(2) == 6
     assert annotated(p) == p
     assert json.dumps(1) == "1"

@@ -1606,7 +1606,7 @@ def of_globals() -> int:
         shape = current
         match shape:
             case Tri(_, _):
-                return (() -> shape.b)()
+                return (() => shape.b)()
             case _:
                 return 0
     match counted:
@@ -3746,7 +3746,7 @@ case def in_function:
     type(x: int) -> List[int]
     type(x: List[int], y: Optional[str]) -> List[int]
     case(int(x)):
-        func = -> [y + x for y in range(x)]
+        func = => [y + x for y in range(x)]
         return func()
     case(x, "a" as y):
         def func() -> List[int]:
@@ -3761,7 +3761,7 @@ case def in_function_err:
     type(x: int) -> List[int]
     type(x: List[int], y: Optional[str]) -> List[int]
     case(int(x)):
-        func = -> [y for y in x]  # ERR
+        func = => [y for y in x]  # ERR
         return func()
     case(x, y):
         def func() -> List[int] = [len(c) for c in y]  # ERR
@@ -3771,8 +3771,8 @@ class InMethod:
     case def get:
         type(self, x: int) -> int
         type(self, x: str) -> str
-        case(self, int(x)) = (-> [y + x for y in self.xs])()[0]
-        case(self, str(x)) = (-> [x for _ in self.xs])()[0]
+        case(self, int(x)) = (=> [y + x for y in self.xs])()[0]
+        case(self, str(x)) = (=> [x for _ in self.xs])()[0]
 case def for_all_err:
     type(x: int) -> int
     type(x: str) -> str
@@ -4176,7 +4176,7 @@ consume += 1
 for \ident in range(3):
     pass
 
-def params(xs, call, tee=1) = (xs |> map$(-> _ + call) |> list, tee)
+def params(xs, call, tee=1) = (xs |> map$(=> _ + call) |> list, tee)
 squares = [lift ** 2 for lift in range(3)]
 class Attrs:
     const = 3
@@ -8238,7 +8238,7 @@ assert not imported, imported
             ("def self + other = other", []),
             ("def x <+> y = x", []),
             ("def x => x", []),
-            ("async def x -> x", []),
+            ("async def x => x", []),
             ("def (x) => x", []),
         ]:
             tokens = get_tokens(code)
@@ -9041,8 +9041,8 @@ assert not imported, imported
                     "        assert isinstance(err, ValueError)\n"
                     "    else:\n"
                     "        assert False, failed\n"
-                    "    assert Expected(ok).join() is ok and Expected(error=ValueError()).or_else(_ -> ok) is ok\n"
-                    "    assert Expected(0).and_then(_ -> ok) is ok and (ok |> fmap$(.+1)) == Expected(2)\n"
+                    "    assert Expected(ok).join() is ok and Expected(error=ValueError()).or_else(_ => ok) is ok\n"
+                    "    assert Expected(0).and_then(_ => ok) is ok and (ok |> fmap$(.+1)) == Expected(2)\n"
                     # but not everything is an Expected, and subclasses are still their own types
                     "    assert not isinstance((1, None), Expected) and not isinstance(lib.table(), Expected)\n"
                     "    assert lib.kinds((1, None)) == (False, False, False) and lib.describe((1, None)) == 'not an Expected'\n"
@@ -9340,7 +9340,7 @@ assert not imported, imported
                 + "            return acc\n"
                 + "        acc.append(n)\n"
                 + "        return count_down(n - 1)\n\n"
-                + "def firsts() = [(def -> fst)() for TestPair(fst, snd) in test_pairs]\n\n"
+                + "def firsts() = [(def => fst)() for TestPair(fst, snd) in test_pairs]\n\n"
                 + "nested = list((def => (def => x)())() for x in range(2))\n\n"
                 + "assert firsts() == [1, 3]\n"
                 + "assert len(count_down(10000)) == 10000\n"
@@ -10916,7 +10916,7 @@ with open("tb_mod.coco") as tb_mod:
                 ("P", "data P(x):\n    \"\"\"A point.\"\"\"\n    def double(self) =\n        self.x * 2\n"),
                 ("U", "union U:\n    data V(x)\n    data W(y)\n"),
                 ("f", "def f(0) = 0\naddpattern def f(x) = x\n"),
-                ("g", "@(def g -> g)\ncase def g:\n    case(0) = 0\n    case(x) = (\nx\n)\n"),
+                ("g", "@(def g => g)\ncase def g:\n    case(0) = 0\n    case(x) = (\nx\n)\n"),
             ]
             code = "\n# (a comment)\n".join(source for _, source in parts)
             parts += [("P.double", "    def double(self) =\n        self.x * 2\n"), ("W", "    data W(y)\n")]

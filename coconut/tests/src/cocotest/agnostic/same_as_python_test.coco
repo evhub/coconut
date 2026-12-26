@@ -82,7 +82,7 @@ def frames_test(using_tco: bool) -> bool:
     assert name_of_caller() == "frames_test"
     assert name_by_stack() == "frames_test"
     # (not partials, whose own frame PyPy 2 would say called these)
-    for warn in (-> warn_deprecated(str, _)), (-> warn_positional(str, _)), warn_loop:
+    for warn in (=> warn_deprecated(str, _)), (=> warn_positional(str, _)), warn_loop:
         with warnings.catch_warnings(record=True) as caught:
             warnings.simplefilter("always")
             assert warn(0) == "0"
@@ -212,7 +212,7 @@ def builtin_docs_test() -> bool:
     doesn't run ones for something else."""
     for builtin in (multiset, map, zip, reversed, enumerate, flatten):
         for test in doctest.DocTestFinder(recurse=False).find(builtin, "builtin", globs={"zip": zip, "multiset": multiset}):
-            assert doctest.DocTestRunner(verbose=False).run(test, out=(def (_) -> None)).failed == 0, builtin
+            assert doctest.DocTestRunner(verbose=False).run(test, out=(def (_) => None)).failed == 0, builtin
     return True
 
 

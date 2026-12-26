@@ -196,12 +196,12 @@ class FloatBox:
 
 # fmap over an object with a generic __fmap__ inside of a generic function
 def map_box[T, U](func: T -> U, box: Box[T]) -> Box[U] = fmap(func, box)
-def box_to_list[T](box: Box[T]) -> Box[List[T]] = fmap(x -> [x], box)
-def box_to_pair[T, U](box: Box[int], other: U, func: int -> T) -> Box[(T; U)] = fmap(x -> (func(x), other), box)
+def box_to_list[T](box: Box[T]) -> Box[List[T]] = fmap(x => [x], box)
+def box_to_pair[T, U](box: Box[int], other: U, func: int -> T) -> Box[(T; U)] = fmap(x => (func(x), other), box)
 def box_to_str[T](box: Box[T]) -> Box[str] = fmap(str, box)
-def box_to_lens[T](box: Box[List[T]]) -> Box[int] = fmap(xs -> len(xs), box)
+def box_to_lens[T](box: Box[List[T]]) -> Box[int] = fmap(xs => len(xs), box)
 # (which MyPy gives an Expected[Any] that it doesn't take to be an Expected[int] if several overloads of fmap take an Expected)
-def expected_to_len(exp: Expected[str]) -> Expected[int] = exp |> fmap$(s -> len(s))
+def expected_to_len(exp: Expected[str]) -> Expected[int] = exp |> fmap$(s => len(s))
 class BoxMapper[T]:
     def __init__(self, box: Box[T]) -> None:
         self.box = box
@@ -345,7 +345,7 @@ class MatchClassMethods:
 class MatchCompsInClass:
     pairs = [(1, 2), (1, 2)]
     seconds = (_, num, pairs) => [b match for (==num.real, b) in pairs]
-    ending_with = (_, num, pairs) => [a match for (a, (def (x) -> x + num.real) -> 5) in pairs]
+    ending_with = (_, num, pairs) => [a match for (a, (def (x) => x + num.real) -> 5) in pairs]
     is_pair = (_, num, pair) => pair matches (==num.real, ==(num + 1))
     halves = [[half match for (==num.real, half) in [(num, 0.5)]] for num in (1, 2)]
 
@@ -481,17 +481,17 @@ def fig_name(fig: Fig) -> (str; () -> int):
         case Dot():
             if TYPE_CHECKING:
                 assert_type(fig, Dot)
-            return ("dot", () -> 0)
+            return ("dot", () => 0)
         case Circ(0) | Rect(0, _):
             if TYPE_CHECKING:
                 assert_type(fig, Circ | Rect)
-            return ("empty", () -> 0)
+            return ("empty", () => 0)
         case Circ(_):
-            return ("circ", () -> fig.r)
+            return ("circ", () => fig.r)
         case _:
             if TYPE_CHECKING:
                 assert_type(fig, Rect)
-            return ("rect", () -> fig.w)
+            return ("rect", () => fig.w)
 
 def fig_size(fig: Fig) -> int = match fig:
     case Circ(_) if fig.r > 10 = 10
@@ -977,7 +977,7 @@ def iterator_builtins_typing_test() -> bool:
         scan(func=add, iterable=[1])  # type: ignore[call-overload]
     assert sc |> list == [1, 3, 6]
     assert len(sc) == 3
-    assert scan(function=(acc, x) -> acc + str(x), iterable=[1, 2], initial="") |> list == ["", "1", "12"]
+    assert scan(function=(acc, x) => acc + str(x), iterable=[1, 2], initial="") |> list == ["", "1", "12"]
 
     # count
     c = count()
@@ -1142,7 +1142,7 @@ def iterator_builtins_typing_test() -> bool:
         assert_type(reduce(function=append_to, iterable=[1, 2], initial=[0]), List[int])
         reduce(add, ["a"])  # type: ignore[arg-type]
     assert reduce(add, [1, 2, 3]) == 6
-    assert reduce(function=(acc, x) -> acc + str(x), iterable=[1, 2], initial="") == "12"
+    assert reduce(function=(acc, x) => acc + str(x), iterable=[1, 2], initial="") == "12"
 
     return True
 
@@ -1238,7 +1238,7 @@ def fmap_typing_test() -> bool:
     if TYPE_CHECKING:
         assert_type(fmap(inc, [1, 2]), List[int])
         assert_type(fmap(show, [1, 2]), List[str])
-        assert_type(fmap(x -> x + 1, [1, 2]), List[int])
+        assert_type(fmap(x => x + 1, [1, 2]), List[int])
         assert_type(fmap(show, (1, 2)), Tuple[str, ...])
         assert_type(fmap(show, {1, 2}), Set[str])
         assert_type(fmap(show, frozenset((1, 2))), FrozenSet[str])
@@ -1249,45 +1249,45 @@ def fmap_typing_test() -> bool:
         assert_type(fmap(show, range(2)), map[str])
         assert_type(fmap(show, int_gen(2)), map[str])
         assert_type(fmap(to_upper, {"a": 1}.keys()), map[str])
-        assert_type(fmap(x -> x + 1, {"a": 1}.values()), map[int])
+        assert_type(fmap(x => x + 1, {"a": 1}.values()), map[int])
         assert_type(fmap(kv_swap, {1: "a"}.items()), map[Tuple[str, int]])
-        assert_type(fmap(kv -> kv[1], {1: "a"}.items()), map[str])
+        assert_type(fmap(kv => kv[1], {1: "a"}.items()), map[str])
         # (MyPy checks each call against every overload, so there aren't separate ones for all of these types)
         assert_type(fmap(kv_swap, collections.UserDict({1: "a"})), Mapping[str, int])
         assert_type(fmap(kv_swap, collections.ChainMap({1: "a"})), Mapping[str, int])
         assert_type(fmap(kv_swap, types.MappingProxyType({1: "a"})), Mapping[str, int])
         assert_type(fmap(show, collections.UserList([1])), MutableSequence[str])
-        assert_type(fmap(x -> x + 1, collections.deque([1])), MutableSequence[int])
+        assert_type(fmap(x => x + 1, collections.deque([1])), MutableSequence[int])
         assert_type(fmap(inc, array.array("i", [1])), MutableSequence[int])
-        assert_type(fmap(x -> x / 2, array.array("d", [1])), MutableSequence[float])
+        assert_type(fmap(x => x / 2, array.array("d", [1])), MutableSequence[float])
         assert_type(fmap(inc, Vec2(1, 2)), Vec2)
         assert_type(fmap(show, Expected(1)), Expected[str])
-        assert_type(fmap(x -> x + 1, Expected(1)), Expected[int])
-        expected_objects: Expected[List[object]] = fmap(x -> [x], Expected(1))
-        expected_wrong: Expected[int] = fmap(x -> str(x), Expected(1))  # type: ignore[assignment]
+        assert_type(fmap(x => x + 1, Expected(1)), Expected[int])
+        expected_objects: Expected[List[object]] = fmap(x => [x], Expected(1))
+        expected_wrong: Expected[int] = fmap(x => str(x), Expected(1))  # type: ignore[assignment]
         assert_type(fmap(show, m{1}), multiset[str])
-        multiset_objects: multiset[Tuple[object, ...]] = fmap(x -> (x,), m{1})
-        map_objects: map[List[object]] = fmap(x -> [1], cycle([1]))
+        multiset_objects: multiset[Tuple[object, ...]] = fmap(x => (x,), m{1})
+        map_objects: map[List[object]] = fmap(x => [1], cycle([1]))
         assert_type(fmap(show, Box(1)), Box[str])
-        assert_type(fmap(x -> str(x), Box(1)), Box[str])
+        assert_type(fmap(x => str(x), Box(1)), Box[str])
         # (classes with overloaded constructors, like str, where the result has to be of a given type)
         box_of_str: Box[str] = fmap(str, Box(1))
         box_of_float: Box[float] = fmap(float, Box(1))
         assert_type(box_of_str, Box[str])
         assert_type(box_of_float, Box[float])
         assert_type(fmap(show, NamedParamBox(1)), NamedParamBox[str])
-        assert_type(fmap(x -> str(x), NamedParamBox(1)), NamedParamBox[str])
+        assert_type(fmap(x => str(x), NamedParamBox(1)), NamedParamBox[str])
         named_param_box_of_str: NamedParamBox[str] = fmap(str, NamedParamBox(1))
         assert_type(named_param_box_of_str, NamedParamBox[str])
         assert_type(fmap(show, ListBox([1])), ListBox[str])
-        assert_type(fmap(x -> str(x), ListBox([1])), ListBox[str])
+        assert_type(fmap(x => str(x), ListBox([1])), ListBox[str])
         list_box_of_str: ListBox[str] = fmap(str, ListBox([1]))
         assert_type(list_box_of_str, ListBox[str])
         # (a partial of fmap with a lambda can be used on anything, and what it gives back is an Any)
-        assert_type(fmap$(x -> x + 1)([1, 2]), Any)
-        assert_type(fmap(fmap$(x -> str(x)), Box(Box(1))), Box[Any])
-        assert_type([[1], [2]] |> fmap$(fmap$(x -> str(x))), List[Any])
-        assert_type(([1], [2]) |> fmap$(fmap$(x -> str(x))), Tuple[Any, ...])
+        assert_type(fmap$(x => x + 1)([1, 2]), Any)
+        assert_type(fmap(fmap$(x => str(x)), Box(Box(1))), Box[Any])
+        assert_type([[1], [2]] |> fmap$(fmap$(x => str(x))), List[Any])
+        assert_type(([1], [2]) |> fmap$(fmap$(x => str(x))), Tuple[Any, ...])
         def int_agen() -> AsyncIterator[int]:
             raise NotImplementedError
         shown_agen = fmap(show, int_agen())
@@ -1315,10 +1315,10 @@ def fmap_typing_test() -> bool:
             assert_type(fmap(show, obj), Union[Expected[str], Box[str]])
         def generic_fmaps[T](func: T -> int, box: Box[T], bools: Box[bool]) -> None:
             assert_type(fmap(func, box), Box[int])
-            assert_type(fmap(x -> str(x), box), Box[str])
+            assert_type(fmap(x => str(x), box), Box[str])
             assert_type(fmap(show, bools), Box[str])
-        assert_type(fmap(x -> int(x), FloatBox(1)), FloatBox)
-        fmap(x -> str(x), FloatBox(1))  # type: ignore[arg-type, return-value]
+        assert_type(fmap(x => int(x), FloatBox(1)), FloatBox)
+        fmap(x => str(x), FloatBox(1))  # type: ignore[arg-type, return-value]
     assert fmap(inc, [1, 2]) == [2, 3]
     list_box = fmap(inc, ListBox([1, 2]))
     assert list_box == [2, 3]
@@ -1347,9 +1347,9 @@ def fmap_typing_test() -> bool:
     assert fmap(show, Box(1)).item == "1"
     str_box: Box[str] = fmap(str, Box(1))
     assert str_box.item == "1"
-    nested_str_box: Box[Box[str]] = fmap(fmap$(x -> str(x)), Box(Box(1)))
+    nested_str_box: Box[Box[str]] = fmap(fmap$(x => str(x)), Box(Box(1)))
     assert nested_str_box.item.item == "1"
-    incremented: List[int] = fmap$(x -> x + 1)([1, 2])
+    incremented: List[int] = fmap$(x => x + 1)([1, 2])
     assert incremented == [2, 3]
     # (neither type checker takes what a partial of fmap with a function that has types gives back to be something that it isn't)
     nested_inc: List[List[int]] = [[1], [2]] |> fmap$(fmap$(inc))
@@ -1387,8 +1387,8 @@ def union_typing_test() -> bool:
     if TYPE_CHECKING:
         assert_type(some_opt(1).unwrap(), int)
         assert_type(some_opt(1).also_unwrap(), int)
-        assert_type(some_opt(1).then(x -> some_opt(x)), Opt[int])
-        assert_type(some_opt(1).then(x -> Som(str(x))).unwrap(), str)
+        assert_type(some_opt(1).then(x => some_opt(x)), Opt[int])
+        assert_type(some_opt(1).then(x => Som(str(x))).unwrap(), str)
         assert_type(Som("a").unwrap(), str)
         assert_type(unwrap_opt(some_opt(1)), int)
         assert_type(some_res(1).or_raise(), int)
@@ -1397,7 +1397,7 @@ def union_typing_test() -> bool:
             assert_type(tree.first(), Optional[int])
             assert_type(tree.pairs(), Iterable[Tuple[str, int]])
     assert some_opt(1).unwrap() == 1 == some_opt(1).also_unwrap()
-    assert some_opt(1).then(x -> Som(str(x))).unwrap() == "1"
+    assert some_opt(1).then(x => Som(str(x))).unwrap() == "1"
     assert unwrap_opt(some_opt(1)) == 1
     assert some_res(1).or_raise() == 1
     tree: KeyTree[str, int] = KeyBranch(KeyBranch(KeyLeaf(), "a", 1), "b", 2)
@@ -2190,7 +2190,7 @@ def syntax_typing_test() -> bool:
         not_greater: (>) = None  # type: ignore[assignment]
         not_greater_or_equal: (>=) = len  # type: ignore[assignment]
         smallest([1, None])  # type: ignore[type-var]
-        sort_on([1, 2], x -> {x: x})  # type: ignore
+        sort_on([1, 2], x => {x: x})  # type: ignore
         sum_up_to([{1}, {2}], {3})  # type: ignore[type-var]
     assert smallest([2, 1]) == 1 and smallest([(1, "b"), (1, "a")]) == (1, "a")
     assert smallest([date(2020, 1, 2), date(2020, 1, 1)]) == date(2020, 1, 1)
@@ -2228,8 +2228,8 @@ def type_expr_typing_test() -> bool:
         assert_type(inc(1), type int)
         assert_type(maybe_ints, type list[int?])
         assert_type(TreeBox((1, None)).item, type (int; TreeBox?))
-        assert_type(ThunkBox(-> 1).item, type () -> int)
-        get_maybe_int = (x) -> cast(type int?, x)
+        assert_type(ThunkBox(=> 1).item, type () -> int)
+        get_maybe_int = (x) => cast(type int?, x)
         assert_type(get_maybe_int(1), type int?)
         def local_type[T](x: T) -> T:
             # (see py314_test for a class whose bases use T, which Pyright only allows on targets where type parameters aren't TypeVars)
@@ -2243,10 +2243,10 @@ def type_expr_typing_test() -> bool:
         assert_type(Outer.inner, type Outer.Inner?)
         cast(type NotDefined?, 1)  # type: ignore[name-defined]  # NOQA
         TreeBox(1)  # type: ignore[arg-type]
-        ThunkBox(-> 1).item(1)  # type: ignore[call-arg]
+        ThunkBox(=> 1).item(1)  # type: ignore[call-arg]
     assert maybe_ints == [None]
     assert TreeBox((1, TreeBox((2, None)))).item[1] |> isinstance$(?, TreeBox)
-    assert ThunkBox(-> 1).item() == 1
+    assert ThunkBox(=> 1).item() == 1
     return True
 
 

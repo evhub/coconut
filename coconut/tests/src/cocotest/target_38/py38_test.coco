@@ -50,7 +50,7 @@ class PictureGallery:
     @property
     def best(self) -> HasArea &: HasLabel = Picture()
     # (which, in the body of a class, lambdas and comprehensions couldn't see)
-    labels_of = staticmethod((shapes) -> [cast(HasArea &: HasLabel, shape).label for shape in shapes])
+    labels_of = staticmethod((shapes) => [cast(HasArea &: HasLabel, shape).label for shape in shapes])
     best_labels = [cast(HasArea &: HasLabel, shape).label for shape in [Picture()]]
 class Medium(Enum):
     OIL = 1
@@ -134,7 +134,7 @@ def py38_test() -> bool:
     assert {first := 5, 6, *nums, last := 7} == {1, 2, 3, 5, 6, 7} and (first, last) == (5, 7)
     assert {only := 8} == {8} == {only}
     assert {squared := x ** 2 for x in nums if x > 1} == {4, 9} and squared == 9
-    @decorator := (f -> [f, f()])
+    @decorator := (f => [f, f()])
     def decorated() = 10
     assert decorated[1] == 10 == decorator(decorated[0])[1]
     a = 1
@@ -196,7 +196,7 @@ def py38_test() -> bool:
     def g(a, b=1, /, c=2, *, d=3) = (a, b, c, d)
     assert g(0) == (0, 1, 2, 3)
     assert g(0, 5, 6, d=7) == (0, 5, 6, 7)
-    assert_raises(-> g(0, b=5), TypeError)  # type: ignore
+    assert_raises(=> g(0, b=5), TypeError)  # type: ignore
     def sum_to(n, acc=0, /):
         if n == 0:
             return acc
@@ -305,7 +305,7 @@ def py38_test() -> bool:
     class WhereKind(Enum):
         ONE = one where:
             one: int = 1
-        TWO = (def (x) -> x + 1)(1)
+        TWO = (def (x) => x + 1)(1)
         THREE = two + rest[0] where:
             (two, *rest) = [2, 1]
             class Inner: pass

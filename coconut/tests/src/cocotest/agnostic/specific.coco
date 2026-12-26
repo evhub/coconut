@@ -103,7 +103,7 @@ def signatures_test() -> bool:
         assert sig_full(*bound.args, **bound.kwargs) == sig_full(*args, **kwargs) != None
         assert sig_default_calls == [3, 3]
         sig_default_calls.clear()
-    assert_raises(-> inspect.signature(sig_nameless).bind([1], b=2), TypeError)
+    assert_raises(=> inspect.signature(sig_nameless).bind([1], b=2), TypeError)
 
     # the signature can be used like any other
     for func in (sig_full, sig_other_cases, SigMethods.method):
@@ -224,7 +224,7 @@ def py36_spec_test(tco: bool) -> bool:
     program = PrintLine(
         'what is your name? ',
         ReadLine(
-            name -> PrintLine(f'Hello {name}!',
+            name => PrintLine(f'Hello {name}!',
                                    Return(None))
         )
     )
@@ -305,7 +305,7 @@ def py36_spec_test(tco: bool) -> bool:
     hello = HasStr(hello).get()  # pyright: ignore[reportAssignmentType]
 
     def forward_compose[**P, T, U](f: (**P) -> T, g: T -> U) -> (**P) -> U =
-        (*args, **kwargs) -> g(f(*args, **kwargs))
+        (*args, **kwargs) => g(f(*args, **kwargs))
     assert (.+5) `forward_compose` (.*2) <| 3 == 16
 
     def mk_repeat[T, **P](f: (T, **P) -> T) -> (int, T, **P) -> T:
@@ -385,12 +385,12 @@ def py37_spec_test() -> bool:
     new_inv = inv |> (.items[0].tags += ["x"]) |> (.count += 2) |> (.owner = "you")
     assert new_inv == Inventory("you", [Item("a", ["x"])], 2)
     assert inv == Inventory("me", [Item("a")], 0)
-    assert_raises(-> inv |> (.count -= 1), ValueError)
+    assert_raises(=> inv |> (.count -= 1), ValueError)
     # (since __post_init__ could check intermediate values, updates on dataclasses aren't merged)
-    assert_raises(-> inv |> (.count -= 1) |> (.count += 2), ValueError)
+    assert_raises(=> inv |> (.count -= 1) |> (.count += 2), ValueError)
     assert inv |> (.count += 2) |> (.count -= 1) == Inventory("me", [Item("a")], 1)
     assert [Item("a"), Item("b")] |> map$(.name *= 2) |> list == [Item("aa"), Item("bb")]
-    assert_raises(-> inv |> (.[0] = "you"), TypeError)  # type: ignore
+    assert_raises(=> inv |> (.[0] = "you"), TypeError)  # type: ignore
 
     # (starred base classes go to the class's metaclass with its other base classes, as in Python 3)
     class NeedsName:
@@ -518,19 +518,19 @@ def py310_spec_test() -> bool:
 
     # t-strings with expressions whose code goes before the statement
     before_xs = [1, 2]
-    before = t"{before_xs matches [_, _]} {(def (a) -> b = a; b)(before_xs)!s:>{(def () -> 8)()}}{{{*before_xs, 3}"
+    before = t"{before_xs matches [_, _]} {(def (a) => b = a; b)(before_xs)!s:>{(def () => 8)()}}{{{*before_xs, 3}"
     assert isinstance(before, type(template)), before
     assert before.strings == ("", " ", "{", ""), before
     assert [(i.value, i.expression, i.conversion, i.format_spec) for i in before.interpolations] == [
         (True, "before_xs matches [_, _]", None, ""),
-        ([1, 2], "(def (a) -> b = a; b)(before_xs)", "s", ">8"),
+        ([1, 2], "(def (a) => b = a; b)(before_xs)", "s", ">8"),
         ((1, 2, 3), "*before_xs, 3", None, ""),
     ], before
-    raw_before = rt"a\{(def () -> before_xs)()}\n"
+    raw_before = rt"a\{(def () => before_xs)()}\n"
     assert raw_before.strings == ("a\\", "\\n") and raw_before.values == ([1, 2],), raw_before
 
     # t-strings with format specs that are nested twice, or that have named characters in them
-    deep = t"\N{BULLET}{1!r:a{2:{3}}{4:>{(def () -> 3)()}}b{5}}{6:\N{BULLET}>{7}}\N{BULLET}{8:\N{BULLET}<9}"
+    deep = t"\N{BULLET}{1!r:a{2:{3}}{4:>{(def () => 3)()}}b{5}}{6:\N{BULLET}>{7}}\N{BULLET}{8:\N{BULLET}<9}"
     assert deep.strings == ("\u2022", "", "\u2022", ""), deep
     assert [(i.value, i.conversion, i.format_spec) for i in deep.interpolations] == [
         (1, "r", "a  2  4b5"),

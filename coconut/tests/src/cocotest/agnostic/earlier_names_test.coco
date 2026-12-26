@@ -35,7 +35,7 @@ case def which:
     case(Box(n), Box(==n)) = ("same", n)
     case(Box(n), Box((n+.) -> 3)) = ("adds to 3", n)
     case(Box(n), m if m == n) = ("guard", n)
-    case(n, ==n, ==f"{n}!", (def (x) -> x == n) -> True) = ("all", n)
+    case(n, ==n, ==f"{n}!", (def (x) => x == n) -> True) = ("all", n)
     case(n, m=5) = ("default", n, m)
 
 def uses_before_binding(n, v):
@@ -103,7 +103,7 @@ early = 1
 
 match def early_arg(==early, early) = early
 
-match def early_code(Box(k), f"{early}", ((x -> x + k + early) -> early), *_) = (k, early)
+match def early_code(Box(k), f"{early}", ((x => x + k + early) -> early), *_) = (k, early)
 
 match def early_or((early, 0) or (_, ==early), early2, Box(==early) or ==early) = early2
 
@@ -121,7 +121,7 @@ case def early_case:
     case(==early) = "one"
     case(==early, early) = ("two", early)
     case(early, ==early, x) = ("three", early, x)
-    case(_, _, (def (x) -> x + early) -> early) = ("code", (-> early)())
+    case(_, _, (def (x) => x + early) -> early) = ("code", (=> early)())
 
 match def class_name(Box(Box)) = Box
 
@@ -132,13 +132,13 @@ class EarlyMethods:
     match def method(self, ==early, early) = early
     case def cases:
         case(self, ==early, early) = early
-        case(self, (def (x) -> x - early) -> early, _) = ("code", early)
+        case(self, (def (x) => x - early) -> early, _) = ("code", early)
     match def with_default(self, ==early, m=early, early=early) = (m, early)
     comp = [early match for (==early, early) in [(1, 2)]]
 
 def early_in_func(early: int):
     match def func(==early, early) = early
-    inc = match def ((x -> x + early) -> early) => early
+    inc = match def ((x => x + early) -> early) => early
     class InFunc:
         match def method(self, ==early, early) = early
     res = [early for (==early, early) in [(early, 2), (early, 3)]]
@@ -182,9 +182,9 @@ def earlier_names_test() -> bool:
     assert [v matches (Box(n), Box(int(==n))) for v in pairs] == [True, False]
     assert [v matches (Box(n), Box(==(n + 1))) for v in pairs] == [False, True]
     assert [v matches (Box(n), Box((n+.) -> 3)) for v in pairs] == [False, True]
-    assert [v matches (Box(n), Box((x -> x == n) -> True)) for v in pairs] == [True, False]
-    assert [v matches (Box(n), Box((def (x) -> x == n) -> True)) for v in pairs] == [True, False]
-    assert [v matches (Box(n), Box((x -> x matches ==n) -> True)) for v in pairs] == [True, False]
+    assert [v matches (Box(n), Box((x => x == n) -> True)) for v in pairs] == [True, False]
+    assert [v matches (Box(n), Box((def (x) => x == n) -> True)) for v in pairs] == [True, False]
+    assert [v matches (Box(n), Box((x => x matches ==n) -> True)) for v in pairs] == [True, False]
     assert [v matches (Box(n), Box(x `(==)` n)) for v in pairs] == [True, False]
     assert [v matches (Box(n), Box(in [n])) for v in pairs] == [True, False]
     assert [v matches (Box(n), Box(==n) or Box(5)) for v in pairs] == [True, False]
@@ -205,7 +205,7 @@ def earlier_names_test() -> bool:
     # infix checks can use names from their own pattern
     assert [v matches x `(==)` abs(x) for v in [1, -1]] == [True, False]
     assert [v matches ([x, y] `(is not)` x) for v in [[1, 2], [1, 2, 3]]] == [True, False]
-    assert [v matches (n, [x, *_] `(-> _ == [x, n])`) for v in [(1, [2, 1]), (1, [2, 2])]] == [True, False]
+    assert [v matches (n, [x, *_] `(=> _ == [x, n])`) for v in [(1, [2, 1]), (1, [2, 2])]] == [True, False]
 
     # every kind of pattern-matching
     [a, ==a] + rest = [1, 1, 2, 3]
@@ -219,7 +219,7 @@ def earlier_names_test() -> bool:
     assert which(Box(1), 1) == ("guard", 1)
     assert which("a", "a", "a!", "a") == ("all", "a")
     assert which("a") == ("default", "a", 5)
-    assert (def (n, ==n) -> n)(3, 3) == 3
+    assert (def (n, ==n) => n)(3, 3) == 3
     assert [x for (x, ==x) in [(1, 1), (2, 2)]] == [1, 2]
     match for (Box(b), ==b) in [(Box(1), 1)]:
         assert b == 1
@@ -271,7 +271,7 @@ def earlier_names_test() -> bool:
     assert [v matches xs :: [==(len(xs))] :: _ for v in [iter([5, 1, 5]), iter([5, 5, 5])]] == [True, False]
     assert [v matches [*xs, 0, *_, ==(len(xs))] for v in [[1, 0, 2, 0, 1], [1, 0, 2, 0, 3], [1, 0, 2, 0, 2]]] == [True, True, False]
     assert [v matches [*xs, ==(len(xs))] for v in [[5, 5, 2], [5, 5, 3]]] == [True, False]
-    assert [v matches xs + [0] + ((ys -> len(ys) > len(xs)) -> True) for v in [[1, 0, 2, 3], [1, 0, 2]]] == [True, False]
+    assert [v matches xs + [0] + ((ys => len(ys) > len(xs)) -> True) for v in [[1, 0, 2, 3], [1, 0, 2]]] == [True, False]
     assert [v matches pre + "," + ((.startswith(pre)) -> True) for v in ["b,a,b,ab", "a,b,c", "b,b"]] == [True, False, True]
     assert [v matches (sep, _ + f"{sep}" + ("b")) for v in [("-", "a-a-b"), ("-", "a-b-a")]] == [True, False]
     assert [v matches (Box(n), [*_, ==n, *_, ==(n + 1), *_]) for v in [(Box(1), [0, 1, 0, 2]), (Box(1), [2, 1])]] == [True, False]
@@ -338,7 +338,7 @@ def earlier_names_test() -> bool:
     assert EarlyMethods.comp == [2]
     assert early_in_func(5) == ((2, 8, 4, [2, 3]), 2, 9)
     assert (match def (==early, early) => early)(1, 2) == 2
-    assert [early match for ((def (x) -> x + early) -> early) in [1, 2]] == [2, 3]
+    assert [early match for ((def (x) => x + early) -> early) in [1, 2]] == [2, 3]
 
     # dotted names and class names aren't in expressions, so they use what a name was before the match
     assert dotted_name(Outer, (Inner, 8, 7)) == ("const", 8)
@@ -354,7 +354,7 @@ def earlier_names_test() -> bool:
 
     # (including when an expression only looks like it uses a name, as with a lambda's parameter)
     x = y = 2
-    x `(x, f) -> f(x)` (.== 0) or y = 3
+    x `(x, f) => f(x)` (.== 0) or y = 3
     assert (x, y) == (2, 3)
 
     return True

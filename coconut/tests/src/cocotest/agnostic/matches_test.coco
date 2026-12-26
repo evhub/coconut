@@ -144,7 +144,7 @@ def matches_test() -> bool:
     def fail(_):
         raise ValueError()
     def raises_if_checked(x) = x matches fail -> 1
-    assert_raises(-> raises_if_checked(1), ValueError)
+    assert_raises(=> raises_if_checked(1), ValueError)
 
     # patterns can use names for what they are outside of the test before binding them
     n = 1

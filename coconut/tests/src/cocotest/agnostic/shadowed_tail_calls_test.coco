@@ -44,7 +44,7 @@ def set_global():
     global \len
     \len = global_down
 
-def lambda_down(n) = (\sorted => def n -> sorted(n - 1) if n else "done")(lambda_down)(n)
+def lambda_down(n) = (\sorted => def n => sorted(n - 1) if n else "done")(lambda_down)(n)
 
 def where_down(n) = result where:
     def step(m) = "done" if m == 0 else sorted(m - 1)

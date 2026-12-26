@@ -27,13 +27,13 @@ class Outer:
     outer_type: Any = type Outer
     class Inner
     # (type checkers don't expect what's in a lambda or comprehension to see the names in the class body that it's in)
-    lambda_inner_type: Any = (self) -> type Inner  # type: ignore
+    lambda_inner_type: Any = (self) => type Inner  # type: ignore
     comprehension_inner_types: Any = [type Inner for _ in range(2)]  # type: ignore
     # (but can see the class that &: needs, which Coconut puts there)
-    lambda_both_type: Any = (self) -> (:type (+) &: (-))
+    lambda_both_type: Any = (self) => (:type (+) &: (-))
     comprehension_both_types: Any = [type (t; (+) &: (-)) for t in (int,)]
-    lambda_types: Any = (self, x) -> (type x, type Outer)
-    stmt_lambda_types: Any = def (self, x: Any) -> (type x, type Outer.Inner)
+    lambda_types: Any = (self, x) => (type x, type Outer)
+    stmt_lambda_types: Any = def (self, x: Any) => (type x, type Outer.Inner)
     comprehension_types: Any = [(type t, type Outer) for t in (int, str)]
     def method(self, default: Any = type Inner) -> Any = (default, type Outer)
 
@@ -74,7 +74,7 @@ def scope_test() -> bool:
     assert values_of(comprehension_types) == [int, str, Local]
 
     # each run of a lambda or comprehension has its own variables, while a loop's have their last values
-    get_types: Any = (x) -> [type y for y in (x, str)] + [type x]
+    get_types: Any = (x) => [type y for y in (x, str)] + [type x]
     assert values_of(get_types(int)) == [int, str, int]
     assert values_of(type y for x in ((int, str), (bytes,)) for y in x) == [int, str, bytes]
     assert {x: type x for x in (int, str)}[int] |> value_of is int
@@ -136,7 +136,7 @@ def syntax_test() -> bool:
     assert value_of(:type (int)) is int
     assert [(:type (int))] |> .[0] |> value_of is int
     assert f"{value_of(type int).__name__}" == "int"
-    def returns(type_alias: Any) -> Any = (func) -> (-> (func(), value_of(type_alias)))
+    def returns(type_alias: Any) -> Any = (func) => (=> (func(), value_of(type_alias)))
     @returns(type int)
     def one() -> Any = 1
     assert one() == (1, int)

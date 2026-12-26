@@ -195,7 +195,7 @@ report = [
     ],
 ]
 double = (
-    x ->
+    x =>
     area((x, 2))
 )
 if (
@@ -677,7 +677,7 @@ def test_running_coconut(code_dir):
         ("break 13, size |> (.== 12)", "main.coco:13"),
         ("continue", "main.coco(13)area()\n-> return size"),
         ("p size |> (.+1)", "13"),
-        ("p [1, 2] |> map$((x) -> x + size) |> list", "[13, 14]"),
+        ("p [1, 2] |> map$((x) => x + size) |> list", "[13, 14]"),
         ("doubled = [w, h] |> map$(.*2) |> list", ""),
         ("p doubled", "[6, 8]"),
         ("[a, b] = doubled", ""),

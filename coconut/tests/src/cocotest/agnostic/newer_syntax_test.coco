@@ -116,7 +116,7 @@ def starred_assignment_test() -> bool:
     assert_raises(assign_nested_too_many, ValueError)
 
     # in functions, generators, and classes
-    f = def xs -> (first, *rest) = xs; (rest, first)
+    f = def xs => (first, *rest) = xs; (rest, first)
     assert f("abc") == (["b", "c"], "a")
     def gen():
         a, *b = yield 1
@@ -247,7 +247,7 @@ class ParamMethods:
     @property
     def prop(self, /) -> int = self.x
     lam = (self, *, y=default) => (self.x, y)
-    stmt_lam = def (self, *, y=default) -> (self.x, y)
+    stmt_lam = def (self, *, y=default) => (self.x, y)
     def count_down(self, n: int, /, *, acc: int = 0) -> int:
         if n <= 0:
             return acc
@@ -310,18 +310,18 @@ def params_test() -> bool:
     wrong_pos_only: typing.Any = pos_only
     assert kwd_only(y=3) == (1, 3, 2)
     assert pos_only(3) == (3, 1, 2)
-    assert_raises(-> wrong_kwd_only(), TypeError, err_has=["missing 1 required keyword-only argument", "'y'"])
-    assert_raises(-> wrong_kwd_only(1, 2), TypeError, err_has="positional argument")
-    assert_raises(-> wrong_kwd_only(1, 2, y=3), TypeError, err_has="takes from 0 to 1 positional arguments but 2")
-    assert_raises(-> wrong_kwd_only(1, x=2, y=3), TypeError, err_has=["got multiple values for", "argument 'x'"])
-    assert_raises(-> wrong_kwd_only(y=3, w=4), TypeError, err_has="got an unexpected keyword argument 'w'")
-    assert_raises(-> wrong_pos_only(), TypeError, err_has="missing 1 required positional argument: 'x'")
-    assert_raises(-> wrong_pos_only(x=1), TypeError, err_has="got some positional-only arguments passed as keyword arguments: 'x'")
-    assert_raises(-> wrong_pos_only(1, y=1), TypeError, err_has="'y'")
-    assert_raises(-> wrong_pos_only(1, 2, 3), TypeError, err_has="takes from 1 to 2 positional arguments but 3 were given")
+    assert_raises(=> wrong_kwd_only(), TypeError, err_has=["missing 1 required keyword-only argument", "'y'"])
+    assert_raises(=> wrong_kwd_only(1, 2), TypeError, err_has="positional argument")
+    assert_raises(=> wrong_kwd_only(1, 2, y=3), TypeError, err_has="takes from 0 to 1 positional arguments but 2")
+    assert_raises(=> wrong_kwd_only(1, x=2, y=3), TypeError, err_has=["got multiple values for", "argument 'x'"])
+    assert_raises(=> wrong_kwd_only(y=3, w=4), TypeError, err_has="got an unexpected keyword argument 'w'")
+    assert_raises(=> wrong_pos_only(), TypeError, err_has="missing 1 required positional argument: 'x'")
+    assert_raises(=> wrong_pos_only(x=1), TypeError, err_has="got some positional-only arguments passed as keyword arguments: 'x'")
+    assert_raises(=> wrong_pos_only(1, y=1), TypeError, err_has="'y'")
+    assert_raises(=> wrong_pos_only(1, 2, 3), TypeError, err_has="takes from 1 to 2 positional arguments but 3 were given")
     # (when a generator is called, rather than when it's first used)
     wrong_gen_params: typing.Any = gen_params
-    assert_raises(-> wrong_gen_params(1), TypeError, err_has="'start'")
+    assert_raises(=> wrong_gen_params(1), TypeError, err_has="'start'")
     assert gen_params(3, start=5) |> list == [5, 6, 7]
 
     # defaults are evaluated once, in order, when the function is defined
@@ -387,7 +387,7 @@ def params_test() -> bool:
     assert f2(1, y=2) == (1, 2)
     f3 = def (x: int, /, *args: int, y: int = 1) -> int => x + len(args) + y
     assert f3(1, 2, 3, y=5) == 8
-    assert [def (*, a=i) => a for i in range(3)] |> map$(f -> f()) |> list == [0, 1, 2]
+    assert [def (*, a=i) => a for i in range(3)] |> map$(f => f()) |> list == [0, 1, 2]
     assert sorted([3, 1, 2], key=def (x, /) => -x) == [3, 2, 1]
     assert f"{((*, a) => a)(a=5)}" == "5"
 
@@ -512,8 +512,8 @@ def call_order_test() -> bool:
     if sys.version_info >= (3, 6):
         assert get_kwargs(z=0, **{"b": 1}, a=2, **{"d": 3}, c=4) == ((), [("z", 0), ("b", 1), ("a", 2), ("d", 3), ("c", 4)])
     b: dict = {"b": 1}
-    assert_raises(-> get_kwargs(**b, **b), TypeError)
-    assert_raises(-> get_kwargs(**b, **{}, b=2), TypeError)
+    assert_raises(=> get_kwargs(**b, **b), TypeError)
+    assert_raises(=> get_kwargs(**b, **{}, b=2), TypeError)
     # (more arguments than any call could have before Python 3.7)
     many_args = get_kwargs(
         0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9,
