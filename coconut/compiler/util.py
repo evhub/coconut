@@ -3086,7 +3086,7 @@ class PythonNameAhead(ScannedToken):
 
     With after_colon, that's where the colon right before the name (which could instead be there to say that what's after it is a
     keyword) is Python's, as in 'xs[0:matches]', '{x:matches}', or 'if x:matches(y)', but not in '(x :matches (1, 2))'. Otherwise,
-    it's where a colon is what comes after the name, and that colon is a slice's, as in 'xs[\u03bb:]'."""
+    it's where a colon is what comes after the name, and that colon is a slice's or a dict's, as in 'xs[\u03bb:]' or '{\u03bb:1}'."""
     # (a keyword that can come after an operand can't be what a pattern starts with, unlike anything else that starts like this)
     pattern_start_regex = lazy_regex(
         r"[ \t\f]*(?!(?:and|or|if|else|in|is|not|for|async)\b)[\w'\"\\{" + strwrapper + r"]",
@@ -3097,6 +3097,8 @@ class PythonNameAhead(ScannedToken):
         re.U,
     )
     incomplete_item_regex = lazy_regex(r"\b(?:if|for)\b(?!.*\belse\b)", re.U)
+    # (what's right before the opening bracket of a set that has to be a set, which isn't valid Python)
+    set_letter_regex = lazy_regex(r"(?<!\w)(?:s|m|fs)\Z", re.U)
     block_regex = lazy_regex(r"[^\w]*(?:if|elif|while|for|with|case|async|class|except|else|try|finally|def|match)\b", re.U)
 
     def __init__(self, regex, after_colon=False):
@@ -3128,11 +3130,15 @@ class PythonNameAhead(ScannedToken):
         open_loc = self.find_open_char(instring, loc)
         open_char = instring[open_loc] if open_loc >= 0 else "\n"
         in_subscript = open_char == "[" and self.subscripted_regex.search(instring[:open_loc]) is not None
+        is_python_braces = open_char == "{" and not self.set_letter_regex.search(instring[:open_loc])
         if not self.after_colon:
-            return (loc if in_subscript else None), furthest_loc
+            # (a dict's colon can only be the one after a name that's a key by itself, rather than a lambda in a value, as in '{x: \u03bb:1}')
+            is_key = is_python_braces and not split_at_top_level(instring[open_loc + 1:loc], ",")[0][-1].strip()
+            return (loc if in_subscript or is_key else None), furthest_loc
         if (
             self.pattern_start_regex.match(instring, name_match.end())
             or open_char in "([" and not in_subscript
+            or open_char == "{" and not is_python_braces
             or open_char == "\n" and self.block_regex.match(instring, open_loc + 1) is None
         ):
             return None, furthest_loc

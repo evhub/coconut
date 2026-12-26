@@ -353,6 +353,12 @@ case def f[T]:
         ("{x:matches or y for x in z}", "((x), (matches or y)) for x in z"),
         ("{x.match: y for x in z}", "((x.match), (y)) for x in z"),
         ("{x + match: match for x, y in z}", "((x + match), (match)) for x, y in z"),
+        # (likewise for a dict's colon after a \u03bb, except where that's not a key)
+        ("{\u03bb:1}", "((\u03bb, 1),)"),
+        ("{x: y, \u03bb :1}", "((x, y), (\u03bb, 1))"),
+        ("{\u03bb:1 for \u03bb in x}", "((\u03bb), (1)) for \u03bb in x"),
+        ("{x: \u03bb:1}", "((x, lambda : 1),)"),
+        ("s{\u03bb:1}", "lambda : 1"),
     ):
         assert compiled in parse(code, "block"), code
     for code in (
@@ -367,6 +373,10 @@ case def f[T]:
         "xs[x :matches z]",
         "if x :matches (1, 2): pass",
         "while x :matches [y, *_] and z: pass",
+        # (which can't be dicts)
+        "s{x :matches (1, 2)}",
+        "m{y, x :matches (1, 2)}",
+        "fs{x :matches (1, 2)}",
     ):
         assert "_coconut_matches_0(" in parse(code, "block"), code
     for subject in ("matches", "matches.x", "matches, x", "matches or x"):
