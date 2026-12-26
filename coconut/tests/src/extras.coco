@@ -12602,6 +12602,10 @@ def test_typecheck_messages() -> bool:
     def not_an_iterator(item, coconut_item=None) = (
         f' (it\'s iterable, but it isn\'t an iterator, so write "{coconut_item ?? item}$[]" instead of "Iterator[{item}]", or use iter(...) to get an iterator)'
     )
+    def string_pattern(typ) = (
+        f"sequence pattern for something of type {typ}, but sequence patterns don't match strings (they still do until Coconut v4, with a deprecation"
+        + " warning, but the rest of the string is then a list); use 's[0]' and 's[1:]' after a 'case \"\":' instead, or a string pattern like '\"prefix\" + rest'"
+    )
     not_a_sequence = ' (this is only iterable, not a sequence, so put it in a list first, as in "... |> list")'
     def no_mutator(item, item_atom=None) = (
         f' (a "{item_atom ?? item}[]" can be any kind of sequence, including ones that can\'t change, so use "list[{item}]" for a list)'
@@ -12921,6 +12925,15 @@ def test_typecheck_messages() -> bool:
         (
             'Argument 1 to "map" has incompatible type "Callable[[Any, Any, Any], str]"; expected "Callable[[tuple[int, str]], str]"  [arg-type]',
             'Argument 1 to "map" has incompatible type "Callable[[Any, Any, Any], str]"; expected "Callable[[tuple[int, str]], str]"  [arg-type]',
+        ),
+        # sequence patterns for strings
+        (
+            'Argument of type "MatchedText[str]" cannot be assigned to parameter "text" of type "MatchedText[object] | None" in function "must_not_be_text"\n  Type "MatchedText[str]" is not assignable to type "MatchedText[object] | None"',
+            string_pattern("str"),
+        ),
+        (
+            """Argument 1 to "must_not_be_text" has incompatible type\n"MatchedText[Literal['a', 'b']]"; expected "MatchedText[object] | None"  [arg-type]""",
+            string_pattern("Literal['a', 'b']") + "  [arg-type]",
         ),
         # (anything else is left alone)
         ('Too many positional patterns for class "Point"; expected 2 but received 3', 'Too many positional patterns for class "Point"; expected 2 but received 3'),

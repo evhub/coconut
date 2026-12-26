@@ -762,7 +762,19 @@ class takewhile(_coconut_base_while[_T]):
     """Coconut's enhanced version of itertools.takewhile. Supports in, .count(), .index(), fmap,
     repr, pickling, multiple iteration (when the underlying iterable can be iterated over
     multiple times), keyword arguments, and the func/iter attributes."""
+    # (see filter; dropwhile can't narrow what it gives, since that can have anything in it after the first item)
+    @_t.overload
+    def __new__(cls, predicate: _coconut_is_not_none, iterable: _t.Iterable[_t.Optional[_T]]) -> takewhile[_T]: ...
+    @_t.overload
+    def __new__(cls, predicate: _t.Union[__coconut.operator._coconut_complex_partial_of[bool], __coconut.operator._coconut_left_section[_t.Any]], iterable: _t.Iterable[_T]) -> takewhile[_T]: ...
+    @_t.overload
+    def __new__(cls, predicate: _t.Callable[[_S], _TypeGuard[_T]], iterable: _t.Iterable[_S]) -> takewhile[_T]: ...
+    @_t.overload
+    def __new__(cls, predicate: _t.Callable[[_S], _TypeIs[_T]], iterable: _t.Iterable[_S]) -> takewhile[_T]: ...
+    @_t.overload
     def __new__(cls, predicate: _t.Callable[[_T], object], iterable: _t.Iterable[_T]) -> takewhile[_T]: ...
+    # (here and in dropwhile, this is for the language server, which looks for the _T that it gives here)
+    def __iter__(self) -> _t.Iterator[_T]: ...
 
 
 class dropwhile(_coconut_base_while[_T]):
@@ -770,6 +782,7 @@ class dropwhile(_coconut_base_while[_T]):
     repr, pickling, multiple iteration (when the underlying iterable can be iterated over
     multiple times), keyword arguments, and the func/iter attributes."""
     def __new__(cls, predicate: _t.Callable[[_T], object], iterable: _t.Iterable[_T]) -> dropwhile[_T]: ...
+    def __iter__(self) -> _t.Iterator[_T]: ...
 
 
 @_t.overload
@@ -1878,7 +1891,7 @@ def _coconut_lambda_partial(func: _t.Callable[..., _T], /, *args: _t.Any, **kwar
     ...
 
 
-# the types of partials of map, filter, starmap, and scan given just their function (e.g. map$(.+1)), which hold the type of
+# the types of partials of map, filter, takewhile, starmap, and scan given just their function (e.g. map$(.+1)), which hold the type of
 #  that function and check it against the iterables each call gives, as map(func, *iterables) etc. do (type checkers'
 #  own support for functools.partial doesn't work for overloaded functions like map given overloaded or generic
 #  functions like str or (.+1), with which pyright made e.g. map$(.+1)([1]) an error)
@@ -1917,6 +1930,18 @@ class _coconut_filter_partial(_coconut_partial_of_func[_Tco]):
     #  and filter$(nonempty) for a def nonempty(x: Sized) filters of object and Sized)
     @_t.overload
     def __call__(self: _coconut_filter_partial[_t.Callable[[_t.Any], object]], iterable: _t.Iterable[_T], /) -> filter[_T]: ...
+
+class _coconut_takewhile_partial(_coconut_partial_of_func[_Tco]):
+    @_t.overload
+    def __call__(self: _coconut_takewhile_partial[_coconut_is_not_none], iterable: _t.Iterable[_t.Optional[_T]], /) -> takewhile[_T]: ...
+    @_t.overload
+    def __call__(self: _coconut_takewhile_partial[_t.Union[__coconut.operator._coconut_complex_partial_of[bool], __coconut.operator._coconut_left_section[_t.Any]]], iterable: _t.Iterable[_T], /) -> takewhile[_T]: ...
+    @_t.overload
+    def __call__(self: _coconut_takewhile_partial[_t.Callable[[_S], _TypeGuard[_T]]], iterable: _t.Iterable[_S], /) -> takewhile[_T]: ...
+    @_t.overload
+    def __call__(self: _coconut_takewhile_partial[_t.Callable[[_S], _TypeIs[_T]]], iterable: _t.Iterable[_S], /) -> takewhile[_T]: ...
+    @_t.overload
+    def __call__(self: _coconut_takewhile_partial[_t.Callable[[_t.Any], object]], iterable: _t.Iterable[_T], /) -> takewhile[_T]: ...
 
 class _coconut_starmap_partial(_coconut_partial_of_func[_Tco]):
     @_t.overload
@@ -1972,6 +1997,8 @@ else:
     @_t.overload
     def _coconut_builtin_partial(_coconut_func: _t.Type[filter[_t.Any]], _coconut_function: _T) -> _coconut_filter_partial[_T]: ...  # type: ignore[overload-overlap]
     @_t.overload
+    def _coconut_builtin_partial(_coconut_func: _t.Type[takewhile[_t.Any]], _coconut_function: _T) -> _coconut_takewhile_partial[_T]: ...  # type: ignore[overload-overlap]
+    @_t.overload
     def _coconut_builtin_partial(_coconut_func: _t.Type[starmap[_t.Any]], _coconut_function: _T) -> _coconut_starmap_partial[_T]: ...  # type: ignore[overload-overlap]
     @_t.overload
     def _coconut_builtin_partial(_coconut_func: _t.Type[scan[_t.Any]], _coconut_function: _T) -> _coconut_scan_partial[_T]: ...  # type: ignore[overload-overlap]
@@ -1983,7 +2010,7 @@ else:
     def _coconut_builtin_partial(_coconut_func: _t.Type[zip[_t.Any]], _coconut_iter1: _T1, _coconut_iter2: _T2, _coconut_iter3: _T3, *, strict: bool = False) -> _coconut_zip_partial[_t.Tuple[_T1, _T2, _T3]]: ...  # type: ignore[overload-overlap]
     @_t.overload
     def _coconut_builtin_partial(_coconut_func: _t.Callable[..., _T], *args: _t.Any, **kwargs: _t.Any) -> _coconut.functools.partial[_T]:
-        """The functools.partial used for a partial of map, filter, starmap, scan, or zip (e.g. map$(.+1)), whose type is one of
+        """The functools.partial used for a partial of map, filter, takewhile, starmap, scan, or zip (e.g. map$(.+1)), whose type is one of
         the _coconut_*_partial types above when it's given just its function, or one to three iterables for zip (and is
         otherwise a functools.partial whose arguments type checkers don't check against func's parameters)."""
         ...

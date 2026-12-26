@@ -269,6 +269,55 @@ def type_checking_block(lines, kwd="if"):
     return kwd + " TYPE_CHECKING:\n" + openindent + "\n".join(lines) + "\n" + closeindent if lines else ""
 
 
+def root_sequence_patterns(match):
+    """Get the sequence patterns that the given pattern matches what it's matched against itself, rather than a part of it, with,
+    other than those that match strings under more than just Coconut's old sequence matching rules (see Matcher.add_old_rule_check)."""
+    if "sequence" in match or "star" in match or "implicit_tuple" in match:
+        return [match]
+    if "paren" in match or "as" in match or "infix" in match or "isinstance_is" in match:
+        return root_sequence_patterns(match[0])
+    if "and" in match or "or" in match:
+        return [pattern for part in match for pattern in root_sequence_patterns(part)]
+    return []
+
+
+def has_nested_sequence(match):
+    """Whether there's a sequence pattern anywhere inside of the given tokens that isn't one of the root_sequence_patterns."""
+    roots = root_sequence_patterns(match)
+    todo = [match]
+    while todo:
+        tokens = todo.pop()
+        for toks in tokens:
+            if not isinstance(toks, str) and toks is not None:
+                if root_sequence_patterns(toks) and not any(toks is root for root in roots):
+                    return True
+                todo.append(toks)
+    return False
+
+
+def matches_as_sequence(match):
+    """Whether the given pattern has any root_sequence_patterns."""
+    return bool(root_sequence_patterns(match))
+
+
+def top_level_alternatives(match):
+    """Get the alternatives of the given pattern, or just the pattern if it isn't an or pattern."""
+    while "paren" in match:
+        match, = match
+    return list(match) if "or" in match else [match]
+
+
+# (a list, dictionary, or set with nothing in it, which MyPy doesn't know the type of, and so gives an error about any use of in the
+#  arguments of an overloaded function; see matched_text in Coconut's stubs)
+empty_collection_regex = lazy_regex(r"\(*(?:\[\s*\]|\{\s*\}|(?:list|dict|set)\(\))\)*\s*\Z")
+
+
+def text_check(item):
+    """Get an expression that type checkers report if the type of the given item, which gets matched_as_sequence, only allows
+    strings, and that they otherwise see as False."""
+    return "_coconut.must_not_be_text(_coconut.matched_text((" + item + ",)))"
+
+
 def get_search_matches(seq_groups):
     """Get all the matches in the given groups of a sequence pattern."""
     matches = []
@@ -732,12 +781,15 @@ class Matcher(object):
         "mypy_hidden_names",
         "names_being_hidden",
         "names_hidden",
+        "nested_items",
+        "root_sequences",
         "type_checking_shadow_info",
         "type_checking_shadow_names",
         "names_declaration",
         "match_depth",
         "include_type_checking_shadow",
         "hidden_from_all_type_checkers",
+        "could_match_text",
         "data_patterns_to_check",
         "left_out_checks",
         "left_out_var",
@@ -854,6 +906,8 @@ class Matcher(object):
         self.include_type_checking_shadow = True
         # (whether type checkers don't see any of the code of this matcher, so that none of it has to be for them)
         self.hidden_from_all_type_checkers = False
+        # (whether type checkers might know that the type of what this matcher matches is a string, for text_check)
+        self.could_match_text = True
         # (for the top matcher, the data type and number of patterns of each data pattern in it that has only positional patterns,
         #  other than those for a data type defined in the same file that they could match, for type checkers to check if they could
         #  if they don't see any of the code of this matcher)
@@ -886,6 +940,10 @@ class Matcher(object):
         self.mypy_hidden_names = None
         self.names_being_hidden = ()
         self.names_hidden = set()
+        # (for nested_text_checks: what the pattern that python_pattern is making for it binds what gets matched against the sequence
+        #  patterns in it to, if it's making one, and the ones that aren't inside of anything, which that doesn't do that for)
+        self.nested_items = None
+        self.root_sequences = ()
         # (for type_checking_declarations: for each match statement of the type checking shadow, (the tokens it matched, the
         #  names bound before it, the classes its patterns need class_vars for, what it matched, whether its match statement
         #  matches a copy of that, the names that an alternative can bind without its pattern binding them), and the names
@@ -3822,6 +3880,7 @@ except _coconut.Exception as _coconut_view_func_exc:
             #  don't when an alternative can't match (and the top-level alternatives become separate
             #  cases instead), so the names here become wildcards; Python also only allows an
             #  irrefutable alternative as the last alternative
+            nested_items, self.nested_items = self.nested_items, None
             alternatives = []
             new_suppress = set(suppress)
             for match in tokens:
@@ -3837,6 +3896,7 @@ except _coconut.Exception as _coconut_view_func_exc:
                 pattern, irrefutable = self.python_pattern(match, bound, class_vars, new_suppress)
                 patterns.append("(" + pattern + ")")
                 any_irrefutable = any_irrefutable or irrefutable
+            self.nested_items = nested_items
             return " | ".join(patterns), any_irrefutable
 
         if "const" in tokens or "is" in tokens:
@@ -3849,6 +3909,10 @@ except _coconut.Exception as _coconut_view_func_exc:
             if literal is None:
                 return wildcard, True
             return literal, False
+
+        if self.nested_items is not None and matches_as_sequence(tokens) and not any(tokens is root for root in self.root_sequences):
+            self.nested_items.append(self.get_temp_var())
+            return self.nested_items[-1], True
 
         if "sequence" in tokens or "star" in tokens:
             # Python binds a starred capture to a list, which is also what Coconut binds one to in a starred pattern
@@ -3983,6 +4047,32 @@ except _coconut.Exception as _coconut_view_func_exc:
                 break
         bound[:] = all_bound
         return cases
+
+    def nested_text_checks(self, match, item):
+        """Get code that only type checkers see that does a text_check of each part of the given item that a sequence pattern inside of
+        the given pattern for it gets matched against, other than inside of another one of those or of an or pattern."""
+        if self.comp.target_info < (3, 10) or not has_nested_sequence(match):
+            return ""
+        class_vars = {}
+        subject = self.get_temp_var()
+        code = subject + " = " + item + "\nmatch " + subject + ":\n" + openindent
+        found = False
+        for alternative in top_level_alternatives(match):
+            self.nested_items, self.root_sequences = [], root_sequence_patterns(alternative)
+            try:
+                pattern, _ = self.python_pattern(alternative, [], class_vars, suppress=get_all_match_names(alternative))
+                # (what's in a part of the pattern that can't be translated isn't in it)
+                nested_items = [var for var in self.nested_items if has_name(var, pattern)]
+                if nested_items:
+                    found = True
+                    code += "case " + pattern + ":\n" + openindent + "".join(text_check(var) + "\n" for var in nested_items) + closeindent
+            except CoconutDeferredSyntaxError:
+                return ""
+            finally:
+                self.nested_items, self.root_sequences = None, ()
+        if not found:
+            return ""
+        return "".join(cls_var + " = " + cls + "\n" for cls, cls_var in class_vars.items()) + code + closeindent
 
     def type_checking_shadow(self):
         """Get code that only type checkers see that matches the same patterns with Python's match statement.
@@ -4386,18 +4476,35 @@ if {check_var} and not ({guards}):
                         out[:after_checks_ind] = [code.replace(def_line, untyped_def_line) for code in out[:after_checks_ind]]
                     self.escaping_temp_decls.append(temp_var + " = _coconut_sentinel" + (" #" + type_comment if type_comment else ""))
 
+        # have type checkers report sequence patterns for strings, right before the checks if type checkers already get shown something
+        #  there, and otherwise in place of the check for the old sequence matching rules, so that it never makes matching slower
+        #  (what a function's parameters match only has a type in a typed case def, which make_case_code checks)
+        text_checks = []
+        if not self.is_child and not self.hidden_from_all_type_checkers and self.could_match_text and raise_stmt is None and body is None:
+            text_checks = [text_check(item) for tokens, item in self.top_level_matches if matches_as_sequence(tokens) and shadow_subject_regex.match(item)]
+        check_text_first = bool(self.type_checking_setup or self.all_names())
+        nested_text_checks = ""
+        if check_text_first and not self.is_child and not self.hidden_from_all_type_checkers and self.could_match_text and raise_stmt is None and body is None:
+            nested_text_checks = "".join(self.nested_text_checks(tokens, item) for tokens, item in self.top_level_matches if shadow_subject_regex.match(item))
+
         # handle use of old sequence matching rules (which type checkers don't need to see)
         if old_rule_conds:
             out.append(
                 handle_indentation(
                     """
-if {matched}not TYPE_CHECKING and ({old_rule_conds}):
+if {matched}{old_rules_used}:
     {on_old_rules}
                     """,
                     add_newline=True,
                 ).format(
                     matched=self.check_var + " and " if raise_stmt is None else "",
-                    old_rule_conds=" or ".join(old_rule_conds),
+                    old_rules_used=(
+                        "({text_check} if TYPE_CHECKING else {old_rule_conds})" if text_checks and not check_text_first
+                        else "not TYPE_CHECKING and ({old_rule_conds})"
+                    ).format(
+                        text_check=" or ".join(text_checks),
+                        old_rule_conds=" or ".join(old_rule_conds),
+                    ),
                     on_old_rules=(
                         self.old_rules_warning() if old_rules_flag is None
                         else old_rules_flag + " = True"
@@ -4411,7 +4518,7 @@ if {matched}not TYPE_CHECKING and ({old_rule_conds}):
                 out.append("else:\n" + openindent + self.check_var + " = False\n" + closeindent * 2)
 
         if not self.is_child and not self.hidden_from_all_type_checkers:
-            type_checking_lines = self.type_checking_setup + self.all_type_checking_decls()
+            type_checking_lines = self.type_checking_setup + (text_checks if check_text_first else []) + self.all_type_checking_decls()
             # (MyPy first sees the names declared with the types the shadow gives them, if they're declared here)
             declarations = self.names_declaration
             if declarations is None:
@@ -4425,6 +4532,7 @@ if {matched}not TYPE_CHECKING and ({old_rule_conds}):
                 out[type_checking_ind] = (
                     "if TYPE_CHECKING:\n" + openindent
                     + "".join(line + "\n" for line in type_checking_lines)
+                    + nested_text_checks
                     + declarations
                     + "".join(line + "\n" for line in names_lines)
                     + closeindent
