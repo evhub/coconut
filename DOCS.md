@@ -2287,7 +2287,7 @@ If there's any way for a whole pattern to match, one is always found. If there a
 
 ###### Matching Iterators
 
-Lazy lists and iterable splits take the items that they look at from what they're matched against, which something that can only be iterated over once, such as a generator, then no longer has. Within a match, that never makes a difference: every case, every side of an `or` or `and` pattern, and every guard sees all of the items of each iterator, including any that's inside of what's being matched, no matter what the patterns before it looked at. So, for example, it doesn't matter which case comes first in
+Lazy lists and iterable splits take the items that they look at from what they're matched against, which something that can only be iterated over once, such as a generator (or a `map` or `::` chain with a generator in it), then no longer has. Within a match, that never makes a difference: every case, every side of an `or` or `and` pattern, and every guard sees all of the items of each iterator, including any that's inside of what's being matched, no matter what the patterns before it looked at. So, for example, it doesn't matter which case comes first in
 ```coconut
 case def total:
     case ((||), acc) = acc

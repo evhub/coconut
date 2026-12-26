@@ -984,8 +984,21 @@ def tee(iterable, n=2):
             else:{COMMENT.no_break}
                 return _coconut.tuple(existing_copies)
         return _coconut.itertools.tee(iterable, n)
+def _coconut_iter_source(self, might_be):{COMMENT.what_the__coconut_sources_of_a_lazy_iterable_gives__see__coconut_is_used_up}
+    return (self.iter,)
+def _coconut_iters_sources(self, might_be):
+    return self.iters
+def _coconut_is_used_up(iterable, might_be=False):
+    """Whether going through iterable takes its items from an iterator, so that going through it again only gives what's left: it's either an iterator or a lazy iterable, such as a map, over one. Only counts the parts of a chain that haven't been evaluated yet, any of which could be an iterator, if might_be."""
+    if _coconut.isinstance(iterable, (_coconut.list, _coconut.tuple)):
+        return False
+    get_sources = _coconut.getattr(_coconut_type(iterable), "_coconut_sources", None)
+    if get_sources is None:
+        return _coconut.isinstance(iterable, _coconut.abc.Iterator) and _coconut.iter(iterable) is iterable
+    return _coconut.any(_coconut_is_used_up(source, might_be) for source in get_sources(iterable, might_be))
 class _coconut_has_iter(_coconut_baseclass):
     __slots__ = ("iter",)
+    _coconut_sources = _coconut_iter_source
     def __new__(cls, iterable):
         self = _coconut.super(_coconut_has_iter, cls).__new__(cls)
         self.iter = iterable
@@ -1001,6 +1014,7 @@ class reiterable(_coconut_has_iter):
     reiterable objects are thread-safe: they can be iterated over and indexed into from multiple threads at once,
     and the underlying iterator is only ever advanced by one thread at a time."""
     __slots__ = ("lock", "cache", "source")
+    _coconut_sources = None
     def __new__(cls, iterable):
         # (generators, like the ones that lazy lists and :: make, are neither reiterable nor copyable, which is slow to check for anything else)
         is_generator = _coconut_type(iterable) is _coconut.types.GeneratorType
@@ -2083,6 +2097,11 @@ class flatten(_coconut_has_iter):{COMMENT.cant_implement_len_else_list_calls_bec
     """Flatten an iterable of iterables into a single iterable.
     Only flattens the top level of the iterable."""
     __slots__ = ("levels", "_made_reit")
+    def _coconut_sources(self, might_be):{COMMENT.including_what_it_flattens__or_for_a_chain__whichever_parts_of_it_have_been_evaluated}
+        parts, more = self.iter, None
+        if _coconut.isinstance(parts, {_coconut_}reiterable):
+            parts, more = parts.cache, parts.source
+        return (self.iter,) + (_coconut.tuple(parts) if _coconut.isinstance(parts, (_coconut.list, _coconut.tuple)) else ()) + ((more,) if might_be and more is not None else ())
     def __new__(cls, iterable, levels=1):
         if levels is not None:
             levels = _coconut.operator.index(levels)
@@ -2192,7 +2211,7 @@ class cartesian_product(_coconut_baseclass):
         self.repeat = repeat
         return self
     def __iter__(self):
-        return _coconut.itertools.product(*self.iters, repeat=self.repeat)
+        return _coconut.itertools.product(*_coconut_reiterable_attrs(self, "iters"), repeat=self.repeat){COMMENT.keeps_all_of_their_items_anyway}
     def __repr__(self):
         return "cartesian_product(" + ", ".join(_coconut.repr(it) for it in self.iters) + (", repeat=" + _coconut.repr(self.repeat) if self.repeat != 1 else "") + ")"
     def __reduce__(self):
@@ -2269,6 +2288,7 @@ class cartesian_product(_coconut_baseclass):
         return {_coconut_}map(func, self)
 class map(_coconut_baseclass, _coconut.map):
     __slots__ = ("func", "iters")
+    _coconut_sources = _coconut_iters_sources
     __doc__ = getattr(_coconut.map, "__doc__", "<see help(py_map)>")
     def __new__(cls, function, *iterables, **kwargs):
         strict = kwargs.pop("strict", False)
@@ -2623,6 +2643,7 @@ def _coconut_strict_zip_iter(iters):{COMMENT.zip_strict_below_3_10}
         raise _coconut.ValueError("zip() argument %s is %s than argument%s%s" % (ind + 1, how, " " if ind == 1 else "s 1-", ind))
 class zip(_coconut_baseclass, _coconut.zip):
     __slots__ = ("iters", "strict")
+    _coconut_sources = _coconut_iters_sources
     __doc__ = getattr(_coconut.zip, "__doc__", "<see help(py_zip)>")
     def __new__(cls, *iterables, **kwargs):
         self = _coconut.zip.__new__(cls, *iterables)
@@ -2744,6 +2765,7 @@ class zip_longest(zip):
         return _coconut.iter(_coconut.zip_longest(*self.iters, fillvalue=self.fillvalue))
 class filter(_coconut_baseclass, _coconut.filter):
     __slots__ = ("func", "iter")
+    _coconut_sources = _coconut_iter_source
     __doc__ = getattr(_coconut.filter, "__doc__", "<see help(py_filter)>")
     def __new__(cls, function, iterable):
         self = _coconut.filter.__new__(cls, function, iterable)
@@ -2767,6 +2789,7 @@ class filter(_coconut_baseclass, _coconut.filter):
     index = _coconut_iter_index
 class enumerate(_coconut_baseclass, _coconut.enumerate):
     __slots__ = ("iter", "start")
+    _coconut_sources = _coconut_iter_source
     __doc__ = getattr(_coconut.enumerate, "__doc__", "<see help(py_enumerate)>")
     def __new__(cls, iterable, start=0):
         start = _coconut.operator.index(start)
@@ -3038,6 +3061,7 @@ class _coconut_lazy_slice(_coconut_baseclass):
     If length is None, step must be positive, and if start or stop is negative, then the slice is
     computed anew from a new iterator over iter each time it's iterated over."""
     __slots__ = ("iter", "start", "stop", "step", "length")
+    _coconut_sources = _coconut_iter_source
     def __init__(self, iterable, start, stop, step, length):
         self.iter = iterable
         self.start = start
@@ -4310,6 +4334,7 @@ def consume(iterable, keep_last=0):
     return _coconut.collections.deque(iterable, maxlen=keep_last)
 class starmap(_coconut_baseclass, _coconut.itertools.starmap):
     __slots__ = ("func", "iter")
+    _coconut_sources = _coconut_iter_source
     __doc__ = getattr(_coconut.itertools.starmap, "__doc__", "starmap(func, iterable) = (func(*args) for args in iterable)") + "\n\nIf map_using is passed, instead returns map_using(args => function(*args), iterable)\n(e.g. map_using=process_map), using a function that can be pickled if function can be."
     def __new__(cls, function, iterable, **kwargs):
         map_using = kwargs.pop("map_using", None)
@@ -5482,15 +5507,35 @@ def _coconut_match_source(iterator):
     while _coconut_type(iterator) is _coconut_match_iterator and iterator.index is None and not iterator.items:
         iterator = iterator.source
     return iterator
+class _coconut_taken_items(_coconut.tuple):
+    """What _coconut_match_take returns for a lazy iterable, such as a map, which could take its items from an iterator that then no longer has them, so everything has to use the same iterator over it, which is what the attribute iterator is."""
 def _coconut_match_take(iterator, iterable, num, taken):
-    """Get a tuple that starts with the first num items (or all of them, if it's None) of iterator, which is iter(iterable), given the last one that this returned for iterable, or None if there isn't one, which has the items that are already gone from it if it's an iterator."""
-    if taken is None or iterator is not iterable:
+    """Get a tuple that starts with the first num items (or all of them, if it's None) of iterator, which is iter(iterable), given the last one that this returned for iterable, or None if there isn't one, which has the items that are already gone from it if it's an iterator (or a lazy iterable, see _coconut_taken_items)."""
+    if iterator is not iterable:
+        if taken is None and _coconut.getattr(_coconut_type(iterable), "_coconut_sources", None) is not None:
+            taken = _coconut_taken_items()
+            taken.iterator = iterator
+        elif _coconut_type(taken) is not _coconut_taken_items:
+            return _coconut.tuple(iterator if num is None else _coconut.itertools.islice(iterator, num))
+        if num is not None and _coconut.len(taken) >= num:
+            return taken
+        iterator = taken.iterator
+        taken = _coconut_taken_items(taken + _coconut.tuple(iterator if num is None else _coconut.itertools.islice(iterator, num - _coconut.len(taken))))
+        taken.iterator = iterator
+        return taken
+    if taken is None:
         return _coconut.tuple(iterator if num is None else _coconut.itertools.islice(iterator, num))
     if num is None:
         return taken + _coconut.tuple(iterator)
     return taken if _coconut.len(taken) >= num else taken + _coconut.tuple(_coconut.itertools.islice(iterator, num - _coconut.len(taken)))
 def _coconut_match_rest(iterator, iterable, num, taken):
     """Get what's left of iterator, which is iterable or iter(iterable), after its first num items, given what _coconut_match_take last returned for iterable, or None if that was never called."""
+    if _coconut_type(taken) is _coconut_taken_items:
+        if iterator is not iterable:
+            iterator = taken.iterator
+        elif not _coconut_is_used_up(iterable):
+            return iterable
+        return taken.iterator if iterator is not iterable and _coconut.len(taken) <= num else _coconut_match_iterator(iterator, taken.iterator, _coconut.list(taken[:num - 1 if num else None:-1]))
     if taken is None or iterator is not iterable or _coconut.iter(iterable) is not iterable:
         return iterator
     source = _coconut_match_source(iterator)
@@ -5498,11 +5543,13 @@ def _coconut_match_rest(iterator, iterable, num, taken):
 class _coconut_match_iterators(_coconut_py_dict):
     """What lets everything in a match that looks at the same iterator see all of its items, when that's more than _coconut_match_take can do: what look returns for each iterator that the match took items from, by its id."""
     __slots__ = ()
-    def look(self, iterator):
-        """Get (where to get more items of iterator from, the items that the match took from there, the index in them of the next item of iterator, iterator)."""
+    def look(self, iterator, lazy_iter=None):
+        """Get (where to get more items of iterator from, the items that the match took from there, the index in them of the next item of iterator, iterator). If iterator is a lazy iterable, such as a map, rather than an iterator, then lazy_iter is an iterator over it."""
         look = self.get(_coconut.id(iterator))
         if look is None:
-            if _coconut_type(iterator) is not _coconut_match_iterator:
+            if lazy_iter is not None:
+                look = self[_coconut.id(iterator)] = (lazy_iter, [], 0, iterator)
+            elif _coconut_type(iterator) is not _coconut_match_iterator:
                 look = self[_coconut.id(iterator)] = (iterator, [], 0, iterator)
             elif iterator.match is self:
                 look = (iterator.source, iterator.items, iterator.index, iterator)
@@ -5510,10 +5557,14 @@ class _coconut_match_iterators(_coconut_py_dict):
                 look = self[_coconut.id(iterator)] = (_coconut_match_source(iterator), [], 0, iterator)
         return look
     def take(self, iterator, iterable, num=None):
-        """Get a tuple of the first num items, or all of them, of iterator, which is iter(iterable), without taking them from it if it's iterable itself."""
-        if iterator is not iterable:
+        """Get a tuple of the first num items, or all of them, of iterator, which is iter(iterable), without taking them from it if it's iterable itself, or from iterable if it's lazy (see _coconut_taken_items)."""
+        if iterator is iterable:
+            source, items, index, _ = self.look(iterator)
+        elif _coconut.getattr(_coconut_type(iterable), "_coconut_sources", None) is None:
             return _coconut.tuple(iterator if num is None else _coconut.itertools.islice(iterator, num))
-        source, items, index, _ = self.look(iterator)
+        else:
+            source, items, index, _ = self.look(iterable, iterator)
+            self[_coconut.id(iterator)] = (source, items, index, iterator){COMMENT.names_for_whats_left_are_bound_to_it_until_the_end_of_the_match}
         if num is None:
             items.extend(source)
             return _coconut.tuple(items[index:])
@@ -5522,10 +5573,13 @@ class _coconut_match_iterators(_coconut_py_dict):
             items.extend(_coconut.itertools.islice(source, num_more))
         return _coconut.tuple(items[index:index + num])
     def view(self, iterator, iterable, num=0):
-        """Get an iterator over what's left of iterator, which is iter(iterable), after what take(iterator, iterable, num) returned, that doesn't take anything from it if it's iterable itself."""
-        if iterator is not iterable:
+        """Get an iterator over what's left of iterator, which is iter(iterable), after what take(iterator, iterable, num) returned, that doesn't take anything from it if it's iterable itself, or from iterable if it's lazy."""
+        if iterator is iterable:
+            source, items, index, _ = self.look(iterator)
+        elif _coconut.getattr(_coconut_type(iterable), "_coconut_sources", None) is None:
             return iterator
-        source, items, index, _ = self.look(iterator)
+        else:
+            source, items, index, _ = self.look(iterable, iterator)
         return _coconut_match_iterator(iterator, source, items, index + num, self)
     def tee(self, iterator):
         """Get something to use in place of iterator, which view returned, that copy can copy."""
@@ -5534,7 +5588,14 @@ class _coconut_match_iterators(_coconut_py_dict):
         """Get another iterator over what's left of something from tee."""
         return iterator.__copy__() if _coconut_type(iterator) is _coconut_match_iterator else _coconut.itertools.tee(iterator)[1]
     def give(self, value):
-        """Get what to give code for value so that, if it's an iterator, everything else still sees anything that the code takes from it."""
+        """Get what to give code for value so that, if it's an iterator, or a lazy iterable over one, everything else still sees anything that the code takes from it."""
+        if _coconut.getattr(_coconut_type(value), "_coconut_sources", None) is not None:
+            if _coconut.id(value) not in self:
+                _coconut.copy.copy(value){COMMENT.makes_what_its_over_reiterable}
+            elif _coconut_is_used_up(value):
+                source, items, index, _ = self.look(value)
+                return _coconut_match_iterator(value, source, items, index, self)
+            return value
         return self.view(value, value) if _coconut.isinstance(value, _coconut.abc.Iterator) and _coconut.iter(value) is value else value
     def give_all(self, *values):
         """Call give on each of the given values."""
@@ -5549,11 +5610,15 @@ class _coconut_match_iterators(_coconut_py_dict):
             if looks[i] is None:
                 results.append(value)
                 continue
-            source, items, index, _ = looks[i]
+            source, items, index, iterator = looks[i]
             source = _coconut_match_source(source)
             left = items[index + nums[i]:]
             left.reverse()
             others = [j for j, look in _coconut.enumerate(looks) if j != i and look is not None and look[1] is items]
+            is_reiterable = source is not iterator is value and not _coconut_is_used_up(value){COMMENT.a_lazy_iterable_that_still_has_all_of_its_items}
+            if is_reiterable and not (others and _coconut_is_used_up(value, might_be=True)):
+                results.append(value)
+                continue
             if others:
                 same = [j for j in others if values[j] is value and not nums[i] and not nums[j]]
                 if same and same[0] < i:
@@ -5566,13 +5631,17 @@ class _coconut_match_iterators(_coconut_py_dict):
                 results.append(value if left else source)
             else:
                 results.append(_coconut_match_iterator(value, source, left) if left else source)
+                if is_reiterable:
+                    results[-1] = {_coconut_}reiterable(_coconut.itertools.chain(results[-1]))
         return results
 class _coconut_pattern_iterators(_coconut_match_iterators):
     """The _coconut_match_iterators for a call of one of an addpattern function's patterns, which gets called in place of its FunctionMatchError, so that what it raises when it doesn't match has the items that the pattern after it needs (see args_left)."""
     __slots__ = ("FunctionMatchError",)
     def __init__(self, FunctionMatchError, iterable=None, taken=()):{COMMENT.taken_is_what__coconut_match_take_last_returned_for_iterable}
         self.FunctionMatchError = FunctionMatchError
-        if taken and _coconut.iter(iterable) is iterable:
+        if _coconut_type(taken) is _coconut_taken_items:
+            self.look(iterable, taken.iterator)[1].extend(taken)
+        elif taken and _coconut.iter(iterable) is iterable:
             self.look(iterable)[1].extend(taken)
     def __call__(self, *args):
         err = self.FunctionMatchError(*args)
@@ -5582,7 +5651,7 @@ class _coconut_pattern_iterators(_coconut_match_iterators):
     def args_left(self, args, kwargs):
         """Get args and kwargs with, in place of each iterator that the pattern that didn't match took items from, one that still has all of them."""
         for source, items, _, iterator in self.values():
-            if items:
+            if items and _coconut_is_used_up(iterator):
                 left = _coconut_match_iterator(iterator, _coconut_match_source(source), items[::-1])
                 args = _coconut.tuple([left if arg is iterator else arg for arg in args])
                 if kwargs:
