@@ -103,6 +103,19 @@ def next_line_num(line: str) -> Expected[int, AtLineError] =
     line_num(line).and_then(x => Expected(x + 1) if x > 0 else Expected(error=AtLineError(x)))
 def logged_line_num(line: str, log: list) -> Expected[int, AtLineError] =
     line_num(line).and_then(n => line_num(str(n)) |> fmap$(ident$(side_effect=(x => log.append(x)))))
+class Positive:
+    match def __init__(self, int(num), str(name)="" if num > 0):
+        self.num, self.name = num, name
+class Length:
+    case def __init__:
+        case(self, int(length)):
+            self.length = length
+        case(self, str(text)):
+            self.length = len(text)
+class Longer(Length):
+    match def __init__(self, [first, *_] as items):
+        super().__init__(len(items))
+        self.first = first
 def error_line(exp: Expected[int, AtLineError]) -> int = match exp:
     case Expected(num) = num
     case Expected(error=err) =
@@ -2064,6 +2077,21 @@ def syntax_typing_test() -> bool:
         assert_type(ident("a", side_effect=.upper()), str)
         debugged: List[int] = [1, 2] |> ident$(side_effect=print) |> map$(.+1) |> list
     assert dbg(1) == 1 and ident("a", side_effect=.upper()) == "a"
+
+    # type checkers see the attributes that a pattern-matching __init__ gives an object
+    if TYPE_CHECKING:
+        assert_type(Positive(1).num, int)
+        assert_type(Positive(1).name, str)
+        assert_type(Length("abc").length, int)
+        assert_type(Longer([1, 2]).length, int)
+        not_an_attr = Positive(1).nun  # type: ignore[attr-defined]
+    assert Positive(1, name="a").num == 1 == Length("a").length and Positive(num=2).name == ""
+    assert (longer.length, longer.first) == (2, "a") where:
+        longer = Longer(["a", "b"])
+    unmade = Positive.__new__(Positive)
+    Positive.__init__(self=unmade, num=3)
+    assert unmade.num == 3
+    assert safe_call(Positive, 0).error matches MatchError() and safe_call(Positive).error matches MatchError()
     dbg_log: list = []
     assert logged_line_num("5", dbg_log).unwrap() == 5 == dbg_log[0]
 
