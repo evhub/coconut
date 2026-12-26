@@ -162,6 +162,7 @@ from coconut.constants import (
     import_existing,
     external_packages,
     frame_inspecting_funcs,
+    frame_inspecting_imports,
     use_adaptive_any_of,
     reverse_any_of,
     tempsep,
@@ -465,6 +466,8 @@ from coconut.compiler.util import (
     dont_reuse_failures_over,
     outside_disabled_items,
     BracketRegions,
+    IndentedLines,
+    lines_with_depths,
     remove_failures_not_to_reuse,
     forget_old_incremental_texts,
     clear_packrat_cache,
@@ -1143,6 +1146,7 @@ class Compiler(Grammar, CompilerSettings):
         self.outer_ln = None
         # (what's known about texts parsed before isn't needed anymore)
         BracketRegions.by_text.clear()
+        IndentedLines.by_text.clear()
         # which expression of which f-string is being compiled, if any (since locations in it are relative to its start)
         self.f_str_expr_key = None
         # the text of the comments in the replacement fields of f-strings that that's in
@@ -3732,8 +3736,16 @@ class Compiler(Grammar, CompilerSettings):
         """Whether the function with the given body, where name_targets is known_import_targets for it, is known to look at the
         frames of what called it, where tail call optimizing it would put the frame of the function that calls it in a loop."""
         code = "".join(raw_lines)
-        if self.stacklevel_kwarg_regex.search(code):
+        if "stacklevel" in code and self.stacklevel_kwarg_regex.search(code):
             return True
+        # (most code doesn't import any of these, so doesn't have to be searched for calls of them)
+        if not any(
+            target in frame_inspecting_imports
+            for import_targets in (self.import_targets, self.earlier_names["import_targets"])
+            for targets in import_targets.values()
+            for target in targets
+        ):
+            return False
         for call_match in self.called_name_regex.finditer(code):
             name, attr = call_match.groups()
             # (most of what's called isn't imported from any of those)
@@ -21795,75 +21807,40 @@ else:
         """Determine whether the name at loc is what an except clause calls the exception."""
         return self.except_name_prefix_regex.match(original[original.rfind("\n", 0, loc) + 1:loc]) is not None
 
-    def lines_with_depths(self, original):
-        """Yield (where it starts, where it ends, its indentation depth, its code without its indentation) for each line, using the
-        indentation markers, which don't appear inside of brackets, for its depth."""
-        depth = 0
-        line_start = 0
-        while line_start <= len(original):
-            line_end = original.find("\n", line_start)
-            if line_end == -1:
-                line_end = len(original)
-            line = original[line_start:line_end]
-            content = line.lstrip(" \t" + openindent + closeindent)
-            indent = line[:len(line) - len(content)]
-            yield line_start, line_end, depth + indent.count(openindent) - indent.count(closeindent), content
-            depth += line.count(openindent) - line.count(closeindent)
-            line_start = line_end + 1
-
     def in_separate_blocks(self, original, first_loc, second_loc):
         """Determine whether first_loc and the later second_loc can't both run in the same scope:
         either they're in different branches of the same if/elif/else, try/except, or match/case
         statement, or first_loc is in the body of a function or class that second_loc isn't in."""
-        lines = []
-        first_ln = second_ln = None
-        for line_start, line_end, line_depth, content in self.lines_with_depths(original):
-            if line_start <= first_loc <= line_end:
-                first_ln = len(lines)
-            if line_start <= second_loc <= line_end:
-                second_ln = len(lines)
-            lines.append((line_depth, content))
-            if second_ln is not None:
-                break
+        lines = IndentedLines.of(original)
+        first_ln, second_ln = lines.line_at(first_loc), lines.line_at(second_loc)
         if first_ln is None or second_ln is None or first_ln >= second_ln:
             return False
 
-        def is_stmt(ln):
-            return lines[ln][1] and not lines[ln][1].startswith("#")
-
         def clause_kind(ln):
-            match = self.branch_clause_regex.match(lines[ln][1])
+            match = self.branch_clause_regex.match(lines.contents[ln])
             return match.group(1) if match else None
 
-        def enclosing_header(ln):
-            """Get the line of the header of the block that the given line is in."""
-            for header_ln in range(ln - 1, -1, -1):
-                if is_stmt(header_ln) and lines[header_ln][0] < lines[ln][0]:
-                    return header_ln
-            return None
-
-        later_stmts = [ln for ln in range(first_ln + 1, second_ln + 1) if is_stmt(ln)]
         # first_loc might be in the body of a one-line clause or function on its own line (as in 'if c: from x import y')
-        if clause_kind(first_ln) is not None or self.scope_header_regex.match(lines[first_ln][1]):
+        if clause_kind(first_ln) is not None or self.scope_header_regex.match(lines.contents[first_ln]):
             header_ln = first_ln
         else:
-            header_ln = enclosing_header(first_ln)
+            header_ln = lines.headers[first_ln]
         # go through each block that first_loc is in, from the innermost out, looking for
         #  a function or class body that second_loc isn't in, or a later clause of the same
         #  statement, with no other statements between them, that second_loc is in
         while header_ln is not None:
-            header_depth = lines[header_ln][0]
+            end_ln = lines.ends[header_ln]
             # once second_loc is in the same block too, no block further out can separate them
-            if all(lines[ln][0] > header_depth for ln in later_stmts):
+            if end_ln is None or end_ln > second_ln:
                 return False
-            if self.scope_header_regex.match(lines[header_ln][1]):
+            if self.scope_header_regex.match(lines.contents[header_ln]):
                 return True
-            if all(lines[ln][0] >= header_depth for ln in later_stmts):
-                later_clauses = [ln for ln in later_stmts if lines[ln][0] == header_depth]
-                allowed_clauses = self.exclusive_branch_clauses.get(clause_kind(header_ln), ())
-                if all(clause_kind(ln) in allowed_clauses for ln in later_clauses):
+            allowed_clauses = self.exclusive_branch_clauses.get(clause_kind(header_ln), ())
+            while lines.depths[end_ln] == lines.depths[header_ln] and clause_kind(end_ln) in allowed_clauses:
+                end_ln = lines.ends[end_ln]
+                if end_ln is None or end_ln > second_ln:
                     return True
-            header_ln = enclosing_header(header_ln)
+            header_ln = lines.headers[header_ln]
         return False
 
     # an assignment of a call of one of the built-ins that can be iterated over again in Coconut, but not in Python, to a name
@@ -21923,7 +21900,7 @@ else:
                     continue
 
             if lines is None:
-                lines = [line for line in self.lines_with_depths(original) if line[3] and not line[3].startswith("#")]
+                lines = [line for line in lines_with_depths(original) if line[3] and not line[3].startswith("#")]
             assign_ln = next(ln for ln, (line_start, line_end, _, _) in enumerate(lines) if line_start <= call_loc <= line_end)
             scope_lns = self.lines_in_scope_of(lines, assign_ln)
             # (names are also recorded as assigned where the parser tried them as, e.g., lambda parameters, but those are places

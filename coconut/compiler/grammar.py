@@ -115,6 +115,7 @@ from coconut.compiler.util import (
     interleaved_tokenlist,
     itemlist,
     longest,
+    ReusableNotAny,
     disable_inside,
     disable_outside,
     disable_unbracketed_inside,
@@ -3695,18 +3696,20 @@ class Grammar(object):
         # (see unparsed_stmt_start)
         unparsed_implicit_return_start = Forward()
         unparsed_implicit_return_start_ref = implicit_return
-        implicit_return_stmt = (
+        parsed_implicit_return_stmt = (
             condense(implicit_return + newline)
             | implicit_return_where
-            | unparsed_implicit_return_start + ~always_match
         )
+        implicit_return_stmt = parsed_implicit_return_stmt | unparsed_implicit_return_start + ~always_match
         # the body of def f(...) = <body> when it starts on the same line
         #  (match expressions must come first, since where statements would greedily parse match as a name)
         implicit_return_suite = attach(return_match_expr | implicit_return_stmt, make_suite_handle)
 
+        # what could be the last statement in its block, if it's on one line or has a where, going only by where its first line ends
+        possible_last_line = regex_item(r"[^\n]*(?:\bwhere\b|\n(?:[^\S\n]*(?:#[^\n]*)?\n)*[^\S\n]*" + closeindent + r")")
         # the indented body of def f(...) = <body>, which ends with what it returns: an expression, or a match expression
         math_funcdef_stmts = Forward()
-        math_funcdef_stmts_ref = ZeroOrMore(~(implicit_return_stmt + dedent) + ~final_match_expr_shape + stmt)
+        math_funcdef_stmts_ref = ZeroOrMore((~possible_last_line | ReusableNotAny(parsed_implicit_return_stmt + dedent)) + ~final_match_expr_shape + stmt)
         math_funcdef_body = condense(
             math_funcdef_stmts
             - (FollowedBy(final_match_expr_shape) + return_match_expr | implicit_return_stmt)
