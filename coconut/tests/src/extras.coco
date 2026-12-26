@@ -14326,7 +14326,7 @@ def test_formatter() -> bool:
         ("match some_function(first, second, third):\n    case 1:\n        pass\n", "match some_function(\n    first, second, third\n):\n    case 1:\n        pass\n"),
         ("match first_argument + second_argument * x:\n    case 1:\n        pass\n", "match (\n    first_argument\n    + second_argument * x\n):\n    case 1:\n        pass\n"),
         ("def f(x) = match some_function(first, second):\n    case 1 = 2\n", "def f(x) = match some_function(\n    first, second\n):\n    case 1 = 2\n"),
-        ("try:\n    pass\nexcept IndexError as e if is_handled(e, 1):\n    pass\n", "try:\n    pass\nexcept IndexError as e if (\n    is_handled(e, 1)\n):\n    pass\n"),
+        ("try:\n    pass\nexcept IndexError as e if is_handled(e, 1):\n    pass\n", "try:\n    pass\nexcept IndexError as e if is_handled(\n    e, 1\n):\n    pass\n"),
         # (lines with nothing to split them at and the parameters of lambdas aren't split)
         ("some_long_name_that_wont_fit_anywhere_at_all\n", "some_long_name_that_wont_fit_anywhere_at_all\n"),
         ("g = def (int(first), second) => first + second\n", "g = def (int(first), second) => first + second\n"),

@@ -5395,7 +5395,7 @@ cd' == b"abcd"
         (fme_destructure, FmeConf(1, tags=(2,), extra=[]), fme_left_out("any_conf", "tags", "extra")),
         (fme_destructure, 1, ""),
         (fme_destructure, fme_unsure, ""),
-        (fme_explicit, FmeConf(1, None), fme_left_out("any_conf", "port")),
+        (fme_explicit, FmeConf(1, 0), fme_left_out("any_conf", "port")),
         (fme_loop, FmeConf(1, 2), fme_left_out("any_conf", "port")),
         (fme_comp, FmeConf(1, 2), fme_left_out("any_conf", "port")),
     ):
