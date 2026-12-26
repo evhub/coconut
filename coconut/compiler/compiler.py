@@ -16044,7 +16044,7 @@ if TYPE_CHECKING:
         pattern_names = dict((i, set(name for _, clause in case_clauses for name in clause[2])) for i, case_clauses in clauses.items())
         # (what the code for the patterns uses, such as their classes, other than what they bind)
         used_names = dict(
-            (i, set(cls.split(".", 1)[0] for cls, _ in checked_cases[i][3]).union(*[
+            (i, set(cls.split(".", 1)[0] for cls, _, _ in checked_cases[i][3]).union(*[
                 self.get_code_names(code)
                 for _, (_, _, _, _, pre, headers, _, checks) in case_clauses
                 for code in [pre, case_checks_code(checks or (), check_vars[i], type_ignore)] + [
@@ -16144,12 +16144,13 @@ if TYPE_CHECKING:
         data_checks = "".join(
             self.mark_lines_with_ln(
                 self.get_temp_var("case_fields") + " = _coconut_match_fields(None, " + cls + ", "
-                + self.wrap_str_of(self.reformat(cls, ignore_errors=True)) + ", " + str(num_pos) + ") "
+                + self.wrap_str_of(self.reformat(cls, ignore_errors=True)) + ", " + str(num_pos)
+                + (", " + tuple_str_of(names, add_quotes=True) if names else "") + ") "
                 + self.wrap_comment(" type: _coconut_matched_fields") + "\n",
                 ln,
             )
             for ln, _, _, data_patterns, _, _ in checked_cases
-            for cls, num_pos in data_patterns
+            for cls, num_pos, names in data_patterns
             if cls.split(".", 1)[0].strip() not in bound_names
         )
 

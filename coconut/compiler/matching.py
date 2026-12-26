@@ -2821,7 +2821,7 @@ if not TYPE_CHECKING and {assign_to} is _coconut_sentinel:
         if star is None:
             self.rule_conflict_warn(
                 "found pattern with new behavior in Coconut v3; set patterns now allow the set being matched against to contain extra items",
-                extra="use explicit '{..., *_}' or '{..., *()}' syntax to resolve",
+                extra="use '{..., *_}' to allow extra items, or '{..., *()}' not to",
                 only_strict=True,
             )
             strict_len = not self.using_python_rules
@@ -3073,7 +3073,8 @@ if not TYPE_CHECKING and {assign_to} is _coconut_sentinel:
             else:
                 fields = self.get_temp_var()
                 fields_def = fields + " = " + fields_expr
-                if len(match_fields_args) == 4 and not known_data and not maybe_builtin:
+                only_names = may_be_data and name_matches and not num_pos and star_match is None and dubstar_match is None
+                if (len(match_fields_args) == 4 or only_names) and not known_data and not maybe_builtin:
                     # (which makes a pattern that never matches an error there; see _coconut_NeverMatches in the stub file)
                     fields_def += " " + self.comp.wrap_comment(" type: _coconut_matched_fields")
                 self.item_locations[fields] = self.locate(item).get_items(0, self)
@@ -3107,14 +3108,14 @@ if not TYPE_CHECKING and {assign_to} is _coconut_sentinel:
 
     def note_data_pattern_to_check(self, cls_name, num_pos, name_matches, star_match, dubstar_match):
         """Add the given data pattern to data_patterns_to_check if it goes there."""
-        if name_matches or star_match is not None or dubstar_match is not None:
+        if num_pos and name_matches or star_match is not None or dubstar_match is not None:
             return
         if cls_name in self.comp.data_type_fields:
             # (Coconut already warned if it leaves out any fields that it can't)
             fields = self.comp.data_type_fields[cls_name]
             if fields is None or num_pos <= len(fields) or any(field.startswith("*") for field in fields):
                 return
-        self.get_top_matcher().data_patterns_to_check.append((cls_name, num_pos))
+        self.get_top_matcher().data_patterns_to_check.append((cls_name, num_pos, tuple(name_matches)))
 
     def warn_never_matching_data(self, cls_name, pos_matches, name_matches, star_match, dubstar_match):
         """Warn about a data pattern that leaves out required fields of its data type, which never matches,

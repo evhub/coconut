@@ -12386,7 +12386,7 @@ def test_typecheck_messages() -> bool:
     )
     def never_matches(cls) = (
         f"data pattern '{cls}(...)' never matches, since it leaves out fields of '{cls}' without defaults or has too many positional patterns"
-        + f" (data patterns match all of the data type's fields; use 'class {cls}()' or '{cls}(*_)' to only check the type)"
+        + f" (data patterns match all of the data type's fields; end it with '**_' to ignore the rest, or use 'class {cls}()' or '{cls}(*_)' to only check the type)"
     )
     def no_sequence_op(item, op="+") = (
         f' (a "{item if " " not in item else "(" + item + ")"}[]" can be any kind of sequence, so it has no "{op}"; use a tuple type like "({item}; ...)", or a list type, instead)'

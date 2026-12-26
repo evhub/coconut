@@ -176,7 +176,7 @@ never_matches_regexes = (
 )
 never_matches_message = (
     "data pattern '{cls}(...)' never matches, since it leaves out fields of '{cls}' without defaults or has too many positional patterns"
-    " (data patterns match all of the data type's fields; use 'class {cls}()' or '{cls}(*_)' to only check the type)"
+    " (data patterns match all of the data type's fields; end it with '**_' to ignore the rest, or use 'class {cls}()' or '{cls}(*_)' to only check the type)"
 )
 
 # (what never_matches_message starts with, and what type checkers say about too many positional arguments in a class pattern, or

@@ -1208,14 +1208,14 @@ def tree_missing(t: Tree) -> None:
 
 def tree_named_complete(t: Tree) -> int = match t:
     case Leaf(value=int(n)) = n
-    case Node(left=Leaf(n)) = n
+    case Node(left=Leaf(n), **_) = n
     case Node(Leaf(n), right=Leaf(_)) = n
-    case Node(left=Node(_, _)) = 0
+    case Node(left=Node(_, _), **_) = 0
 
 def tree_named_missing(t: Tree) -> int = match t:  # ERR
     case Leaf(value=n) = n
     case Node(left=Leaf(_), right=Node(_, _)) = 1
-    case Node(left=Node(_, _)) = 2
+    case Node(left=Node(_, _), **_) = 2
 
 def expr_complete(e: Expr) -> int = match e:
     case Num(int(_)) | Num(str(_)) = 1
@@ -1370,6 +1370,18 @@ def some_fields_left_out(t: Tree) -> int = match t:  # ERR
     case Leaf(n) = n
     case defs.Node(Leaf(n)) = n  # NEVER Node
     case N(Node(_, _)) = 0  # NEVER Node
+
+def named_fields_left_out(t: Tree) -> int = match t:
+    case defs.Leaf(value=n) = n
+    case Node(left=Leaf(n)) = n  # NEVER Node
+    case Node(left=Leaf(n), **_) = n
+    case Node(left=_, right=_) = 0
+
+case def named_fields_left_out_case_def:
+    type(t: Tree) -> int
+    case(Node(right=Leaf(n))) = n  # NEVER Node
+    case(Leaf(value=n)) = n
+    case(Node(right=_, left=_)) = 0
 
 def too_many_fields(t: Tree) -> int = match t:  # ERR
     case Leaf(_, _) = 1  # NEVER Leaf

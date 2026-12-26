@@ -3092,6 +3092,14 @@ class _coconut_NeverMatches(_t.Generic[_T_data]):
 # (this isn't in the _coconut namespace, since at the top level of a module, Pyright would have to work out what _coconut is
 #  there to know what this is, which in a loop can depend on what's in the loop, so it would say that it refers to itself)
 _coconut_matched_fields = _t.Tuple[_t.Any, ...]
+# (a pattern with only keyword arguments leaves out a field without a default if the data type has more of those than it has
+#  arguments, any of which could also be for an attribute that isn't a field)
+_coconut_MakeableFrom0 = _t.Union[_t.Callable[[], object], _t.Type[__coconut._DataTypeWithFields[_t.Tuple[()]]]]
+_coconut_MakeableFrom1 = _t.Union[_t.Callable[[_t.Any], object], _t.Type[__coconut._DataTypeWithFields[_t.Tuple[object]]], _coconut_MakeableFrom0]
+_coconut_MakeableFrom2 = _t.Union[_t.Callable[[_t.Any, _t.Any], object], _t.Type[__coconut._DataTypeWithFields[_t.Tuple[object, object]]], _coconut_MakeableFrom1]
+_coconut_MakeableFrom3 = _t.Union[_t.Callable[[_t.Any, _t.Any, _t.Any], object], _t.Type[__coconut._DataTypeWithFields[_t.Tuple[object, object, object]]], _coconut_MakeableFrom2]
+_coconut_MakeableFrom4 = _t.Union[_t.Callable[[_t.Any, _t.Any, _t.Any, _t.Any], object], _t.Type[__coconut._DataTypeWithFields[_t.Tuple[object, object, object, object]]], _coconut_MakeableFrom3]
+_coconut_MakeableFrom5 = _t.Union[_t.Callable[[_t.Any, _t.Any, _t.Any, _t.Any, _t.Any], object], _t.Type[__coconut._DataTypeWithFields[_t.Tuple[object, object, object, object, object]]], _coconut_MakeableFrom4]
 # (a data type that can be constructed from just that many arguments has defaults for the rest)
 @_t.overload
 def _coconut_match_fields(
@@ -3099,6 +3107,7 @@ def _coconut_match_fields(
     cls: _t.Type[__coconut._DefaultedDataType],
     cls_name: _t.Text,
     num_pos: _t.Literal[0],
+    names: _t.Tuple[_t.Text, ...] = ...,
 ) -> _t.Tuple[_t.Any, ...]: ...
 @_t.overload
 def _coconut_match_fields(
@@ -3148,6 +3157,54 @@ def _coconut_match_fields(
     cls: _t.Type[_T_data],
     cls_name: _t.Text,
     num_pos: _t.Literal[0, 1, 2, 3, 4, 5],
+) -> _coconut_NeverMatches[_T_data]: ...
+@_t.overload
+def _coconut_match_fields(
+    item: _t.Any,
+    cls: _coconut_MakeableFrom1,
+    cls_name: _t.Text,
+    num_pos: _t.Literal[0],
+    names: _t.Tuple[_t.Text],
+) -> _t.Tuple[_t.Any, ...]: ...
+@_t.overload
+def _coconut_match_fields(
+    item: _t.Any,
+    cls: _coconut_MakeableFrom2,
+    cls_name: _t.Text,
+    num_pos: _t.Literal[0],
+    names: _t.Tuple[_t.Text, _t.Text],
+) -> _t.Tuple[_t.Any, ...]: ...
+@_t.overload
+def _coconut_match_fields(
+    item: _t.Any,
+    cls: _coconut_MakeableFrom3,
+    cls_name: _t.Text,
+    num_pos: _t.Literal[0],
+    names: _t.Tuple[_t.Text, _t.Text, _t.Text],
+) -> _t.Tuple[_t.Any, ...]: ...
+@_t.overload
+def _coconut_match_fields(
+    item: _t.Any,
+    cls: _coconut_MakeableFrom4,
+    cls_name: _t.Text,
+    num_pos: _t.Literal[0],
+    names: _t.Tuple[_t.Text, _t.Text, _t.Text, _t.Text],
+) -> _t.Tuple[_t.Any, ...]: ...
+@_t.overload
+def _coconut_match_fields(
+    item: _t.Any,
+    cls: _coconut_MakeableFrom5,
+    cls_name: _t.Text,
+    num_pos: _t.Literal[0],
+    names: _t.Tuple[_t.Text, _t.Text, _t.Text, _t.Text, _t.Text],
+) -> _t.Tuple[_t.Any, ...]: ...
+@_t.overload
+def _coconut_match_fields(
+    item: _t.Any,
+    cls: _t.Type[_T_data],
+    cls_name: _t.Text,
+    num_pos: _t.Literal[0],
+    names: _t.Union[_t.Tuple[_t.Text], _t.Tuple[_t.Text, _t.Text], _t.Tuple[_t.Text, _t.Text, _t.Text], _t.Tuple[_t.Text, _t.Text, _t.Text, _t.Text], _t.Tuple[_t.Text, _t.Text, _t.Text, _t.Text, _t.Text]],
 ) -> _coconut_NeverMatches[_T_data]: ...
 @_t.overload
 def _coconut_match_fields(
