@@ -10998,6 +10998,37 @@ with open("tb_mod.coco") as tb_mod:
                     assert re.search(r"\n(-+> 4 )?    xs\[0\] / 0  # not a line number: #100\n", tb), (tb, stderr)
                     assert "_coconut" not in tb and "line in Coconut source" not in tb, (tb, stderr)
 
+        @unittest.skipIf(not PY38, "IPython doesn't highlight tracebacks this way before Python 3.8")
+        def test_ipython_traceback_highlighting(self):
+            # cells of Coconut code are highlighted as Coconut both in the Coconut kernel and with the extension
+            for make_shell, magic in (
+                ("from coconut.icoconut.root import CoconutShell\nshell = CoconutShell.instance(colors='Linux')", ""),
+                ("from IPython.core.interactiveshell import InteractiveShell\nshell = InteractiveShell.instance(colors='Linux')\nshell.run_cell('%load_ext coconut')", "%%coconut\n"),
+            ):
+                with using_temp_files({
+                    "run_shell.py": make_shell + """
+def show_traceback(err_type, err, tb_lines):
+    print(shell.InteractiveTB.stb2text(tb_lines))
+shell._showtraceback = show_traceback
+shell.run_cell(""" + repr(magic) + """ + '''
+case def fail:
+    case(x) =
+        text = \"\"\"for x
+        in xs\"\"\"
+        x |> .[text]
+
+[1] |> fail
+'''.lstrip())
+""",
+                }) as temp_dir:
+                    stdout, stderr, _ = call_output([sys.executable, "run_shell.py"], cwd=temp_dir, color=False)
+                color_code = r"(?:\x1b\[[\d;]*m)*"
+                text = re.sub(color_code, "", stdout)
+                assert "        x |> .[text]" in text and "[1] |> fail" in text, (stdout, stderr)
+                # (|> is one operator, and in isn't a keyword, since it's in a string)
+                assert re.search(r"m\|>\x1b", stdout) and "|\x1b" not in stdout, (stdout, stderr)
+                assert "in xs\x1b" in stdout, (stdout, stderr)
+
         def test_ipython_help(self):
             # <object>?? should show the Coconut source of what's from Coconut code, whether it's in a cell or in an imported module
             parts = [
