@@ -4617,7 +4617,8 @@ cd' == b"abcd"
     def await_now(awaitable):
         """Get what awaiting something that's available right away gives."""
         try:
-            next(awaitable.__await__())
+            # (what GraalPy's own anext gives doesn't have an __await__ method, only what it would give)
+            next(awaitable.__await__() if hasattr(awaitable, "__await__") else awaitable)
         except StopIteration as stop:
             return stop.args[0]
         assert False, awaitable
