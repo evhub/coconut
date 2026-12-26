@@ -52,6 +52,17 @@ def matches_test() -> bool:
     assert [1] matches (| 1 |) and 1 matches _ `isinstance` int
     assert 3 matches (.+1) -> 4 and 3 not matches (.+1) -> 3
 
+    # infix checks don't need anything before them, nor do operator sections in them need parentheses
+    assert 3 matches `. > 2` and 1 not matches `. > 2` and 3 not matches `2 > .`
+    assert 3 matches `(. > 2)` and 3 matches `(>)` 2 and 3 matches _ `. > 2` and 3 matches `x => x > 2`
+    assert 3 matches `isinstance` int and "a" not matches `isinstance` int and "a" matches `.isalpha()`
+    assert [1, 5, 2] matches [*_, `. > 2`, *_] and [1, 2] not matches [*_, `. > 2`, *_]
+    assert [n matches `. < 0` | `. > 2` for n in (-1, 0, 3)] == [True, False, True] == [n matches (`. < 0` or `. > 2`) for n in (-1, 0, 3)]
+    assert 4 matches `. > 2` `. < 5` and 6 not matches `. > 2` `. < 5` and 4 matches (`. > 2` as n) and 4 matches `. in (4, 5)`
+    assert {"a": 5} matches {"a": `. > 2`} and p matches Point(`. > 0`, y=`. == 0`) and [5] matches (| `. > 2` |)
+    assert (2, 5) matches (n, `. > n`) and (5, 2) not matches (n, `. > n`)
+    assert 5 `. + 1` == 6 and 5 `2 - .` == -3 and [5 `.+1`] == [6]
+
     # repeated names have to be equal
     assert (1, 1) matches (a, a) and (1, 2) not matches (a, a)
 

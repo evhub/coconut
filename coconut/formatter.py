@@ -170,6 +170,8 @@ string_prefix_before_regex = re.compile(r"(?<!\w)[rRbBuUfFtTdD]{1,4}\Z", re.U)
 word_char_regex = re.compile(r"\w", re.U)
 # where strings, comments, passthroughs, and infix functions in backticks can start
 literal_start_regex = re.compile(r"[\"'#`\\]")
+# what matters for finding the end of an infix function in backticks (see closing_backtick)
+backtick_or_paren_regex = re.compile(r"[`()\n]")
 # what a line of code is replaced with where it has a string, comment, or passthrough to find the custom operators in it
 #  (a character that none of them can be made of)
 literal_mask = '"'
@@ -343,6 +345,23 @@ def scan_format_spec(code, j):
     return None
 
 
+def closing_backtick(code, start):
+    """Get the index of the backtick that closes the one at start in code, or -1 if there isn't one, where only what's in parentheses,
+    as in `(. `isinstance` int)`, can have more backticks in it."""
+    depth = 0
+    for match in backtick_or_paren_regex.finditer(code, start + 1):
+        c = match.group(0)
+        if c == "(":
+            depth += 1
+        elif c == ")" and depth:
+            depth -= 1
+        elif c == "`" and not depth:
+            return match.start()
+        elif c == "\n":
+            break
+    return code.find("`", start + 1)
+
+
 def scan_passthrough(code, i, line=False):
     """Get the end of the passthrough that starts at code[i], or None.
 
@@ -395,7 +414,7 @@ def mask_literals(code):
                 end = len(code)
         elif c == "`":
             # (the tokenizer doesn't look for strings in infix functions in backticks)
-            end = code.find("`", i + 1)
+            end = closing_backtick(code, i)
             i = i + 1 if end == -1 or "\n" in code[i:end] else end + 1
             continue
         elif c == "\\":
@@ -610,7 +629,7 @@ def tokenize(code):
                 kind = NAME
 
         elif c == "`":
-            end = code.find("`", i + 1)
+            end = closing_backtick(code, i)
             if end == -1 or "\n" in code[i:end]:
                 raise CoconutFormatError("unclosed backtick")
             i = end + 1

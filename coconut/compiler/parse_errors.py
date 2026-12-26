@@ -3994,6 +3994,16 @@ def foreign_pattern_message(original, endpoint):
         name = name_before.group(1) if name_before else "n"
         guard = " if " + name + " " + op + " " + (value_after.group(1) if value_after else "...")
         whole = not text[:name_before.start(1) if name_before else comparison_match.start()].strip("( \t\x0c")
+        #  (inside of a bigger pattern, a guard for the whole pattern has nothing to use for what isn't given a name, and doesn't
+        #   change where a search pattern, as in '[*_, n > 5, *_]', finds its match)
+        in_bracket = unclosed_bracket(text, comparison_match.start()) is not None
+        item_value = re.match(r"[ \t]*(-?[\w.]+)[ \t]*(?=([,|)\]}])|\Z)", text[comparison_match.end():], re.U)
+        if in_bracket and (not whole or item_value and item_value.group(2) == ","):
+            check = "`. " + op + " " + (item_value.group(1) if item_value else "...") + "`"
+            return (
+                "a pattern can't have a comparison in it (use an infix check, as in '" + (name + " " if name_before else "") + check + "')",
+                op_loc,
+            )
         return (
             "a pattern can't have a comparison in it (use a guard, as in '" + header + (name if whole else "<pattern>") + guard + close + "')",
             op_loc,
@@ -4133,7 +4143,10 @@ arrow_def_re = lazy_regex(r"(?:(?:" + "|".join(def_modifiers) + r")[ \t]+)*def[ 
 # Haskell's guards, as in 'f x | x > 0 = 1'
 haskell_guard_re = lazy_regex(r"(?:def[ \t]+)?([^\W\d]\w*)(?:(?:[ \t]+\w+)+|[ \t]*\([^()]*\))[ \t]*(\|)(?![|>*?=])[^=|]*?(?:[<>=!]=[^=|]*?)*[ \t]=(?![=>])", re.U)
 # a backtick, up to the next one, with something other than the name of a function between them
-backtick_string_re = lazy_regex(r"`(?![ \t]*(?:[^\W\d][\w.]*[ \t]*`|\(|`))[^`\n]+`", re.U)
+#  (or an operator, or an operator section that something is wrong with)
+backtick_string_re = lazy_regex(r"`(?![ \t]*(?:[^\W\d][\w.]*[ \t]*`|\(|`|\.[ \t]|[-+*/%@&|^~<>=!]))(?![^`\n]*[ \t]\.[ \t]*`)[^`\n]+`", re.U)
+# a binary operator in backticks, with what's before it and what's after it, as in '`>`', '`> 2`', or '`. > 2 and . < 6`'
+backtick_operator_re = lazy_regex(r"`[ \t]*(\.?)[ \t]*(\|\*{0,2}>|\*\*|//|<<|>>|[<>=!]=|(?:not[ \t]+)?in(?!\w)|is(?:[ \t]+not)?(?!\w)|(?:and|or)(?!\w)|[-+*/%@&|^<>])[ \t]*([^`\n]*?)[ \t]*`", re.U)
 # a value with a type after it, as in Rust's 'x as int', where only a type can go after an 'as'
 as_type_re = lazy_regex(r"((?<![\w.])[^\W\d][\w.]*|[)\]])[ \t]+(as[!?]?)[ \t]+([^\W\d][\w.]*)", re.U)
 # the arguments of a function in Elixir's '&(&1 + 1)' and Swift's '{ $0 + 1 }'
@@ -4149,6 +4162,24 @@ def foreign_code_message(original, endpoint):
     stripped_before, stripped_after = original[:endpoint].rstrip(" \t\x0c"), original[endpoint:].lstrip(" \t\x0c")
     after_loc = len(original) - len(stripped_after)
     open_index = unclosed_bracket(original, endpoint)
+
+    # operators in backticks
+    backtick_ops = [
+        found for found in backtick_operator_re.finditer(code)
+        if found.start() <= stopped_at <= found.end() and not code.count("`", 0, found.start()) % 2
+    ]
+    if backtick_ops:
+        found = backtick_ops[0]
+        dot, op, operand = found.groups()
+        op = " ".join(op.split())
+        if not operand:
+            fixed = "`(" + op + ")`"
+            return ("an operator in '`'s needs parentheses (as in '" + fixed + "')", code_start + found.start(), (found.group(0), fixed))
+        if not dot and not re.search(r"[<>]", operand):  # (HTML)
+            fixed = "`. " + op + " " + operand + "`"
+            return ("an operator section needs a '.' for its argument (as in '" + fixed + "')", code_start + found.start(), (found.group(0), fixed))
+        if dot and re.search(r"(?:^|[ \t(])\.(?=[ \t]|[<>=!])", operand):
+            return ("an operator section can only use its argument once (use a function, as in '`x => x " + op + " " + re.sub(r"(^|[ \t(])\.(?=[ \t]|[<>=!])", r"\1x", operand) + "`')", code_start + found.start())
 
     # strings
     found = backtick_string_re.search(code) if code.count("`") >= 2 else None

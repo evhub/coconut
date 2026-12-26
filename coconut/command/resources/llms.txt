@@ -354,7 +354,7 @@ assert shipping(1, ("EU", "France")) == 7
 
 Python 3.10 `match`/`case` syntax works on every target version. Other pattern forms:
 - `[x] + xs` / `xs + [x]` (head/tail and init/last splits), `"prefix_" + rest` (string splits), `(| x, y |)` / `(| x, *rest |)` (lazy lists: match any iterable), `[x] :: rest` (any iterable, lazily); `rest` is always a `list` in `(x, *rest)`, a `tuple` in `(x,) + rest`, and an iterator in `[x] :: rest`; every case sees all of an iterator's items, so `case ((||), acc)` can come before `case ([x] :: rest, acc)`, but after the match, only the names that the pattern bound have the items that it looked at (so use `reiterable` to use the iterator itself again)
-- `int(n)` / ``n `isinstance` int`` (type checks), ``n `pred` `` / ``n `op` arg`` (infix checks: match only if `pred(n)` / `op(n, arg)`), `x if x > 0` (guards), `pat as name`, `pat1 and pat2`, `pat1 or pat2` (also written `pat1 | pat2`; each alternative should bind the same names, and naming the whole thing takes parentheses, as in `(pat1 or pat2) as name`, since `as` binds more tightly than `or`), `==expr` (equality checks), `is expr` (identity checks), `(f) -> pat` (view patterns: match `f(item)` against `pat`); expressions in patterns can use names that the pattern has already bound, so `(x, ==x)` matches two equal items
+- `int(n)` / ``n `isinstance` int`` (type checks), ``n `pred` `` / ``n `op` arg`` (infix checks: match only if `pred(n)` / `op(n, arg)`), ``n `. > 0` `` or just `` `. > 0` `` (the same with an operator section, which needs no parentheses there; for anything longer, use a function, as in `` `x => 0 < x < 9` ``), `x if x > 0` (guards), `pat as name`, `pat1 and pat2`, `pat1 or pat2` (also written `pat1 | pat2`; each alternative should bind the same names, and naming the whole thing takes parentheses, as in `(pat1 or pat2) as name`, since `as` binds more tightly than `or`), `==expr` (equality checks), `is expr` (identity checks), `(f) -> pat` (view patterns: match `f(item)` against `pat`); expressions in patterns can use names that the pattern has already bound, so `(x, ==x)` matches two equal items
 - data patterns `Point(x=x, **rest)` (`**rest` collects the remaining fields), class patterns `class C(a, b)` (positional arguments need the class to define `__match_args__`, and raise a `TypeError` otherwise, so write `date(year=y)`, not `date(y)`), anonymous namedtuple patterns `(x=a, y=b)`, set patterns `s{1, 2, *_}` (sets containing these items; `fs{...}` for frozensets, `m{...}` for multisets)
 
 ```coconut
@@ -381,8 +381,10 @@ match year + "-" + month + "-" + day in "2026-12-22": # with multiple separators
     assert (year, month, day) == ("2026", "12", "22") #  after the one before, and only names can go between them
 def first_in_common([*_, x, *_], [*_, x, *_]) = x     # with one, it's found where the whole pattern matches (so this can
 assert first_in_common([1, 2, 3], [5, 3, 2]) == 2     #  take quadratic time), and (<pattern>)s can go next to it
-[*before, 0, *(int(after),)] = [1, 0, 2, 0, 3]        #  (guards don't affect what's found)
+[*before, 0, *(int(after),)] = [1, 0, 2, 0, 3]        #  (guards don't affect what's found, but infix checks do)
 assert (before, after) == ([1, 0, 2], 3)
+[*small, big `. > 2`, *_] = [1, 2, 5, 3]              # finds the first item greater than 2
+assert (small, big) == ([1, 2], 5)
 ```
 
 ## Iterators and laziness

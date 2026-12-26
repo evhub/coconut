@@ -1721,7 +1721,7 @@ x `f` y  =>  f(x, y)
 x `f`    =>  f(x)
 `f`      =>  f()
 ```
-Additionally, infix notation supports a lambda as the last argument, despite lambdas having a lower precedence. Thus, ``a `func` b => c`` is equivalent to `func(a, b => c)`.
+Additionally, infix notation supports a lambda as the last argument, despite lambdas having a lower precedence. Thus, ``a `func` b => c`` is equivalent to `func(a, b => c)`. An [operator section](#operator-functions) also doesn't need parentheses in the backticks, as in ``x `. + 1` ``, which is mostly useful for [infix checks](#match) in patterns.
 
 Coconut also supports infix function definition to make defining functions that are intended for infix usage simpler. The syntax for infix function definition is
 ```coconut
@@ -2157,6 +2157,7 @@ base_pattern ::= (
         pattern_consts
         ["," ("*_" | "*()")]
       "}"                            # sets
+    | "`" EXPR "`" [EXPR]            # infix check with nothing before it
     | (EXPR) -> pattern              # view patterns
     | "(" patterns ")"               # sequences can be in tuple form
     | "[" patterns "]"               #  or in list form
@@ -2211,7 +2212,7 @@ base_pattern ::= (
   - Equality Checks (`==<expr>`): will check that whatever is in that position is `==` to the expression `<expr>`.
   - Identity Checks (`is <expr>`): will check that whatever is in that position `is` the expression `<expr>`.
 - Arbitrary Function Patterns:
-  - Infix Checks (`` <pattern> `<op>` <expr> ``): will check that the operator `<op>$(?, <expr>)` returns a truthy value when called on whatever is in that position, then matches `<pattern>`. For example, `` x `isinstance` int `` will check that whatever is in that position `isinstance$(?, int)` and bind it to `x`. If `<expr>` is not given, will simply check `<op>` directly rather than `<op>$(<expr>)`. Additionally, `` `<op>` `` can instead be a [custom operator](#custom-operators) (in that case, no backticks should be used).
+  - Infix Checks (`` <pattern> `<op>` <expr> ``): will check that the operator `<op>$(?, <expr>)` returns a truthy value when called on whatever is in that position, then matches `<pattern>`. For example, `` x `isinstance` int `` will check that whatever is in that position `isinstance$(?, int)` and bind it to `x`. If `<expr>` is not given, will simply check `<op>` directly rather than `<op>$(<expr>)`, where `<op>` can be an [operator section](#operator-functions), which doesn't need parentheses in the backticks, as in `` n `. > 0` ``. If `<pattern>` is not given, only the check is done, as in `` `. > 0` `` or `` `isinstance` int ``. Unlike a guard, an infix check is part of the pattern, so a search split looks for something that it's true for: `` [*_, x `. > 2`, *_] `` matches any sequence with an item greater than `2`, and binds `x` to the first one. Additionally, `` `<op>` `` can instead be a [custom operator](#custom-operators) (in that case, no backticks should be used).
   - View Patterns (`(<expression>) -> <pattern>`): calls `<expression>` on the item being matched and matches the result to `<pattern>`. The match fails if a [`MatchError`](#matcherror) is raised. `<expression>` may be unparenthesized only when it is a single atom.
 - Class and Data Type Matching:
   - Classes or Data Types (`<name>(<args>)`): will match as a data type if given [a Coconut `data` type](#data) (or a tuple of Coconut data types) and a class otherwise. Since a data type pattern matches the data type's fields, an empty pattern like `Const()` never matches a `Const` data type with required fields; Coconut warns about that (or, with `--strict`, raises an error), since `class Const()` or `Const(*_)` is what checks only the type. Likewise, since the fields that a data pattern leaves out have to have their defaults (see `data <name>(<args>)` below), Coconut warns about a pattern like `Pair(a=x)` that leaves out a required field of `data Pair(a, b)`, which never matches; `Pair(a=x, **_)` (or `Pair(a=x, b=_)`) matches any value of `b`. Coconut can only tell that for data types defined in the same file, but [type checkers](#type-checking) also report patterns with only positional arguments (or none) that never match data types from other files.
@@ -2236,7 +2237,7 @@ base_pattern ::= (
     * If the separator is in the sequence multiple times, the first place where the whole pattern matches is used. So `_ + [0] + ([x])` matches `[0, 1, 0, 2]` with `x = 2`, `[*x, 0, *x]` matches `[1, 0, 2, 0, 1, 0, 2]` with `x = [1, 0, 2]`, and `([*_, x, *_], ==x)` matches `([1, 2, 3], 2)`. Trying multiple places can take quadratic time, but if the captures are all just different names that aren't used anywhere else in the pattern, the first place always matches, and so finding it only takes linear time.
     * If a search split depends on where another one finds its separator, because they use the same names, as in `([*_, x, *_], [*_, x, *_])` (which matches any two sequences with an item in common), or because it's inside of one of the other one's captures, every combination of places is tried. It's an error if that would need every combination of the places for more than two of them, since that could take much longer.
     * There can also be multiple separators, each with a capture on both sides of it (e.g. `<capture1> + <list/tuple> + <capture2> + <list/tuple> + <capture3>` or `(*<var1>, <patterns>, *<var2>, <patterns>, *<var3>)`). Then, each separator is found at its first occurrence after the one before it, which only takes linear time. So that there can't be a match that this doesn't find, all of the captures have to be just names, and neither they nor any names that the separators bind can be used anywhere else in the pattern. To use other patterns or repeated names, search for one separator at a time instead, which tries every place: for example, `x + "," + (y + "," + x)` matches `"a,b,c,a"` with `x = "a"` and `y = "b,c"`.
-    * Guards are only checked once everything else has matched, as in Python, so if a guard fails, no other places are tried.
+    * Guards are only checked once everything else has matched, as in Python, so if a guard fails, no other places are tried (to only find some items, use an infix check, as in `` [*_, x `. > 2`, *_] ``).
   - Head-Last Search Splits (`<list/tuple> + <capture> + <list/tuple> + <capture> + <list/tuple>` or `(<patterns>, *<var>, <patterns>, *<var>, <patterns>)`): the combination of a head-last split and a search split, which searches what's in between the head and the last part.
   - Iterable Splits (`<list/tuple/lazy list> :: <capture> :: <list/tuple/lazy list> :: <capture> :: <list/tuple/lazy list>`): same as other sequence destructuring, but works on any iterable (`collections.abc.Iterable`), including infinite iterators (see [matching iterators](#matching-iterators) for what happens to an iterator that's matched against). Search splits only go through the iterable until they've found a match, and the last `<capture>` is matched against an iterator over the rest of it, while any others are matched against `list`s. If there's a `<list/tuple/lazy list>` at the end, however, the whole iterable has to be gone through, and every `<capture>` is matched against a `tuple`.
   - Complex String Matching (`<string> + <capture> + <string> + <capture> + <string>`): string matching supports the same destructuring options as above, including search splits (e.g. `year + "-" + month + "-" + day`) and parenthesized captures (e.g. `(int -> n) + "px"`). F-strings in a string pattern can use names that were bound before the string pattern, but not ones that are bound by it.
@@ -2366,8 +2367,12 @@ case def parse_date:
 def first_in_common([*_, x, *_], [*_, x, *_]) = x
 
 first_in_common([1, 2, 3, 4], [6, 4, 3]) |> print
+
+def split_at_first_over(limit, [*before, x `. > limit`, *after]) = (before, x, after)
+
+split_at_first_over(2, [1, 2, 5, 3]) |> print
 ```
-_Showcases the use of search patterns with multiple separators to split up strings, and of search patterns with a repeated name to find an item that's in two lists._
+_Showcases the use of search patterns with multiple separators to split up strings, of search patterns with a repeated name to find an item that's in two lists, and of a search pattern with an infix check to find the first item that something is true for._
 
 **Python:**
 _Can't be done without a long series of checks for each `match` statement. See the compiled code for the Python syntax._

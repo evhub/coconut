@@ -1775,12 +1775,13 @@ class Grammar(object):
             r"|(?:and|assert|if|in|is|not(?=\W+in\b)|or|raise)\b"
         )
         partialable_op = FollowedBy(partialable_op_start) + ~keyword("if") + (base_op_item | infix_op)
+        # (the stored locations are used to check that the operand doesn't bind less tightly than the operator)
+        # ('.$[' always starts an iterator indexing implicit partial, never a right partial of '$' given a list: otherwise
+        #  (.$[0]) would be both, and which one it was compiled as would depend on the order any_of tries its alternatives
+        #  in, which changes with what's been parsed before; it's also what lets one start a left partial, as in (.$[0] ..> .))
+        right_partial_tokens = labeled_group(~(dot + dollar + lbrack) + dot.suppress() + stores_loc_item + partialable_op + stores_loc_item + test_no_infix + stores_loc_item, "right partial")
         partial_op_item_tokens = (
-            # (the stored locations are used to check that the operand doesn't bind less tightly than the operator)
-            # ('.$[' always starts an iterator indexing implicit partial, never a right partial of '$' given a list: otherwise
-            #  (.$[0]) would be both, and which one it was compiled as would depend on the order any_of tries its alternatives
-            #  in, which changes with what's been parsed before; it's also what lets one start a left partial, as in (.$[0] ..> .))
-            labeled_group(~(dot + dollar + lbrack) + dot.suppress() + stores_loc_item + partialable_op + stores_loc_item + test_no_infix + stores_loc_item, "right partial")
+            right_partial_tokens
             | ~only_comp_ahead + labeled_group(stores_loc_item + test_no_infix + stores_loc_item + partialable_op + stores_loc_item + dot.suppress(), "left partial")
         )
         partial_op_item = Forward()
@@ -2437,7 +2438,11 @@ class Grammar(object):
             allow_trailing=False,
         )
 
-        infix_op <<= backtick.suppress() + test_no_infix + backtick.suppress()
+        # (the backticks work as the parentheses that an operator section would need anywhere else)
+        infix_op <<= backtick.suppress() + (
+            test_no_infix + backtick.suppress()
+            | partial_op_item + backtick.suppress()
+        )
         infix_expr = Forward()
         infix_item = attach(
             Group(Optional(compose_expr))
@@ -3059,6 +3064,14 @@ class Grammar(object):
         match_tuple = Group(lparen + matchlist_tuple + rparen.suppress())
         match_lazy = Group(lbanana + matchlist_list + rbanana.suppress())
 
+        # (an operator section, as in x `. > 2` or x `(. > 2)`, is the same check as x `(>)` 2, just without making a partial for it)
+        section_check = Forward()
+        section_check_ref = backtick.suppress() + (
+            right_partial_tokens
+            | lparen.suppress() + right_partial_tokens + rparen.suppress()
+        ) + backtick.suppress()
+        infix_check = Group(section_check | infix_op + Optional(negable_atom_item))
+
         match_string = interleaved_tokenlist(
             # f_string_atom must come first
             f_string_atom("f_string") | fixed_len_string_tokens("string"),
@@ -3118,6 +3131,8 @@ class Grammar(object):
             | (lparen.suppress() + matchlist_anon_named_tuple + rparen.suppress())("anon_named_tuple")
             # (the wildcard doesn't bind anything, so it isn't a setname)
             | Optional(keyword("as").suppress()) + (keyword(wildcard) | setname)("var")
+            # (an infix check with nothing before it is one with a wildcard before it)
+            | (Group(fixto(FollowedBy(unsafe_backtick), wildcard)("var")) + infix_check)("infix")
         )
         base_match = Group((negable_atom_item + arrow.suppress() + match)("view") | base_match_no_view)
 
@@ -3135,7 +3150,7 @@ class Grammar(object):
             | isinstance_match
         )
 
-        matchlist_infix = bar_or_match + OneOrMore(Group(infix_op + Optional(negable_atom_item)))
+        matchlist_infix = bar_or_match + OneOrMore(infix_check)
         infix_match = (
             labeled_group(matchlist_infix, "infix")
             | bar_or_match
@@ -3155,7 +3170,7 @@ class Grammar(object):
             | matches_isinstance_match
         )
         matches_pattern <<= (
-            labeled_group(matches_bar_or_match + OneOrMore(Group(infix_op + Optional(negable_atom_item))), "infix")
+            labeled_group(matches_bar_or_match + OneOrMore(infix_check), "infix")
             | matches_bar_or_match
         )
 
