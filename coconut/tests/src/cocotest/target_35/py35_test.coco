@@ -87,7 +87,8 @@ def py35_test() -> bool:
         assert await anext(items) == 0
         assert await anext(items, None) == 1
         assert await anext(items, None) is None
-        assert await asyncio.wait_for(anext(items, "done"), 10) == "done"
+        # (a new one, since calling the __anext__ of one of the async_generator package's that has already finished raises)
+        assert await asyncio.wait_for(anext(aiter(arange(0)), "done"), 10) == "done"
         try:
             await anext(items)
         except StopAsyncIteration:
