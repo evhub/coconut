@@ -791,11 +791,12 @@ _coconut_CoconutWarning = CoconutWarning
 class MatchError(_coconut_baseclass, Exception):
     """Pattern-matching error. Has attributes .pattern, .value, and .message."""{COMMENT.no_slots_to_allow_setattr_below}
     max_val_repr_len = 500
-    _coconut_shared_version = 2
-    def __init__(self, pattern=None, value=None, _unmatched_kwargs=()):
+    _coconut_shared_version = 3
+    def __init__(self, pattern=None, value=None, _unmatched_kwargs=(), _left_out=None):
         self.pattern = pattern
         self.value = value
         self._unmatched_kwargs = _coconut.tuple(_unmatched_kwargs)
+        self._left_out = _left_out{COMMENT.the_arguments_for__coconut_left_out_hint_or_what_it_returned_if_anything}
         self._message = None
     @property
     def message(self):
@@ -804,8 +805,13 @@ class MatchError(_coconut_baseclass, Exception):
             self._message = "pattern-matching failed for %s in %s" % (_coconut.repr(self.pattern), val_repr if _coconut.len(val_repr) <= self.max_val_repr_len else val_repr[:self.max_val_repr_len] + "...")
             if self._unmatched_kwargs:
                 self._message += " (unmatched keyword arguments: " + ", ".join(self._unmatched_kwargs) + ")"
+            self._message += self._get_left_out_hint()
             _coconut.Exception.__init__(self, self._message)
         return self._message
+    def _get_left_out_hint(self):
+        if _coconut.isinstance(self._left_out, _coconut.tuple):
+            self._left_out = _coconut_left_out_hint(*self._left_out)
+        return self._left_out or ""
     def __repr__(self):
         self.message
         return _coconut.Exception.__repr__(self)
@@ -816,7 +822,7 @@ class MatchError(_coconut_baseclass, Exception):
         self.message
         return _coconut.Exception.__unicode__(self)
     def __reduce__(self):
-        return (self.__class__, (self.pattern, self.value), {lbrace}"_message": self._message, "_unmatched_kwargs": self._unmatched_kwargs{rbrace})
+        return (self.__class__, (self.pattern, self.value), {lbrace}"_message": self._message, "_unmatched_kwargs": self._unmatched_kwargs, "_left_out": self._get_left_out_hint(){rbrace})
     def __setstate__(self, state):
         _coconut_baseclass.__setstate__(self, state)
         if self._message is not None:
@@ -826,15 +832,15 @@ class _coconut_base_FunctionMatchError(MatchError):
     """Base class for the MatchErrors that the patterns of an addpattern function raise when they don't match.
 
     Each pattern that doesn't match raises one, so these skip MatchError.__init__ (which would make every
-    one of them slower to raise) and only fill in .pattern and .value (and _unmatched_kwargs) from .args when they're needed."""
+    one of them slower to raise) and only fill in .pattern and .value (and the others) from .args when they're needed."""
     __init__ = _coconut.Exception.__init__
     pattern_iterators = None{COMMENT.the__coconut_pattern_iterators_that_made_it_if_it_has_any}
     def args_left(self, args, kwargs):
         """Get what the pattern after the one that raised this, which was called with args and kwargs, should be called with."""
         return (args, kwargs) if self.pattern_iterators is None else self.pattern_iterators.args_left(args, kwargs)
     def __getattr__(self, name):
-        if name in ("pattern", "value", "_message", "_unmatched_kwargs"):
-            {_coconut_}MatchError.__init__(self, *self.args[:3])
+        if name in ("pattern", "value", "_message", "_unmatched_kwargs", "_left_out"):
+            {_coconut_}MatchError.__init__(self, *self.args[:4])
         # (not object.__getattribute__, which on Python 2 is that of Coconut's own object class, which PyPy only lets take instances of it)
         return _coconut.Exception.__getattribute__(self, name)
 _coconut_tuple, _coconut_MethodType, _coconut_BuiltinFunctionType, _coconut_functools_partial = _coconut.tuple, _coconut.types.MethodType, _coconut.types.BuiltinFunctionType, _coconut.functools.partial{COMMENT.faster_to_look_up_in_the_functions_below_which_run_for_every_tail_call}
@@ -5801,6 +5807,37 @@ def _coconut_match_fields(item, cls, cls_name, num_pos, names=(), star=False, du
             return None
         fields.append(field)
     return _coconut.tuple(fields)
+_coconut_kinds_of_types = _coconut_py_dict((_coconut_type(obj), kind) for obj, kind in ((None, "None"), (True, "number"), (0, "number"), (0.0, "number"), ("", "string"), (b"", "string"), ((), "tuple"), ([], "list"), (_coconut_py_dict(), "dict"), (_coconut.set(), "set"))){COMMENT.values_of_types_of_different_kinds_are_never_equal}
+def _coconut_surely_unequal(x, y):
+    """Whether x and y are unequal, if that can be told without running other code (and whatever has changed since they were compared), else False."""
+    x_kind, y_kind = _coconut_kinds_of_types.get(_coconut_type(x)), _coconut_kinds_of_types.get(_coconut_type(y))
+    if x_kind is None or y_kind is None:
+        return False
+    if x_kind != y_kind:
+        return True
+    if x_kind == "number" or x_kind == "string" and _coconut_type(x) is _coconut_type(y):
+        return x != y
+    return x_kind == "tuple" and _coconut.len(x) != _coconut.len(y)
+def _coconut_left_out_hint(item, cls, cls_name, num_pos, names):
+    """Get what a MatchError should add if a data pattern for cls, called cls_name, didn't match item, an instance of cls, because of the fields that it leaves out, given its number of positional patterns and the names of the others, which is nothing if that can't be told without running other code (see _coconut_match_fields)."""
+    item_cls = _coconut_type(item)
+    match_args = _coconut.getattr(item_cls, "__match_args__", None)
+    if not _coconut_is_data_type(cls) or not _coconut.isinstance(item, _coconut.tuple) or not _coconut.isinstance(match_args, _coconut.tuple):
+        return ""
+    fields = _coconut_tuple_getitem(item, _coconut_all_fields)
+    if _coconut.len(fields) < _coconut.max(num_pos, _coconut.len(match_args)):
+        return ""
+    defaults = _coconut.getattr(item_cls, "{data_defaults_var}", {empty_dict})
+    left_out = []
+    for i in _coconut.range(num_pos, _coconut.len(match_args)):
+        if match_args[i] not in names and (i not in defaults or _coconut_surely_unequal(fields[i], defaults[i])):
+            left_out.append("'" + match_args[i] + "'")
+    star_field = _coconut_data_star_field(item_cls)
+    if star_field is not None and star_field not in names and _coconut.len(fields) > _coconut.max(num_pos, _coconut.len(match_args)):
+        left_out.append("'" + star_field + "'")
+    if not left_out:
+        return ""
+    return " ('" + cls_name + "(...)' only matches if the fields it leaves out have their defaults, and " + ", ".join(left_out) + (" don't" if _coconut.len(left_out) > 1 else " doesn't") + "; add '**_' to ignore them)"
 class _coconut_star_import{object}:
     """Made before, and finished after, 'from name import *' in compiled code, to keep it from also importing the built-ins that Coconut's header put in the given module if it's compiled Coconut code without an __all__, since those would replace anything with the same names that's already in namespace."""
     __slots__ = ("namespace", "name", "level", "old_vars")

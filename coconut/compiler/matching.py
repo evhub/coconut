@@ -738,6 +738,9 @@ class Matcher(object):
         "include_type_checking_shadow",
         "hidden_from_all_type_checkers",
         "data_patterns_to_check",
+        "left_out_checks",
+        "left_out_var",
+        "left_out_used",
         "shares_subject",
         "type_checking_setup",
         "type_checking_decls",
@@ -854,6 +857,12 @@ class Matcher(object):
         #  other than those for a data type defined in the same file that they could match, for type checkers to check if they could
         #  if they don't see any of the code of this matcher)
         self.data_patterns_to_check = []
+        # ({check that only fails if a data pattern can't match because of the fields that it leaves out: (the opposite of it, what
+        #  MatchError needs to say so)}, and, if what's raised when this fails should say so but isn't a raise_stmt (see out), the
+        #  variable to put that in, setting check_var to None, if one of those checks fails, and whether any of them does that)
+        self.left_out_checks = {}
+        self.left_out_var = None
+        self.left_out_used = False
         # (whether what this matcher matches gets matched again after it, as by the later cases of a match or case def, so
         #  that its type checking shadow mustn't narrow it; see type_checking_shadow_stmts)
         self.shares_subject = False
@@ -3117,6 +3126,8 @@ if not TYPE_CHECKING and {assign_to} is _coconut_sentinel:
 
                 with self.down_a_level():
                     self.add_check(fields + " is not None")
+                    if may_be_data and not maybe_builtin:
+                        self.note_left_out_check(fields + " is not None", fields + " is None", item, cls_name, num_pos, name_matches, star_match, dubstar_match)
                     if see_fields:
                         self.match_data_fields_in(pos_matches, star_match, fields, cls_name, item)
                     else:
@@ -3144,6 +3155,22 @@ if not TYPE_CHECKING and {assign_to} is _coconut_sentinel:
                     num_pos,
                     name_matches,
                 )
+
+    def note_left_out_check(self, check, failed, item, cls_name, num_pos, name_matches, star_match, dubstar_match):
+        """Remember that the given check fails if the data pattern of cls_name for item with the given patterns leaves out any
+        fields that it can't (see left_out_checks), if it leaves any out."""
+        fields = self.comp.data_type_fields.get(cls_name)
+        if star_match is not None or dubstar_match is not None or fields is not None and all(
+            field.lstrip("*") in name_matches for field in fields[num_pos:]
+        ):
+            return
+        self.left_out_checks[check] = (failed, "(" + ", ".join((
+            item,
+            self.get_code_to_run(cls_name, is_outer=True),
+            self.comp.wrap_str_of(self.comp.reformat(cls_name, ignore_errors=True)),
+            str(num_pos),
+            tuple_str_of(name_matches, add_quotes=True),
+        )) + ")")
 
     def note_data_pattern_to_check(self, cls_name, num_pos, name_matches, star_match, dubstar_match):
         """Add the given data pattern to data_patterns_to_check if it goes there."""
@@ -3322,6 +3349,7 @@ if not TYPE_CHECKING and {assign_to} is _coconut_sentinel:
                 )
                 with self.down_a_level():
                     self.add_check(temp_var)
+                    self.note_left_out_check(temp_var, "not " + temp_var, item, cls_name, len(pos_matches), name_matches, star_match, dubstar_match)
 
     def match_anon_named_tuple(self, tokens, item):
         """Matches an anonymous named tuple pattern."""
@@ -4058,8 +4086,8 @@ except _coconut.Exception as _coconut_view_func_exc:
         self.type_checking_shadow_names = bound
         return "".join(match_stmts), bound
 
-    def raising_checks(self, raise_stmt):
-        """Get the code of this matcher's own checks and defs if raise_stmt is what to do if any of the checks fails."""
+    def raising_checks(self, get_raise_stmt):
+        """Get the code of this matcher's own checks and defs if get_raise_stmt() is what to do if any of the checks fails."""
         out = []
         # [(the parameter that the checks are for, [check, ...]), ...] for the checks since the last def
         param_checks = []
@@ -4069,6 +4097,8 @@ except _coconut.Exception as _coconut_view_func_exc:
             for param, checks in param_checks:
                 failed = "not (" + paren_join(checks, "and") + ")"
                 failed = double_not_regex.sub(lambda match: "".join(group or "" for group in match.groups()), failed)
+                left_out = [self.left_out_checks[check][1] for check in checks if check in self.left_out_checks]
+                raise_stmt = get_raise_stmt(left_out=left_out[0] if left_out else None)
                 out.append(self.mark_param_lines("if " + failed + ":\n" + openindent + raise_stmt + closeindent, param))
             del param_checks[:]
 
@@ -4085,12 +4115,38 @@ except _coconut.Exception as _coconut_view_func_exc:
         end_checks()
         return "".join(out)
 
-    def out(self, old_rules_flag=None, body=None, raise_stmt=None, is_func=False):
+    def left_out_code(self, checks):
+        """Get the code that goes after the block for the given checks to remember if they failed because of the fields that a data
+        pattern leaves out, if any of them can (which doesn't cost anything if they pass)."""
+        # (a child's checks failing doesn't mean that what it's a child of can't match)
+        if self.left_out_var is None or self.is_child:
+            return ""
+        for check in checks:
+            if check in self.left_out_checks:
+                failed, left_out = self.left_out_checks[check]
+                self.left_out_used = True
+                return handle_indentation(
+                    """
+elif not TYPE_CHECKING and {failed}:
+    {check_var} = None
+    {left_out_var} = {left_out}
+                    """,
+                    add_newline=True,
+                ).format(
+                    failed=failed,
+                    check_var=self.check_var,
+                    left_out_var=self.left_out_var,
+                    left_out=left_out,
+                )
+        return ""
+
+    def out(self, old_rules_flag=None, body=None, get_raise_stmt=None, is_func=False):
         """Return pattern-matching code assuming check_var starts False.
 
-        If raise_stmt is passed, it's what to do if anything doesn't match, which is done right there, in which case check_var
-        is only used for or patterns and searches. (That's faster, makes the error show the line of the parameter that didn't
-        match, and lets type checkers see that everything after this has matched.)
+        If get_raise_stmt is passed, what it returns is what to do if anything doesn't match, which is done right there, in which
+        case check_var is only used for or patterns and searches. (That's faster, makes the error show the line of the parameter
+        that didn't match, and lets type checkers see that everything after this has matched.) Its left_out argument is what
+        MatchError needs to say that a data pattern can't match because of the fields that it leaves out, or None.
 
         If body is passed, it's put where it runs once everything has matched, in the same block as what binds the names, which
         is faster than putting it in one after this, but type checkers then only know what the names are in it.
@@ -4101,6 +4157,7 @@ except _coconut.Exception as _coconut_view_func_exc:
         if this matcher succeeds using Coconut's old sequence matching rules. Otherwise, this matcher
         is the top-level matcher and will issue a deprecation warning if it succeeds using those rules."""
         out = []
+        raise_stmt = None if get_raise_stmt is None else get_raise_stmt()
         old_rule_conds = self.old_rule_conds[:]
         if not self.is_child and not self.iterators_shared:
             shared_iterators = share_iterators(self.comp, [self], is_func=is_func)
@@ -4143,7 +4200,7 @@ if not TYPE_CHECKING:
         out.append("")
 
         # match checkdefs setting check_var
-        closes = 0
+        closes = ""
         # (whether type checkers might not run the current block of checks, which they always run when all the checks
         #  around it are ones like '(TYPE_CHECKING or <condition>)')
         type_checkers_skip = False
@@ -4151,14 +4208,14 @@ if not TYPE_CHECKING:
         for checks, defs in self.checkdefs if raise_stmt is None else ():
             if checks:
                 out.append("if " + paren_join(checks, "and") + ":\n" + openindent)
-                closes += 1
+                closes = closeindent + self.left_out_code(checks) + closes
                 if not all(type_checkers_always_pass(check) for check in checks):
                     type_checkers_skip = True
             if defs:
                 out.append("\n".join(defs) + "\n")
                 if type_checkers_skip:
                     conditional_defs.extend(defs)
-        out.append(self.check_var + " = True\n" + closeindent * closes if raise_stmt is None else self.raising_checks(raise_stmt))
+        out.append(self.check_var + " = True\n" + closes if raise_stmt is None else self.raising_checks(get_raise_stmt))
         after_checks_ind = len(out)
         hidden_child_outs = []
 

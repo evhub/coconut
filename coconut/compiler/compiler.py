@@ -10642,7 +10642,7 @@ if TYPE_CHECKING:
             # (every name that the patterns bind is a field)
             self.check_unsure_own_names(original, unsure_checks, matcher.name_list)
 
-        matching = matcher.out(raise_stmt=self.match_func_error(original, data_loc, None, matcher))
+        matching = matcher.out(get_raise_stmt=partial(self.match_func_error, original, data_loc, None, matcher))
         # (if the patterns use the name cls, it can't also be the usual name for __new__'s first argument)
         new_cls = "_coconut_cls" if "cls" in self.get_code_names(matching) else "cls"
         new_def = self.ignore_untyped_def(handle_indentation(
@@ -14550,28 +14550,40 @@ if TYPE_CHECKING:
             start = next_start
         return markers, guard_marker
 
-    def pattern_error(self, original, loc, value_var, check_var, match_error_class='_coconut_MatchError', ln_marker="", is_match_expr=False, is_def=False, shown=None):
+    def pattern_error(self, original, loc, value_var, check_var, match_error_class='_coconut_MatchError', ln_marker="", is_match_expr=False, is_def=False, shown=None, kwargs_var=None, left_out=None, left_out_var=None):
         """Construct a pattern-matching error message (raised unconditionally if check_var is None), showing the given code for the
-        pattern (by default, what get_shown_pattern gives)."""
+        pattern (by default, what get_shown_pattern gives), and the keyword arguments left in kwargs_var. left_out is what MatchError needs to say that a data pattern can't match
+        because of the fields that it leaves out, or left_out_var the variable that has that if check_var is None at runtime."""
         line_wrap = self.wrap_str_of(self.get_shown_pattern(original, loc, is_match_expr, is_def) if shown is None else shown)
-        raise_stmt = "raise {match_error_class}({line_wrap}, {value_var}){ln_marker}\n".format(
-            value_var=value_var,
+        if left_out_var is not None:
+            # (MyPy also checks the side of a conditional expression that TYPE_CHECKING rules out, but not that of an and)
+            left_out = "not TYPE_CHECKING and " + check_var + " is None and " + left_out_var
+        # (these have to be positional arguments; see _coconut_base_FunctionMatchError)
+        args = [value_var] + ([kwargs_var or "()"] if kwargs_var or left_out else []) + ([left_out] if left_out else [])
+        raise_stmt = "raise {match_error_class}({line_wrap}, {args}){ln_marker}\n".format(
+            args=", ".join(args),
             match_error_class=match_error_class,
             line_wrap=line_wrap,
             ln_marker=ln_marker,
         )
         if check_var is None:
             return raise_stmt
-        return "if " + check_var + " is False:" + ln_marker + "\n" + openindent + raise_stmt + closeindent
+        failed = check_var + " is False" if left_out_var is None else "not " + check_var
+        return "if " + failed + ":" + ln_marker + "\n" + openindent + raise_stmt + closeindent
 
-    def match_func_error(self, original, loc, check_var, last_matcher):
+    def matcher_error(self, original, loc, value_var, matcher, **kwargs):
+        """Construct the pattern_error for the given matcher, after it's been built, whose left_out_var was set to get one that says
+        when a data pattern can't match because of the fields that it leaves out."""
+        return self.pattern_error(original, loc, value_var, matcher.check_var, left_out_var=matcher.left_out_var if matcher.left_out_used else None, **kwargs)
+
+    def match_func_error(self, original, loc, check_var, last_matcher, left_out=None, left_out_var=None):
         """Construct the pattern-matching error for a pattern-matching function, given the matcher for its (last) pattern."""
-        value = match_to_args_var
         # (matching takes keyword arguments out of match_to_kwargs_var, so what's left in it are those that the pattern doesn't
         #  have, or all of them if the pattern has any required arguments that weren't given)
-        if not last_matcher.kwargs_bound:
-            value += ", " + match_to_kwargs_var
-        return self.pattern_error(original, loc, value, check_var, function_match_error_var, is_def=True)
+        kwargs_var = None if last_matcher.kwargs_bound else match_to_kwargs_var
+        return self.pattern_error(
+            original, loc, match_to_args_var, check_var, function_match_error_var, is_def=True, kwargs_var=kwargs_var, left_out=left_out, left_out_var=left_out_var,
+        )
 
     def blank_lines_before(self, original, loc, need_comment=False):
         """Get the lines, with their line numbers, with just comments or nothing on them that come right before the line at loc
@@ -14627,6 +14639,8 @@ if TYPE_CHECKING:
         match_check_var = self.get_temp_var("match_check", loc)
 
         matching = self.get_matcher(original, loc, match_check_var)
+        if stmts is None:
+            matching.left_out_var = self.get_temp_var("match_left_out", loc)
         matching.match(matches, match_to_var)
         if cond:
             matching.add_guard(cond)
@@ -14653,7 +14667,7 @@ if TYPE_CHECKING:
             match=matching.build(stmts, invert=invert, else_suite=else_suite, unmatched_check=narrowing.unmatched),
         )
         if stmts is None:
-            out += self.pattern_error(original, loc, match_to_var, match_check_var)
+            out += self.matcher_error(original, loc, match_to_var, matching)
             if matching.subject_check is not None:
                 out += type_checking_block(narrowing_lines(matching.subject_check), kwd="elif")
         return out
@@ -14916,7 +14930,7 @@ if TYPE_CHECKING:
         ]) + before_colon
         after_docstring = (
             openindent
-            + matcher.out(raise_stmt=self.match_func_error(original, loc, None, matcher), is_func=True)
+            + matcher.out(get_raise_stmt=partial(self.match_func_error, original, loc, None, matcher), is_func=True)
             # closeindent because the suite will have its own openindent/closeindent
             + closeindent
         )
@@ -15206,6 +15220,7 @@ if TYPE_CHECKING:
                 own_type_params = type_param_names
 
         check_var = self.get_temp_var("match_check", loc)
+        left_out_var = self.get_temp_var("match_left_out", loc)
 
         all_case_code = []
         all_type_defs = []
@@ -15224,6 +15239,7 @@ if TYPE_CHECKING:
                 matcher = self.get_matcher(original, int(case_toks[1]), check_var)
                 # (the later cases match the same arguments)
                 matcher.shares_subject = True
+                matcher.left_out_var = left_out_var
                 matcher.hidden_from_all_type_checkers = is_typed
                 matcher.match_function_toks(case_toks[2], include_setup=False)
                 unsure_checks = self.unsure_name_checks(original, int(case_toks[1]), matcher)
@@ -15450,9 +15466,10 @@ if TYPE_CHECKING:
         last_ln = self.last_ln_in(all_case_code, case_def_ln)
         if separated_vars is not None:
             all_case_code = self.wrap_passthrough(all_case_code, early=True)
-        error = self.match_func_error(original, loc, check_var, matchers[max(matchers)])
+        left_out_used = any(matchers[case_ind].left_out_used for case_ind in ordered(matchers))
+        error = self.match_func_error(original, loc, check_var, matchers[max(matchers)], left_out_var=left_out_var if left_out_used else None)
         if shared_iterators is not None:
-            error = self.put_in_block(error, shared_iterators.error_code(), "if " + check_var + " is False")
+            error = self.put_in_block(error, shared_iterators.error_code(), "if ")
         after_cases = self.mark_lines_with_ln(
             after_cases.format(
                 error=error,
@@ -16909,6 +16926,7 @@ if TYPE_CHECKING:
         bound_names = []
         matcher = self.get_matcher(original, loc, check_var, name_list=bound_names)
         matcher.outer_params = []
+        matcher.left_out_var = self.get_temp_var("match_left_out", loc_in_context)
         matcher.match(matches, item_var)
 
         # type checkers only infer what an unannotated function returns from the argument it's called with when
@@ -16921,7 +16939,7 @@ if TYPE_CHECKING:
         match_code = matcher.build()
         pattern_code = "\n".join([match_code] + [expr for _, _, expr in matcher.outer_params])
         disallow_yield_and_await(self.with_f_str_exprs(pattern_code), loc, "a comprehension's pattern", "patterns in expressions are matched in a function of their own")
-        match_error = self.pattern_error(original, loc, item_var, check_var)
+        match_error = self.matcher_error(original, loc, item_var, matcher)
 
         # the names bound by the pattern become comprehension variables; also, other names
         #  in the pattern (e.g. the 'Pair' in 'Pair(a, b)') might have been spuriously recorded
@@ -17818,8 +17836,10 @@ if not TYPE_CHECKING:
         match_check_var = self.get_temp_var("match_check", item_loc)
         matcher = self.get_matcher(original, item_loc, match_check_var)
         matcher.shown_endpoint = endpoint
+        matcher.left_out_var = self.get_temp_var("match_left_out", item_loc)
         matcher.match(pattern, item_var)
         self.check_unsure_stmt_names(original, move_loc_to_non_whitespace(original, pattern_loc), matcher, None, body)
+        match_code = matcher.build()
         code = handle_indentation(
             """
 {match_code}
@@ -17827,8 +17847,8 @@ if not TYPE_CHECKING:
             """,
             add_newline=True,
         ).format(
-            match_code=matcher.build(),
-            match_error=self.pattern_error(original, item_loc, item_var, match_check_var, shown="with " + self.get_shown_pattern(original, item_loc, endpoint=endpoint)),
+            match_code=match_code,
+            match_error=self.matcher_error(original, item_loc, item_var, matcher, shown="with " + self.get_shown_pattern(original, item_loc, endpoint=endpoint)),
         )
         ln_marker = self.get_with_item_ln_marker(original, loc, item_loc, endpoint)
         return self.mark_lines(code, ln_marker) if ln_marker else code
@@ -19310,11 +19330,12 @@ if not TYPE_CHECKING:
         match_check_var = self.get_temp_var("match_check", loc)
 
         matcher = self.get_matcher(original, loc, match_check_var)
+        matcher.left_out_var = self.get_temp_var("match_left_out", loc)
         matcher.match(matches, match_to_var)
         self.check_unsure_stmt_names(original, self.stmt_pattern_loc(original, loc), matcher, None, body, loop=self.loop_header_loc(original, loc))
 
         match_code = matcher.build()
-        match_error = self.pattern_error(original, loc, match_to_var, match_check_var)
+        match_error = self.matcher_error(original, loc, match_to_var, matcher)
 
         return handle_indentation(
             """

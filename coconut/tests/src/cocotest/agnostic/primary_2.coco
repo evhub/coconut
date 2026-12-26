@@ -5352,6 +5352,55 @@ cd' == b"abcd"
             assert pickle_round_trip(err).message == err.message
         else:
             assert False, fme_kwargs
+    # (it also says when a data pattern can't match because of the fields that it leaves out)
+    data FmeConf(host, port=80, tags=(), extra=None)
+    data FmeRest(first, *rest)
+    any_conf: Any = FmeConf
+    any_rest: Any = FmeRest
+    def fme_left_out(cls_name, *fields) =
+        f" ('{cls_name}(...)' only matches if the fields it leaves out have their defaults, and {', '.join(repr(str(field)).lstrip('u') for field in fields)} {'do' if len(fields) > 1 else 'does'}n't; add '**_' to ignore them)"
+    match def fme_conf(any_conf(host=x)) = x
+    assert fme_conf(FmeConf(1)) == 1
+    addpattern def fme_conf((any_conf(port=x), 1)) = x
+    match def fme_rest(any_rest(x), _) = x
+    assert fme_rest(FmeRest(1), 2) == 1
+    case def fme_case_conf:
+        case(any_conf(host=1)) = 1
+        case(any_conf(host=2, tags=(1,))) = 2
+    assert fme_case_conf(FmeConf(2, tags=(1,))) == 2
+    def fme_destructure(value):
+        [any_conf(host=x)] = [value]
+        return x
+    assert fme_destructure(FmeConf(2)) == 2
+    def fme_explicit(value):
+        data any_conf(host=x) = value
+        return x
+    assert fme_explicit(FmeConf(3)) == 3
+    def fme_loop(value):
+        for any_conf(host=x) in [FmeConf(1), value]:
+            assert x == 1
+    def fme_comp(value) = [x for any_conf(host=x) in [value]]
+    fme_unsure = FmeConf(1, extra=object())
+    for fme_func, fme_arg, fme_hint in (
+        (fme_conf, (FmeConf(1), 1), fme_left_out("any_conf", "host")),
+        (fme_conf, 1, ""),
+        (fme_rest$(?, 2), FmeRest(1, 2), fme_left_out("any_rest", "rest")),
+        (fme_case_conf, FmeConf(1, 81), fme_left_out("any_conf", "port")),
+        (fme_case_conf, FmeConf(3), ""),
+        (fme_destructure, FmeConf(1, tags=(2,), extra=[]), fme_left_out("any_conf", "tags", "extra")),
+        (fme_destructure, 1, ""),
+        (fme_destructure, fme_unsure, ""),
+        (fme_explicit, FmeConf(1, None), fme_left_out("any_conf", "port")),
+        (fme_loop, FmeConf(1, 2), fme_left_out("any_conf", "port")),
+        (fme_comp, FmeConf(1, 2), fme_left_out("any_conf", "port")),
+    ):
+        try:
+            fme_func(fme_arg)
+        except MatchError as err:
+            assert err.message.endswith(fme_hint) and (fme_hint or "leaves out" not in err.message), err
+            assert copy(err).message == err.message
+        else:
+            assert False, (fme_func, fme_arg)
     # (patterns that are on several lines are shown as they'd be on one, and definitions only up to the end of their parameters)
     match def fme_many(
         {"kind": "rect", "width": int(width)},  # a comment
