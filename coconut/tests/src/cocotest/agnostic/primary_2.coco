@@ -4573,6 +4573,67 @@ cd' == b"abcd"
     assert issubclass(StopAsyncIteration, Exception)
     assert issubclass(ResourceWarning, Warning)
     assert issubclass(EncodingWarning, Warning)
+    assert issubclass(ImportCycleError, ImportError)
+    # so do the built-in functions and the arguments of them that were added in newer Pythons
+    assert sum([1, 2], start=3) == 6 == sum([1, 2], 3) and sum(x for x in (1, 2)) == 3
+    assert_raises(-> sum([1], 2, start=3), TypeError)  # type: ignore
+    assert pow(base=2, exp=3) == 8 == pow(2, exp=3) and pow(2, 3, mod=5) == 3
+    assert pow(38, -1, mod=97) == 23 and pow(38, -2, 97) == 23**2 % 97 and pow(3, -1, -7) == -2 and pow(5, -1, 1) == 0
+    assert_raises(-> pow(2, -1, 4), ValueError)
+    assert_raises(-> pow(2, -1, 0), ValueError)
+    assert min([2, 1], key=None) == 1 and max(1, 2, key=None) == 2 and max([], key=None, default=3) == 3
+    for value, digits, rounded in (
+        (0.5, None, 0), (1.5, None, 2), (2.5, None, 2), (-2.5, None, -2), (2.4, None, 2), (2.6, None, 3), (7, None, 7),
+        (0.125, 2, 0.12), (2.675, 2, 2.67), (0.5, 0, 0.0), (25.0, -1, 20.0), (35.0, -1, 40.0), (25.5, -1, 30.0), (25, -1, 20), (-35, -1, -40), (7, 1, 7),
+    ):
+        got_rounded = round(value, digits)
+        assert got_rounded == rounded and (got_rounded `isinstance` int) is (rounded `isinstance` int), (value, digits, got_rounded)
+    assert_raises(-> round(float("inf")), OverflowError)
+    class Roundable:
+        def __round__(self, ndigits=None) = ("rounded", ndigits)
+        def __bytes__(self) = b"bytes"
+    assert round(Roundable()) == ("rounded", None) and round(Roundable(), 2) == ("rounded", 2)
+    assert bytes(Roundable()) == b"bytes" == bytes("bytes", encoding="utf-8") == bytes("bytes", "utf-8", errors="strict") and bytes(2) == b"\0\0"
+    assert list(reversed({"a": 1})) == ["a"] and list(reversed({"a": 1}.items())) == [("a", 1)]
+    print("", end="", file=None, flush=True)
+    class CountTo:
+        """An async iterator whose items are available right away."""
+        def __init__(self, stop):
+            self.n = 0
+            self.stop = stop
+        def __aiter__(self) = self
+        def __anext__(self):
+            self.n += 1
+            return CountToItem(self.n, self.stop)
+    class CountToItem:
+        def __init__(self, n, stop):
+            self.n = n
+            self.stop = stop
+        def __await__(self):
+            if self.n > self.stop:
+                raise StopAsyncIteration()
+                yield
+            return self.n
+    def await_now(awaitable):
+        """Get what awaiting something that's available right away gives."""
+        try:
+            next(awaitable.__await__())
+        except StopIteration as stop:
+            return stop.args[0]
+        assert False, awaitable
+    count_to_2 = CountTo(2)
+    assert aiter(count_to_2) is count_to_2
+    assert await_now(anext(count_to_2)) == 1
+    assert await_now(anext(count_to_2, None)) == 2
+    assert await_now(anext(count_to_2, [3, 4])) == [3, 4]
+    # (Python's own anext raises a SystemError for a tuple in 3.10 to 3.12 and early versions of 3.13)
+    if not (3, 10) <= sys.version_info < (3, 14):
+        assert await_now(anext(count_to_2, (3, 4))) == (3, 4)
+    assert_raises(-> await_now(anext(count_to_2)), StopAsyncIteration)
+    class NotAsyncIterator:
+        def __aiter__(self) = 5
+    for not_async in (-> aiter(5), -> aiter(NotAsyncIterator()), -> anext(5), -> anext([], 1), -> anext(count_to_2, 1, 2)):  # type: ignore
+        assert_raises(not_async, TypeError)
     # operator definition syntax for Python operators defines their magic methods (#675)
     data OpVec(x, y):
         def self + other = OpVec(self.x + other.x, self.y + other.y)

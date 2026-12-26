@@ -1774,6 +1774,15 @@ def function_builtins_typing_test() -> bool:
     return True
 
 
+# (raise) can end functions that return None, as in Python, and what comes after it still has to be right
+def always_fails(err: BaseException) -> None = (raise)(err)
+def fails_with(name: str) -> None =
+    err = KeyError(name)
+    err |> (raise)
+def fails_if(cond: bool) -> None = (raise)(ValueError(1)) if cond else print("", end="")
+def int_or_fail(x: int) -> int = x if x > 0 else (raise)(ValueError(x))
+
+
 def syntax_typing_test() -> bool:
     """The internal built-ins that Coconut syntax compiles into."""
     # pipes and composition
@@ -2107,6 +2116,15 @@ def syntax_typing_test() -> bool:
         assert_type((in)(1, {1}), bool)
         def raise_value_error() -> int:
             assert_type((raise)(ValueError), NoReturn)
+    for failing in (=> always_fails(ValueError(0)), => fails_with("a"), => fails_if(True), => int_or_fail(-1)):
+        try:
+            failing()
+        except (ValueError, KeyError) as err:
+            assert err.args[0] in (0, "a", 1, -1)
+        else:
+            assert False
+    fails_if(False)
+    assert int_or_fail(1) == 1
     assert (,)(1, "a") == (1, "a")
     assert (??)(pos_or_none(-1), 1) == 1
     assert (in)(1, {1}) and (not in)(2, {1})

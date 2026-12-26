@@ -410,8 +410,6 @@ funcwrapper = "def:"
 indchars = (openindent, closeindent, "\n")
 comment_chars = ("#", lnwrapper)
 
-all_whitespace = default_whitespace_chars + "".join(indchars)
-
 # open_chars and close_chars MUST BE IN THE SAME ORDER
 open_chars = "([{"  # opens parenthetical
 close_chars = ")]}"  # closes parenthetical
@@ -1434,6 +1432,9 @@ stub_dir_names = (
     "coconut",
 )
 installed_stub_dir = os.path.join(coconut_home, ".coconut_stubs")
+# (when other processes are installing the stubs too)
+install_stubs_attempts = 20
+install_stubs_retry_interval = 0.05
 
 pyright_config_file = os.path.join(coconut_home, ".coconut_pyrightconfig.json")
 pyright_cache_dir = os.path.join(coconut_home, ".coconut_pyright_cache")
@@ -1659,6 +1660,9 @@ coconut_specific_builtins = (
     "py_breakpoint",
     "py_min",
     "py_max",
+    "py_sum",
+    "py_pow",
+    "py_round",
     "_namedtuple_of",
     "reveal_type",
     "reveal_locals",

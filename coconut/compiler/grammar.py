@@ -153,6 +153,7 @@ from coconut.compiler.util import (
     alternative,
     whole_pattern,
     strip_enclosing_parens,
+    get_raise_call,
     split_at_top_level,
 )
 from coconut.compiler.parse_errors import (
@@ -833,7 +834,7 @@ def make_suite_handle(tokens):
 def implicit_return_handle(tokens):
     """Add an implicit return."""
     expr, = tokens
-    return "return " + expr
+    return get_raise_call(expr) or "return " + expr
 
 
 def math_funcdef_handle(tokens):
@@ -1844,7 +1845,6 @@ class Grammar(object):
         lambda_param_default_ref = default
         unsafe_typedef_default_ref = setname + colon.suppress() + typedef_test + Optional(param_default)
         typedef_default_ref = unsafe_typedef_default_ref + arg_comma
-        tfpdef = condense(setname + arg_comma) | typedef
         tfpdef_default = condense(setname + Optional(param_default) + arg_comma) | typedef_default
 
         just_star = star + rparen
@@ -2188,8 +2188,6 @@ class Grammar(object):
             | Group(fixto(dollar + lparen, "$(?") + questionmark_call_tokens) + rparen.suppress()  # $(?
         ) + ~questionmark
         partial_trailer_tokens = Group(dollar.suppress() + function_call_tokens)
-
-        no_call_trailer = simple_trailer | partial_trailer | known_trailer
 
         no_partial_complex_trailer = call_trailer | known_trailer
         # (every trailer starts with one of these, which is checked first, since trailers are tried after every atom)
@@ -4264,7 +4262,6 @@ class Grammar(object):
         eval_parser = StartOfStrGrammar(eval_input - end_marker)
         # (for the expressions in f-strings, which, unlike what can be given to eval, can be tuples with starred items in them)
         star_eval_parser = StartOfStrGrammar(condense(~(star_expr + ZeroOrMore(newline) + end_marker) + testlist_star_expr - ZeroOrMore(newline)) - end_marker)
-        some_eval_parser = StartOfStrGrammar(eval_input)
 
         parens = nested_brackets("(", ")")
         brackets = nested_brackets("[", "]")
@@ -4373,7 +4370,10 @@ class Grammar(object):
         # (statements that end the block they're in, so that anything after them in that block never runs)
         terminal_stmt_regex = lazy_compile_regex(r"(?:return|raise|break|continue)\b")
         # a bare yield after a return is the standard way to make a function a generator
-        generator_idiom_regex = lazy_compile_regex(r"yield(?:\s+None)?\s*(?:#|$)")
+        # (what's yielded can be an empty value of the type that the generator is supposed to yield)
+        generator_idiom_regex = lazy_compile_regex(
+            r"""\s*yield(?:\s+(?:None|0|\.\.\.)|\s*(?:\(\s*\)|\[\s*\]|\{\s*\}|[bBuUrR]*(?:''|"")(?!['"])))?\s*(?:#|$)"""
+        )
 
         # the 'where:' for a match expression, on a line of its own after its block (as in 'return match <value>:', then its cases,
         #  then this)
@@ -4675,6 +4675,8 @@ class Grammar(object):
         continuing_clause_regex = lazy_compile_regex(r"(?:elif|except)\b")
         # (after 'globals', a call of it that isn't just reading it, as in 'globals().get(name)')
         globals_call_modifying_regex = lazy_compile_regex(r"[ \t]*\([ \t]*\)(?![ \t]*\.[ \t]*(?:get|items|keys|values|copy)\b)")
+        # (after the name of a module, an assignment to one of its attributes)
+        attr_assign_regex = lazy_compile_regex(r"[ \t]*\.[ \t]*\w+[ \t]*=(?!=)", re.U)
         # (the name of what a return statement returns a call of, or of what that's an attribute of)
         return_func_name_regex = lazy_compile_regex(r"return\b[ \t(]*([^\W\d]\w*)[ \t)]*(\.?)", re.U)
         star_import_regex = lazy_compile_regex(r"\bimport[ \t(]*\*")

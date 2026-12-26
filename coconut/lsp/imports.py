@@ -593,7 +593,11 @@ class ImportFinder(object):
 
     def distance(self, path):
         """How far away a file is from the one that needs an import."""
-        relative = os.path.relpath(path, os.path.dirname(self.path))
+        try:
+            relative = os.path.relpath(path, os.path.dirname(self.path))
+        except ValueError:
+            # (nothing is further away than what's on a different drive on Windows, which there's no relative path to)
+            return sys.maxsize, path.count(os.sep), path
         return relative.count(".." + os.sep), relative.count(os.sep), relative
 
     def is_near(self, path):

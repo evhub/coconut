@@ -194,6 +194,7 @@ from coconut.util import (
     assert_remove_suffix,
     dictset,
     noop_ctx,
+    relative_path,
     create_method,
     univ_open,
     staledict,
@@ -346,6 +347,7 @@ from coconut.compiler.util import (
     make_old_f_str_expr,
     is_old_f_str_text,
     next_f_str_field_depth,
+    f_str_text_error,
     split_f_str_field,
     get_old_f_str_quotes,
     split_none_aware_lambda,
@@ -426,6 +428,7 @@ from coconut.compiler.util import (
     current_alternatives,
     are_alternatives,
     strip_enclosing_parens,
+    get_raise_call,
     whole_pattern,
     current_pattern_start,
     same_line,
@@ -962,14 +965,10 @@ def dedent_d_string(text, loc, placeholder=None):
 
 def get_source_path_from(codepath, destpath):
     """Get the path to the Coconut source codepath from the directory of the compiled file destpath, with / as the separator
-    (or None if either isn't given or there isn't one, e.g. when they're on different drives on Windows)."""
+    (or its absolute path if they're on different drives on Windows, or None if either isn't given)."""
     if codepath is None or destpath is None:
         return None
-    try:
-        source_path = os.path.relpath(os.path.abspath(codepath), os.path.dirname(os.path.abspath(destpath)))
-    except ValueError:
-        return None
-    return source_path.replace(os.sep, "/")
+    return relative_path(os.path.abspath(codepath), os.path.dirname(os.path.abspath(destpath))).replace(os.sep, "/")
 
 
 def get_shown_compiled_path(codepath, destpath):
@@ -1503,11 +1502,6 @@ class Compiler(Grammar, CompilerSettings):
             method_name,
         )
         return method
-
-    @classmethod
-    def method_of(cls, method_name, is_action, kwargs):
-        """Version of Compiler.method for use in pickling."""
-        return cls.method(method_name, is_action, **kwargs)
 
     @classmethod
     def bind(cls):
@@ -2138,14 +2132,6 @@ class Compiler(Grammar, CompilerSettings):
         for name in got_code_to_add_before:
             added_names += self.add_code_before_ignore_names.get(name, ())
         return reformatted_code, added_names, got_code_to_add_before.values()
-
-    def extract_deferred_code(self, code):
-        """Extract the code to be added before in code."""
-        got_code_to_add_before = {}
-        procd_out = self.deferred_code_proc(code, put_code_to_add_before_in=got_code_to_add_before)
-        added_names = tuple(got_code_to_add_before.keys())
-        add_code_before = "\n".join(got_code_to_add_before.values())
-        return procd_out, added_names, add_code_before
 
     def literal_eval(self, code, python_warnings=None):
         """Version of ast.literal_eval that reformats first."""
@@ -3189,6 +3175,10 @@ class Compiler(Grammar, CompilerSettings):
 
     # what could be a starred item of a tuple in a replacement field
     f_str_star_regex = lazy_compile_regex(r"(?:^|,)\s*\*(?!\*)")
+    # the conversion after a replacement field's expression, with spaces after it
+    f_str_conversion_spaces_regex = lazy_compile_regex(r"\A(![rsa])\s+")
+    # a lambda that a replacement field's expression ends before the ':' of
+    f_str_lambda_params_regex = lazy_compile_regex(r"(?<![\w.])lambda\b[^:()\[\]{}]*\Z", options=re.U)
 
     def compile_f_str_expr(self, original, loc, co_expr, expr_ind):
         """Compile the given expression, which is the one at index expr_ind of the f-string at loc.
@@ -3224,6 +3214,11 @@ class Compiler(Grammar, CompilerSettings):
             except CoconutDeferredSyntaxError as err:
                 raise self.make_syntax_err(err, inner_original)
             except ParseBaseException as err:
+                if not co_expr.strip():
+                    raise CoconutDeferredSyntaxError("empty expression in format string", loc)
+                # (the ':' of a lambda that isn't in parentheses starts the format specification)
+                if self.f_str_lambda_params_regex.search(co_expr):
+                    raise CoconutDeferredSyntaxError("a 'lambda' in a format string has to be in parentheses, since the first ':' starts the format specification (or use '=>', as in f'{x => x + 1}')", loc)
                 diagnosis = self.diagnose_parse_err(inner_original, err.loc)
                 raise CoconutDeferredSyntaxError(
                     "parsing failed for format string expression: " + co_expr + ("" if diagnosis is None else " (" + diagnosis[0] + ")"),
@@ -4008,6 +4003,15 @@ class Compiler(Grammar, CompilerSettings):
             )
         for def_match in self.def_with_colon_generic_regex.finditer(original) if "def" in original else ():
             func, type_name = def_match.groups()
+            # (it's an ordinary assignment to an item if the name could be something else, as in 'list = {}' or if it's a parameter,
+            #  or if what's in the brackets can't be a type)
+            if (
+                self.is_shadowed_builtin(type_name.partition("[")[0])
+                or self.shadowing_star_import_locs
+                or self.globals_modified
+                or re.search(r"[\[,][ \t]*(?:[-+]?[ \t]*\d|:)", type_name)
+            ):
+                continue
             self.strict_err_or_warn(
                 "this function's body just assigns to '" + type_name + "' (to give the type of what a function returns, use '->' instead of ':', as in 'def "
                 + func + "(...) -> " + type_name + " = ...')",
@@ -5276,8 +5280,11 @@ class Compiler(Grammar, CompilerSettings):
         # blocks deeper than this line have ended (and so have any blocks that this line starts a new one of)
         terminal_indents = set(ind for ind in terminal_indents if len(ind) <= len(indent))
         if indent in terminal_indents:
-            # return x followed by a bare yield is the standard way to make a function a generator, and a where: is part of the return
-            if self.generator_idiom_regex.match(line, len(indent)) or self.match_expr_where_regex.match(line, len(indent)):
+            # return x followed by a yield of nothing is the standard way to make a function a generator, and a where: is part of the return
+            if (
+                line.startswith("yield", len(indent)) and self.generator_idiom_regex.match(self.reformat(line, ignore_errors=True))
+                or self.match_expr_where_regex.match(line, len(indent))
+            ):
                 return terminal_indents
             terminal_indents.discard(indent)
             comment = self.reformat(" ".join(self.comment_marker_regex.findall(line)), ignore_errors=True)
@@ -5980,6 +5987,10 @@ else:
             #  lines that don't end with a call don't need to be parsed, unless parsing them could change the packrat cache)
             if ("return" not in base or not base.rstrip().endswith(")")) and not packrat_cache_in_use():
                 return None, False
+            if self.return_regex.match(base):
+                raise_call = get_raise_call(assert_remove_prefix(base, "return"))
+                if raise_call is not None:
+                    return raise_call, False
             if attempt_tre:
                 tre_base = self.tre_transform(tre_return_grammar, base, is_async)
                 if tre_base is not None:
@@ -6216,7 +6227,7 @@ else:
                         tre = True
                         # when tco is available, tre falls back on it if the function is changed
                         tco = tco or not no_tco
-                    else:
+                    elif "_coconut_tail_call_of(" in new_base:
                         tco = True
 
             # record what became of the function's references to itself in this line, including in the code that
@@ -7663,14 +7674,6 @@ if TYPE_CHECKING:
             needed_code = "".join(code.rstrip("\n") + "\n" for code in type_needed_code.values())
             match_defaults_code = self.mark_lines_with_ln(needed_code, lineno(loc, original)) + match_defaults_code
         return match_defaults_code + "".join(out)
-
-    def modify_add_code_before(self, add_code_before_names, code_modifier):
-        """Apply code_modifier to all the code corresponding to add_code_before_names."""
-        for name in add_code_before_names:
-            self.add_code_before[name] = code_modifier(self.add_code_before[name])
-            replacement = self.add_code_before_replacements.get(name)
-            if replacement is not None:
-                self.add_code_before_replacements[name] = code_modifier(replacement)
 
     def add_code_before_marker_with_replacement(self, replacement, add_code_before, add_spaces=True, ignore_names=None):
         """Add code before a marker that will later be replaced."""
@@ -18758,6 +18761,9 @@ if not TYPE_CHECKING:
             raise CoconutDeferredSyntaxError("imbalanced braces in format string (escape braces by doubling to '{{' and '}}')", loc)
         if max(depths or [0]) > 3:
             raise CoconutDeferredSyntaxError("format specifications can only be nested two deep, as in f'{x:{y:{z}}}'", loc)
+        text_error = f_str_text_error(string_parts, depths, raw)
+        if text_error is not None:
+            raise CoconutDeferredSyntaxError(text_error, loc)
 
         # handle Python 3.8 f string = specifier
         for i, expr in enumerate(exprs):
@@ -18832,6 +18838,9 @@ if not TYPE_CHECKING:
         """Compile an f-string to a call of str.format, where args are its compiled expressions and depths are how deep each of
         them is (see next_f_str_field_depth)."""
         string_parts, args, depths = list(string_parts), list(args), list(depths)
+        # (which also doesn't support any spaces after a conversion, as in f'{x!r }')
+        for i in range(1, len(string_parts)):
+            string_parts[i] = self.f_str_conversion_spaces_regex.sub(r"\1", string_parts[i], count=1)
         # (str.format doesn't support anything three deep, so what that's in has to be formatted first, by a call of its own)
         for i in reversed(range(len(args))):
             if depths[i] == 2 and depths[i + 1:i + 2] == [3]:
@@ -21473,10 +21482,14 @@ else:
                     assigned_scope["matches_vars"].add(name)
         else:
             name_info["referenced"].add(outer_loc)
-            # globals() and enum.global_enum can define names that undefined name checking can't see
-            #  (as in 'globals().update(...)')
+            # globals(), the builtins module, and enum.global_enum can define names that undefined name checking can't see
+            #  (as in 'globals().update(...)', 'builtins.name = ...', or 'setattr(builtins, "name", ...)')
             if not escaped and (
                 name == "global_enum"
+                or name in ("builtins", "__builtin__", "__builtins__") and (
+                    self.attr_assign_regex.match(original, loc + len(name))
+                    or original[:loc].rstrip().endswith("setattr(")
+                )
                 or name == "globals" and self.globals_call_modifying_regex.match(original, loc + len(name))
             ):
                 self.globals_modified = True

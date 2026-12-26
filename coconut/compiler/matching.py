@@ -1111,16 +1111,6 @@ class Matcher(object):
         self.defs.append(def_item)
         self.add_param(def_item)
 
-    def insert_check(self, index, check_item):
-        """Inserts a check universally."""
-        self.checks.insert(index, check_item)
-        self.add_param(check_item)
-
-    def insert_def(self, index, def_item):
-        """Inserts a def universally."""
-        self.defs.insert(index, def_item)
-        self.add_param(def_item)
-
     def add_param(self, code):
         """Remember that the given check or def is for the parameter that's being matched."""
         if self.param is not None:

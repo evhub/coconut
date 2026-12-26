@@ -41,6 +41,7 @@ from coconut.constants import (
 )
 from coconut.exceptions import CoconutException, CoconutSyntaxWarning
 from coconut.terminal import logger
+from coconut.util import relative_path
 from coconut.api import (
     CoconutImporter,
     coconut_importer,
@@ -225,11 +226,11 @@ def pytest_itemcollected(item):
         path, lineno, domain = item.location
         if isinstance(item, DoctestItem):
             # (which already have where they are in the Coconut source)
-            item.location = os.path.relpath(item.dtest.filename, str(item.config.rootpath)), lineno, domain
+            item.location = relative_path(item.dtest.filename, str(item.config.rootpath)), lineno, domain
             return
         source = None if lineno is None else get_coconut_source_line(os.path.join(str(item.config.rootpath), path), lineno + 1)
         if source is not None:
-            item.location = os.path.relpath(source[0], str(item.config.rootpath)), source[1] - 1, domain
+            item.location = relative_path(source[0], str(item.config.rootpath)), source[1] - 1, domain
 
 
 def pytest_ignore_collect(collection_path, config):
@@ -360,7 +361,7 @@ def show_source_in_entry(entry):
 
 def shown_source_path(source_path, compiled_path):
     """Get how to show the given path to Coconut source, given how the path to what it was compiled to is shown."""
-    return source_path if os.path.isabs(compiled_path) else os.path.relpath(source_path)
+    return source_path if os.path.isabs(compiled_path) else relative_path(source_path)
 
 
 def show_source_in_text(text):

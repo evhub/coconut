@@ -725,6 +725,22 @@ def test_find_imports(tmp_path):
     assert apply_edits(code, text_edits(edits)) == code.replace("import users\n", "import users, User\n")
 
 
+def test_distance_between_drives(tmp_path, monkeypatch):
+    from coconut.lsp.imports import ImportFinder
+    path = str(tmp_path / "main.coco")
+    finder = ImportFinder(Analyzer(path, "x = 1\n", workspace_roots=[str(tmp_path)]).resolver(), path)
+    near, far, other_drive = str(tmp_path / "a.coco"), str(tmp_path.parent / "b.coco"), str(tmp_path / "other_drive.coco")
+    original_relpath = os.path.relpath
+
+    # as on Windows, where there's no relative path from one drive to another
+    def relpath(path, start=os.curdir):
+        if path == other_drive:
+            raise ValueError("path is on mount 'C:', start on mount 'D:'")
+        return original_relpath(path, start)
+    monkeypatch.setattr(os.path, "relpath", relpath)
+    assert sorted([other_drive, far, near], key=finder.distance) == [near, far, other_drive]
+
+
 # (code, what to import, and the code after importing it)
 IMPORTS_ADDED = (
     ("x = 1\n", ("json", None, None), "import json\n\nx = 1\n"),

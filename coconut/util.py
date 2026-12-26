@@ -547,6 +547,15 @@ def assert_remove_suffix(inputstr, suffix, allow_no_suffix=False):
 remove_suffix = partial(assert_remove_suffix, allow_no_suffix=True)
 
 
+def relative_path(path, start=os.curdir):
+    """Get the path to path from the directory start, or path's absolute path if there isn't one (on Windows, there's no relative
+    path from one drive to another)."""
+    try:
+        return os.path.relpath(path, start)
+    except ValueError:
+        return os.path.abspath(path)
+
+
 def ensure_dir(dirpath, logger=None, required=False):
     """Ensure that a directory exists, raising an error if it can't be made only if it's required."""
     if not os.path.exists(dirpath):
@@ -785,19 +794,6 @@ def compile_string_cached(code, cache_name):
             cache_path = None
         return compile_cached(code, "<string>", cache_path)
     return compile(code, "<string>", "exec")
-
-
-def without_keys(inputdict, rem_keys):
-    """Get a copy of inputdict without rem_keys."""
-    return {k: v for k, v in inputdict.items() if k not in rem_keys}
-
-
-def split_leading_whitespace(inputstr):
-    """Split leading whitespace."""
-    basestr = inputstr.lstrip()
-    whitespace = inputstr[:len(inputstr) - len(basestr)]
-    assert whitespace + basestr == inputstr, "invalid whitespace split: " + repr(inputstr)
-    return whitespace, basestr
 
 
 def split_trailing_whitespace(inputstr):

@@ -433,9 +433,9 @@ duplicate data field 'x' (line 1)
     ))
 
     assert_raises(-> parse_with_state('''f"""{
-}"""'''), CoconutSyntaxError, err_has="parsing failed for format string expression")
+}"""'''), CoconutSyntaxError, err_has="empty expression in format string")
     assert_raises(-> parse_with_state("if a = b: pass"), CoconutParseError, err_has="use '==' to check for equality in a condition")
-    assert_raises(-> parse_with_state("lambda: x = 1"), CoconutParseError, err_has="misplaced assignment")
+    assert_raises(-> parse_with_state("lambda: x = 1"), CoconutParseError, err_has="only statement lambdas can have statements like 'x = ...'")
     assert_raises(-> parse_with_state("while a == b"), CoconutParseError, err_has="expected ':'")
     # (Python 3 doesn't allow integers like 0777, but does allow 00 and floats like 0777.5)
     assert_raises(-> parse_with_state("x = 0777"), CoconutSyntaxError, err_has="leading zeros aren't allowed in integers (use the '0o' prefix for an octal number, as in '0o17')")
@@ -2676,6 +2676,150 @@ def test_other_language_errors() -> bool:
     return True
 
 
+def test_mistake_errors() -> bool:
+    """Test the errors for likely mistakes, by what they say, where they point, and what they suggest."""
+    setup(line_numbers=False, target="3.8")
+    parse_block = parse_with_state$(?, "block")
+    for bad_code, expected_msg, location, suggestion in (
+        ("x = str await f(5)", "an 'await' that's an argument has to be in parentheses (as in 'str(await f(5))')", (0, 8), None),
+        ("x = xs |> map await f", "an 'await' that's an argument has to be in parentheses (as in 'map$(await f)')", (0, 14), None),
+        ("x = f(1) await y", "expected an operator before 'await'", (0, 9), None),
+        ("x = f lambda y: y", "a lambda that's an argument has to be in parentheses (as in 'f(lambda y: ...)')", (0, 6), None),
+        ("print y => y", "a lambda that's an argument has to be in parentheses (as in 'print(y => ...)')", (0, 6), None),
+        ("async def g(): return await f(5) x", "expected an operator between 'f(5)' and 'x' (implicit function application needs parentheses around it after 'await')", (0, 33), None),
+        ("x = P(1, 2) with (a=3)", "to get a copy of something with a field changed, use an update section (as in 'P(1, 2) |> (.a = 3)')", (0, 12), None),
+        ("x = xs[0].p with {a: b, c: 1}", "to get a copy of something with a field changed, use an update section (as in 'xs[0].p |> (.a = b)')", (0, 12), None),
+        ("y@: int = 5", "expected an expression after '@'", (0, 2), None),
+        ("if x >:\n    pass", "expected an expression after '>'", (0, 6), None),
+        ("def f(x)[T]: return x", "type parameters go before a function's parameters (as in 'def f[T](x: T)')", (0, 8), None),
+        ("def <+>(x, y) = x", "unknown operator '<+>' (to use it as a custom operator, declare it first with 'operator <+>', or import it with 'from <module> import operator <+>')", (0, 4), None),
+        ("operator %%% = f", "'operator %%%' only declares the operator (define it on the next line, as in '(%%%) = f')", (0, 13), None),
+        ("type[T] Pair = list[T]", "type parameters go after a type alias's name (as in 'type Pair[T] = ...')", (0, 4), None),
+        ("type Pair:\n    int", "expected '=' rather than ':' in a 'type' statement (as in 'type Pair = int')", (0, 9), None),
+        ("def f() -> int, str: return 1", "expected just one type after '->' (for a tuple type, use '(int; ...)')", (0, 14), None),
+        ("def f(x): int: return x", "use '->' instead of ':' before a function's return type (as in 'def f(...) -> int:')", (0, 8), (": int:", " -> int:")),
+        ("def f(x) - > int: return x", "'->' can't have a space in it", (0, 9), ("- >", "->")),
+        ("f = x = > x", "'=>' can't have a space in it", (0, 6), ("= >", "=>")),
+        ("x | > f", "'|>' can't have a space in it", (0, 2), ("| >", "|>")),
+        ("class A B: pass", "expected '(' or ':' after the class's name", (0, 8), None),
+        ("class A(B) C: pass", "expected ':' after the class's base classes", (0, 11), None),
+        ("data A(x) from B with: pass", "expected ':' after the data type's base classes", (0, 17), None),
+        ("yield def f(x) =", "expected an expression or an indented block after 'def' on line 1", (0, 0), None),
+        ("yield def f(x) return x", "expected '=' or ':' after the function's parameters", (0, 15), None),
+        ("match x:\n    case _ return 3", "expected ':' after the case's pattern", (1, 11), None),
+        ("try:\n    x\nexcept*:\n    y", "expected an exception type after 'except*'", (2, 7), None),
+        ("try:\n    x\nexcept* A:\n    y\nexcept B:\n    z", "a 'try' can't have both 'except' and 'except*' blocks", (4, 0), None),
+        ("import lazy a", "'lazy' goes at the start of an import (as in 'lazy import json')", (0, 7), None),
+        ("from a lazy import b", "'lazy' goes at the start of an import (as in 'lazy from a import ...')", (0, 7), None),
+        ("import .a", "relative imports need 'from' (as in 'from . import a')", (0, 7), None),
+        ("import a as b.c", "expected just a name after 'as' (without any '.')", (0, 13), None),
+        ("from a import b.c", "what's imported can't have a '.' in it (use 'from a.b import ...')", (0, 15), None),
+        ("from a import [b, c]", "the names that an import imports don't go in '[...]' (use 'from a import b, c')", (0, 14), None),
+        ("from a import *, b", "'import *' can't import anything else with it, since it already imports everything", (0, 15), None),
+        ("from a import b, *", "'import *' can't import anything else with it, since it already imports everything", (0, 17), None),
+        ("from a import operator (+++)", "a custom operator is imported without parentheses (as in 'import operator +++')", (0, 23), ("(+++)", "+++")),
+        ("from a import b, operator (<+->), c", "a custom operator is imported without parentheses (as in 'import operator <+->')", (0, 26), ("(<+->)", "<+->")),
+        ("operator +++\nfrom a import operator (+++)", "a custom operator is imported without parentheses (as in 'import operator +++')", (1, 23), ("(+++)", "+++")),
+        ("operator +++\nimport operator +++", "custom operators are imported from a module (as in 'from <module> import operator +++')", (1, 16), None),
+        ("import operator <+->", "custom operators are imported from a module (as in 'from <module> import operator <+->')", (0, 16), None),
+        ('import "a"', "the name of a module doesn't go in quotes", (0, 7), None),
+        ('import a as "b"', "expected a name after 'as', not a string", (0, 12), None),
+        ("from a.b", "expected 'import' after the module in 'from ... import ...'", (0, 8), None),
+        ("raise from x", "expected an exception between 'raise' and 'from'", (0, 6), None),
+        ("del x y", "expected ',' between what to delete", (0, 6), None),
+        ("del f(x)", "'del' can only delete a name, an attribute, or an item (as in 'del xs[0]')", (0, 4), None),
+        ("with open(x) -> f: pass", "use 'as' instead of '->' to give what a 'with' opens a name", (0, 13), ("->", "as")),
+        ("@f x = 1", "a decorator has to come right before a 'def' or 'class'", (0, 0), None),
+        ("final x", "expected '=' after 'final x' (as in 'final x = 1')", (0, 7), None),
+        ("x = {a = 1}", "a dict's items use ':' rather than '=' (as in '{\"a\": 1}', or 'dict(a=1)')", (0, 7), None),
+        ('x = {"a": 1, "b" 2}', "expected ':' after the key", (0, 17), None),
+        ("x = {a, **b}", "a '{...}' literal can't mix 'key: value' items and plain items (a dict needs 'key: value' for every item, and a set can't have any)", (0, 8), None),
+        ("x = {a: **b}", "'**' can't come after a key (to include all the items of another dict, put it on its own, as in '{**d, \"a\": 1}')", (0, 8), None),
+        ("x = {*a: 1}", "a starred expression can't be a dict's key", (0, 5), None),
+        ("x = {a: 1, : 2}", "expected a key before ':'", (0, 11), None),
+        ("x = s{a: 1}", "a set can't have 'key: value' items (for a dict, leave off the 's')", (0, 4), None),
+        ("f = lambda x: y = 1", "only statement lambdas can have statements like 'y = ...' in their body (as in 'def (x) => y = ...; ...', with a ';' after each statement but the last)", (0, 14), None),
+        ("x |> f = y", "the result of a pipe can't be assigned to (to give it a name, put the name first, as in 'y = x |> f')", (0, 7), None),
+        ("x = 5 y = 6", "expected ';' or a new line before 'y = ...'", (0, 6), None),
+        ("x = 5, y = 6", "expected ';' or a new line before 'y = ...' (to assign to several names at once, put them all first, as in 'x, y = 1, 2')", (0, 5), None),
+        ("x and = y", "expected an expression after 'and'", (0, 6), None),
+        ("(x: int) = 5", "a variable with a type annotation can't be in parentheses (as in 'x: int = ...')", (0, 0), None),
+        ("x-y = 5", "names can't have '-' in them (use '_', as in 'x_y')", (0, 1), ("x-y", "x_y")),
+        ("1x = 5", "names can't start with a digit", (0, 0), None),
+        ("x = [y if y > 0 for y in ys]", "expected 'else' after 'if' (to leave items out of a comprehension, put the 'if' at its end, as in '[x for x in xs if x > 0]')", (0, 7), None),
+        ("x = [y for y in ys else 0]", "a comprehension can't have an 'else' at its end (to choose between two values for each item, put 'a if cond else b' before the 'for')", (0, 19), None),
+        ("x = [y for y in *ys]", "a 'for' loops over just one iterable, without a '*'", (0, 16), None),
+        ("async def f(): return [x async x in xs]", "expected 'for' after 'async'", (0, 31), None),
+        ("x = 1 if y elif z else 3", "use 'else' instead of 'elif' in a conditional expression (as in 'a if x else b if y else c')", (0, 11), None),
+        ("x = y is not not z", "'not' appears twice in a row", (0, 13), ("not not", "not")),
+        ("x = xs$[1, 2]", "'$[...]' takes just one index or slice (as in 'xs$[0]' or 'xs$[1:5]')", (0, 9), None),
+        ("x = xs[1:2:3:4]", "a slice can only have two ':'s (as in 'xs[start:stop:step]')", (0, 12), None),
+        ("f = (+ .)", "expected an expression before '+' (for a function that takes both operands, use '(+)')", (0, 5), None),
+        ("f = (.a.)", "expected an attribute name after '.'", (0, 8), None),
+        ("x = y.'a'", "expected an attribute name after '.' (to get the attribute with the name in a string, use 'getattr(x, name)')", (0, 6), None),
+        ("x = y.{a}", "expected an attribute name after '.'", (0, 6), None),
+        ("x = y.?a", "use '?.' instead of '.?' (as in 'x?.y')", (0, 5), (".?", "?.")),
+        ("x = 1.a()", "to get an attribute of a number, put the number in parentheses (as in '(1).a')", (0, 4), ("1.a", "(1).a")),
+        ("x = 5abc()", "expected an operator between '5' and 'abc(...)' (only a name can be multiplied by the number right before it, as in '2x')", (0, 5), None),
+        ("x = $f(1)", "names can't start with '$' (partial application has it after the function, as in 'f$(x)')", (0, 4), None),
+        ("x = $", "expected a function before '$' (for partial application, as in 'f$(x)')", (0, 4), None),
+        ("x = f$(?y)", "expected ',' after '?', which stands for a whole argument (as in 'f$(?, x)')", (0, 8), None),
+        ("x = (y, *)", "expected an expression after '*'", (0, 9), None),
+        ('x = z"a"', "strings can't have the prefix 'z'", (0, 4), None),
+        ('x = "say "hi""', "expected an operator after the string (to have quotes in a string, put a '\\' before them, or use the other kind of quotes around it)", (0, 10), None),
+        ("x = y.strip()lower()", "expected '.' or an operator between 'y.strip()' and 'lower(...)'", (0, 13), None),
+        ("f = lambda x y: x", "expected ',' between the lambda's parameters", (0, 13), None),
+        ("f = lambda:", "expected an expression after the lambda's ':'", None, None),
+        ('print(x, end "")', "strings can't be arguments in implicit function application (use 'end(...)', or 'end=...' for a keyword argument, instead)", None, None),
+        ("async for x in xs: print(x) else: pass", "'else' has to start a new line, at the same indentation as the block it continues", (0, 28), None),
+        ("match x:\n    case 1:\n        pass\nelse\n    pass", "expected ':'", (3, 3), ("else", "else:")),
+        ("f = async x => x", "an async lambda is written with 'async def' (as in 'async def (x) => ...')", (0, 4), ("async x", "async def (x)")),
+        ("match with open(x) as (a, b): pass", "there's no 'match with' (use a name after 'as', and match it in the body, as in 'with cm as x:' and then 'Point(a, b) = x')", (0, 0), None),
+        ('x = f"{}"', "empty expression in format string", (0, 7), None),
+        ('x = f"{ }"', "empty expression in format string", None, None),
+        ('x = f"{y!z}"', "invalid conversion '!z' in format string (expected '!r', '!s', or '!a')", None, None),
+        ('x = f"a}"', "single '}' in format string (escape braces by doubling to '{{' and '}}')", None, None),
+        ('x = f"{lambda x: 1}"', "a 'lambda' in a format string has to be in parentheses, since the first ':' starts the format specification (or use '=>', as in f'{x => x + 1}')", None, None),
+    ):
+        try:
+            parse_block(bad_code)
+        except CoconutSyntaxError as err:
+            assert err.bare_message == expected_msg, (bad_code, err.bare_message)
+            assert location is None or err.location == location + location, (bad_code, err.location)
+            assert err.suggestion == suggestion, (bad_code, err.suggestion)
+        else:
+            assert False, bad_code
+        # (and what's suggested compiles)
+        if suggestion is not None:
+            assert parse_block(bad_code.replace(*suggestion)), bad_code
+    # (but not where something else is wrong, or where nothing is)
+    for bad_code, expected_msg in (
+        ("x = (**) . => y", "parsing failed"),
+        ("def f(x): x: int = 5 +", "expected an expression after '+'"),
+        ("def f(x): lambda: 5; return: 5", "parsing failed"),
+        ("x +: 5", "unknown operator '+:' (did you mean '+='?)"),
+        ("x = y - +> z", "expected an expression"),
+    ):
+        assert_raises(-> parse_block(bad_code), CoconutParseError, err_has=expected_msg)
+    for good_code in (
+        'f"{x!r}{x !s:>5}{x!a:{y}}{{}}{x:{y}}}}"',
+        "f'{x=!r:^20}{x != 2}{x!=2}' f'}}' rf'\\N{x}' f'\\N{DIGIT ONE}'",
+        "x = {(*): 1, (**): 2}, f(*), (*)",
+        "x = {'a' 'b': 1, 'c'.d: 2}",
+        "del (x), y[0], z.a",
+        "x = -(-> 1)()",
+        "for x in *a, *b: pass",
+    ):
+        assert parse_block(good_code), good_code
+    # (a conversion can have spaces after it on every target)
+    for target in ("universal", "3.6", "sys"):
+        setup(line_numbers=False, target=target)
+        x = "a"
+        assert eval(parse_with_state('f"{x!s }{x!s :>2}"', "eval"), {"x": x}) == "a a"
+    setup(line_numbers=False)
+    return True
+
+
 def test_api() -> bool:
     import threading
     assert not logger.enable_colors(sys.stdout)
@@ -3065,6 +3209,10 @@ line 6''')
     assert parse_with_state("def f():\n    return 1\n    yield  # NOQA\n")
     assert parse_with_state("def f():\n    return 1\n    yield\n")
     assert parse_with_state("def f():\n    return\n    yield None  # makes f a generator\n")
+    for empty_value in ("0", "...", "()", "[]", "{}", "''", 'b""', '""  # comment'):
+        assert parse_with_state("def f():\n    raise NotImplementedError()\n    yield " + empty_value + "\n"), empty_value
+    for not_empty_value in ("'x'", "x", "[1]", "0 + 1", "from []", "'' + x"):
+        assert_raises(-> parse_with_state("def f(x):\n    raise NotImplementedError()\n    yield " + not_empty_value + "\n"), CoconutStyleError, err_has="unreachable")
     assert_raises(-> parse_with_state("def f():\n    return 1\n    yield\n    x = 2\n"), CoconutStyleError, err_has="unreachable")
     assert parse_with_state("def f(x):\n    return match x:\n        case 1 = y\n    where:  # comment\n        y = 2\n")
     assert_raises(-> parse_with_state("def f(x):\n    return match x:\n        case 1 = y\n    where:\n        y = 2\n    z = 3\n"), CoconutStyleError, err_has="unreachable")
@@ -3567,6 +3715,10 @@ found undefined name 'न\u094dx' (use explicit '\\न\u094dx' syntax to bypass)
     assert parse("globals().update(A=1)\nprint(A)\n")
     assert parse("exec('B = 1', globals())\nprint(B)\n")
     assert_raises(-> parse("x = globals().get('y')\nprint(C)\n"), CoconutStyleError, err_has="undefined name 'C'")
+    for sets_builtin in ("builtins.foldr = 1", "setattr(builtins, 'foldr', 1)", "builtins.a = builtins.foldr = 1"):
+        assert parse("import builtins\n" + sets_builtin + "\nprint(foldr)\n"), sets_builtin
+    for reads_builtin in ("x = builtins.len", "x = builtins.len == 1", "x = getattr(builtins, 'foldr', 1)"):
+        assert_raises(-> parse("import builtins\n" + reads_builtin + "\nprint(foldr)\n"), CoconutStyleError, err_has="undefined name 'foldr'")
     assert parse("from enum import IntEnum, global_enum\n@global_enum\nclass Month(IntEnum):\n    JANUARY = 1\nprint(JANUARY)\n")
     # assignment expressions in f-strings assign to variables of the scope that the f-string is in (but the variables of
     #  comprehensions in f-strings are only theirs), including when they compile to a call of .format
@@ -7985,9 +8137,9 @@ def f[T](x):
     # tabs are expanded in error messages, but not in locations
     assert_error_location("if True:\n\tif True:\n\t\tz = (1, 2\n\t\tw = 3\n", (2, 6, 2, 6))
     # the error starts on the first line of the multiline string
-    multiline_err = error_of('x = 1\ns = """a\nb""" + $$\n')
+    multiline_err = error_of('x = 1\ns = """a\nb""" + y =>\n')
     assert multiline_err.location[0] == 1, multiline_err.location  # pyright: ignore[reportOptionalSubscript]
-    assert multiline_err.location[2:] == (2, 7), multiline_err.location  # pyright: ignore[reportOptionalSubscript]
+    assert multiline_err.location[2:] == (2, 9), multiline_err.location  # pyright: ignore[reportOptionalSubscript]
     assert multiline_err.bare_message.startswith("parsing failed"), multiline_err.bare_message
     # the line number shouldn't point past the end of the source
     with collect_warnings():
@@ -10408,6 +10560,12 @@ def test_one_warning_per_mistake() -> bool:
             "def f(x): x and print(x)",
             "def f(x): X = x; return X",
             "def f(x): x.y = x",
+            "def f(x): RESULT = x",
+            "\\list = {}\ndef f(x): list[0] = x\ndef g(x): list[x] = x\nf(1)\ng(list)",
+            "def f(\\dict, x): dict[x] = x",
+            "def f(x): list[0] = x\ndef g(x): list[-1, 2] = x\ndef h(x): list[:] = x",
+            "globals()['dict'] = {}\ndef f(x): dict[x] = x",
+            "import builtins\nbuiltins.foldr = 1\nprint(foldr)",
             "x = 1\nmatch x:\n    case str() | int(): print(1)",
             "a = b = 1\nz = {a: 1, b: 2}\ny = a - -b",
             "A = B = int\ntype C = A | B",
@@ -13864,6 +14022,7 @@ def test_extras() -> bool:
         assert test_api() is True  # ....
         assert test_all_strict_errors() is True
         assert test_other_language_errors() is True
+        assert test_mistake_errors() is True
         assert test_newer_syntax_targets() is True
         assert test_except_star() is True
         assert test_exc_groups() is True

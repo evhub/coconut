@@ -538,16 +538,30 @@ To make Coconut built-ins universal across Python versions, Coconut makes availa
 - `py_breakpoint`
 - `py_min`
 - `py_max`
+- `py_sum`
+- `py_pow`
+- `py_round`
 
 _Note: Coconut's `repr` can be somewhat tricky, as it will attempt to remove the `u` before reprs of unicode strings on Python 2, but will not always be able to do so if the unicode string is nested. `!r`, `!a`, and `=` in f-strings use Coconut's `repr` on Python 2 as well._
 
 _Note: on Python 2, Coconut's `object` is a subclass of Python 2's `object` that gives classes inheriting from it Python 3's `__ne__` and `__bool__` (while `__next__` works in any class compiled with Coconut). Thus, on Python 2, `isinstance(x, object)` (and the class pattern `object()`) is only true for instances of classes that inherit from Coconut's `object`, not for built-in values like `5` or `"abc"`. To check for any object on every Python version, use `py_object` instead._
 
+The built-in functions, and arguments of them, that Coconut makes available on Python versions that don't have them are:
+- `aiter` and `anext` (added in Python 3.10), including `anext`'s default;
+- `breakpoint` (Python 3.7) and `ascii` (Python 3);
+- the `strict` argument of `zip` (Python 3.10) and `map` (Python 3.14);
+- `start` as a keyword argument of `sum`, `base`, `exp`, and `mod` as keyword arguments of `pow`, inverses modulo something, as in `pow(38, -1, 97)`, `key=None` for `min` and `max`, and `reversed` of a `dict` or one of its views (Python 3.8);
+- the `default` argument of `min` and `max` (Python 3.4); and
+- on Python 2, the `flush` argument of `print`, the `encoding` and `errors` arguments of `bytes` (and objects with a `__bytes__` method), and Python 3's `round`, which gives an `int` unless it's given a number of digits, rounds halves to the closest even number, and calls `__round__`.
+
+[`frozendict`](#frozendict) and [`sentinel`](#sentinel) (Python 3.15) are Coconut built-ins as well. Methods that later versions added to the built-in types, such as `str.removeprefix`, aren't backported, and neither are `closure` in `exec`, `opener` in `open`, or the arguments that later versions let `eval` and `exec` take as keywords.
+
 Similarly, exception classes added in later Python versions are available on every Python version, as aliases of the class they subclass on Pythons that don't have them:
 - on Python 2 and Python 3.2, `FileNotFoundError`, `PermissionError`, `TimeoutError`, and the other `OSError` subclasses added in Python 3.3 are `EnvironmentError` (and the `ConnectionError` subclasses are `ConnectionError`);
 - before Python 3.5, `RecursionError` is `RuntimeError`;
 - before Python 3.6, `ModuleNotFoundError` is `ImportError`;
-- before Python 3.13, `PythonFinalizationError` is `RuntimeError`; and
+- before Python 3.13, `PythonFinalizationError` is `RuntimeError`;
+- before Python 3.15, `ImportCycleError` is `ImportError`; and
 - so on, except for `StopAsyncIteration`, which is a new subclass of `Exception` before Python 3.5 (since aliasing `Exception` would make `except StopAsyncIteration` catch everything), and `ExceptionGroup` and `BaseExceptionGroup`, which are [backported](#backports) separately.
 
 Since these aliases are their base classes, an `except` clause for one also catches other exceptions of its base class on Pythons that don't have it (on Python 2, `except FileNotFoundError` catches any `IOError` or `OSError`).
@@ -617,11 +631,13 @@ _Note: Periods are optional in target specifications, such that the target `27` 
 If the `--strict` (`-s` for short) flag is enabled, Coconut will perform additional checks on the code being compiled. It is recommended that you use the `--strict` flag if you are starting a new Coconut project, as it will help you write cleaner code. Most of these checks can be disabled on a line-by-line basis by adding `# NOQA` or `# noqa` comments (the error message will say whether `NOQA` is supported). Specifically, the extra checks done by `--strict` are:
 
 - disabling deprecated features (making them entirely unavailable to code compiled with `--strict`),
+- errors instead of warnings on undefined names (unless a backslash is used to escape the name, or they have a `# NOQA` or `# noqa` comment),
 - errors instead of warnings on unused imports (unless they have a `# NOQA` or `# noqa` comment),
 - errors instead of warnings on redefining previously imported names (unless a backslash is used to escape the imported name; an assignment in a branch that can't run after the import, such as a fallback in `except ImportError:` or `else:` for an import in `try:` or `if`, or outside the function or class the import is in, doesn't redefine it),
 - errors instead of warnings when overwriting built-ins (unless a backslash is used to escape the built-in name),
 - errors instead of warnings for the warnings that [Python's own compiler gives](#compatible-python-versions) (e.g. for `x is 1`; unless they have a `# NOQA` or `# noqa` comment),
 - warning on `import *` (which keeps Coconut from finding undefined names; unless it has a `# NOQA` or `# noqa` comment),
+- warning on semicolons at the ends of lines,
 - warning on missing `__init__.coco` files when compiling in `--package` mode,
 - throwing errors on various style problems (see list below).
 
@@ -646,7 +662,7 @@ The style issues which will cause `--strict` to throw an error are:
 - calls of the built-in `type` that look like [type expressions](#type-expressions), such as `type (+)` or `type (int)[]` (use `:type (+)` for the type, or `type(+)`, without the space, for the call)
 - lambdas that look like function types and [implicit partials](#implicit-partial-application) that look like sequence types in the subscripts of base classes, as in `class T(Box[int -> str])` or `class T(Box[int[]])`, and implicit partials that index built-in types, or types that the same file defines, anywhere else outside of a type annotation, as in `Ints = int[]` or `cast(Item[], xs)` (use a [type expression](#type-expressions), as in `class T(Box[type int -> str])` or `cast(type Item[], xs)`)
 - ambiguous [operator implicit partials](#implicit-partial-application) whose operand binds less tightly than their operator, as in `(.%2==0)` (which means `x => x % (2==0)`; these will be a syntax error in Coconut v4)
-- unreachable code after a `return`, `raise`, `break`, or `continue` statement in the same block (other than a bare `yield` or `yield None` after a `return`, the standard way to make a function a generator)
+- unreachable code after a `return`, `raise`, `break`, or `continue` statement in the same block (other than a bare `yield`, or a `yield` of an empty value like `None` or `b""`, the standard way to make a function that returns or raises a generator)
 - `return`, `break`, or `continue` statements that exit a `finally` block, which silently swallow any exception being raised (Python 3.14 warns about these, per [PEP 765](https://peps.python.org/pep-0765/); Coconut warns about them on every target)
 - iterating again over a variable that's set to a call of the built-in `map`, `zip`, `filter`, `reversed`, or `enumerate` after `next`, or a `for` loop with a `break` in it, takes some items from it, which [starts over in Coconut but carries on in Python](#enhanced-built-ins) (use `iter(enumerate(xs))` to carry on, or `reiterable(enumerate(xs))` to start over)
 - calls of built-in exception classes after `except`, as in `except OSError(errno=2):`, which [can't catch anything](#except-statements) (use a [guard](#except-guards) instead)
@@ -664,6 +680,13 @@ The style issues which will cause `--strict` to throw an error are:
 - statements that are just an expression that does nothing, such as `[x]`, whose value is thrown away: a literal (other than a string, `None`, or `...`), a name, a lambda, a list, tuple, set, or dict of just those, or a `+`, `-`, `*`, or `~` of literals. This is usually a missing `return`, or an expression that was supposed to go on in the next line, as in `[x]` with `+ f(x)` below it, which needs parentheses around it (so any other expression that has a line starting with a `+` or `-` and a space below it is reported too, as is such a line itself if it's below an assignment, `return`, etc., as in `x = y` with `+ z` below it). Statements outside of any function whose value something might use, such as in the interpreter or a notebook, and those in a `try` or `with` block aren't
 - an expression at the end of a function that just computes something from the function's parameters, such as `x + 1`, `x == 1`, or an `f`-string, as in `def f(x): x + 1`, whose value is thrown away, rather than returned as it would be in many other languages (use `return`, or an [assignment function](#assignment-functions), as in `def f(x) = x + 1`). This includes the end of each branch of an `if` or `match` that the function ends with, and of each case of a [`case def`](#case-functions), but not what's in a `try` or `with` block, which could be there to see whether it raises an error
 - statements that are just a [backtick call](#infix-functions) or [custom operator](#custom-operators) with an unparenthesized `await` as its left operand, as in ``await a `f` b``, which is ``(await a) `f` b`` and throws away what `f` returns (use ``await (a `f` b)`` to await that, or put parentheses around the `await` if it's right as it is)
+- code that means something else in Coconut than it does in other languages: `x <- 5` (which is `x < -5`; use `x = 5`), `f $ x` and `f . g` with spaces around them (use `f <| x` and `f .. g`), `xs ++ ys` (use `xs + ys`), `map$(+ 1)` (which passes the number `1`; use the section `(. + 1)`), `. matches <pattern>` (use `x => x matches <pattern>`), a lambda as a condition, as in `if x => 2:` (use `>=`), `def f(x): int = x`, whose body assigns to `int` (use `def f(x) -> int = x`), and `case int:`, which matches anything (use `case int():`)
+- [implicit partials](#implicit-partial-application) that `not`, `and`, `or`, or a comparison uses as they are, as in `filter$(.x and .y)`, which checks the function `(.x)` rather than what it returns (use an [implicit lambda](#implicit-lambdas), as in `filter$(=> _.x and _.y)`)
+- piping into the methods `.sort()` and `.reverse()`, which return `None` (use `sorted` or `reversed`)
+- alternatives of an or pattern after one that matches anything, as in `case x | [1]:`, and data patterns that can never match, since they [leave out a field that has no default](#match), as in `Const()` for `data Const(x)`
+- a [`data`](#data) type that defines `__eq__` but not `__hash__`, or some, but not all, of the [ordering comparisons or sequence methods](#data), and a `functools.cached_property` in one, which [has nowhere to store its result](#data)
+- defaults in the `type(...)` signatures of a [`case def`](#case-functions), as in `type(x: int = 5) -> int`, which only type checkers see (use `= ...` there, and put the default in the `case`)
+- `A | B` as the type given to `cast`, `isinstance`, or `issubclass` when the target includes Pythons below 3.10, where that raises a `TypeError` (use `isinstance(x, (A, B))`, or `cast(type A | B, x)`)
 
 Note that many of the above style issues will still show a warning if `--strict` is not present, and that [`coconut --format`](#formatting) fixes many of them for you, wherever the fix is clear and can't change what the code does.
 
@@ -1306,7 +1329,7 @@ Coconut includes a [`pytest`](https://docs.pytest.org/) plugin that lets you wri
 ```coconut_python
 pytest_plugins = ["coconut.pytest_plugin"]
 ```
-to your top-level `conftest.py`. With the plugin enabled, `pytest` will collect Coconut test files matching its normal [`python_files`](https://docs.pytest.org/en/stable/reference/reference.html#confval-python_files) patterns (e.g. `test_*.coco` and `*_test.coco`), and any Coconut modules imported during the test session will be compiled automatically. Coconut test files (and any Coconut modules they import) are compiled in-place, such that `pytest` (including its assertion introspection) works on them exactly as it does on Python files, including for running only some of the tests, as in `pytest test_example.coco::test_name`. Failures show the Coconut source and its line numbers rather than the compiled Python, without any of Coconut's own functions, unless you pass `--full-trace` (or `--tb=native`, which shows both). `pytest`'s [`--doctest-modules`](https://docs.pytest.org/en/stable/how-to/doctest.html) option also runs the doctests in Coconut files, with their examples in Coconut (see [`coconut.doctest`](#coconut-doctest)). Coconut's warnings about files that have to be compiled are in `pytest`'s warnings summary. The plugin requires `pytest` 7 or later.
+to your top-level `conftest.py`. With the plugin enabled, `pytest` will collect Coconut test files matching its normal [`python_files`](https://docs.pytest.org/en/stable/reference/reference.html#confval-python_files) patterns (e.g. `test_*.coco` and `*_test.coco`), and any Coconut modules imported during the test session will be compiled automatically. Coconut test files (and any Coconut modules they import) are compiled in-place, such that `pytest` (including its assertion introspection) works on them exactly as it does on Python files, including for running only some of the tests, as in `pytest test_example.coco::test_name`. Failures show the Coconut source and its line numbers rather than the compiled Python, without any of Coconut's own functions, unless you pass `--full-trace` (or `--tb=native`, which shows both). `pytest`'s [`--doctest-modules`](https://docs.pytest.org/en/stable/how-to/doctest.html) option also runs the doctests in Coconut files, with their examples in Coconut (see [`coconut.doctest`](#coconutdoctest)). Coconut's warnings about files that have to be compiled are in `pytest`'s warnings summary. The plugin requires `pytest` 7 or later.
 
 #### `coverage` Support
 

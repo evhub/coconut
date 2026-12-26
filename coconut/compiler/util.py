@@ -96,7 +96,6 @@ from coconut.util import (
     get_target_info,
     memoize,
     get_clock_time,
-    literal_lines,
     const,
     pickleable_obj,
     lazy_regex,
@@ -3570,6 +3569,22 @@ def strip_enclosing_parens(inputstr):
     return inputstr
 
 
+raise_call_regex = lazy_compile_regex(r"(\(*)_coconut_raise(\)*)(?=\()")
+
+
+def get_raise_call(expr):
+    """If the given (compiled) expression is just a call of (raise), get it without any parentheses around it, or else None. Since it
+    never returns, it doesn't need a return, which MyPy would give an error for in a function that returns None."""
+    inner_expr = strip_enclosing_parens(expr)
+    raise_call = raise_call_regex.match(inner_expr)
+    if raise_call and len(raise_call.group(1)) == len(raise_call.group(2)):
+        args = inner_expr[raise_call.end():]
+        # (if there's anything after the call, its parentheses don't enclose all of that)
+        if strip_enclosing_parens(args) != args:
+            return inner_expr
+    return None
+
+
 # (anything at the top level of an expression that means it isn't just a conditional expression to split)
 tail_ternary_token_regex = lazy_compile_regex(r"[()\[\]{}]|,|:=|\b(?:if|else|lambda|for|yield)\b", options=re.U)
 
@@ -3688,6 +3703,27 @@ def split_f_str_field(string_parts, depths, i, raw):
 
 # what comes after an expression in an f-string: the end of its field, or the start of its format spec
 f_str_field_end_regex = lazy_compile_regex(r"(?:![rsa])?([}:])")
+
+
+# the conversion after an expression in an f-string, if it has one
+f_str_conversion_regex = lazy_compile_regex(r"!([^:{}]*)")
+
+
+def f_str_text_error(string_parts, depths, raw):
+    """Say what's wrong with the text before, between, and after the expressions of an f-string, where depths has the depth of
+    the replacement field for each expression (see next_f_str_field_depth), or return None if nothing is."""
+    for i, part in enumerate(string_parts):
+        depth = 0
+        if i > 0:
+            depth = depths[i - 1]
+            conversion = f_str_conversion_regex.match(part)
+            if conversion is not None and conversion.group(1).rstrip() not in ("r", "s", "a"):
+                return "invalid conversion '!" + conversion.group(1).strip() + "' in format string (expected '!r', '!s', or '!a')"
+        close_braces = tuple(f_str_close_braces(part, raw))[depth:]
+        # (outside of a replacement field, each '}' has to be escaped by another one right after it)
+        if len(close_braces) % 2 or any(end != start + 1 for start, end in zip(close_braces[::2], close_braces[1::2])):
+            return "single '}' in format string (escape braces by doubling to '{{' and '}}')"
+    return None
 
 
 def is_old_f_str_text(string_parts):
@@ -3979,11 +4015,6 @@ def is_lambda_expr(inputstr):
 def close_char_for(open_char):
     """Get the close char for the given open char."""
     return close_chars[open_chars.index(open_char)]
-
-
-def open_char_for(close_char):
-    """Get the open char for the given close char."""
-    return open_chars[close_chars.index(close_char)]
 
 
 def ind_change(inputstr):
@@ -4315,15 +4346,6 @@ def is_blank(line):
     return not line or line.isspace()
 
 
-def final_indentation_level(code):
-    """Determine the final indentation level of the given code."""
-    level = 0
-    for line in literal_lines(code):
-        leading_indent, _, trailing_indent = split_leading_trailing_indent(line)
-        level += ind_change(leading_indent) + ind_change(trailing_indent)
-    return level
-
-
 def strip_comments_and_join_lines(code, join_lines=True, comments=None):
     """Remove comments and line breaks outside of strings from the given expression. If comments is a list, adds the text of the
     comments (without the #) to it.
@@ -4470,14 +4492,6 @@ def literal_eval(py_code, python_warnings=None):
         raise CoconutInternalException("failed to literal eval", py_code)
 
 
-def sequential_split(inputstr, splits):
-    """Slice off parts of inputstr by sequential splits."""
-    out = [inputstr]
-    for s in splits:
-        out += out.pop().split(s, 1)
-    return out
-
-
 def normalize_indent_markers(lines):
     """Normalize the location of indent markers to the earliest equivalent location."""
     new_lines = lines[:]
@@ -4612,13 +4626,6 @@ def clip_endpt_to_expr(original, loc, endpoint):
             elif c in ",\x0c" and item_end is None and i > loc:
                 item_end = i
     return endpoint
-
-
-def sub_all(inputstr, regexes, replacements):
-    """Sub all regexes for replacements in inputstr."""
-    for key, regex in regexes.items():
-        inputstr = regex.sub(lambda match: replacements[key], inputstr)
-    return inputstr
 
 
 # the brackets, separators, and names in a compiled expression, where a '.' before a name makes it an attribute, and an '='

@@ -80,6 +80,15 @@ class ShownSourceLine(object):
         return self.colored_text if pygmented else self.text
 
 
+def highlight_lines(source, formatter):
+    """Get the lines of the given Coconut source highlighted with the given pygments formatter (or as they are if it's None)."""
+    if formatter is not None:
+        from pygments import highlight
+        from coconut.highlighter import CoconutLexer
+        source = highlight(source, CoconutLexer(stripnl=False), formatter)
+    return source.split("\n")
+
+
 class ShownSourceFrame(object):
     """What IPython shows of a frame of compiled Coconut code in a traceback (in place of the given stack_data.FrameInfo, or None if
     there isn't one), given what get_coconut_source_context returns."""
@@ -94,12 +103,8 @@ class ShownSourceFrame(object):
 
         indent = min(len(line) - len(line.lstrip()) for line in source_lines if line.strip())
         source_lines = [line[indent:] for line in source_lines]
-        colored_lines = source_lines
         formatter = getattr(getattr(compiled_frame, "options", None), "pygments_formatter", None)
-        if formatter is not None:
-            from pygments import highlight
-            from coconut.highlighter import CoconutLexer
-            colored_lines = highlight("\n".join(source_lines), CoconutLexer(stripnl=False), formatter).split("\n")
+        colored_lines = highlight_lines("\n".join(source_lines), formatter)
         self.lines = [
             ShownSourceLine(first_ln + i, first_ln + i == source_ln, line, colored_line)
             for i, (line, colored_line) in enumerate(zip(source_lines, colored_lines))
@@ -114,8 +119,24 @@ class ShownSourceFrame(object):
         ]
 
 
-def show_source_in_record(record):
-    """Make the given frame, from an IPython traceback formatter's get_records, show the Coconut source instead of the compiled code."""
+def highlight_cell_lines(cell_frame):
+    """Get the lines to show for the given stack_data.FrameInfo of a cell of Coconut code, which stack_data takes for Python, with
+    Coconut's highlighting."""
+    colored_lines = highlight_lines(cell_frame.source.text, cell_frame.options.pygments_formatter)
+    indent = min([len(line.text) - len(line.text.lstrip()) for line in cell_frame.lines if hasattr(line, "text") and line.text.strip()] or [0])
+    shown_lines = []
+    for line in cell_frame.lines:
+        # (there are also things that say that there are lines in between that aren't shown)
+        if hasattr(line, "text"):
+            colored_line = colored_lines[line.lineno - 1].replace(line.text[:indent], "", 1)
+            line = ShownSourceLine(line.lineno, line.is_current, line.text[indent:], colored_line)
+        shown_lines.append(line)
+    return shown_lines
+
+
+def show_source_in_record(record, is_coconut_cell=lambda filename: False):
+    """Make the given frame, from an IPython traceback formatter's get_records, show the Coconut source instead of the compiled code.
+    is_coconut_cell should return whether the source that there is for the given filename is that of a cell of Coconut code."""
     from coconut.tracebacks import to_text, get_coconut_source_line, get_coconut_source_context
     # (IPython < 8, whose filenames come from __file__, which doesn't say that a file is in __coconut_cache__)
     if isinstance(record, tuple):
@@ -152,6 +173,9 @@ def show_source_in_record(record):
         if compiled_frame is None and code is not None and code.co_name == "<module>" and code.co_firstlineno != 1:
             record = copy.copy(record)
             record.code = code.replace(co_firstlineno=1)
+        elif compiled_frame is not None and compiled_frame.options.pygments_formatter is not None and is_coconut_cell(record.filename):
+            # (which replaces the value of a cached property)
+            vars(compiled_frame)["lines"] = highlight_cell_lines(compiled_frame)
         return record
     shown_frame = ShownSourceFrame(compiled_frame, record.frame, *source_context)
     if compiled_frame is record:
@@ -171,8 +195,9 @@ def is_coconut_header_frame(frame):
     )
 
 
-def show_source_in_ipython_tracebacks(formatter, is_hidden_frame=is_coconut_header_frame):
-    """Make the given IPython traceback formatter show the Coconut source of compiled Coconut code, and leave out hidden frames."""
+def show_source_in_ipython_tracebacks(formatter, is_hidden_frame=is_coconut_header_frame, is_coconut_cell=lambda filename: False):
+    """Make the given IPython traceback formatter show the Coconut source of compiled Coconut code (see show_source_in_record), and
+    leave out hidden frames."""
     from coconut.tracebacks import to_text, get_coconut_source_line
 
     if getattr(formatter, "shows_coconut_source", False):
@@ -192,7 +217,7 @@ def show_source_in_ipython_tracebacks(formatter, is_hidden_frame=is_coconut_head
             frame = record[0] if isinstance(record, tuple) else getattr(record, "frame", None)
             if frame is None or not is_hidden_frame(frame):
                 try:
-                    record = show_source_in_record(record)
+                    record = show_source_in_record(record, is_coconut_cell)
                 except Exception:
                     # (showing a traceback should never fail because of this)
                     pass

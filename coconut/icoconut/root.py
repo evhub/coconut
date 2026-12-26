@@ -430,7 +430,11 @@ def init_magics(self):
 def init_traceback_handlers(self, *args, **kwargs):
     """Version of init_traceback_handlers that shows Coconut source in tracebacks, and leaves Coconut's header out of them."""
     super({cls}, self).init_traceback_handlers(*args, **kwargs)
-    show_source_in_ipython_tracebacks(self.InteractiveTB, is_header_frame)
+    show_source_in_ipython_tracebacks(
+        self.InteractiveTB, is_header_frame,
+        # (IPython keeps the filenames of the cells here so that it can show their numbers instead)
+        is_coconut_cell=lambda filename: filename in getattr(self.compile, "_filename_map", ()),
+    )
 
 @override
 def init_user_ns(self):

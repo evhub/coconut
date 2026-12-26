@@ -1114,6 +1114,20 @@ def is_at_next_item_of_comprehension(frame):
     return not for_stmt_regex.search(linecache.getline(frame.f_code.co_filename, frame.f_lineno, frame.f_globals))
 
 
+def is_unfinished(frame, current_frame):
+    """Get whether the given frame is still running or is suspended at a yield or await, given the frame that's running now."""
+    while current_frame is not None:
+        if current_frame is frame:
+            return True
+        current_frame = current_frame.f_back
+    if frame.f_lasti < 0:
+        return False
+    instructions = bytearray(frame.f_code.co_code)
+    # (3.10 and below point to what's before the YIELD_FROM that they're suspended at, since that runs again)
+    next_instruction = instructions[frame.f_lasti + 2:][:1]
+    return dis.opname[instructions[frame.f_lasti]].startswith("YIELD") or [dis.opname[op] for op in next_instruction] == ["YIELD_FROM"]
+
+
 class CoconutPdb(pdb.Pdb, object):
     """A pdb.Pdb that debugs Coconut code by the lines of its Coconut source, doesn't show or step into code that Coconut
     generates, and can evaluate Coconut code."""
@@ -1223,6 +1237,18 @@ class CoconutPdb(pdb.Pdb, object):
             if caller is not None and not caller.f_trace:
                 caller.f_trace = self.trace_dispatch
         return dispatch
+
+    def dispatch_exception(self, frame, arg):
+        """Handle an exception."""
+        # when using next in a generator or coroutine, pdb stops at any StopIteration in another one, to be able to stop in what
+        #  called it once it finishes, but if it hasn't finished, that's just something that it called or is waiting for finishing
+        if (
+            self.stopframe is not None and self.stopframe is not frame
+            and issubclass(arg[0], (StopIteration, GeneratorExit))
+            and is_unfinished(self.stopframe, frame)
+        ):
+            return self.trace_dispatch
+        return super(CoconutPdb, self).dispatch_exception(frame, arg)
 
     def set_return(self, frame):
         """Stop when returning from the given frame."""

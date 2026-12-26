@@ -27,6 +27,7 @@ import types
 import os
 import subprocess
 import shutil
+import filecmp
 import threading
 import json
 import linecache
@@ -60,8 +61,11 @@ from coconut.util import (
     get_clock_time,
     assert_remove_prefix,
     univ_open,
+    relative_path,
     compile_cached,
     compile_string_cached,
+    ensure_dir,
+    write_atomically,
 )
 from coconut.tracebacks import get_compiled_file_source, read_header_lines
 from coconut.constants import (
@@ -99,6 +103,8 @@ from coconut.constants import (
     base_stub_dir,
     stub_dir_names,
     installed_stub_dir,
+    install_stubs_attempts,
+    install_stubs_retry_interval,
     interpreter_uses_auto_compilation,
     interpreter_uses_coconut_breakpoint,
     interpreter_compiler_var,
@@ -213,25 +219,6 @@ def get_default_pyright_threads(jobs, num_files):
 # -----------------------------------------------------------------------------------------------------------------------
 
 
-def writefile(openedfile, newcontents, in_json=False, **kwargs):
-    """Set the entire contents of a file regardless of current position."""
-    openedfile.seek(0)
-    openedfile.truncate()
-    if in_json:
-        json.dump(newcontents, openedfile, **kwargs)
-    else:
-        openedfile.write(newcontents, **kwargs)
-
-
-def readfile(openedfile, in_json=False, **kwargs):
-    """Read the entire contents of a file regardless of current position."""
-    openedfile.seek(0)
-    if in_json:
-        return json.load(openedfile, **kwargs)
-    else:
-        return str(openedfile.read(**kwargs))
-
-
 def open_website(url):
     """Open a website in the default web browser."""
     import webbrowser  # this is expensive, so only do it here
@@ -253,11 +240,7 @@ def showpath(path):
     if logger.verbose:
         return os.path.abspath(path)
     else:
-        try:
-            path = os.path.relpath(path)
-        except ValueError:
-            # (on Windows, there's no relative path to a different drive)
-            return os.path.abspath(path)
+        path = relative_path(path)
         if path.startswith(os.curdir + os.sep):
             path = assert_remove_prefix(path, os.curdir + os.sep)
         return path
@@ -734,65 +717,109 @@ def run_cmd(cmd, show_output=True, raise_errs=True, **kwargs):
             return ""
 
 
-def unlink(link_path):
-    """Remove a symbolic link if one exists. Return whether anything was done."""
-    if os.path.islink(link_path):
-        os.unlink(link_path)
-        return True
-    return False
-
-
-def rm_dir_or_link(dir_to_rm):
-    """Safely delete a directory without deleting the contents of symlinks."""
-    if not unlink(dir_to_rm) and os.path.exists(dir_to_rm):
-        if PY2:  # shutil.rmtree doesn't seem to be fully safe on Python 2
-            try:
-                os.rmdir(dir_to_rm)
-            except OSError:
-                logger.warn_exc()
-        elif WINDOWS:
-            try:
-                os.rmdir(dir_to_rm)
-            except OSError:
-                logger.log_exc()
-                shutil.rmtree(dir_to_rm)
-        else:
-            shutil.rmtree(dir_to_rm)
-
-
-def symlink(link_to, link_from):
-    """Link link_from to the directory link_to universally."""
-    rm_dir_or_link(link_from)
+def is_link_to(link_path, linked_dir):
+    """Whether the given path is a symbolic link to the given directory."""
+    if not os.path.islink(link_path):
+        return False
     try:
-        if PY32:
-            os.symlink(link_to, link_from, target_is_directory=True)
-        elif not WINDOWS:
-            os.symlink(link_to, link_from)
+        return os.path.samefile(link_path, linked_dir)
+    except OSError:
+        # (what it links to might not exist anymore)
+        return False
+
+
+def move_onto(path, new_path):
+    """Move the given file or symbolic link to new_path, replacing the one that's there (if any) in one step where possible."""
+    if WINDOWS and (PY2 or os.path.islink(new_path)):
+        # (on Windows, what's there can't always be replaced: not on Python 2, nor if it's a link to a directory)
+        try:
+            os.unlink(new_path)
+        except OSError:
+            if os.path.lexists(new_path):
+                raise
+    getattr(os, "replace", os.rename)(path, new_path)
+
+
+def link_stubs(stub_dir, installed_dir, temp_path):
+    """Make installed_dir a symbolic link to stub_dir, making the link at temp_path first. Return whether it is one now, since
+    links can't always be made on Windows."""
+    if is_link_to(installed_dir, stub_dir):
+        return True
+    if WINDOWS and PY2:
+        return False
+    try:
+        if PY2:
+            os.symlink(stub_dir, temp_path)
+        else:
+            os.symlink(stub_dir, temp_path, target_is_directory=True)
     except OSError:
         logger.log_exc()
-    if not os.path.islink(link_from):
-        shutil.copytree(link_to, link_from)
+        return False
+    try:
+        if os.path.isdir(installed_dir) and not os.path.islink(installed_dir):
+            # it was copied, so move the copy out of the way (if another process hasn't already) before deleting it
+            old_dir = temp_path + "_old"
+            os.rename(installed_dir, old_dir)
+            if os.path.islink(old_dir):
+                os.unlink(old_dir)
+            else:
+                shutil.rmtree(old_dir, ignore_errors=True)
+        move_onto(temp_path, installed_dir)
+    finally:
+        if os.path.islink(temp_path):
+            os.unlink(temp_path)
+    return True
+
+
+def copy_stubs(stub_dir, installed_dir, temp_path):
+    """Make installed_dir a copy of stub_dir by copying only the files that have changed, each to temp_path first, and removing the
+    ones that aren't in stub_dir anymore, so that what another process is reading or copying is always there."""
+    if os.path.islink(installed_dir):
+        os.unlink(installed_dir)
+    for dirpath, dirnames, filenames in os.walk(stub_dir):
+        # (type checkers don't need Coconut's tests, which something could be compiling right now)
+        dirnames[:] = [name for name in dirnames if name not in ("__pycache__", "tests")]
+        installed_dirpath = os.path.normpath(os.path.join(installed_dir, os.path.relpath(dirpath, stub_dir)))
+        ensure_dir(installed_dirpath, required=True)
+        for name in filenames:
+            path, installed_path = os.path.join(dirpath, name), os.path.join(installed_dirpath, name)
+            if not os.path.isfile(installed_path) or not filecmp.cmp(path, installed_path):
+                try:
+                    shutil.copy2(path, temp_path)
+                    move_onto(temp_path, installed_path)
+                finally:
+                    if os.path.exists(temp_path):
+                        os.remove(temp_path)
+        for name in os.listdir(installed_dirpath):
+            installed_path = os.path.join(installed_dirpath, name)
+            if name not in dirnames and name not in filenames and name != "__pycache__":
+                if os.path.isdir(installed_path):
+                    shutil.rmtree(installed_path)
+                else:
+                    os.remove(installed_path)
 
 
 def install_stubs():
-    """Properly symlink stub files for type-checking purposes."""
-    # unlink stub_dirs so we know rm_dir_or_link won't clear them
+    """Link (or, where that isn't possible, copy) Coconut's stubs into installed_stub_dir for type checkers to use. Other processes
+    can be doing the same thing or using the stubs at the same time, so only what isn't already right gets changed."""
+    if os.path.islink(installed_stub_dir):
+        os.unlink(installed_stub_dir)
+    ensure_dir(installed_stub_dir, required=True)
+    # (next to installed_stub_dir, since type checkers look at what's in there)
+    temp_path = installed_stub_dir + "." + str(os.getpid()) + "." + str(threading.current_thread().ident) + ".tmp"
     for stub_name in stub_dir_names:
-        unlink(os.path.join(base_stub_dir, stub_name))
-
-    # clean out the installed_stub_dir (which shouldn't follow symlinks,
-    #  but we still do the previous unlinking just to be sure)
-    rm_dir_or_link(installed_stub_dir)
-
-    # recreate installed_stub_dir
-    os.makedirs(installed_stub_dir)
-
-    # link stub dirs into the installed_stub_dir
-    for stub_name in stub_dir_names:
-        current_stub = os.path.join(base_stub_dir, stub_name)
-        install_stub = os.path.join(installed_stub_dir, stub_name)
-        symlink(current_stub, install_stub)
-
+        stub_dir, installed_dir = os.path.join(base_stub_dir, stub_name), os.path.join(installed_stub_dir, stub_name)
+        for attempts_left in reversed(range(install_stubs_attempts)):
+            try:
+                if not link_stubs(stub_dir, installed_dir, temp_path):
+                    copy_stubs(stub_dir, installed_dir, temp_path)
+                break
+            except (OSError, IOError):
+                # (another process could have changed it in between, or be reading it on Windows)
+                if not attempts_left:
+                    raise
+                logger.log_exc()
+                time.sleep(install_stubs_retry_interval)
     return installed_stub_dir
 
 
@@ -823,22 +850,26 @@ def set_mypy_path(ensure_stubs=True):
 def update_pyright_config(python_version=None):
     """Save an updated pyrightconfig.json."""
     stubs_dir = install_stubs()
-    update_existing = os.path.exists(pyright_config_file)
-    with univ_open(pyright_config_file, "r+" if update_existing else "w") as config_file:
-        if update_existing:
-            try:
-                config = readfile(config_file, in_json=True)
-            except ValueError:
-                raise CoconutException("invalid JSON syntax in " + repr(pyright_config_file))
-        else:
-            config = extra_pyright_args.copy()
-        if "extraPaths" not in config:
-            config["extraPaths"] = []
-        if stubs_dir not in config["extraPaths"]:
-            config["extraPaths"].append(stubs_dir)
-        if python_version is not None:
-            config["pythonVersion"] = python_version
-        writefile(config_file, config, in_json=True, indent=tabideal)
+    old_contents = None
+    if os.path.exists(pyright_config_file):
+        with univ_open(pyright_config_file, "r") as config_file:
+            old_contents = config_file.read()
+        try:
+            config = json.loads(old_contents)
+        except ValueError:
+            raise CoconutException("invalid JSON syntax in " + repr(pyright_config_file))
+    else:
+        config = extra_pyright_args.copy()
+    if "extraPaths" not in config:
+        config["extraPaths"] = []
+    if stubs_dir not in config["extraPaths"]:
+        config["extraPaths"].append(stubs_dir)
+    if python_version is not None:
+        config["pythonVersion"] = python_version
+    contents = json.dumps(config, indent=tabideal)
+    if contents != old_contents:
+        # (another process could be reading it, or doing this too)
+        write_atomically(pyright_config_file, contents)
     return pyright_config_file
 
 

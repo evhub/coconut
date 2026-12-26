@@ -82,6 +82,18 @@ def py35_test() -> bool:
         arange_(10) |> fmap$(l.append) |> aconsume |> await
     loop.run_until_complete(aiter_test())
     assert l == list(range(10)) + list(range(10))
+    async def anext_test():
+        items = aiter(arange(2))
+        assert await anext(items) == 0
+        assert await anext(items, None) == 1
+        assert await anext(items, None) is None
+        # (a new one, since calling the __anext__ of one of the async_generator package's that has already finished raises)
+        assert await asyncio.wait_for(anext(aiter(arange(0)), "done"), 10) == "done"
+        try:
+            await anext(items)
+        except StopAsyncIteration:
+            return True
+    assert loop.run_until_complete(anext_test()) is True
 
     async def arec(x) = await arec(x-1) if x else x
     async def atest():
