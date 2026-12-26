@@ -4577,6 +4577,27 @@ def foreign_pattern_message(original, endpoint):
     return None
 
 
+# a 'case def' or 'addpattern def' somewhere that only an expression can go
+def_in_expr_re = lazy_regex(r"(?:(?:\A|.*?(?<![\w.])return)[ \t]*|.*?[=(\[{,|>$][ \t\x0c]*)(?<![\w.])((case|addpattern)[ \t]+def)\b", re.U)
+
+
+def def_in_expr_message(original, endpoint):
+    """Get (message, where it points) for a 'case def' or 'addpattern def' in an expression, as in 'f(case def:' followed by its
+    cases or 'xs |> map$(addpattern def (0) => 1)', or None."""
+    code_start, code = code_line_at(original, endpoint)
+    found = def_in_expr_re.match(code)
+    if not found or endpoint < code_start + found.start(1) or found.start(1) == 0 and unclosed_bracket(original, code_start) is None:
+        return None
+    if found.group(2) == "case":
+        message = (
+            "a 'case def' can't go in an expression (define it before the expression and use its name, or, for a function without"
+            + " a name, combine functions with one case each, as in 'addpattern((def (0) => 1), (def (n) => n * 2))')"
+        )
+    else:
+        message = "an 'addpattern def' can't go in an expression (use the 'addpattern' built-in, as in 'addpattern(f, (def (0) => 1))')"
+    return (message, code_start + found.start(1))
+
+
 # what comes before a value on its line, as in 'x = ', 'def f(x) = ', or 'return ', and in a statement lambda or not, 'f = x => '
 value_prefix = r"(.*?(?<![=!<>:+\-*/%@&|^~.?])=(?![=>])[ \t]*|return[ \t]+|.*=>[ \t]*)"
 # how other languages write matches, with what's being matched (after a value_prefix, as group 1) as group 2
@@ -4597,6 +4618,10 @@ def foreign_match_message(original, endpoint):
     in an assignment or a 'return', on the line before it), or None."""
     candidates = [endpoint] + [prev_start for prev_start, _ in list(previous_lines(original, endpoint))[:1]]
     for i, loc in enumerate(candidates):
+        if i == 0:
+            message = def_in_expr_message(original, loc)
+            if message is not None:
+                return message
         code_start, code = code_line_at(original, loc)
         for match_re in foreign_matches:
             found = match_re.match(code)
@@ -8245,7 +8270,9 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
                 if last_sibling is None and indentation_of(header_line) == last_indent_width:
                     last_sibling = header_line
                 if indentation_of(header_line) < last_indent_width:
-                    if block_keyword_of(header_line) == "def" and strip_comment(strip_line(header_line)).endswith("="):
+                    header_code = strip_comment(strip_line(header_line))
+                    # (including one that starts with another keyword, as in 'match def f(x) =')
+                    if block_keyword_of(header_line) == "def" and header_code.endswith("=") or assign_def_header_re.match(header_code):
                         # (an 'else: <value>' lined up with a 'match' that would otherwise be the match expression that it ends with)
                         if re.match(r"else\b", strip_line(last[1])) and last_sibling is not None and is_match_header(last_sibling):
                             return (match_expr_else_message, last[0] + len(last[1]) - len(strip_line(last[1])))
@@ -8253,7 +8280,7 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
                         is_end = not after.strip(" \t\n\x0c" + indent_chars)
                         # (a statement that an assignment function that doesn't return anything could be meant to end with)
                         stmt_match = re.match(r"(?:assert|del|raise)\b", strip_line(last[1]))
-                        def_match = stmt_match and assign_def_header_re.match(strip_comment(strip_line(header_line)))
+                        def_match = stmt_match and assign_def_header_re.match(header_code)
                         if def_match:
                             return (
                                 "the last line of an assignment function ('def f(...) =') must be an expression, not "
