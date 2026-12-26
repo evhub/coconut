@@ -298,6 +298,20 @@ case def f[T]:
         ("<:>", "':', which always separates what's before and after it, as in 'xs[i:j]'"),
     ):
         assert_raises(=> parse("operator " + bad_op), CoconutSyntaxError, err_has="invalid custom operator (cannot contain " + cannot_contain + ")")
+    # (a variable named operator isn't an operator declaration, whatever whitespace comes after it)
+    for code, compiled in (
+        ("operator (x)", "operator(x)"),
+        ("operator [x]", "operator[x]"),
+        ("operator .add(1, 2)", "operator.add(1, 2)"),
+        ("if x:\n    operator (x)\n    operator .add()", "if x:\n    operator(x)\n    operator.add()"),
+        ("x = (\n    operator +\n    1)", "x = (operator + 1)"),
+        ("x = [\noperator ,\n]", "x = [operator,]"),
+        ("x = y['(', (),\n    operator :1]", "x = y['(', (), operator:1]"),
+        ("x = 1 + \\\n    operator .add", "x = 1 + operator.add"),
+    ):
+        assert parse(code, "block").strip() == compiled, code
+    assert parse("x = (1,\n    2)\noperator +++\n1 +++ 2", "block").strip().endswith("(1, 2)")
+    assert_raises(=> parse("if x:\n    operator +++"), CoconutSyntaxError, err_has="only allowed at top level")
     # operator definition syntax for Python operators (#675)
     assert "def __add__(self, other)" in parse("class A:\n    def self + other = 1", "block")
     assert "def __neg__(self)" in parse("class A:\n    def -self = 1", "block")
@@ -14249,7 +14263,7 @@ def f(first_arg, x):
         #  (whitespace is kept where the operator wouldn't be one without it, or something else would become one with it)
         ("operator !\nx = f( k = !a )\ny = (|  !a, b !  |)\n", "operator !\nx = f(k= !a)\ny = (| !a, b ! |)\n"),
         ("operator ++\nx = a -++ b\ny = a ++b\n", "operator ++\nx = a -++ b\ny = a ++ b\n"),
-        ("operator = [1]\noperator [ 0 ]\n", "operator = [1]\noperator [ 0 ]\n"),
+        ("operator = [1]\noperator [ 0 ]\n", "operator = [1]\noperator [0]\n"),
         #  (pipelines, and lines that are left as they are)
         ("operator <$>\nr = a<$>b |> f |> g\nr <$>= a |> f |> g\n", "operator <$>\nr = (\n    a <$> b\n    |> f\n    |> g\n)\nr <$>= a |> f |> g\n"),
         (
@@ -14344,6 +14358,8 @@ def test_extras() -> bool:
         assert test_mistake_errors() is True
         assert test_newer_syntax_targets() is True
         assert test_except_star() is True
+        "operator (x)\noperator [x]\noperator .f(x)\nx = a (b [c] (d)\n",
+        "x = 1 + \\\noperator +++\ny = (')', # )\noperator ++,\n1)\noperator <?>\nx = a +++ b ++ c <?> d\n",
         assert test_exc_groups() is True
         assert test_external_packages() is True
         assert test_annotation_typing_forms() is True

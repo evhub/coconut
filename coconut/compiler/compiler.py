@@ -5069,19 +5069,20 @@ class Compiler(Grammar, CompilerSettings):
             base_line = rem_comment(raw_line)
             stripped_line = base_line.lstrip()
 
-            in_import_parens = import_finder.in_parens_of is not None and stripped_line != base_line
+            # (an 'operator' in the middle of a statement, as in '(operator +' with the rest on the next line, is just a name)
+            in_stmt = import_finder.in_stmt or import_finder.in_parens_of is not None and stripped_line != base_line
             # (each 'operator <op>' that a from import imports, which is never valid Python)
             imported_ops = import_finder.find(base_line)
 
             # 'operator <op>' on a line of its own
             op = None
-            if not in_import_parens and "operator" in stripped_line:
+            if not in_stmt and "operator" in stripped_line:
                 op = self.cached_try_parse("operator_proc", self.operator_stmt, stripped_line)
             #  (whitespace, just the word operator, or a backslash continuation means it's not
             #  an operator declaration (e.g. it's something like "operator = 1" instead)
             if op is not None:
                 op = op.strip()
-                if not op or op.endswith("\\") or self.whitespace_regex.search(op):
+                if not op or op.endswith("\\") or self.whitespace_regex.search(op) or import_finder.after_name_regex.match(op):
                     op = None
 
             if op is not None:

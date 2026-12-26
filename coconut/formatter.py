@@ -461,16 +461,16 @@ class CustomOperators(object):
         base = line
         for comment_char in comment_chars:
             base = base.split(comment_char, 1)[0]
-        in_import_parens = self.import_finder.in_parens_of is not None and base[:1].isspace()
+        in_stmt = self.import_finder.in_stmt or self.import_finder.in_parens_of is not None and base[:1].isspace()
         imported = [op_match.span(1) for _, _, op_match in self.import_finder.find(base)]
         stripped = base.lstrip()
-        match = None if in_import_parens else operator_stmt_regex.match(stripped)
+        match = None if in_stmt else operator_stmt_regex.match(stripped)
         if match is None:
             return imported
         rest = match.group(1)
         op = rest.strip()
-        # (as in the compiler, 'operator = 1', 'operator' on its own, and 'operator x \\' aren't declarations)
-        if not op or op.endswith("\\") or any_whitespace_regex.search(op):
+        # (as in the compiler, 'operator = 1', 'operator (x)', 'operator' on its own, and 'operator x \\' aren't declarations)
+        if not op or op.endswith("\\") or any_whitespace_regex.search(op) or self.import_finder.after_name_regex.match(op):
             return []
         start = len(base) - len(stripped) + match.start(1) + len(rest) - len(rest.lstrip())
         return [(start, start + len(op))]
