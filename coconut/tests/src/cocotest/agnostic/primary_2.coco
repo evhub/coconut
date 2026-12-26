@@ -4625,7 +4625,10 @@ cd' == b"abcd"
     assert aiter(count_to_2) is count_to_2
     assert await_now(anext(count_to_2)) == 1
     assert await_now(anext(count_to_2, None)) == 2
-    assert await_now(anext(count_to_2, (3, 4))) == (3, 4)
+    assert await_now(anext(count_to_2, [3, 4])) == [3, 4]
+    # (Python's own anext raises a SystemError for a tuple in 3.10 to 3.12 and early versions of 3.13)
+    if not (3, 10) <= sys.version_info < (3, 14):
+        assert await_now(anext(count_to_2, (3, 4))) == (3, 4)
     assert_raises(-> await_now(anext(count_to_2)), StopAsyncIteration)
     class NotAsyncIterator:
         def __aiter__(self) = 5
