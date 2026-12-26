@@ -1345,6 +1345,25 @@ if ‹node› is not None:
 «unknown» = eval("1")
 print(‹unknown›.‹children›, (‹node› `isinstance` Node and ‹node›.‹children›))
 print(f"{‹first›:>{‹second›}} {‹node›.‹children›!r}", fmap, ‹fmap:!›)
+
+# the items of what built-ins that go through something give
+class «Wheel»:
+    «maker:Wheel.maker» = "a"
+class «Motor»:
+    «maker:Motor.maker» = "b"
+class «Car»:
+    «motor»: ‹Motor› = Motor()
+    «wheels»: ‹Wheel›[] = []
+    def «spares»(self) -> ‹Wheel›[] = self.‹wheels›
+def «makers»(«cars»: ‹Car›[]):
+    for «mo1» in ‹cars› |> map$(.‹motor›):
+        print(‹mo1›.‹maker:Motor.maker›)
+    for «mo2» in ‹cars› |> filter$(.‹wheels›) |> map$(.‹motor›) |> sorted$(key=id) |> list:
+        print(‹mo2›.‹maker:Motor.maker›)
+    for «wh1» in map(.‹wheels›[0], ‹cars›) if ‹cars› else ‹cars› |> map$(.‹spares›()[0]):
+        print(‹wh1›.‹maker:Wheel.maker›)
+    «mos» = ‹cars› |> fmap$(.‹motor›)
+    print(‹mos›[0].‹maker:Motor.maker›, (‹cars› |> map$(.‹motor›))$[0].‹maker:Motor.maker›, tuple(map(.‹motor›, ‹cars›))[1].‹maker:Motor.maker›)
 ''',
     "helpers.py": '''\
 from typing import Any
@@ -1431,6 +1450,35 @@ def test_goto_definitions(goto_project):
             assert not jedi_available() or not [loc for loc in found if loc[0].endswith(".coco")], where
         else:
             assert sorted(found) == sorted(definitions[label] for label in labels), where
+
+
+def test_goto_unknown_items(tmp_path):
+    # (fmap over a dictionary goes through its items, there's no telling what most functions give, and map can be redefined, so all of
+    #  these could be either)
+    code = """class A:
+    maker = 1
+class B:
+    maker = 2
+class C:
+    a: A = A()
+def f(cs: C[], named: dict[str, C], unknown):
+    (named |> fmap$(.a))["a"].maker
+    (cs |> map$(unknown) |> list)[0].maker
+    (unknown |> map$(.a) |> list)[0].maker
+    (cs |> map$(.a.b) |> list)[0].maker
+def g(map, cs: C[]):
+    (cs |> map$(.a) |> list)[0].maker
+def h(cs: C[]):
+    (cs |> map$(.a) |> list)[0].maker
+"""
+    path = tmp_path / "items.coco"
+    path.write_text(code)
+    analyzer = Engine(roots=[str(tmp_path)]).analyzer(str(path), wait=False)
+    found = [
+        [loc[1] for loc in analyzer.definitions(line, text.index(".maker") + 1)]
+        for line, text in enumerate(code.splitlines()) if ".maker" in text
+    ]
+    assert found == [[1, 3]] * 5 + [[1]]
 
 
 def test_goto_references(goto_project):

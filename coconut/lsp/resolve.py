@@ -99,6 +99,13 @@ _ITERATED_TYPES = frozenset((
     "Sequence", "MutableSequence", "Iterable", "Iterator", "Collection", "Container", "Reversible", "Mapping", "MutableMapping",
     "Generator", "AsyncIterable", "AsyncIterator", "AsyncGenerator", "KeysView", "ItemsView", "ValuesView",
 ))
+# those whose items fmap applies a function to one at a time, giving another of the same type
+_FMAPPED_TYPES = frozenset((
+    "list", "tuple", "set", "frozenset", "List", "Tuple", "Set", "FrozenSet", "AbstractSet", "MutableSet", "Sequence", "MutableSequence",
+))
+# built-ins that take a function and then an iterable, and ones that just take an iterable and make something with the same items
+_FUNCTION_AND_ITERABLE_BUILTINS = frozenset(("map", "fmap", "filter"))
+_ITERABLE_BUILTINS = {"list": "list", "sorted": "list", "tuple": "Sequence", "set": "set"}
 _MAPPING_TYPES = frozenset(("dict", "defaultdict", "OrderedDict", "Dict", "DefaultDict", "Mapping", "MutableMapping"))
 
 # methods of built-in types, which are far more likely to be what an attribute with one of these names is than one of the
@@ -1684,6 +1691,12 @@ class Resolver(object):
                     # (updating something gives another one)
                     return values if is_update_section(section) else self.trailers(values, section, path, scope, suite, env)
                 args = left if items[i].text == "|>" else None
+                if args is not None:
+                    is_partial = len(right) == 3 and right[1].is_op("$") and right[2].is_group("(")
+                    if is_partial or len(right) == 1:
+                        results = self.builtin_over(right[0], right[2].items if is_partial else [], left, path, scope, suite, env)
+                        if results:
+                            return results
                 return [result for value in self.infer(right, path, scope, suite, env) for result in self.called(value, args, path, scope, suite)]
             if items[i].kind == OP and items[i].text in ("<|", "<*|", "<**|"):
                 index = find_op(items, ("<|", "<*|", "<**|"))
@@ -1712,8 +1725,70 @@ class Resolver(object):
                         for function in self.member_values(value, method):
                             results += self.called(function)
                 return results
+        if len(items) > 1 and items[1].is_group("(") and items[1].items:
+            # (what a built-in goes through comes after its function, if it takes one)
+            args = split_at(items[1].items, ",")
+            count = 1 if first.text in _ITERABLE_BUILTINS else 2
+            if len(args) >= count and all(args[:count]):
+                values = self.builtin_over(first, args[0] if count > 1 else [], args[count - 1], path, scope, suite, env, args[count:])
+                if values:
+                    return self.trailers(values, items[2:], path, scope, suite, env)
         values = self.atom(first, items, path, scope, suite, env)
         return self.trailers(values, items[1:], path, scope, suite, env)
+
+    def builtin_over(self, name, args, iterable, path, scope, suite, env, other_args=()):
+        """What a call of the built-in that name refers to (map, fmap, filter, list, ...) with the given arguments (those before the
+        iterable) gives, if the type of its items is known (for map and fmap, only if the function is a section like .attr), or []."""
+        takes_function = name.text in _FUNCTION_AND_ITERABLE_BUILTINS
+        if name.kind != NAME or not takes_function and name.text not in _ITERABLE_BUILTINS:
+            return []
+        parts = [part for part in split_at(args, ",") if part]
+        function = parts.pop(0) if takes_function and parts else None
+        # (other than those, it can only have keyword arguments, as in sorted$(key=.name))
+        if (
+            takes_function and (function is None or function[0].is_op("*") or find_op(function, ("=",)) is not None)
+            or any(part and find_op(part, ("=",)) is None for part in parts + list(other_args))
+            or iterable[0].is_op("*") or find_op(iterable, ("=",)) is not None
+        ):
+            return []
+        found = self.named(path, name.text, scope, (name.line, name.col), suite)
+        if any(isinstance(other, External) or other.path != self.builtins_path for other in found) or not found and name.text not in _python_builtins:
+            return []
+        is_section = function is not None and function[0].is_op(".") and not is_update_section(function)
+        if name.text in ("map", "fmap") and not is_section:
+            return []
+
+        def applied(get_values):
+            """What the function gives for what get_values does."""
+            return lambda: unique(self.trailers(get_values(), function, path, scope, suite, env))
+
+        values = self.infer(iterable, path, scope, suite, env)
+        results = []
+        for value in values:
+            def get_items(value=value):
+                """What each item of value can be."""
+                return self.item(value)
+            if name.text not in ("map", "fmap"):
+                get_results = get_items
+            else:
+                get_results = applied(get_items)
+            if not get_results():
+                return []
+            if name.text == "fmap" and isinstance(value, External):
+                if value.type not in _FMAPPED_TYPES:
+                    return []
+                results.append(value._replace(args=tuple(applied(arg) for arg in value.args)))
+            elif name.text == "fmap" and not (value.path == self.builtins_path and value.binding.name in ("map", "filter")):
+                return []
+            elif takes_function:
+                result = "filter" if name.text == "filter" else "map"
+                results += [
+                    Instance(other.path, other.binding, {"_T": get_results}) for other in self.exported(self.builtins_path, result)
+                    if isinstance(other, Found) and other.path == self.builtins_path
+                ]
+            else:
+                results.append(External("", name.text + "()", _ITERABLE_BUILTINS[name.text], (get_results,)))
+        return results
 
     def tuple_of(self, items, path, scope, suite, env):
         """The tuple that the items of a tuple make."""
