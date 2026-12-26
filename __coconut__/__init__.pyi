@@ -1854,7 +1854,7 @@ class _coconut_ident_func(_t.Protocol):
 
 class _coconut_ident_partial(_coconut.functools.partial[_t.Any]):
     """ident$(side_effect=...)"""
-    def __call__(self, x: _T, /) -> _T: ...  # type: ignore[override]
+    def __call__(self, x: _T, /) -> _T: ...
 
 # (type checkers take what the first overload of an overloaded function returns as _T, which for fmap would always be a
 #  multiset; MyPy only sees the second of these overloads, since given a partial[Any], it says that fmap returns the same
