@@ -778,6 +778,8 @@ def misread_type_message(original, loc, name, data_type_fields={}):
         code_before.rstrip().endswith(":")
         and def_with_colon_type_re.match(code_before)
         and re.match(r"[ \t]*=(?!=)", code[len(code_before) + len(name):])
+        # (the names of constants look like 'MAX_SIZE', unlike those of types)
+        and (len(name) == 1 or not name.isupper())
         # (as in 'def f(x): N = x + 1; return N')
         and ";" not in top_level_text(code[len(code_before):])
     ):

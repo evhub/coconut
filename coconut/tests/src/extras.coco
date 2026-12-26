@@ -3201,6 +3201,10 @@ line 6''')
     assert parse_with_state("def f():\n    return 1\n    yield  # NOQA\n")
     assert parse_with_state("def f():\n    return 1\n    yield\n")
     assert parse_with_state("def f():\n    return\n    yield None  # makes f a generator\n")
+    for empty_value in ("0", "...", "()", "[]", "{}", "''", 'b""', '""  # comment'):
+        assert parse_with_state("def f():\n    raise NotImplementedError()\n    yield " + empty_value + "\n"), empty_value
+    for not_empty_value in ("'x'", "x", "[1]", "0 + 1", "from []", "'' + x"):
+        assert_raises(-> parse_with_state("def f(x):\n    raise NotImplementedError()\n    yield " + not_empty_value + "\n"), CoconutStyleError, err_has="unreachable")
     assert_raises(-> parse_with_state("def f():\n    return 1\n    yield\n    x = 2\n"), CoconutStyleError, err_has="unreachable")
     assert parse_with_state("def f(x):\n    return match x:\n        case 1 = y\n    where:  # comment\n        y = 2\n")
     assert_raises(-> parse_with_state("def f(x):\n    return match x:\n        case 1 = y\n    where:\n        y = 2\n    z = 3\n"), CoconutStyleError, err_has="unreachable")
@@ -3703,6 +3707,10 @@ found undefined name 'न\u094dx' (use explicit '\\न\u094dx' syntax to bypass)
     assert parse("globals().update(A=1)\nprint(A)\n")
     assert parse("exec('B = 1', globals())\nprint(B)\n")
     assert_raises(-> parse("x = globals().get('y')\nprint(C)\n"), CoconutStyleError, err_has="undefined name 'C'")
+    for sets_builtin in ("builtins.foldr = 1", "setattr(builtins, 'foldr', 1)", "builtins.a = builtins.foldr = 1"):
+        assert parse("import builtins\n" + sets_builtin + "\nprint(foldr)\n"), sets_builtin
+    for reads_builtin in ("x = builtins.len", "x = builtins.len == 1", "x = getattr(builtins, 'foldr', 1)"):
+        assert_raises(-> parse("import builtins\n" + reads_builtin + "\nprint(foldr)\n"), CoconutStyleError, err_has="undefined name 'foldr'")
     assert parse("from enum import IntEnum, global_enum\n@global_enum\nclass Month(IntEnum):\n    JANUARY = 1\nprint(JANUARY)\n")
     # assignment expressions in f-strings assign to variables of the scope that the f-string is in (but the variables of
     #  comprehensions in f-strings are only theirs), including when they compile to a call of .format
@@ -10538,6 +10546,12 @@ def test_one_warning_per_mistake() -> bool:
             "def f(x): x and print(x)",
             "def f(x): X = x; return X",
             "def f(x): x.y = x",
+            "def f(x): RESULT = x",
+            "\\list = {}\ndef f(x): list[0] = x\ndef g(x): list[x] = x\nf(1)\ng(list)",
+            "def f(\\dict, x): dict[x] = x",
+            "def f(x): list[0] = x\ndef g(x): list[-1, 2] = x\ndef h(x): list[:] = x",
+            "globals()['dict'] = {}\ndef f(x): dict[x] = x",
+            "import builtins\nbuiltins.foldr = 1\nprint(foldr)",
             "x = 1\nmatch x:\n    case str() | int(): print(1)",
             "a = b = 1\nz = {a: 1, b: 2}\ny = a - -b",
             "A = B = int\ntype C = A | B",

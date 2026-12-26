@@ -4334,7 +4334,10 @@ class Grammar(object):
         # (statements that end the block they're in, so that anything after them in that block never runs)
         terminal_stmt_regex = lazy_compile_regex(r"(?:return|raise|break|continue)\b")
         # a bare yield after a return is the standard way to make a function a generator
-        generator_idiom_regex = lazy_compile_regex(r"yield(?:\s+None)?\s*(?:#|$)")
+        # (what's yielded can be an empty value of the type that the generator is supposed to yield)
+        generator_idiom_regex = lazy_compile_regex(
+            r"""\s*yield(?:\s+(?:None|0|\.\.\.)|\s*(?:\(\s*\)|\[\s*\]|\{\s*\}|[bBuUrR]*(?:''|"")(?!['"])))?\s*(?:#|$)"""
+        )
 
         # the 'where:' for a match expression, on a line of its own after its block (as in 'return match <value>:', then its cases,
         #  then this)
@@ -4636,6 +4639,8 @@ class Grammar(object):
         continuing_clause_regex = lazy_compile_regex(r"(?:elif|except)\b")
         # (after 'globals', a call of it that isn't just reading it, as in 'globals().get(name)')
         globals_call_modifying_regex = lazy_compile_regex(r"[ \t]*\([ \t]*\)(?![ \t]*\.[ \t]*(?:get|items|keys|values|copy)\b)")
+        # (after the name of a module, an assignment to one of its attributes)
+        attr_assign_regex = lazy_compile_regex(r"[ \t]*\.[ \t]*\w+[ \t]*=(?!=)", re.U)
         # (the name of what a return statement returns a call of, or of what that's an attribute of)
         return_func_name_regex = lazy_compile_regex(r"return\b[ \t(]*([^\W\d]\w*)[ \t)]*(\.?)", re.U)
         star_import_regex = lazy_compile_regex(r"\bimport[ \t(]*\*")

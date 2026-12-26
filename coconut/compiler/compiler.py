@@ -3989,6 +3989,15 @@ class Compiler(Grammar, CompilerSettings):
             )
         for def_match in self.def_with_colon_generic_regex.finditer(original) if "def" in original else ():
             func, type_name = def_match.groups()
+            # (it's an ordinary assignment to an item if the name could be something else, as in 'list = {}' or if it's a parameter,
+            #  or if what's in the brackets can't be a type)
+            if (
+                self.is_shadowed_builtin(type_name.partition("[")[0])
+                or self.shadowing_star_import_locs
+                or self.globals_modified
+                or re.search(r"[\[,][ \t]*(?:[-+]?[ \t]*\d|:)", type_name)
+            ):
+                continue
             self.strict_err_or_warn(
                 "this function's body just assigns to '" + type_name + "' (to give the type of what a function returns, use '->' instead of ':', as in 'def "
                 + func + "(...) -> " + type_name + " = ...')",
@@ -5257,8 +5266,11 @@ class Compiler(Grammar, CompilerSettings):
         # blocks deeper than this line have ended (and so have any blocks that this line starts a new one of)
         terminal_indents = set(ind for ind in terminal_indents if len(ind) <= len(indent))
         if indent in terminal_indents:
-            # return x followed by a bare yield is the standard way to make a function a generator, and a where: is part of the return
-            if self.generator_idiom_regex.match(line, len(indent)) or self.match_expr_where_regex.match(line, len(indent)):
+            # return x followed by a yield of nothing is the standard way to make a function a generator, and a where: is part of the return
+            if (
+                line.startswith("yield", len(indent)) and self.generator_idiom_regex.match(self.reformat(line, ignore_errors=True))
+                or self.match_expr_where_regex.match(line, len(indent))
+            ):
                 return terminal_indents
             terminal_indents.discard(indent)
             comment = self.reformat(" ".join(self.comment_marker_regex.findall(line)), ignore_errors=True)
@@ -21456,10 +21468,14 @@ else:
                     assigned_scope["matches_vars"].add(name)
         else:
             name_info["referenced"].add(outer_loc)
-            # globals() and enum.global_enum can define names that undefined name checking can't see
-            #  (as in 'globals().update(...)')
+            # globals(), the builtins module, and enum.global_enum can define names that undefined name checking can't see
+            #  (as in 'globals().update(...)', 'builtins.name = ...', or 'setattr(builtins, "name", ...)')
             if not escaped and (
                 name == "global_enum"
+                or name in ("builtins", "__builtin__", "__builtins__") and (
+                    self.attr_assign_regex.match(original, loc + len(name))
+                    or original[:loc].rstrip().endswith("setattr(")
+                )
                 or name == "globals" and self.globals_call_modifying_regex.match(original, loc + len(name))
             ):
                 self.globals_modified = True
