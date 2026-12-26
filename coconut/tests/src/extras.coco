@@ -1485,9 +1485,18 @@ duplicate data field 'x' (line 1)
         ("1: x, 1.0: y", "duplicate key '1.0' in dictionary pattern (it's equal to '1')"),
         ("0: x, 'a': y, ==False: z", "duplicate key 'False' in dictionary pattern (it's equal to '0')"),
         (r"'\x61': x, 'a': y", "duplicate key ''a'' in dictionary pattern (it's equal to ''\\x61'')"),
+        ("(1): x, 1: y", "duplicate key '1' in dictionary pattern"),
+        ("==k: x, (==k): y", "duplicate key 'k' in dictionary pattern"),
+        ("(0, (a.b,)): x, (0.0, ((a.b),),): y", "duplicate key '(0.0, (a.b,))' in dictionary pattern (it's equal to '(0, (a.b,))')"),
+        ("(): x, (): y", "duplicate key '()' in dictionary pattern"),
     ):
         assert_raises(-> parse_with_state("match {" + dup_keys + "} in d: pass"), CoconutSyntaxError, err_has=dup_err)
     assert parse_with_state("match {'a': x, b'a': y, 1: z, '1': w, 1.5: v} in d: pass")
+    assert parse_with_state("match {(0, 1): x, (0,): y, 0: z, (0, (1,)): w, (==k, 1): v, (0, b'1'): u, (0, '1'): t} in d: pass")
+    # literals in sequence patterns can be in parentheses, but still can't be mixed
+    assert_raises(-> parse_with_state("[x] + (y,) = z"), CoconutSyntaxError, err_has="list literals and tuple literals cannot be mixed in sequence patterns")
+    assert_raises(-> parse_with_state("[x] + ((y,)) + (z,) = w"), CoconutSyntaxError, err_has="list literals and tuple literals cannot be mixed in sequence patterns")
+    assert_raises(-> parse_with_state("('a') + x + (b'b') = z"), CoconutSyntaxError, err_has="string literals and byte literals cannot be mixed in string patterns")
     # (which is only because of what looks like a keyword argument in the block of a lambda that isn't a statement lambda, or not)
     for lambda_params, call_start, call_end in (
         ("(y) ", "f(\n", "    3)"),
@@ -2566,6 +2575,9 @@ def test_other_language_errors() -> bool:
         ("match x:\n    case Some(y) if y > 1 => print(1)", "use ':' instead of '=>' after a case pattern ('case <pattern>: <result>') (line 2)", (" =>", ":")),
         ("z = match x:\n    case y if y > 1 => 2", "use '=' instead of '=>' after a case pattern in a match expression ('case <pattern> = <result>') (line 2)", ("=>", "=")),
         ("{a: b} = xs", "a dict pattern's keys can't be plain names like 'a' (use '\"a\"' for the string key, or '==a' for the key that a holds) (line 1)", None),
+        ("{(a): b} = xs", "a dict pattern's keys can't be plain names like 'a' (use '\"a\"' for the string key, or '==a' for the key that a holds) (line 1)", None),
+        ("{\"b\": b, (1, a): b} = xs", "the constants in a dict or set pattern can't be plain names like 'a' (use '==a' for the value that a holds) (line 1)", None),
+        ("match xs:\n    case {(a, 1), 2}: pass", "the constants in a dict or set pattern can't be plain names like 'a' (use '==a' for the value that a holds) (line 2)", None),
         ("int f(x) = x", "functions are defined with 'def', with the type of what they return after their parameters (as in 'def f(...) -> int:') (line 1)", None),
         ("int f(int x) { return x }", "functions are defined with 'def', with the type of what they return after their parameters (as in 'def f(...) -> int:') (line 1)", None),
         ("for (z in xs) print(z)", "remove the parentheses around the 'for' loop's header ('for z in xs:') (line 1)", None),

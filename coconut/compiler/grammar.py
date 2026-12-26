@@ -1177,6 +1177,40 @@ def match_before(many_match, match, star, comma, start, end):
     )
 
 
+def in_nested_parens(item, item_start, rparen):
+    """Match item in any number of parentheses other than none, where item_start is a regex for what item can start with."""
+    in_parens = Forward()
+    in_parens <<= regex_item(r"\((?=\s*(?:\(|" + item_start + r"))").suppress() + (item | in_parens) + rparen.suppress()
+    return in_parens
+
+
+def make_split_match(literal, paren_literal, name, paren, sep, at_least_two=False):
+    """Make the grammar for a sequence, iterable, or string pattern, which is made of literals and captures (a name, or paren for any
+    other pattern in parentheses) with sep between them. A literal in parentheses is a literal too if there's a capture next to it
+    (since there can't be two of those in a row), and otherwise a capture."""
+    sep = sep.suppress()
+    literal_before_capture = paren_literal + FollowedBy(sep + (name | paren))
+    next_literal = sep + (literal | literal_before_capture)
+    captures = Group(
+        (name | ~literal_before_capture + paren)("capture")
+        + ZeroOrMore(sep + (name | ~paren_literal + paren)("capture"))
+    )
+    literals_after_captures = Group(sep + (literal | paren_literal) + ZeroOrMore(next_literal))
+    literals = Group((literal | literal_before_capture) + ZeroOrMore(next_literal))
+    rest = sep + captures + Optional(literals_after_captures)
+    if at_least_two:
+        return (
+            literals + OneOrMore(rest)
+            | captures + literals_after_captures + ZeroOrMore(rest)
+            | Group(literal + OneOrMore(next_literal))
+        )
+    else:
+        return (
+            literals + ZeroOrMore(rest)
+            | captures + literals_after_captures + ZeroOrMore(rest)
+        )
+
+
 def make_with_item_list(with_item, lparen, comma, rparen, colon):
     """Make the grammar for the items of a with statement, given that for one of them."""
     return Group(
@@ -3064,10 +3098,7 @@ class Grammar(object):
         del_stmt_ref = keyword("del").suppress() - simple_assignlist
 
         interior_name_match = labeled_group(setname, "var")
-        interior_capture_match = (
-            interior_name_match
-            | labeled_group(lparen.suppress() + match + rparen.suppress(), "paren")
-        )
+        interior_paren_match = labeled_group(lparen.suppress() + match + rparen.suppress(), "paren")
         matchlist_anon_named_tuple_item = (
             Group(Optional(dot) + unsafe_name) + equals + match
             | Group(Optional(dot) + interior_name_match) + equals
@@ -3106,9 +3137,18 @@ class Grammar(object):
         )
 
         # (None, True, and False are only equality checks where they're in a dictionary or set)
-        match_item_const = keyword_atom | match_const
-        match_pair = Group(match_item_const + colon.suppress() + match)
+        match_item_const = Forward()
         match_set_item = Group(match_item_const)
+        # (a tuple of constants is a group of its items, each of which is the same as an item of a set, rather than a string)
+        match_item_const <<= (
+            keyword_atom
+            | match_const
+            | lparen.suppress() + match_item_const + rparen.suppress()
+            | Group(lparen.suppress() + Optional(
+                match_set_item + comma.suppress() + Optional(tokenlist(match_set_item, comma))
+            ) + rparen.suppress())
+        )
+        match_pair = Group(match_item_const + colon.suppress() + match)
         matchlist_dict = Group(Optional(tokenlist(match_pair, comma)))
         set_star = star.suppress() + (keyword(wildcard) | empty_const)
 
@@ -3130,21 +3170,30 @@ class Grammar(object):
         ) + backtick.suppress()
         infix_check = Group(section_check | infix_op + Optional(negable_atom_item))
 
-        match_string = interleaved_tokenlist(
-            # f_string_atom must come first
-            f_string_atom("f_string") | fixed_len_string_tokens("string"),
-            interior_capture_match("capture"),
+        # f_string_atom must come first
+        match_string_literal = f_string_atom("f_string") | fixed_len_string_tokens("string")
+        match_string = make_split_match(
+            match_string_literal,
+            in_nested_parens(match_string_literal, r"[bBuUrRfFdD]{0,3}" + strwrapper, rparen),
+            interior_name_match,
+            interior_paren_match,
             plus,
             at_least_two=True,
         )("string_sequence")
-        sequence_match = interleaved_tokenlist(
-            (match_list | match_tuple)("literal"),
-            interior_capture_match("capture"),
+        seq_literal = match_list | match_tuple
+        sequence_match = make_split_match(
+            seq_literal("literal"),
+            in_nested_parens(seq_literal, r"\[", rparen)("literal"),
+            interior_name_match,
+            interior_paren_match,
             plus,
         )("sequence")
-        iter_match = interleaved_tokenlist(
-            (match_list | match_tuple | match_lazy)("literal"),
-            interior_capture_match("capture"),
+        iter_literal = seq_literal | match_lazy
+        iter_match = make_split_match(
+            iter_literal("literal"),
+            in_nested_parens(iter_literal, r"\[", rparen)("literal"),
+            interior_name_match,
+            interior_paren_match,
             unsafe_dubcolon,
             at_least_two=True,
         )("iter")

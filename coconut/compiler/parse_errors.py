@@ -3907,6 +3907,31 @@ def dict_pattern_key_message(key):
     )
 
 
+# a key of a dict pattern or an item of a set pattern in parentheses (which can only have one level of others in them), and a plain
+#  name in one
+paren_const_re = lazy_regex(r"(?<=[{,])[ \t]*(\((?:[^(){}]|\([^(){}]*\))*\))[ \t]*(?=(:(?!=))|[,}])", re.U)
+name_in_parens_re = lazy_regex(r"[(,][ \t(]*([^\W\d]\w*)(?=[ \t]*[,)])", re.U)
+
+
+def paren_const_name_message(original, start, end):
+    """Get (message, where it points) for a plain name in parentheses as the key of a dict pattern or an item of a set pattern
+    between start and end, as in 'case {(name, 1): value}:', or None."""
+    for const_match in paren_const_re.finditer(original, start, end):
+        const = const_match.group(1)
+        open_index = unclosed_bracket(original, const_match.start(1))
+        if open_index is None or original[open_index] != "{":
+            continue
+        for name_match in name_in_parens_re.finditer(const):
+            name = name_match.group(1)
+            if name not in ("True", "False", "None"):
+                if "," not in const and const_match.group(2):
+                    message = dict_pattern_key_message(name)
+                else:
+                    message = "the constants in a dict or set pattern can't be plain names like '" + name + "' (use '==" + name + "' for the value that " + name + " holds)"
+                return message, const_match.start(1) + name_match.start(1)
+    return None
+
+
 def foreign_destructuring_message(original, endpoint):
     """Get (message, where it points) for a destructuring assignment whose pattern is written as in another language, as in
     Haskell's '(x:rest) = xs' or JavaScript's '{a: b} = xs', or None."""
@@ -3918,7 +3943,8 @@ def foreign_destructuring_message(original, endpoint):
     found = re.match(r"\{(?:[^{}]*,)?[ \t]*([^\W\d]\w*)[ \t]*:(?![:=])[^{}]*\}[ \t]*=(?![=>])", code, re.U)
     if found and found.group(1) not in ("True", "False", "None"):
         return (dict_pattern_key_message(found.group(1)), code_start + found.start(1))
-    return None
+    found = re.match(r"\{[^{}]*\}[ \t]*=(?![=>])", code)
+    return paren_const_name_message(original, code_start, code_start + found.end()) if found else None
 
 
 def annotated_pattern_message(name, cls):
@@ -6725,6 +6751,9 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
                 and in_pattern(original, key_loc)
             ):
                 return (dict_pattern_key_message(key), key_loc)
+        message_and_loc = paren_const_name_message(original, line_start, line_end)
+        if message_and_loc is not None and in_pattern(original, message_and_loc[1]):
+            return message_and_loc
         # (or the prefix of a dict literal, as in 'case d{}:')
         for prefix_match in re.finditer(r"(?<![\w.])(d|fd|df)[ \t]*\{", full_line, re.I):
             prefix, prefix_loc = prefix_match.group(1), line_start + prefix_match.start(1)

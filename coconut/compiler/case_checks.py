@@ -64,6 +64,7 @@ from coconut.util import (
     memoize,
 )
 from coconut.compiler.matching import (
+    const_code,
     get_match_names,
     get_all_match_names,
     python_str_pattern_regex,
@@ -762,6 +763,10 @@ def sequence_pattern_covers(comp, tokens, other_tokens, names):
 
 def same_literal(comp, const, other_const):
     """Whether the given constants from two patterns are literals that are written the same way."""
+    if not isinstance(const, str) or not isinstance(other_const, str):
+        return not isinstance(const, str) and not isinstance(other_const, str) and len(const) == len(other_const) and all(
+            same_literal(comp, item[0], other_item[0]) for item, other_item in zip(const, other_const)
+        )
     str_matches = [python_str_pattern_regex.match(code) for code in (const, other_const)]
     if not all(str_matches):
         return const == other_const and is_literal(const) and not any(str_matches)
@@ -1151,7 +1156,7 @@ class CaseChecks(object):
             if capture is not None:
                 self.add_match(capture, pos + ("*",))
         elif "dict" in tokens:
-            keys = [self.comp.case_def_text(key) for key, _ in tokens[0]]
+            keys = [self.comp.case_def_text(const_code(key)) for key, _ in tokens[0]]
             # (MyPy doesn't narrow what a dictionary pattern matches, and Pyright only if the pattern has any keys)
             is_seen = has_match_statement and not self.comp.use_mypy_types and bool(keys)
             self.add_check(pos, "dict", (tuple(keys), len(tokens) > 1), is_seen=is_seen)

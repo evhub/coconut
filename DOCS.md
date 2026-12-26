@@ -2138,6 +2138,16 @@ bar_or_pattern ::= pattern ("|" pattern)*  # match any
 capture ::= NAME | "(" pattern ")"  # matches a part of a sequence, iterable, or string (only
                                     #  NAMEs are allowed if there's more than one search split)
 
+key ::= (                        # a key of a dictionary or an item of a set
+    "None" | "True" | "False"        # constants
+    | NUMBER                         # numbers
+    | STRING                         # strings
+    | "==" EXPR                      # equality check
+    | DOTTED_NAME                    # implicit equality check (disabled in destructuring assignment)
+    | "(" key ")"                    # parentheses
+    | "(" [key "," [keys]] ")"       # tuples
+)
+
 base_pattern ::= (
     "(" pattern ")"                  # parentheses
     | "None" | "True" | "False"      # constants
@@ -2151,10 +2161,10 @@ base_pattern ::= (
     | "data" NAME "(" patterns ")"   # data types
     | "class" NAME "(" patterns ")"  # classes
     | "(" name "=" pattern ... ")"   # anonymous named tuples
-    | "{" pattern_pairs              # dictionaries
-        ["," "**" (NAME | "{}")] "}" #  (keys must be constants or equality checks)
+    | "{" [key ":" pattern ...]      # dictionaries
+        ["," "**" (NAME | "{}")] "}"
     | ["s" | "f" | "m"] "{"
-        pattern_consts
+        keys
         ["," ("*_" | "*()")]
       "}"                            # sets
     | "`" EXPR "`" [EXPR]            # infix check with nothing before it
@@ -2196,6 +2206,7 @@ base_pattern ::= (
         ["+" STRING]
 )
 ```
+Anything that's a pattern, a key, or (in a sequence, iterable, or string split) a sequence, lazy list, or string can have parentheses around it.
 
 ##### Semantics Specification
 
@@ -2220,10 +2231,10 @@ base_pattern ::= (
   - Classes (`class <name>(<args>)`): does [PEP-634-style class matching](https://peps.python.org/pep-0634/#class-patterns). Thus, positional arguments match the attributes that the class lists in `__match_args__`, and matching an instance of a class that doesn't list enough of them raises a `TypeError`, so match the attributes of a class without a `__match_args__` by name instead (`date(year=2026)`, not `date(2026)`). Also supports strict attribute matching and double-starred arguments (which match against a `dict` of the remaining attributes in `__match_args__`) as above.
   - Anonymous Named Tuples (`(<name>=<pattern>, ...)`): checks that the object is a `tuple` of the given length with the given attributes. For matching [anonymous `namedtuple`s](#anonymous-namedtuples).
 - Dict Destructuring:
-  - Dicts (`{<key>: <value>, ...}`): will match any mapping (`collections.abc.Mapping`) with the given keys and values that match the value patterns, whatever other keys it has, so `{}` matches any mapping. Keys must be constants or equality checks.
+  - Dicts (`{<key>: <value>, ...}`): will match any mapping (`collections.abc.Mapping`) with the given keys and values that match the value patterns, whatever other keys it has, so `{}` matches any mapping. Keys must be constants, equality checks, or tuples of those, as in `{(0, 1): x}` or `{("size", ==n): x}`.
   - Dicts With Rest (`{<pairs>, **<rest>}`): will match a mapping (`collections.abc.Mapping`) containing all the `<pairs>`, and will put a `dict` of everything else into `<rest>`. If `<rest>` is `{}`, will enforce that the mapping is exactly the same length as `<pairs>` (so `{**{}}` only matches an empty mapping).
 - Set Destructuring:
-  - Sets (`s{<constants>, *_}`): will match a set (`collections.abc.Set`) that contains the given `<constants>`, though it may also contain other items. The `s` prefix and the `*_` are optional.
+  - Sets (`s{<constants>, *_}`): will match a set (`collections.abc.Set`) that contains the given `<constants>`, though it may also contain other items. The `s` prefix and the `*_` are optional. As with the keys of a dictionary, each of the `<constants>` must be a constant, an equality check, or a tuple of those, as in `s{(0, 1), *_}`.
   - Fixed-length Sets (`s{<constants>, *()}`): will match a `set` (`collections.abc.Set`) that contains the given `<constants>`, and nothing else.
   - Frozensets (`f{<constants>}`): will match a `frozenset` (`frozenset`) that contains the given `<constants>`. May use either normal or fixed-length syntax.
   - Multisets (`m{<constants>}`): will match a [`multiset`](#multiset) (`collections.Counter`) that contains at least the given `<constants>`. May use either normal or fixed-length syntax.
