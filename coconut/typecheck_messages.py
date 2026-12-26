@@ -96,6 +96,7 @@ renamed_names = {
     "_coconut_builtin_partial": "partial",
     "_coconut_map_partial": "partial",
     "_coconut_filter_partial": "partial",
+    "_coconut_takewhile_partial": "partial",
     "_coconut_starmap_partial": "partial",
     "_coconut_scan_partial": "partial",
     "_coconut_comma_op": "(,)",

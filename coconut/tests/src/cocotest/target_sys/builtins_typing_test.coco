@@ -1074,6 +1074,20 @@ def enhanced_builtins_typing_test() -> bool:
     if TYPE_CHECKING:
         assert_type(takewhile(predicate=is_pos, iterable=[1]), takewhile[int])
         assert_type(dropwhile(is_pos, [1]), dropwhile[int])
+        assert_type([1, 2] |> takewhile$(is_pos) |> list, List[int])
+        # (as with filter, everything that takewhile gives matches its predicate, while what dropwhile gives only starts with
+        #  something that doesn't)
+        points: List[Vec2 | None] = [Vec2(1, 2), None]
+        assert_type(points |> takewhile$(. is not None) |> list, List[Vec2])
+        assert_type(takewhile((. is not None), points), takewhile[Vec2])
+        assert_type(points |> dropwhile$(. is not None) |> list, List[Vec2 | None])
+        matching_points: takewhile[Vec2] = points |> takewhile$(. matches Vec2(_, _))
+        assert_type(matching_points |> map$(.x) |> list, List[int])
+        matching_points_list: List[Vec2] = takewhile((. matches Vec2(_, _)), points) |> list
+        other_points: List[Vec2] = points |> dropwhile$(. matches Vec2(_, _)) |> list  # type: ignore[arg-type]
+    assert [1, None, 2] |> takewhile$(. is not None) |> list == [1]
+    assert [1, "a", 2] |> takewhile$(. matches int(_)) |> list == [1]
+    assert [1, "a", 2] |> dropwhile$(. matches int(_)) |> list == ["a", 2]
     assert takewhile(predicate=is_pos, iterable=[1, 0, 1]) |> list == [1]
     assert dropwhile(predicate=is_pos, iterable=[1, 0, 1]) |> list == [0, 1]
 

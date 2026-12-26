@@ -1360,6 +1360,10 @@ def «makers»(«cars»: ‹Car›[]):
         print(‹mo1›.‹maker:Motor.maker›)
     for «mo2» in ‹cars› |> filter$(.‹wheels›) |> map$(.‹motor›) |> sorted$(key=id) |> list:
         print(‹mo2›.‹maker:Motor.maker›)
+    for «mo3» in ‹cars› |> takewhile$(.‹wheels›) |> fmap$(.‹motor›):
+        print(‹mo3›.‹maker:Motor.maker›)
+    for «car4» in dropwhile(.‹wheels›, ‹cars›):
+        print(‹car4›.‹motor›)
     for «wh1» in map(.‹wheels›[0], ‹cars›) if ‹cars› else ‹cars› |> map$(.‹spares›()[0]):
         print(‹wh1›.‹maker:Wheel.maker›)
     «mos» = ‹cars› |> fmap$(.‹motor›)

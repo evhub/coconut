@@ -104,7 +104,7 @@ _FMAPPED_TYPES = frozenset((
     "list", "tuple", "set", "frozenset", "List", "Tuple", "Set", "FrozenSet", "AbstractSet", "MutableSet", "Sequence", "MutableSequence",
 ))
 # built-ins that take a function and then an iterable, and ones that just take an iterable and make something with the same items
-_FUNCTION_AND_ITERABLE_BUILTINS = frozenset(("map", "fmap", "filter"))
+_FUNCTION_AND_ITERABLE_BUILTINS = frozenset(("map", "fmap", "filter", "takewhile", "dropwhile"))
 _ITERABLE_BUILTINS = {"list": "list", "sorted": "list", "tuple": "Sequence", "set": "set"}
 _MAPPING_TYPES = frozenset(("dict", "defaultdict", "OrderedDict", "Dict", "DefaultDict", "Mapping", "MutableMapping"))
 
@@ -1778,10 +1778,10 @@ class Resolver(object):
                 if value.type not in _FMAPPED_TYPES:
                     return []
                 results.append(value._replace(args=tuple(applied(arg) for arg in value.args)))
-            elif name.text == "fmap" and not (value.path == self.builtins_path and value.binding.name in ("map", "filter")):
+            elif name.text == "fmap" and not (value.path == self.builtins_path and value.binding.name in _FUNCTION_AND_ITERABLE_BUILTINS):
                 return []
             elif takes_function:
-                result = "filter" if name.text == "filter" else "map"
+                result = "map" if name.text == "fmap" else name.text
                 results += [
                     Instance(other.path, other.binding, {"_T": get_results}) for other in self.exported(self.builtins_path, result)
                     if isinstance(other, Found) and other.path == self.builtins_path

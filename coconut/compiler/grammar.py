@@ -550,6 +550,7 @@ lambda_keyword_regex = lazy_regex(r"\blambda\b")
 builtin_partial_funcs = (
     "map",
     "filter",
+    "takewhile",
     "starmap",
     "scan",
     "zip",
