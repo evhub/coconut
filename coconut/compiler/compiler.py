@@ -14494,6 +14494,16 @@ if TYPE_CHECKING:
                         continued_lines = self.continued_lines.get(self.adjust(lineno(loc, original)))
                         comments = get_comment(continued_lines[-1][1]) if continued_lines else ""
                     rest += comments
+                else:
+                    # (what comes after the pattern can go on for many lines, so just the first of them is shown)
+                    open_brackets = []
+                    for char in rest:
+                        if char in open_chars:
+                            open_brackets.append(close_chars[open_chars.index(char)])
+                        elif char in close_chars and open_brackets:
+                            open_brackets.pop()
+                    if open_brackets:
+                        rest = rest.rstrip() + (" " if rest.rstrip().endswith(",") else "") + "..." + "".join(reversed(open_brackets))
                 shown = on_one_line(shown) + rest
         shown = self.reformat(shown, ignore_errors=True, for_display=True).strip()
         return shown if len(shown) <= max_shown_pattern_len else shown[:max_shown_pattern_len] + "..."

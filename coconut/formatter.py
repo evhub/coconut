@@ -254,6 +254,8 @@ any_whitespace_regex = re.compile(r"\s+", re.U)
 # the messages of the warnings that show just a pattern (see Matcher.old_rules_warning), without their whitespace
 shown_pattern_regex = re.compile(r"founddeprecatednon-Pythonpattern-matchingbehaviorin'(?P<pattern>.*)':astringwasmatchedby", re.S)
 parens_or_commas_regex = re.compile(r"[(),]+")
+# the names that MatchErrors, whose first argument is the code that they show for the pattern, are raised under in compiled code
+match_error_names = frozenset(("_coconut_MatchError", "_coconut_FunctionMatchError"))
 
 # -----------------------------------------------------------------------------------------------------------------------
 # TOKENIZATION:
@@ -266,7 +268,7 @@ class CoconutFormatError(CoconutException):
 
 class Token(object):
     """A token of Coconut code, with the whitespace that came before it in the original code."""
-    __slots__ = ("kind", "text", "ws", "role", "sep", "line")
+    __slots__ = ("kind", "text", "ws", "role", "sep", "line", "in_pattern")
 
     def __init__(self, kind, text, ws=""):
         self.kind = kind
@@ -278,6 +280,8 @@ class Token(object):
         self.sep = None
         # the index of the physical line the token starts on
         self.line = None
+        # whether the token is in a pattern outside of the parameters of a definition (set by LineWrapper.mark_patterns)
+        self.in_pattern = False
 
     def __repr__(self):
         return "Token(" + repr(self.kind) + ", " + repr(self.text) + ")"
@@ -1779,7 +1783,7 @@ class PipelineSplitter(object):
         if start is None or start >= len(tokens):
             return None
         prefix, expr = tokens[:start], tokens[start:]
-        if any(LineWrapper.shows_its_line(expr, k) for k in range(len(expr))):
+        if any(LineWrapper.starts_match(expr, k) for k in range(len(expr))):
             return None
         # (an already parenthesized pipeline keeps its parentheses, as does one that's the only argument of a call)
         paren = self.call_or_paren_start(expr)
@@ -1897,9 +1901,15 @@ class LineWrapper(object):
             and second_condition
         ):
 
-    Only single-line statements (other than pattern matching, whose errors show its lines, except in definitions, whose
-    errors show their parameters on one line) are wrapped, along with the lines of a statement spanning several lines
-    that are inside brackets and have no unclosed brackets."""
+    or, for a pattern, putting each of the items in its brackets on its own line, as in
+
+        case Point(
+            x=int(x),
+            y=int(y),
+        ):
+
+    Only single-line statements are wrapped, along with the lines of a statement spanning several lines that are inside
+    brackets and have no unclosed brackets."""
 
     def __init__(self, code, line_length=default_line_length):
         self.code = code
@@ -1921,8 +1931,9 @@ class LineWrapper(object):
                 statements[-1].append(i)
         for statement in statements:
             first = self.lines[statement[0]]
-            if first.is_comment or not self.can_wrap([tok for i in statement for tok in self.lines[i].tokens]):
+            if first.is_comment or not self.can_wrap([tok for i in statement for tok in self.lines[i].tokens], len(statement) > 1):
                 continue
+            self.mark_patterns([tok for i in statement for tok in self.lines[i].tokens if tok.kind != COMMENT])
             if len(statement) == 1:
                 if self.too_long(first):
                     self.add_candidate(statement[0], self.statement_lines)
@@ -2003,10 +2014,9 @@ class LineWrapper(object):
         self.candidates.append((i, new_lines))
 
     @classmethod
-    def shows_its_line(cls, tokens, k):
-        """Whether the token at index k starts pattern matching whose errors show the line it's on, so that splitting that line
-        would change them. (Those of definitions, as in match def, only show the parameters, as they'd be on one line, and those of
-        'matches' and of cases, as in case <pattern> = <value>, only show the pattern.)"""
+    def starts_match(cls, tokens, k):
+        """Whether the token at index k starts pattern matching or a match expression, other than in a definition (as in match def)
+        or a case (as in case <pattern> = <value>)."""
         return (
             tokens[k].kind in (NAME, KEYWORD) and tokens[k].text in pattern_matching_words
             and not cls.is_name(tokens, k)
@@ -2027,9 +2037,8 @@ class LineWrapper(object):
         )
 
     @classmethod
-    def can_wrap(cls, tokens):
-        """Whether a statement can be wrapped."""
-        in_with = False
+    def can_wrap(cls, tokens, several_lines=False):
+        """Whether a statement (on several_lines or just one) can be wrapped."""
         depth = 0
         for k, tok in enumerate(tokens):
             if tok.kind == OPEN:
@@ -2045,12 +2054,8 @@ class LineWrapper(object):
             if tok.kind == COMMENT and line_comment_regex.search(tok.text):
                 return False
             if tok.kind in (NAME, KEYWORD) and (k == 0 or tokens[k - 1].kind != DOT):
-                if cls.shows_its_line(tokens, k) and not (k + 1 < len(tokens) and tokens[k + 1].kind == OPEN and not tokens[k + 1].ws):
-                    return False
-                if tok.text == "for" and LineWrapper.is_pattern_target(tokens, k + 1):
-                    return False
-                in_with = in_with or tok.text == "with"
-                if in_with and tok.text == "as" and LineWrapper.is_pattern_target(tokens, k + 1, with_target_ends):
+                # (the lines of a match expression in brackets are its cases, not just what's in them)
+                if several_lines and depth > 0 and cls.starts_match(tokens, k) and not (k + 1 < len(tokens) and tokens[k + 1].kind == OPEN and not tokens[k + 1].ws):
                     return False
                 # (other than at the end of a line, which split_line_end keeps where it is, or as a name)
                 if (
@@ -2060,25 +2065,84 @@ class LineWrapper(object):
                     return False
         return True
 
-    @staticmethod
-    def is_pattern_target(tokens, start, ends=("in",)):
-        """Whether the target of a for that starts at tokens[start] is a pattern (as in for Point(x, y) in points),
-        rather than names (possibly unpacked from tuples or lists). For what comes after as in a with, ends is with_target_ends."""
+    @classmethod
+    def mark_patterns(cls, tokens):
+        """Mark the tokens of the patterns in a statement, other than the parameters of a definition and those after 'matches' (which
+        are split like expressions)."""
+        in_with = False
         depth = 0
-        prev = None
-        for k, tok in enumerate(tokens[start:], start):
-            if depth == 0 and tok.text in ends:
-                return False
+        for k, tok in enumerate(tokens):
             if tok.kind == OPEN:
-                if tok.text not in ("(", "[") or prev is not None and prev.kind in (NAME, CLOSE, DOT):
-                    return True
                 depth += 1
             elif tok.kind == CLOSE:
                 depth -= 1
-            elif tok.kind not in (NAME, COMMA, DOT) and tok.text != "*" or tok.kind == NAME and tok.text in pattern_matching_words and not LineWrapper.is_name(tokens, k):
-                return True
-            prev = tok
-        return False
+            if tok.kind not in (NAME, KEYWORD) or k > 0 and tokens[k - 1].kind == DOT:
+                continue
+            in_with = in_with or tok.text == "with"
+            ends = ("in",) if tok.text == "for" else with_target_ends if in_with and tok.text == "as" else None
+            if ends is not None:
+                cls.mark_pattern(tokens, k + 1, ends)
+        pattern = cls.pattern_range(tokens)
+        if pattern is not None:
+            cls.mark_pattern(tokens, pattern[0], end=pattern[1])
+
+    @staticmethod
+    def mark_pattern(tokens, start, ends=(), end=None):
+        """Mark the tokens from the one at index start up to the first top-level one that's in ends (or the one at index end)."""
+        depth = 0
+        for tok in tokens[start:end]:
+            if depth == 0 and tok.text in ends:
+                break
+            depth += 1 if tok.kind == OPEN else -1 if tok.kind == CLOSE else 0
+            tok.in_pattern = True
+
+    @staticmethod
+    def for_index(tokens):
+        """Get the index of the for of a for statement (which can have async, match, and with before it), or None if it isn't one."""
+        k = 0
+        while k < len(tokens) - 1 and tokens[k].text in ("async", "match", "with"):
+            k += 1
+        return k if tokens[k].kind == KEYWORD and tokens[k].text == "for" else None
+
+    @classmethod
+    def pattern_range(cls, tokens):
+        """Get the (start, end) indices of the pattern of a case, match <pattern> in <value>, or for statement, or a destructuring
+        assignment (if it couldn't also be an assignment to an attribute or item), or None."""
+        def first_index(test, start=1):
+            """Get the index of the first top-level token at or after start that passes test."""
+            return next((i for i in cls.top_level_indices(tokens, test) if i >= start), None)
+
+        if cls.def_start(tokens) is not None:
+            return None
+        for_index = cls.for_index(tokens)
+        if for_index is not None:
+            end = first_index(lambda tok: tok.text == "in", for_index + 1)
+            return None if end is None else (for_index + 1, end)
+        start = 0
+        if tokens[0].kind == NAME and tokens[0].text in ("match", "case") and len(tokens) > 1 and not cls.is_name(tokens, 0) and (
+            tokens[1].kind != OPEN or tokens[1].ws
+        ):
+            start = 1
+        if start and tokens[0].text == "case":
+            end = first_index(lambda tok: tok.kind == COLON or tok.text == "if" or tok.kind == OP and tok.text == "=", start=2)
+            return None if end is None else (start, end)
+        if tokens[start].kind == KEYWORD and tokens[start].text not in ("None", "True", "False"):
+            return None
+        assigns = cls.top_level_indices(tokens, lambda tok: tok.kind == OP and tok.text == "=" and tok.role == "binary")
+        if start:
+            end = assigns[0] if assigns else first_index(lambda tok: tok.text == "in", start + 1)
+            return None if end is None or end <= start else (start, end)
+        if len(assigns) != 1 or cls.top_level_indices(tokens[:assigns[0]], lambda tok: tok.kind == COLON):
+            return None
+        target = tokens[:assigns[0]]
+        # (the brackets in f(x).y and f(x)[y] aren't those of a pattern, nor are those in x[y])
+        for open_index, close_index in cls.bracket_pairs(target):
+            if (
+                close_index + 1 < len(target) and (target[close_index + 1].kind == DOT or target[close_index + 1].kind == OPEN and not target[close_index + 1].ws)
+                or target[open_index].text == "[" and open_index and is_atom_end(target[open_index - 1])
+            ):
+                return None
+        return (0, assigns[0])
 
     def works_alone(self, k):
         """Whether the statement of the k-th candidate, compiled on its own, does the same thing wrapped as it did
@@ -2313,7 +2377,7 @@ class LineWrapper(object):
             assign = self.top_level_indices(tokens, lambda tok: tok.kind == OP and tok.text == "=")
             # (assignment functions, like def f(x) = ..., split their value instead, if the rest fits and the value is
             #  longer than the parameters)
-            if assign and self.fits(indent, render_tokens(tokens[:assign[0] + 1])) and (
+            if assign and self.fits(indent, render_tokens(tokens[:assign[0] + 1]) + " (") and (
                 not pairs or pairs[0][0] > assign[0]
                 or len(render_tokens(tokens[assign[0] + 1:])) >= len(render_tokens(tokens[pairs[0][0] + 1:pairs[0][1]]))
             ):
@@ -2340,6 +2404,18 @@ class LineWrapper(object):
                     return [indent + render_tokens(tokens[:start]) + " ("] + body + [indent + ")"]
             return None
         value = self.value_range(tokens)
+        # patterns, unless there's a longer value or guard after them that can be split instead
+        pattern = self.pattern_range(tokens)
+        if pattern is not None:
+            rest = self.guard_range(tokens) or value
+            if (
+                rest is None
+                or len(render_tokens(tokens[rest[0]:rest[1]])) < len(render_tokens(tokens[pattern[0]:pattern[1]]))
+                or not self.fits(indent, render_tokens(tokens[:rest[0]]) + " (")
+            ):
+                new_lines = self.pattern_lines(tokens, pattern[0], pattern[1], indent)
+                if new_lines is not None:
+                    return new_lines
         # the guard of a case, unless there's a longer value after it that can be split instead
         guard = self.guard_range(tokens)
         if guard is not None and self.fits(indent, render_tokens(tokens[:guard[0]]) + " (") and (
@@ -2354,15 +2430,40 @@ class LineWrapper(object):
                 return new_lines
         return self.right_hand_lines(tokens, indent)
 
+    def pattern_lines(self, tokens, start, end, indent):
+        """Get the lines to split a statement into at the pattern between tokens[start] and tokens[end] (at its operators, in
+        parentheses, or else its longest pair of brackets), or None."""
+        pattern = tokens[start:end]
+        priorities = [priority for _, priority in self.delimiters(pattern)]
+        if priorities and max(priorities) != comma_priority:
+            return self.parenthesized_lines(tokens, start, end, indent)
+        pairs = [pair for pair in self.bracket_pairs(pattern) if start or pair[0] or tokens[end].text == "="]
+        if not pairs:
+            return None
+        open_index, close_index = max(pairs, key=lambda pair: len(render_tokens(pattern[pair[0]:pair[1]])))
+        open_index, close_index = start + open_index, start + close_index
+        if not self.fits(indent, render_tokens(tokens[:open_index + 1])):
+            return None
+        return self.bracket_lines(tokens, open_index, close_index, indent)
+
     @classmethod
     def guard_range(cls, tokens):
-        """Get the (start, end) indices of the guard of a case, as in case <pattern> if <guard>:, or None."""
-        if tokens[0].text != "case" or cls.top_level_indices(tokens, lambda tok: tok.text in lambda_keywords):
+        """Get the (start, end) indices of the guard of a case, except, or match <pattern> in <value>, as in case <pattern> if <guard>:, or
+        None."""
+        if tokens[0].text not in ("case", "except", "match") or cls.top_level_indices(tokens, lambda tok: tok.text in lambda_keywords):
             return None
-        starts = cls.top_level_indices(tokens, lambda tok: tok.kind == KEYWORD and tok.text == "if")
+        # (the guard's if is the only one without an else)
+        starts = []
+        for i in cls.top_level_indices(tokens, lambda tok: tok.kind == KEYWORD and tok.text in ("if", "else")):
+            if tokens[i].text == "if":
+                starts.append(i)
+            elif starts:
+                starts.pop()
+        if len(starts) != 1 or tokens[0].text == "match" and not cls.top_level_indices(tokens[:starts[0]], lambda tok: tok.text == "in"):
+            return None
         ends = [
             i for i in cls.top_level_indices(tokens, lambda tok: tok.kind == COLON or tok.kind == OP and tok.text == "=")
-            if starts and i > starts[0] + 1
+            if i > starts[0] + 1
         ]
         return (starts[0] + 1, ends[0]) if ends and (tokens[ends[0]].text == "=" or ends[0] == len(tokens) - 1) else None
 
@@ -2372,6 +2473,13 @@ class LineWrapper(object):
         asserted, the condition of an if, elif, while, or for, or an expression on its own, which is what an assignment
         function returns if it's at the end of one) that can get parentheses around it, or None."""
         first = tokens[0]
+        if first.text == "match" and cls.starts_match(tokens, 0) and len(tokens) > 1 and (tokens[1].kind != OPEN or tokens[1].ws):
+            if cls.for_index(tokens) is None and tokens[1].text in ("async", "with"):
+                return None
+            if tokens[-1].kind == COLON:
+                ins = cls.top_level_indices(tokens, lambda tok: tok.text == "in")
+                guard = cls.guard_range(tokens)
+                return (ins[0] if ins else 0) + 1, len(tokens) - 1 if guard is None else guard[0] - 1
         top_colons = cls.top_level_indices(tokens, lambda tok: tok.kind == COLON)
         ends_block = tokens[-1].kind == COLON and top_colons == [len(tokens) - 1]
         if first.kind == KEYWORD:
@@ -2386,7 +2494,7 @@ class LineWrapper(object):
                 return 1, len(tokens)
             if first.text in ("if", "elif", "while") and ends_block:
                 return 1, len(tokens) - 1
-            if first.text in ("for", "async") and ends_block:
+            if cls.for_index(tokens) is not None and ends_block:
                 ins = cls.top_level_indices(tokens, lambda tok: tok.text == "in")
                 if ins:
                     return ins[0] + 1, len(tokens) - 1
@@ -2411,7 +2519,8 @@ class LineWrapper(object):
     def value_lines(self, tokens, start, end, indent):
         """Get the lines to split a statement into at the value between tokens[start] and tokens[end], or None."""
         value = tokens[start:end]
-        if not value:
+        # (a match expression's cases are on the lines after it)
+        if not value or value[-1].kind == COLON:
             return None
         # (values that are already in brackets get split there)
         pairs = self.bracket_pairs(value)
@@ -2450,9 +2559,9 @@ class LineWrapper(object):
         has_comma = bool(self.top_level_indices(value, lambda tok: tok.kind == COMMA))
         body = self.body_lines(value, indent + indent_unit, trailing_comma=has_comma)
         head = render_tokens(tokens[:start])
-        # (what's after it is only a ':', or, after a case's guard, the '=' before its value)
+        # (what's after it is only a ':', or, after a pattern or a case's guard, its guard or value)
         tail = render_tokens(tokens[end:])
-        return [indent + (head + " (" if head else "(")] + body + [indent + ")" + (" " if tail.startswith("=") else "") + tail]
+        return [indent + (head + " (" if head else "(")] + body + [indent + ")" + (" " if tail and not tail.startswith(":") else "") + tail]
 
     def right_hand_lines(self, tokens, indent, require_fit=False, min_start=0):
         """Get the lines to split tokens into at the last pair of brackets in them (starting at or after min_start) for
@@ -2488,6 +2597,7 @@ class LineWrapper(object):
         on their own lines (with each item on its own line, if explode, if they're the items of a list, dict, set, or tuple, as
         in Black, or if they don't fit on one), with a comma after the last item if each is on its own line."""
         head, body, tail = tokens[:start + 1], tokens[start + 1:end], tokens[end:]
+        explode = explode or tokens[start].in_pattern and any(priority == comma_priority for _, priority in self.delimiters(body))
         body_lines = self.comma_item_lines if explode or self.is_display(tokens, start, end) else self.body_lines
         return (
             self.item_lines(head, indent)
@@ -3490,19 +3600,19 @@ class Verifier(object):
             self.comps[target] = comp
         return comp
 
-    def summarize(self, code, masked=frozenset(), equate=False):
+    def summarize(self, code, masked=frozenset(), equate=False, mask_shown=False):
         """Get a summary of what code does: the strings and comments in it and the Python it compiles to
         (ignoring whitespace in the strings that compiled code uses to show Coconut code in error messages,
         and leaving out the strings in the compiled code that contain any of masked, and, if equate, without the
-        differences that EquivalentCode takes out)."""
-        key = (code, masked, equate)
+        differences that EquivalentCode takes out, and, if mask_shown, without the code that MatchErrors show)."""
+        key = (code, masked, equate, mask_shown)
         with self.lock:
             if key in self.cache:
                 summary = self.cache.pop(key)
                 self.cache[key] = summary
                 return summary
             target, strings, comments, compiled, _ = self.compile(code)
-            summary = (target, strings, comments, self.summarize_compiled(compiled, masked, equate))
+            summary = (target, strings, comments, self.summarize_compiled(compiled, masked, equate, mask_shown))
             self.cache[key] = summary
             while len(self.cache) > self.cache_size:
                 self.cache.popitem(last=False)
@@ -3560,10 +3670,10 @@ class Verifier(object):
         return (target, strings, comments, compiled, errs)
 
     @staticmethod
-    def summarize_compiled(compiled, masked=frozenset(), equate=False):
+    def summarize_compiled(compiled, masked=frozenset(), equate=False, mask_shown=False):
         """Get a summary of what compiled code does that doesn't depend on its layout
         (with strings in it that contain any of masked, ignoring whitespace, left out, and, if equate, without the
-        differences that EquivalentCode takes out)."""
+        differences that EquivalentCode takes out, and, if mask_shown, without the code that MatchErrors show)."""
         try:
             with warnings.catch_warnings():
                 # (e.g. invalid escape sequences in strings, which the compiler already warns about)
@@ -3593,11 +3703,15 @@ class Verifier(object):
             value = any_whitespace_regex.sub("", value)
             # (just part of the line is in the messages that only show a pattern or a definition's parameters)
             shown_pattern = shown_pattern_regex.match(value)
+            if mask_shown and shown_pattern is not None:
+                return "<masked>"
             shown = value if shown_pattern is None else shown_pattern.group("pattern")
             shows_part = shown_pattern is not None or shown.endswith(")")
             return "<masked>" if any(text in value or shows_part and shown in text for text in masked) else value
 
         for node in ast.walk(tree):
+            if mask_shown and isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id in match_error_names:
+                node.args = node.args[1:]
             if sys.version_info >= (3, 8):
                 if isinstance(node, ast.Constant) and isinstance(node.value, str):
                     node.value = summarize_str(node.value)
@@ -3607,7 +3721,8 @@ class Verifier(object):
 
     def same(self, original, formatted, added_parens=False):
         """Whether formatted code does the same thing as the original code
-        (which, if added_parens, can differ by parentheses and trailing commas as well as whitespace)."""
+        (which, if added_parens, can differ by parentheses and trailing commas as well as whitespace, and by how much of the line
+        that a pattern was on MatchErrors show, since they only show the part of it that's still on the same line)."""
         # (this only checks that the code itself is the same: any other commas or parentheses that are missing or added
         #  change what it compiles to, or the strings or comments in it)
         def stripped(text):
@@ -3617,7 +3732,7 @@ class Verifier(object):
         if stripped(original) != stripped(formatted):
             return False
         try:
-            return self.summarize(formatted) == self.summarize(original)
+            return self.summarize(formatted, mask_shown=added_parens) == self.summarize(original, mask_shown=added_parens)
         except CoconutSyntaxError:
             return False
 

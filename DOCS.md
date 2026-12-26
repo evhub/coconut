@@ -1161,11 +1161,12 @@ Other than replacing deprecated and discouraged syntax (see below), the formatte
       |> list
   )
   ```
-  (except for pipelines with a pattern-matching comprehension or loop (`for <pattern> in <items>`) in them, since it shows the line it's on in its [errors](#matcherror), so that splitting it would change those); and
+  and
 - lines that are 90 characters or longer (or as long as the [configured](#formatting) line length, not counting a comment at the end) are split the way Black splits them:
   - What's inside a pair of brackets goes on its own lines: all on one line if it fits (unless it's the items of a list, dict, set, or tuple), or else with each item on its own line and a trailing comma.
   - The parameters of a function definition, a `case` or `type` line of a [`case def`](#case-functions), or a [`data`](#data) type, unlike in Black, always each go on their own line (unless the value after them is longer), with a trailing comma unless they end with a guard. The items of a tuple type like `(int; str)`, or the rows of an [array](#multidimensional-array-literalconcatenation-syntax) with semicolons, always each go on their own line too.
-  - The value of an assignment, `return`, `yield`, or `assert`, an expression on its own (like the last one in an [assignment function](#assignment-functions)), the condition of an `if`, `elif`, `while`, or `for`, the guard of a `case`, and what a comprehension loops over get parentheses around them if that's needed to split them (each split at its loosest operators if it doesn't fit on one line).
+  - The items in the brackets of a pattern (in a `case`, a `match` statement, a [destructuring assignment](#destructuring-assignment), or after the `for` or `as` of a loop, comprehension, or `with` statement) also each go on their own line, and a pattern made of others with an operator, as in `case <pattern> or <pattern>:`, gets parentheses around it, with each of them on its own line.
+  - The value of an assignment, `return`, `yield`, or `assert`, an expression on its own (like the last one in an [assignment function](#assignment-functions)), the condition of an `if`, `elif`, `while`, or `for`, what a `match` matches, the guard of a `case` or `except`, and what a comprehension loops over get parentheses around them if that's needed to split them (each split at its loosest operators if it doesn't fit on one line).
 
   For example:
   ```coconut
@@ -1188,8 +1189,15 @@ Other than replacing deprecated and discouraged syntax (see below), the formatte
               fourth_argument=fourth_argument,
               fifth=fifth_argument,
           )
+          match result:
+              case {
+                  "status": "done",
+                  "value": {"items": [first_item, *other_items], "count": int(count)},
+                  **other_fields,
+              }:
+                  return first_item
   ```
-  Only lines that are a whole statement, or that are inside brackets and have no unclosed brackets, are split. As with pipelines, lines whose [errors](#matcherror) show them aren't, which are the ones with patterns that aren't after `matches`, in a `case`, or in the parameters of a function or data type.
+  Only lines that are a whole statement, or that are inside brackets and have no unclosed brackets, are split. The [errors](#matcherror) for a pattern show it as if it were on one line, along with what's on the same lines as it.
 
 When the parameters of a definition are already on lines of their own (rather than on the same line as either bracket), each one gets its own line and a trailing comma too, however long those lines are. The formatter doesn't otherwise wrap or join lines (and it can't split lines that have no brackets or operators to split them at), and it leaves the contents of strings, comments (after the space after the `#`), and [passthroughs](#code-passthrough) alone. Since whitespace can matter in Coconut, before writing anything, the formatter checks that the formatted code compiles to the same Python as the original (with the same strings and comments). If changing the spacing of a line would change what the code does, it leaves that line as it was and warns about it. Files that don't compile can't be formatted.
 
@@ -5776,7 +5784,7 @@ _Can't be done without a complex `Expected` definition. See the compiled code fo
 #### `MatchError`
 
 A `MatchError` is raised when a [destructuring assignment](#destructuring-assignment) or [pattern-matching function](#pattern-matching-functions) fails, and thus `MatchError` is provided as a built-in for catching those errors. `MatchError` objects support three attributes:
-- `pattern`: a string with the source code of the failed pattern, shortened if it's very long. For a pattern-matching function or [`data`](#data) type, that's its definition up to the end of its parameters, and for anything else, it's the line that the pattern is on. In either case, it's as it'd be written on one line if it's on several, without any comments between them.
+- `pattern`: a string with the source code of the failed pattern, shortened if it's very long. For a pattern-matching function or [`data`](#data) type, that's its definition up to the end of its parameters, and for anything else, it's the line that the pattern is on. In either case, it's as it'd be written on one line if it's on several, without any comments between them (but only what's on the first line of what comes after the pattern, with `...` for the rest of any brackets that go on after it).
 - `value`: the object that failed to match that pattern. For a pattern-matching function, that's the tuple of the positional arguments that it was called with.
 - `message`: the full error message. For a pattern-matching function, it also names any keyword arguments that were left unmatched. If a [data](#data) pattern didn't match because of the fields that it leaves out, which have to have their defaults, it says which those are (and that adding `**_` would ignore them). To avoid unnecessary `repr` calls, `MatchError` only computes the `message` once it is actually requested.
 
