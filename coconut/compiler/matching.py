@@ -81,6 +81,7 @@ from coconut.compiler.util import (
     add_int_and_strs,
     tuple_str_of,
     lazy_compile_regex,
+    has_assignment_expr,
     has_name,
     is_literal_code,
     dont_reuse_failures_over,
@@ -4402,7 +4403,9 @@ if {matched}not TYPE_CHECKING and ({old_rule_conds}):
         that sets check_var, which they can't see through)."""
         lines = narrowing_lines(self.subject_check)
         if self.guards:
-            lines.append("assert " + paren_join(self.guards, "and"))
+            guards = paren_join(self.guards, "and")
+            # (unlike the 'if' of a guard, an assert needs parentheses around an assignment expression)
+            lines.append("assert " + ("(" + guards + ")" if has_assignment_expr(guards) else guards))
         return type_checking_block(lines, kwd)
 
     def guards_for_type_checkers(self):
