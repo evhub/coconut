@@ -5845,19 +5845,109 @@ def comp_runnable(args=[]):
 @add_test_func_names
 class TestShell(unittest.TestCase):
 
-    def test_showpath_other_drive(self):
-        # (in another process, since it always shows absolute paths when logger.verbose is set, as it is here)
-        call_python(["-c", """import os
+    def test_different_drives(self):
+        test_dir = os.path.realpath(tempfile.mkdtemp())
+        try:
+            src_dir, dest_dir = os.path.join(test_dir, "src"), os.path.join(test_dir, "dest")
+            os.mkdir(src_dir)
+            source = os.path.join(src_dir, "some_file.coco")
+            with open(source, "w") as opened:
+                opened.write("def f(x) = x\n")
+            # (in another process, since showpath always gives absolute paths when logger.verbose is set, as it is here)
+            call_python(["-c", """import os, sys
+from coconut.api import cmd
 from coconut.command.util import showpath
+from coconut.tracebacks import get_coconut_source_path
+source, dest_dir = sys.argv[1:]
 assert showpath("some_file.coco") == "some_file.coco"
 
-# as on Windows, where there's no relative path from one drive to another
-def relpath(*args):
-    raise ValueError("path is on mount 'C:', start on mount 'D:'")
+# as on Windows, where there's no relative path from one drive to another, with dest_dir as a drive
+original_relpath = os.path.relpath
+def relpath(path, start=os.curdir):
+    if os.path.abspath(path).startswith(dest_dir) != os.path.abspath(start).startswith(dest_dir):
+        raise ValueError("path is on mount 'C:', start on mount 'D:'")
+    return original_relpath(path, start)
 os.path.relpath = relpath
-assert showpath("some_file.coco") == os.path.abspath("some_file.coco")
+compiled = os.path.join(dest_dir, "some_file.py")
+assert showpath(compiled) == compiled
+
+# what's compiled to a different drive still says where it was compiled from
+cmd([source, dest_dir, "--target", "sys"])
+with open(compiled) as opened:
+    contents = opened.read()
+assert "# This file was compiled from " + source.replace(os.sep, "/") + " by" in contents, contents[:500]
+assert get_coconut_source_path(compiled) == source, get_coconut_source_path(compiled)
 print("<success>")
-"""], assert_output=True)
+""", source, dest_dir], assert_output=True)
+        finally:
+            shutil.rmtree(test_dir)
+
+    def test_installing_stubs_at_once(self):
+        test_dir = tempfile.mkdtemp()
+        try:
+            install_code = """import os, sys, time
+import coconut.command.util as util
+kind, go_path = sys.argv[1:]
+if "copy" in kind:
+    # as on Windows when making links isn't allowed
+    def symlink(*args, **kwargs):
+        raise OSError("symbolic link privilege not held")
+    os.symlink = symlink
+if "windows" in kind:
+    util.WINDOWS = True
+print("ready")
+sys.stdout.flush()
+while not os.path.exists(go_path):
+    time.sleep(0.01)
+for i in range(5):
+    util.update_pyright_config("3." + str(8 + i))
+    stubs_dir = util.set_mypy_path()
+    # what one process is using is never gone because of another one (where links can be replaced, and they all do the same thing)
+    if kind in ("link", "copy"):
+        for name in ("__coconut__/__init__.pyi", "_coconut/__init__.pyi", "coconut/api.pyi"):
+            assert os.path.getsize(os.path.join(stubs_dir, name)), name
+"""
+            for i, kinds in enumerate((("link",), ("copy",), ("link", "mixed copy"), ("windows",), ("windows copy",))):
+                coconut_home = os.path.join(test_dir, str(i))
+                stubs_dir = os.path.join(coconut_home, ".coconut_stubs")
+                go_path = os.path.join(coconut_home, "go")
+                if kinds == ("link",):
+                    os.mkdir(coconut_home)
+                else:
+                    # (there's an old copy there already, which should get replaced or updated)
+                    os.makedirs(os.path.join(stubs_dir, "_coconut", "old_dir"))
+                    for path in (("_coconut", "__init__.pyi"), ("_coconut", "old_dir", "old.pyi")):
+                        with open(os.path.join(stubs_dir, *path), "w") as opened:
+                            opened.write("old")
+                env = os.environ.copy()
+                env["COCONUT_HOME"] = coconut_home
+                procs = [
+                    subprocess.Popen([sys.executable, "-c", install_code, kind, go_path], env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                    for kind in kinds * (8 // len(kinds))
+                ]
+                try:
+                    for proc in procs:
+                        assert proc.stdout.readline().startswith(b"ready"), proc.communicate()
+                    with open(go_path, "w"):
+                        pass
+                    for proc in procs:
+                        _, err = proc.communicate()
+                        assert proc.returncode == 0, err.decode("utf-8")
+                finally:
+                    for proc in procs:
+                        if proc.poll() is None:
+                            proc.kill()
+                            proc.communicate()
+                # everything's there, and nothing else is
+                assert sorted(os.listdir(coconut_home)) == [".coconut_pyrightconfig.json", ".coconut_stubs", "go"], os.listdir(coconut_home)
+                assert sorted(os.listdir(stubs_dir)) == ["__coconut__", "_coconut", "coconut"], os.listdir(stubs_dir)
+                assert not os.path.exists(os.path.join(stubs_dir, "_coconut", "old_dir")), kinds
+                with open(os.path.join(stubs_dir, "_coconut", "__init__.pyi"), "rb") as stub_file:
+                    assert stub_file.read() != b"old", kinds
+                with open(os.path.join(coconut_home, ".coconut_pyrightconfig.json")) as config_file:
+                    assert json.load(config_file)["extraPaths"] == [stubs_dir]
+        finally:
+            shutil.rmtree(test_dir)
 
     def test_writing_files(self):
         test_dir = tempfile.mkdtemp()

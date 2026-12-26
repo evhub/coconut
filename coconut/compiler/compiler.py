@@ -193,6 +193,7 @@ from coconut.util import (
     assert_remove_suffix,
     dictset,
     noop_ctx,
+    relative_path,
     create_method,
     univ_open,
     staledict,
@@ -960,14 +961,10 @@ def dedent_d_string(text, loc, placeholder=None):
 
 def get_source_path_from(codepath, destpath):
     """Get the path to the Coconut source codepath from the directory of the compiled file destpath, with / as the separator
-    (or None if either isn't given or there isn't one, e.g. when they're on different drives on Windows)."""
+    (or its absolute path if they're on different drives on Windows, or None if either isn't given)."""
     if codepath is None or destpath is None:
         return None
-    try:
-        source_path = os.path.relpath(os.path.abspath(codepath), os.path.dirname(os.path.abspath(destpath)))
-    except ValueError:
-        return None
-    return source_path.replace(os.sep, "/")
+    return relative_path(os.path.abspath(codepath), os.path.dirname(os.path.abspath(destpath))).replace(os.sep, "/")
 
 
 def get_shown_compiled_path(codepath, destpath):

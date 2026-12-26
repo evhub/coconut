@@ -134,8 +134,8 @@ def get_compiled_file_source(filename, header_lines=None):
             continue
         match = compiled_from_source_regex.match(line)
         if match:
-            rel_source_path = match.group(1)
-            return os.path.normpath(os.path.join(os.path.dirname(filename), *rel_source_path.split("/")))
+            # (which is absolute if it's on a different drive on Windows)
+            return os.path.normpath(os.path.join(os.path.dirname(filename), match.group(1).replace("/", os.sep)))
     return "" if is_compiled else None
 
 

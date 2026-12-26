@@ -1427,6 +1427,9 @@ stub_dir_names = (
     "coconut",
 )
 installed_stub_dir = os.path.join(coconut_home, ".coconut_stubs")
+# (when other processes are installing the stubs too)
+install_stubs_attempts = 20
+install_stubs_retry_interval = 0.05
 
 pyright_config_file = os.path.join(coconut_home, ".coconut_pyrightconfig.json")
 pyright_cache_dir = os.path.join(coconut_home, ".coconut_pyright_cache")

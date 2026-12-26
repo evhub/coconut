@@ -547,6 +547,15 @@ def assert_remove_suffix(inputstr, suffix, allow_no_suffix=False):
 remove_suffix = partial(assert_remove_suffix, allow_no_suffix=True)
 
 
+def relative_path(path, start=os.curdir):
+    """Get the path to path from the directory start, or path's absolute path if there isn't one (on Windows, there's no relative
+    path from one drive to another)."""
+    try:
+        return os.path.relpath(path, start)
+    except ValueError:
+        return os.path.abspath(path)
+
+
 def ensure_dir(dirpath, logger=None, required=False):
     """Ensure that a directory exists, raising an error if it can't be made only if it's required."""
     if not os.path.exists(dirpath):
