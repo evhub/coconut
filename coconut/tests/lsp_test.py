@@ -1162,6 +1162,11 @@ class «Base»:
     @‹classmethod:!›
     def «make»(«cls», «size:make.size»=1) = ‹cls›(‹size:make.size›)
 
+class «Pairing»:
+    def __init__(self, «left:Pairing.init.left»: ‹Base›, «right:Pairing.init.right»: ‹Point›):
+        self.«left:Pairing.left», self.«right:Pairing.right» = ‹left:Pairing.init.left›, ‹right:Pairing.init.right›
+    def «sizes»(self) = (self.‹left:Pairing.left›.‹size:Base.size›, self.‹right:Pairing.right›.‹x:Point.x›)
+
 class «Derived»(‹Base›):
     def «grow:Derived.grow»(self, by=2) = super().‹grow:Base.grow›(by).‹size:Base.size›
 ''',
