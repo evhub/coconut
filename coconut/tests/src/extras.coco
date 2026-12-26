@@ -205,6 +205,19 @@ def test_setup_none() -> bool:
     ):
         assert_raises(=> parse_with_state("xs = " + step_range), CoconutSyntaxError, err_has=step_hint)
     assert_raises(=> parse_with_state("x = 'it's'"), CoconutSyntaxError, err_has="unclosed string (a string has to end on the line that it starts on, unless its quotes are tripled)")
+    # a triple-quoted string ends at the first three quotes, however many come after them
+    with collect_warnings():
+        for quotes_code, quotes_result in (
+            ("""'''a''''''b'''""", "ab"),
+            ("""f'''{x}'''f'''b{x}'''""", "1b1"),
+            ("""f'''{x}''''''b'''""", "1b"),
+            ("""'''a'''''""", "a"),
+            ("""'''a''''b' """, "ab"),
+            ("""'''''''b' """, "b"),
+            ("""''''a'''''''''''''b''' """, "'a'b"),
+        ):
+            assert coconut_eval(quotes_code, {"x": 1}) == quotes_result == eval(quotes_code, {"x": 1}), quotes_code
+    assert_raises(=> parse_with_state("x = '''a''''"), CoconutSyntaxError, err_has="unclosed string")
     assert_raises(=> parse_with_state("x = [1 2, 3]"), CoconutSyntaxError, err_has="expected ',' or an operator between '1' and '2' (multiplying two or more numeric literals with implicit coefficient syntax is prohibited)")
     assert_raises(=> parse_with_state("f = 1 (.x) 2"), CoconutSyntaxError, err_has="expected ',' or an operator between '...' and '2'")
     assert_raises(=> parse_with_state(r'd"\n    hello"'), CoconutSyntaxError)

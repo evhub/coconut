@@ -4787,11 +4787,8 @@ class Compiler(Grammar, CompilerSettings):
                     elif hold["stop"] is not None:
                         if c == hold["start"][0]:
                             hold["stop"] += c
-                        elif len(hold["stop"]) > len(hold["start"]):
-                            raise self.make_err(CoconutSyntaxError, "invalid number of closing " + repr(hold["start"][0]) + "s", inputstring, i, reformat=False)
-                        elif hold["stop"] == hold["start"]:
-                            done = True
-                            rerun = True
+                            # (any more quotes after these start another string, as in """a""""""b""")
+                            done = hold["stop"] == hold["start"]
                         else:
                             self.str_hold_contents(hold, append=hold["stop"])
                             hold["stop"] = None
