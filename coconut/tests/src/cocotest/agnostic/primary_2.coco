@@ -4595,6 +4595,7 @@ cd' == b"abcd"
     assert round(Roundable()) == ("rounded", None) and round(Roundable(), 2) == ("rounded", 2)
     assert bytes(Roundable()) == b"bytes" == bytes("bytes", encoding="utf-8") == bytes("bytes", "utf-8", errors="strict") and bytes(2) == b"\0\0"
     assert list(reversed({"a": 1})) == ["a"] and list(reversed({"a": 1}.items())) == [("a", 1)]
+    assert list(reversed({"a": 1}.keys())) == ["a"] == list(reversed(multiset("a").keys())) and list(reversed({"a": 1}.values())) == [1]
     print("", end="", file=None, flush=True)
     class CountTo:
         """An async iterator whose items are available right away."""

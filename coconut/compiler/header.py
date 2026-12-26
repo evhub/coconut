@@ -1066,6 +1066,17 @@ items = _coconut.collections.Counter.viewitems
             indent=1,
             newline=True,
         ),
+        # (below Python 3.7, the views of Coconut's dict have different types than those of Python's, which on Python 2 only has them
+        #  as viewkeys, viewvalues, and viewitems)
+        def_dict_view_types=pycondition(
+            (3, 7),
+            if_lt=r'''
+_coconut_dict_view_types = _coconut.tuple(_coconut.getattr(d, name)().__class__ for d in ({}, _coconut.dict()) for name in ("keys", "values", "items", "viewkeys", "viewvalues", "viewitems") if _coconut.hasattr(d, name))
+            ''',
+            if_ge=r'''
+_coconut_dict_view_types = ({}.keys().__class__, {}.values().__class__, {}.items().__class__)
+            ''',
+        ),
         def_async_compose_call=async_def(
             "__call__",
             async_def=r'''

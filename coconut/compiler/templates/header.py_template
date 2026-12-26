@@ -2013,7 +2013,7 @@ class scan(_coconut_has_iter):
     __contains__ = _coconut_iter_contains
     count = _coconut_iter_count
     index = _coconut_iter_index
-_coconut_dict_view_types = ({lbrace}{rbrace}.keys().__class__, {lbrace}{rbrace}.values().__class__, {lbrace}{rbrace}.items().__class__)
+{def_dict_view_types}
 class reversed(_coconut_has_iter):
     __slots__ = ("next_iter",)
     __doc__ = getattr(_coconut.reversed, "__doc__", "<see help(py_reversed)>")
