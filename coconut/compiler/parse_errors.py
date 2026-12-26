@@ -1145,6 +1145,18 @@ def match_expr_stmt_message(original, loc):
     what = "the result of a match expression's case" if line_loc != loc else "the last line of a match expression's case"
     word = re.match(r"\w*", code, re.U).group(0)
     if word == "return" and code != word:
+        if line_loc != loc:
+            case_header = strip_comment(line)[:-len(code)].rstrip()
+        else:
+            header = enclosing_header(original, loc)
+            case_header = strip_comment(strip_line(header[1])) if header is not None else ""
+        # (for 'case <pattern>: return <result>', which looks like a match statement's case but isn't one here)
+        if re.match(r"case\b", case_header, re.U) and case_header.endswith(":"):
+            return (
+                "a match expression's cases are 'case <pattern> = <result>', without a 'return' (if this was meant to be a match"
+                + " statement in a function that uses 'return', define the function with ':' instead of '=')",
+                loc, ("return ", ""),
+            )
         return (what + " doesn't need a 'return' (leave it off)", loc, ("return ", ""))
     if assigned_target_re.match(code):
         instead = "an assignment"
@@ -1263,7 +1275,9 @@ def bare_split_message(text, start, end, loc):
         name, op_text, rest = split_match.group(1), split_match.group(2), split_match.group(4)
         return (
             "the patterns on both sides of '" + split_match.group(3) + "' are names, but one of them has to be a sequence"
-            + " pattern in brackets (to match the first item, use '[" + name + "]" + op_text + rest + "')",
+            + " pattern in brackets (to match the first item, use '[" + name + "]" + op_text + rest + "'"
+            # (sequence patterns only match strings until v4, and give a list for the rest of one)
+            + (", or, for a string, get its first character and the rest with [0] and [1:] instead)" if split_match.group(3) == "+" else ")"),
             start + split_match.start(1),
             (name + op_text + rest, "[" + name + "]" + op_text + rest),
         )
