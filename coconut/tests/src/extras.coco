@@ -1289,6 +1289,8 @@ duplicate data field 'x' (line 1)
         else:
             assert False, bad_code
     assert_raises(=> parse_with_state('x = [?, (.x = 1, .y = 2)]'), CoconutParseError, err_has="misplaced '?'")
+    # (on the line that's shown, even in a statement with brackets that span lines)
+    assert_raises(=> parse_with_state("x = 1\ndef f(x) = (\n    x\n    |> ? + 1\n)"), CoconutParseError, err_has=["misplaced '?'", "(line 4)\n  |> ? + 1"])
     # an implicit partial can only call an attribute (a call of what an index or another call returns would look like
     #  a call of the implicit partial itself), which says what to use instead
     for bad_code, called, implicit_lambda in (

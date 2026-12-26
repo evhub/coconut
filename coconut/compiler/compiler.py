@@ -2972,6 +2972,8 @@ class Compiler(Grammar, CompilerSettings):
                 ln_is_loc_line = True
             else:
                 ln = self.outer_ln
+        elif self.outer_ln is None and not isinstance(original, InnerText) and ln == self.adjust(lineno(loc, original)):
+            ln_is_loc_line = True
 
         # get line indices for the error locs
         #  (an error in an f-string's expression just shows that expression)
