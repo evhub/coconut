@@ -216,7 +216,9 @@ def test_setup_none() -> bool:
             ("""'''''''b' """, "b"),
             ("""''''a'''''''''''''b''' """, "'a'b"),
         ):
-            assert coconut_eval(quotes_code, {"x": 1}) == quotes_result == eval(quotes_code, {"x": 1}), quotes_code
+            assert coconut_eval(quotes_code, {"x": 1}) == quotes_result, quotes_code
+            # (only Python 3.6+ has f-strings of its own)
+            assert "f'" in quotes_code and sys.version_info < (3, 6) or eval(quotes_code, {"x": 1}) == quotes_result, quotes_code
     assert_raises(=> parse_with_state("x = '''a''''"), CoconutSyntaxError, err_has="unclosed string")
     assert_raises(=> parse_with_state("x = [1 2, 3]"), CoconutSyntaxError, err_has="expected ',' or an operator between '1' and '2' (multiplying two or more numeric literals with implicit coefficient syntax is prohibited)")
     assert_raises(=> parse_with_state("f = 1 (.x) 2"), CoconutSyntaxError, err_has="expected ',' or an operator between '...' and '2'")
