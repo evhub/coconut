@@ -652,7 +652,12 @@ class FileScopes(object):
                 group = object()
             if self.is_where(statement):
                 continue
-            self.statement(items, statement.children, self.scope_after(statements, i, scope), bind, group, decorators)
+            def_index = self.function_index(items)
+            if def_index is not None and i + 1 < len(statements) and self.is_where(statements[i + 1]):
+                # def <name>(<params>) = match <value>: with a where: block for the match expression, which can use the parameters
+                self.function(items, def_index, statement.children, scope, bind, decorators, where_children=statements[i + 1].children)
+            else:
+                self.statement(items, statement.children, self.scope_after(statements, i, scope), bind, group, decorators)
             self.suite = outer_suite
             decorators = []
 
@@ -703,10 +708,8 @@ class FileScopes(object):
         second = items[1] if len(items) > 1 else None
         if first.kind == NAME and not first.escaped:
             text = first.text
-            def_index = 0
-            while def_index < len(items) and items[def_index].is_name(*DEF_MODIFIERS):
-                def_index += 1
-            if def_index < len(items) and items[def_index].is_name("def") and self.is_function(items, def_index):
+            def_index = self.function_index(items)
+            if def_index is not None:
                 return self.function(items, def_index, children, scope, bind, decorators)
             class_index = 1 if text == "match" else 0
             if class_index < len(items) and (
@@ -1173,6 +1176,15 @@ class FileScopes(object):
 
     # ------------------------------------------------------------------ definitions
 
+    def function_index(self, items):
+        """Where the def of the function definition that a statement is is in its items, or None if it isn't one."""
+        def_index = 0
+        while def_index < len(items) and items[def_index].is_name(*DEF_MODIFIERS):
+            def_index += 1
+        if def_index < len(items) and items[def_index].is_name("def") and self.is_function(items, def_index):
+            return def_index
+        return None
+
     def is_function(self, items, def_index):
         """Whether what's at def_index starts a function definition rather than a statement lambda."""
         if def_index + 1 >= len(items):
@@ -1185,7 +1197,7 @@ class FileScopes(object):
             return False
         return following.kind != OP or following.text in ("-", "+", "~", "`") or def_index > 0 and items[def_index - 1].is_name("case")
 
-    def function(self, items, def_index, children, scope, bind, decorators):
+    def function(self, items, def_index, children, scope, bind, decorators, where_children=()):
         modifiers = [item.text for item in items[:def_index]]
         i = def_index + 1
         if items[i].is_name("final") and i + 1 < len(items) and items[i + 1].kind != OP:
@@ -1284,7 +1296,7 @@ class FileScopes(object):
             if is_assignment and body and not body[-1].is_op(":"):
                 binding.value = (body, inner)
             if body:
-                self.statement(body, children, inner, inner)
+                self.statement(body, children, self.where_block(where_children, inner) if where_children else inner, inner)
             else:
                 self.block(children, inner, inner)
                 if is_assignment and children and not children[-1].children:

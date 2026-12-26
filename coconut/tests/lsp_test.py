@@ -1237,6 +1237,13 @@ def «clamp»(«low», «high») = ‹middle› if ‹middle› > ‹low› else
     def «_nested»(«v:nested.v») = ‹v:nested.v› + ‹extra› where:
         «extra» = 1
 
+def «match_where»(«low:mw.low») = match ‹found:mw.found›:
+    case [«x:mw.x»] = ‹x:mw.x› + ‹extra:mw.extra› + ‹low:mw.low›
+    case _ = ‹low:mw.low›
+where:
+    «found:mw.found»: int[] = [‹low:mw.low›]
+    «extra:mw.extra» = 1
+
 class «WithWhere»:
     «scaled» = ‹factor› * 2 where:
         «factor» = 3
