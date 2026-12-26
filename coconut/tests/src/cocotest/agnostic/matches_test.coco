@@ -179,7 +179,9 @@ def matches_test() -> bool:
     class HasMatches:
         matches = [1]
         def matches_(self, x) = x
-    assert HasMatches() |> .matches == [1] and HasMatches() |> (.matches) == [1] and HasMatches() |> (. matches) == [1] and HasMatches() |> .matches[0] == 1
+    assert HasMatches() |> .matches == [1] and HasMatches() |> (.matches) == [1] and HasMatches() |> .matches[0] == 1
+    # (with a space, there's a warning, since it looks like an operator section without its pattern)
+    assert HasMatches() |> (. matches) == [1]  # NOQA
 
     # patterns are only checked when the test runs
     def fail(_):

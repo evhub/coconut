@@ -2242,7 +2242,7 @@ infix_assign_re = lazy_regex(
     re.U,
 )
 # an operator section of 'matches' without its pattern, as in '(. matches)', which is also an attribute called matches
-no_pattern_section_re = lazy_regex(r"[(\[{,|>=:][ \t\x0c]*(\.[ \t]+matches)[ \t\x0c]*(?=[)\]},;\n#`|<>*/%&^?]|(?:and|or|if|else|for|in|is)\b|\Z)")
+no_pattern_section_re = lazy_regex(r"[(\[{,|>=:][ \t\x0c]*(\.[ \t]+matches)[ \t\x0c]*(?=[)\]},;\n#|/%&?]|(?:and|or|if|else|for|in|is)\b|\Z)")
 no_section_pattern_message = (
     "found '. matches' without a pattern, which accesses an attribute called 'matches' (for an operator section, which makes a function"
     + " that tests a pattern, put the pattern after it, as in '(. matches int())'; for the attribute, use '.matches', without a space)"

@@ -7867,6 +7867,9 @@ def f[T](x):
             parse(matches_code)
         assert len(collected) == 1 and "found '. matches' without a pattern, which accesses an attribute called 'matches'" in collected[0].bare_message, collected
         assert collected[0].suggestion is None, collected
+    with collect_warnings() as collected:
+        parse("f = (. matches `. > 2`)\ng = (. matches\n    int())")
+    assert not collected, collected
     # (a destructuring assignment that looks like an in-place backtick call, unless the backtick call doesn't end right at the '=')
     with collect_warnings() as collected:
         parse("f = x = max\nx `f`= 3")
