@@ -4655,7 +4655,7 @@ class Grammar(object):
             | ~colon + any_char
         )
         # (a character where none of the alternatives of rest_of_tfpdef that could capture comma, rparen, or equals can match)
-        simple_tfpdef_char = r"(?:(?!lambda\b)[^,)=(\[{:\u03bb!<>])"
+        simple_tfpdef_char = r"(?:(?!\blambda\b)[^,)=(\[{:\u03bb!<>])"
         rest_of_tfpdef = regex_item(
             # (almost all types and defaults only have those and brackets in them, followed by a comma, rparen, or equals that
             #  ends them, which is much faster to find with just a regex)

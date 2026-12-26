@@ -605,6 +605,32 @@ duplicate data field 'x' (line 1)
         ("for x in xs for y in ys:\n    pass", "a 'for' loop can only have one 'for ... in ...' (put a second one in an indented loop inside it)"),
         ("[(x, y) for x in xs, y in ys]", "expected 'for' or 'if' rather than ',' after a comprehension's 'for ... in ...' (as in '[(x, y) for x in xs for y in ys if x < y]')"),
         ("[x for x in xs, x > 0]", "expected 'for' or 'if' rather than ',' after a comprehension's 'for ... in ...'"),
+        # ('with' headers can't have anything else in them, and a 'match' without its 'with' isn't one)
+        ("match f(x) as y:\n    print(y)", "expected 'with' between 'match' and what to open (as in 'match with open(path) as f:'; to match a value, use 'match <pattern> in <value>:')"),
+        ("match f(x) as y:\n    case 1:\n        pass", "to give what's being matched a name, use ':=' instead of 'as' (as in 'match (x := f(y)):')"),
+        ("with f(x) if g(x):\n    pass", "a 'with' can't have an 'if' in its header (put an 'if' statement in its block instead, or, to choose what it opens, use 'a if cond else b')"),
+        ("async def g(p):\n    async with p() for line in p:\n        pass", "a 'with' can't have a 'for' in its header (use 'with ... as xs:', with 'async for line in xs:' in its block) (line 2)"),
+        ("with p() for line:\n    pass", "a 'with' can't have a 'for' in its header (use 'with ... as xs:', with 'for line in xs:' in its block)"),
+        # (statement lambdas always have parameters, all in the same parentheses)
+        ("f = def:\n    return 1", "a statement lambda needs '()' and '=>' after its 'def' (as in 'def () => 1'; for a function with an indented block, use 'def f():')"),
+        ("f = def (x) or (y) => x", "expected '=>' after the statement lambda's parameters (which all go in the same parentheses, as in 'def (<pattern> or <pattern>) => ...')"),
+        # (anonymous namedtuples with types instead of values)
+        ("def f() -> (\n    a: int,\n    b: str,\n):\n    pass", "an anonymous namedtuple needs a value for every item, as in '(x=1, y=2)' (for a type with named fields, define a data type, as in 'data Point(x: int, y: int)') (line 2)"),
+        ("x: (a: int, b: str) = y", "an anonymous namedtuple needs a value for every item"),
+        ("xs: List[(a: int)] = y", "an anonymous namedtuple needs a value for every item"),
+        ("f((x: 1, y: 2))", "an anonymous namedtuple needs a value for every item"),
+        # (patterns in deprecated 'case' blocks, 'match ... in' statements, and comprehensions)
+        ("case d:\n    match s{a, *_}:\n        pass", "a set pattern's items can't be plain names like 'a' (use '==a' for the value that a holds) (line 2)"),
+        ("match 1..5 in d:\n    pass", "a pattern can't be a range (to check if something's in one, use an 'if', as in 'if 1 <= n <= 5:')"),
+        ("[x for {a: b} in d]", "a dict pattern's keys can't be plain names like 'a'"),
+        # ('matches' tests without a value)
+        ("if x and not matches int():\n    pass", "expected an expression before 'not matches' (as in 'x not matches <pattern>')"),
+        ("while matches int():\n    pass", "expected an expression before 'matches' (as in 'x matches <pattern>')"),
+        # (types and 'final' in the wrong place)
+        ("class A[T: int: str]:\n    pass", "expected ',' or ']' after the type parameter's bound, not another ':' (for a default, use '=', as in '[T: int = bool]')"),
+        ("type A[T, U: int: str] = int", "expected ',' or ']' after the type parameter's bound, not another ':'"),
+        ("x = type 5", "expected a type after 'type' (to get what type a value has, use 'type(5)')"),
+        ("print(final x)", "'final' is only for variables where they're assigned to (as in 'final x = 1'), and parameters, not for arguments"),
         # (parentheses in an 'import')
         ("import foo as bar, (baz)", "the parentheses in an 'import' go around everything that it imports (as in 'import (a, b as c)')"),
         ("import Data.List (sort, nub)", "to import names from a module, use 'from Data.List import sort, nub'"),

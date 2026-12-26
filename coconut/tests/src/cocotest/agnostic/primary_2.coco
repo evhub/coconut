@@ -5332,6 +5332,11 @@ cd' == b"abcd"
         assert_raises(=> len(no_len_obj), TypeError, err_has=f"object of type '{type(no_len_obj).__name__}' has no len()")
     assert map(abs, iter([-1, -2])) |> list == [1, 2]
 
+    # a lambda without parameters can be a parameter's default without being in parentheses
+    def lambda_default(x, f= => 1, *, g= => => 2) = (x, f(), g()())
+    def lambda_default_of(f= => _) = f(3)
+    assert lambda_default(0) == (0, 1, 2) and lambda_default_of() == 3
+
     # the MatchErrors that addpattern functions' patterns raise skip MatchError.__init__ but still work like MatchErrors
     match def fme_f(0) = "zero"
     addpattern def fme_f(int(x)) = "int"

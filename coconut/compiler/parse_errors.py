@@ -1395,7 +1395,7 @@ inner_pattern_starts = (
 
 
 def inner_pattern_at(original, endpoint):
-    """If the parser stopped in the pattern after 'with ... as' or '[match] for', or right after one, get (where the pattern starts,
+    """If the parser stopped in the pattern after 'with ... as' or '[match] for' (or the 'for' of a comprehension), or right after one, get (where the pattern starts,
     where it ends, whether it's in a 'with' or a 'for'), or None."""
     code_start, code = code_line_at(original, endpoint)
     for before_regex, kwd, after_regex in inner_pattern_starts:
@@ -1418,6 +1418,18 @@ def inner_pattern_at(original, endpoint):
         end_match = after_regex.search(top_code, kwd_match.end())
         end = code_start + (end_match.start() if end_match else len(code))
         return None if endpoint > end else (code_start + kwd_match.end(), end, "with" if kwd == "as" else kwd)
+    # (or after the 'for' of a comprehension)
+    open_index = unclosed_bracket(original, endpoint)
+    close_index = None if open_index is None else closing_bracket(original, open_index + 1, len(original))
+    while close_index is not None:
+        contents = top_level_text(original[open_index + 1:close_index])
+        for for_match in re.finditer(r"(?<=[^\w.])for\b[ \t\x0c]*(?=[^\w \t\x0c]|[^\W\d][\w.]*[ \t]*[(\[{])", contents, re.U):
+            in_match = re.compile(r"(?<![\w.])in\b", re.U).search(contents, for_match.end())
+            start, end = open_index + 1 + for_match.end(), open_index + 1 + (len(contents) if in_match is None else in_match.start())
+            if start <= endpoint <= end:
+                return None if in_match is None else (start, end, "for")
+        open_index = unclosed_bracket(original, open_index)
+        close_index = None if open_index is None else closing_bracket(original, open_index + 1, len(original))
     return None
 
 
@@ -2352,6 +2364,11 @@ def after_matches_test_message(original, endpoint):
     for section_match in matches_section_re.finditer(original, code_start, line_bounds(original, endpoint)[1]):
         if re.match(r"[ \t]*[\w.]*\Z", original[section_match.end():max(section_match.end(), endpoint)], re.U):
             return matches_section_message(original, section_match) if section_match.start(1) <= endpoint else None
+    #  (or with nothing to test, as in 'if x and not matches int():')
+    no_value_match = re.search(r"(?<![\w.])(?:if|elif|while|assert|return|and|or|not)[ \t\x0c]+((?:not[ \t]+)?matches)[ \t]+\Z", original[code_start:endpoint], re.U)
+    if no_value_match and re.match(r"(?!(?:" + "|".join(pattern_keywords) + r"|else|for)\b)[\w(\[{" + strwrapper + "]", original[endpoint:], re.U):
+        test = re.sub(r"[ \t]+", " ", no_value_match.group(1))
+        return ("expected an expression before '" + test + "' (as in 'x " + test + " <pattern>')", code_start + no_value_match.start(1), None)
     #  (or with 'match' rather than 'matches')
     section_match = re.compile(r"\.[ \t]+(match)[ \t]+(?=[\w(\[{" + strwrapper + "])", re.U).search(original, code_start, line_bounds(original, endpoint)[1])
     if section_match and section_match.start() <= endpoint and not re.search(r"[\w)\]}" + unwrapper + r"][ \t\x0c]*\Z", original[code_start:section_match.start()], re.U):
@@ -4147,6 +4164,16 @@ def pattern_text_at(original, endpoint):
         # (up to its guard, or the '=' or ':' after it)
         text = pattern_end_re.split(top_level_text(code[len("case"):]), maxsplit=1)[0]
         return None if endpoint > start + len(text) else (start, original[start:start + len(text)], "case ")
+    #  (or the 'match <pattern>:' of a deprecated 'case <value>:' block, but not a match statement in a case's block)
+    if re.match(r"match\b(?![ \t]*(?:def|data|with|for|async)\b)", code):
+        header = enclosing_header(original, endpoint)
+        if header is not None and re.match(r"cases?\b(?![ \t]*(?:def|data)\b)[^\n]*:\Z", strip_comment(strip_line(header[1]))):
+            outer_header = enclosing_header(original, header[0])
+            if outer_header is None or not is_match_header(outer_header[1]):
+                start = code_start + len("match")
+                text = pattern_end_re.split(top_level_text(code[len("match"):]), maxsplit=1)[0]
+                if endpoint <= start + len(text) and not re.search(r"(?<![\w.])in\b", text, re.U):
+                    return start, original[start:start + len(text)], "match "
     # (in the outermost brackets that have parameters in them, since any others are in one of those parameters)
     params = None
     open_index = unclosed_bracket(original[line_start:line_end], endpoint - line_start)
@@ -4235,6 +4262,8 @@ def range_pattern_message(range_match, header):
     low, high = range_match.groups()
     if low.startswith(strwrapper) or high.startswith(strwrapper):
         low, high = '"a"', '"z"'
+    if header in ("with", "for", "match"):
+        return ("a pattern can't be a range (to check if something's in one, use an 'if', as in 'if " + low + " <= n <= " + high + ":')",)
     return ("a pattern can't be a range (use a guard, as in '" + header + "n if " + low + " <= n <= " + high + (")" if header.endswith("(") else "") + "')",)
 
 
@@ -4491,7 +4520,7 @@ def foreign_pattern_message(original, endpoint):
     if optional_match and "def " in header:
         return ("a parameter that can be left out needs a default value (as in '" + optional_match.group(1) + ": int? = None')", start + text.index("?"))
 
-    range_match = find(range_pattern_re, 0) if has_guard else None
+    range_match = find(range_pattern_re, 0)
     if range_match:
         return range_pattern_message(range_match, header) + (start + range_match.start(),)
     comparison_match = find(comparison_re, 0)
@@ -5446,7 +5475,8 @@ def with_assign_message(original, loc):
 # a 'with' that has its 'match' after it, and one with a guard, as in 'with cm as Point(x, y) if x > 0:'
 with_match_re = lazy_regex(r"(?:async[ \t]+)?with[ \t]+match[ \t]+(?!(?:" + "|".join(k for k in hard_keywords if k not in ("await", "not", "lambda")) + r"|matches)\b)(?=[\w(\[{" + strwrapper + "])", re.U)
 with_for_re = lazy_regex(r"(?:match[ \t]+)?with[ \t]+(?:match[ \t]+)?(for)\b")
-with_guard_re = lazy_regex(r"(?:match[ \t]+)?(?:async[ \t]+)?(?:match[ \t]+)?with\b[^:]*[^\w.]as\b[^:,]*[^\w.](if)\b([^:]*):", re.U)
+with_guard_re = lazy_regex(r"(?:match[ \t]+)?(?:async[ \t]+)?(?:match[ \t]+)?with\b[^:]*?(?:([^\w.]as\b)[^:,]*)?[^\w.](if)\b(?![ \t]*(?:as\b|:))([^:]*):", re.U)
+with_then_for_re = lazy_regex(r"(?:match[ \t]+)?(async[ \t]+)?(?:match[ \t]+)?with\b[^:]*[^\w.](for)\b[ \t]*([^\W\d]\w*)?[^:]*:", re.U)
 # 'await' used as if it were a function, by composing it or passing it to another function
 composed_await_re = lazy_regex(r"(?:\.\.\??\*{0,2}>[ \t\x0c]*)(await)\Z")
 passed_await_re = lazy_regex(r"[(,][ \t\x0c]*(await)\Z")
@@ -5557,8 +5587,30 @@ def misread_syntax_message(original, endpoint):
             code_start + with_for_match.start(1),
         )
     guard_match = with_guard_re.match(top_level_text(code))
-    if guard_match and code_start + guard_match.start(1) <= endpoint and not re.search(r"(?<![\w.])else\b", guard_match.group(2)):
-        return ("a 'with' can't have an 'if' in its header (put an 'if' statement in its block instead)", code_start + guard_match.start(1))
+    if guard_match and code_start + guard_match.start(2) <= endpoint and not re.search(r"(?<![\w.])(?:then|else)\b", guard_match.group(3)):
+        return (
+            "a 'with' can't have an 'if' in its header (put an 'if' statement in its block instead"
+            + ("" if guard_match.group(1) else ", or, to choose what it opens, use 'a if cond else b'") + ")",
+            code_start + guard_match.start(2),
+        )
+    #  (or a 'for', as in 'async with p() for line:')
+    then_for_match = with_then_for_re.match(top_level_text(code))
+    if then_for_match and endpoint <= code_start + then_for_match.end() and code_start + then_for_match.start(2) <= after_loc:
+        is_async, _, name = then_for_match.groups()
+        return (
+            "a 'with' can't have a 'for' in its header (use 'with ... as xs:', with '" + ("async " if is_async else "") + "for " + (name or "x") + " in xs:' in its block)",
+            code_start + then_for_match.start(2),
+        )
+    #  (or a 'with' that's missing its 'with', as in 'match f(x) as y:')
+    match_as_match = re.match(r"match[ \t]+(?!(?:with|def|data|for|async)\b)[^:]*[\w)\]}" + unwrapper + r"][ \t]+(as)\b[ \t]*[^\s:][^:]*:(?!=)", top_level_text(code), re.U)
+    if match_as_match and endpoint <= code_start + match_as_match.end() and not re.search(r"(?<![\w.])(?:in|if)\b", match_as_match.group(0), re.U):
+        next_line = original[line_bounds(original, endpoint)[1]:].lstrip(" \t\n" + openindent)
+        return (
+            "to give what's being matched a name, use ':=' instead of 'as' (as in 'match (x := f(y)):')"
+            if re.match(r"case\b", next_line) else
+            "expected 'with' between 'match' and what to open (as in 'match with open(path) as f:'; to match a value, use 'match <pattern> in <value>:')",
+            code_start + (match_as_match.start(1) if re.match(r"case\b", next_line) else len("match")),
+        )
     # a match for or match with statement as the last thing in an assignment function or case, where only a match expression could go
     block_match = re.match(match_block_kwds, code)
     if block_match and endpoint <= code_start + block_match.end():
@@ -5822,6 +5874,15 @@ def foreign_expression_message(original, endpoint):
     if re.match(r"!(?!=)", stripped_after) and re.search(r"[\w)\]]\Z", stripped_before, re.U):
         return ("a '!' can't come after a value", after_loc, ("!", ""))
 
+    # a statement lambda with a ':' and no parameters, as in 'f = def:'
+    no_params_match = re.search(r"([^\W\d]\w*)?[ \t]*(?:(?<![=!<>])=|=>|[(\[,]|(?<![\w.])return)[ \t\x0c]*(def)[ \t]*:\Z", stripped_before, re.U)
+    if no_params_match and not (open_index is not None and original[open_index] == "{"):
+        name = no_params_match.group(1) if stripped_before[no_params_match.end(1):no_params_match.start(2)].strip() == "=" and open_index is None else None
+        return (
+            "a statement lambda needs '()' and '=>' after its 'def' (as in 'def () => 1'; for a function with an indented block, use 'def " + (name or "f") + "():')",
+            no_params_match.start(2),
+        )
+
     # keyword arguments with a ':', as in 'f(x: 1)', and lambdas with one, as in 'map$(x: x + 1)'
     name_match = re.search(r"[(,][ \t\x0c]*([^\W\d]\w*)[ \t]*:\Z", stripped_before, re.U)
     if name_match and open_index is not None and original[open_index] == "(" and unclosed_bracket(original, name_match.start(1)) == open_index:
@@ -5876,6 +5937,36 @@ second_assignment_re = lazy_regex(r"[^\W\d][\w.]*[ \t]*=(?![=>])[^=\n]*?([^\s=,]
 assigned_pipe_re = lazy_regex(r"[^=]*(?:\|\??\*{0,2}>|<\*{0,2}\??\|)[^=]*\Z")
 # the start of a lambda up to the name in an assignment in its body, as in 'lambda x: y = 1'
 lambda_assignment_re = lazy_regex(r"(?<![\w.])lambda\b([^:()\[\]{}]*):[ \t]*([^\W\d][\w.]*)[ \t]*\Z", re.U)
+
+
+def namedtuple_without_values_message(original, endpoint):
+    """Get (message, where it points) for an anonymous namedtuple with a type but no value for the item that the parser stopped in,
+    as in 'x: (a: int, b: str)', or None."""
+    open_index = unclosed_bracket(original, endpoint)
+    while open_index is not None and original[open_index] != "(":
+        open_index = unclosed_bracket(original, open_index)
+    close_index = None if open_index is None else closing_bracket(original, open_index + 1, len(original))
+    if close_index is None or is_param_list(original, open_index) or re.match(r"[ \t\x0c]*(?:->|=>)", original[close_index + 1:]):
+        return None
+    # (not if the parentheses are a call)
+    prefix_match = re.search(r"([\w.]+|[)\]}$" + unwrapper + r"])\Z", original[:open_index].rstrip(" \t\x0c"), re.U)
+    if prefix_match and (prefix_match.group(1) not in hard_keywords or prefix_match.group(1) == "def"):
+        return None
+    items = [item for item in split_top_level(original[open_index + 1:close_index], ",") if item.strip(" \t\x0c")]
+    if len(items) < 2 and not is_in_type(original, open_index):
+        return None
+    item_start = open_index + 1
+    for item in items:
+        if not annotated_param_re.match(item) or re.match(r"[ \t\x0c]*\*", item):
+            return None
+        if not re.search(r"(?<![=!<>:])=(?![=>])", top_level_text(item)):
+            name_loc = item_start + len(item) - len(item.lstrip(" \t\x0c"))
+            return (
+                "an anonymous namedtuple needs a value for every item, as in '(x=1, y=2)' (for a type with named fields, define a data type, as in 'data Point(x: int, y: int)')",
+                name_loc,
+            ) if name_loc <= endpoint else None
+        item_start += len(item) + 1
+    return None
 
 
 def other_mistake_message(original, endpoint):
@@ -5987,6 +6078,43 @@ def other_mistake_message(original, endpoint):
             + found.group(3) + ": " + found.group(5) + "')",
             code_start + found.start(4),
         )
+
+    #  (or in a call, as in 'f(final x)')
+    for found in re.finditer(r"[(,][ \t\x0c]*(final)[ \t]+[^\W\d]\w*[ \t\x0c]*[),=]", code, re.U):
+        call_open = unclosed_bracket(original, code_start + found.start(1))
+        if (
+            code_start + found.start(1) < endpoint
+            and call_open is not None
+            and original[call_open] == "("
+            and not is_param_list(original, call_open)
+            and re.search(r"[\w)\]$]\Z", original[:call_open], re.U)
+        ):
+            return ("'final' is only for variables where they're assigned to (as in 'final x = 1'), and parameters, not for arguments", code_start + found.start(1))
+
+    # 'type' before a value rather than a type, as in 'type 5'
+    if re.search(r"(?<![\w.])type[ \t]+\Z", before, re.U):
+        found = re.match(r"\d[\w.]*", stripped_after)
+        if found:
+            return ("expected a type after 'type' (to get what type a value has, use 'type(" + found.group(0) + ")')", after_loc)
+
+    # a type parameter with two ':'s, as in 'class A[T: int: str]:'
+    found = re.match(r"(?:[^\W\d]\w*[ \t]+)*?(?:def|class|data|union|type)[ \t]+[^\W\d]\w*[ \t]*\[", code, re.U)
+    if found:
+        param_start = code_start + found.end()
+        params_end = closing_bracket(original, param_start, len(original))
+        for param in split_top_level(original[param_start:params_end], ",") if params_end is not None else ():
+            colons = list(re.finditer(r"(?<!:):(?![:=])", top_level_text(param)))
+            if len(colons) > 1 and param_start + colons[1].start() < endpoint and not re.search(r"(?<![\w.])lambda\b", param):
+                return (
+                    "expected ',' or ']' after the type parameter's bound, not another ':' (for a default, use '=', as in '[T: int = bool]')",
+                    param_start + colons[1].start(),
+                )
+            param_start += len(param) + 1
+
+    # an anonymous namedtuple with types instead of values, as in 'def f() -> (x: int, y: int):'
+    message_and_loc = namedtuple_without_values_message(original, endpoint)
+    if message_and_loc is not None:
+        return message_and_loc
 
     # assignments
     if re.match(r"=(?![=>])", stripped_after):
@@ -6936,7 +7064,11 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
                     line_start + lambda_match.end() + len(rest) - len(stripped_rest),
                     (return_type, "-> " + return_type),
                 )
-            return ("expected '=>' after the statement lambda's parameters", line_start + lambda_match.end())
+            return (
+                "expected '=>' after the statement lambda's parameters"
+                + (" (which all go in the same parentheses, as in 'def (<pattern> or <pattern>) => ...')" if re.match(r"or[ \t]*\(", stripped_rest) else ""),
+                line_start + lambda_match.end(),
+            )
 
     # an implicit partial without an attribute, as in 'x |> .(args)' or 'x |> . |> f'
     if re.search(r"(?:\|[*?]{0,3}>|<[*?]{0,3}\|)[ \t\x0c]*\.\Z", stripped_before) and re.match(r"[(|<)\],]|\Z", stripped_after):
