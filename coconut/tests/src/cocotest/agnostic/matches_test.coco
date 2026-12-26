@@ -167,7 +167,9 @@ def matches_test() -> bool:
     assert is_one(2) and not is_one(1) and starts_twice((2, 5)) and not starts_twice((1, 5))
     assert [f(1) for f in [(. matches ==k) for k in range(3)]] == [False, True, False] == [f((1, 5)) for f in [(. matches (==k, k)) for k in range(3)]]
     assert (want => (. matches Point(==want, _)))(1)(p) and [q for want in [2] for q in pts |> filter$(. matches Point(==want, _))] == [Point(2, 1)]
-    assert ClassLevel.is_one(1) and not ClassLevel.is_one(2) and [f(1) for f in ClassLevel.are_ns] == [False, True, False]
+    # (from __dict__ since Python 2 only lets functions be called through their class on instances of it)
+    class_is_one = ClassLevel.__dict__["is_one"]
+    assert class_is_one(1) and not class_is_one(2) and [f(1) for f in ClassLevel.are_ns] == [False, True, False]
     # (they can be pickled and hashed)
     assert loads(dumps(is_point))(p) and hash(is_point) == hash(is_point) and loads(dumps(isnt_point))(1)
     assert loads(dumps(same_as_twice_n))((1, 5)) and not same_as_twice_n((2, 5)) and twice_n == 1
