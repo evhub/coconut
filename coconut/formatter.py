@@ -1366,10 +1366,12 @@ class Formatter(object):
             return ""
         if b.role == "keyword prefix":
             return PRESERVE
+        if a.kind == OPEN and b.kind == CLOSE:
+            return ""
         if a.kind == OPEN:
-            return ""
+            return " " if a.text == "(|" else ""
         if b.kind == CLOSE:
-            return ""
+            return " " if b.text == "|)" else ""
         if b.kind == SEMI and len(b.text) > 1:
             return PRESERVE
         if b.kind in (COMMA, SEMI):

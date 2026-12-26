@@ -13284,6 +13284,10 @@ def test_formatter() -> bool:
         ("def f(a:( ; ),b:(int ;)) ->(;) = a\n", "def f(a: (;), b: (int;)) -> (;) = a\n"),
         ("y = - x ** 2 + x**-1 + (x+1) ** 2\n", "y = -x**2 + x**-1 + (x + 1) ** 2\n"),
         ("a[1 :2]; b[x+1 :]; c[::2]\n", "a[1:2]; b[x + 1 :]; c[::2]\n"),
+        # (unlike other brackets, those of lazy lists have spaces inside them, unless they're empty)
+        ("x = (|a,b|)+(|c,|)\ny = [(||),(| |)]\n", "x = (| a, b |) + (| c, |)\ny = [(||), (||)]\n"),
+        ("xs = (|-x for x in (|1, (|2|)|)|)|>f\n", "xs = (| -x for x in (| 1, (| 2 |) |) |) |> f\n"),
+        ("def f((|x,*xs|), y=(|)) = (| *xs |)$[0]\n", "def f((| x, *xs |), y=(|)) = (| *xs |)$[0]\n"),
         # (pipelines with two or more pipes get each step on its own line)
         ("xs|>map$(.+1)|>list\n", "(\n    xs\n    |> map$(.+1)\n    |> list\n)\n"),
         ("def f(xs) = xs|>map$(x=>x+1)|>list  # comment\n", "def f(xs) = (\n    xs\n    |> map$(x => x + 1)\n    |> list\n)  # comment\n"),
