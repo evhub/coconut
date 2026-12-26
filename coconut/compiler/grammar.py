@@ -4809,6 +4809,8 @@ class Grammar(object):
         namedexpr_op_regex = lazy_compile_regex(r"[ \t]*:=")
         # (the headers of blocks with their own scope)
         scope_header_regex = lazy_compile_regex(r"(?:(?:async|match|addpattern|case|copyclosure|recursive|yield)[ \t]+)*(?:def|class|data)\b")
+        # (the headers of blocks that Python allows native lazy imports in at the top level)
+        native_lazy_header_regex = lazy_compile_regex(r"(if|elif|else|for|while|with|match|case)\b(?![ \t]+(?:def|class|data|for|with)\b)")
         # (by the time that these are used, a backslash continuation is just a non_syntactic_newline)
         type_checking_false_regex = lazy_compile_regex(
             r"TYPE_CHECKING\s*(?::[^\n;#=]*)?=\s*(?:\w+\s*=\s*)*(?:False|(?:typing|typing_extensions)\s*\.\s*TYPE_CHECKING)[ \t]*(?:$|[\n;#])",

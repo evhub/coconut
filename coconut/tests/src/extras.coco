@@ -7721,11 +7721,33 @@ def f[T](x):
     # native lazy imports are only allowed at the top level
     assert parse("lazy import json", "lenient").strip() == "lazy import json"
     assert parse("lazy from json import dumps", "lenient").strip() == "lazy from json import dumps"
+    #  (which includes blocks other than functions, classes, and try statements)
+    for lazy_src in (
+        "if x:\n    x\n    lazy from json import dumps  # comment",
+        "if x:\n    x\nelse:\n    lazy from json import dumps",
+        "try:\n    x\nfinally:\n    x\nif x:\n    for x in x:\n        x\n    else:\n        lazy from json import dumps",
+        "with x:\n    while x:\n        lazy from json import dumps",
+        "match x:\n    case [x, *_]:\n        lazy from json import dumps",
+        "if x: lazy from json import dumps",
+        "x; lazy from json import dumps",
+        "def f():\n    x\nif x:\n    x; lazy from json import dumps",
+    ):
+        lazy_out = parse("x = 1\n" + lazy_src, "lenient")
+        assert "lazy from json import dumps" in lazy_out and "_coconut_lazy_module" not in lazy_out, lazy_out
+        if sys.version_info >= (3, 15):
+            assert compile(lazy_out, "<lazy>", "exec")
     for lazy_src in (
         "def f():\n    lazy import json",
         "class A:\n    lazy import json",
         "try:\n    lazy import json\nexcept ImportError:\n    pass",
         "def f(): lazy import json",
+        "x = 1\ndef f(): x; lazy import json",
+        "if x:\n    def f():\n        if x:\n            x\n        lazy import json",
+        "try:\n    if x:\n        x\n    if x:\n        lazy import json\nfinally:\n    pass",
+        "try:\n    x\nexcept ImportError:\n    x\nelse:\n    lazy import json",
+        "try: x\nexcept ImportError: x\nelse: lazy import json",
+        "try: x\nfinally: x; lazy import json",
+        "case def f:\n    case():\n        lazy import json",
     ):
         lazy_out = parse(lazy_src, "lenient")
         assert "lazy import" not in lazy_out, lazy_out

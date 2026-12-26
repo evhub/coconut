@@ -13906,10 +13906,28 @@ else:
             import_code=import_code,
         )
 
-    def stmt_at_top_level(self, original, loc):
-        """Determine whether the statement starting at loc is unindented."""
+    def allows_native_lazy_import(self, original, loc):
+        """Determine whether Python 3.15 allows the lazy import at loc: only outside of functions, classes, and try statements."""
         line_start = original.rfind("\n", 0, loc) + 1
-        return not original[line_start:loc].replace(closeindent, "")
+        header = line_start, original[line_start:loc]
+        # (as in 'x = 1; lazy import a', which isn't in the header of a block)
+        before_stmt = strip_line(header[1]).rstrip()
+        if not before_stmt or before_stmt.endswith(";") and ":" not in before_stmt:
+            header = enclosing_header(original, line_start)
+        while header is not None:
+            header_start, header_line = header
+            header_match = self.native_lazy_header_regex.match(strip_line(header_line))
+            if header_match and header_match.group(1) == "else":
+                # (which could be the else of a try)
+                indent_width = indentation_of(header_line)
+                for _, line in previous_lines(original, header_start):
+                    if indentation_of(line) <= indent_width:
+                        header_match = self.native_lazy_header_regex.match(strip_line(line))
+                        break
+            if not header_match:
+                return False
+            header = enclosing_header(original, header_start)
+        return True
 
     def import_handle(self, original, loc, tokens):
         """Universalizes imports."""
@@ -13925,9 +13943,8 @@ else:
         if not lazy:
             lazy = None
         # native lazy imports are only allowed at the top level (not inside
-        #  functions, classes, or try/except blocks), so we only use them for
-        #  unindented statements and otherwise emulate them
-        elif self.target_info >= (3, 15) and self.stmt_at_top_level(original, loc):
+        #  functions, classes, or try/except blocks), so elsewhere we emulate them
+        elif self.target_info >= (3, 15) and self.allows_native_lazy_import(original, loc):
             lazy = "native"
         else:
             lazy = "emulated"
