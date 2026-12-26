@@ -1419,7 +1419,7 @@ Additionally, Coconut also supports an implicit usage of the `=>` operator of th
 
 _Note: If normal lambda syntax is insufficient, Coconut also supports an extended lambda syntax in the form of [statement lambdas](#statement-lambdas). Statement lambdas support full statements rather than just expressions and allow for the use of [pattern-matching function definition](#pattern-matching-functions)._
 
-_Deprecated: `->` can be used as an alternative to `=>`, though `->`-based lambdas are disabled inside type annotations to avoid conflicting with Coconut's [enhanced type annotation syntax](#enhanced-type-annotation). Coconut warns about each one (an error with [`--strict`](#strict-mode)), and [`coconut --format`](#formatting) turns them into `=>` lambdas, except for ones like `(x) -> Foo => x`, which is a lambda that returns the lambda `Foo => x`, though it was most likely meant to have a return type, which only a [statement lambda](#type-annotations) can have (as in `def (x) -> Foo => x`)._
+_Deprecated: `->` can be used as an alternative to `=>`, though `->`-based lambdas are disabled inside type annotations to avoid conflicting with Coconut's [enhanced type annotation syntax](#enhanced-type-annotation). Coconut warns about each one (an error with [`--strict`](#strict-mode)), though after the first three in a file, it only shows how many more there are, and [`coconut --format`](#formatting) turns them into `=>` lambdas, except for ones like `(x) -> Foo => x`, which is a lambda that returns the lambda `Foo => x`, though it was most likely meant to have a return type, which only a [statement lambda](#type-annotations) can have (as in `def (x) -> Foo => x`)._
 
 ##### Rationale
 

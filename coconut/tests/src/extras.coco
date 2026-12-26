@@ -13654,6 +13654,9 @@ def test_lambda_arrows() -> bool:
             parse(fixed, "lenient")
         assert not any("deprecated" in err.bare_message for err in strict_errs), fixed
     setup(line_numbers=False)
+    # (all of them are collected, though only the first few are shown)
+    many_warnings = warnings_of("f = x -> x\n" * 10)
+    assert [warn.line for warn in many_warnings] == list(range(10)), many_warnings
     # in Unicode and in f-strings, which formatting doesn't change what's in
     (unicode_warning,) = warnings_of("f = x \u2192 x")
     assert unicode_warning.suggestion == ("\u2192", "\u21d2")

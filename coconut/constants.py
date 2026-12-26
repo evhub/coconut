@@ -506,6 +506,9 @@ taberrfmt = 2  # spaces to indent exceptions
 min_squiggles_in_err_msg = 1
 default_max_err_msg_lines = 10
 
+# how many warnings about the same thing (if they're ones that get limited) to show for each file
+max_repeated_warnings = 3
+
 # for pattern-matching
 default_matcher_style = "python warn"
 wildcard = "_"

@@ -1322,8 +1322,9 @@ class Command(object):
                 # (raised here so that it doesn't show the error that it was made from too)
                 if syntax_err is not None:
                     raise syntax_err
-                for warning in collected_warnings or ():
-                    logger.warn_err(warning)
+                with logger.limiting_repeated_warnings():
+                    for warning in collected_warnings or ():
+                        logger.warn_err(warning)
                 callback(compiled)
         # (nothing else should get compiled once what was reading our output has gone away)
         elif not self.output_is_closed:

@@ -2199,13 +2199,16 @@ class Compiler(Grammar, CompilerSettings):
         if self.strict:
             self.syntax_warning(*args, extra="remove --strict to dismiss", **kwargs)
 
-    def syntax_warning(self, message, original, loc, errtype=CoconutSyntaxWarning, **kwargs):
+    def syntax_warning(self, message, original, loc, errtype=CoconutSyntaxWarning, more_message=None, **kwargs):
         """Show a CoconutSyntaxWarning (or collect the CoconutStyleError; see style_err). Usage:
             self.syntax_warning(message, original, loc)
+
+        If given a more_message, only the first few warnings with it are shown for each file, and then it
+        (see CoconutWarning.more_message).
         """
         # (see name_handle)
         if self.collected_name_warnings is not None:
-            self.collected_name_warnings.append((message, loc, dict(kwargs, errtype=errtype)))
+            self.collected_name_warnings.append((message, loc, dict(kwargs, errtype=errtype, more_message=more_message)))
             return
         # (the locations in the expressions of f-strings are relative to their starts, and, in what's found before
         #  parsing, to the start of the line)
@@ -2213,6 +2216,8 @@ class Compiler(Grammar, CompilerSettings):
         if key not in self.shown_warnings:
             dont_reuse_failures_over(original, loc)
             warning = self.make_err(errtype, message, original, loc, **kwargs)
+            if more_message is not None:
+                warning.more_message = more_message
             if self.stmt_warnings is None:
                 logger.warn_err(warning)
             else:
@@ -2248,6 +2253,7 @@ class Compiler(Grammar, CompilerSettings):
         """
         raise_err_func = kwargs.pop("raise_err_func", None)
         pure_err = kwargs.pop("pure_err", False)
+        more_message = kwargs.pop("more_message", None)
         internal_assert("extra" not in kwargs, "cannot pass extra=... to strict_err_or_warn")
         if noqa_able:
             if self.has_noqa_comment(original, loc):
@@ -2260,7 +2266,7 @@ class Compiler(Grammar, CompilerSettings):
             )
             return self.style_err(msg, original, loc, raise_err_func=raise_err_func, **kwargs)
         else:
-            self.syntax_warning(msg, original, loc, **kwargs)
+            self.syntax_warning(msg, original, loc, more_message=more_message, **kwargs)
 
     def pure_error(self, msg, original, loc, **kwargs):
         """If in pure mode, warn, or in strict mode get an error for the handler to return (None means carry on).
@@ -4515,7 +4521,7 @@ class Compiler(Grammar, CompilerSettings):
         if use_cache is None:
             use_cache = USE_CACHE
         use_cache = use_cache and codepath is not None
-        with self.parsing(keep_state, codepath), self.collecting_style_errs(style_errs), self.using_file_directives(inputstring, codepath):
+        with self.parsing(keep_state, codepath), self.collecting_style_errs(style_errs), logger.limiting_repeated_warnings(), self.using_file_directives(inputstring, codepath):
             # (rather than code from the interpreter, a notebook, etc., which use the value of the last statement, or, as in
             #  a file with '# %%' cells, of the last one in each cell)
             self.compiling_whole_file = preargs.get("nl_at_eof_check", False) and "# %%" not in inputstring
@@ -23088,6 +23094,7 @@ else:
             # (it doesn't change what's in strings)
             if not isinstance(original, InnerText):
                 message += ", which 'coconut --format' does for you"
+                kwargs["more_message"] = "found {num} more lambda{s} with the deprecated '->'{in_file}, which 'coconut --format' turns into '=>'"
             message += ")"
         return self.strict_err_or_warn(message, original, loc, noqa_able=True, raise_err_func=self.deferred_error, **kwargs)
 

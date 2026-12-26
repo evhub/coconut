@@ -7899,6 +7899,30 @@ from .missing import *
         finally:
             shutil.rmtree(warn_dir)
 
+    def test_repeated_warnings(self):
+        # only the first few of a file's lambdas with the deprecated -> are shown, though with --strict, they're all errors
+        warn_dir = tempfile.mkdtemp()
+        try:
+            for name, num in (("many", 20), ("four", 4), ("three", 3)):
+                with open(os.path.join(warn_dir, name + ".coco"), "w") as warn_file:
+                    warn_file.write("".join("f{} = x -> x\n".format(i) for i in range(num)))
+            for args in ([], ["--jobs", "0"]):
+                stdout, stderr, retcode = call_output(["coconut", warn_dir, "--force", "--no-cache"] + args, color=False)
+                assert retcode == 0, (stdout, stderr)
+                output = "".join(stdout + stderr)
+                assert output.count("'->' for lambdas is deprecated") == 9, output
+                assert output.count("CoconutSyntaxWarning") == 11, output
+                assert "CoconutSyntaxWarning: found 17 more lambdas with the deprecated '->' in 'many.coco', which 'coconut --format' turns into '=>'" in output, output
+                assert "found 1 more lambda with the deprecated '->' in 'four.coco'" in output, output
+            silence_args = ["--silence-warnings", "deprecated"]
+            stdout, stderr, _ = call_output(["coconut", warn_dir, "--force", "--no-cache"] + silence_args, color=False)
+            assert "deprecated" not in "".join(stdout + stderr), (stdout, stderr)
+            stdout, stderr, retcode = call_output(["coconut", os.path.join(warn_dir, "many.coco"), "--force", "--no-cache", "--strict"], color=False)
+            assert retcode, (stdout, stderr)
+            assert "".join(stdout + stderr).count("'->' for lambdas is deprecated") == 20, (stdout, stderr)
+        finally:
+            shutil.rmtree(warn_dir)
+
     def test_closed_output(self):
         # when what's reading our output goes away, as in 'coconut ... | head', we stop without saying anything
         run_dir = tempfile.mkdtemp()
