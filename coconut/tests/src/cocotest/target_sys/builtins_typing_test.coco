@@ -2094,6 +2094,10 @@ def syntax_typing_test() -> bool:
         assert_type(unit |> (.pos.x += 1) |> (.hp -= dmg), Unit)
         assert_type(unit |> (.shield ??= 5) |> (.name = "b") |> (.hp |>= abs), Unit)
         damaged: List[Unit] = [unit] |> map$(.hp -= dmg) |> list
+        # (and what the results are passed to sees their type)
+        assert_type([unit] |> map$(.hp -= dmg) |> list, List[Unit])
+        assert_type([unit] |> map$(.hp -= dmg) |> map$(unit_hp) |> list, List[int])
+        def hps_after(units: List[Unit]) -> List[int] = units |> fmap$(.pos |>= (.x += dmg)) |> fmap$(unit_hp)
         heal = (.hp += 10)
         assert_type(unit |> heal, Unit)
         bad_hp = unit |> (.hp = "a")  # type: ignore[arg-type]

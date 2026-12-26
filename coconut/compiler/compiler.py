@@ -9906,22 +9906,41 @@ if TYPE_CHECKING:
             return runtime
         # (since the value has to be repeated, only put the code from this that applies in each, or else the code would double
         #  in size each time that these are nested)
-        return "((lambda _coconut_obj: _coconut_update(_coconut_obj, {update}, _coconut_check={check})) if TYPE_CHECKING else {runtime})".format(
+        # (MyPy gives a conditional expression a type that fits both of its values, even when it knows its condition, and there's
+        #  none that fits both of these but a function that returns an object, so it gets an 'or', which it knows gives the lambda)
+        return (
+            "(not TYPE_CHECKING and {runtime} or (lambda _coconut_obj: _coconut_update(_coconut_obj, {update}, _coconut_check={check})))"
+            if self.use_mypy_types else
+            "((lambda _coconut_obj: _coconut_update(_coconut_obj, {update}, _coconut_check={check})) if TYPE_CHECKING else {runtime})"
+        ).format(
             update=self.choose_obj_lambdas(update_section_item(tokens), for_type_checkers=True),
             check=check,
             runtime=self.choose_obj_lambdas(runtime, for_type_checkers=False),
         )
 
+    # what starts what choose_obj_lambdas chooses between
+    obj_lambda_start_regex = lazy_compile_regex(r"\(\(lambda _coconut_obj: |\(not TYPE_CHECKING and (?P<updater>_coconut_updater\()")
+
     def choose_obj_lambdas(self, code, for_type_checkers):
         """Replace each '((lambda _coconut_obj: ...) if TYPE_CHECKING else ...)' in the given compiled code (see implicit_partial_handle
-        and update_section_arg_handle) with either just what type checkers see or just what runs."""
+        and update_section_arg_handle), and what update_section_arg_handle uses for MyPy instead, with either just what type
+        checkers see or just what runs."""
         out = []
         while True:
-            before, start, rest = code.partition("((lambda _coconut_obj: ")
-            out.append(before)
-            if not start:
-                return "".join(out)
-            code = start + rest
+            start_match = self.obj_lambda_start_regex.search(code)
+            if start_match is None:
+                return "".join(out + [code])
+            out.append(code[:start_match.start()])
+            code = code[start_match.start():]
+            if start_match.group("updater"):
+                # (not TYPE_CHECKING and _coconut_updater(...) or (lambda _coconut_obj: ...))
+                _, end = split_at_top_level(code, "", start=1, stop_at=")")
+                _, updater_end = split_at_top_level(code, "", start=len(start_match.group(0)), stop_at=")")
+                if for_type_checkers:
+                    code = code[updater_end + len(") or "):end] + code[end + 1:]
+                else:
+                    code = code[start_match.start("updater") - start_match.start():updater_end + 1] + code[end + 1:]
+                continue
             # (strings are placeholders, so the parentheses can just be counted)
             _, lambda_end = split_at_top_level(code, "", start=2, stop_at=")")
             _, end = split_at_top_level(code, "", start=1, stop_at=")")
