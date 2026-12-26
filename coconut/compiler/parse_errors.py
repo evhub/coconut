@@ -5306,11 +5306,13 @@ def other_mistake_message(original, endpoint):
     found = re.match(r"import[ \t]*(\.+)[ \t]*([^\W\d]\w*)?", code, re.U)
     if found and (endpoint <= code_start + found.end()):
         return ("relative imports need 'from' (as in 'from " + found.group(1) + " import " + (found.group(2) or "x") + "')", code_start + found.start(1))
-    if re.match(r"import\b", code) and re.match(r"import[ \t]+operator[ \t]*\Z", code_before) and stripped_after[:1] in op_chars:
+    # (an operator that's already been declared has been replaced with its name)
+    declared_op = custom_op_var + r"(?:_U[0-9a-f]+)+"
+    if re.match(r"(?:lazy[ \t]+)?import[ \t]+operator[ \t]*\Z", code_before) and (stripped_after[:1] in op_chars or re.match("`" + declared_op + "`", stripped_after)):
         return ("custom operators are imported from a module (as in 'from <module> import operator " + strip_comment(code[len(code_before):]).strip() + "')", after_loc)
-    found = re.match(r"from\b[^\n]*[^\w.]import[ \t]+operator[ \t]*(\([ \t]*([^\s\w()]+)[ \t]*\))", code)
-    if found:
-        return ("a custom operator is imported without parentheses (as in 'import operator " + found.group(2) + "')", code_start + found.start(1), found.groups())
+    found = re.match(r"\([ \t]*([^\s\w()\[\]{},]+|" + declared_op + r")[ \t]*\)", stripped_after)
+    if found and re.match(r"(?:lazy[ \t]+)?from\b[^\n]*[^\w.]import\b[^\n]*(?<![\w.])operator[ \t]*\Z", code_before):
+        return ("a custom operator is imported without parentheses (as in 'import operator " + found.group(1) + "')", after_loc, found.group(0, 1))
     if stripped_after.startswith(".") and re.match(r"(?:lazy[ \t]+)?(?:import|from)\b", code):
         if re.search(r"(?<![\w.])as[ \t]+[^\W\d]\w*\Z", code_before, re.U):
             return ("expected just a name after 'as' (without any '.')", after_loc)
@@ -7103,7 +7105,8 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
                         line_code_start + import_match.end(),
                         ("qualified " + next_word.group(0), next_word.group(0)),
                     )
-                if "as" not in (word.group(0), next_word.group(0)):
+                # (what comes after 'operator' could be an operator that's already been declared)
+                if "as" not in (word.group(0), next_word.group(0)) and not next_word.group(0).startswith(custom_op_var):
                     return ("expected ',' between imported names", line_code_start + import_match.end() + names.start() + word.end())
     if c_for_re.match(line_code):
         return ("use 'for i in range(start, stop):' instead of a C-style 'for (...; ...; ...)' loop", False)
