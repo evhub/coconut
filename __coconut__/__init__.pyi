@@ -1848,6 +1848,14 @@ class _coconut_fmap_func(_t.Protocol):
     @_t.overload
     def __call__(self, func: _t.Callable[[_t.Any], _t.Any], obj: _t.List[_t.Any], /) -> _t.List[_t.Any]: ...
 
+class _coconut_ident_func(_t.Protocol):
+    """ident, or any other function that calls side_effect on its argument and then returns it."""
+    def __call__(self, x: _T, *, side_effect: _t.Optional[_t.Callable[[_t.Any], _t.Any]] = None) -> _T: ...
+
+class _coconut_ident_partial(_coconut.functools.partial[_t.Any]):
+    """ident$(side_effect=...)"""
+    def __call__(self, x: _T, /) -> _T: ...  # type: ignore[override]
+
 # (type checkers take what the first overload of an overloaded function returns as _T, which for fmap would always be a
 #  multiset; MyPy only sees the second of these overloads, since given a partial[Any], it says that fmap returns the same
 #  type as the object that it's given)
@@ -1856,6 +1864,9 @@ if not MYPY:
     def _coconut_lambda_partial(func: _coconut_fmap_func, /, *args: _t.Any, **kwargs: _t.Any) -> _coconut.functools.partial[_t.Any]: ...
 @_t.overload
 def _coconut_lambda_partial(func: _coconut_fmap_func, /, *args: _t.Any, **kwargs: _t.Any) -> _t.Any: ...
+# (without this, Pyright would leave ident's own type parameter in the types that it infers, as in and_then(x => x |> f |> fmap$(ident$(side_effect=(y => ...)))))
+@_t.overload
+def _coconut_lambda_partial(func: _coconut_ident_func, /, *, side_effect: _t.Callable[[_t.Any], _t.Any]) -> _coconut_ident_partial: ...
 @_t.overload
 def _coconut_lambda_partial(func: _t.Callable[..., _T], /, *args: _t.Any, **kwargs: _t.Any) -> _coconut.functools.partial[_T]:
     """The functools.partial used for a partial with a lambda in its arguments (e.g. map$(x => x + 1)), whose arguments

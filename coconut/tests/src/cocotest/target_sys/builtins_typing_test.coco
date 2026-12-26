@@ -101,6 +101,8 @@ def small_num(x: int) -> Expected[int, TooBigError] = Expected(x) if x < TooBigE
 def small_line_num(line: str) -> Expected[int, AtLineError | TooBigError] = line_num(line).and_then(small_num)
 def next_line_num(line: str) -> Expected[int, AtLineError] =
     line_num(line).and_then(x => Expected(x + 1) if x > 0 else Expected(error=AtLineError(x)))
+def logged_line_num(line: str, log: list) -> Expected[int, AtLineError] =
+    line_num(line).and_then(n => line_num(str(n)) |> fmap$(ident$(side_effect=(x => log.append(x)))))
 def error_line(exp: Expected[int, AtLineError]) -> int = match exp:
     case Expected(num) = num
     case Expected(error=err) =
@@ -2062,6 +2064,8 @@ def syntax_typing_test() -> bool:
         assert_type(ident("a", side_effect=.upper()), str)
         debugged: List[int] = [1, 2] |> ident$(side_effect=print) |> map$(.+1) |> list
     assert dbg(1) == 1 and ident("a", side_effect=.upper()) == "a"
+    dbg_log: list = []
+    assert logged_line_num("5", dbg_log).unwrap() == 5 == dbg_log[0]
 
     # implicit itemgetter partials get the types of indexing with their index (for tuples, the types of their items, if
     #  the index is 0, 1, 2, 3, or -1, and otherwise Any)
