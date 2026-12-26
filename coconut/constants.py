@@ -952,6 +952,13 @@ frame_inspecting_funcs = (
     "traceback.print_stack",
 )
 
+# what has to be imported to call any of those, or warnings.warn (see Compiler.looks_at_callers)
+frame_inspecting_imports = frozenset(
+    imported
+    for func in frame_inspecting_funcs + ("warnings.warn",)
+    for imported in (func, func.split(".", 1)[0])
+)
+
 # regexes for the header functions that shouldn't be TCOd
 untcoable_header_funcs = (
     # x matches <pattern> just calls a match function, which doesn't need tco

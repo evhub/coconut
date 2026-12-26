@@ -40,7 +40,7 @@ from types import CodeType
 from functools import reduce
 from operator import itemgetter
 from collections import defaultdict, OrderedDict
-from bisect import bisect_left
+from bisect import bisect_left, bisect_right
 from contextlib import contextmanager
 from pprint import pformat, pprint
 from weakref import ref as wkref
@@ -73,6 +73,8 @@ from coconut._pyparsing import (
     ParserElement,
     ParseExpression,
     MatchFirst,
+    NotAny,
+    Or,
     And,
     StringStart,
     _trim_arity,
@@ -2362,6 +2364,65 @@ def disable_inside(item, *elems, **kwargs):
         yield Wrap(elem, manage_elem, include_in_packrat_context=False)
 
 
+def lines_with_depths(text):
+    """Yield (where it starts, where it ends, its indentation depth, its code without its indentation) for each line of the given
+    preprocessed code, using the indentation markers, which don't appear inside of brackets, for its depth."""
+    depth = 0
+    line_start = 0
+    while line_start <= len(text):
+        line_end = text.find("\n", line_start)
+        if line_end == -1:
+            line_end = len(text)
+        line = text[line_start:line_end]
+        content = line.lstrip(" \t" + openindent + closeindent)
+        indent = line[:len(line) - len(content)]
+        yield line_start, line_end, depth + indent.count(openindent) - indent.count(closeindent), content
+        depth += line.count(openindent) - line.count(closeindent)
+        line_start = line_end + 1
+
+
+class IndentedLines(object):
+    """The lines of some preprocessed code and which blocks they're in, which are worked out for all of them at once, since going
+    through the lines around each place that something about them is needed for would take time quadratic in how many there are."""
+    __slots__ = ("starts", "last_end", "depths", "contents", "headers", "ends")
+    by_text = {}
+
+    def __init__(self, text):
+        self.starts = []
+        self.last_end = len(text)
+        self.depths = []
+        self.contents = []  # the code of each line, without its indentation
+        # for each line, the last statement before it that's indented less, which is the header of the block that it's in (or None)
+        self.headers = []
+        # for each statement, the next one that isn't indented more, before which any block that it's the header of ends (or None)
+        self.ends = []
+        open_stmts = []  # the statements that don't have an end yet, each of which is indented more than the one before it
+        for ln, (start, _, depth, content) in enumerate(lines_with_depths(text)):
+            self.starts.append(start)
+            self.depths.append(depth)
+            self.contents.append(content)
+            self.ends.append(None)
+            if content and not content.startswith("#"):
+                while open_stmts and self.depths[open_stmts[-1]] >= depth:
+                    self.ends[open_stmts.pop()] = ln
+                self.headers.append(open_stmts[-1] if open_stmts else None)
+                open_stmts.append(ln)
+            else:
+                self.headers.append(next((stmt_ln for stmt_ln in reversed(open_stmts) if self.depths[stmt_ln] < depth), None))
+
+    @classmethod
+    def of(cls, text):
+        """Get the IndentedLines for the given text."""
+        self = cls.by_text.get(text)
+        if self is None:
+            self = cls.by_text[text] = cls(text)
+        return self
+
+    def line_at(self, loc):
+        """Get the index of the line that the given location is in (or None if there isn't one)."""
+        return bisect_right(self.starts, loc) - 1 if 0 <= loc <= self.last_end else None
+
+
 class BracketRegions(object):
     """The regions that brackets split some preprocessed code (in which every bracket is a real one, since strings and
     comments are placeholders) into, which are only worked out as far as they're needed.
@@ -2620,13 +2681,60 @@ def skip_to_in_line(item):
 skip_whitespace = SkipTo(CharsNotIn(default_whitespace_chars)).suppress()
 
 
+def reuses_successes():
+    """Whether what's parsed successfully is reused when the same thing is parsed again in the same place. If it is, what's looked
+    ahead at should be parsed with its actions, since that's how it's parsed when it's then actually needed, which makes it another
+    parse than one without them (and an action that isn't greedy doesn't do anything until it's known to be needed)."""
+    return USE_COMPUTATION_GRAPH and ParserElement._packratEnabled and not ParserElement._incrementalEnabled
+
+
+class ReusableNotAny(NotAny):
+    """NotAny, but for when what's tried is, if it's there, parsed right after this in the same place, so that it only has to
+    be parsed once."""
+
+    def parseImpl(self, instring, loc, doActions=True):
+        """Check that what this is given isn't at loc."""
+        if not doActions or not reuses_successes():
+            return super(ReusableNotAny, self).parseImpl(instring, loc, doActions)
+        try:
+            self.expr._parse(instring, loc, doActions)
+        except (ParseException, IndexError):
+            return loc, []
+        raise ParseException(instring, loc, self.errmsg, self)
+
+
+class Longest(Or):
+    """Or, but without parsing whichever of the alternatives turns out to be the longest again."""
+
+    def parseImpl(self, instring, loc, doActions=True):
+        """Find the longest of the alternatives (or the first of those that are)."""
+        if not doActions or not reuses_successes():
+            return super(Longest, self).parseImpl(instring, loc, doActions)
+        best = None
+        furthest_err = None
+        for elem in self.exprs:
+            try:
+                parsed = elem._parse(instring, loc, doActions)
+            except ParseException as err:
+                err.__traceback__ = None  # (which, as in pyparsing's Or, would keep everything that this parsed alive)
+                if furthest_err is None or err.loc > furthest_err.loc:
+                    furthest_err = err
+            except IndexError:
+                if furthest_err is None or len(instring) > furthest_err.loc:
+                    furthest_err = ParseException(instring, len(instring), elem.errmsg, self)
+            else:
+                if best is None or parsed[0] > best[0]:
+                    best = parsed
+        if best is not None:
+            return best
+        furthest_err.msg = self.errmsg
+        raise furthest_err
+
+
 def longest(*args):
     """Match the longest of the given grammar elements."""
     internal_assert(len(args) >= 2, "longest expects at least two args")
-    matcher = args[0] + skip_whitespace
-    for elem in args[1:]:
-        matcher ^= elem + skip_whitespace
-    return matcher
+    return Longest([elem + skip_whitespace for elem in args])
 
 
 @memoize(64)
