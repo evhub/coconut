@@ -602,6 +602,11 @@ def copy_dict(obj: Dict[str, int]) -> Dict[str, int]:
         return rest
     return {}
 
+# (and one for a key that's in a variable never gives None, which is only what get returns for a key that isn't there)
+def item_or_empty(key: str, items: Dict[str, List[int]]) -> List[int] = match items:
+    case {==key: found, **_} = found
+    case _ = []
+
 # (including what as patterns bind inside of other patterns, and the items of starred fields)
 def beside_circ(pair: (Fig; Fig)) -> (int; Fig)? = match pair:
     case (Circ(_) as circ, fig) | (fig, Circ(_) as circ) = (circ.r, fig)
@@ -1583,6 +1588,7 @@ def match_narrowing_test() -> bool:
     assert [beside_circ(pair) for pair in ((Circ(1), Dot()), (Dot(), Circ(2)), (Circ(3), Circ(4)), (Dot(), Dot()))] == [(1, Dot()), (2, Dot()), (3, Circ(4)), None]
     assert [first_cells(row) for row in (ShownRow("wide", 1, 2, 3), ShownRow("a", 1), ShownRow("b"))] == [("WIDE", 3, (3,)), ("A", 2, []), ("", 0, [])]
     assert copy_dict({"a": 1}) == {"a": 1}
+    assert item_or_empty("a", {"a": [1]}) == [1] and item_or_empty("b", {"a": [1]}) == []
     assert [beside_zero(x) for x in (((0, "a"), 1), {"k": ("b", 0)}, ZeroAnd((0, "c")), [{"s": "d"}, 2], 0)] == ["A", "B", "C", ("D", [2]), None]
     assert [keyword_and_rest(toks) for toks in (("let", "x"), ("x", "y", "."), ("x",), ())] == [("let", 1), ("end", 1), ("", 0), ("", 0)]
     assert after_first_pair([(1, "a"), (2, "b")]) == [(2, "b")] and before_last_pair([(1, "a"), (2, "b")]) == [(1, "a")]

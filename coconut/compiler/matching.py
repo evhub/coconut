@@ -2080,9 +2080,9 @@ if not TYPE_CHECKING and {assign_to} is _coconut_sentinel:
                 matched_keys.append(k)
                 key_var = self.get_temp_var()
                 self.item_locations[key_var] = loc
-                self.add_def(key_var + " = " + item + ".get(" + k + ", _coconut_sentinel)")
+                self.add_def(key_var + " = " + item + ".get(" + k + ", _coconut.missing_item)")
                 with self.down_a_level():
-                    self.add_check(key_var + " is not _coconut_sentinel")
+                    self.add_check(key_var + " is not _coconut.missing_item")
                     self.match(v, key_var)
             rest_position = max(rest_position, position + 1)
 
