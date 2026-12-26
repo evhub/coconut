@@ -842,11 +842,12 @@ def split_bitor_operands(snip):
             operands.append(snip[start:i])
             start = i + 1
     operands.append(snip[start:])
-    # (including those of parenthesized unions in it, as in 'A | (B | C)')
+    # (including those of parenthesized unions in it, as in 'A | (B | C)', but not if it's all one operand, as in 'f(x)' or
+    #  '(f)(x)', since that has no parentheses left to remove)
     all_operands = []
     for operand in operands:
         operand = arg_padding_end_regex.sub("", arg_padding_start_regex.sub("", operand, count=1))
-        inner_operands = split_bitor_operands(operand) if operand.startswith("(") else [operand]
+        inner_operands = split_bitor_operands(operand) if len(operands) > 1 and operand.startswith("(") else [operand]
         if len(inner_operands) > 1:
             all_operands.extend(inner_operands)
         else:

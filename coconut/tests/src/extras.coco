@@ -9420,6 +9420,9 @@ def f[T](x):
     ], isinstance_warnings
     assert isinstance_warnings[0].suggestion == ("A | B", "(A, B)"), isinstance_warnings[0].suggestion
     assert "\n  x = isinstance(1, A | B)\n                    ^~~~~/" in str(isinstance_warnings[0]), str(isinstance_warnings[0])
+    #  (including where some of the types are in parentheses, but not all of them)
+    isinstance_warnings = type_union_call_warnings("class A\nclass B\ndef f(x) = A\nx = isinstance(1, (f)(1) | (A | (B)))")
+    assert len(isinstance_warnings) == 1 and isinstance_warnings[0].suggestion == ("(f)(1) | (A | (B))", "((f)(1), A, (B))"), isinstance_warnings
     cast_warnings = type_union_call_warnings("import typing as T\nclass A\nclass B\nx = T.cast(A | B | None, 1)", target="3.9")
     assert [warn.bare_message for warn in cast_warnings] == [
         "'A | B | None' as a type outside of type annotations and type aliases needs Python 3.10+, so this call of 'cast' raises a TypeError on the older Pythons that the current target supports; use a type expression instead ('cast(type A | B | None, ...)'), or compile with '--target 3.10' (add '# NOQA' to suppress)",
