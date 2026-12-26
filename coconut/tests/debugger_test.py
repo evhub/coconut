@@ -249,6 +249,36 @@ class Page:
     def fill(self) = self
 '''
 
+generators_code = '''def numbers():
+    yield 1
+    yield 2
+
+def delegating():
+    yield from numbers()
+
+def outer():
+    xs = sum(delegating())
+    ys = list(delegating())
+    yield xs, ys
+    yield 3
+
+print(list(outer()))
+'''
+
+coroutines_code = '''import asyncio
+
+async def increment(n):
+    await asyncio.sleep(0)
+    return n + 1
+
+async def main():
+    x = await increment(1)
+    y = await increment(x)
+    return x * y
+
+print(asyncio.run(main()))
+'''
+
 except_guard_code = '''def handle(err):
     try:
         raise err
@@ -325,6 +355,8 @@ all_code = {
     "patterns.coco": patterns_code,
     "multi_line_params.coco": multi_line_params_code,
     "except_guards.coco": except_guard_code,
+    "generators.coco": generators_code,
+    "coroutines.coco": coroutines_code,
     "tail_calls.coco": tail_calls_code,
     "replaces_import.coco": replaces_import_code,
 }
@@ -629,6 +661,38 @@ def test_stepping_through_except_guards(code_dir):
         ("next", "except_guards.coco(8)handle()\n-> except (ValueError, TypeError) as err if ("),
     ] * (has_expr_line_numbers and sys.version_info >= (3, 12)) + [
         ("next", "except_guards.coco(11)handle()\n-> return \"small\""),
+        ("quit", ""),
+    ])
+
+
+def test_stepping_over_generators(code_dir):
+    # (when there's a breakpoint in the file, pdb stops in delegating here, since numbers finishing gives it a StopIteration)
+    debug(["generators.coco"], code_dir, [
+        ("break 9", "generators.coco:9"),
+        ("continue", "generators.coco(9)outer()\n-> xs = sum(delegating())"),
+        ("next", "generators.coco(10)outer()\n-> ys = list(delegating())"),
+        ("next", "generators.coco(11)outer()\n-> yield xs, ys"),
+        ("next", "generators.coco(12)outer()\n-> yield 3"),
+        ("quit", ""),
+    ])
+
+
+@pytest.mark.skipif(not CPYTHON or sys.version_info < (3, 7), reason="needs CPython 3.7+")
+def test_stepping_over_coroutines(code_dir):
+    output = debug(["coroutines.coco"], code_dir, [
+        ("break 8", "coroutines.coco:8"),
+        ("continue", "coroutines.coco(8)main()\n-> x = await increment(1)"),
+        # (pdb stops in increment here, once it's done waiting for asyncio.sleep)
+        ("next", "coroutines.coco(9)main()\n-> y = await increment(x)"),
+        ("next", "coroutines.coco(10)main()\n-> return x * y"),
+        ("quit", ""),
+    ])
+    assert "StopIteration" not in output, output
+    # once what's being stepped through finishes, it still goes to what was waiting for it
+    debug(["coroutines.coco"], code_dir, [
+        ("break 5", "coroutines.coco:5"),
+        ("continue", "coroutines.coco(5)increment()\n-> return n + 1"),
+        ("next", "coroutines.coco(8)main()\n-> x = await increment(1)"),
         ("quit", ""),
     ])
 
