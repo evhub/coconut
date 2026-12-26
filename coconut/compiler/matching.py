@@ -244,6 +244,17 @@ def get_all_match_names(match):
     return [name for name in names if name != wildcard]
 
 
+def consts_in(item):
+    """Get the groups of each constant, which can be several for a tuple of them, that the given key (with its value) of a
+    dictionary pattern or item of a set pattern is made of."""
+    return [item] if isinstance(item[0], str) else [const for sub_item in item[0] for const in consts_in(sub_item)]
+
+
+def const_code(const):
+    """Get the code for the given constant, or tuple of them, that's a key of a dictionary pattern or an item of a set pattern."""
+    return const if isinstance(const, str) else tuple_str_of([const_code(item[0]) for item in const])
+
+
 def narrowing_lines(cond):
     """Get lines of code that show type checkers that cond is true (or none if it's None). The try is for Pyright, which
     otherwise thinks that any except clause that they're in could run with cond being false, where even an Any would then be
@@ -1601,7 +1612,7 @@ if not TYPE_CHECKING and {assign_to} is _coconut_sentinel:
         elif flag == "isinstance_is":
             return tokens[1:], []
         elif flag in ("dict", "set"):
-            items = tokens[0] if flag == "dict" else tokens[1]
+            items = [const for item in (tokens[0] if flag == "dict" else tokens[1]) for const in consts_in(item)]
             return (
                 [item[0] for item in items if "dotted_const" not in item],
                 [item[0] for item in items if "dotted_const" in item],
@@ -2017,7 +2028,7 @@ if not TYPE_CHECKING and {assign_to} is _coconut_sentinel:
 
         seen_keys = {}
         for pair in matches:
-            k = self.comp.reformat(pair[0], ignore_errors=True, for_display=True)
+            k = self.comp.reformat(const_code(pair[0]), ignore_errors=True, for_display=True)
             key = self.get_key_id(pair[0])
             if key in seen_keys:
                 equal_msg = "" if seen_keys[key] == k else " (it's equal to '" + seen_keys[key] + "')"
@@ -2027,6 +2038,8 @@ if not TYPE_CHECKING and {assign_to} is _coconut_sentinel:
 
     def get_key_id(self, key):
         """Get something that's equal for any two keys of dictionary patterns that are the same."""
+        if not isinstance(key, str):
+            return tuple(self.get_key_id(item[0]) for item in key)
         # (literals are duplicates if they're equal, as in Python, except that, on Python 2, so are 'a' and b'a')
         if self.is_literal_const(key):
             value = self.literal_value(key)
@@ -2049,10 +2062,11 @@ if not TYPE_CHECKING and {assign_to} is _coconut_sentinel:
                     matcher.match_dict_pairs(left[0], rest, matched_keys, item)
                 self.match_in_child_group([self.make_match("dict", left if rest is not None else left[:1])], do_match)
                 return
-            k = self.get_code_to_run(k, is_outer=bool(outer_code))
+            k_is_literal = self.is_literal_item(pair)
+            k = self.get_item_to_run(pair)
             loc = self.locate(item).get_part("key", self.get_key_id(pair[0]))
             with self.down_to(position):
-                if rest is not None and not self.is_literal_const(k):
+                if rest is not None and not k_is_literal:
                     # (the key can use a name that gets assigned before rest is matched)
                     k_var = self.get_temp_var()
                     self.add_def(k_var + " = " + k)
@@ -2762,13 +2776,27 @@ if not TYPE_CHECKING and {assign_to} is _coconut_sentinel:
         # (Python 2 can't evaluate numbers with underscores in them)
         return self.comp.literal_eval(const.replace("_", "") if python_number_pattern_regex.match(const) else const)
 
-    def might_be_equal(self, consts):
-        """Whether any of the given match constants might be equal to each other, which only different literals can't be."""
-        if len(consts) <= 1:
+    def is_literal_item(self, item):
+        """Whether the given key (with its value) of a dictionary pattern or item of a set pattern is just a literal."""
+        return all(self.is_literal_const(const[0]) for const in consts_in(item))
+
+    def get_item_to_run(self, item):
+        """Get what to run (see get_code_to_run) for the given key (with its value) of a dictionary pattern or item of a set pattern."""
+        if isinstance(item[0], str):
+            return self.get_code_to_run(item[0], is_outer="dotted_const" in item)
+        return tuple_str_of([self.get_item_to_run(sub_item) for sub_item in item[0]])
+
+    def literal_item_value(self, item):
+        """Get the value of the given item of a set pattern, which has to be a literal."""
+        return self.literal_value(item[0]) if isinstance(item[0], str) else tuple(self.literal_item_value(sub_item) for sub_item in item[0])
+
+    def might_be_equal(self, items):
+        """Whether any of the given items of a set pattern might be equal to each other, which only different literals can't be."""
+        if len(items) <= 1:
             return False
-        if not all(self.is_literal_const(const) for const in consts):
+        if not all(self.is_literal_item(item) for item in items):
             return True
-        return len(set(self.literal_value(const) for const in consts)) < len(consts)
+        return len(set(self.literal_item_value(item) for item in items)) < len(items)
 
     def match_set(self, tokens, item):
         """Matches a set."""
@@ -2819,11 +2847,12 @@ if not TYPE_CHECKING and {assign_to} is _coconut_sentinel:
             raise CoconutInternalException("invalid set match letter", letter)
 
         # match set contents
-        match = [self.get_code_to_run(item_toks[0], is_outer="dotted_const" in item_toks) for item_toks in match]
+        items = match
+        match = [self.get_item_to_run(item_toks) for item_toks in items]
         if letter == "m":
             self.add_check("_coconut_multiset(" + tuple_str_of(match) + ") " + ("== " if strict_len else "<= ") + item)
         else:
-            if strict_len and self.might_be_equal(match):
+            if strict_len and self.might_be_equal(items):
                 # (so how many of them there are might not be the length to check for)
                 self.add_check(item + " == _coconut.set(" + tuple_str_of(match) + ")")
             else:
@@ -3775,7 +3804,7 @@ except _coconut.Exception as _coconut_view_func_exc:
             items = []
             for pair in matches:
                 k, v = pair
-                key = self.python_literal_pattern(k, () if "dotted_const" in pair else bound + list(suppress))
+                key = None if not isinstance(k, str) else self.python_literal_pattern(k, () if "dotted_const" in pair else bound + list(suppress))
                 if key is not None:
                     items.append(key + ": " + self.python_pattern(v, bound, class_vars, suppress)[0])
             if rest is not None and rest != "{}" and self.can_bind(rest, bound, suppress):

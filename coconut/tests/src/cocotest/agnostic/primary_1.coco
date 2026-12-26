@@ -1234,6 +1234,59 @@ def primary_test_1_part_4() -> bool:
         pass
     else:
         assert False
+    # match with tests
+    with_log: list = []
+    class LogsWith[T]:
+        def __init__(self, value: T):
+            self.value = value
+        def __enter__(self) -> T:
+            with_log.append(("enter", self.value))
+            return self.value
+        def __exit__(self, exc_type, *_) -> None:
+            with_log.append(("exit", self.value, exc_type))
+    class WithTargets:
+        attr = 1
+        other = 2
+    with LogsWith(TestPair(1, 2)) as TestPair(fst, snd):
+        assert (fst, snd) == (1, 2)
+    match with LogsWith(TestPair(3, 4)) as TestPair(fst, snd):
+        assert (fst, snd) == (3, 4)
+    # (each pattern is matched before what comes after it is evaluated)
+    del with_log[:]
+    with LogsWith(TestPair(5, [6, 7])) as TestPair(fst, [snd] + rest), LogsWith(fst + 1) as after_fst, LogsWith((after_fst, snd)) as (==after_fst, ==snd), LogsWith(rest):
+        with_log.append((fst, snd, rest, after_fst))
+    assert [entry[0] for entry in with_log] == ["enter"] * 4 + [5] + ["exit"] * 4
+    assert with_log[4] == (5, 6, [7], 6)
+    match with (
+        LogsWith([1, 2]) as [fst, *rest],
+        LogsWith(fst) as snd,  # (a comment)
+        LogsWith({"a": rest, "b": snd}) as
+            {"a": [2], "b": ==fst},
+    ):
+        assert (fst, snd, rest) == (1, 1, [2])
+    # (ordinary targets mean what they do in Python, unless there's a match)
+    with LogsWith((1, [2, 3])) as (WithTargets.attr, [fst, snd]), LogsWith(5) as WithTargets.other, LogsWith(6) as int(rest6):
+        assert (WithTargets.attr, WithTargets.other, fst, snd, rest6) == (1, 5, 2, 3, 6)
+    match with LogsWith(5) as WithTargets.other:  # NOQA
+        assert WithTargets.other == 5
+    def match_attr(value) -> int:
+        match with LogsWith(value) as WithTargets.other:  # NOQA
+            return 1
+    assert match_attr(5) == 1
+    assert_raises(=> match_attr(6), MatchError)
+    assert WithTargets.other == 5
+    # (a pattern that doesn't match is an error inside of the with)
+    del with_log[:]
+    def with_no_match(value) -> int:
+        with LogsWith(1), LogsWith(value) as str() | TestPair(int(x), _), LogsWith(2):
+            return 1
+    assert_raises(=> with_no_match(5), MatchError, err_has="with LogsWith(value) as str() | TestPair(int(x), _)")
+    assert with_log == [("enter", 1), ("enter", 5), ("exit", 5, MatchError), ("exit", 1, MatchError)]
+    assert with_no_match("a") == with_no_match(TestPair(1, 2)) == 1
+    assert fst == 2
+    where_sum = fst + snd where:
+        with LogsWith(TestPair(5, 6)) as TestPair(fst, snd): pass
+    assert where_sum == 11 and fst == 2
     # mixing pattern-matching and normal clauses (#887)
     assert [fst + snd for TestPair(fst, snd) in test_pairs if fst > 1] == [7]
     assert [fst + i for TestPair(fst, snd) in test_pairs for i in range(snd - fst + 1)] == [1, 2, 3, 4]

@@ -1,5 +1,7 @@
 """Tests for x matches <pattern> boolean pattern tests."""
 
+from pickle import dumps, loads
+
 from .util import assert_raises
 
 
@@ -22,8 +24,16 @@ def plus_one(x: int | str) -> int:
     return 0
 
 
+is_point = (. matches Point(_, _))
+isnt_point = (. not matches Point(_, _))
+twice_n = 1
+same_as_twice_n = (. matches (==twice_n, twice_n))
+
+
 class ClassLevel:
     is_int = 1 matches int()
+    is_one = (. matches 1)
+    are_ns = [(. matches ==n) for n in range(3)]
     strs = [v for v in [1, "a", 2, "b"] if v matches str()]
     def is_point(self, v) = v matches Point(_, _)
 
@@ -139,6 +149,37 @@ def matches_test() -> bool:
     match def starts_with_one(xs if xs matches [1, *_]) = True
     addpattern def starts_with_one(_) = False
     assert starts_with_one([1, 2]) and not starts_with_one([2, 1])
+
+    # operator sections make functions that test a pattern
+    points = [Point(0, 1), Square(1), Point(1, 1), None]
+    assert points |> filter$(. matches Point(_, _)) |> list == [Point(0, 1), Point(1, 1)] == list(filter((. matches Point(_, _)), points))
+    assert points |> filter$(. not matches Point(_, _)) |> list == [Square(1), None] == points |> filter$(.not matches Point(_, _)) |> list
+    assert (. matches 1)(1) is True and (. matches 1)(2) is False and (. not matches 1)(1) is False and (. not matches 1)(2) is True
+    assert 1 |> (. matches int()) and ((.x) ..> (. matches 1 | 2))(p) and not (. matches (int() and 2))(1)
+    assert (. matches {"a": 1})({"a": 1}) and (. matches "a" + _)("ab") and (. matches [1])([1]) and (. matches -1)(-1) and (. matches (1))(1)
+    assert (. matches [x, ==x])([2, 2]) and (. matches (.+1) -> 4)(3) and (. matches `. > 2`)(3) and not (. matches int() `. > 2`)(2)
+    # (names that the pattern binds stay in it, and what it uses is looked up when it's called, but in comprehensions when it's made)
+    one = 1
+    is_one = (. matches ==one)
+    starts_twice = (. matches (==one, one))
+    assert is_one(1) and starts_twice((1, 5)) and one == 1
+    one = 2
+    assert is_one(2) and not is_one(1) and starts_twice((2, 5)) and not starts_twice((1, 5))
+    assert [f(1) for f in [(. matches ==k) for k in range(3)]] == [False, True, False] == [f((1, 5)) for f in [(. matches (==k, k)) for k in range(3)]]
+    assert (want => (. matches Point(==want, _)))(1)(p) and [q for want in [2] for q in pts |> filter$(. matches Point(==want, _))] == [Point(2, 1)]
+    assert ClassLevel.is_one(1) and not ClassLevel.is_one(2) and [f(1) for f in ClassLevel.are_ns] == [False, True, False]
+    # (they can be pickled and hashed)
+    assert loads(dumps(is_point))(p) and hash(is_point) == hash(is_point) and loads(dumps(isnt_point))(1)
+    assert loads(dumps(same_as_twice_n))((1, 5)) and not same_as_twice_n((2, 5)) and twice_n == 1
+    # (in backticks, they don't need their parentheses, so they can be infix checks)
+    assert 1 `. matches int()` and 1 `. not matches str()` and not 1 `. matches str() | "a"` and 3 `(. matches int() `. > 2`)`
+    assert points matches [*_, `. matches Square(_)`, *_] and [1, 2] not matches [*_, `. matches str()`, *_] and (1, (1, 2)) matches (n, `. matches (==n, _)`)
+    assert 3 `. matches (.+1) -> 4`
+    # (.matches is still an attribute)
+    class HasMatches:
+        matches = [1]
+        def matches_(self, x) = x
+    assert HasMatches() |> .matches == [1] and HasMatches() |> (.matches) == [1] and HasMatches() |> (. matches) == [1] and HasMatches() |> .matches[0] == 1
 
     # patterns are only checked when the test runs
     def fail(_):

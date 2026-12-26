@@ -554,6 +554,17 @@ def is_value_end(item):
     return item.kind in (STRING, NUMBER, GROUP) or item.kind == OP and item.text in ("$", "?", ")")
 
 
+def is_matches_section(items, i):
+    """Whether the 'matches' at i is the operator of a section like '(. matches int())', which needs a space after its '.' to not be an
+    attribute, as in '.matches'."""
+    if i and items[i - 1].is_name("not"):
+        i -= 1
+        spaced = True
+    else:
+        spaced = i and (items[i - 1].line, items[i - 1].col + 1) != (items[i].line, items[i].col)
+    return bool(spaced) and items[i - 1].is_op(".") and (i < 2 or items[i - 2].kind == OP and not is_value_end(items[i - 2]))
+
+
 def header_end(items, start, texts=(":",)):
     """Find where the header of a compound statement ends, skipping lambdas."""
     lambdas = 0
@@ -820,8 +831,9 @@ class FileScopes(object):
         for_index = next((i for i, item in enumerate(items) if not item.is_name("async", "match", "with")), 0)
         if for_index < len(items) and items[for_index].is_name("for"):
             return self.statement_for(items[for_index:], children, scope, bind, group)
-        if items[1].is_name("with"):
-            return self.statement_with(items[1:], children, scope, bind, group)
+        # (async match with too)
+        if for_index and items[for_index - 1].is_name("with"):
+            return self.statement_with(items[for_index - 1:], children, scope, bind, group)
         return False
 
     def statement_with(self, items, children, scope, bind, group):
@@ -856,6 +868,11 @@ class FileScopes(object):
             i += 1
         if i < len(items) and items[i].is_name("for"):
             return self.statement_for(items[i:], children, scope, bind, group)
+        if i + 1 < len(items) and items[i].is_name("with"):
+            # (match async with for)
+            if items[i + 1].is_name("for"):
+                return self.statement_for(items[i + 1:], children, scope, bind, group)
+            return self.statement_with(items[i:], children, scope, bind, group)
         ends_with_colon = items[-1].is_op(":")
         # match <value>: with cases under it
         if ends_with_colon and self.has_cases(children):
@@ -1826,7 +1843,8 @@ class FileScopes(object):
             item = items[i]
             following = items[i + 1] if i + 1 < size else None
             if item.kind == NAME:
-                after_dot = i and items[i - 1].is_op(".")
+                is_section = item.text == "matches" and following is not None and not item.escaped and is_matches_section(items, i)
+                after_dot = i and items[i - 1].is_op(".") and not is_section
                 if after_dot:
                     base = items[atom_start:i - 1] if atom_start is not None and atom_start < i - 1 else None
                     if base and base[-1].is_op("?"):
@@ -1859,7 +1877,7 @@ class FileScopes(object):
                         i = end
                         atom_start = None
                         continue
-                    if item.text == "matches" and i and is_value_end(items[i - 1] if not items[i - 1].is_name("not") or i < 2 else items[i - 2]) and following is not None:
+                    if is_section or item.text == "matches" and i and is_value_end(items[i - 1] if not items[i - 1].is_name("not") or i < 2 else items[i - 2]) and following is not None:
                         end = i + 1
                         while end < size and not items[end].is_name("if", "else", "and", "or"):
                             end += 1

@@ -64,6 +64,30 @@ def py35_test() -> bool:
             got.append(i)
         assert got == range(5) |> list
 
+        # match with, with every match syntax
+        class AsyncContext:
+            def __init__(self, value):
+                self.value = value
+            async def __aenter__(self) = self.value
+            async def __aexit__(self, *exc_info) -> None:
+                exits.append((self.value, exc_info[0]))
+        exits: list = []
+        async with AsyncContext([1, 2]) as [int(a)] + b, AsyncContext((a, b)) as (c, d), AsyncContext(d) as [e]:
+            assert (a, b, c, d, e) == (1, [2], 1, [2], 2)
+        assert exits == [([2], None), ((1, [2]), None), ([1, 2], None)]
+        async match with AsyncContext(3) as f:
+            assert f == 3
+        match async with (AsyncContext(4) as int(g), AsyncContext({"g": g}) as {"g": h}):
+            assert g == h == 4
+        try:
+            async with AsyncContext(5) as str():
+                assert False
+        except MatchError as err:
+            assert err.value == 5
+        else:
+            assert False
+        assert exits[-1] == (5, MatchError)
+
         return True
     loop.run_until_complete(afor_test())
 

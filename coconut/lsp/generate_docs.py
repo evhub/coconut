@@ -71,6 +71,7 @@ EXTRA_KEYS = {
     "Tail Call Optimization": ["tco"],
     "`recursive` Functions": ["recursive", "recursive def"],
     "`match for`": ["match for"],
+    "`match with`": ["match with"],
     "`match` Expressions": ["match expression"],
     "`matches`": ["matches"],
     "`match data`": ["match data"],

@@ -677,7 +677,7 @@ The style issues which will cause `--strict` to throw an error are:
 - a `:` after a case's pattern in a [`match` expression](#match-expressions) (`case <pattern>: <result>`) and an `else` inside one, [which will be removed in Coconut v4](#old-match-expression-syntax-deprecated) (use `case <pattern> = <result>` and a final `case _ = <result>` instead, which `coconut --format` rewrites them to)
 - binding a [`final`](#final) variable in a loop, as in `for final i in items` or a `final y = ...` in the body of a `for` or `while` loop, which rebinds it on every iteration ([which will be an error in Coconut v4](#loops); bind it outside of the loop, or use a comprehension, recursion, or a built-in like `map`, `reduce`, `scan`, `iterate`, or `unfold` instead of the loop)
 - lambdas stored by a comprehension that use one of its variables, as in `[(() => x) for x in xs]`, since a lambda only looks up its variables when it's called, so they all get the last `x` (use a [statement lambda](#statement-lambdas), as in `[(def () => x) for x in xs]`, or [partial application](#partial-application), as in `[f$(x) for x in xs]`, which capture its current value), including ones that are only arguments of a class that the comprehension makes instances of (or of what looks like one by its name), as in `[Thread(target=(=> f(x))) for x in xs]`
-- using a variable that only some of the alternatives of an or pattern bind, as in `match def f(A() or B() as x) = x` or a `case A() or B() as x:` with `return x` in it, which is an error when another alternative matches (use `(A() or B()) as x`, or bind the variable in every alternative). This checks [pattern-matching functions](#pattern-matching-functions), [`case def`s](#case-functions), pattern-matching lambdas, [`match` statements](#match) and [expressions](#match-expressions), [`match for`](#match-for) loops and [comprehensions](#match-comprehensions), and [`match data`](#match-data). Only uses that don't depend on anything else count, in the guard if there is one and otherwise in the body, and, in a statement, only if nothing could have given the variable a value before (as `x = None` above the `match` or anything else in a loop that it's in could have)
+- using a variable that only some of the alternatives of an or pattern bind, as in `match def f(A() or B() as x) = x` or a `case A() or B() as x:` with `return x` in it, which is an error when another alternative matches (use `(A() or B()) as x`, or bind the variable in every alternative). This checks [pattern-matching functions](#pattern-matching-functions), [`case def`s](#case-functions), pattern-matching lambdas, [`match` statements](#match) and [expressions](#match-expressions), [`match for`](#match-for) loops and [comprehensions](#match-comprehensions), [`match with`](#match-with), and [`match data`](#match-data). Only uses that don't depend on anything else count, in the guard if there is one and otherwise in the body, and, in a statement, only if nothing could have given the variable a value before (as `x = None` above the `match` or anything else in a loop that it's in could have)
 - statements that are just an expression that does nothing, such as `[x]`, whose value is thrown away: a literal (other than a string, `None`, or `...`), a name, a lambda, a list, tuple, set, or dict of just those, or a `+`, `-`, `*`, or `~` of literals. This is usually a missing `return`, or an expression that was supposed to go on in the next line, as in `[x]` with `+ f(x)` below it, which needs parentheses around it (so any other expression that has a line starting with a `+` or `-` and a space below it is reported too, as is such a line itself if it's below an assignment, `return`, etc., as in `x = y` with `+ z` below it). Statements outside of any function whose value something might use, such as in the interpreter or a notebook, and those in a `try` or `with` block aren't
 - an expression at the end of a function that just computes something from the function's parameters, such as `x + 1`, `x == 1`, or an `f`-string, as in `def f(x): x + 1`, whose value is thrown away, rather than returned as it would be in many other languages (use `return`, or an [assignment function](#assignment-functions), as in `def f(x) = x + 1`). This includes the end of each branch of an `if` or `match` that the function ends with, and of each case of a [`case def`](#case-functions), but not what's in a `try` or `with` block, which could be there to see whether it raises an error
 - statements that are just a [backtick call](#infix-functions) or [custom operator](#custom-operators) with an unparenthesized `await` as its left operand, as in ``await a `f` b``, which is ``(await a) `f` b`` and throws away what `f` returns (use ``await (a `f` b)`` to await that, or put parentheses around the `await` if it's right as it is)
@@ -2127,7 +2127,7 @@ depth: 1
 
 Coconut provides fully-featured, functional pattern-matching through its `match` statements. Coconut `match` syntax is a strict superset of [Python's `match` syntax](https://peps.python.org/pep-0636/).
 
-_Note: In describing Coconut's pattern-matching syntax, this section focuses on `match` statements, but Coconut's pattern-matching can also be used in many other places, such as [pattern-matching function definition](#pattern-matching-functions), [`case` statements](#case), [destructuring assignment](#destructuring-assignment), [`match data`](#match-data), [`match for`](#match-for), [match comprehensions](#match-comprehensions), and [`matches` tests](#matches) (`x matches <pattern>`, which just checks whether `x` matches the pattern)._
+_Note: In describing Coconut's pattern-matching syntax, this section focuses on `match` statements, but Coconut's pattern-matching can also be used in many other places, such as [pattern-matching function definition](#pattern-matching-functions), [`case` statements](#case), [destructuring assignment](#destructuring-assignment), [`match data`](#match-data), [`match for`](#match-for), [`match with`](#match-with), [match comprehensions](#match-comprehensions), and [`matches` tests](#matches) (`x matches <pattern>`, which just checks whether `x` matches the pattern)._
 
 ##### Overview
 
@@ -2162,6 +2162,16 @@ bar_or_pattern ::= pattern ("|" pattern)*  # match any
 capture ::= NAME | "(" pattern ")"  # matches a part of a sequence, iterable, or string (only
                                     #  NAMEs are allowed if there's more than one search split)
 
+key ::= (                        # a key of a dictionary or an item of a set
+    "None" | "True" | "False"        # constants
+    | NUMBER                         # numbers
+    | STRING                         # strings
+    | "==" EXPR                      # equality check
+    | DOTTED_NAME                    # implicit equality check (disabled in destructuring assignment)
+    | "(" key ")"                    # parentheses
+    | "(" [key "," [keys]] ")"       # tuples
+)
+
 base_pattern ::= (
     "(" pattern ")"                  # parentheses
     | "None" | "True" | "False"      # constants
@@ -2175,10 +2185,10 @@ base_pattern ::= (
     | "data" NAME "(" patterns ")"   # data types
     | "class" NAME "(" patterns ")"  # classes
     | "(" name "=" pattern ... ")"   # anonymous named tuples
-    | "{" pattern_pairs              # dictionaries
-        ["," "**" (NAME | "{}")] "}" #  (keys must be constants or equality checks)
+    | "{" [key ":" pattern ...]      # dictionaries
+        ["," "**" (NAME | "{}")] "}"
     | ["s" | "f" | "m"] "{"
-        pattern_consts
+        keys
         ["," ("*_" | "*()")]
       "}"                            # sets
     | "`" EXPR "`" [EXPR]            # infix check with nothing before it
@@ -2220,6 +2230,7 @@ base_pattern ::= (
         ["+" STRING]
 )
 ```
+Anything that's a pattern, a key, or (in a sequence, iterable, or string split) a sequence, lazy list, or string can have parentheses around it.
 
 ##### Semantics Specification
 
@@ -2244,10 +2255,10 @@ base_pattern ::= (
   - Classes (`class <name>(<args>)`): does [PEP-634-style class matching](https://peps.python.org/pep-0634/#class-patterns). Thus, positional arguments match the attributes that the class lists in `__match_args__`, and matching an instance of a class that doesn't list enough of them raises a `TypeError`, so match the attributes of a class without a `__match_args__` by name instead (`date(year=2026)`, not `date(2026)`). Also supports strict attribute matching and double-starred arguments (which match against a `dict` of the remaining attributes in `__match_args__`) as above.
   - Anonymous Named Tuples (`(<name>=<pattern>, ...)`): checks that the object is a `tuple` of the given length with the given attributes. For matching [anonymous `namedtuple`s](#anonymous-namedtuples).
 - Dict Destructuring:
-  - Dicts (`{<key>: <value>, ...}`): will match any mapping (`collections.abc.Mapping`) with the given keys and values that match the value patterns, whatever other keys it has, so `{}` matches any mapping. Keys must be constants or equality checks.
+  - Dicts (`{<key>: <value>, ...}`): will match any mapping (`collections.abc.Mapping`) with the given keys and values that match the value patterns, whatever other keys it has, so `{}` matches any mapping. Keys must be constants, equality checks, or tuples of those, as in `{(0, 1): x}` or `{("size", ==n): x}`.
   - Dicts With Rest (`{<pairs>, **<rest>}`): will match a mapping (`collections.abc.Mapping`) containing all the `<pairs>`, and will put a `dict` of everything else into `<rest>`. If `<rest>` is `{}`, will enforce that the mapping is exactly the same length as `<pairs>` (so `{**{}}` only matches an empty mapping).
 - Set Destructuring:
-  - Sets (`s{<constants>, *_}`): will match a set (`collections.abc.Set`) that contains the given `<constants>`, though it may also contain other items. The `s` prefix and the `*_` are optional.
+  - Sets (`s{<constants>, *_}`): will match a set (`collections.abc.Set`) that contains the given `<constants>`, though it may also contain other items. The `s` prefix and the `*_` are optional. As with the keys of a dictionary, each of the `<constants>` must be a constant, an equality check, or a tuple of those, as in `s{(0, 1), *_}`.
   - Fixed-length Sets (`s{<constants>, *()}`): will match a `set` (`collections.abc.Set`) that contains the given `<constants>`, and nothing else.
   - Frozensets (`f{<constants>}`): will match a `frozenset` (`frozenset`) that contains the given `<constants>`. May use either normal or fixed-length syntax.
   - Multisets (`m{<constants>}`): will match a [`multiset`](#multiset) (`collections.Counter`) that contains at least the given `<constants>`. May use either normal or fixed-length syntax.
@@ -2706,15 +2717,21 @@ Coconut's `matches` operator checks whether a value matches a [pattern](#match),
 ```
 where `<value>` is the item to match against and `<pattern>` is any [`match` pattern](#match), and `<value> not matches <pattern>` is the same as `not (<value> matches <pattern>)`.
 
+To make a function that tests a pattern, leave out the value: `(. matches <pattern>)` is `x => x matches <pattern>`, and `(. not matches <pattern>)` is `x => x not matches <pattern>`, as in `xs |> filter$(. matches Ok(_))`. As with other [operator sections](#implicit-partial-application):
+- It needs its own parentheses, unless it's the only argument to a function call or in backticks (as in the [infix check](#match) `` x `. matches Ok(_)` ``). Everything up to the closing parenthesis is the pattern, which needs parentheses of its own if it uses `and`, `or`, or `as`, as in `(. matches (A() as a))` (or, directly in backticks, if it has an infix check at the end).
+- It can be hashed and, if it isn't inside of a function or class, pickled, unlike the lambda.
+
+Unlike with other operator sections, whose operand is only evaluated once, when the section is, any expressions in the pattern are evaluated each time that the function is called, as they are for the lambda (but the variables of any comprehension around the section are what they were when it was made). There has to be a space after the `.`, since `.matches` is an attribute access, and the pattern can't be what's left out.
+
 `matches` only tests the pattern: any names the pattern binds stay inside the test, so they can't be used afterwards (and don't overwrite variables with the same names). To use the values a pattern binds, use a [`match` statement](#match), [`case` statement](#case), or [`match` expression](#match-expressions) instead (Coconut warns about a use of a name that nothing but a `matches` pattern binds, as in `a if x matches P(a) else b`; with [`--strict`](#strict-mode), that's an error). A pattern can still use any variables in scope, e.g. in `==<expr>` checks, including the parameters of enclosing lambdas and the variables of enclosing comprehensions.
 
-`matches` has the same precedence as `in`: everything to its left is the value, and the test as a whole goes inside `not`, `and`, `or`, and conditional expressions. Thus, `x matches A() and y` means `(x matches A()) and y`, so patterns using `and`, `or`, or `as` need parentheses, as in `x matches (A() as a)` (including after the `->` of a view pattern). Unlike `in`, `matches` doesn't chain with other comparisons, so `x matches 1 == y` is a syntax error, and anything that binds more tightly needs parentheses around the test, as in `(x matches 1) |> print`. There's also no [operator section](#implicit-partial-application) for `matches`: to make a function that tests a pattern, use a lambda, as in `x => x matches A()` (Coconut warns about `(. matches y)`, which accesses an attribute). `matches` is a [soft keyword](#handling-keywordvariable-name-overlap), so it can still be used as a variable name everywhere except right after a value (where `\matches` gives the variable).
+`matches` has the same precedence as `in`: everything to its left is the value, and the test as a whole goes inside `not`, `and`, `or`, and conditional expressions. Thus, `x matches A() and y` means `(x matches A()) and y`, so patterns using `and`, `or`, or `as` need parentheses, as in `x matches (A() as a)` (including after the `->` of a view pattern). Unlike `in`, `matches` doesn't chain with other comparisons, so `x matches 1 == y` is a syntax error, and anything that binds more tightly needs parentheses around the test, as in `(x matches 1) |> print`. `matches` is a [soft keyword](#handling-keywordvariable-name-overlap), so it can still be used as a variable name everywhere except right after a value (where `\matches` gives the variable).
 
 Since a bare name in a pattern matches anything (and assigns to it), Coconut warns about (or, with [`--strict`](#strict-mode), disallows) a `matches` test whose pattern always matches, such as `x matches Point` when `x matches Point()` was meant.
 
 `matches` compiles to a call to a function, defined right before the statement, that does the match. That means the pattern is only evaluated when the test is, that it can't use `yield` or `await`, and that the test can be used anywhere an expression can. Note that, like lambdas and comprehensions, a `matches` pattern in a class body can't see variables defined in the class body.
 
-Type checkers can narrow the type of the value with `matches`, except directly in a class body, just as they can with [`match`](#match). For example, if `shape: Shape` in the example below, then `shape.w` type checks in `shape.w if shape matches Rect(_, _) else 0`, and if `ports: dict[str, int]?`, then `ports` is known not to be `None` inside of `if ports matches {"http": _}:`. If the test is false, what the pattern always matches is only ruled out if it's `None` or all instances of built-in types and [`data`](#data) types defined in the same file. Thus, for `x: int | str`, `x` is an `int` inside of `if x matches int():` and a `str` inside of its `else:`.
+Type checkers can narrow the type of the value with `matches`, except directly in a class body, just as they can with [`match`](#match). For example, if `shape: Shape` in the example below, then `shape.w` type checks in `shape.w if shape matches Rect(_, _) else 0`, and if `ports: dict[str, int]?`, then `ports` is known not to be `None` inside of `if ports matches {"http": _}:`. If the test is false, what the pattern always matches is only ruled out if it's `None` or all instances of built-in types and [`data`](#data) types defined in the same file. Thus, for `x: int | str`, `x` is an `int` inside of `if x matches int():` and a `str` inside of its `else:`. Likewise, Pyright knows that `shapes |> filter$(. matches Rect(_, _))` only has `Rect`s in it.
 
 ##### Example
 
@@ -2726,7 +2743,7 @@ union Shape:
 
 shapes = [Circle(1), Rect(2, 3), Rect(4, 4)]
 squares = [s for s in shapes if s matches Rect(w, w)]
-assert squares == [Rect(4, 4)]
+assert squares == [Rect(4, 4)] == shapes |> filter$(. matches Rect(w, w)) |> list
 
 def is_command(words: list[str]) -> bool = words matches ["say", *_] | ["quit"]
 assert is_command(["say", "hi"]) and not is_command(["hello"])
@@ -2744,7 +2761,7 @@ def is_square(s):
 
 shapes = [Circle(1), Rect(2, 3), Rect(4, 4)]
 squares = [s for s in shapes if is_square(s)]
-assert squares == [Rect(4, 4)]
+assert squares == [Rect(4, 4)] == list(filter(is_square, shapes))
 
 def is_command(words: list[str]) -> bool:
     match words:
@@ -2784,6 +2801,45 @@ for {"user": uid, **_} in get_data():
 for user_data in get_data():
     uid = user_data["user"]
     print(uid)
+```
+
+
+### `match with`
+
+Coconut supports pattern-matching in `with` statements, where the pattern is matched against what the context manager gives. The syntax is
+```coconut
+[match] with <context manager> as <pattern>:
+    <body>
+```
+which is equivalent to the [destructuring assignment](#destructuring-assignment)
+```coconut
+with <context manager> as elem:
+    match <pattern> = elem
+    <body>
+```
+so if the pattern doesn't match, the `MatchError` is raised inside of the `with`, where the context manager can clean up after it.
+
+A `with` statement can have any mix of patterns and ordinary targets in it (with or without parentheses around them), as in `with open_db() as Db(conn, _), conn.cursor() as cur:`. The pattern of each context manager is matched before the ones after it are evaluated, so they can use the names that it binds.
+
+The `match` is optional, and only makes a difference for what's also valid in an ordinary Python `with` statement, such as `as x.y` (which is always a pattern after `match with`, so it checks for equality with `x.y`, but without the `match`, it assigns to `x.y`) and `as (x, y)` (which binds the same names either way, but without the `match`, it's ordinary unpacking, which raises a `ValueError` or `TypeError` rather than a `MatchError` if it fails).
+
+Pattern-matching can also be used in `async with` statements, with both `async match with` and `match async with` allowed as explicit syntaxes, and in [`async with for`](#async-with-for) loops.
+
+##### Example
+
+**Coconut:**
+```
+with open_connection() as {"host": host, "port": int(port), **_}:
+    print(f"connected to {host}:{port}")
+```
+
+**Python:**
+```
+with open_connection() as info:
+    host, port = info["host"], info["port"]
+    if not isinstance(port, int):
+        raise TypeError("invalid port")
+    print(f"connected to {host}:{port}")
 ```
 
 
@@ -3234,7 +3290,7 @@ async with for value in aclosing(my_generator()):
 ```
 which compiles to exactly the pattern above.
 
-`async with for` also [supports pattern-matching, just like normal Coconut `for` loops](#match-for).
+`async with for` also [supports pattern-matching, just like normal Coconut `for` loops](#match-for), as in `async with for Point(x, y) in aclosing(my_generator()):`, with `async match with for`, `match async with for`, and `async with match for` all allowed as explicit syntaxes.
 
 ##### Example
 
@@ -3562,7 +3618,12 @@ Furthermore, Coconut also supports implicit operator function partials for arbit
 (. `<name>` <arg>)
 (<arg> `<name>` .)
 ```
-based on Coconut's [infix notation](#infix-functions) where `<name>` is the name of the function. Additionally, `` `<name>` `` can instead be a [custom operator](#custom-operators) (in that case, no backticks should be used).
+based on Coconut's [infix notation](#infix-functions), and functions that test a pattern as
+```
+(. matches <pattern>)
+(. not matches <pattern>)
+```
+which are for the [`matches`](#matches) operator. For infix functions, `<name>` is the name of the function. Additionally, `` `<name>` `` can instead be a [custom operator](#custom-operators) (in that case, no backticks should be used).
 
 Attribute accesses, method calls, indexes, and iterator indexes can be chained in any order and any number, as in `.name.strip().lower()`, `.items[0].price`, or `.get("xs")$[0]`: the implicit partial applies each of them to its argument in turn, such that `(.a[0].b(x))(obj)` is `obj.a[0].b(x)`. As with a single method call or index, the method arguments and indexes are evaluated when the implicit partial is created, not each time it's called.
 
@@ -3726,6 +3787,8 @@ async (<args>) -> <ret>
     => typing.Callable[[<args>], typing.Awaitable[<ret>]]
 ```
 where `typing` is Python's [`typing` module](https://docs.python.org/3/library/typing.html). For more information on the Callable syntax, see [PEP 677](https://peps.python.org/pep-0677), which Coconut fully supports.
+
+The parameters of a function type are only types, so they can't have names or defaults: `(x: int) -> str` and `(x: int = 1) -> str` are errors, and so is `(*args: int) -> str`. To require that a function can be called with particular names, or without some of its arguments, use a [`typing.Protocol`](https://docs.python.org/3/library/typing.html#callback-protocols) with a `__call__` method instead. (The `type(...) -> <type>` signatures of [`case def`](#case-functions) are different: their parameters are written like a function's.)
 
 `async A -> B` is the type of anything that can be called to get something to await, including functions that return e.g. a `Future`, so it's the type to use for a function that only awaits what it gets. `asyncio.run`, `asyncio.create_task`, and `TaskGroup.create_task` need a coroutine, which is what calling an `async def` function gives, so to pass what a function returns to one of those, use `A -> Coroutine[Any, Any, B]` (with `Coroutine` from `collections.abc`) instead.
 

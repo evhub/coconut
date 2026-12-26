@@ -1178,6 +1178,63 @@ def match_before(many_match, match, star, comma, start, end):
     )
 
 
+def in_nested_parens(item, item_start, rparen):
+    """Match item in any number of parentheses other than none, where item_start is a regex for what item can start with."""
+    in_parens = Forward()
+    in_parens <<= regex_item(r"\((?=\s*(?:\(|" + item_start + r"))").suppress() + (item | in_parens) + rparen.suppress()
+    return in_parens
+
+
+def make_split_match(literal, paren_literal, name, paren, sep, at_least_two=False):
+    """Make the grammar for a sequence, iterable, or string pattern, which is made of literals and captures (a name, or paren for any
+    other pattern in parentheses) with sep between them. A literal in parentheses is a literal too if there's a capture next to it
+    (since there can't be two of those in a row), and otherwise a capture."""
+    sep = sep.suppress()
+    literal_before_capture = paren_literal + FollowedBy(sep + (name | paren))
+    next_literal = sep + (literal | literal_before_capture)
+    captures = Group(
+        (name | ~literal_before_capture + paren)("capture")
+        + ZeroOrMore(sep + (name | ~paren_literal + paren)("capture"))
+    )
+    literals_after_captures = Group(sep + (literal | paren_literal) + ZeroOrMore(next_literal))
+    literals = Group((literal | literal_before_capture) + ZeroOrMore(next_literal))
+    rest = sep + captures + Optional(literals_after_captures)
+    if at_least_two:
+        return (
+            literals + OneOrMore(rest)
+            | captures + literals_after_captures + ZeroOrMore(rest)
+            | Group(literal + OneOrMore(next_literal))
+        )
+    else:
+        return (
+            literals + ZeroOrMore(rest)
+            | captures + literals_after_captures + ZeroOrMore(rest)
+        )
+
+
+def make_with_item_list(with_item, lparen, comma, rparen, colon):
+    """Make the grammar for the items of a with statement, given that for one of them."""
+    return Group(
+        # like Python 3.9+, parse 'with (a, b):' as two context managers rather than a tuple
+        lparen.suppress() + tokenlist(with_item, comma) + rparen.suppress() + FollowedBy(colon)
+        | maybeparens(lparen, tokenlist(with_item, comma), rparen)
+    )
+
+
+def make_matches_pattern(base_match_no_view, view_pattern, isinstance_item, bar):
+    """Make the grammar for the pattern of a matches test, other than any infix checks after it."""
+    base_match = Group(view_pattern("view") | base_match_no_view)
+    isinstance_match = (
+        labeled_group(base_match + OneOrMore(isinstance_item), "isinstance_is")
+        | base_match
+    )
+    bar_or_alternative = alternative(isinstance_match)
+    return (
+        alternatives(labeled_group(bar_or_alternative + OneOrMore(bar.suppress() + bar_or_alternative), "or"))
+        | isinstance_match
+    )
+
+
 case_def_case_regex = lazy_regex(r"case[ \t]*\(")
 
 
@@ -1790,18 +1847,27 @@ class Grammar(object):
             | ~only_comp_ahead + labeled_group(stores_loc_item + test_no_infix + stores_loc_item + partialable_op + stores_loc_item + dot.suppress(), "left partial")
         )
         right_partial_tokens_in_backticks = labeled_group(~(dot + dollar + lbrack) + dot.suppress() + stores_loc_item + partialable_op_in_backticks + stores_loc_item + test_no_infix + stores_loc_item, "right partial")
+        # what starts an operator section for matches (since matches can also be a name, the space after the '.' is what makes
+        #  it different from .matches, and there has to be something after it that a pattern can start with)
+        matches_section_start = FollowedBy(regex_item(
+            r"\.(?:\s*:?\s*not\s+|\s+|(?=\s*:)):?\s*matches(?:\s+(?!(?:and|or|not|if|else|for)\b)[\w\\.\-+" + strwrapper + r"]|\s*(?:[(\[{`]|==))"
+        ))
         partial_op_item_in_backticks = Forward()
         partial_op_item_in_backticks_ref = (
             right_partial_tokens_in_backticks
             | ~only_comp_ahead + labeled_group(stores_loc_item + test_no_infix + stores_loc_item + partialable_op_in_backticks + stores_loc_item + dot.suppress(), "left partial")
         )
         partial_op_item = Forward()
+        # (. matches <pattern>)
+        matches_section = Forward()
+        matches_section_in_backticks = Forward()
         # (.<path> <op> <value>); like operator sections, these need their own parentheses
         update_section_tokens = Forward()
         update_section = attach(update_section_tokens, update_section_handle)
         op_item = (
             # must stay in exactly this order
             partial_op_item
+            | matches_section
             | update_section
             | typedef_op_item
             | base_op_item
@@ -1812,6 +1878,7 @@ class Grammar(object):
         call_op_item = (
             # must stay in exactly this order
             partial_op_item
+            | matches_section
             | update_section_arg
             | typedef_op_item
             | base_op_item
@@ -1855,6 +1922,7 @@ class Grammar(object):
         many_match = Forward()
         many_match_before_in = Forward()
         matches_pattern = Forward()
+        matches_pattern_in_backticks = Forward()
 
         args_list = (
             ~just_op
@@ -2213,7 +2281,7 @@ class Grammar(object):
             + rbrack.suppress()
         )
         implicit_partial_chain_tokens = (
-            dot.suppress()
+            ~matches_section_start + dot.suppress()
             + (implicit_partial_name | implicit_partial_index)
             + ZeroOrMore((dot.suppress() + implicit_partial_name) | implicit_partial_index)
         )
@@ -2454,6 +2522,7 @@ class Grammar(object):
             | (
                 # (this has the same order as op_item)
                 partial_op_item_in_backticks
+                | matches_section_in_backticks
                 | attach(update_section_start + test_no_infix, update_section_handle)
                 | base_op_item
                 | quoted_custom_op
@@ -2604,6 +2673,8 @@ class Grammar(object):
         matches_test = Forward()
         matches_whole_pattern = Forward()
         matches_whole_pattern_ref = whole_pattern(matches_pattern)
+        matches_whole_pattern_in_backticks = Forward()
+        matches_whole_pattern_in_backticks_ref = whole_pattern(matches_pattern_in_backticks)
         matches_test_ref = (
             expr
             # (checked first since this is tried after every comparison operand, and the keywords are rarely there)
@@ -2614,6 +2685,9 @@ class Grammar(object):
             + matches_whole_pattern
             + stores_loc_item
         )
+        matches_section_kwd = matches_section_start + dot.suppress() + addspace(Optional(keyword("not")) + keyword("matches"))
+        matches_section_ref = matches_section_kwd + stores_loc_item + matches_whole_pattern + stores_loc_item
+        matches_section_in_backticks_ref = matches_section_kwd + stores_loc_item + matches_whole_pattern_in_backticks + stores_loc_item
         not_test = Forward()
         not_test_ref = ZeroOrMore(keyword("not")) + (matches_test | comparison)
         # we condense "and" and "or" into one, since Python handles the precedence, not Coconut
@@ -3025,10 +3099,7 @@ class Grammar(object):
         del_stmt_ref = keyword("del").suppress() - simple_assignlist
 
         interior_name_match = labeled_group(setname, "var")
-        interior_capture_match = (
-            interior_name_match
-            | labeled_group(lparen.suppress() + match + rparen.suppress(), "paren")
-        )
+        interior_paren_match = labeled_group(lparen.suppress() + match + rparen.suppress(), "paren")
         matchlist_anon_named_tuple_item = (
             Group(Optional(dot) + unsafe_name) + equals + match
             | Group(Optional(dot) + interior_name_match) + equals
@@ -3067,9 +3138,18 @@ class Grammar(object):
         )
 
         # (None, True, and False are only equality checks where they're in a dictionary or set)
-        match_item_const = keyword_atom | match_const
-        match_pair = Group(match_item_const + colon.suppress() + match)
+        match_item_const = Forward()
         match_set_item = Group(match_item_const)
+        # (a tuple of constants is a group of its items, each of which is the same as an item of a set, rather than a string)
+        match_item_const <<= (
+            keyword_atom
+            | match_const
+            | lparen.suppress() + match_item_const + rparen.suppress()
+            | Group(lparen.suppress() + Optional(
+                match_set_item + comma.suppress() + Optional(tokenlist(match_set_item, comma))
+            ) + rparen.suppress())
+        )
+        match_pair = Group(match_item_const + colon.suppress() + match)
         matchlist_dict = Group(Optional(tokenlist(match_pair, comma)))
         set_star = star.suppress() + (keyword(wildcard) | empty_const)
 
@@ -3091,21 +3171,30 @@ class Grammar(object):
         ) + backtick.suppress()
         infix_check = Group(section_check | infix_op + Optional(negable_atom_item))
 
-        match_string = interleaved_tokenlist(
-            # f_string_atom must come first
-            f_string_atom("f_string") | fixed_len_string_tokens("string"),
-            interior_capture_match("capture"),
+        # f_string_atom must come first
+        match_string_literal = f_string_atom("f_string") | fixed_len_string_tokens("string")
+        match_string = make_split_match(
+            match_string_literal,
+            in_nested_parens(match_string_literal, r"[bBuUrRfFdD]{0,3}" + strwrapper, rparen),
+            interior_name_match,
+            interior_paren_match,
             plus,
             at_least_two=True,
         )("string_sequence")
-        sequence_match = interleaved_tokenlist(
-            (match_list | match_tuple)("literal"),
-            interior_capture_match("capture"),
+        seq_literal = match_list | match_tuple
+        sequence_match = make_split_match(
+            seq_literal("literal"),
+            in_nested_parens(seq_literal, r"\[", rparen)("literal"),
+            interior_name_match,
+            interior_paren_match,
             plus,
         )("sequence")
-        iter_match = interleaved_tokenlist(
-            (match_list | match_tuple | match_lazy)("literal"),
-            interior_capture_match("capture"),
+        iter_literal = seq_literal | match_lazy
+        iter_match = make_split_match(
+            iter_literal("literal"),
+            in_nested_parens(iter_literal, r"\[", rparen)("literal"),
+            interior_name_match,
+            interior_paren_match,
             unsafe_dubcolon,
             at_least_two=True,
         )("iter")
@@ -3178,19 +3267,18 @@ class Grammar(object):
         # the pattern in x matches <pattern> can't have and, or, or as at the top level (including after
         #  the -> of a view pattern), since x matches A() and y should mean (x matches A()) and y,
         #  so those patterns need parentheses (otherwise, these are the same as the patterns above)
-        matches_base_match = Group((negable_atom_item + arrow.suppress() + matches_pattern)("view") | base_match_no_view)
-        matches_isinstance_match = (
-            labeled_group(matches_base_match + OneOrMore(keyword("is").suppress() + negable_atom_item), "isinstance_is")
-            | matches_base_match
-        )
-        matches_bar_or_alternative = alternative(matches_isinstance_match)
-        matches_bar_or_match = (
-            alternatives(labeled_group(matches_bar_or_alternative + OneOrMore(bar.suppress() + matches_bar_or_alternative), "or"))
-            | matches_isinstance_match
-        )
+        matches_isinstance_item = keyword("is").suppress() + negable_atom_item
+        matches_bar_or_match = make_matches_pattern(base_match_no_view, negable_atom_item + arrow.suppress() + matches_pattern, matches_isinstance_item, bar)
         matches_pattern <<= (
             labeled_group(matches_bar_or_match + OneOrMore(infix_check), "infix")
             | matches_bar_or_match
+        )
+        # (directly in backticks, the next backtick is always the one that closes them)
+        matches_pattern_in_backticks <<= ~unsafe_backtick + make_matches_pattern(
+            base_match_no_view,
+            negable_atom_item + arrow.suppress() + matches_pattern_in_backticks,
+            matches_isinstance_item,
+            bar,
         )
 
         matchlist_as = infix_match + OneOrMore(keyword("as").suppress() + setname)
@@ -3427,14 +3515,28 @@ class Grammar(object):
             )
         )
 
-        with_item = Group(test + Optional(keyword("as").suppress() + base_assign_item))
-        with_item_list = Group(
-            # like Python 3.9+, parse 'with (a, b):' as two context managers rather than a tuple
-            lparen.suppress() + tokenlist(with_item, comma) + rparen.suppress() + FollowedBy(colon)
-            | maybeparens(lparen, tokenlist(with_item, comma), rparen)
+        # (a pattern only gets used if it isn't a valid assignment target, unless there's a match before the with)
+        with_pattern = Group(stores_loc_item + whole_pattern(match) + stores_loc_item)
+        with_item = Group(stores_loc_item + test + Optional(
+            keyword("as").suppress() + (
+                base_assign_item + FollowedBy(regex_item(r"[,)]|:(?!:)"))
+                | with_pattern
+            )
+        ))
+        with_stmt_tokens = keyword("with").suppress() + make_with_item_list(with_item, lparen, comma, rparen, colon) + suite
+        match_with_stmt_tokens = (
+            keyword("with").suppress()
+            + make_with_item_list(Group(stores_loc_item + test + Optional(keyword("as").suppress() + with_pattern)), lparen, comma, rparen, colon)
+            + suite
         )
-        with_stmt_ref = keyword("with").suppress() + with_item_list + suite
+        with_stmt_ref = with_stmt_tokens | keyword("match").suppress() + match_with_stmt_tokens
         with_stmt = Forward()
+        # handles async with, async match with, and match async with
+        async_with_stmt = Forward()
+        async_with_stmt_ref = (
+            keyword("async").suppress() + (with_stmt_tokens | keyword("match").suppress() + match_with_stmt_tokens)
+            | keyword("match").suppress() + keyword("async").suppress() + match_with_stmt_tokens
+        )
 
         funcname_typeparams = Forward()
         funcname_typeparams_tokens = dotted_outer_setname + Optional(type_params)
@@ -3966,7 +4068,8 @@ class Grammar(object):
             )
         )
         async_stmt_ref = addspace(
-            keyword("async") + (with_stmt | any_for_stmt)  # handles async [match] for
+            async_with_stmt
+            | keyword("async") + any_for_stmt  # handles async [match] for
             | keyword("match").suppress() + keyword("async") + base_match_for_stmt  # handles match async for
             | async_with_for_stmt
         )
