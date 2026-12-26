@@ -63,6 +63,7 @@ from coconut.lsp.scopes import (
     enclosing_class,
     find_name,
     find_op,
+    is_update_section,
     offset_tokens,
     reaching,
     split_at,
@@ -1656,8 +1657,10 @@ class Resolver(object):
             first = items[0]
         if len(items) > 2 and items[1].is_op(":="):
             return self.infer(items[2:], path, scope, suite, env)
-        if any(item.kind == OP and item.text in ("=>", "->", "\u21d2", "\u2192", ",") or item.is_name("def", "lambda", "\u03bb", "for") for item in items):
+        if any(item.kind == OP and item.text in ("=>", "->", "\u21d2", "\u2192") or item.is_name("def", "lambda", "\u03bb", "for") for item in items):
             return []
+        if find_op(items, (",",)) is not None:
+            return [self.tuple_of(items, path, scope, suite, env)]
         else_index = find_name(items, ("else",))
         if_index = find_name(items, ("if",))
         if if_index is not None and else_index is not None and if_index > 0:
@@ -1675,6 +1678,11 @@ class Resolver(object):
                 left, right = items[:i], items[i + 1:]
                 if right and right[0].is_op("."):
                     return self.trailers(self.infer(left, path, scope, suite, env), right, path, scope, suite, env)
+                if len(right) == 1 and right[0].is_group("(") and right[0].items and right[0].items[0].is_op("."):
+                    section = right[0].items
+                    values = self.infer(left, path, scope, suite, env)
+                    # (updating something gives another one)
+                    return values if is_update_section(section) else self.trailers(values, section, path, scope, suite, env)
                 args = left if items[i].text == "|>" else None
                 return [result for value in self.infer(right, path, scope, suite, env) for result in self.called(value, args, path, scope, suite)]
             if items[i].kind == OP and items[i].text in ("<|", "<*|", "<**|"):
@@ -1707,6 +1715,14 @@ class Resolver(object):
         values = self.atom(first, items, path, scope, suite, env)
         return self.trailers(values, items[1:], path, scope, suite, env)
 
+    def tuple_of(self, items, path, scope, suite, env):
+        """The tuple that the items of a tuple make."""
+        parts = [part for part in split_at(items, ",") if part]
+        starred = next((i for i, part in enumerate(parts) if part[0].is_op("*")), None)
+        # (there's no telling at which index what's after a * is)
+        parts = parts[:starred]
+        return External("", "()", "tuple", tuple(self.thunk(part, path, scope, env, suite) for part in parts[:MAX_ITEMS]))
+
     def atom(self, item, items, path, scope, suite, env):
         if item.kind == NAME:
             if not item.escaped and item.text in ("True", "False", "None"):
@@ -1735,8 +1751,7 @@ class Resolver(object):
             if item.text == "(":
                 if find_op(item.items, (",",)) is None and find_name(item.items, ("for",)) is None:
                     return self.infer(item.items, path, scope, suite, env)
-                parts = [part for part in split_at(item.items, ",") if part]
-                return [External("", "()", "tuple", tuple(self.thunk(part, path, scope, env, suite) for part in parts[:MAX_ITEMS]))]
+                return [self.tuple_of(item.items, path, scope, suite, env)]
             if item.text == "[":
                 parts = [part for part in split_at(item.items, ",") if part]
                 if find_name(item.items, ("for",)) is not None:
@@ -1766,6 +1781,10 @@ class Resolver(object):
             if item.is_op(".") and i + 1 < len(items) and items[i + 1].kind == NAME:
                 values = [result for value in values for result in self.member_values(value, items[i + 1].text)]
                 i += 2
+                continue
+            if item.is_op(".") and i + 1 < len(items) and items[i + 1].is_group("["):
+                # (a section like .[0])
+                i += 1
                 continue
             if item.is_group("("):
                 results = []

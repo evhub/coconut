@@ -195,6 +195,20 @@ untyped: Any = ident  # (so that type checkers don't look for the one case that 
 one_list_functions: Any = [heads, starts, start_or_default, starts_then_heads, added_then_starts, splits, searches, searches_then_searched, searched, guards, views, ands, ors, match_statement, match_expression, matches_expression, two_params, named, added, added_gen]
 
 
+# (Coconut's lazy iterables over an iterator, and chains with one in them, aren't iterators, but can still only be iterated over once)
+lazy_makes: Any = [
+    gen ..> map$(ident),
+    gen ..> filter$((def (_) => True)),
+    gen ..> enumerate ..> map$(.[1]),
+    (def (xs) => zip(gen(xs), count()) |> starmap$((x, _) => x)),
+    gen ..> takewhile$((def (_) => True)),
+    gen ..> scan$((_, x) => x),
+    (def (xs) => gen(xs) :: []),
+    (def (xs) => xs[:1] :: gen(xs[1:])),
+    (def (xs) => flatten([gen(xs[:2]), map(ident, gen(xs[2:]))])),
+]
+
+
 def result_of(func, arg):
     try:
         return freeze(func(arg))
@@ -207,11 +221,13 @@ def test_same_as_lists():
     for func in one_list_functions:
         for items in all_items:
             expected = result_of(func, reiterable(gen(items)))
-            for make in (gen, iter, map$(ident) ..> iter):
+            for make in [gen, iter, map$(ident) ..> iter] + lazy_makes:
                 assert result_of(func, make(items)) == expected, (func.__name__, items)
     for xs in all_items[:40]:
         assert total(gen(xs), 0) == sum(xs) == total(xs, 0)
         assert added_total(gen(xs), 0) == sum(xs) == added_total(gen(xs), acc=0)
+        for make in lazy_makes:
+            assert total(make(xs), 0) == sum(xs) == added_total(make(xs), 0)
         for ys in all_items[:15]:
             for func in untyped((added_pair, start_or_default)):
                 expected = freeze(func(xs, ys))
@@ -224,7 +240,8 @@ def test_same_as_lists():
                 (in_data, (make) => Holder(make(xs))),
                 (in_data, (make) => Holder(make(xs), name="other")),
             ):
-                assert result_of(func, arg(gen)) == result_of(func, arg(gen ..> reiterable)), (func.__name__, xs, ys)
+                expected = result_of(func, arg(gen ..> reiterable))
+                assert result_of(func, arg(gen)) == expected == result_of(func, arg(gen ..> map$(ident))), (func.__name__, xs, ys)
 
 
 def test_other_matches():
@@ -281,6 +298,11 @@ def test_lazy():
     n, rest = untyped(first_even)(counting)
     assert n == 2 and counting.taken == 2
     assert [next(rest), next(rest)] == [3, 4] and counting.taken == 4
+    # (and only call the function of a map once for each of them)
+    calls = []
+    x, y, rest = untyped(first_two)(map(ident$(side_effect=calls.append), count(1)))
+    assert (x, y) == (1, 2) == tuple(calls)
+    assert next(iter(rest)) == 3 and calls == [1, 2, 3]
     counting = Counting([])
     assert heads(counting) |> freeze == ["all", []]
     assert counting.taken == 0
@@ -328,6 +350,15 @@ def test_no_leaks():
     # (other implementations of Python might not free things as soon as they're collected)
     if platform.python_implementation() in ("CPython", "PyPy"):
         assert untyped(most_alive)(Item() for _ in range(200)) <= 10
+        assert untyped(most_alive)(map((_) => Item(), gen(range(200)))) <= 10
+
+
+class FirstTwo:
+    match def __init__(self, [first, *_] and [_, second, *_] as items):
+        self.first = first
+        self.second = second
+        self.items = items
+    match def split(self, [first] :: rest as xs) = (first, rest, xs)
 
 
 def test_what_names_get():
@@ -356,6 +387,18 @@ def test_what_names_get():
     items = gen([1, 2, 3])
     _, xs, ys = untyped(added_pair)(items, items)
     assert xs is ys and list(xs) == [1, 2, 3]
+    # (something lazy that can be iterated over again stays what it is, and otherwise, what's left has all of its items)
+    for lazy in (map(ident, [0, 2]), reiterable(gen([0, 2])), flatten([[0], [2]]), [0] :: [2]):
+        _, rest, xs = untyped(heads)(lazy)
+        assert list(xs) == [0, 2] == list(xs) and list(rest) == [2]
+        assert xs is lazy or lazy `isinstance` flatten
+    _, rest, xs = untyped(heads)(map(ident, gen([0, 2])))
+    assert xs `isinstance` map and list(xs) == [0, 2] and list(rest) == [2]
+    # (and likewise in methods)
+    first_two = FirstTwo([1, 2, 3])
+    assert (first_two.first, first_two.second, list(first_two.items)) == (1, 2, [1, 2, 3])
+    assert (first, list(rest), list(xs)) == (1, [2], [1, 2]) where:
+        first, rest, xs = untyped(first_two.split)(gen([1, 2]))
     # (what's left looks like the iterator that it's from, including in the messages of MatchErrors)
     items = iter([1, 3])
     assert repr(untyped(after_one)(items)) == repr(items)

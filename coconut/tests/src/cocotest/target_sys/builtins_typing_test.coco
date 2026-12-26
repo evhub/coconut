@@ -101,6 +101,21 @@ def small_num(x: int) -> Expected[int, TooBigError] = Expected(x) if x < TooBigE
 def small_line_num(line: str) -> Expected[int, AtLineError | TooBigError] = line_num(line).and_then(small_num)
 def next_line_num(line: str) -> Expected[int, AtLineError] =
     line_num(line).and_then(x => Expected(x + 1) if x > 0 else Expected(error=AtLineError(x)))
+def logged_line_num(line: str, log: list) -> Expected[int, AtLineError] =
+    line_num(line).and_then(n => line_num(str(n)) |> fmap$(ident$(side_effect=(x => log.append(x)))))
+class Positive:
+    match def __init__(self, int(num), str(name)="" if num > 0):
+        self.num, self.name = num, name
+class Length:
+    case def __init__:
+        case(self, int(length)):
+            self.length = length
+        case(self, str(text)):
+            self.length = len(text)
+class Longer(Length):
+    match def __init__(self, [first, *_] as items):
+        super().__init__(len(items))
+        self.first = first
 def error_line(exp: Expected[int, AtLineError]) -> int = match exp:
     case Expected(num) = num
     case Expected(error=err) =
@@ -593,6 +608,11 @@ def copy_dict(obj: Dict[str, int]) -> Dict[str, int]:
     match {**rest} in obj:
         return rest
     return {}
+
+# (and one for a key that's in a variable never gives None, which is only what get returns for a key that isn't there)
+def item_or_empty(key: str, items: Dict[str, List[int]]) -> List[int] = match items:
+    case {==key: found, **_} = found
+    case _ = []
 
 # (including what as patterns bind inside of other patterns, and the items of starred fields)
 def beside_circ(pair: (Fig; Fig)) -> (int; Fig)? = match pair:
@@ -1640,6 +1660,7 @@ def match_narrowing_test() -> bool:
     assert [beside_circ(pair) for pair in ((Circ(1), Dot()), (Dot(), Circ(2)), (Circ(3), Circ(4)), (Dot(), Dot()))] == [(1, Dot()), (2, Dot()), (3, Circ(4)), None]
     assert [first_cells(row) for row in (ShownRow("wide", 1, 2, 3), ShownRow("a", 1), ShownRow("b"))] == [("WIDE", 3, (3,)), ("A", 2, []), ("", 0, [])]
     assert copy_dict({"a": 1}) == {"a": 1}
+    assert item_or_empty("a", {"a": [1]}) == [1] and item_or_empty("b", {"a": [1]}) == []
     assert [beside_zero(x) for x in (((0, "a"), 1), {"k": ("b", 0)}, ZeroAnd((0, "c")), [{"s": "d"}, 2], 0)] == ["A", "B", "C", ("D", [2]), None]
     assert [keyword_and_rest(toks) for toks in (("let", "x"), ("x", "y", "."), ("x",), ())] == [("let", 1), ("end", 1), ("", 0), ("", 0)]
     assert after_first_pair([(1, "a"), (2, "b")]) == [(2, "b")] and before_last_pair([(1, "a"), (2, "b")]) == [(1, "a")]
@@ -2139,6 +2160,23 @@ def syntax_typing_test() -> bool:
         assert_type(ident("a", side_effect=.upper()), str)
         debugged: List[int] = [1, 2] |> ident$(side_effect=print) |> map$(.+1) |> list
     assert dbg(1) == 1 and ident("a", side_effect=.upper()) == "a"
+
+    # type checkers see the attributes that a pattern-matching __init__ gives an object
+    if TYPE_CHECKING:
+        assert_type(Positive(1).num, int)
+        assert_type(Positive(1).name, str)
+        assert_type(Length("abc").length, int)
+        assert_type(Longer([1, 2]).length, int)
+        not_an_attr = Positive(1).nun  # type: ignore[attr-defined]
+    assert Positive(1, name="a").num == 1 == Length("a").length and Positive(num=2).name == ""
+    assert (longer.length, longer.first) == (2, "a") where:
+        longer = Longer(["a", "b"])
+    unmade = Positive.__new__(Positive)
+    Positive.__init__(self=unmade, num=3)
+    assert unmade.num == 3
+    assert safe_call(Positive, 0).error matches MatchError() and safe_call(Positive).error matches MatchError()
+    dbg_log: list = []
+    assert logged_line_num("5", dbg_log).unwrap() == 5 == dbg_log[0]
 
     # implicit itemgetter partials get the types of indexing with their index (for tuples, the types of their items, if
     #  the index is 0, 1, 2, 3, or -1, and otherwise Any)

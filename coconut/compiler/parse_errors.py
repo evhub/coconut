@@ -2302,10 +2302,44 @@ def missing_else_message(original, endpoint):
     'matches' test, as in 'x matches n if n > 1'."""
     message = "expected 'else' in conditional expression ('a if cond else b')"
     code_start, _ = code_line_at(original, endpoint)
-    guard_match = re.search(r"[\w)\]}" + unwrapper + r"][ \t\x0c]+matches[ \t]+(.*)(?<![\w.])if\b", original[code_start:endpoint], re.U)
-    if guard_match and not after_matches_test_re.search(top_level_text(guard_match.group(1))):
-        message += ", or, since the pattern of a 'matches' test can't have a guard, use 'and' (as in 'x matches int() and x > 0')"
+    guard_match = re.search(r"(?:[\w)\]}" + unwrapper + r"]|(\.))[ \t\x0c]+matches[ \t]+(.*)(?<![\w.])if\b", original[code_start:endpoint], re.U)
+    if guard_match and not after_matches_test_re.search(top_level_text(guard_match.group(2))):
+        message += ", or, since the pattern of a 'matches' test can't have a guard, use " + (
+            "a lambda and 'and' (as in 'x => x matches int() and x > 0')" if guard_match.group(1) else "'and' (as in 'x matches int() and x > 0')"
+        )
+    else:
+        open_index = unclosed_bracket(original, endpoint)
+        # (an 'if' in a default isn't meant to be a guard)
+        if (
+            open_index is not None
+            and in_pattern(original, endpoint)
+            and not re.search(r"(?<![=!<>])=(?!=)", top_level_text(original[open_index + 1:endpoint]).rsplit(",", 1)[-1])
+        ):
+            message += ", or, for a guard, put the 'if' after the whole pattern (or, to check just one item, use an infix check, as in '[*_, x `. > 0`, *_]')"
     return message, False
+
+
+# the header of a 'for', 'if', or 'while' with an 'if' in it that has no 'else' (without what's in any brackets)
+header_guard_re = lazy_regex(r"(?:async[ \t]+)?(?:(for)\b[^:]*[^\w.]in|if|elif|while)\b([^:]*[^\w.])(if)\b([^:]*):", re.U)
+
+
+def header_guard_message(code, code_start):
+    """If code, which starts at code_start, is the header of a 'for', 'if', or 'while' with an 'if' without an 'else' in it, get
+    (message, where it is), or None."""
+    guard_match = header_guard_re.match(top_level_text(code))
+    if not guard_match or re.search(r"(?<![\w.])(?:then|else)\b", guard_match.group(0), re.U):
+        return None
+    is_for, before_if, _, _ = guard_match.groups()
+    if is_for:
+        message = (
+            "a 'for' loop can't have an 'if' in its header (put an 'if' statement in the loop, or loop over a comprehension, as in"
+            + " 'for x in [x for x in xs if x > 0]:')"
+        )
+    elif re.search(r"(?<![\w.])matches\b", before_if, re.U):
+        message = "the pattern of a 'matches' test can't have a guard (use 'and' instead, as in 'x matches int() and x > 0')"
+    else:
+        message = "a condition can't have an 'if' in it without an 'else' (to test two things, use 'and')"
+    return (message, code_start + guard_match.start(3))
 
 
 def after_matches_test_message(original, endpoint):
@@ -4552,6 +4586,30 @@ def foreign_pattern_message(original, endpoint):
     return None
 
 
+# a 'case def' or 'addpattern def' somewhere that only an expression can go
+def_in_expr_re = lazy_regex(r"(?:(?:\A|.*?(?<![\w.])return)[ \t]*|.*?[=(\[{,|>$][ \t\x0c]*)(?<![\w.])((case|addpattern)[ \t]+def)\b", re.U)
+
+
+def def_in_expr_message(original, endpoint):
+    """Get (message, where it points) for a 'case def' or 'addpattern def' in an expression, as in 'f(case def:' followed by its
+    cases or 'xs |> map$(addpattern def (0) => 1)', or None."""
+    code_start, code = code_line_at(original, endpoint)
+    found = def_in_expr_re.match(code)
+    if not found or endpoint < code_start + found.start(1) or found.start(1) == 0 and unclosed_bracket(original, code_start) is None:
+        return None
+    if found.group(2) == "case":
+        message = (
+            "a 'case def' can't go in an expression (define it before the expression and use its name, or, for a function without"
+            + " a name, combine functions with one case each, as in 'addpattern((def (0) => 1), (def (n) => n * 2))')"
+        )
+    else:
+        message = "an 'addpattern def' can't go in an expression (use the 'addpattern' built-in, as in 'addpattern(f, (def (0) => 1))')"
+    return (message, code_start + found.start(1))
+
+
+# a statement lambda that starts a line, and ends it with its arrow
+lambda_header_re = lazy_regex(r"((?:(?:async|copyclosure|recursive|match)[ \t]+)*def[ \t]*\(.*\S[ \t]*)=>[ \t\x0c]*\Z")
+
 # what comes before a value on its line, as in 'x = ', 'def f(x) = ', or 'return ', and in a statement lambda or not, 'f = x => '
 value_prefix = r"(.*?(?<![=!<>:+\-*/%@&|^~.?])=(?![=>])[ \t]*|return[ \t]+|.*=>[ \t]*)"
 # how other languages write matches, with what's being matched (after a value_prefix, as group 1) as group 2
@@ -4572,7 +4630,17 @@ def foreign_match_message(original, endpoint):
     in an assignment or a 'return', on the line before it), or None."""
     candidates = [endpoint] + [prev_start for prev_start, _ in list(previous_lines(original, endpoint))[:1]]
     for i, loc in enumerate(candidates):
+        if i == 0:
+            message = def_in_expr_message(original, loc)
+            if message is not None:
+                return message
         code_start, code = code_line_at(original, loc)
+        lambda_match = lambda_header_re.match(code)
+        if lambda_match and endpoint >= code_start + lambda_match.end(1) and unclosed_bracket(original, code_start) is None:
+            return (
+                "a lambda's body can't be an indented block (put it on the same line as its '=>', or give the function a name to use a block, as in 'def f(...):')",
+                code_start + lambda_match.end(1),
+            )
         for match_re in foreign_matches:
             found = match_re.match(code)
             if not found or i > 0 and found.group(1) or endpoint < code_start + found.end(1):
@@ -4653,9 +4721,9 @@ return_type_first_re = lazy_regex(
 arrow_def_re = lazy_regex(r"(?:(?:" + "|".join(def_modifiers) + r")[ \t]+)*def[ \t]+[^\W\d]\w*[ \t]*(\((?:[^()]|\([^()]*\))*\))[ \t]*(->)(?![ \t]*(?:" + "|".join(builtin_type_names) + r"|[A-Z]\w*)\b)[ \t]*([^=:\n]+)\Z", re.U)
 # Haskell's guards, as in 'f x | x > 0 = 1'
 haskell_guard_re = lazy_regex(r"(?:def[ \t]+)?([^\W\d]\w*)(?:(?:[ \t]+\w+)+|[ \t]*\([^()]*\))[ \t]*(\|)(?![|>*?=])[^=|]*?(?:[<>=!]=[^=|]*?)*[ \t]=(?![=>])", re.U)
-# a backtick, up to the next one, with something other than the name of a function between them
+# a backtick, up to the next one, with something other than the name of a function (or a call that gives one) between them
 #  (or an operator, or an operator section that something is wrong with)
-backtick_string_re = lazy_regex(r"`(?![ \t]*(?:[^\W\d][\w.]*[ \t]*`|\(|`|\.[ \t]|[-+*/%@&|^~<>=!]))(?![^`\n]*[ \t]\.[ \t]*`)[^`\n]+`", re.U)
+backtick_string_re = lazy_regex(r"`(?![ \t]*(?:[^\W\d][\w.]*(?:\$?[(\[][^`\n]*[)\]])?[ \t]*`|\(|`|\.[ \t]|[-+*/%@&|^~<>=!]))(?![^`\n]*[ \t]\.[ \t]*`)[^`\n]+`", re.U)
 # a binary operator in backticks, with what's before it and what's after it, as in '`>`', '`> 2`', or '`. > 2 and . < 6`'
 backtick_operator_re = lazy_regex(r"`[ \t]*(\.?)[ \t]*(\|\*{0,2}>|\*\*|//|<<|>>|[<>=!]=|(?:not[ \t]+)?in(?!\w)|is(?:[ \t]+not)?(?!\w)|(?:and|or)(?!\w)|[-+*/%@&|^<>])[ \t]*([^`\n]*?)[ \t]*`", re.U)
 # a value with a type after it, as in Rust's 'x as int', where only a type can go after an 'as'
@@ -5377,6 +5445,7 @@ def with_assign_message(original, loc):
 
 # a 'with' that has its 'match' after it, and one with a guard, as in 'with cm as Point(x, y) if x > 0:'
 with_match_re = lazy_regex(r"(?:async[ \t]+)?with[ \t]+match[ \t]+(?!(?:" + "|".join(k for k in hard_keywords if k not in ("await", "not", "lambda")) + r"|matches)\b)(?=[\w(\[{" + strwrapper + "])", re.U)
+with_for_re = lazy_regex(r"(?:match[ \t]+)?with[ \t]+(?:match[ \t]+)?(for)\b")
 with_guard_re = lazy_regex(r"(?:match[ \t]+)?(?:async[ \t]+)?(?:match[ \t]+)?with\b[^:]*[^\w.]as\b[^:,]*[^\w.](if)\b([^:]*):", re.U)
 # 'await' used as if it were a function, by composing it or passing it to another function
 composed_await_re = lazy_regex(r"(?:\.\.\??\*{0,2}>[ \t\x0c]*)(await)\Z")
@@ -5481,6 +5550,12 @@ def misread_syntax_message(original, endpoint):
     with_match = with_match_re.match(code)
     if with_match and code_start + with_match.end() <= endpoint:
         return ("'match' goes before 'with', as in 'match with open(path) as f'", code_start + with_match.group().index("match"))
+    with_for_match = with_for_re.match(code)
+    if with_for_match and code_start + with_for_match.start(1) <= endpoint:
+        return (
+            "only 'async with for' can enter a context manager and loop over what it gives at once (instead, use 'with <manager> as xs:', with 'for x in xs:' in its block)",
+            code_start + with_for_match.start(1),
+        )
     guard_match = with_guard_re.match(top_level_text(code))
     if guard_match and code_start + guard_match.start(1) <= endpoint and not re.search(r"(?<![\w.])else\b", guard_match.group(2)):
         return ("a 'with' can't have an 'if' in its header (put an 'if' statement in its block instead)", code_start + guard_match.start(1))
@@ -5667,14 +5742,9 @@ def foreign_expression_message(original, endpoint):
         if ":" in top_level_text(code).replace("::", "") and block_keyword_of(stripped_after) is None and not re.match(r"(?:do|then)\b", stripped_after):
             return ("an 'else' can't have a condition (use 'elif <cond>:' instead)", code_start, ("else", "elif"))
         return ("expected ':' after 'else'", code_start + len("else") - 1)
-    if re.match(r"(?:async[ \t]+)?for\b", code) and open_index is None:
-        found = re.match(r"(?:async[ \t]+)?for\b[^:]*[^\w.]in\b[^:]*[^\w.](if)\b([^:]*):", top_level_text(code), re.U)
-        if found and not re.search(r"(?<![\w.])else\b", found.group(2)):
-            return (
-                "a 'for' loop can't have an 'if' in its header (put an 'if' statement in the loop, or loop over a comprehension, as in"
-                + " 'for x in [x for x in xs if x > 0]:')",
-                code_start + found.start(1),
-            )
+    message = header_guard_message(code, code_start) if open_index is None else None
+    if message is not None:
+        return message
     if re.match(r"case\b", stripped_after) and open_index is None and re.match(r"(?:(?:.*[^=!<>:])?=|return\b)?[ \t]*match\b.*:[ \t]*\Z", code_before):
         return ("each 'case' of a 'match' goes on its own line, in the indented block after 'match ...:'", after_loc)
     found = re.match(r"case[ \t]*[:=][ \t]*", code)
@@ -8015,6 +8085,9 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
         kwd_if_match = re.search(r"(?:^|[^\w.])(in|is|not|and|or)[ \t]+if\b", stripped_line, re.U)
         if kwd_if_match and not re.search(r"(?:^|[^\w.])then\b", stripped_line, re.U) and line_loc_of(original, endpoint) is not None:
             return ("expected an expression after '" + kwd_if_match.group(1) + "'", line_loc_of(original, endpoint) + kwd_if_match.start(1))
+        message = header_guard_message(*reversed(code_line_at(original, endpoint)))
+        if message is not None:
+            return message
         # (where 'case' and 'match' can have an 'if' guard)
         if block_kwd not in ("if", "elif", "while", "case", "match") and re.search(r"(?:^|[^\w])if\b(?!.*\belse\b)", stripped_line, re.U):
             return missing_else_message(original, endpoint)
@@ -8222,7 +8295,9 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
                 if last_sibling is None and indentation_of(header_line) == last_indent_width:
                     last_sibling = header_line
                 if indentation_of(header_line) < last_indent_width:
-                    if block_keyword_of(header_line) == "def" and strip_comment(strip_line(header_line)).endswith("="):
+                    header_code = strip_comment(strip_line(header_line))
+                    # (including one that starts with another keyword, as in 'match def f(x) =')
+                    if block_keyword_of(header_line) == "def" and header_code.endswith("=") or assign_def_header_re.match(header_code):
                         # (an 'else: <value>' lined up with a 'match' that would otherwise be the match expression that it ends with)
                         if re.match(r"else\b", strip_line(last[1])) and last_sibling is not None and is_match_header(last_sibling):
                             return (match_expr_else_message, last[0] + len(last[1]) - len(strip_line(last[1])))
@@ -8230,7 +8305,7 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
                         is_end = not after.strip(" \t\n\x0c" + indent_chars)
                         # (a statement that an assignment function that doesn't return anything could be meant to end with)
                         stmt_match = re.match(r"(?:assert|del|raise)\b", strip_line(last[1]))
-                        def_match = stmt_match and assign_def_header_re.match(strip_comment(strip_line(header_line)))
+                        def_match = stmt_match and assign_def_header_re.match(header_code)
                         if def_match:
                             return (
                                 "the last line of an assignment function ('def f(...) =') must be an expression, not "

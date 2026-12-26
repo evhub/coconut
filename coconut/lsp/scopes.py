@@ -554,6 +554,13 @@ def is_value_end(item):
     return item.kind in (STRING, NUMBER, GROUP) or item.kind == OP and item.text in ("$", "?", ")")
 
 
+def is_update_section(items):
+    """Whether what's in parentheses is an update section like (.x += 1)."""
+    return len(items) > 1 and items[0].is_op(".") and any(
+        item.kind in (OP, CUSTOM_OP) and item.text.endswith("=") and item.text not in ("==", "!=", "<=", ">=") for item in items
+    )
+
+
 def is_matches_section(items, i):
     """Whether the 'matches' at i is the operator of a section like '(. matches int())', which needs a space after its '.' to not be an
     attribute, as in '.matches'."""
@@ -652,7 +659,12 @@ class FileScopes(object):
                 group = object()
             if self.is_where(statement):
                 continue
-            self.statement(items, statement.children, self.scope_after(statements, i, scope), bind, group, decorators)
+            def_index = self.function_index(items)
+            if def_index is not None and i + 1 < len(statements) and self.is_where(statements[i + 1]):
+                # def <name>(<params>) = match <value>: with a where: block for the match expression, which can use the parameters
+                self.function(items, def_index, statement.children, scope, bind, decorators, where_children=statements[i + 1].children)
+            else:
+                self.statement(items, statement.children, self.scope_after(statements, i, scope), bind, group, decorators)
             self.suite = outer_suite
             decorators = []
 
@@ -703,10 +715,8 @@ class FileScopes(object):
         second = items[1] if len(items) > 1 else None
         if first.kind == NAME and not first.escaped:
             text = first.text
-            def_index = 0
-            while def_index < len(items) and items[def_index].is_name(*DEF_MODIFIERS):
-                def_index += 1
-            if def_index < len(items) and items[def_index].is_name("def") and self.is_function(items, def_index):
+            def_index = self.function_index(items)
+            if def_index is not None:
                 return self.function(items, def_index, children, scope, bind, decorators)
             class_index = 1 if text == "match" else 0
             if class_index < len(items) and (
@@ -1173,6 +1183,15 @@ class FileScopes(object):
 
     # ------------------------------------------------------------------ definitions
 
+    def function_index(self, items):
+        """Where the def of the function definition that a statement is is in its items, or None if it isn't one."""
+        def_index = 0
+        while def_index < len(items) and items[def_index].is_name(*DEF_MODIFIERS):
+            def_index += 1
+        if def_index < len(items) and items[def_index].is_name("def") and self.is_function(items, def_index):
+            return def_index
+        return None
+
     def is_function(self, items, def_index):
         """Whether what's at def_index starts a function definition rather than a statement lambda."""
         if def_index + 1 >= len(items):
@@ -1185,7 +1204,7 @@ class FileScopes(object):
             return False
         return following.kind != OP or following.text in ("-", "+", "~", "`") or def_index > 0 and items[def_index - 1].is_name("case")
 
-    def function(self, items, def_index, children, scope, bind, decorators):
+    def function(self, items, def_index, children, scope, bind, decorators, where_children=()):
         modifiers = [item.text for item in items[:def_index]]
         i = def_index + 1
         if items[i].is_name("final") and i + 1 < len(items) and items[i + 1].kind != OP:
@@ -1284,7 +1303,7 @@ class FileScopes(object):
             if is_assignment and body and not body[-1].is_op(":"):
                 binding.value = (body, inner)
             if body:
-                self.statement(body, children, inner, inner)
+                self.statement(body, children, self.where_block(where_children, inner) if where_children else inner, inner)
             else:
                 self.block(children, inner, inner)
                 if is_assignment and children and not children[-1].children:
@@ -1781,8 +1800,9 @@ class FileScopes(object):
 
     # ------------------------------------------------------------------ expressions
 
-    def expr(self, items, scope, types=False):
-        """Go through an expression (or several, separated by commas), looking names up in scope. In types, -> isn't a lambda."""
+    def expr(self, items, scope, types=False, piped=None):
+        """Go through an expression (or several, separated by commas), looking names up in scope. In types, -> isn't a lambda. If the
+        first one is a section that starts with an attribute, like (.x += 1), piped is what's piped into it (if anything is)."""
         start = 0
         size = len(items)
         while start < size:
@@ -1809,10 +1829,10 @@ class FileScopes(object):
                         break
                 end += 1
             if end > start:
-                self.expr_part(items[start:end], scope, types)
+                self.expr_part(items[start:end], scope, types, piped if start == 0 else None)
             start = end + 1
 
-    def expr_part(self, items, scope, types=False):
+    def expr_part(self, items, scope, types=False, piped=None):
         """Go through an expression without any commas (outside of brackets)."""
         for_index = find_name(items, ("for",))
         if for_index is not None:
@@ -1823,14 +1843,14 @@ class FileScopes(object):
         if condition_index and not any(item.is_name("def", "lambda", "\u03bb") or self.is_arrow(item, types) for item in items[:condition_index]):
             outer_suite = self.suite
             if items[condition_index].text == "and":
-                self.expr_part(items[:condition_index], scope, types)
+                self.expr_part(items[:condition_index], scope, types, piped)
                 self.suite = Suite(outer_suite, narrowed=narrowing(items[:condition_index], scope))
                 self.expr_part(items[condition_index + 1:], scope, types)
             else:
                 else_index = find_name(items, ("else",), condition_index)
                 condition = items[condition_index + 1:else_index]
                 self.suite = Suite(outer_suite, narrowed=narrowing(condition, scope))
-                self.expr_part(items[:condition_index], scope, types)
+                self.expr_part(items[:condition_index], scope, types, piped)
                 self.suite = outer_suite
                 self.expr_part(condition, scope)
                 if else_index is not None:
@@ -1849,9 +1869,13 @@ class FileScopes(object):
                     base = items[atom_start:i - 1] if atom_start is not None and atom_start < i - 1 else None
                     if base and base[-1].is_op("?"):
                         base = base[:-1]
-                    if base is None and i > 2 and items[i - 2].is_op("|>", "|?>"):
-                        # <base> |> .<attribute>
-                        base = items[:i - 2]
+                    # <base> |> .<attribute>, or <base> |> (.<attribute> <op>= <value>)
+                    dot = i - 1 if base is None else atom_start
+                    if items[dot].is_op("."):
+                        if dot > 1 and items[dot - 1].is_op("|>", "|?>"):
+                            base = items[:dot - 1 if base is None else i - 1]
+                        elif dot == 0 and piped:
+                            base = piped if base is None else piped + [Token(OP, "|>", item.line, item.col)] + base
                     self.use(item, ATTR, scope, base)
                     if atom_start is None or atom_start >= i - 1:
                         atom_start = i - 1
@@ -1909,6 +1933,8 @@ class FileScopes(object):
                 if is_trailer and item.text == "(":
                     callee = items[atom_start:i] if atom_start is not None else None
                     self.arguments(item, callee, scope)
+                elif item.text == "(" and i > 1 and items[i - 1].is_op("|>", "|?>") and item.items and item.items[0].is_op("."):
+                    self.expr(item.items, scope, types, piped=items[:i - 1])
                 elif item.text == "(":
                     self.arguments(item, None, scope, types)
                 else:
@@ -1917,7 +1943,8 @@ class FileScopes(object):
                     # (the strings in Literal["a"] aren't types)
                     self.expr(inside, scope, types and item.text not in ("f", "{f") and not (is_trailer and items[i - 1].is_name("Literal")))
                 if not is_trailer:
-                    atom_start = i
+                    # (.[0] is a section)
+                    atom_start = i - 1 if i and items[i - 1].is_op(".") else i
             elif item.kind == CUSTOM_OP:
                 self.use(item, REF, scope)
                 atom_start = None

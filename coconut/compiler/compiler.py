@@ -587,12 +587,12 @@ typed_match_args_paramdef = "*{match_to_args_var}: _coconut.typing.Any, **{match
     match_to_args_var=match_to_args_var,
     match_to_kwargs_var=match_to_kwargs_var,
 )
-# (the parameters of one that is)
-match_func_paramdef = match_first_arg_var + "=_coconut_sentinel, " + match_args_paramdef
-typed_match_func_paramdef = match_first_arg_var + ": _coconut.typing.Any = _coconut_sentinel, " + typed_match_args_paramdef
+# (the parameters of one that is, after the name of the first one)
+match_func_paramdef_end = "=_coconut_sentinel, " + match_args_paramdef
+typed_match_func_paramdef_end = ": _coconut.typing.Any = _coconut_sentinel, " + typed_match_args_paramdef
 # (the parameters of a pattern-matching method that takes its class first, whose first parameter
 #  is left unannotated so that type checkers see it as the class; see Compiler.match_func_first_arg)
-cls_match_func_paramdef = match_cls_arg_var + "=_coconut_sentinel, " + match_args_paramdef
+cls_match_func_paramdef = match_cls_arg_var + match_func_paramdef_end
 typed_cls_match_func_paramdef = match_cls_arg_var + "=_coconut_sentinel, " + typed_match_args_paramdef
 
 
@@ -2973,6 +2973,8 @@ class Compiler(Grammar, CompilerSettings):
                 ln_is_loc_line = True
             else:
                 ln = self.outer_ln
+        elif self.outer_ln is None and not isinstance(original, InnerText) and ln == self.adjust(lineno(loc, original)):
+            ln_is_loc_line = True
 
         # get line indices for the error locs
         #  (an error in an f-string's expression just shows that expression)
@@ -7022,7 +7024,7 @@ else:
             def_stmt = self.add_comment_to_first_line(def_stmt, " pyright: ignore[reportRedeclaration]")
 
         # detect pattern-matching functions
-        is_match_func = func_paramdef in (match_args_paramdef, match_func_paramdef, cls_match_func_paramdef)
+        is_match_func = func_paramdef == match_args_paramdef or func_paramdef.endswith(match_func_paramdef_end)
 
         # handle addpattern functions
         if addpattern:
@@ -7311,7 +7313,7 @@ else:
                     mock_default_args.append((name, "_coconut_sentinel"))
                     # (the default of a pattern-matching function's first parameter is _coconut_sentinel, which is the
                     #  mock's default already)
-                    if not (is_match_func and name in (match_first_arg_var, match_cls_arg_var)):
+                    if not (is_match_func and default == "_coconut_sentinel"):
                         names_with_defaults.append((name, defaults_attr + "[" + str(num_pos_defaults) + "]"))
                     num_pos_defaults += 1
                 mock_kwd_only_args = []
@@ -14888,7 +14890,7 @@ if TYPE_CHECKING:
             raise CoconutInternalException("invalid match function definition tokens", tokens)
 
         check_var = self.get_temp_var("match_check", loc)
-        first_arg = self.match_func_first_arg(original)
+        first_arg = self.match_func_first_arg(original, loc, [matches])
         matcher = self.get_matcher(original, loc, check_var)
         ln_markers, matcher.guard_ln_marker = self.get_param_ln_markers(original, loc, cond is not None) if mark_ln else ([], None)
         matcher.match_function_toks(matches, first_arg=first_arg, ln_markers=ln_markers)
@@ -15375,7 +15377,7 @@ def {name}{typed_params}{typed_ret}
             #  first type signature does (type checkers want the name of a class parameter, and they check that
             #  the implementation accepts each signature, so it has to accept its first argument by that name too)
             first_param = ""
-            if self.match_func_first_arg(original) == match_cls_arg_var:
+            if self.match_func_first_arg(original, loc, all_matches) == match_cls_arg_var:
                 first_param = self.first_param_name(all_type_toks[0][0], loc) or "cls"
                 first_param += ", "
             all_type_defs.append(handle_indentation("""
@@ -15403,7 +15405,7 @@ def {name}({first_param}{star_params}):
         # the code before and after the cases gets the case def's line number
         #  (and then we go back to the last line of the case def for whatever comes after it)
         case_def_ln = lineno(loc, original)
-        first_arg = self.match_func_first_arg(original)
+        first_arg = self.match_func_first_arg(original, loc, all_matches)
         before_cases, after_cases = handle_indentation("""
 def {name}({match_func_paramdef}):
     {docstring}
@@ -16088,7 +16090,7 @@ if TYPE_CHECKING:
         pattern_names = dict((i, set(name for _, clause in case_clauses for name in clause[2])) for i, case_clauses in clauses.items())
         # (what the code for the patterns uses, such as their classes, other than what they bind)
         used_names = dict(
-            (i, set(cls.split(".", 1)[0] for cls, _ in checked_cases[i][3]).union(*[
+            (i, set(cls.split(".", 1)[0] for cls, _, _ in checked_cases[i][3]).union(*[
                 self.get_code_names(code)
                 for _, (_, _, _, _, pre, headers, _, checks) in case_clauses
                 for code in [pre, case_checks_code(checks or (), check_vars[i], type_ignore)] + [
@@ -16188,12 +16190,13 @@ if TYPE_CHECKING:
         data_checks = "".join(
             self.mark_lines_with_ln(
                 self.get_temp_var("case_fields") + " = _coconut_match_fields(None, " + cls + ", "
-                + self.wrap_str_of(self.reformat(cls, ignore_errors=True)) + ", " + str(num_pos) + ") "
+                + self.wrap_str_of(self.reformat(cls, ignore_errors=True)) + ", " + str(num_pos)
+                + (", " + tuple_str_of(names, add_quotes=True) if names else "") + ") "
                 + self.wrap_comment(" type: _coconut_matched_fields") + "\n",
                 ln,
             )
             for ln, _, _, data_patterns, _, _ in checked_cases
-            for cls, num_pos in data_patterns
+            for cls, num_pos, names in data_patterns
             if cls.split(".", 1)[0].strip() not in bound_names
         )
 
@@ -16337,7 +16340,7 @@ if TYPE_CHECKING:
                 return "_coconut.set()"
             elif set_type in ("f", "fs"):
                 if set_type == "f":
-                    self.strict_err_or_warn("'f{}' as an empty frozenset is deprecated, since f{k: v} is a frozendict (use 'fs{}' instead)", original, loc, noqa_able=True, suggestion=("f{}", "fs{}"))
+                    self.strict_err_or_warn("'f{}' as an empty frozenset is deprecated, since f{k: v} is a frozendict (use 'fs{}' instead, or 'fd{}' for an empty frozendict)", original, loc, noqa_able=True, suggestion=("f{}", "fs{}"))
                 return "_coconut.frozenset()"
             elif set_type == "m":
                 return "_coconut_multiset()"
@@ -21401,21 +21404,23 @@ else:
             return typed_match_args_paramdef if self.match_func_params_annotated() else match_args_paramdef
         if first_arg == match_cls_arg_var:
             return typed_cls_match_func_paramdef if self.match_func_params_annotated() else cls_match_func_paramdef
-        internal_assert(first_arg == match_first_arg_var, "invalid first parameter of a pattern-matching function", first_arg)
-        return typed_match_func_paramdef if self.match_func_params_annotated() else match_func_paramdef
+        return first_arg + (typed_match_func_paramdef_end if self.match_func_params_annotated() else match_func_paramdef_end)
 
     # (__class__ as a variable, rather than as an attribute)
     class_cell_regex = lazy_compile_regex(any_name_pattern("__class__"))
 
-    def match_func_first_arg(self, original):
-        """Get what the first parameter of the pattern-matching function being defined is called, or None if it doesn't have
+    def match_func_first_arg(self, original, loc, all_matches):
+        """Get what the first parameter of the pattern-matching function at loc, which has the parameters in all_matches (for a case
+        def, those of each of its cases), is called, or None if it doesn't have
         one, since it's slower to have one, and only super() needs it, which gets the object from the first parameter of the
         function that it's in, and so can only be used in a class (or where a function that this one is in defines __class__).
 
         For a method that takes its class as its first argument (__new__, __init_subclass__, __class_getitem__, or a class
         method), that's __cls, since type checkers require a name like cls there (and, unlike cls, Python mangles __cls in a
-        class body, so a keyword argument named cls still goes to the patterns); otherwise, it's a reserved name. Either way,
-        the patterns bind their own names."""
+        class body, so a keyword argument named cls still goes to the patterns). For an __init__ whose patterns all just name
+        their first argument self, that's self, since type checkers only see what it assigns to as the attributes of the class
+        if that's what its first parameter is called. Otherwise, it's a reserved name. In any case, the patterns bind their own
+        names."""
         func_context = self.current_parsing_context("func")
         if func_context is not None and func_context["takes_cls"]:
             return match_cls_arg_var
@@ -21424,8 +21429,18 @@ else:
             and not (func_context is not None and func_context["in_function"] and self.class_cell_regex.search(original))
         ):
             return None
-        else:
-            return match_first_arg_var
+        elif func_context is not None and func_context["in_class_body"] and func_context["name"] == "__init__":
+            self_names = set()
+            for matches in all_matches:
+                pos_only_args, req_args, _, _, _, _ = split_args_list(matches, loc)
+                self_arg = (pos_only_args + req_args + [None])[0]
+                self_names.add(self_arg[0] if self_arg is not None and not has_default(self_arg) and "var" in self_arg else None)
+            if len(self_names) == 1:
+                self_name, = self_names
+                # (Python would mangle a private name)
+                if self_name is not None and self_name != wildcard and not self_name.startswith("__"):
+                    return self_name
+        return match_first_arg_var
 
     def assignment_exprs_bind_in_class_body(self):
         """Determine whether an assignment expression here would bind its name directly in a class body."""
@@ -23722,7 +23737,7 @@ else:
         else:
             compiled = self.parse(inputstring, self.xonsh_parser, {"strip": True}, {"header": "none", "initial": "none"}, streamline=False, **kwargs)
         # xonsh's parser can't parse an annotated **kwargs after *args (and type checkers don't check xonsh code)
-        return compiled.replace(typed_match_func_paramdef, match_func_paramdef).replace(typed_match_args_paramdef, match_args_paramdef)
+        return compiled.replace(typed_match_func_paramdef_end, match_func_paramdef_end).replace(typed_match_args_paramdef, match_args_paramdef)
 
     def warm_up(self, streamline=False, enable_incremental_mode=False, set_debug_names=False):
         """Warm up the compiler by streamlining the file_parser."""

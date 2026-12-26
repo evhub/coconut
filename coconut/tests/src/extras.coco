@@ -466,6 +466,8 @@ duplicate data field 'x' (line 1)
         ("ys = xs |>\n    map$(str)", "expected an expression after '|>' (to continue the expression on the next line, put parentheses around the whole expression)"),
         ("f = def (x) =>\n    x + 1", "expected an expression after '=>' (to continue the expression on the next line, put parentheses around the whole expression)"),
         ("f = def (x) =>\n    y = x + 1\n    y * 2", "a lambda's body can't be an indented block (use a 'def' function instead) (line 1)"),
+        ("def g() =\n    def (x) =>\n        x", "a lambda's body can't be an indented block (put it on the same line as its '=>', or give the function a name to use a block, as in 'def f(...):') (line 2)"),
+        ("def g(y) =\n    match def (x: int) -> int =>\n        return y", "a lambda's body can't be an indented block"),
         ("f = x =>\n    print(x)\n    x", "a lambda's body can't be an indented block"),
         ("f = (def (x) => for y in x: print(y))", "a lambda's body can't have a block in it, like this 'for' (use a 'def' function instead)"),
         ("f = def (x) => print(x); while x: x -= 1", "a lambda's body can't have a block in it, like this 'while'"),
@@ -488,6 +490,7 @@ duplicate data field 'x' (line 1)
         ("def f(x) = x where:", "expected an indented block after 'where' on line 1"),
         ("def f(x) =", "expected an expression or an indented block after 'def' on line 1"),
         ("def f(x) =\n    y = 1", "the last line of an assignment function ('def f(...) =') must be an expression"),
+        ("match def f(int(x)) =\n    y = 1", "the last line of an assignment function ('def f(...) =') must be an expression"),
         ("def f(x) =\n    y = x\n    assert y", "the last line of an assignment function ('def f(...) =') must be an expression, not an 'assert' (if there's nothing to return, use 'def f(...):') (line 3)"),
         ("def f(x) =\n    raise x\ny = 1", "the last line of an assignment function ('def f(...) =') must be an expression, not a 'raise' (if there's nothing to return, use 'def f(...):') (line 2)"),
         ("x = 1\n    y = 2", "unexpected indent"),
@@ -820,6 +823,9 @@ duplicate data field 'x' (line 1)
         ("x = y matches int() + 1", "a 'matches' test needs parentheses around it before '+'"),
         ("xs = [x for x in xs if x matches (n if n > 1)]", "or, since the pattern of a 'matches' test can't have a guard, use 'and' (as in 'x matches int() and x > 0')"),
         ("x = y matches n if n > 1", "or, since the pattern of a 'matches' test can't have a guard, use 'and' (as in 'x matches int() and x > 0')"),
+        ("case def f:\n    case([*_, x if x > 0, *_]) = x", "or, for a guard, put the 'if' after the whole pattern (or, to check just one item, use an infix check, as in '[*_, x `. > 0`, *_]')"),
+        ("match xs:\n    case [a, b if b > a]:\n        pass", "or, for a guard, put the 'if' after the whole pattern (or, to check just one item, use an infix check, as in '[*_, x `. > 0`, *_]')"),
+        ("xs = ys |> filter$(. matches (int(n) if n > 0))", "or, since the pattern of a 'matches' test can't have a guard, use a lambda and 'and' (as in 'x => x matches int() and x > 0')"),
         ("case data Shape\n    case Circle(r: float)", "expected ':' after 'case data Shape'"),
         ("def mapreduce.using_processes(f, xs, *, reduce_func=None ordered=False):\n    pass", "expected ',' between parameters"),
         ("global state_a, state_b 10, 100", "expected '=' after 'global state_a, state_b'"),
@@ -1283,6 +1289,8 @@ duplicate data field 'x' (line 1)
         else:
             assert False, bad_code
     assert_raises(=> parse_with_state('x = [?, (.x = 1, .y = 2)]'), CoconutParseError, err_has="misplaced '?'")
+    # (on the line that's shown, even in a statement with brackets that span lines)
+    assert_raises(=> parse_with_state("x = 1\ndef f(x) = (\n    x\n    |> ? + 1\n)"), CoconutParseError, err_has=["misplaced '?'", "(line 4)\n  |> ? + 1"])
     # an implicit partial can only call an attribute (a call of what an index or another call returns would look like
     #  a call of the implicit partial itself), which says what to use instead
     for bad_code, called, implicit_lambda in (
@@ -2367,6 +2375,9 @@ def test_other_language_errors() -> bool:
         ("x match:\n    case 1: pass", "use 'match x:' with indented 'case <pattern>:' blocks instead of '... match:' (line 1)", ("x match:", "match x:")),
         ("y = x match:\n    case 1 = 2", "use 'match x:' with indented 'case <pattern> = <result>' lines instead of '... match:' (line 1)", ("x match:", "match x:")),
         ("y = switch x:\n    case 1 = 2", "use 'match x:' with indented 'case <pattern> = <result>' lines instead of 'switch ... :' (line 1)", ("switch x:", "match x:")),
+        ("f = g(\n    case def:\n        case(1) = 2\n)", "a 'case def' can't go in an expression (define it before the expression and use its name, or, for a function without a name, combine functions with one case each, as in 'addpattern((def (0) => 1), (def (n) => n * 2))') (line 2)", None),
+        ("def f() = case def:\n    case(1) = 2", "a 'case def' can't go in an expression (define it before the expression and use its name, or, for a function without a name, combine functions with one case each, as in 'addpattern((def (0) => 1), (def (n) => n * 2))') (line 1)", None),
+        ("g = f ..> addpattern def (1) => 2", "an 'addpattern def' can't go in an expression (use the 'addpattern' built-in, as in 'addpattern(f, (def (0) => 1))') (line 1)", None),
         ('y = case x:\n    case 1 = "a"', "use 'match x:' with indented 'case <pattern> = <result>' lines instead of 'case ... :' (line 1)", ("case x:", "match x:")),
         ('y = match x: case 1 = "a"', "each 'case' of a 'match' goes on its own line, in the indented block after 'match ...:' (line 1)", None),
         ("match x: case 1: pass", "each 'case' of a 'match' goes on its own line, in the indented block after 'match ...:' (line 1)", None),
@@ -2457,10 +2468,18 @@ def test_other_language_errors() -> bool:
         ("for x in xs if x > 0: pass", "a 'for' loop can't have an 'if' in its header (put an 'if' statement in the loop, or loop over a comprehension, as in 'for x in [x for x in xs if x > 0]:') (line 1)", None),
         ("for x in xs if x: pass", "a 'for' loop can't have an 'if' in its header (put an 'if' statement in the loop, or loop over a comprehension, as in 'for x in [x for x in xs if x > 0]:') (line 1)", None),
         ("async for x in f(xs) if g(x): pass", "a 'for' loop can't have an 'if' in its header (put an 'if' statement in the loop, or loop over a comprehension, as in 'for x in [x for x in xs if x > 0]:') (line 1)", None),
+        #  (however its block is written)
+        ("for x in xs if g(x):\n    f(x)", "a 'for' loop can't have an 'if' in its header (put an 'if' statement in the loop, or loop over a comprehension, as in 'for x in [x for x in xs if x > 0]:') (line 1)", None),
+        ("if x matches int(n) if n > 0:\n    f(n)", "the pattern of a 'matches' test can't have a guard (use 'and' instead, as in 'x matches int() and x > 0') (line 1)", None),
+        ("while not x matches int(n) if n > 0: f(n)", "the pattern of a 'matches' test can't have a guard (use 'and' instead, as in 'x matches int() and x > 0') (line 1)", None),
+        ("f = (. matches 'a') `lift(or)` (. matches str(x) if x)", "the pattern of a 'matches' test can't have a guard (use a lambda and 'and' instead, as in 'x => x matches int() and x > 0') (line 1)", None),
+        ("if x if y:\n    f(x)", "a condition can't have an 'if' in it without an 'else' (to test two things, use 'and') (line 1)", None),
         ("f = g ..> await", "'await' isn't a function, so it can't be composed (to compose an async function 'f' with a function 'g' that takes what awaiting it gives, use 'f `and_then` g', or 'f `and_then_await` g' if 'g' is async too) (line 1)", None),
         ("ys = map(await, xs)", "'await' isn't a function, so it can't be passed to one (use a comprehension, as in '[await x for x in xs]', or, to call an async function on every item at the same time, 'await async_map(f, xs)') (line 1)", None),
         ("with match cm as P(a, b): pass", "'match' goes before 'with', as in 'match with open(path) as f' (line 1)", None),
         ("async with match cm as P(a, b): pass", "'match' goes before 'with', as in 'match with open(path) as f' (line 1)", None),
+        ("with for x in xs():\n    pass", "only 'async with for' can enter a context manager and loop over what it gives at once (instead, use 'with <manager> as xs:', with 'for x in xs:' in its block) (line 1)", None),
+        ("def f(p):\n    match with for [x] in p:\n        pass", "only 'async with for' can enter a context manager and loop over what it gives at once", None),
         ("with cm as P(a, b) if a > 0: pass", "a 'with' can't have an 'if' in its header (put an 'if' statement in its block instead) (line 1)", None),
         ("def f(x) =\n    match with x as P(y):\n        y", "an assignment function has to end with an expression for it to return, not a 'match with' block (use 'def f(...):' with 'return') (line 2)", None),
         ("def f(x) =\n    async match with x as P(y):\n        y", "an assignment function has to end with an expression for it to return, not a 'match with' block (use 'def f(...):' with 'return') (line 2)", None),
@@ -3095,7 +3114,7 @@ line 6''')
     assert_raises(=> parse_with_state("x matches"), CoconutParseError)
     assert_raises(=> parse_with_state("x matches A() == True"), CoconutParseError)
     # f{} as an empty frozenset is deprecated, since f{k: v} is a frozendict
-    assert_raises(=> parse_with_state("f{}"), CoconutStyleError, err_has="use 'fs{}' instead")
+    assert_raises(=> parse_with_state("f{}"), CoconutStyleError, err_has="use 'fs{}' instead, or 'fd{}' for an empty frozendict")
     assert_raises(=> parse_with_state("match f{} in x: pass"), CoconutStyleError, err_has="use 'fs{}' instead")
     assert_raises(=> parse_with_state("match {1, *f{}} in x: pass"), CoconutStyleError, err_has="use 'fs{}' instead")
     assert parse_with_state("match {1, *fs{}} in x: pass") and parse_with_state("match {1, *()} in x: pass")
@@ -12380,7 +12399,7 @@ def test_typecheck_messages() -> bool:
     )
     def never_matches(cls) = (
         f"data pattern '{cls}(...)' never matches, since it leaves out fields of '{cls}' without defaults or has too many positional patterns"
-        + f" (data patterns match all of the data type's fields; use 'class {cls}()' or '{cls}(*_)' to only check the type)"
+        + f" (data patterns match all of the data type's fields; end it with '**_' to ignore the rest, or use 'class {cls}()' or '{cls}(*_)' to only check the type)"
     )
     def no_sequence_op(item, op="+") = (
         f' (a "{item if " " not in item else "(" + item + ")"}[]" can be any kind of sequence, so it has no "{op}"; use a tuple type like "({item}; ...)", or a list type, instead)'

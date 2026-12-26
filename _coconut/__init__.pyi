@@ -14,9 +14,10 @@ Description: MyPy stub file for __coconut__._coconut.
 
 import sys
 import typing as _t
-from typing_extensions import ParamSpec as _ParamSpec, TypeVar as _TypeVar
+from typing_extensions import Literal as _Literal, ParamSpec as _ParamSpec, TypeVar as _TypeVar
 
 import collections as _collections
+import enum as _enum
 import copy as _copy
 import functools as _functools
 import types as _types
@@ -292,6 +293,10 @@ UserList: _t.Any = ...
 fmappables: _t.Any = ...
 mappings_from_dicts: _t.Any = ...
 str_like_types: _t.Tuple[_t.Type[_t.Any], ...] = ...
+class _MissingItem(_enum.Enum):
+    MISSING = 0
+# (a literal, so that type checkers narrow it away once it's been checked for)
+missing_item: _Literal[_MissingItem.MISSING] = ...
 get_class: _t.Any = ...
 class union_base:
     """Base class of the base classes of all unions."""

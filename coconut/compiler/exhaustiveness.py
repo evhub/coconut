@@ -69,6 +69,9 @@ fields_func = "_coconut.fields_of"
 #  sequence methods of its own
 fields_tuple_func = "_coconut.data_fields_tuple"
 
+# whether the type checker is MyPy
+is_mypy = "_coconut.MYPY"
+
 # gives a tuple of the class, or None, unless the class is a data type that has more or fewer fields than the given number of
 #  positional patterns, which a data pattern with only those doesn't match every instance of (since the fields that it leaves out
 #  have to have their defaults), in which case what's in the tuple is what to use in place of the class that nothing is an instance of
@@ -260,12 +263,18 @@ def pattern_coverage(tokens, data_type_fields):
             # (an Expected only has the fields result and error, so that Expected(res) handles all that Expected(error=err) doesn't,
             #  if it's the built-in; if it isn't, type checkers most likely see what's in its fields as an Any)
             elif cls_name == "Expected" and set(name_matches) <= set(("result", "error")) and len(pos_matches) + len(name_matches) in (1, 2):
-                num_pos = 2
                 kwd_covs = dict(kwd_covs)
-                pos_covs = (
-                    pos_covs or [kwd_covs.get("result", ANY)]
-                ) + ([] if len(pos_covs) == 2 else [kwd_covs.get("error", ("literal", " is ", "None") if pos_matches else ANY)])
-                kwd_covs = []
+                no_cov = ("literal", " is ", "None")
+                result_cov = pos_covs[0] if pos_covs else kwd_covs.get("result", no_cov)
+                error_cov = pos_covs[1] if len(pos_covs) == 2 else kwd_covs.get("error", no_cov)
+                if is_any(error_cov) and not is_any(result_cov):
+                    error_cov = ("or", (class_coverage("_coconut.BaseException"), no_cov))
+                # (the result is always None if there's an error)
+                accepts_no_result = is_any(result_cov) or no_cov in (result_cov[1] if result_cov[0] == "or" else (result_cov,))
+                return ("or", tuple(
+                    class_coverage(cls_name, 2, (result_cov, no_cov) if cov == no_cov else (ANY, cov))
+                    for cov in (error_cov[1] if error_cov[0] == "or" else (error_cov,)) if cov == no_cov or accepts_no_result
+                ))
             # (a keyword argument can also be for an attribute that isn't one of the fields)
             elif cls_name not in self_match_types and not name_matches:
                 num_pos = len(pos_matches)
@@ -387,6 +396,8 @@ class TreeBuilder(object):
         #  handles are unreachable (which lets type checkers see when the code after a match is)
         self.unmatched = unmatched
         self.num_branches = 0
+        # the names of what might be the results of Expecteds
+        self.expected_results = set()
 
     def line(self, code):
         """A single line of code."""
@@ -474,6 +485,10 @@ class TreeBuilder(object):
                     num_pos_and_fields.append((len(pos_covs), fields))
             new_rows.append((fields, row))
         all_fields = sorted(set(field for _, fields in num_pos_and_fields for field in fields))
+        is_expected = key[:2] == ("class", "Expected") and "Expected" not in self.data_type_fields
+        if is_expected:
+            # (the result can only be an Any if there's no error, so whether there is one is what has to be checked first)
+            all_fields.reverse()
         # (a named field could be the same one as a positional field, unless some pattern has both)
         for by_name, i in all_fields:
             for other_by_name, name in all_fields:
@@ -481,6 +496,8 @@ class TreeBuilder(object):
                     raise Unanalyzable()
 
         field_exprs = tuple(self.get_temp_var("exhaustiveness_field") for _ in all_fields)
+        if is_expected:
+            self.expected_results.update(field_expr for field_expr, field in zip(field_exprs, all_fields) if field == (0, 0))
         if self.is_unknown_class(key):
             expr = fields_func + "(" + key[1] + ")(" + expr + ")"
         fields_expr = expr
@@ -554,6 +571,10 @@ class TreeBuilder(object):
                 default_body = self.handled()
         else:
             default_body = self.check(expr, checked_len=any(key[0] == "tuple" for key in keys))
+        if expr in self.expected_results:
+            # (MyPy sees the result of any Expected without an error as something that can be None, even if its type doesn't allow
+            #  that, so a result of None never counts as left over for MyPy, even if its type does allow that)
+            default_body = self.block("if " + is_mypy + ":", self.line("assert " + expr + " is not None")) + default_body
 
         out = []
         if handled_conds:
