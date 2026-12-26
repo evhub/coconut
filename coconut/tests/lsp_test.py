@@ -3727,6 +3727,25 @@ def run_cli(*args, **kwargs):
     return proc.returncode, proc.stdout, proc.stderr
 
 
+def test_exports_of_init_files(tmp_path, client):
+    code = "import sys\nfrom .shapes import Circle\nfrom . import shapes\nfrom os import path\n"
+    (tmp_path / "shapes.coco").write_text("data Circle(r)\n")
+    for name in ("__init__.coco", "other.coco", "__init__.coc"):
+        (tmp_path / name).write_text(code)
+        # (from both the compiler and pyflakes, which agree on what's unused)
+        unused = [0, 3] if name.startswith("__init__") else [0, 1, 2, 3]
+        diagnostics = client.diagnostics(client.open(str(tmp_path / name), code))
+        assert sorted(set(d["range"]["start"]["line"] for d in diagnostics if "unused" in d["message"])) == unused, (name, diagnostics)
+        exit_code, out, _ = run_cli("check", str(tmp_path / name), "--json")
+        assert sorted(set(d["line"] for d in json.loads(out)["diagnostics"] if "unused" in d["message"])) == [line + 1 for line in unused], out
+    # (without the compiler's warnings, pyflakes gives the same ones)
+    from coconut.lsp.compiler import lint_compiled
+    pytest.importorskip("pyflakes")
+    compiled = compile_coconut(code)["compiled"]
+    for is_init_file, unused in ((True, [0, 3]), (False, [0, 1, 2, 3])):
+        assert [d["range"]["start"]["line"] for d in lint_compiled(code, compiled, is_init_file)] == unused
+
+
 def test_cli_check(coco_file, tmp_path):
     code, out, err = run_cli("check", coco_file)
     assert code == 0 and "unused import 'sys'" in out

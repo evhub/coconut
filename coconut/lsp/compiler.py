@@ -62,13 +62,16 @@ _current_setup = None
 
 
 def project_settings(settings, path, explicit=()):
-    """Apply the [tool.coconut] configuration in the pyproject.toml that applies to the given file.
+    """Apply the [tool.coconut] configuration in the pyproject.toml that applies to the given file, and add whether it's a
+    package's __init__ file, where relative imports that aren't used are exports.
 
     Settings named in explicit (set on the command line or by the editor) take precedence for
     target, and the project configuration can only turn strict and pure checks on. Returns
     (settings, diagnostics), with a diagnostic if the configuration is invalid."""
     if not path:
         return settings, []
+    if os.path.splitext(os.path.basename(path))[0] == "__init__":
+        settings = dict(settings, is_init_file=True)
     try:
         from coconut.project_config import find_project_config
         config = find_project_config(path)
@@ -475,7 +478,7 @@ def compile_coconut(code, settings=None):
     diagnostics = []
     compiled = None
     try:
-        from coconut.api import parse
+        from coconut.api import get_state, parse
         from coconut.exceptions import CoconutException
     except Exception as err:
         return {
@@ -490,6 +493,8 @@ def compile_coconut(code, settings=None):
         try:
             _setup(settings)
             _set_incremental(code)
+            # (as opposed to giving it the file's name, which would then be in its messages)
+            get_state(False).comp.is_init_file = bool(settings.get("is_init_file"))
             compiled = parse(code, "sys")
         except CoconutException as err:
             diagnostics.append(_err_to_diagnostic(err, source_lines, SEVERITY_ERROR))
@@ -519,7 +524,7 @@ def compile_coconut(code, settings=None):
             for diag in diagnostics:
                 for name in re.findall(r"'([\w.]+)'", diag["message"]):
                     covered.add((diag["range"]["start"]["line"], name.split(".")[-1]))
-            for diag in lint_compiled(code, compiled):
+            for diag in lint_compiled(code, compiled, bool(settings.get("is_init_file"))):
                 names = re.findall(r"'([\w.]+)'", diag["message"])
                 line = diag["range"]["start"]["line"]
                 if diag["code"] in ("UndefinedName", "UnusedImport") and any((line, n.split(".")[-1]) in covered for n in names):
@@ -668,7 +673,7 @@ def fast_checker(tree):
     return FastChecker(tree, filename="<coconut>")
 
 
-def lint_compiled(source, compiled):
+def lint_compiled(source, compiled, is_init_file=False):
     """Run pyflakes (if available) over the compiled Python and map its messages back to source."""
     try:
         import pyflakes.checker  # noqa
@@ -713,6 +718,9 @@ def lint_compiled(source, compiled):
         text = message.message % message.message_args
         name = args[0] if args else None
         if kind == "UnusedImport" and name:
+            if is_init_file and name.startswith("."):
+                # (relative imports in a package's __init__ file, as in 'from .a import b', which is '.a.b' here, are exports)
+                continue
             # 'a.b.c' imported but unused -> highlight the last component
             name = name.split(" as ")[-1].split(".")[-1]
         src_line = doc.source_line(src)

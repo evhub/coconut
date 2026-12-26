@@ -1140,6 +1140,9 @@ class Compiler(Grammar, CompilerSettings):
             "callbacks": [],
         }
 
+    # whether code that's compiled without a path to it is from a package's __init__ file (set by the language server)
+    is_init_file = False
+
     def reset(self, keep_state=False, filename=None):
         """Reset references.
 
@@ -1237,9 +1240,10 @@ class Compiler(Grammar, CompilerSettings):
         #  "imported_not_as_module" the locs of imports other than ones like 'import a' and 'import a.b', which bind a to the
         #  module a, "set_to_module" the locs of the a in those, and "reexported" the locs of imports like
         #  'from a import b as b' that mark b as explicitly re-exported (PEP 484), and of imports in class bodies, which make
-        #  class attributes)
+        #  class attributes), and "imported_relatively" the locs of imports like 'from .a import b', which re-export b in an
+        #  __init__ file)
         #  (with (the location of the f-string, the location in its expression) in f_str_expr_assigned)
-        self.name_info = defaultdict(lambda: {"imported": set(), "imported_not_as_module": set(), "set_to_module": set(), "reexported": set(), "referenced": set(), "assigned": set(), "expr_assigned": set(), "stmt_assigned": set(), "module_assigned": set(), "f_str_expr_assigned": set(), "handled": set()})
+        self.name_info = defaultdict(lambda: {"imported": set(), "imported_not_as_module": set(), "set_to_module": set(), "reexported": set(), "imported_relatively": set(), "referenced": set(), "assigned": set(), "expr_assigned": set(), "stmt_assigned": set(), "module_assigned": set(), "f_str_expr_assigned": set(), "handled": set()})
         # {each name that the pattern of a matches test binds: (the text that the pattern is in (see inner_text_key), where in it
         #  the pattern starts, where it ends) for each such pattern}
         self.matches_pattern_spans = defaultdict(set)
@@ -3866,6 +3870,7 @@ class Compiler(Grammar, CompilerSettings):
             #  of dunders like __version__ or __doc__, which are about the module itself)
             exported_names = self.get_all_names(original)
             string_annotation_names = None
+            in_init_file = self.is_init_file if self.filename is None else os.path.splitext(self.filename)[0] == "__init__"
             for name, info in self.name_info.items():
                 if info["imported"] and not info["referenced"] and name not in exported_names and not (name.startswith("__") and name.endswith("__")):
                     # (that something else was defined with the same name before the import got used was already warned about)
@@ -3885,6 +3890,9 @@ class Compiler(Grammar, CompilerSettings):
                         # (a NOQA comment on the first line of the import also counts, and imports like
                         #  'from a import b as b' are explicit re-exports)
                         if self.has_noqa_comment(original, loc) or loc in info["reexported"]:
+                            continue
+                        # (and relative ones in a package's __init__ file are how it exports what's in its modules)
+                        if in_init_file and loc in info["imported_relatively"]:
                             continue
                         # (an import with something else to use if it fails, as in 'try: from x import y' / 'except ImportError:
                         #  y = None', is there for whatever imports the name from here)
@@ -13935,6 +13943,8 @@ else:
             self.name_info[imp_name]["imported"].add(loc)
             if in_class_body or imp_name in reexported_names:
                 self.name_info[imp_name]["reexported"].add(loc)
+            if imp_from is not None and imp_from.startswith("."):
+                self.name_info[imp_name]["imported_relatively"].add(loc)
             # references to emulated lazy from-imports are resolved at the reference
             #  site (see name_handle), matching native lazy import reification
             if lazy == "emulated" and imp_from is not None and imp_name in new_names:

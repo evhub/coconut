@@ -3568,6 +3568,17 @@ line 6''')
         import json
     fmt = "json"
     """, "block"), CoconutStyleError, err_has="unused import 'json'")
+    # relative from-imports in a package's __init__ file, whatever its extension, are how it exports what's in its modules
+    strict_comp = Compiler(target="sys", strict=True)
+    relative_imports = ("from .shapes import Circle\n", "from . import shapes\n", "from ..shapes import (\n    Circle as Disc,\n    Square,\n)\n")
+    for relative_import in relative_imports:
+        for init_name in ("__init__.coco", "__init__.py", "__init__.coc"):
+            assert strict_comp.parse_file(relative_import, codepath=os.path.join("pkg", init_name), use_cache=False)
+        for other_path in (os.path.join("pkg", "init.coco"), os.path.join("__init__", "x.coco"), None):
+            assert_raises(=> strict_comp.parse_file(relative_import, codepath=other_path, use_cache=False), CoconutStyleError, err_has="unused import")
+        assert_raises(=> parse(relative_import), CoconutStyleError, err_has="unused import")
+    for absolute_import in ("import os\n", "from os import path\n", "from .shapes import Circle\nfrom os import path\n"):
+        assert_raises(=> strict_comp.parse_file(absolute_import, codepath="__init__.coco", use_cache=False), CoconutStyleError, err_has="unused import")
     # imports that are only there to see whether they work, or for other modules, aren't unused
     assert parse(d"""
     try:
@@ -14155,7 +14166,7 @@ def test_formatter() -> bool:
         #  (and ones made of other patterns are split at the operators between them)
         ("match x:\n    case Point(int(first)) or Other(second=first):\n        pass\n", "match x:\n    case (\n        Point(int(first))\n        or Other(second=first)\n    ):\n        pass\n"),
         ("for [first, second] or Point(first, second) in xs:\n    pass\n", "for (\n    [first, second]\n    or Point(first, second)\n) in xs:\n    pass\n"),
-        ("'some string: ' + first + ', ' + second = xs\n", "(\n    'some string: ' + first + ', ' + second\n) = xs\n"),
+        ("'some string: ' + first + ', ' + second = xs\n", "(\n    'some string: '\n    + first\n    + ', '\n    + second\n) = xs\n"),
         #  (but not ones that could also be assignments to something's attributes or items)
         ("some_object.attr(first, second_arg).x = 5\n", "some_object.attr(\n    first, second_arg\n).x = 5\n"),
         # (what a match statement matches, and the guards of excepts, are split like other values)
