@@ -2474,6 +2474,8 @@ def test_other_language_errors() -> bool:
         ("ys = map(await, xs)", "'await' isn't a function, so it can't be passed to one (use a comprehension, as in '[await x for x in xs]', or, to call an async function on every item at the same time, 'await async_map(f, xs)') (line 1)", None),
         ("with match cm as P(a, b): pass", "'match' goes before 'with', as in 'match with open(path) as f' (line 1)", None),
         ("async with match cm as P(a, b): pass", "'match' goes before 'with', as in 'match with open(path) as f' (line 1)", None),
+        ("with for x in xs():\n    pass", "only 'async with for' can enter a context manager and loop over what it gives at once (instead, use 'with <manager> as xs:', with 'for x in xs:' in its block) (line 1)", None),
+        ("def f(p):\n    match with for [x] in p:\n        pass", "only 'async with for' can enter a context manager and loop over what it gives at once", None),
         ("with cm as P(a, b) if a > 0: pass", "a 'with' can't have an 'if' in its header (put an 'if' statement in its block instead) (line 1)", None),
         ("def f(x) =\n    match with x as P(y):\n        y", "an assignment function has to end with an expression for it to return, not a 'match with' block (use 'def f(...):' with 'return') (line 2)", None),
         ("def f(x) =\n    async match with x as P(y):\n        y", "an assignment function has to end with an expression for it to return, not a 'match with' block (use 'def f(...):' with 'return') (line 2)", None),

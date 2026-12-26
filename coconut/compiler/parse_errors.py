@@ -5429,6 +5429,7 @@ def with_assign_message(original, loc):
 
 # a 'with' that has its 'match' after it, and one with a guard, as in 'with cm as Point(x, y) if x > 0:'
 with_match_re = lazy_regex(r"(?:async[ \t]+)?with[ \t]+match[ \t]+(?!(?:" + "|".join(k for k in hard_keywords if k not in ("await", "not", "lambda")) + r"|matches)\b)(?=[\w(\[{" + strwrapper + "])", re.U)
+with_for_re = lazy_regex(r"(?:match[ \t]+)?with[ \t]+(?:match[ \t]+)?(for)\b")
 with_guard_re = lazy_regex(r"(?:match[ \t]+)?(?:async[ \t]+)?(?:match[ \t]+)?with\b[^:]*[^\w.]as\b[^:,]*[^\w.](if)\b([^:]*):", re.U)
 # 'await' used as if it were a function, by composing it or passing it to another function
 composed_await_re = lazy_regex(r"(?:\.\.\??\*{0,2}>[ \t\x0c]*)(await)\Z")
@@ -5533,6 +5534,12 @@ def misread_syntax_message(original, endpoint):
     with_match = with_match_re.match(code)
     if with_match and code_start + with_match.end() <= endpoint:
         return ("'match' goes before 'with', as in 'match with open(path) as f'", code_start + with_match.group().index("match"))
+    with_for_match = with_for_re.match(code)
+    if with_for_match and code_start + with_for_match.start(1) <= endpoint:
+        return (
+            "only 'async with for' can enter a context manager and loop over what it gives at once (instead, use 'with <manager> as xs:', with 'for x in xs:' in its block)",
+            code_start + with_for_match.start(1),
+        )
     guard_match = with_guard_re.match(top_level_text(code))
     if guard_match and code_start + guard_match.start(1) <= endpoint and not re.search(r"(?<![\w.])else\b", guard_match.group(2)):
         return ("a 'with' can't have an 'if' in its header (put an 'if' statement in its block instead)", code_start + guard_match.start(1))
