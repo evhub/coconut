@@ -309,6 +309,7 @@ from coconut.compiler.parse_errors import (
     other_language_prints,
     elvis_message,
     with_assign_message,
+    function_type_params_message,
 )
 from coconut.compiler.util import (
     lineno,
@@ -19057,6 +19058,10 @@ if not TYPE_CHECKING:
     def unsafe_typedef_callable_handle(self, original, loc, tokens):
         """Handle -> in type annotations."""
         args = [arg for arg_toks in (tokens[1] if len(tokens) == 3 else []) for arg in arg_toks]
+        # (parameters that all have defaults look like an anonymous namedtuple in parentheses)
+        if any(arg.lstrip("(").startswith("_coconut_mk_anon_namedtuple(") for arg in args):
+            param_match = re.compile(r"\(\s*([^\W\d]\w*)\s*[:=]", re.U).search(original, loc)
+            raise self.make_err(CoconutSyntaxError, function_type_params_message, original, loc if param_match is None else param_match.start(1))
         self.check_empty_tuple_types(original, loc, args + [tokens[-1]])
         return typedef_callable_handle(loc, tokens)
 

@@ -3764,6 +3764,8 @@ async (<args>) -> <ret>
 ```
 where `typing` is Python's [`typing` module](https://docs.python.org/3/library/typing.html). For more information on the Callable syntax, see [PEP 677](https://peps.python.org/pep-0677), which Coconut fully supports.
 
+The parameters of a function type are only types, so they can't have names or defaults: `(x: int) -> str` and `(x: int = 1) -> str` are errors, and so is `(*args: int) -> str`. To require that a function can be called with particular names, or without some of its arguments, use a [`typing.Protocol`](https://docs.python.org/3/library/typing.html#callback-protocols) with a `__call__` method instead. (The `type(...) -> <type>` signatures of [`case def`](#case-functions) are different: their parameters are written like a function's.)
+
 `async A -> B` is the type of anything that can be called to get something to await, including functions that return e.g. a `Future`, so it's the type to use for a function that only awaits what it gets. `asyncio.run`, `asyncio.create_task`, and `TaskGroup.create_task` need a coroutine, which is what calling an `async def` function gives, so to pass what a function returns to one of those, use `A -> Coroutine[Any, Any, B]` (with `Coroutine` from `collections.abc`) instead.
 
 `A$[]` is also the type to give what's lazy but isn't an iterator, such as a [lazy list](#lazy-lists), a [chain](#iterator-chaining), an [iterator slice](#iterator-slicing), or what most of Coconut's [built-ins for working with iterators](#built-ins-for-working-with-iterators) give. Everything that takes an iterable takes these, but `next` needs an `iter` around them, so type checkers don't accept `Iterator[A]` as their type.

@@ -2244,6 +2244,7 @@ def test_other_language_errors() -> bool:
     setup(line_numbers=False, target="3.8")
     parse_block = parse_with_state$(?, "block")
     bracketed_where_msg = "'where:' can't go inside brackets (put it at the end of the whole statement, after the last bracket, as in 'x = [y] where:')"
+    function_type_err = "the parameters of a function type can't have names or defaults, only types (as in '(int) -> int'; to give them names or defaults, use a typing.Protocol with a '__call__' method)"
     for bad_code, expected_msg, suggestion in (
         ("match x:\n    case (x: int, y): pass", "patterns can't have type annotations (use 'int(x)' to match an instance of 'int' and call it 'x') (line 2)", ("x: int", "int(x)")),
         ("match x:\n    case Circle(r: float): pass", "patterns can't have type annotations (use 'float(r)' to match an instance of 'float' and call it 'r') (line 2)", ("r: float", "float(r)")),
@@ -2515,6 +2516,18 @@ def test_other_language_errors() -> bool:
         ("f = \\x y -> x + y", "a lambda with more than one parameter needs parentheses and commas (as in '(x, y) => ...') (line 1)", None),
         ("f = def x, y => x + y", "a statement lambda with more than one parameter needs parentheses around them (as in 'def (x, y) => ...') (line 1)", ("def x, y", "def (x, y)")),
         ("f = async (x) => await x", "an async lambda is written with 'async def' (as in 'async def (x) => ...') (line 1)", ("async (x)", "async def (x)")),
+        ("x: (a: int) -> int = f", function_type_err + " (line 1)", None),
+        ("type F = (int, a: int = 1) -> int", function_type_err, None),
+        ("type F = (*args: int) -> int", function_type_err, None),
+        ("type F = int | ((a: int, /, b: str) -> int)", function_type_err, None),
+        ("def f(g: async (x: int) -> int, y) = g(y)", function_type_err, None),
+        ("def f(x) -> (y: int) -> int:\n    return x", function_type_err, None),
+        ("g = cast(type (x: int) -> int, f)", function_type_err, None),
+        ("case def f:\n    type(x: (y: int) -> str) -> str\n    case(x) = x(1)", function_type_err + " (line 2)", None),
+        # (but not in the default of a parameter with a type, or after an annotation)
+        ("def f(g: int -> int = (x: int) => x) = g", "a lambda with type annotations has to be a statement lambda ('def (x: int) => ...') (line 1)", None),
+        ("g: int -> int = (x: int) => x", "a lambda with type annotations has to be a statement lambda ('def (x: int) => ...') (line 1)", None),
+        ("g = type ((x: int) => x)", "a lambda with type annotations has to be a statement lambda ('def (x: int) => ...') (line 1)", None),
         ("f = (x: int): int => x", "a lambda with type annotations has to be a statement lambda ('def (x: int) => ...') (line 1)", None),
         ("def add(x)(y) = x + y", "a function can only have one set of parameters (to call it with only some of them, use partial application, as in 'add$(1)') (line 1)", None),
         ("def f(x) = if x > 0 then 1", "expected 'else' after 'if ... then ...' (a conditional expression looks like 'if cond then a else b') (line 1)", None),
@@ -2614,6 +2627,12 @@ def test_other_language_errors() -> bool:
             assert suggestion[0] in bad_code, (bad_code, suggestion)
             assert parse_block(bad_code.replace(suggestion[0], suggestion[1], 1)), bad_code
     # (pointing at what's wrong)
+    # (a function type whose parameters all have defaults parses, since they look like an anonymous namedtuple)
+    for bad_type in ("(a: int = 1) -> int", "(a=1) -> int", "((a=1, b=2), int) -> int", "int | ((a=1) -> int)", "async (a=1) -> int"):
+        for bad_code in (f"type F = {bad_type}", f"x: {bad_type} = f", f"x = cast(type {bad_type}, f)"):
+            assert_raises(-> parse_block(bad_code), CoconutSyntaxError, err_has=function_type_err + " (line 1)")
+    assert parse_block("case def f:\n    type(a: int, *args: int, b: str = ...) -> int\n    case(_, *_, b=_) = 1")
+    assert parse_block("type F = (f(a=1), int) -> int") and parse_block("f = (a=1) => a") and parse_block("(a=1) = x")
     for bad_code, bad_line, bad_col in (
         ("match x:\n    case Some(x) and x > 1: pass", 2, 23),
         ("match x:\n    case [y, ...rest]: pass", 2, 13),

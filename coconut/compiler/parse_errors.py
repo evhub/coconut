@@ -2619,6 +2619,81 @@ def lambda_params_message(stripped_before, stripped_after):
     return "a lambda that pattern-matches its arguments has to be a statement lambda (" + shown + ")"
 
 
+function_type_params_message = (
+    "the parameters of a function type can't have names or defaults, only types (as in '(int) -> int';"
+    + " to give them names or defaults, use a typing.Protocol with a '__call__' method)"
+)
+# a parameter with a name, and maybe a type or default, as opposed to just a type
+named_param_re = lazy_regex(r"[ \t\x0c]*(?:\*{1,2}[ \t]*)?([^\W\d]\w*)[ \t]*(?:\?[ \t]*)?(?::(?![:=])|=(?![=>]))", re.U)
+# what comes before a type in a statement (or in the parameters of a function or the fields of a data type)
+before_type_re = lazy_regex(
+    r"type[ \t]+[^\W\d]\w*[ \t]*(?:\[[^\[\]]*\])?[ \t]*=(?![=>])"
+    + r"|(?!(?:" + "|".join(colon_block_keywords) + r"|match|case|lambda|def)\b)[^\W\d][\w.]*(?:\[[^\[\]]*\])?[ \t]*:(?![:=])[^=]*\Z"
+    + r"|(?:[^:=]*[^\w.])?def\b.*->[^=:]*\Z"
+    + r"|type[ \t]*\(.*->",
+    re.U | re.S,
+)
+before_param_type_re = lazy_regex(r"[ \t\x0c]*(?:\*{1,2}[ \t]*)?[^\W\d]\w*[ \t]*:(?![:=])[^=]*\Z", re.U | re.S)
+type_kwd_re = lazy_regex(r"(?:^|[^\w.])type[ \t]+[^,=]*\Z", re.U)
+
+
+def is_in_type(original, loc):
+    """Whether what's at loc is part of a type (going by what comes before it), as in an annotation or a type alias."""
+    while True:
+        open_index = unclosed_bracket(original, loc)
+        start = code_line_at(original, loc)[0] if open_index is None else open_index + 1
+        before = top_level_text(original[start:loc])
+        if type_kwd_re.search(before):
+            return True
+        if open_index is None:
+            return before_type_re.match(before) is not None
+        if is_param_list(original, open_index):
+            return before_param_type_re.match(before.rsplit(",", 1)[-1]) is not None
+        # (or the bounds and defaults of type parameters)
+        if original[open_index] == "[" and re.search(r"(?:def|class|data|union|type)[ \t]+[^\W\d]\w*[ \t]*\Z", original[:open_index], re.U):
+            return True
+        # (type (x) is a call)
+        if re.search(r"(?<![\w.])type[ \t]*\Z", original[:open_index], re.U):
+            return False
+        loc = open_index
+
+
+def named_type_param_loc(original, open_index):
+    """Get where the first parameter with a name is in the parentheses at open_index, if they have the parameters of a function
+    type in them, as in '(a: int) -> int', or None."""
+    close_index = closing_bracket(original, open_index + 1, len(original))
+    if close_index is None or original[open_index] != "(" or not re.match(r"[ \t\x0c]*(?:->|=>)", original[close_index + 1:]):
+        return None
+    before = original[:open_index].rstrip(" \t\x0c")
+    word_match = re.search(r"\w+\Z", before, re.U)
+    # (not if the parentheses are a call or the parameters of a function)
+    if is_param_list(original, open_index) or before.endswith((")", "]", "}")) or word_match and word_match.group(0) not in ("async", "type"):
+        return None
+    start = open_index + 1
+    for param in split_top_level(original[start:close_index], ","):
+        param_match = named_param_re.match(param)
+        if param_match:
+            return start + param_match.start(1) if is_in_type(original, open_index) else None
+        start += len(param) + 1
+    return None
+
+
+def function_type_message(original, endpoint):
+    """Get (message, where it points) for a function type with names or defaults for its parameters that parsing stopped in or at
+    the end of, as in 'x: (a: int, b: str = "") -> int', or None."""
+    before = original[:endpoint].rstrip(" \t\x0c")
+    open_index = opening_bracket(before, len(before) - 1) if before.endswith(")") else None
+    if open_index is None:
+        after_loc = len(original) - len(original[endpoint:].lstrip(" \t\x0c"))
+        open_index = after_loc if original.startswith("(", after_loc) else unclosed_bracket(original, endpoint)
+    while open_index is not None:
+        param_loc = named_type_param_loc(original, open_index)
+        if param_loc is not None:
+            return function_type_params_message, param_loc
+        open_index = unclosed_bracket(original, open_index)
+    return None
+
+
 def lambda_stmt_message(params, assignment, in_parens=False):
     """Get the message for a lambda with the given parameters that isn't a statement lambda but has a statement that starts
     with the given assignment in its body."""
@@ -5358,6 +5433,11 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
             line_start + doubled_match.start(2),
             (doubled_match.string[doubled_match.start(1):doubled_match.end(2)], doubled_match.group(1)),
         )
+
+    # names for the parameters of a function type, as in 'x: (a: int) -> int'
+    message_and_loc = function_type_message(original, endpoint)
+    if message_and_loc is not None:
+        return message_and_loc
 
     # syntax from other languages, as in Haskell's 'case x of', OCaml's 'fun x -> x', or '// comment'
     message = other_language_message(original, endpoint) or foreign_code_message(original, endpoint) or foreign_idiom_message(original, endpoint)

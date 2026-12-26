@@ -521,7 +521,7 @@ data Num(n) from Addable                     # but ==, hash, repr, and tuple's m
 assert Num(1) + Num(2) == Num(3)
 
 def first(xs: int[]) -> int? = xs[0] if xs else None   # int[] = Sequence[int], int? = Optional[int]
-def apply(f: int -> str, x: int) -> str = f(x)         # int -> str = Callable[[int], str]; also (int, str) -> bool, () -> int, async int -> str
+def apply(f: int -> str, x: int) -> str = f(x)         # int -> str = Callable[[int], str]; also (int, str) -> bool, () -> int, async int -> str (only types, not names or defaults, go in the parentheses)
 pair: (int; str) = (1, "a")                            # (int; str) = Tuple[int, str]; also (int;) = Tuple[int], and (int; ...) = Tuple[int, ...] (which has a +, unlike int[])
 empty_or_none: (;)? = ()                               # (;) = Tuple[()], the type of an empty tuple (() is a value, not a type)
 def total(xs: int$[]) -> int = xs |> sum               # int$[] = Iterable[int], which is also the type to give a lazy list, a ::
