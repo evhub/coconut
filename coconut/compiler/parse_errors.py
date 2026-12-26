@@ -2478,6 +2478,29 @@ def lambda_in_arrow_stmt_lambda_message(original, endpoint):
     return None
 
 
+# the start of a lambda that isn't a statement lambda but has a return type that isn't just a name, up to the '=>' after it
+lambda_with_return_type_re = lazy_regex(
+    r"(?<![\w.)\]])(\((?:[^()]|\([^()]*\))*\)|[^\W\d]\w*)[ \t\x0c]*->[ \t\x0c]*([^\W\d]\w*[ \t]*[.\[|?][^=;()\n]*?)[ \t\x0c]*=>",
+    re.U,
+)
+
+
+def lambda_with_return_type_message(original, endpoint):
+    """Get (message, loc) for parsing stopping in the return type of a lambda that can't have one, as in '(x) -> list[int] => x',
+    or None."""
+    line_start, _ = line_bounds(original, len(original[:endpoint].rstrip()))
+    for lambda_match in lambda_with_return_type_re.finditer(original, line_start):
+        if lambda_match.start() > endpoint:
+            break
+        if lambda_match.start(2) <= endpoint <= lambda_match.end() and not re.search(r"\bdef[ \t]*\Z", original[line_start:lambda_match.start()]):
+            return (
+                "only a statement lambda can have a return type (as in 'def " + " ".join(lambda_match.group(1).split()) + " -> "
+                + " ".join(lambda_match.group(2).split()) + " => ...')",
+                lambda_match.start(2),
+            )
+    return None
+
+
 # a block in the body of a lambda, up to its ':' (as group 1, with group 2 being its keyword)
 lambda_block_header_re = lazy_regex(r"(?:=>|->|;|\x0c)[ \t\x0c]*((?:async[ \t]+)?(if|for|while|with|match)\b[^;\x0c]*)\Z", re.U)
 # the start of a statement that isn't an expression
@@ -5935,6 +5958,9 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
     arrow_lambda_message = lambda_in_arrow_stmt_lambda_message(original, endpoint)
     if arrow_lambda_message is not None:
         return arrow_lambda_message
+    return_type_message = lambda_with_return_type_message(original, endpoint)
+    if return_type_message is not None:
+        return return_type_message
 
     # a statement lambda without '=>', as in 'def (x) print(x)', or without '->' before its return type annotation, as
     #  in 'def (x) int => x'
@@ -6446,7 +6472,7 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
     if c_conditional_re.search(full_line):
         return (c_conditional_message, False)
     if stripped_after.startswith(("->", "=>")) and re.search(r"\blambda\b(?!.*:)", line_before):
-        return ("use either 'lambda x: ...' or 'x -> ...' (or 'x => ...'), not both", False)
+        return ("use either 'lambda x: ...' or 'x => ...', not both", False)
     # (looking at the whole line, since where in it the parser stops can vary)
     line_text = strip_line(full_line)
     funcdef_match = named_funcdef_start_re.match(line_text)

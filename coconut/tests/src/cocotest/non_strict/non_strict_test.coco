@@ -76,8 +76,20 @@ def non_strict_test() -> bool:
             pass
     else:
         assert False
+    # (deprecated -> lambdas)
     def weird_func(f:lambda g=->_:g=lambda h=->_:h) = f  # type: ignore
     assert weird_func()()(5) == 5
+    assert (x -> x + 1)(2) == 3 == ((x, y=1) -> x + y)(2) == (-> _ + 1)(2) == (x → x + 1)(2)
+    assert (def (x) -> y = x; y + 1)(2) == 3 == (def x -> x + 1)(2) == (def -> _ + 1)(2)
+    assert (def ([x] + _) -> x)([1, 2]) == 1 == (match def (int(x)) -> x)(1)
+    assert (x -> y -> x - y)(3)(1) == 2 == (def (x) -> (y) -> x - y)(3)(1)  # (rather than a return type)
+    assert (def (x) -> map$(y -> x + y))(1)([1, 2]) |> list == [2, 3]
+    assert (def (x: int) -> int => x + 1)(2) == 3  # (a return type)
+    match (x -> x + 1) -> two in 1:
+        assert two == 2
+    else:
+        assert False
+    # (end of deprecated -> lambdas)
     a_dict: TextMap[str, int] = {"a": 1}  # pyright: ignore[reportInvalidTypeForm]
     assert a_dict["a"] == 1
     assert "". <| "join" <| ["1","2","3"] == "123"

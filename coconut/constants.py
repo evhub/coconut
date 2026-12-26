@@ -258,6 +258,9 @@ max_assert_msg_repr_len = 1000
 # how much of the source of a pattern to show in the error raised when it doesn't match
 max_shown_pattern_len = 500
 
+# the most characters of the parameters of a lambda to show in a warning about it
+max_shown_lambda_params_len = 60
+
 # both must be in ascending order and must be unbroken with no missing 2 num vers
 #  and must be kept in sync with eols and targets below
 supported_py2_vers = (

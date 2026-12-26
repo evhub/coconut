@@ -2634,7 +2634,10 @@ class Grammar(object):
 
         fat_arrow = Forward()
         lambda_arrow = Forward()
-        unsafe_lambda_arrow = any_of(fat_arrow, arrow)
+        # (the deprecated -> of a lambda, whose handler warns about it)
+        lambda_dash_arrow = Forward()
+        lambda_dash_arrow_ref = arrow.suppress()
+        unsafe_lambda_arrow = any_of(fat_arrow.suppress(), lambda_dash_arrow)
 
         keyword_lambdef_params = maybeparens(lparen, set_args_list, rparen)
         arrow_lambdef_params = (
@@ -2644,7 +2647,7 @@ class Grammar(object):
 
         keyword_lambdef = Forward()
         keyword_lambdef_ref = addspace(keyword("lambda") + condense(keyword_lambdef_params + colon))
-        arrow_lambdef = attach(arrow_lambdef_params + lambda_arrow.suppress(), lambdef_handle)
+        arrow_lambdef = attach(arrow_lambdef_params + lambda_arrow, lambdef_handle)
         lambdef_base = any_of(
             arrow_lambdef,
             # (a keyword lambda starts with lambda, λ, or the colon that can come before λ, which is checked first since
@@ -2675,7 +2678,7 @@ class Grammar(object):
         no_fat_arrow_stmt_lambdef_body, _fat_arrow = disable_inside(stmt_lambdef_body, unsafe_fat_arrow)
         fat_arrow <<= _fat_arrow
         stmt_lambdef_suite = (
-            arrow.suppress() + no_fat_arrow_stmt_lambdef_body + ~fat_arrow
+            lambda_dash_arrow + no_fat_arrow_stmt_lambdef_body + ~fat_arrow
             | Optional(arrow.suppress() + typedef_test) + fat_arrow.suppress() + stmt_lambdef_body
         )
 
@@ -2726,7 +2729,7 @@ class Grammar(object):
 
         # (implicit lambdas, (=> <body>), are handled with their bodies, since type checkers see them differently)
         expr_lambdef_ref = (
-            attach(lambda_arrow.suppress() + test, implicit_lambdef_handle)
+            attach(lambda_arrow + test, implicit_lambdef_handle)
             | basic_lambdef
         )
 

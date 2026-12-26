@@ -3179,6 +3179,16 @@ def suggested_fixes(formatter):
         start += len(old) - len(old.lstrip())
         first_token, last_token = starts.get(start), ends.get(end)
         if first_token is None:
+            # (what's in backticks is all one token, as in the `(x, f) -> f(x)` of 'x `(x, f) -> f(x)` y')
+            token_start = max(loc for loc in starts if loc < start)
+            first_token = starts[token_start]
+            token_text = tokens[first_token].text
+            if not token_text.startswith("`") or end >= token_start + len(token_text):
+                continue
+            fix = [(first_token, None, token_text[:start - token_start] + new.strip() + token_text[end - token_start:])]
+            if first_token not in covered:
+                covered.add(first_token)
+                fixes.append(fix)
             continue
         first_text = tokens[first_token].text
         if last_token is None:

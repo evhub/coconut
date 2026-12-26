@@ -12794,7 +12794,7 @@ xs = [_coconut.Annotated['t', _coconut_type_expr_0, t] for t in (int, str)]
                 assert warnings_of(code)[1] == [(func_type, "type " + func_type)], code
                 assert warnings_of(code + "  # NOQA")[0] == [], code
                 assert warnings_of(class_def.format(bases.format("type " + func_type)))[0] == [], code
-    for not_warned in ("class A(list[-> int])", "class A(list[x -> x])", "class A(dict[int, x -> x > 0])", "class A(type(() -> int))", "x = list[() -> int]", "class A(list[type dict[int, int -> str]])", "class A: x = list[int -> str]", "data A(n) from list[int]: x = [int -> str]"):
+    for not_warned in ("class A(list[=> int])", "class A(list[x => x])", "class A(dict[int, x => x > 0])", "class A(type(() => int))", "x = list[() => int]", "class A(list[type dict[int, int -> str]])"):
         assert warnings_of(not_warned)[0] == [], not_warned
     # and sequence types, which are partials there
     for full_type, seq_type, indexed in (("int[]", "int[]", "int"), ("int[][]", "int[][]", "int[]"), ("int[] | str", "int[]", "int"), ("str | int.real[]", "int.real[]", "int.real")):
@@ -13284,6 +13284,143 @@ Local = make()
     assert "type X = int" in parse("type X = int", "xonsh") or "X = " in parse("type X = int", "xonsh")
     setup()
     return True
+
+
+# (deprecated -> lambdas)
+def test_lambda_arrows() -> bool:
+    from coconut.formatter import format_code
+    setup(line_numbers=False)
+
+    def warnings_of(code):
+        with collect_warnings() as collected:
+            parse(code, "lenient")
+        return [warn for warn in collected if "deprecated" in warn.bare_message or "is a lambda" in warn.bare_message]
+
+    def compiled(code):
+        """What code compiles to, other than any of its source in it that shows its arrows."""
+        with collect_warnings():
+            return parse(code, "lenient").replace("->", "=>")
+
+    # every kind of lambda gets one warning for each -> that it's written with, which formatting turns into =>
+    with_arrows = (
+        ("f = x -> x + 1", ["x "]),
+        ("f = \\x -> \\x", ["\\x "]),
+        ("f = (x, y=(1, 2), *args) -> x", ["(x, y=(1, 2), *args) "]),
+        ("f = () -> 1", ["() "]),
+        ("f = -> _ + 1", [""]),
+        ("f = xs |> map$(-> _ + 1)", [""]),
+        ("f = def (x) -> y = x; y", ["def (x) "]),
+        ("f = def x -> x", ["def x "]),
+        ("f = def -> _", ["def "]),
+        ("f = match def (x, [y]) -> x", ["def (x, [y]) "]),
+        ("f = copyclosure def (int(x)) -> x", ["def (int(x)) "]),
+        ("f = x -> y -> x + y", ["x ", "y "]),
+        ("f = def (x) -> map$(y -> (-> x + y))", ["def (x) ", "y ", ""]),
+        ("f = def (x) -> def (y) -> x + y", ["def (x) ", "def (y) "]),
+        ("f = def (x) -> (y) -> y", ["def (x) ", "(y) "]),
+        ("f = def (x: int -> int) -> x", ["def (x: int -> int) "]),
+        ("f = def ((g) -> x) -> x", ["def ((g) -> x) "]),
+        ("f = return_ -> def -> 1", ["return_ ", "def "]),
+        ("f = def -> return -> 1", ["def ", ""]),
+        ("def f(x, g=(y -> y)) = g(x)", ["y "]),
+        ("def f(g: int -> int = (y -> y)) -> int -> int = g", ["y "]),
+        ("match (x -> x) -> y in 1:\n    pass", ["x "]),
+        ("case def f:\n    type(g: int -> int) -> int -> int\n    case(g) = x -> g(x)", ["x "]),
+        ("class A:\n    f = def (x) -> x", ["def (x) "]),
+        ("data A(f=(-> 1))", [""]),
+        ("x = 2 `(a, f) -> f(a)` (.+1)", ["(a, f) "]),
+        ("def f(x) = g where:\n    g = y -> y", ["y "]),
+        ("fs = [x -> 1 for y in xs]", ["x "]),
+        ("x = (\n    1,\n    (\n        a,\n        b,\n    ) -> a,\n)", ["(a, b) "]),
+        ("f = (" + ", ".join("parameter" + str(i) for i in range(20)) + ") -> 1", ["(...) "]),
+    )
+    fixed_codes = []
+    for code, befores in with_arrows:
+        found = warnings_of(code)
+        assert [warn.bare_message for warn in found] == [
+            "'->' for lambdas is deprecated (use '" + before + "=> ...' instead of '" + before + "-> ...', which 'coconut --format' does for you) (add '# NOQA' to suppress)"
+            for before in befores
+        ], (code, found)
+        assert all(warn.suggestion == ("->", "=>") for warn in found), code
+        lines = code.split("\n")
+        for warn in found:
+            line, col = warn.location[:2]
+            assert lines[line][col:col + 2] == "->", (code, line, col)
+            lines[line] = lines[line][:col] + "=>" + lines[line][col + 2:]
+        fixed = "\n".join(lines)
+        fixed_codes.append(fixed)
+        assert warnings_of(fixed) == [], fixed
+        assert compiled(fixed) == compiled(code), code
+        assert format_code(code + "\n") == format_code(fixed + "\n"), code
+        if "\n" not in code:
+            assert warnings_of(code + "  # NOQA") == [], code
+    # (with --strict, they're errors)
+    setup(line_numbers=False, strict=True)
+    for (code, _), fixed in zip(with_arrows, fixed_codes):
+        assert_raises(=> parse(code, "lenient"), CoconutStyleError, err_has="'->' for lambdas is deprecated")
+        with collect_warnings(strict_errors=True) as strict_errs:
+            parse(fixed, "lenient")
+        assert not any("deprecated" in err.bare_message for err in strict_errs), fixed
+    setup(line_numbers=False)
+    # in Unicode and in f-strings, which formatting doesn't change what's in
+    (unicode_warning,) = warnings_of("f = x \u2192 x")
+    assert unicode_warning.suggestion == ("\u2192", "\u21d2")
+    assert format_code("f = x \u2192 x\n") == "f = x \u21d2 x\n"
+    assert [warn.bare_message for warn in warnings_of("x = f'{(x -> x)(1)}'")] == [
+        "'->' for lambdas is deprecated (use 'x => ...' instead of 'x -> ...') (add '# NOQA' to suppress)",
+    ]
+    assert format_code("x = f'{(x -> x)(1)}'\n") == "x = f'{(x -> x)(1)}'\n"
+    # only a statement lambda can have a return type
+    for before, return_type in (("(x) ", "Foo"), ("(x, y) ", "(int, str)"), ("x ", "T"), ("", "int")):
+        code = "f = " + before + "-> " + return_type + " => x"
+        assert [warn.bare_message for warn in warnings_of(code)] == [
+            "'->' for lambdas is deprecated, and '" + before + "-> " + return_type + " => ...' is a lambda that returns the lambda '" + return_type
+            + " => ...', rather than one whose return type is '" + return_type + "' (use '" + before + "=> " + return_type
+            + " => ...' for that, or a statement lambda, 'def " + before + "-> " + return_type + " => ...', to give a return type) (add '# NOQA' to suppress)",
+        ], code
+        assert format_code(code + "\n") == code + "\n"
+        assert warnings_of("f = " + before + "=> " + return_type + " => x") == [] == warnings_of("f = def " + before + "-> " + return_type + " => x")
+    for code in ("f = (x) -> list[int] => x", "f(1, (x) -> list[int] => x, 2)", "f = def (y) => (x) -> list[int] => x"):
+        assert_raises(=> parse(code), CoconutParseError, err_has="only a statement lambda can have a return type (as in 'def (x) -> list[int] => ...')")
+    # what looks like the type of a function outside of an annotation is likely missing a type before it
+    for func_type in ("int -> str", "(int, SomeClass) -> bool", "SomeClass -> None"):
+        for code in ("f(" + func_type + ")", "x = [1, " + func_type + "]", "x: int = (" + func_type + ")"):
+            (type_warning,) = warnings_of(code)
+            assert type_warning.bare_message == (
+                "'" + func_type + "' is a lambda rather than a type here, since it isn't in a type annotation (use a type expression, 'type " + func_type
+                + "', for the type of a function, or '=>' rather than the deprecated '->' for a lambda) (add '# NOQA' to suppress)"
+            ), code
+            assert type_warning.suggestion == (func_type, "type " + func_type), code
+            assert format_code(code + "\n") == code + "\n"
+    # what isn't a lambda keeps its ->, including where it's first parsed as one
+    for not_warned in (
+        "def f(x: int -> int, *args: (int, str) -> int) -> int -> int = x",
+        "x: int -> int = f",
+        "x: list[(int -> int) -> int] = []",
+        "type F[T] = (T, int) -> T",
+        "x = type int -> int",
+        "x = cast(type (int, str) -> int, f)",
+        "f = def (x) -> int => x",
+        "f = def (x: int -> int) -> int -> int => x",
+        "f = copyclosure def (x) -> int => x",
+        "case def f:\n    type(x: int) -> int\n    case(x) = x",
+        "match f -> y = x",
+        "(f) -> y = x",
+        "f = def => match f -> y = 1; y",
+        "f = (def => match (f) -> y = 1; y)",
+        "x = [y match for (f) -> y in xs]",
+        "x = y if x matches f -> y else 1",
+        "match f -> y in x:\n    pass",
+        "match x:\n    case (.+1) -> y:\n        pass",
+        "def f(g -> x) = x",
+        "f = def (g -> x) => x",
+        "class A:\n    def f(self) -> int: ...",
+    ):
+        assert warnings_of(not_warned) == [], not_warned
+        assert format_code(not_warned + "\n").count("->") == not_warned.count("->"), not_warned
+    setup()
+    return True
+# (end of deprecated -> lambdas)
 
 
 def test_formatter() -> bool:
@@ -13870,6 +14007,7 @@ def test_extras() -> bool:
         assert test_external_packages() is True
         assert test_annotation_typing_forms() is True
         assert test_type_exprs() is True
+        assert test_lambda_arrows() is True
     assert test_doctest() is True
     if not SKIP_API_TESTS:
         assert test_stdlib_asts() is True
