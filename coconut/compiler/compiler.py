@@ -8965,10 +8965,10 @@ if TYPE_CHECKING:
             suggestion=suggestion,
         )
 
-    def warn_implicit_partial_operand(self, original, loc, partial, op, is_left=True, is_comparison=False, is_boolean=False, is_unary=False, in_section=False):
+    def warn_implicit_partial_operand(self, original, loc, partial, op, is_left=True, is_comparison=False, is_boolean=False, is_unary=False, is_match_test=False, in_section=False):
         """Warn that the given attribute access or indexing implicit partial (e.g. .x) is an operand of op, which then gets the
         function itself, not what it returns: a comparison compares the function, a boolean operator (not, and, or or) sees that
-        it's true, and any other operator raises a TypeError.
+        it's true, matches matches the function against its pattern, and any other operator raises a TypeError.
 
         in_section is for when it's the operand of an operator section, as in (.x + .), which makes a function of the
         other operand, so what's meant takes both what the implicit partial is applied to and the other operand."""
@@ -8997,10 +8997,11 @@ if TYPE_CHECKING:
                 partial=partial,
                 does=(
                     "checks the function itself, which is always true, not what it returns" if is_boolean
+                    else "checks the function itself, not what it returns" if is_match_test
                     else "compares the function itself, not what it returns (this will be a syntax error in Coconut v4)" if is_comparison
                     else "applies '" + op + "' to the function itself, not what it returns, which raises a TypeError (this will be a syntax error in Coconut v4)"
                 ),
-                do="check" if is_boolean else "compare" if is_comparison else "apply '" + op + "' to",
+                do="check" if is_boolean or is_match_test else "compare" if is_comparison else "apply '" + op + "' to",
                 fix=fix,
             ),
             original,
@@ -17170,6 +17171,8 @@ def {builder_name}({params}):
             raise CoconutInternalException("invalid matches keyword", matches_kwd)
         if not is_section:
             self.check_none_coalesce_operands(original, [item])
+            if isinstance(item, ImplicitPartialResult) and item.display is not None:
+                self.warn_implicit_partial_operand(original, loc, item.display, matches_kwd, is_match_test=True)
 
         # a test with a pattern that always matches is always True, which is almost certainly a mistake
         try:
