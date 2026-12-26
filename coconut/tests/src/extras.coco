@@ -323,6 +323,46 @@ case def f[T]:
         ("x = 1 + \\\n    operator .add", "x = 1 + operator.add"),
     ):
         assert parse(code, "block").strip() == compiled, code
+    # (a colon that's Python's isn't there to say that matches after it is a keyword, whether or not there's a space between them)
+    for code in (
+        "xs[0:matches]",
+        "xs[0:matches - 1]",
+        "xs[i:matches[0], 1:matches(x):2]",
+        "xs[0:matches if y else z]",
+        "if x:matches(y)",
+        "if x:matches[0] = 1",
+        "for x in y:matches = 1",
+        "while f(x):matches",
+        "x = xs[\u03bb:n]",
+        "x = xs[0:\u03bb:2, \u03bb:n]",
+        "x = xs[:\u03bb:2]",
+    ):
+        assert parse(code, "block").replace("\n    ", "").strip() == code, code
+    for code, compiled in (
+        ("{x:matches}", "((x, matches),)"),
+        ("{x:matches(y), z:matches}", "((x, matches(y)), (z, matches))"),
+        ("{x:matches or y for x in z}", "((x), (matches or y)) for x in z"),
+        ("{x.match: y for x in z}", "((x.match), (y)) for x in z"),
+        ("{x + match: match for x, y in z}", "((x + match), (match)) for x, y in z"),
+    ):
+        assert compiled in parse(code, "block"), code
+    for code in (
+        "(x :matches (1, 2))",
+        "[x :matches (1, 2)]",
+        "return [x :matches (1, 2)]",
+        "{x :matches (1, 2): 3}",
+        "{x :matches (1, 2), 3}",
+        "{x for x in y if x :matches (1, 2)}",
+        "{1 if x :matches (1, 2) else 2}",
+        "xs[1 if x :matches (1, 2) else 2]",
+        "xs[x :matches z]",
+        "if x :matches (1, 2): pass",
+        "while x :matches [y, *_] and z: pass",
+    ):
+        assert "_coconut_matches_0(" in parse(code, "block"), code
+    for subject in ("matches", "matches.x", "matches, x", "matches or x"):
+        assert "_coconut_case_match_to_0 = " + subject + "\n" in parse("match " + subject + ":\n    case 1: pass", "block"), subject
+    assert "y=\u03bb):" in parse("def f(x: \u03bb, y=\u03bb) = x", "block")
     assert parse("x = (1,\n    2)\noperator +++\n1 +++ 2", "block").strip().endswith("(1, 2)")
     assert_raises(=> parse("if x:\n    operator +++"), CoconutSyntaxError, err_has="only allowed at top level")
     # operator definition syntax for Python operators (#675)

@@ -133,6 +133,7 @@ from coconut.compiler.util import (
     CompAhead,
     InStatementAhead,
     NamedTupleAhead,
+    PythonNameAhead,
     stores_loc_item,
     invalid_syntax,
     skip_to_in_line,
@@ -1393,7 +1394,8 @@ class Grammar(object):
 
         except_star_kwd = fixto(keyword("except") + star, "except*")
         kwds["except"] = ~except_star_kwd + keyword("except")
-        kwds["lambda"] = keyword("lambda") | fixto(keyword("\u03bb"), "lambda")
+        # (the slice in 'xs[\u03bb:]' is valid Python, unlike anywhere else that \u03bb is right before a colon)
+        kwds["lambda"] = keyword("lambda") | ~PythonNameAhead(":?\u03bb[ \t\f]*:") + fixto(keyword("\u03bb"), "lambda")
         kwds["operator"] = base_keyword("operator", explicit_prefix=colon, require_whitespace=True)
 
         ellipsis = Forward()
@@ -2678,7 +2680,9 @@ class Grammar(object):
         matches_test_ref = (
             expr
             # (checked first since this is tried after every comparison operand, and the keywords are rarely there)
-            + FollowedBy(regex_item(r":|(?:not|matches)\b"))
+            # (in 'match matches:', it's match that's the keyword)
+            + FollowedBy(regex_item(r"(?!(?<=\bmatch )matches[ \t\f]*(?:[:,.]|(?:and|or|if|is)\b))(?::?matches|not)\b"))
+            + ~PythonNameAhead(r":matches\b", after_colon=True)
             + addspace(Optional(keyword("not")) + keyword("matches"))
             # (where the pattern starts and ends is used to tell what's inside of it; see is_bound_by_matches_pattern_around)
             - stores_loc_item
@@ -4645,7 +4649,8 @@ class Grammar(object):
         )
 
         rest_of_lambda = Forward()
-        lambdas = keyword("lambda") - rest_of_lambda - colon
+        # (this only parses compiled code, where \u03bb can only be a name)
+        lambdas = base_keyword("lambda") - rest_of_lambda - colon
         rest_of_lambda <<= ZeroOrMore(
             # handle anything that could capture colon
             parens
@@ -4655,7 +4660,7 @@ class Grammar(object):
             | ~colon + any_char
         )
         # (a character where none of the alternatives of rest_of_tfpdef that could capture comma, rparen, or equals can match)
-        simple_tfpdef_char = r"(?:(?!lambda\b)[^,)=(\[{:\u03bb!<>])"
+        simple_tfpdef_char = r"(?:(?!lambda\b)[^,)=(\[{:!<>])"
         rest_of_tfpdef = regex_item(
             # (almost all types and defaults only have those and brackets in them, followed by a comma, rparen, or equals that
             #  ends them, which is much faster to find with just a regex)
