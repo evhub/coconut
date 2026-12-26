@@ -1366,8 +1366,8 @@ class Formatter(object):
         if sep == "" and b.ws and a is not None and (a.kind in custom_op_kinds or b.kind in custom_op_kinds) and not custom_op_stays(a, b):
             return " "
         # (an equality pattern or an implicit lambda for a keyword argument, as in Point(x= ==y) or f(x= => _), where === or ==>
-        #  would be something else, and the same goes for an implicit lambda after a colon)
-        if sep == "" and a is not None and (a.role == "keyword arg" and b.text == "==" or a.text in ("=", ":") and b.text == "=>"):
+        #  would be something else, as would the deprecated Point(x= =y), and the same goes for an implicit lambda after a colon)
+        if sep == "" and a is not None and (a.role == "keyword arg" and b.text in ("==", "=") or a.text in ("=", ":") and b.text == "=>"):
             return " "
         return sep
 
@@ -1483,13 +1483,17 @@ class Formatter(object):
     def keep_misread_operators(self):
         """Leave the spacing that shows that an operator is probably another language's as it was: a '.' or '$' with spaces around
         it, as in 'f . g' and 'f $ x', '++', as in 'xs ++ ys', and '<-', as in 'x <- xs', which mean f.g, (f$)(x), xs + +ys, and
-        x < -xs, since the compiler goes by it to warn about them (see Compiler.check_other_language_operators), and the space
-        that makes '(. matches x)' an operator section."""
+        x < -xs, or that an assignment is probably meant to be an in-place backtick call, as in 'x `f`= y', since the compiler goes
+        by it to warn about them (see Compiler.check_other_language_operators), and the space that makes '(. matches x)' an
+        operator section."""
         for line in self.lines:
             for k in range(1, len(line.tokens) - 1):
                 prev, tok, nxt = line.tokens[k - 1:k + 2]
                 if tok.kind == DOT and nxt.ws and nxt.text == "matches" and prev.kind not in (NAME, CLOSE):
                     nxt.sep = " "
+                    continue
+                if tok.kind == OP and tok.text.startswith("`") and nxt.text == "=" and not nxt.ws and prev.kind == NAME and (k == 1 or line.tokens[k - 2].kind == SEMI):
+                    nxt.sep = ""
                     continue
                 if prev.kind != CLOSE and k > 1 and line.tokens[k - 2].kind == DOT:
                     continue
@@ -2672,7 +2676,8 @@ def deprecated_syntax_fixes(tokens):
         # =x as an equality pattern -> ==x
         elif (
             tok.kind == OP and tok.text == "="
-            and prev is not None and can_come_before_pattern(prev)
+            #  (which can come after the = of a field's name, as in Point(x= =y))
+            and prev is not None and (can_come_before_pattern(prev) or depth > 0 and prev.kind == OP and prev.text == "=")
             # (not the = of an assignment to a name like match, of 'x, = y', or of a keyword argument like match=y)
             and not (depth == 0 and (prev.kind == COMMA or prev.text in pattern_soft_keywords) and ends_with_value(tokens, i))
             and not (depth > 0 and prev.text in pattern_soft_keywords and tokens[meaningful[n - 2]].kind in (OPEN, COMMA))

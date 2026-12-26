@@ -25,7 +25,7 @@ import re
 import traceback
 import logging
 from contextlib import contextmanager
-from collections import defaultdict
+from collections import defaultdict, OrderedDict
 from functools import wraps
 if sys.version_info < (2, 7):
     from StringIO import StringIO
@@ -55,6 +55,7 @@ from coconut.constants import (
     ansii_escape,
     force_verbose_logger,
     max_orig_lines_in_log_loc,
+    max_repeated_warnings,
 )
 from coconut.util import (
     is_closed_pipe_error,
@@ -244,6 +245,8 @@ class Logger(object):
     collected_warnings = None
     # whether the errors of --strict are being collected along with the warnings, rather than raised
     collecting_style_errs = False
+    # how many warnings with each more_message there have been so far, while in limiting_repeated_warnings, else None
+    repeated_warning_counts = None
 
     recorded_stats = defaultdict(lambda: [0, 0])
 
@@ -491,10 +494,36 @@ class Logger(object):
         if self.collected_warnings is not None:
             self.collected_warnings.append(warning)
         elif force or not self.quiet or self.quiet == "info" and isinstance(warning, CoconutSyntaxWarning):
+            if self.repeated_warning_counts is not None and warning.more_message is not None:
+                count_key = (warning.more_message, warning.kwargs.get("filename"))
+                self.repeated_warning_counts[count_key] = count = self.repeated_warning_counts.get(count_key, 0) + 1
+                if count > max_repeated_warnings:
+                    return
             try:
                 raise warning
             except Exception:
                 self.warn_exc()
+
+    @contextmanager
+    def limiting_repeated_warnings(self):
+        """Only show the first few of the warnings in the block that have the same more_message, and, at the end, how many more
+        there are. (Warnings that are being collected are all collected.)"""
+        if self.repeated_warning_counts is not None:
+            yield
+            return
+        self.repeated_warning_counts = OrderedDict()
+        try:
+            yield
+        finally:
+            counts, self.repeated_warning_counts = self.repeated_warning_counts, None
+            for (more_message, filename), count in counts.items():
+                num_more = count - max_repeated_warnings
+                if num_more > 0:
+                    self.warn_err(CoconutSyntaxWarning(more_message.format(
+                        num=num_more,
+                        s="" if num_more == 1 else "s",
+                        in_file="" if filename is None else " in '" + filename + "'",
+                    )))
 
     @contextmanager
     def collect_warnings(self, strict_errors=None):

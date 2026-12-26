@@ -4418,6 +4418,38 @@ def test_incremental_warnings_after_edit(incremental_compiles, monkeypatch):
     assert all(any("inheriting from object" in message for message, _, _ in diagnostics) for _, diagnostics in results), results
 
 
+def test_incremental_undefined_names(incremental_compiles):
+    # whether an undefined name is reported depends on the names that parses that failed would have bound on the same line (here,
+    #  the parameter that '(x)' could have been), so compiling the same code again, as finding the rest of the errors of --strict
+    #  does, mustn't reuse the failures of those
+    from coconut.api import use_incremental_parsing
+    from coconut.compiler import Compiler
+    from coconut.exceptions import CoconutStyleError
+
+    def strict_errors(text):
+        with pytest.raises(CoconutStyleError) as exc_info:
+            Compiler(strict=True).parse_file(text, use_cache=False)
+        return [str(err) for err in (exc_info.value,) + tuple(exc_info.value.other_errors)]
+    texts = [code + rest for rest in ("", "y = lambda: 1\n") for code in (
+        "assert [early match for ((def => (x) x + early) -> early) in [1, 2]]\n",
+        "f = (n) => (\n    n\n    |> => g(k None if k == 0 else (str((k - 1) % 26), (k - 1) // 26))\n)\n",
+    )]
+    assert use_incremental_parsing()
+    found = [strict_errors(text) for text in texts + texts]
+    use_incremental_parsing(False)
+    expected = [strict_errors(text) for text in texts]
+    assert all("undefined name" in "".join(errors) for errors in expected), expected
+    assert found == expected + expected
+
+
+def test_incremental_where_without_block(incremental_compiles, monkeypatch):
+    messages = check_incremental_errors(monkeypatch, [
+        "def f(x) = match x:\n    case 1 = 2\nwhere:\ny = 2\n",
+        "def f(x) = match x:\n    case 1 = 2\nwhere:  # comment\n\ny = 2\n",
+    ])
+    assert messages == [["expected an indented block after 'where:'"]] * 2, messages
+
+
 def test_incremental_disabled_operators_after_edit(incremental_compiles, monkeypatch):
     # what fails since :: or a backtick call can't be used directly in a slice or an operator section mustn't be reused after an
     #  edit that puts the same code inside of brackets, or the other way around, where the slice starts in the same place

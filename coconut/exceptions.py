@@ -424,6 +424,11 @@ class CoconutParseError(CoconutSyntaxError):
 class CoconutWarning(CoconutException):
     """Base Coconut warning."""
 
+    # for a warning that could be repeated many times, what to show after the first few of them instead of the rest, with
+    #  '{num}' for how many more there are, '{s}' for an 's' if that's not 1, and '{in_file}' for ' in' and the file that they're
+    #  in, if that's known (see Logger.limiting_repeated_warnings)
+    more_message = None
+
 
 class CoconutSyntaxWarning(CoconutSyntaxError, CoconutWarning):
     """CoconutWarning with CoconutSyntaxError semantics."""

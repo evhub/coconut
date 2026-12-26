@@ -282,6 +282,9 @@ from coconut.compiler.parse_errors import (
     match_after_for_message,
     matches_section_re,
     no_matches_section_space_message,
+    no_pattern_section_re,
+    infix_assign_re,
+    no_section_pattern_message,
     lambda_blocks,
     opening_bracket,
     unclosed_bracket,
@@ -842,11 +845,12 @@ def split_bitor_operands(snip):
             operands.append(snip[start:i])
             start = i + 1
     operands.append(snip[start:])
-    # (including those of parenthesized unions in it, as in 'A | (B | C)')
+    # (including those of parenthesized unions in it, as in 'A | (B | C)', but not if it's all one operand, as in 'f(x)' or
+    #  '(f)(x)', since that has no parentheses left to remove)
     all_operands = []
     for operand in operands:
         operand = arg_padding_end_regex.sub("", arg_padding_start_regex.sub("", operand, count=1))
-        inner_operands = split_bitor_operands(operand) if operand.startswith("(") else [operand]
+        inner_operands = split_bitor_operands(operand) if len(operands) > 1 and operand.startswith("(") else [operand]
         if len(inner_operands) > 1:
             all_operands.extend(inner_operands)
         else:
@@ -2195,13 +2199,16 @@ class Compiler(Grammar, CompilerSettings):
         if self.strict:
             self.syntax_warning(*args, extra="remove --strict to dismiss", **kwargs)
 
-    def syntax_warning(self, message, original, loc, errtype=CoconutSyntaxWarning, **kwargs):
+    def syntax_warning(self, message, original, loc, errtype=CoconutSyntaxWarning, more_message=None, **kwargs):
         """Show a CoconutSyntaxWarning (or collect the CoconutStyleError; see style_err). Usage:
             self.syntax_warning(message, original, loc)
+
+        If given a more_message, only the first few warnings with it are shown for each file, and then it
+        (see CoconutWarning.more_message).
         """
         # (see name_handle)
         if self.collected_name_warnings is not None:
-            self.collected_name_warnings.append((message, loc, dict(kwargs, errtype=errtype)))
+            self.collected_name_warnings.append((message, loc, dict(kwargs, errtype=errtype, more_message=more_message)))
             return
         # (the locations in the expressions of f-strings are relative to their starts, and, in what's found before
         #  parsing, to the start of the line)
@@ -2209,6 +2216,8 @@ class Compiler(Grammar, CompilerSettings):
         if key not in self.shown_warnings:
             dont_reuse_failures_over(original, loc)
             warning = self.make_err(errtype, message, original, loc, **kwargs)
+            if more_message is not None:
+                warning.more_message = more_message
             if self.stmt_warnings is None:
                 logger.warn_err(warning)
             else:
@@ -2244,6 +2253,7 @@ class Compiler(Grammar, CompilerSettings):
         """
         raise_err_func = kwargs.pop("raise_err_func", None)
         pure_err = kwargs.pop("pure_err", False)
+        more_message = kwargs.pop("more_message", None)
         internal_assert("extra" not in kwargs, "cannot pass extra=... to strict_err_or_warn")
         if noqa_able:
             if self.has_noqa_comment(original, loc):
@@ -2256,7 +2266,7 @@ class Compiler(Grammar, CompilerSettings):
             )
             return self.style_err(msg, original, loc, raise_err_func=raise_err_func, **kwargs)
         else:
-            self.syntax_warning(msg, original, loc, **kwargs)
+            self.syntax_warning(msg, original, loc, more_message=more_message, **kwargs)
 
     def pure_error(self, msg, original, loc, **kwargs):
         """If in pure mode, warn, or in strict mode get an error for the handler to return (None means carry on).
@@ -3903,7 +3913,8 @@ class Compiler(Grammar, CompilerSettings):
         expressions, as in 'xs ++ ys' (concatenation in Haskell, but '+' followed by unary '+' here), and '<-' between
         two names, as in '[x * 2 | x <- xs]' (iteration in Haskell, but '<' followed by unary '-' here), and Haskell's
         operator sections '(+ 1)' and '(* 2)', and its 'f $ x' (a partial application of f that's called with x here). Also warn on
-        '(.matches x)', where '(. matches x)' would be an operator section, and on 'if x => 2:', whose condition is a lambda."""
+        'x `f`= y', which looks like an in-place version of 'x `f` y', but is a destructuring assignment, on
+        '(.matches x)', where '(. matches x)' would be an operator section, on '(. matches)', which isn't one, and on 'if x => 2:', whose condition is a lambda."""
         # (looking for just the operators first is much faster than looking for what's around them too)
         for spaced_dot_match in self.spaced_dot_regex.finditer(original) if re.search(r"[ \t]\.[ \t]", original) else ():
             first, second = spaced_dot_match.group(1), spaced_dot_match.group(3)
@@ -3932,6 +3943,30 @@ class Compiler(Grammar, CompilerSettings):
                     endpoint=section_match.end(1),
                     suggestion=(section_match.group(1), ". matches"),
                 )
+        #  (and '(. matches)', without a pattern)
+        for section_match in no_pattern_section_re.finditer(original) if re.search(r"\.[ \t]+matches", original) else ():
+            self.strict_err_or_warn(
+                no_section_pattern_message,
+                original,
+                section_match.start(1),
+                noqa_able=True,
+                endpoint=section_match.end(1),
+            )
+        # (and 'x `f`= y', which isn't an in-place version of the backtick call 'x `f` y')
+        for infix_match in infix_assign_re.finditer(original) if "`=" in original else ():
+            target, func, value = infix_match.group(1, 2, 3)
+            in_place = target + " = " + target + " " + func + " "
+            self.strict_err_or_warn(
+                (
+                    "found '{target} {func}= ...', which is a destructuring assignment that checks what it assigns with {func}, not an in-place"
+                    + " backtick call (for that, use '{in_place}{value}'; for a destructuring assignment, put a space before the '=')"
+                ).format(target=target, func=func, in_place=in_place, value=value or "..."),
+                original,
+                infix_match.start(1),
+                noqa_able=True,
+                endpoint=infix_match.end(2) + 1,
+                suggestion=(infix_match.group(0)[infix_match.start(1) - infix_match.start():infix_match.end(2) + 1 - infix_match.start()], in_place.rstrip()) if value is not None else None,
+            )
         for double_plus_match in self.double_plus_regex.finditer(original) if "++" in original else ():
             plus_loc = double_plus_match.start(2) + double_plus_match.group(2).index("++")
             self.strict_err_or_warn(
@@ -4486,7 +4521,7 @@ class Compiler(Grammar, CompilerSettings):
         if use_cache is None:
             use_cache = USE_CACHE
         use_cache = use_cache and codepath is not None
-        with self.parsing(keep_state, codepath), self.collecting_style_errs(style_errs), self.using_file_directives(inputstring, codepath):
+        with self.parsing(keep_state, codepath), self.collecting_style_errs(style_errs), logger.limiting_repeated_warnings(), self.using_file_directives(inputstring, codepath):
             # (rather than code from the interpreter, a notebook, etc., which use the value of the last statement, or, as in
             #  a file with '# %%' cells, of the last one in each cell)
             self.compiling_whole_file = preargs.get("nl_at_eof_check", False) and "# %%" not in inputstring
@@ -4537,6 +4572,13 @@ class Compiler(Grammar, CompilerSettings):
                             parsed, keep_state=keep_state, redefined_builtins=redefined_builtins, redeclared_builtins=redeclared_builtins,
                             redefining_modules=self.get_redefining_modules(pre_procd), **postargs
                         )
+                    except CoconutStyleError:
+                        # (finding the rest of the errors parses this code again, which has to find the same names bound by
+                        #  parses that failed, since is_undefined_name uses those)
+                        for name_info in self.name_info.values():
+                            for assign_loc in name_info["expr_assigned"]:
+                                dont_reuse_failures_over(pre_procd, assign_loc)
+                        raise
                     except ParseBaseException as err:
                         raise self.make_parse_err(err)
                     except CoconutDeferredSyntaxError as err:
@@ -22325,10 +22367,15 @@ else:
         #  before the context of the comprehension that they're in exists)
         if expr_setnames_context is not None or handled_early:
             outer_original, outer_loc = outer_text(original, loc)
-            if any(
-                assign_loc != outer_loc and "\n" not in outer_original[min(outer_loc, assign_loc):max(outer_loc, assign_loc)]
-                for assign_loc in self.name_info[name]["expr_assigned"]
-            ) or any(
+            same_line_locs = [
+                assign_loc for assign_loc in self.name_info[name]["expr_assigned"]
+                if assign_loc != outer_loc and "\n" not in outer_original[min(outer_loc, assign_loc):max(outer_loc, assign_loc)]
+            ]
+            # (which might only be bound in a parse that failed, so later parses of this code with incremental parsing have to
+            #  do that parse again to get the same answer)
+            for assign_loc in same_line_locs:
+                dont_reuse_failures_over(outer_original, assign_loc)
+            if same_line_locs or any(
                 f_str_loc == outer_loc and assign_loc != loc
                 for f_str_loc, assign_loc in self.name_info[name]["f_str_expr_assigned"]
             ):
@@ -23047,6 +23094,7 @@ else:
             # (it doesn't change what's in strings)
             if not isinstance(original, InnerText):
                 message += ", which 'coconut --format' does for you"
+                kwargs["more_message"] = "found {num} more lambda{s} with the deprecated '->'{in_file}, which 'coconut --format' turns into '=>'"
             message += ")"
         return self.strict_err_or_warn(message, original, loc, noqa_able=True, raise_err_func=self.deferred_error, **kwargs)
 
