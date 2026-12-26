@@ -11192,6 +11192,37 @@ def test_nested_parses() -> bool:
     return True
 
 
+def test_warnings_in_long_statement() -> bool:
+    """Test that a statement with a warning on every line only takes time proportional to its length to compile, and that each
+    warning still points at the right place."""
+    reformatted_lens = []
+    str_repl = Compiler.str_repl
+    def counting_str_repl(self, inputstring, **kwargs):
+        reformatted_lens.append(len(inputstring))
+        return str_repl(self, inputstring, **kwargs)
+    setup(line_numbers=False, target="3.8")
+    Compiler.str_repl = counting_str_repl  # type: ignore
+    try:
+        lens = []
+        for num_lines in (50, 200):
+            del reformatted_lens[:]
+            code = "if x:\n    y = {  # (\n" + "".join(f"        'key {i}': f(  'a' 'b' ),  # comment {i}\n\n" for i in range(num_lines)) + "    }\n"
+            with collect_warnings() as collected:
+                assert parse("x = f = 1\n" + code, "block")
+            assert len(collected) == num_lines, collected
+            for i, warning in enumerate(collected):
+                assert "implicit string concatenation" in str(warning), warning
+                line, start = 3 + 2 * i, len(f"        'key {i}': f(  ")
+                assert (warning.line, warning.col, warning.end_line, warning.end_col) == (line, start, line, start + 7), (i, warning)
+                assert f"'key {i}': f(  'a' 'b' ),  # comment {i}\n" in str(warning), warning
+            lens.append(sum(reformatted_lens))
+        assert lens[1] < 6 * lens[0], lens
+    finally:
+        Compiler.str_repl = str_repl  # type: ignore
+        setup()
+    return True
+
+
 def test_f_strings() -> bool:
     """Check that f-strings compile to f-strings wherever what's in them can be in one on the target, and that they evaluate
     to the same thing on every target."""
@@ -14327,6 +14358,8 @@ def f(first_arg, x):
         "operator ++\nx = [++a,b++;++;(++)]\ny = (| ++a |) + (|++a|)\nz = {a++:++}\n",
         "operator \u2295\nx = a\u2295b\u2295=c\n",
         "x = (\noperator !?\n)\ny = a !? b\n:operator <?>\nz = a <?> b\n",
+        "operator (x)\noperator [x]\noperator .f(x)\nx = a (b [c] (d)\n",
+        "x = 1 + \\\noperator +++\ny = (')', # )\noperator ++,\n1)\noperator <?>\nx = a +++ b ++ c <?> d\n",
         "operator   <+>   # declares <+>\nx = a<+>b  # a<+>b\nfrom a . b import  operator  <->  # too\ny = a<->b\n",
         "from .m import f as g , operator <+>,h, operator  !!  # both\ny = a<+>b!!\nlazy from m import (\n    operator %%,  # %%\n    operator,\n  operator +++); z = a+++b%%c\n+++ d\n",
         "from m import (operator --,\nx = a--b\n",
@@ -14376,8 +14409,6 @@ def test_extras() -> bool:
         assert test_mistake_errors() is True
         assert test_newer_syntax_targets() is True
         assert test_except_star() is True
-        "operator (x)\noperator [x]\noperator .f(x)\nx = a (b [c] (d)\n",
-        "x = 1 + \\\noperator +++\ny = (')', # )\noperator ++,\n1)\noperator <?>\nx = a +++ b ++ c <?> d\n",
         assert test_exc_groups() is True
         assert test_external_packages() is True
         assert test_annotation_typing_forms() is True
@@ -14387,6 +14418,7 @@ def test_extras() -> bool:
     if not SKIP_API_TESTS:
         assert test_stdlib_asts() is True
     assert test_one_warning_per_mistake() is True
+    assert test_warnings_in_long_statement() is True
     assert test_match_iterators() is True
     assert test_reused_iterators() is True
     assert test_interpreter_input() is True

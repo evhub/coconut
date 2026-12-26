@@ -40,7 +40,7 @@ from contextlib import contextmanager
 from functools import update_wrapper
 from itertools import chain, groupby
 from collections import OrderedDict, defaultdict
-from bisect import bisect_left
+from bisect import bisect_left, bisect_right
 from threading import Lock
 from types import ModuleType
 from copy import copy
@@ -1163,6 +1163,7 @@ class Compiler(Grammar, CompilerSettings):
         # the text of the comments in the replacement fields of f-strings that that's in
         self.f_str_expr_comments = []
         self.err_lines_cache = None
+        self.last_err_results = {}
         self.indchar = None
         self.comments = defaultdict(dictset)
         # the lines of each statement that spans several, by the number of its first one: [(line number, preprocessed line), ...]
@@ -2105,6 +2106,40 @@ class Compiler(Grammar, CompilerSettings):
                 return snip[:partial_ref.start(2)] + ordinal
         return snip
 
+    def reformatted_loc_getter(self, snip, **kwargs):
+        """Get a function that gets the length of what the part of snip before a given location is reformatted to.
+
+        For a statement that spans many lines, each call only reformats what comes after the closest line before the location
+        that an earlier call got to, since otherwise a statement with a warning on every line would take time proportional to
+        the square of its length."""
+        leading_indent, stmt = split_leading_indent(snip)
+        # where the first statement (all of whose lines but the first get the same indentation) ends
+        stmt_end = len(leading_indent) + min([ind for ind in map(stmt.find, indchars) if ind != -1] or [len(stmt)])
+        # the locations of the line breaks inside of it that have been gotten to, and the lengths of what's before them
+        break_locs, break_lens = [0], [0]
+
+        def get_new_loc(loc):
+            before = snip[:loc]
+            break_loc = before.rfind(non_syntactic_newline)
+            if break_loc <= len(leading_indent) or loc > stmt_end:
+                return len(self.reformat(self.with_ordinal_ref_index(before), **kwargs))
+            i = bisect_right(break_locs, break_loc) - 1
+            if break_locs[i] != break_loc:
+                lines = before[break_locs[i]:break_loc]
+                break_lens.insert(i + 1, break_lens[i] + len(self.reformat(leading_indent + lines if i else lines, **kwargs)))
+                i += 1
+                break_locs.insert(i, break_loc)
+            return break_lens[i] + len(self.reformat(leading_indent + self.with_ordinal_ref_index(before[break_loc:]), **kwargs))
+        return get_new_loc
+
+    def get_last_err_result(self, name, key, get_result):
+        """Get get_result(), or the last result for the given name if it was for the same key (which many errors in one long
+        statement have, and which doesn't take time to compare then, since the strings in it are the same objects)."""
+        last = self.last_err_results.get(name)
+        if last is None or last[0] != key:
+            last = self.last_err_results[name] = (key, get_result())
+        return last[1]
+
     def reformat_locs(self, snip, loc, endpt=None, endpt_after_text=False, **kwargs):
         """Reformats a snippet and adjusts the locations in it.
 
@@ -2120,8 +2155,11 @@ class Compiler(Grammar, CompilerSettings):
             if endpt is not None and snip[endpt:endpt + 1] == "`" and re.search(r"`" + custom_op_var + r"(?:_U[0-9a-f]+)+\Z", snip[:endpt]):
                 endpt += 1
 
-        new_snip = self.reformat(snip, **kwargs)
-        new_loc = len(self.reformat(self.with_ordinal_ref_index(snip[:loc]), **kwargs))
+        new_snip, get_new_loc = self.get_last_err_result("reformat_locs", (snip, kwargs), lambda: (
+            self.reformat(snip, **kwargs),
+            self.reformatted_loc_getter(snip, **kwargs),
+        ))
+        new_loc = get_new_loc(loc)
         if loc < len(snip) and snip[loc] not in default_whitespace_chars + "".join(indchars):
             # (reformatting can drop the whitespace at the end of snip[:loc], such as the indentation before loc, so skip it)
             while new_loc < len(new_snip) and new_snip[new_loc].isspace():
@@ -2131,7 +2169,7 @@ class Compiler(Grammar, CompilerSettings):
         if endpt is None:
             return new_snip, new_loc
 
-        new_endpt = len(self.reformat(self.with_ordinal_ref_index(snip[:endpt]), **kwargs))
+        new_endpt = get_new_loc(endpt)
         if not endpt_after_text:
             new_endpt = move_endpt_to_non_whitespace(new_snip, new_endpt)
         new_endpt = clip(new_endpt, min=new_loc)
@@ -2235,7 +2273,9 @@ class Compiler(Grammar, CompilerSettings):
             #  directly in the line (including after any brackets that loc is in, which is where comments in them are)
             line_end = original.find("\n", loc)
             comment_markers = self.comment_marker_regex.findall(original[original.rfind("\n", 0, loc) + 1:len(original) if line_end == -1 else line_end])
-        return " ".join([self.reformat(" ".join(comment_markers), ignore_errors=True)] + ["#" + comment for comment in self.f_str_expr_comments])
+        comment_markers = " ".join(comment_markers)
+        comment = self.get_last_err_result("comment", comment_markers, lambda: self.reformat(comment_markers, ignore_errors=True))
+        return " ".join([comment] + ["#" + comment for comment in self.f_str_expr_comments])
 
     def has_noqa_comment(self, original, loc):
         """Check if the given location has a NOQA comment."""
@@ -3003,7 +3043,7 @@ class Compiler(Grammar, CompilerSettings):
             message = self.as_written(message)
         if extra is not None:
             kwargs["extra"] = self.as_written(extra)
-        snippet_line_inds = self.get_snippet_line_inds(snippet, ln)
+        snippet_line_inds = self.get_last_err_result("snippet_line_inds", (snippet, ln), lambda: self.get_snippet_line_inds(snippet, ln))
         location = self.get_err_location(snippet, loc_in_snip, endpt_in_snip, snippet_line_inds)
         if location is not None:
             snippet, loc_in_snip, endpt_in_snip = self.put_comments_back(snippet, loc_in_snip, endpt_in_snip, snippet_line_inds, location)
@@ -3079,22 +3119,33 @@ class Compiler(Grammar, CompilerSettings):
         """Get the original source lines (and the locations in them) in place of the given snippet if they only differ in their
         comments, since in brackets that span lines, those are all at the end of the last line of the snippet instead of on
         the lines that they're about (and those on lines of their own aren't in it)."""
-        num_newlines = snippet.rstrip().count("\n")
-        if not num_newlines or "#" not in snippet:
+        source_lines = self.get_last_err_result("source_lines", (snippet, snippet_line_inds), lambda: self.get_source_lines_of(snippet, snippet_line_inds))
+        if source_lines is None:
             return snippet, loc_in_snip, endpt_in_snip
-        line_inds = snippet_line_inds[:num_newlines + 1]
-        source_lines = tuple(self.original_lines[line_inds[0]:line_inds[-1] + 1])
-        same_lines = "".join(self.original_lines[line_ind] for line_ind in line_inds if line_ind < len(self.original_lines))
-        if sorted("".join(same_lines.split())) != sorted("".join(snippet.split())):
-            return snippet, loc_in_snip, endpt_in_snip
+        source, line_starts = source_lines
 
-        def get_source_before(line, col):
-            line -= line_inds[0]
-            # (tabs would put what points at the error in the wrong place)
-            return "\n".join(source_lines[:line] + (source_lines[line][:col],)).expandtabs(tabideal)
+        def get_loc_in_source(line, col):
+            return line_starts[line - snippet_line_inds[0]] + len(self.original_lines[line][:col].expandtabs(tabideal))
 
         line, col, end_line, end_col = location
-        return "\n".join(source_lines).expandtabs(tabideal), len(get_source_before(line, col)), len(get_source_before(end_line, end_col))
+        return source, get_loc_in_source(line, col), get_loc_in_source(end_line, end_col)
+
+    def get_source_lines_of(self, snippet, snippet_line_inds):
+        """Get the original source lines that put_comments_back should put in place of the given snippet, joined, and where each of
+        them starts, or None if they differ in more than their comments."""
+        num_newlines = snippet.rstrip().count("\n")
+        if not num_newlines or "#" not in snippet:
+            return None
+        line_inds = snippet_line_inds[:num_newlines + 1]
+        same_lines = "".join(self.original_lines[line_ind] for line_ind in line_inds if line_ind < len(self.original_lines))
+        if sorted("".join(same_lines.split())) != sorted("".join(snippet.split())):
+            return None
+        # (tabs would put what points at the error in the wrong place)
+        source_lines = [line.expandtabs(tabideal) for line in self.original_lines[line_inds[0]:line_inds[-1] + 1]]
+        line_starts = [0]
+        for line in source_lines:
+            line_starts.append(line_starts[-1] + len(line) + 1)
+        return "\n".join(source_lines), line_starts
 
     def get_err_location(self, snippet, loc_in_snip, endpt_in_snip, snippet_line_inds):
         """Get the 0-based (line, col, end_line, end_col) of an error in the original source.
