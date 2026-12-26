@@ -6332,42 +6332,55 @@ class Pair[A, B](_coconut_data_fields_Pair[A, B]):
     assert "\n        def count(self) -> 'int':  # type: ignore\n" in parse(odd_data_src, "lenient")
     # except when compiling for MyPy, which treats the type parameters of data types as invariant either way,
     #  and so sees a NamedTuple class wherever one can be written (i.e. from 3.6), while other type checkers, which take
-    #  _coconut.only_for_mypy() to never return, still see the same class as above; from 3.10, it also sees the class inherit from
-    #  one that has the same fields but no type parameters, for patterns to match, since it otherwise loses what those are
+    #  _coconut.only_for_mypy() to never return, still see the same class as above; it also sees the class inherit from one that
+    #  has the same fields but no type parameters, for patterns to match, since it otherwise loses what those are, and, where it
+    #  infers the variance of the type parameters, gets what makes that quick for a union that has a lot of variants
     for target_, plain_data_src in ("3.8", py38_generic_data), ("3.12", py312_generic_data):
         setup(line_numbers=False, target=target_, use_mypy_types=True)
         mypy_generic_data = parse(generic_data_src, "lenient")
-        type_params, generic_base = ("[A, B]", "") if target_ == "3.12" else ("", ", _coconut.typing.Generic[_coconut_typevar_A_0, _coconut_typevar_B_0]")
-        field_types = ("A", "B") if target_ == "3.12" else ("_coconut_typevar_A_0", "_coconut_typevar_B_0")
+        infers_variance = target_ == "3.12"
+        A, B = ("A", "B") if infers_variance else ("_coconut_typevar_A_0", "_coconut_typevar_B_0")
+        type_params, generic_base = ("[A, B]", "") if infers_variance else ("", f"_coconut.typing.Generic[{A}, {B}]")
+        tuple_methods = """
+            def __add__(self, other: _coconut.typing.Any) -> _coconut.typing.Any: ...
+            def __hash__(self) -> _coconut.int: ...""" if infers_variance else ""
         plain_fields = plain_data_src.split("if TYPE_CHECKING:\n")[1].split("\nelse:\n")[0]
-        pattern_classes = """
-        class _coconut_data_pattern_Pair:
+        assert f"""if TYPE_CHECKING:
+    if _coconut.MYPY:
+        class _coconut_data_items_Pair{type_params}(_coconut.NamedTuple{", " + generic_base if generic_base else ""}):  # pyright: ignore[reportRedeclaration]
+            x: {A}
+            y: {B}{tuple_methods}
+        class _coconut_data_pattern_Pair{type_params or "(" + generic_base + ")"}:
             class _coconut_data_pattern(_coconut.data_pattern):
-                __match_args__ = ('x', 'y')
+                __match_args__ = ('__coconut_data_field_x', '__coconut_data_field_y')
                 @_coconut.property
                 def _coconut_matched_any(self) -> 'Pair[_coconut.typing.Any, _coconut.typing.Any]':
                     raise _coconut.NotImplementedError()
                 @_coconut.property
-                def x(self) -> '_coconut.typing.Any':
+                def __coconut_data_field_x(self) -> '_coconut.typing.Any':
                     raise _coconut.NotImplementedError()
                 @_coconut.property
-                def y(self) -> '_coconut.typing.Any':
+                def __coconut_data_field_y(self) -> '_coconut.typing.Any':
                     raise _coconut.NotImplementedError()
-        class _coconut_data_fields_Pair[A, B](_coconut_data_items_Pair[A, B], _coconut.data_with_pattern, _coconut_data_pattern_Pair._coconut_data_pattern, _coconut_data_pattern_Pair):  # pyright: ignore[reportIncompatibleMethodOverride, reportIncompatibleVariableOverride, reportRedeclaration]
-            pass""" if target_ == "3.12" else ""
-        assert f"""if TYPE_CHECKING:
-    if _coconut.MYPY:
-        class _coconut_data_{"items" if pattern_classes else "fields"}_Pair{type_params}(_coconut.NamedTuple{generic_base}):  # pyright: ignore[reportRedeclaration]
-            x: {field_types[0]}
-            y: {field_types[1]}{pattern_classes}
+            @_coconut.property
+            def __coconut_data_field_x(self) -> '{A}':
+                raise _coconut.NotImplementedError()
+            @_coconut.property
+            def __coconut_data_field_y(self) -> '{B}':
+                raise _coconut.NotImplementedError()
+        class _coconut_data_fields_Pair{type_params}(_coconut_data_items_Pair[{A}, {B}], _coconut.data_with_pattern, _coconut_data_pattern_Pair[{A}, {B}], _coconut_data_pattern_Pair._coconut_data_pattern):  # pyright: ignore[reportIncompatibleMethodOverride, reportIncompatibleVariableOverride, reportRedeclaration]
+            pass
         _coconut.only_for_mypy()
     else:
     """ + plain_fields.replace("\n", "\n    ") + "\nelse:\n" + plain_data_src.split("\nelse:\n")[1].split("\nclass Pair")[0] + "\nclass Pair" in mypy_generic_data, mypy_generic_data
         # (where a field that replaces one of tuple's methods is no more an error either)
-        count_type = f"            cls: {'T' if target_ == '3.12' else '_coconut_typevar_T_0'}\n            count: int  # type: ignore\n            index: _coconut.typing.Any  # type: ignore\n"
+        count_type = f"            cls: {'T' if infers_variance else '_coconut_typevar_T_0'}\n            count: int  # type: ignore\n            index: _coconut.typing.Any  # type: ignore\n"
         assert count_type in parse(odd_data_src, "lenient")
         # (and MyPy only finds a type: ignore that comes before any other comment)
         assert "):  # type: ignore[misc]  # pyright: ignore[reportRedeclaration]\n" in parse(generic_data_src.rstrip() + "  # type: ignore[misc]", "lenient")
+        # (which MyPy also sees everything else that a match does as checking for)
+        mypy_match = parse(generic_data_src + "def f(x) = match x:\n    case Pair(a, _) = a\n", "lenient")
+        assert "    if _coconut.isinstance(_coconut_case_match_to_0, (not TYPE_CHECKING and (Pair,) or (_coconut.isinstance_class(Pair),))[0]):\n" in mypy_match, mypy_match
     setup(line_numbers=False, target="3.8")
     # type-checker-only exhaustiveness checks (see test_exhaustiveness in main_test.py for the type checking itself)
     two_cases = "def f(x):\n    match x:\n        case Circle(r):\n            pass\n        case Square(s):\n            pass\n"

@@ -140,6 +140,19 @@ def handled_class(cls_name, num_pos):
     return unhandled_class_func + "(" + cls_name + ", " + str(num_pos) + ")[0] or " + cls_name
 
 
+def mypy_class(cls, pattern_data_types):
+    """Get the code for what type checkers should see as checked for by an isinstance check for just the given code for a class
+    (see handled_class) where only whether it's one of those matters: for MyPy, that's its pattern_class (see
+    Matcher.add_data_isinstance_check), where pattern_data_types are the data types in this file that have one, or None if
+    MyPy isn't the one that this is for. (Pyright, if it checks the same code, has to see the class itself.)"""
+    if pattern_data_types is None:
+        return cls
+    if cls.startswith(unhandled_class_func) or cls in pattern_data_types:
+        # (this isn't a conditional expression since MyPy's optional check for redundant ones would report it)
+        return "(not _coconut.MYPY and (" + cls + ") or _coconut.mypy_isinstance_class(" + cls + "))"
+    return cls
+
+
 def split_class_args(matches):
     """Split data/class pattern arguments into (positional patterns, {name: pattern}), raising Unanalyzable for anything else."""
     pos_matches = []
@@ -362,12 +375,14 @@ def expand_ors(rows, col):
 class TreeBuilder(object):
     """Builds the decision tree for an exhaustiveness check."""
 
-    def __init__(self, check_func, data_type_fields, is_field_tuple, get_temp_var, ln_marker="", unmatched=False):
+    def __init__(self, check_func, data_type_fields, is_field_tuple, get_temp_var, ln_marker="", unmatched=False, pattern_data_types=None):
         self.check_func = check_func
         self.data_type_fields = data_type_fields
         self.is_field_tuple = is_field_tuple
         self.get_temp_var = get_temp_var
         self.ln_marker = ln_marker
+        # what mypy_class takes
+        self.pattern_data_types = pattern_data_types
         # whether the tree goes where no case matched, so that the branches for anything a case
         #  handles are unreachable (which lets type checkers see when the code after a match is)
         self.unmatched = unmatched
@@ -406,14 +421,38 @@ class TreeBuilder(object):
         """Whether the given key is for a class that we don't know to be a data type or a built-in type."""
         return key[0] == "class" and key[1] not in self.data_type_fields and key[1] not in self_match_types
 
+    def class_conds(self, expr, key):
+        """The conditions that cond puts together for a class."""
+        cls = handled_class(key[1], key[2])
+        conds = ["_coconut.isinstance(" + expr + ", " + cls + ")"]
+        if self.pattern_data_types is not None and key[1] in self.pattern_data_types:
+            # (this leaves only the variants that the second check is quick for, which gives its fields the right types)
+            conds.insert(0, "_coconut.isinstance(" + expr + ", " + mypy_class(cls, self.pattern_data_types) + ")")
+        return conds
+
     def cond(self, expr, key):
         """The condition for whether expr is something that the constructor with the given key matches."""
         if key[0] == "class":
-            return "_coconut.isinstance(" + expr + ", " + handled_class(key[1], key[2]) + ")"
+            return " and ".join(self.class_conds(expr, key))
         if key[0] == "tuple":
             return "_coconut.isinstance(" + expr + ", _coconut.tuple) and _coconut.len(" + expr + ") == " + str(key[1])
         _, op, value = key
         return expr + op + value
+
+    def handled_conds(self, expr, keys):
+        """The conditions for whether expr is something that any of the constructors with the given keys, which are handled,
+        matches. (Every check of a union takes MyPy a while if it has a lot of variants, so it gets one for all the classes that
+        are certain to be classes, which is what Pyright needs all of the ones in a tuple to be.)"""
+        if self.pattern_data_types is None:
+            return [self.cond(expr, key) for key in keys]
+        classes = [mypy_class(key[1], self.pattern_data_types) for key in keys if key[0] == "class" and key[1] in self.pattern_data_types]
+        conds = ["_coconut.isinstance(" + expr + ", (" + ", ".join(classes) + ("," if len(classes) == 1 else "") + "))"] if classes else []
+        for key in keys:
+            if key[0] != "class":
+                conds.append(self.cond(expr, key))
+            elif key[1] not in self.pattern_data_types:
+                conds.append("_coconut.isinstance(" + expr + ", " + mypy_class(handled_class(key[1], key[2]), self.pattern_data_types) + ")")
+        return conds
 
     def specialize(self, exprs, rows, col, key):
         """Get (subject expressions, rows of coverages, code to go before anything that uses them) for when the constructor with
@@ -496,22 +535,13 @@ class TreeBuilder(object):
         #  instance of a subclass); something that several of the others match, however, could be handled by any of their
         #  rows, but we don't check whether it is, since type checkers think that there could be something like that for
         #  most pairs of classes (namely an instance of a subclass of both), and wouldn't know the types of its fields
-        handled_conds = [self.cond(expr, key) for key in handled_keys]
+        handled_conds = self.handled_conds(expr, handled_keys)
         for i, key in enumerate(partial_keys):
             overlapping_conds = [self.cond(expr, other_key) for other_key in partial_keys[i + 1:] if may_overlap(key, other_key, self.data_type_fields)]
             if overlapping_conds:
                 handled_conds.append(self.cond(expr, key) + " and " + (
                     "(" + " or ".join(overlapping_conds) + ")" if len(overlapping_conds) > 1 else overlapping_conds[0]
                 ))
-
-        out = []
-        if handled_conds:
-            out.append(self.block("if " + " or ".join(handled_conds) + ":", self.handled()))
-        for key, body in zip(partial_keys, partial_bodies):
-            if out and (len(exprs) > 1 or self.is_unknown_class(key)):
-                # (if the earlier branches got everything, then nothing that isn't known to come from expr needs checking here)
-                body = self.line(unhandled_func + "(" + expr + ")") + body
-            out.append(self.block(("elif " if out else "if ") + self.cond(expr, key) + ":", body))
 
         # everything else in this column
         default_rows = [row[:col] + row[col + 1:] for row in rows if is_any(row[col])]
@@ -524,11 +554,27 @@ class TreeBuilder(object):
                 default_body = self.handled()
         else:
             default_body = self.check(expr, checked_len=any(key[0] == "tuple" for key in keys))
+
+        out = []
+        if handled_conds:
+            out.append(self.block("if " + " or ".join(handled_conds) + ":", self.handled()))
+        for key, body in zip(partial_keys, partial_bodies):
+            if out and (len(exprs) > 1 or self.is_unknown_class(key)):
+                # (if the earlier branches got everything, then nothing that isn't known to come from expr needs checking here)
+                body = self.line(unhandled_func + "(" + expr + ")") + body
+            cond = self.cond(expr, key)
+            if key == partial_keys[-1] and key[0] == "class" and not (default_rows and default_exprs):
+                # (nothing but this might be left, which MyPy's optional check for redundant expressions would report for an `and`)
+                conds = self.class_conds(expr, key)
+                if len(conds) > 1:
+                    cond, inner_cond = conds
+                    body = self.block("if " + inner_cond + ":", body) + self.block("else:", default_body)
+            out.append(self.block(("elif " if out else "if ") + cond + ":", body))
         out.append(self.block("else:", default_body) if keys else default_body)
         return "".join(out)
 
 
-def exhaustiveness_tree(subject_exprs, case_patterns, total, data_type_fields, is_field_tuple, get_temp_var, ln_marker="", unmatched=False):
+def exhaustiveness_tree(subject_exprs, case_patterns, total, data_type_fields, is_field_tuple, get_temp_var, ln_marker="", unmatched=False, pattern_data_types=None):
     """Get the decision tree code checking that the given cases handle everything they should.
 
     case_patterns is a list of lists of pattern tokens (one per subject expression), or None for
@@ -545,7 +591,7 @@ def exhaustiveness_tree(subject_exprs, case_patterns, total, data_type_fields, i
             # (a case that binds the same name twice only matches when the values it binds are equal, like one with a guard)
             if combine_names([pattern_names(pattern) for pattern in patterns]) is not None:
                 rows.append(row)
-        builder = TreeBuilder(total_check_func if total else union_check_func, data_type_fields, is_field_tuple, get_temp_var, ln_marker, unmatched)
+        builder = TreeBuilder(total_check_func if total else union_check_func, data_type_fields, is_field_tuple, get_temp_var, ln_marker, unmatched, pattern_data_types)
         # trivially exhaustive matches don't need checking (though where no case
         #  matched, type checkers still need to be told that that can't happen)
         if any(all(is_any(cov) for cov in row) for row in rows):
@@ -694,9 +740,10 @@ def usable_checks(checks, bound_names):
     return [(kind, value) for kind, value in checks if value is None or bound_names.isdisjoint(used_name_regex.findall(value))]
 
 
-def class_cond(expr, checks):
-    """The condition for expr to be an instance of any of the classes in the given checks, or None if there aren't any."""
-    cls_names = [value for kind, value in checks if kind == "class"]
+def class_cond(expr, checks, pattern_data_types=None):
+    """The condition for expr to be an instance of any of the classes in the given checks, or None if there aren't any.
+    (pattern_data_types is what mypy_class takes.)"""
+    cls_names = [mypy_class(value, pattern_data_types) for kind, value in checks if kind == "class"]
     if not cls_names:
         return None
     return "_coconut.isinstance(" + expr + ", " + (cls_names[0] if len(cls_names) == 1 else "(" + ", ".join(cls_names) + ")") + ")"
@@ -723,9 +770,9 @@ def implied_cond(expr, checks, data_type_fields):
     ])
 
 
-def excluded_cond(expr, checks):
-    """Get the condition for expr to not pass any of the given checks."""
-    cls_cond = class_cond(expr, checks)
+def excluded_cond(expr, checks, pattern_data_types=None):
+    """Get the condition for expr to not pass any of the given checks. (pattern_data_types is what mypy_class takes.)"""
+    cls_cond = class_cond(expr, checks, pattern_data_types)
     values = [value for kind, value in checks if kind == "=="]
     return " and ".join(
         ([] if cls_cond is None else ["not " + cls_cond])
@@ -900,7 +947,7 @@ def case_def_arg_conflict(signature, case):
     return ("untaken", untaken) if untaken else ("required", required)
 
 
-def case_def_exhaustiveness_tree(signature, cases, total, data_type_fields, is_field_tuple, generic_unions, get_temp_var, ln_marker=""):
+def case_def_exhaustiveness_tree(signature, cases, total, data_type_fields, is_field_tuple, generic_unions, get_temp_var, ln_marker="", pattern_data_types=None):
     """Get the code checking that the cases of a case def handle every call that the given type signature of it allows
     (just the union variants in them, unless total), or None if no check is needed or none can be done.
 
@@ -991,7 +1038,7 @@ def case_def_exhaustiveness_tree(signature, cases, total, data_type_fields, is_f
                         arg_var = get_temp_var("exhaustiveness_arg")
                         setup.append((arg_var, arg_var + " = _coconut.next(_coconut.iter(" + sig_star_param + "))"))
                         exprs.append(arg_var)
-                builder = TreeBuilder(total_check_func if total else union_check_func, data_type_fields, is_field_tuple, get_temp_var, ln_marker)
+                builder = TreeBuilder(total_check_func if total else union_check_func, data_type_fields, is_field_tuple, get_temp_var, ln_marker, pattern_data_types=pattern_data_types)
                 try:
                     if rows:
                         tree = builder.build(tuple(exprs), rows)

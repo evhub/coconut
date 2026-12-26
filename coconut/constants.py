@@ -354,6 +354,7 @@ data_items_prefix = reserved_prefix + "_data_items_"
 data_pattern_prefix = reserved_prefix + "_data_pattern_"
 # (for the fields that MyPy sees keyword patterns for an Expected as matching)
 named_field_prefix = reserved_prefix + "_named_"
+data_pattern_field_prefix = "_" + reserved_prefix + "_data_field_"
 custom_op_var = reserved_prefix + "_op"
 data_defaults_var = reserved_prefix + "_data_defaults"
 

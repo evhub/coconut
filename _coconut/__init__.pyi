@@ -165,7 +165,7 @@ from typing_extensions import TypeAliasType as TypeAliasType
 # (what makes the type aliases for type expressions, type <type>, which type checkers see as Annotated[<type>, ...]; the name has
 #  to stay the same, since type checkers don't recognize Annotated under another name that a stub gives it)
 from typing_extensions import Annotated as Annotated
-class data_fields:
+class data_items:
     """What the classes that type checkers see the fields of generic data types as coming from have in addition
     to those fields, namely everything else that a NamedTuple has.
 
@@ -175,11 +175,13 @@ class data_fields:
     @classmethod
     def _make(cls, iterable: _t.Iterable[_t.Any]) -> _Self: ...
     def _asdict(self) -> _t.Dict[str, _t.Any]: ...
+    def _replace(self, **kwargs: _t.Any) -> _Self: ...
+    def __replace__(self, **kwargs: _t.Any) -> _Self: ...
+class data_fields(data_items):
+    """The same, but for those data types that don't also have a data_pattern."""
     # (see _DataTypeWithBasePattern)
     @property
     def _coconut_matched_any(self) -> _Self: ...
-    def _replace(self, **kwargs: _t.Any) -> _Self: ...
-    def __replace__(self, **kwargs: _t.Any) -> _Self: ...
 _Tco_data_fields = _t.TypeVar("_Tco_data_fields", covariant=True)
 class data_fields_of(data_fields, _t.Generic[_Tco_data_fields]):
     """What those classes have for data types with sequence methods of their own, which type checkers see as tuples of what those
@@ -232,6 +234,7 @@ class _DataTypeWithNamedPattern(_t.Protocol[_Tco_pattern]):
     def _coconut_named_data_pattern(self) -> _Tco_pattern: ...
 _T_pattern = _t.TypeVar("_T_pattern")
 _T_instance = _t.TypeVar("_T_instance")
+_T_tuple = _t.TypeVar("_T_tuple", bound=_t.Tuple[_t.Any, ...])
 # (it's Any for a class that MyPy only sees as a data_fields_of since it has a base class that MyPy doesn't know anything about)
 _T_fields_tuple = _TypeVar("_T_fields_tuple", default=_t.Any)
 @_t.overload
@@ -404,6 +407,7 @@ def match_class(cls: _t.Type[_t.Tuple[_t.Any, ...]], cls_again: object) -> _t.An
 def match_class(cls: _T_cls, cls_again: _t.Callable[_P_cls, object]) -> _T_cls: ...
 @_t.overload
 def match_class(cls: object, cls_again: object) -> _t.Any: ...
+def _same_instance(item: _T_instance) -> _T_instance: ...
 # pattern_class(cls) is what MyPy sees patterns that match cls as matching instead (see data_pattern), if there's something
 if MYPY:
     @_t.overload
@@ -416,8 +420,47 @@ if MYPY:
     @_t.overload
     def pattern_class_for_names(cls: object) -> _t.Any: ...
 else:
-    def pattern_class(cls: _T_instance) -> _T_instance: ...
-    def pattern_class_for_names(cls: _T_instance) -> _T_instance: ...
+    # (what comes after the overloads can't be a def, which would be taken to be their implementation)
+    pattern_class = pattern_class_for_names = _same_instance
+# isinstance_class(cls) is the same for an isinstance check of what a pattern for cls is for, except that it gives cls if that's Expected or
+#  inherits from something that MyPy doesn't know the type of: as far as MyPy knows, such a class has every attribute, which
+#  pattern_class gives an Any for if it isn't a data type, and could inherit from any other class, so checking for one variant of a
+#  union would leave all of the others that do. mypy_isinstance_class is for
+#  `not _coconut.MYPY and cls or _coconut.mypy_isinstance_class(cls)`, which Pyright then sees as just cls, since it only takes what
+#  fails a check not to be a cls if it sees a class there, not a call.
+if MYPY:
+    class _OwnIsinstanceClass(_t.Protocol):
+        _coconut_is_own_isinstance_class: bool
+    _T_own_isinstance_class = _t.TypeVar("_T_own_isinstance_class", bound=_t.Type[_OwnIsinstanceClass])
+    @_t.overload
+    def isinstance_class(cls: _T_own_isinstance_class) -> _T_own_isinstance_class: ...
+    @_t.overload
+    def isinstance_class(cls: _t.Type[_DataTypeWithBasePattern[_T_with_pattern, _T_pattern]]) -> _T_pattern: ...
+    @_t.overload
+    def isinstance_class(cls: _T_instance) -> _T_instance: ...
+    mypy_isinstance_class = isinstance_class
+else:
+    isinstance_class = _same_instance
+    def mypy_isinstance_class(cls: object) -> _t.NoReturn: ...
+# how MyPy sees Coconut's own matching code get what's in something that it saw match a pattern_class: its attributes from
+#  matched_any(item), which has Any for its type parameters, as it does for whatever matches a generic data type, and its items from
+#  matched_items(item), which is the same if all that MyPy knows about item is that it matched, and item itself otherwise
+if MYPY:
+    class _HasMatchedAny(_t.Protocol[_Tco_pattern]):
+        @property
+        def _coconut_matched_any(self) -> _Tco_pattern: ...
+    @_t.overload
+    def matched_any(item: _HasMatchedAny[_T_pattern]) -> _T_pattern: ...
+    @_t.overload
+    def matched_any(item: _T_instance) -> _T_instance: ...
+    @_t.overload
+    def matched_items(item: _T_tuple) -> _T_tuple: ...
+    @_t.overload
+    def matched_items(item: _HasMatchedAny[_T_pattern]) -> _T_pattern: ...
+    @_t.overload
+    def matched_items(item: _T_instance) -> _T_instance: ...
+else:
+    matched_any = matched_items = _same_instance
 _Tco_fields = _t.TypeVar("_Tco_fields", covariant=True)
 class _DataTypeWithFields(_t.Protocol[_Tco_fields]):
     """What data types whose __match_args__ has the given type look like to type checkers."""
