@@ -1500,11 +1500,6 @@ class Compiler(Grammar, CompilerSettings):
         return method
 
     @classmethod
-    def method_of(cls, method_name, is_action, kwargs):
-        """Version of Compiler.method for use in pickling."""
-        return cls.method(method_name, is_action, **kwargs)
-
-    @classmethod
     def bind(cls):
         """Binds reference objects to the proper parse actions."""
         # handle parsing_context for class definitions
@@ -2131,14 +2126,6 @@ class Compiler(Grammar, CompilerSettings):
         for name in got_code_to_add_before:
             added_names += self.add_code_before_ignore_names.get(name, ())
         return reformatted_code, added_names, got_code_to_add_before.values()
-
-    def extract_deferred_code(self, code):
-        """Extract the code to be added before in code."""
-        got_code_to_add_before = {}
-        procd_out = self.deferred_code_proc(code, put_code_to_add_before_in=got_code_to_add_before)
-        added_names = tuple(got_code_to_add_before.keys())
-        add_code_before = "\n".join(got_code_to_add_before.values())
-        return procd_out, added_names, add_code_before
 
     def literal_eval(self, code, python_warnings=None):
         """Version of ast.literal_eval that reformats first."""
@@ -7661,14 +7648,6 @@ if TYPE_CHECKING:
             needed_code = "".join(code.rstrip("\n") + "\n" for code in type_needed_code.values())
             match_defaults_code = self.mark_lines_with_ln(needed_code, lineno(loc, original)) + match_defaults_code
         return match_defaults_code + "".join(out)
-
-    def modify_add_code_before(self, add_code_before_names, code_modifier):
-        """Apply code_modifier to all the code corresponding to add_code_before_names."""
-        for name in add_code_before_names:
-            self.add_code_before[name] = code_modifier(self.add_code_before[name])
-            replacement = self.add_code_before_replacements.get(name)
-            if replacement is not None:
-                self.add_code_before_replacements[name] = code_modifier(replacement)
 
     def add_code_before_marker_with_replacement(self, replacement, add_code_before, add_spaces=True, ignore_names=None):
         """Add code before a marker that will later be replaced."""

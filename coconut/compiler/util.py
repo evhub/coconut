@@ -94,7 +94,6 @@ from coconut.util import (
     get_target_info,
     memoize,
     get_clock_time,
-    literal_lines,
     const,
     pickleable_obj,
     lazy_regex,
@@ -3910,11 +3909,6 @@ def close_char_for(open_char):
     return close_chars[open_chars.index(open_char)]
 
 
-def open_char_for(close_char):
-    """Get the open char for the given close char."""
-    return open_chars[close_chars.index(close_char)]
-
-
 def ind_change(inputstr):
     """Determine the change in indentation level (num opens - num closes)."""
     return inputstr.count(openindent) - inputstr.count(closeindent)
@@ -4244,15 +4238,6 @@ def is_blank(line):
     return not line or line.isspace()
 
 
-def final_indentation_level(code):
-    """Determine the final indentation level of the given code."""
-    level = 0
-    for line in literal_lines(code):
-        leading_indent, _, trailing_indent = split_leading_trailing_indent(line)
-        level += ind_change(leading_indent) + ind_change(trailing_indent)
-    return level
-
-
 def strip_comments_and_join_lines(code, join_lines=True, comments=None):
     """Remove comments and line breaks outside of strings from the given expression. If comments is a list, adds the text of the
     comments (without the #) to it.
@@ -4399,14 +4384,6 @@ def literal_eval(py_code, python_warnings=None):
         raise CoconutInternalException("failed to literal eval", py_code)
 
 
-def sequential_split(inputstr, splits):
-    """Slice off parts of inputstr by sequential splits."""
-    out = [inputstr]
-    for s in splits:
-        out += out.pop().split(s, 1)
-    return out
-
-
 def normalize_indent_markers(lines):
     """Normalize the location of indent markers to the earliest equivalent location."""
     new_lines = lines[:]
@@ -4541,13 +4518,6 @@ def clip_endpt_to_expr(original, loc, endpoint):
             elif c in ",\x0c" and item_end is None and i > loc:
                 item_end = i
     return endpoint
-
-
-def sub_all(inputstr, regexes, replacements):
-    """Sub all regexes for replacements in inputstr."""
-    for key, regex in regexes.items():
-        inputstr = regex.sub(lambda match: replacements[key], inputstr)
-    return inputstr
 
 
 # the brackets, separators, and names in a compiled expression, where a '.' before a name makes it an attribute, and an '='

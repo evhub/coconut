@@ -796,19 +796,6 @@ def compile_string_cached(code, cache_name):
     return compile(code, "<string>", "exec")
 
 
-def without_keys(inputdict, rem_keys):
-    """Get a copy of inputdict without rem_keys."""
-    return {k: v for k, v in inputdict.items() if k not in rem_keys}
-
-
-def split_leading_whitespace(inputstr):
-    """Split leading whitespace."""
-    basestr = inputstr.lstrip()
-    whitespace = inputstr[:len(inputstr) - len(basestr)]
-    assert whitespace + basestr == inputstr, "invalid whitespace split: " + repr(inputstr)
-    return whitespace, basestr
-
-
 def split_trailing_whitespace(inputstr):
     """Split trailing whitespace."""
     basestr = inputstr.rstrip()

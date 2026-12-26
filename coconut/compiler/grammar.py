@@ -1833,7 +1833,6 @@ class Grammar(object):
         lambda_param_default_ref = default
         unsafe_typedef_default_ref = setname + colon.suppress() + typedef_test + Optional(param_default)
         typedef_default_ref = unsafe_typedef_default_ref + arg_comma
-        tfpdef = condense(setname + arg_comma) | typedef
         tfpdef_default = condense(setname + Optional(param_default) + arg_comma) | typedef_default
 
         just_star = star + rparen
@@ -2177,8 +2176,6 @@ class Grammar(object):
             | Group(fixto(dollar + lparen, "$(?") + questionmark_call_tokens) + rparen.suppress()  # $(?
         ) + ~questionmark
         partial_trailer_tokens = Group(dollar.suppress() + function_call_tokens)
-
-        no_call_trailer = simple_trailer | partial_trailer | known_trailer
 
         no_partial_complex_trailer = call_trailer | known_trailer
         # (every trailer starts with one of these, which is checked first, since trailers are tried after every atom)
@@ -4229,7 +4226,6 @@ class Grammar(object):
         eval_parser = StartOfStrGrammar(eval_input - end_marker)
         # (for the expressions in f-strings, which, unlike what can be given to eval, can be tuples with starred items in them)
         star_eval_parser = StartOfStrGrammar(condense(~(star_expr + ZeroOrMore(newline) + end_marker) + testlist_star_expr - ZeroOrMore(newline)) - end_marker)
-        some_eval_parser = StartOfStrGrammar(eval_input)
 
         parens = nested_brackets("(", ")")
         brackets = nested_brackets("[", "]")
