@@ -660,7 +660,7 @@ The style issues which will cause `--strict` to throw an error are:
 - a `:` after a case's pattern in a [`match` expression](#match-expressions) (`case <pattern>: <result>`) and an `else` inside one, [which will be removed in Coconut v4](#old-match-expression-syntax-deprecated) (use `case <pattern> = <result>` and a final `case _ = <result>` instead, which `coconut --format` rewrites them to)
 - binding a [`final`](#final) variable in a loop, as in `for final i in items` or a `final y = ...` in the body of a `for` or `while` loop, which rebinds it on every iteration ([which will be an error in Coconut v4](#loops); bind it outside of the loop, or use a comprehension, recursion, or a built-in like `map`, `reduce`, `scan`, `iterate`, or `unfold` instead of the loop)
 - lambdas stored by a comprehension that use one of its variables, as in `[(() => x) for x in xs]`, since a lambda only looks up its variables when it's called, so they all get the last `x` (use a [statement lambda](#statement-lambdas), as in `[(def () => x) for x in xs]`, or [partial application](#partial-application), as in `[f$(x) for x in xs]`, which capture its current value), including ones that are only arguments of a class that the comprehension makes instances of (or of what looks like one by its name), as in `[Thread(target=(=> f(x))) for x in xs]`
-- using a variable that only some of the alternatives of an or pattern bind, as in `match def f(A() or B() as x) = x` or a `case A() or B() as x:` with `return x` in it, which is an error when another alternative matches (use `(A() or B()) as x`, or bind the variable in every alternative). This checks [pattern-matching functions](#pattern-matching-functions), [`case def`s](#case-functions), pattern-matching lambdas, [`match` statements](#match) and [expressions](#match-expressions), [`match for`](#match-for) loops and [comprehensions](#match-comprehensions), and [`match data`](#match-data). Only uses that don't depend on anything else count, in the guard if there is one and otherwise in the body, and, in a statement, only if nothing could have given the variable a value before (as `x = None` above the `match` or anything else in a loop that it's in could have)
+- using a variable that only some of the alternatives of an or pattern bind, as in `match def f(A() or B() as x) = x` or a `case A() or B() as x:` with `return x` in it, which is an error when another alternative matches (use `(A() or B()) as x`, or bind the variable in every alternative). This checks [pattern-matching functions](#pattern-matching-functions), [`case def`s](#case-functions), pattern-matching lambdas, [`match` statements](#match) and [expressions](#match-expressions), [`match for`](#match-for) loops and [comprehensions](#match-comprehensions), [`match with`](#match-with), and [`match data`](#match-data). Only uses that don't depend on anything else count, in the guard if there is one and otherwise in the body, and, in a statement, only if nothing could have given the variable a value before (as `x = None` above the `match` or anything else in a loop that it's in could have)
 - statements that are just an expression that does nothing, such as `[x]`, whose value is thrown away: a literal (other than a string, `None`, or `...`), a name, a lambda, a list, tuple, set, or dict of just those, or a `+`, `-`, `*`, or `~` of literals. This is usually a missing `return`, or an expression that was supposed to go on in the next line, as in `[x]` with `+ f(x)` below it, which needs parentheses around it (so any other expression that has a line starting with a `+` or `-` and a space below it is reported too, as is such a line itself if it's below an assignment, `return`, etc., as in `x = y` with `+ z` below it). Statements outside of any function whose value something might use, such as in the interpreter or a notebook, and those in a `try` or `with` block aren't
 - an expression at the end of a function that just computes something from the function's parameters, such as `x + 1`, `x == 1`, or an `f`-string, as in `def f(x): x + 1`, whose value is thrown away, rather than returned as it would be in many other languages (use `return`, or an [assignment function](#assignment-functions), as in `def f(x) = x + 1`). This includes the end of each branch of an `if` or `match` that the function ends with, and of each case of a [`case def`](#case-functions), but not what's in a `try` or `with` block, which could be there to see whether it raises an error
 - statements that are just a [backtick call](#infix-functions) or [custom operator](#custom-operators) with an unparenthesized `await` as its left operand, as in ``await a `f` b``, which is ``(await a) `f` b`` and throws away what `f` returns (use ``await (a `f` b)`` to await that, or put parentheses around the `await` if it's right as it is)
@@ -2103,7 +2103,7 @@ depth: 1
 
 Coconut provides fully-featured, functional pattern-matching through its `match` statements. Coconut `match` syntax is a strict superset of [Python's `match` syntax](https://peps.python.org/pep-0636/).
 
-_Note: In describing Coconut's pattern-matching syntax, this section focuses on `match` statements, but Coconut's pattern-matching can also be used in many other places, such as [pattern-matching function definition](#pattern-matching-functions), [`case` statements](#case), [destructuring assignment](#destructuring-assignment), [`match data`](#match-data), [`match for`](#match-for), [match comprehensions](#match-comprehensions), and [`matches` tests](#matches) (`x matches <pattern>`, which just checks whether `x` matches the pattern)._
+_Note: In describing Coconut's pattern-matching syntax, this section focuses on `match` statements, but Coconut's pattern-matching can also be used in many other places, such as [pattern-matching function definition](#pattern-matching-functions), [`case` statements](#case), [destructuring assignment](#destructuring-assignment), [`match data`](#match-data), [`match for`](#match-for), [`match with`](#match-with), [match comprehensions](#match-comprehensions), and [`matches` tests](#matches) (`x matches <pattern>`, which just checks whether `x` matches the pattern)._
 
 ##### Overview
 
@@ -2769,6 +2769,45 @@ for user_data in get_data():
 ```
 
 
+### `match with`
+
+Coconut supports pattern-matching in `with` statements, where the pattern is matched against what the context manager gives. The syntax is
+```coconut
+[match] with <context manager> as <pattern>:
+    <body>
+```
+which is equivalent to the [destructuring assignment](#destructuring-assignment)
+```coconut
+with <context manager> as elem:
+    match <pattern> = elem
+    <body>
+```
+so if the pattern doesn't match, the `MatchError` is raised inside of the `with`, where the context manager can clean up after it.
+
+A `with` statement can have any mix of patterns and ordinary targets in it (with or without parentheses around them), as in `with open_db() as Db(conn, _), conn.cursor() as cur:`. The pattern of each context manager is matched before the ones after it are evaluated, so they can use the names that it binds.
+
+The `match` is optional, and only makes a difference for what's also valid in an ordinary Python `with` statement, such as `as x.y` (which is always a pattern after `match with`, so it checks for equality with `x.y`, but without the `match`, it assigns to `x.y`) and `as (x, y)` (which binds the same names either way, but without the `match`, it's ordinary unpacking, which raises a `ValueError` or `TypeError` rather than a `MatchError` if it fails).
+
+Pattern-matching can also be used in `async with` statements, with both `async match with` and `match async with` allowed as explicit syntaxes, and in [`async with for`](#async-with-for) loops.
+
+##### Example
+
+**Coconut:**
+```
+with open_connection() as {"host": host, "port": int(port), **_}:
+    print(f"connected to {host}:{port}")
+```
+
+**Python:**
+```
+with open_connection() as info:
+    host, port = info["host"], info["port"]
+    if not isinstance(port, int):
+        raise TypeError("invalid port")
+    print(f"connected to {host}:{port}")
+```
+
+
 ### `data`
 
 Coconut's `data` keyword is used to create immutable, algebraic data types, including built-in support for destructuring [pattern-matching](#match) and [`fmap`](#fmap).
@@ -3216,7 +3255,7 @@ async with for value in aclosing(my_generator()):
 ```
 which compiles to exactly the pattern above.
 
-`async with for` also [supports pattern-matching, just like normal Coconut `for` loops](#match-for).
+`async with for` also [supports pattern-matching, just like normal Coconut `for` loops](#match-for), as in `async with for Point(x, y) in aclosing(my_generator()):`, with `async match with for`, `match async with for`, and `async with match for` all allowed as explicit syntaxes.
 
 ##### Example
 

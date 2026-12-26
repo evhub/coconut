@@ -1235,6 +1235,17 @@ for «i:for.i», («j:for.j», _) in [(1, (2, 3))]:
     print(‹i:for.i›, ‹j:for.j›)
 with open(__file__) as «f:with.f», open(__file__) as («g:with.g»):
     print(‹f:with.f›, ‹g:with.g›)
+with open(__file__) as ‹Square›(«wh:with.h»), open(‹wh:with.h›) as [«wj:with.j»] + «wk:with.k»:
+    print(‹wh:with.h›, ‹wj:with.j›, ‹wk:with.k›)
+match with (open(__file__) as {"n": «wn:with.n»}, open(‹wn:with.n›) as «wq:with.q»):
+    print(‹wn:with.n›, ‹wq:with.q›)
+async def «async_withs»(«cm:awith.cm»):
+    async match with ‹cm:awith.cm› as ‹Square›(«wr:awith.r»):
+        print(‹wr:awith.r›)
+    match async with ‹cm:awith.cm› as ‹Square›(«ws:awith.s»):
+        print(‹ws:awith.s›)
+    match async with for ‹Square›(«wt:awith.t») in ‹cm:awith.cm›:
+        print(‹wt:awith.t›)
 
 # match statements and expressions
 def «matching»(«value»):

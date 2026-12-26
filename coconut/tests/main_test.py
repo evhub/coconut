@@ -8205,6 +8205,7 @@ assert not imported, imported
             ("case(_, '(') = f(x)", [], ["case"]),
             ("addpattern def f(x) = x\nrecursive copyclosure def g(x) = x", [], ["addpattern", "def", "recursive", "copyclosure", "def"]),
             ("[x match for Some(x) in xs]\nmatch for Some(x) in xs:", [], ["match", "for", "match", "for"]),
+            ("match with f() as Some(x):\n    async match with y as z:\n    match async with y as z:", [], ["match", "with", "as", "async", "match", "with", "as", "match", "async", "with", "as"]),
             ("x where:\n    x = y", [], ["where"]),
             ("x = where:\n    y", [], ["where"]),
             ("if x matches [1, *y] then y else x", [], ["if", "matches", "then", "else"]),

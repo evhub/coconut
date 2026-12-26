@@ -1927,6 +1927,7 @@ class Compiler(Grammar, CompilerSettings):
         cls.unsafe_typedef_default <<= attach(cls.unsafe_typedef_default_ref, cls.method("unsafe_typedef_handle"))
         cls.typed_assign_stmt <<= attach(cls.typed_assign_stmt_ref, cls.method("typed_assign_stmt_handle"))
         cls.with_stmt <<= attach(cls.with_stmt_ref, cls.method("with_stmt_handle"))
+        cls.async_with_stmt <<= attach(cls.async_with_stmt_ref, cls.method("with_stmt_handle", is_async=True))
         cls.await_expr <<= attach(cls.await_expr_ref, cls.method("await_expr_handle"))
         cls.cases_stmt <<= attach(cls.cases_stmt_ref, cls.method("cases_stmt_handle"))
         cls.assign_match_expr_stmt <<= attach(cls.assign_match_expr_stmt_ref, cls.method("assign_match_expr_stmt_handle"))
@@ -14469,9 +14470,10 @@ if TYPE_CHECKING:
             start = next_start
         return markers, guard_marker
 
-    def pattern_error(self, original, loc, value_var, check_var, match_error_class='_coconut_MatchError', ln_marker="", is_match_expr=False, is_def=False):
-        """Construct a pattern-matching error message (raised unconditionally if check_var is None)."""
-        line_wrap = self.wrap_str_of(self.get_shown_pattern(original, loc, is_match_expr, is_def))
+    def pattern_error(self, original, loc, value_var, check_var, match_error_class='_coconut_MatchError', ln_marker="", is_match_expr=False, is_def=False, shown=None):
+        """Construct a pattern-matching error message (raised unconditionally if check_var is None), showing the given code for the
+        pattern (by default, what get_shown_pattern gives)."""
+        line_wrap = self.wrap_str_of(self.get_shown_pattern(original, loc, is_match_expr, is_def) if shown is None else shown)
         raise_stmt = "raise {match_error_class}({line_wrap}, {value_var}){ln_marker}\n".format(
             value_var=value_var,
             match_error_class=match_error_class,
@@ -17674,36 +17676,80 @@ if not TYPE_CHECKING:
             return "function" if cls_context["in_method"] else "class"
         return "function" if self.parsing_context["func"] else "module"
 
-    def with_stmt_handle(self, original, loc, tokens):
-        """Process with statements."""
+    def with_stmt_handle(self, original, loc, tokens, is_async=False):
+        """Process with statements, including those with patterns, as in with <value> as <pattern>, which are matched inside of the
+        with, such that a MatchError goes to the context manager's __exit__, but before the items after them are evaluated."""
         with_items, body = tokens
         # (an anonymous namedtuple, which can't be used in a 'with', so 'with (f = open(x)):' is always meant as something else)
-        if len(with_items) == 1 and len(with_items[0]) == 1 and with_items[0][0].lstrip("(").startswith("_coconut_mk_anon_namedtuple("):
+        if len(with_items) == 1 and len(with_items[0]) == 2 and with_items[0][1].lstrip("(").startswith("_coconut_mk_anon_namedtuple("):
             message_and_loc = with_assign_message(original, loc)
             if message_and_loc is not None:
                 raise self.make_err(CoconutSyntaxError, message_and_loc[0], original, message_and_loc[1])
+        with_kwd = "async with " if is_async else "with "
+        # (from the last item to the first, since the code for each one's pattern goes before everything after it)
         withs = []
-        out = ""
-        num_indents = 0
-        for i, with_item in enumerate(with_items):
-            is_last = i == len(with_items) - 1
-            unpack_stmt = None
-            if len(with_item) == 2:
-                target, unpack_args = self.unstar_target(original, loc, with_item[1])
-                if unpack_args is not None:
+        first_loc = last_loc = None  # where the first and last of the items in withs start
+        for i, with_item in reversed(tuple(enumerate(with_items))):
+            item_loc, value = int(with_item[0]), with_item[1]
+            target = pattern = unpack_args = item_var = None
+            if len(with_item) == 3:
+                if isinstance(with_item[2], str):
+                    target, unpack_args = self.unstar_target(original, loc, with_item[2])
+                else:
+                    pattern_loc, pattern, pattern_end = with_item[2]
+                if pattern is not None or unpack_args is not None:
                     item_var = self.get_temp_var("with_item_" + str(i), loc)
-                    unpack_stmt = target + " = _coconut_unpack(" + item_var + ", " + unpack_args + ")\n"
-                    target = item_var
-                with_item = [with_item[0], target]
-            withs.append(" as ".join(with_item))
-            if is_last:
-                if unpack_stmt is not None:
-                    body = ":\n" + openindent + unpack_stmt + closeindent + assert_remove_prefix(body, ":")
-            elif unpack_stmt is not None or self.target_info < (2, 7):
-                out += "with " + ", ".join(withs) + ":\n" + openindent + (unpack_stmt or "")
+            if withs and (item_var is not None or self.target_info < (2, 7)):
+                # (this could go right after code with the line number of the pattern before it)
+                ln_marker = self.get_with_item_ln_marker(original, loc, first_loc, move_loc_to_non_whitespace(original, last_loc) + 1)
+                body = ":\n" + openindent + with_kwd + ", ".join(withs) + ":" + ln_marker + assert_remove_prefix(body, ":") + closeindent
                 withs = []
-                num_indents += 1
-        return out + "with " + ", ".join(withs) + body + closeindent * num_indents
+            if not withs:
+                last_loc = item_loc
+            first_loc = item_loc
+            if pattern is not None:
+                bind_stmts = self.with_pattern_stmts(original, loc, (item_loc, int(pattern_loc), int(pattern_end)), pattern, item_var, body)
+            elif unpack_args is not None:
+                bind_stmts = target + " = _coconut_unpack(" + item_var + ", " + unpack_args + ")\n"
+            else:
+                bind_stmts = None
+            if bind_stmts is not None:
+                body = ":\n" + openindent + bind_stmts + closeindent + assert_remove_prefix(body, ":")
+            withs.insert(0, value if target is None and item_var is None else value + " as " + (item_var or target))
+        return with_kwd + ", ".join(withs) + body
+
+    def get_with_item_ln_marker(self, original, loc, item_loc, endpoint):
+        """Get the line number marker that says which lines what's between item_loc and endpoint in the header of the with statement at
+        loc is on, or an empty string if all of what comes before that is on one line."""
+        line_start = original.rfind("\n", 0, loc) + 1
+        item_loc = move_loc_to_non_whitespace(original, item_loc)
+        endpoint = item_loc + len(original[item_loc:endpoint].rstrip())
+        last = original.count(non_syntactic_newline, line_start, endpoint)
+        if not last or isinstance(original, InnerText):
+            return ""
+        return self.wrap_line_number(lineno(loc, original), (original.count(non_syntactic_newline, line_start, item_loc), last))
+
+    def with_pattern_stmts(self, original, loc, item_locs, pattern, item_var, body):
+        """Get the code that matches the pattern of the item with the given (start, start of the pattern, end) in the with statement
+        at loc against item_var, given everything after it in the compiled statement."""
+        item_loc, pattern_loc, endpoint = item_locs
+        match_check_var = self.get_temp_var("match_check", item_loc)
+        matcher = self.get_matcher(original, item_loc, match_check_var)
+        matcher.shown_endpoint = endpoint
+        matcher.match(pattern, item_var)
+        self.check_unsure_stmt_names(original, move_loc_to_non_whitespace(original, pattern_loc), matcher, None, body)
+        code = handle_indentation(
+            """
+{match_code}
+{match_error}
+            """,
+            add_newline=True,
+        ).format(
+            match_code=matcher.build(),
+            match_error=self.pattern_error(original, item_loc, item_var, match_check_var, shown="with " + self.get_shown_pattern(original, item_loc, endpoint=endpoint)),
+        )
+        ln_marker = self.get_with_item_ln_marker(original, loc, item_loc, endpoint)
+        return self.mark_lines(code, ln_marker) if ln_marker else code
 
     def ellipsis_handle(self, tokens=None):
         if self.target.startswith("3"):

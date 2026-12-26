@@ -831,8 +831,9 @@ class FileScopes(object):
         for_index = next((i for i, item in enumerate(items) if not item.is_name("async", "match", "with")), 0)
         if for_index < len(items) and items[for_index].is_name("for"):
             return self.statement_for(items[for_index:], children, scope, bind, group)
-        if items[1].is_name("with"):
-            return self.statement_with(items[1:], children, scope, bind, group)
+        # (async match with too)
+        if for_index and items[for_index - 1].is_name("with"):
+            return self.statement_with(items[for_index - 1:], children, scope, bind, group)
         return False
 
     def statement_with(self, items, children, scope, bind, group):
@@ -867,6 +868,11 @@ class FileScopes(object):
             i += 1
         if i < len(items) and items[i].is_name("for"):
             return self.statement_for(items[i:], children, scope, bind, group)
+        if i + 1 < len(items) and items[i].is_name("with"):
+            # (match async with for)
+            if items[i + 1].is_name("for"):
+                return self.statement_for(items[i + 1:], children, scope, bind, group)
+            return self.statement_with(items[i:], children, scope, bind, group)
         ends_with_colon = items[-1].is_op(":")
         # match <value>: with cases under it
         if ends_with_colon and self.has_cases(children):

@@ -920,7 +920,7 @@ def is_match_header(line):
         block_keyword_of(line) == "match"
         and stripped.endswith(":")
         # (not 'match def f(...):' or Coconut's 'match pattern in value:', whose blocks are normal blocks)
-        and not re.match(r"match[ \t]+(?:def|addpattern|yield|copyclosure|recursive|data|class|async)\b", stripped)
+        and not re.match(r"match[ \t]+(?:def|addpattern|yield|copyclosure|recursive|data|class|async|with)\b", stripped)
         and not re.search(r"[^\w.]in\b", top_level_text(stripped), re.U)
     )
 
@@ -1728,7 +1728,7 @@ def value_case_end_message(original, endpoint):
 
     start, line = stmt
     code = strip_comment(strip_line(line))
-    keyword = re.match(r"(?:async[ \t]+)?(\w*)", code, re.U).group(1)
+    keyword = re.match(r"(?:async[ \t]+)?(" + match_block_kwds + r"|\w*)", code, re.U).group(1)
     defn_match = final_definition_re.match(code)
     assign_match = assigned_target_re.match(code)
     returned = None
@@ -1741,6 +1741,8 @@ def value_case_end_message(original, endpoint):
         instead, use = "an assignment", None
     elif keyword == "match" and not is_match_header(line):
         instead = "a destructuring 'match'"
+    elif " " in keyword:
+        instead = "a '" + keyword + "'"
     elif keyword in hard_keywords and keyword not in ("await", "lambda", "not", "yield"):
         instead = ("an '" if keyword[0] in "aeiou" else "a '") + keyword + "'"
         if keyword == "if":
@@ -2522,12 +2524,16 @@ def lambda_in_arrow_stmt_lambda_message(original, endpoint):
 
 
 # a block in the body of a lambda, up to its ':' (as group 1, with group 2 being its keyword)
-lambda_block_header_re = lazy_regex(r"(?:=>|->|;|\x0c)[ \t\x0c]*((?:async[ \t]+)?(if|for|while|with|match)\b[^;\x0c]*)\Z", re.U)
+lambda_block_header_re = lazy_regex(r"(?:=>|->|;|\x0c)[ \t\x0c]*((?:async[ \t]+)?(match[ \t]+(?:async[ \t]+)?(?:for|with)|if|for|while|with|match)\b[^;\x0c]*)\Z", re.U)
 # the start of a statement that isn't an expression
 stmt_start_re = lazy_regex(
     r"(?:" + "|".join(simple_statement_keywords) + r")\b|(?!lambda\b)[^\W\d][\w.]*(?:[ \t]*,[ \t]*[^\W\d][\w.]*)*[ \t]*[+\-*/%@&|^]{0,2}=(?![=>])",
     re.U,
 )
+
+
+# the keywords of a match for or match with statement (after any async before them)
+match_block_kwds = r"match[ \t]+(?:async[ \t]+)?(?:for|with)\b"
 
 
 def block_in_lambda_message(kwd):
@@ -2548,7 +2554,8 @@ def stmt_in_lambda_message(original, endpoint, stripped_before, stripped_after):
     if stripped_before.endswith(":"):
         header, after_colon = body[:-1], original[len(stripped_before):]
     elif colon_match:
-        header, after_colon = body + colon_match.group(1), stripped_after[colon_match.end():]
+        header = body + " " * (len(original) - len(stripped_after) - len(stripped_before)) + colon_match.group(1)
+        after_colon = stripped_after[colon_match.end():]
     else:
         header = None
     block_match = None if header is None else lambda_block_header_re.search(header)
@@ -4877,12 +4884,9 @@ def with_assign_message(original, loc):
     )
 
 
-# a 'with' that gives what it opens to a pattern, rather than to something that can be assigned to
-with_as_pattern_re = lazy_regex(
-    r"(?:async[ \t]+)?with\b.*?[\w)\]}" + unwrapper + r"][ \t]+as[ \t]+"
-    + r"([^\W\d][\w.]*\([^()]*\)[ \t]*(?=[+,:)])|(?:\([^()]*\)|\[[^\[\]]*\])[ \t]*(?=\+|::)|\{|\(\||" + strwrapper + r")",
-    re.U,
-)
+# a 'with' that has its 'match' after it, and one with a guard, as in 'with cm as Point(x, y) if x > 0:'
+with_match_re = lazy_regex(r"(?:async[ \t]+)?with[ \t]+match[ \t]+(?!(?:" + "|".join(k for k in hard_keywords if k not in ("await", "not", "lambda")) + r"|matches)\b)(?=[\w(\[{" + strwrapper + "])", re.U)
+with_guard_re = lazy_regex(r"(?:match[ \t]+)?(?:async[ \t]+)?(?:match[ \t]+)?with\b[^:]*[^\w.]as\b[^:,]*[^\w.](if)\b([^:]*):", re.U)
 # 'await' used as if it were a function, by composing it or passing it to another function
 composed_await_re = lazy_regex(r"(?:\.\.\??\*{0,2}>[ \t\x0c]*)(await)\Z")
 passed_await_re = lazy_regex(r"[(,][ \t\x0c]*(await)\Z")
@@ -4983,13 +4987,24 @@ def misread_syntax_message(original, endpoint):
     message = with_assign_message(original, endpoint)
     if message is not None:
         return message
-    with_match = with_as_pattern_re.match(code)
-    if with_match and code_start + with_match.start(1) <= endpoint:
-        return (
-            "'with ... as' can't take a pattern, only something that can be assigned to (use a name, and match it in the body,"
-            + " as in 'with cm as x:' and then 'Point(a, b) = x')",
-            code_start + with_match.start(1),
-        )
+    with_match = with_match_re.match(code)
+    if with_match and code_start + with_match.end() <= endpoint:
+        return ("'match' goes before 'with', as in 'match with open(path) as f'", code_start + with_match.group().index("match"))
+    guard_match = with_guard_re.match(top_level_text(code))
+    if guard_match and code_start + guard_match.start(1) <= endpoint and not re.search(r"(?<![\w.])else\b", guard_match.group(2)):
+        return ("a 'with' can't have an 'if' in its header (put an 'if' statement in its block instead)", code_start + guard_match.start(1))
+    # a match for or match with statement as the last thing in an assignment function or case, where only a match expression could go
+    block_match = re.match(match_block_kwds, code)
+    if block_match and endpoint <= code_start + block_match.end():
+        header = enclosing_header(original, endpoint)
+        header_code = "" if header is None else strip_comment(strip_line(header[1]))
+        outer_def = assign_def_header_re.match(header_code)
+        if outer_def or value_case_header_re.match(header_code) and in_case_def(original, header[0]):
+            return (
+                ("an assignment function has to end with an expression for it" if outer_def else "the block of a case with an '=' has to end with an expression for the function")
+                + " to return, not a '" + block_match.group() + "'" + (" block (use 'def " + outer_def.group(1) + "(...):' with 'return')" if outer_def else " (use 'case(...):' with 'return')"),
+                code_start,
+            )
     match_match = match_assign_block_re.match(code)
     if match_match and code_start + match_match.end() > endpoint - 1:
         pattern, value = match_match.groups()
@@ -5600,7 +5615,7 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
         while header is not None and not assign_def_header_re.match(strip_comment(strip_line(header[1]))):
             child = header
             header = enclosing_header(original, header[0])
-        block_match = re.match(r"(?:async[ \t]+)?(if|elif|else|for|while|with|try|except|finally|match)\b", strip_line(child[1])) if header is not None and child is not None else None
+        block_match = re.match(r"(?:async[ \t]+)?(" + match_block_kwds + r"|if|elif|else|for|while|with|try|except|finally|match)\b", strip_line(child[1])) if header is not None and child is not None else None
         else_loc = child[0] + len(child[1]) - len(strip_line(child[1])) if block_match and block_match.group(1) == "else" else None
         # (a definition, as in 'def g(y):', 'match def g(y):', or 'class A:', which is likely what was meant to be returned)
         defn_match = final_definition_re.match(strip_line(child[1])) if header is not None and child is not None else None
@@ -5629,7 +5644,7 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
                     break
                 if indentation_of(line) == child_indent:
                     child = start, line
-                    block_match = re.match(r"(if|elif|else|for|while|with|try|except|finally|match)\b", strip_line(line))
+                    block_match = re.match(r"(" + match_block_kwds + r"|if|elif|else|for|while|with|try|except|finally|match)\b", strip_line(line))
                     if not block_match or block_match.group(1) not in ("elif", "else", "except", "finally"):
                         break
         if block_match:

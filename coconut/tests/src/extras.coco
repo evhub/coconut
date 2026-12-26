@@ -2449,8 +2449,15 @@ def test_other_language_errors() -> bool:
         ("async for x in f(xs) if g(x): pass", "a 'for' loop can't have an 'if' in its header (put an 'if' statement in the loop, or loop over a comprehension, as in 'for x in [x for x in xs if x > 0]:') (line 1)", None),
         ("f = g ..> await", "'await' isn't a function, so it can't be composed (to compose an async function 'f' with a function 'g' that takes what awaiting it gives, use 'f `and_then` g', or 'f `and_then_await` g' if 'g' is async too) (line 1)", None),
         ("ys = map(await, xs)", "'await' isn't a function, so it can't be passed to one (use a comprehension, as in '[await x for x in xs]', or, to call an async function on every item at the same time, 'await async_map(f, xs)') (line 1)", None),
-        ("with cm as P(a, b): pass", "'with ... as' can't take a pattern, only something that can be assigned to (use a name, and match it in the body, as in 'with cm as x:' and then 'Point(a, b) = x') (line 1)", None),
-        ("async with cm as [a] + b: pass", "'with ... as' can't take a pattern, only something that can be assigned to (use a name, and match it in the body, as in 'with cm as x:' and then 'Point(a, b) = x') (line 1)", None),
+        ("with match cm as P(a, b): pass", "'match' goes before 'with', as in 'match with open(path) as f' (line 1)", None),
+        ("async with match cm as P(a, b): pass", "'match' goes before 'with', as in 'match with open(path) as f' (line 1)", None),
+        ("with cm as P(a, b) if a > 0: pass", "a 'with' can't have an 'if' in its header (put an 'if' statement in its block instead) (line 1)", None),
+        ("def f(x) =\n    match with x as P(y):\n        y", "an assignment function has to end with an expression for it to return, not a 'match with' block (use 'def f(...):' with 'return') (line 2)", None),
+        ("def f(x) =\n    async match with x as P(y):\n        y", "an assignment function has to end with an expression for it to return, not a 'match with' block (use 'def f(...):' with 'return') (line 2)", None),
+        ("def f(x) =\n    match for P(y) in x:\n        y", "an assignment function has to end with an expression for it to return, not a 'match for' block (use 'def f(...):' with 'return') (line 2)", None),
+        ("case def f:\n    case(x) =\n        match with x as P(y):\n            y", "the block of a case with an '=' has to end with an expression for the function to return, not a 'match with' (use 'case(...):' with 'return') (line 3)", None),
+        ("case def f:\n    case(x) =\n        match async with x as P(y):\n            y", "the block of a case with an '=' has to end with an expression for the function to return, not a 'match async with' (use 'case(...):' with 'return') (line 3)", None),
+        ("f = def x => match with x as P(y): y", "a lambda's body can't have a block in it, like this 'match with' (use a 'def' function instead) (line 1)", None),
         ("unless x: pass", "use 'if not ...:' instead of 'unless ...:' (line 1)", ("unless x", "if not x")),
         ("until x: pass", "use 'while not ...:' instead of 'until ...:' (line 1)", ("until x", "while not x")),
         ("if x: pass\nelseif y: pass", "use 'elif' instead of 'elseif' (line 2)", ("elseif", "elif")),
@@ -8725,6 +8732,8 @@ def f[T](x):
         ("match def (A() or B() as x) `f` y = (x, y)", "A() or B() as x"),
         ("match A() or B() as x in A(): print(x)", "A() or B() as x"),
         ("match for A() or B() as x in [A()]: print(x)", "A() or B() as x"),
+        ("with A() or B as A() or B() as x: print(x)", "A() or B() as x"),
+        ("match with A() as y, A(y) as A() or B() as x: print(x)", "A() or B() as x"),
         ("y = [x for z in [1] match for A() or B() as x in [A()]]", "A() or B() as x"),
         ("y = [x for match(1) or A() as x in [A()]] where: match = B", "match(1) or A() as x"),
         ("data D(y, [A() or B() as x])", "A() or B() as x"),
@@ -11310,6 +11319,8 @@ def test_shown_patterns() -> bool:
         ("[\n    int(x),\n    *ys,\n] = foo(\n    1,\n)", "[int(x), *ys] = foo("),
         (":match [\n    x,\n    y,\n] = foo(1)", ":match [x, y] = foo(1)"),
         ("match for (\n    int(x),\n    y,\n) in foo(\n    1,\n):\n    pass", "match for (int(x), y) in foo("),
+        ("with foo(\n    1,\n) as (\n    int(x),\n    [y],\n):\n    pass", "with foo(1) as (int(x), [y])"),
+        ("with (\n    foo(1) as y,  # one\n    # two\n    foo(y) as int(x),  # three\n    foo(x) as z,\n):\n    pass", "with foo(y) as int(x)"),
         ("zs = [x for [\n    int(x),\n    y,\n] in xs]", "zs = [x for [int(x), y] in xs]"),
         ("zs = [\n    x\n    for [\n        int(x),\n        y,\n    ] in xs\n    if x\n]", "for [int(x), y] in xs"),
         ("y = match foo(\n    1,\n    x,\n):\n    case 1 = 2", "y = match foo(1, x):"),
@@ -11343,6 +11354,7 @@ def test_shown_patterns() -> bool:
         #  (which is what's shown for them if they really are on one)
         if shown.endswith(("# three", "foo(1)", "in xs]", "*ys)")):
             assert shown_patterns(shown) == [shown], (shown, shown_patterns(shown))
+    assert shown_patterns("match with foo(1) as x, foo(2), foo(\n    3,\n) as [\n    x,\n]: pass") == ["with foo(1) as x", "with foo(3) as [x]"]
     #  (the lines after a pattern aren't shown, whatever's on them)
     for shown in ("int() as x = foo(", "for_, [in_, int(x)] = foo("):
         assert shown_patterns(shown + "\n    1,  # one\n    [\n        2,\n    ],\n)  # two") == [shown]
@@ -13464,6 +13476,7 @@ def test_formatter() -> bool:
         ("x = a and \\\n    b(1, \\\n      2)  # c\n", "x = (\n    a and\n    b(1,\n      2)\n)  # c\n"),
         ("x = \\\n    a\nassert x, \\\n    'y'\n", "x = a\nassert x, 'y'\n"),
         ("def f(x):\n    if x \\\n            |> g:\n        return x, \\\n            y\n", "def f(x):\n    if (\n        x\n        |> g\n    ):\n        return (\n            x,\n            y\n        )\n"),
+        ("match with a as P( x ), \\\n  b as c:\n  pass\n", "match with (\n    a as P(x),\n    b as c\n):\n    pass\n"),
         ("with a as b, \\\n  c as d:\n  pass\nfrom a import b, \\\n  c\ndef f(x) = \\\n  x + \\\n  1\n", "with (\n    a as b,\n    c as d\n):\n    pass\nfrom a import (\n    b,\n    c\n)\n\n\ndef f(x) = (\n    x +\n    1\n)\n"),
         ("x = xs \\\n    .f() \\\n    |> g \\\n    |> h\n", "x = (\n    xs\n    .f()\n    |> g\n    |> h\n)\n"),
         #   (but not where there's nothing to put parentheses around, or where it could change what a warning is about)
@@ -13637,6 +13650,9 @@ def test_formatter() -> bool:
         ("some_long_name_that_wont_fit_anywhere_at_all\n", "some_long_name_that_wont_fit_anywhere_at_all\n"),
         ("match [first, second] in some_long_value_x:\n    pass\n", "match [first, second] in some_long_value_x:\n    pass\n"),
         ("[int(first), int(second)] = some_long_value\n", "[int(first), int(second)] = some_long_value\n"),
+        ("with f(x) as Point(first, second), g(y):\n    pass\n", "with f(x) as Point(first, second), g(y):\n    pass\n"),
+        ("with (f(x) as z, g(y) as [first] + rest):\n    pass\n", "with (f(x) as z, g(y) as [first] + rest):\n    pass\n"),
+        ("with f(x) as (first, second), g(y) as z:\n    pass\n", "with f(x) as (first, second), g(\n    y\n) as z:\n    pass\n"),
         ("g = def (int(first), second) => first + second\n", "g = def (int(first), second) => first + second\n"),
         ("ys = map((def ([x, y]) => x + y), xs_and_more)\n", "ys = map(\n    (def ([x, y]) => x + y),\n    xs_and_more,\n)\n"),
         ("y = (first_argument, second_arg) => first_argument\n", "y = (first_argument, second_arg) => first_argument\n"),

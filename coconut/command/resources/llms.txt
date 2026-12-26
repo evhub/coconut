@@ -370,7 +370,7 @@ pairs = [Point(1, 2), Point(3, 4)]
 xs = [x for Point(x, y) in pairs if y > 2]   # match comprehensions (raise MatchError on non-matches)
 big = [p for p in pairs if p matches Point(_, 4)]  # matches: True/False test (binds nothing, like `in`)
 assert pairs[0] not matches Point(3, _) and big == [Point(3, 4)] == pairs |> filter$(. matches Point(_, 4)) |> list
-for Point(x, y) in pairs:                    # match for loops
+for Point(x, y) in pairs:                    # match for loops (patterns work after the `as` of a `with` too)
     assert x < y
 
 def first_twin(_ + [p, (.-2) -> p] + _) = (p, p + 2)  # search pattern with a view pattern:
@@ -609,7 +609,7 @@ recursive async def sum_messages(inbox, total=0):     # becomes a loop, as non-a
     return total if message is None else await sum_messages(inbox, total + message)
 ```
 
-`async def` needs a specific `--target` (any at all, e.g. `--target sys`). `async_map(async_func, xs)` awaits `async_func` on every item concurrently and returns a list of the results (it uses `anyio`, which must be installed; if any calls raise, it cancels the others and raises an `ExceptionGroup`, so use `except*`). `await` isn't a function, so it can be piped into (`x |> await`), but not composed (use `and_then`) or passed to `map` (use a comprehension or `async_map`), and it can't be used in ordinary lambdas, lazy lists, `::` chains, or `matches` patterns. `async A -> B` is the type of a function whose result can be awaited; `asyncio.run` and `create_task` need a coroutine, so for those, write `A -> Coroutine[Any, Any, B]`. To make sure that a generator is closed if you don't use all of it, loop with `async with for x in aclosing(gen())` (`aclosing(fmap(f, gen()))` closes `gen()` too). `async` combines with the other kinds of function definition (`async match def`, `async case def`, `async yield def`, `async copyclosure def`, `async recursive def`), and pattern matching works in `async for` loops and comprehensions too.
+`async def` needs a specific `--target` (any at all, e.g. `--target sys`). `async_map(async_func, xs)` awaits `async_func` on every item concurrently and returns a list of the results (it uses `anyio`, which must be installed; if any calls raise, it cancels the others and raises an `ExceptionGroup`, so use `except*`). `await` isn't a function, so it can be piped into (`x |> await`), but not composed (use `and_then`) or passed to `map` (use a comprehension or `async_map`), and it can't be used in ordinary lambdas, lazy lists, `::` chains, or `matches` patterns. `async A -> B` is the type of a function whose result can be awaited; `asyncio.run` and `create_task` need a coroutine, so for those, write `A -> Coroutine[Any, Any, B]`. To make sure that a generator is closed if you don't use all of it, loop with `async with for x in aclosing(gen())` (`aclosing(fmap(f, gen()))` closes `gen()` too). `async` combines with the other kinds of function definition (`async match def`, `async case def`, `async yield def`, `async copyclosure def`, `async recursive def`), and pattern matching works in `async for` loops, `async with` statements, and comprehensions too.
 
 ## Common pitfalls
 

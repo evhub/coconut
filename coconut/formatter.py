@@ -219,6 +219,8 @@ lower_than_pipe_words = frozenset((
 ))
 # words that start pattern matching, which shows the line it's on in its errors (soft keywords included, unless they can only be names)
 pattern_matching_words = frozenset(("match", "case", "cases", "addpattern"))
+# what ends the target of an item of a with statement
+with_target_ends = frozenset((",", ")", ":"))
 # operators and keywords that a soft keyword right before them has to be a name for (rather than them starting a pattern or value)
 after_name_words = frozenset((
     "=", "and", "or", "in", "else", "for", "/", "//", "%", "|", "&", "^", "<<", ">>", "??", "::", "$",
@@ -2022,6 +2024,7 @@ class LineWrapper(object):
     @classmethod
     def can_wrap(cls, tokens):
         """Whether a statement can be wrapped."""
+        in_with = False
         depth = 0
         for k, tok in enumerate(tokens):
             if tok.kind == OPEN:
@@ -2041,6 +2044,9 @@ class LineWrapper(object):
                     return False
                 if tok.text == "for" and LineWrapper.is_pattern_target(tokens, k + 1):
                     return False
+                in_with = in_with or tok.text == "with"
+                if in_with and tok.text == "as" and LineWrapper.is_pattern_target(tokens, k + 1, with_target_ends):
+                    return False
                 # (other than at the end of a line, which split_line_end keeps where it is, or as a name)
                 if (
                     tok.text == "where" and depth == 0 and k + 1 < len(tokens) and tokens[k + 1].kind == COLON
@@ -2050,13 +2056,13 @@ class LineWrapper(object):
         return True
 
     @staticmethod
-    def is_pattern_target(tokens, start):
+    def is_pattern_target(tokens, start, ends=("in",)):
         """Whether the target of a for that starts at tokens[start] is a pattern (as in for Point(x, y) in points),
-        rather than names (possibly unpacked from tuples or lists)."""
+        rather than names (possibly unpacked from tuples or lists). For what comes after as in a with, ends is with_target_ends."""
         depth = 0
         prev = None
         for k, tok in enumerate(tokens[start:], start):
-            if depth == 0 and tok.text == "in":
+            if depth == 0 and tok.text in ends:
                 return False
             if tok.kind == OPEN:
                 if tok.text not in ("(", "[") or prev is not None and prev.kind in (NAME, CLOSE, DOT):
@@ -2843,7 +2849,7 @@ def is_match_expr_header(tokens, lines, k):
             return False
         # (not 'match def f(...):' and the like, whose blocks are normal blocks)
         if first < last and tokens[first + 1].kind in (KEYWORD, NAME) and tokens[first + 1].text in (
-            "def", "addpattern", "yield", "copyclosure", "recursive", "data", "class", "async",
+            "def", "addpattern", "yield", "copyclosure", "recursive", "data", "class", "async", "with",
         ):
             return False
         # (the last thing in the block it's in, which has to be that of an assignment function or of a case with a result)
@@ -3047,6 +3053,11 @@ def statement_value_range(tokens):
         )
     )
     first = tokens[0]
+    # context managers
+    if first.text in ("with", "async", "match") and tokens[-1].kind == COLON:
+        start = next((i for i, tok in enumerate(tokens) if tok.text not in ("async", "match")), 0) + 1
+        if tokens[start - 1].text == "with" and LineWrapper.top_level_indices(tokens, lambda tok: tok.kind == COLON) == [len(tokens) - 1]:
+            return start, len(tokens) - 1
     if first.kind == KEYWORD:
         # what's imported
         if first.text == "from":
@@ -3054,11 +3065,6 @@ def statement_value_range(tokens):
             if imports and imports[0] + 1 < len(tokens) and tokens[imports[0] + 1].text not in ("(", "*"):
                 return imports[0] + 1, len(tokens)
             return None
-        # context managers
-        if first.text in ("with", "async") and tokens[-1].kind == COLON:
-            start = 1 if first.text == "with" else 2
-            if tokens[start - 1].text == "with" and LineWrapper.top_level_indices(tokens, lambda tok: tok.kind == COLON) == [len(tokens) - 1]:
-                return start, len(tokens) - 1
         if first.text == "raise" and not top_froms and not top_commas:
             return 1, len(tokens)
         # the message of an assert

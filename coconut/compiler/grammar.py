@@ -1177,6 +1177,15 @@ def match_before(many_match, match, star, comma, start, end):
     )
 
 
+def make_with_item_list(with_item, lparen, comma, rparen, colon):
+    """Make the grammar for the items of a with statement, given that for one of them."""
+    return Group(
+        # like Python 3.9+, parse 'with (a, b):' as two context managers rather than a tuple
+        lparen.suppress() + tokenlist(with_item, comma) + rparen.suppress() + FollowedBy(colon)
+        | maybeparens(lparen, tokenlist(with_item, comma), rparen)
+    )
+
+
 def make_matches_pattern(base_match_no_view, view_pattern, isinstance_item, bar):
     """Make the grammar for the pattern of a matches test, other than any infix checks after it."""
     base_match = Group(view_pattern("view") | base_match_no_view)
@@ -3456,14 +3465,28 @@ class Grammar(object):
             )
         )
 
-        with_item = Group(test + Optional(keyword("as").suppress() + base_assign_item))
-        with_item_list = Group(
-            # like Python 3.9+, parse 'with (a, b):' as two context managers rather than a tuple
-            lparen.suppress() + tokenlist(with_item, comma) + rparen.suppress() + FollowedBy(colon)
-            | maybeparens(lparen, tokenlist(with_item, comma), rparen)
+        # (a pattern only gets used if it isn't a valid assignment target, unless there's a match before the with)
+        with_pattern = Group(stores_loc_item + whole_pattern(match) + stores_loc_item)
+        with_item = Group(stores_loc_item + test + Optional(
+            keyword("as").suppress() + (
+                base_assign_item + FollowedBy(regex_item(r"[,)]|:(?!:)"))
+                | with_pattern
+            )
+        ))
+        with_stmt_tokens = keyword("with").suppress() + make_with_item_list(with_item, lparen, comma, rparen, colon) + suite
+        match_with_stmt_tokens = (
+            keyword("with").suppress()
+            + make_with_item_list(Group(stores_loc_item + test + Optional(keyword("as").suppress() + with_pattern)), lparen, comma, rparen, colon)
+            + suite
         )
-        with_stmt_ref = keyword("with").suppress() + with_item_list + suite
+        with_stmt_ref = with_stmt_tokens | keyword("match").suppress() + match_with_stmt_tokens
         with_stmt = Forward()
+        # handles async with, async match with, and match async with
+        async_with_stmt = Forward()
+        async_with_stmt_ref = (
+            keyword("async").suppress() + (with_stmt_tokens | keyword("match").suppress() + match_with_stmt_tokens)
+            | keyword("match").suppress() + keyword("async").suppress() + match_with_stmt_tokens
+        )
 
         funcname_typeparams = Forward()
         funcname_typeparams_tokens = dotted_outer_setname + Optional(type_params)
@@ -3995,7 +4018,8 @@ class Grammar(object):
             )
         )
         async_stmt_ref = addspace(
-            keyword("async") + (with_stmt | any_for_stmt)  # handles async [match] for
+            async_with_stmt
+            | keyword("async") + any_for_stmt  # handles async [match] for
             | keyword("match").suppress() + keyword("async") + base_match_for_stmt  # handles match async for
             | async_with_for_stmt
         )

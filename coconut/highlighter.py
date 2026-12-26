@@ -75,7 +75,7 @@ soft_keywords = word_start + r"(?::?(?:" + r"|".join((
     # (an infix check with nothing before it, as in x matches `f` or case `f` y:, but not matches `f` x or case `f` x)
     r"matches(?=" + space + r"`)(?<=[^\s(\[{,:][^\S\n]matches)",
     r"case(?=" + space + r"`[^`\n]*`[^\n]*(?::|\s=\s))",
-    r"match(?=" + space + r"(?:async" + space + r")?for\b)(?<=[^\s(\[{,:]\smatch)",
+    r"match(?=" + space + r"(?:async" + space + r")?(?:for|with)\b)(?<=[^\s(\[{,:]\smatch)",
     r"(?:addpattern|copyclosure|recursive)(?=" + space + r"(?:addpattern|async|case|class|copyclosure|data|def|match|recursive|yield)\b)",
     r"type(?=" + space + r"(?:" + word_ahead + r"|[\"'])|\s*" + parens + r"\s*(?:->|\u2192)|\s*\((?:[^()]|\([^()]*\))*;|(?<=:type)" + space + r"\()",
     r"final(?=" + space + word_ahead + r")",
@@ -160,9 +160,9 @@ def make_tokens():
             bygroups(Text, String.Affix, String.Doc),
         ),
         (word_start + r"(:?(?:data|union))(" + space + r")(?=" + word_ahead + r")", bygroups(Keyword, Text), py_str("classname")),
-        # (case(...) =, match for ... in ..., and where: are only keywords at the start of a line, since they'd be names anywhere else,
+        # (case(...) =, match for ... in ..., match with ..., and where: are only keywords at the start of a line, since they'd be names anywhere else,
         #  and case(x) on its own is a call)
-        (r"^([^\S\n]*)(:?(?:case(?=\()(?!\((?:[^()\n]|\([^()\n]*\))*\)[^\S\n]*(?:#|$))|match(?=" + space + r"(?:async" + space + r")?for\b)|where(?=\s*:\s*(?:#|$))))", bygroups(Text, Keyword)),
+        (r"^([^\S\n]*)(:?(?:case(?=\()(?!\((?:[^()\n]|\([^()\n]*\))*\)[^\S\n]*(?:#|$))|match(?=" + space + r"(?:async" + space + r")?(?:for|with)\b)|where(?=\s*:\s*(?:#|$))))", bygroups(Text, Keyword)),
         # def x `op` y
         (
             r"(def)(" + space + r")(" + parens + r"|\\?" + identifier + r")?(\s*)(`)(\s*)((?:" + identifier + r"\s*\.\s*)*\\?)(" + identifier + r")(\s*)(`)",
