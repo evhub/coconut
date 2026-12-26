@@ -3842,6 +3842,7 @@ found undefined name 'न\u094dx' (use explicit '\\न\u094dx' syntax to bypass)
     for reads_builtin in ("x = builtins.len", "x = builtins.len == 1", "x = getattr(builtins, 'foldr', 1)"):
         assert_raises(=> parse("import builtins\n" + reads_builtin + "\nprint(foldr)\n"), CoconutStyleError, err_has="undefined name 'foldr'")
     assert parse("from enum import IntEnum, global_enum\n@global_enum\nclass Month(IntEnum):\n    JANUARY = 1\nprint(JANUARY)\n")
+    assert parse("import enum\n@enum.global_enum\nclass Month(enum.IntEnum):\n    JANUARY = 1\nprint(JANUARY)\n")
     # assignment expressions in f-strings assign to variables of the scope that the f-string is in (but the variables of
     #  comprehensions in f-strings are only theirs), including when they compile to a call of .format
     for f_str_target, f_str_start in (("3.8", 'f"'), ("3.8", r'f"{"\n"}'), ("3.12", 'f"')):

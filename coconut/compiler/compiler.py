@@ -21711,6 +21711,7 @@ else:
             #  (as in 'globals().update(...)', 'builtins.name = ...', or 'setattr(builtins, "name", ...)')
             if not escaped and (
                 name == "global_enum"
+                or name == "enum" and original.startswith(".global_enum", loc + len(name))
                 or name in ("builtins", "__builtin__", "__builtins__") and (
                     self.attr_assign_regex.match(original, loc + len(name))
                     or original[:loc].rstrip().endswith("setattr(")
