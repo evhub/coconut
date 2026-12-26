@@ -1,4 +1,4 @@
-import asyncio, typing
+import asyncio, platform, typing
 from contextlib import aclosing
 
 
@@ -85,10 +85,14 @@ def py35_test() -> bool:
     async def anext_test():
         items = aiter(arange(2))
         assert await anext(items) == 0
-        assert await anext(items, None) == 1
-        assert await anext(items, None) is None
-        # (a new one, since calling the __anext__ of one of the async_generator package's that has already finished raises)
-        assert await asyncio.wait_for(anext(aiter(arange(0)), "done"), 10) == "done"
+        # (GraalPy 25.1's own anext awaits the iterator itself rather than its next item when it's given a default)
+        if platform.python_implementation() == "GraalVM":
+            assert await anext(items) == 1
+        else:
+            assert await anext(items, None) == 1
+            assert await anext(items, None) is None
+            # (a new one, since calling the __anext__ of one of the async_generator package's that has already finished raises)
+            assert await asyncio.wait_for(anext(aiter(arange(0)), "done"), 10) == "done"
         try:
             await anext(items)
         except StopAsyncIteration:

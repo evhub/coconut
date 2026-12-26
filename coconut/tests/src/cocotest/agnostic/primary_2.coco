@@ -4617,16 +4617,19 @@ cd' == b"abcd"
     def await_now(awaitable):
         """Get what awaiting something that's available right away gives."""
         try:
-            # (what GraalPy's own anext gives doesn't have an __await__ method, only what it would give)
-            next(awaitable.__await__() if hasattr(awaitable, "__await__") else awaitable)
+            next(awaitable.__await__())
         except StopIteration as stop:
             return stop.args[0]
         assert False, awaitable
     count_to_2 = CountTo(2)
     assert aiter(count_to_2) is count_to_2
     assert await_now(anext(count_to_2)) == 1
-    assert await_now(anext(count_to_2, None)) == 2
-    assert await_now(anext(count_to_2, [3, 4])) == [3, 4]
+    # (GraalPy 25.1's own anext awaits the iterator itself rather than its next item when it's given a default)
+    if platform.python_implementation() == "GraalVM":
+        assert await_now(anext(count_to_2)) == 2
+    else:
+        assert await_now(anext(count_to_2, None)) == 2
+        assert await_now(anext(count_to_2, [3, 4])) == [3, 4]
     # (Python's own anext raises a SystemError for a tuple in 3.10 to 3.12 and early versions of 3.13)
     if not (3, 10) <= sys.version_info < (3, 14):
         assert await_now(anext(count_to_2, (3, 4))) == (3, 4)
