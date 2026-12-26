@@ -4325,6 +4325,29 @@ def test_fast_checker():
         assert found == expected and found
 
 
+@pytest.mark.skipif(not HAS_PYFLAKES, reason="requires pyflakes")
+@pytest.mark.parametrize("target", ["universal", "sys"])
+def test_lint_imports_from_typing(target):
+    code = textwrap.dedent('''\
+        from typing import TYPE_CHECKING, cast, overload
+        if TYPE_CHECKING:
+            from os import PathLike
+            from sys import argv
+        else:
+            argv = map
+        @overload
+        def f(x: int) -> int: ...
+        @overload
+        def f(x: str) -> str: ...
+        def f(x) = argv(x)
+        y = cast("PathLike", f(1))
+        def g(): pass
+        def g(): pass
+    ''')
+    messages = [diag["message"] for diag in compile_coconut(code, {"target": target})["diagnostics"] if diag.get("source") == "pyflakes"]
+    assert messages == ["redefinition of unused 'g' from line 13"]
+
+
 def test_line_diff():
     old = ["a", "b", "c", "d"]
     new = ["a", "b", "X", "c", "d"]

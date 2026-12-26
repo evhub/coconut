@@ -40,7 +40,7 @@ from contextlib import contextmanager
 from functools import update_wrapper
 from itertools import chain, groupby
 from collections import OrderedDict, defaultdict
-from bisect import bisect_left
+from bisect import bisect_left, bisect_right
 from threading import Lock
 from types import ModuleType
 from copy import copy
@@ -1166,6 +1166,7 @@ class Compiler(Grammar, CompilerSettings):
         # the text of the comments in the replacement fields of f-strings that that's in
         self.f_str_expr_comments = []
         self.err_lines_cache = None
+        self.last_err_results = {}
         self.indchar = None
         self.comments = defaultdict(dictset)
         # the lines of each statement that spans several, by the number of its first one: [(line number, preprocessed line), ...]
@@ -2109,6 +2110,40 @@ class Compiler(Grammar, CompilerSettings):
                 return snip[:partial_ref.start(2)] + ordinal
         return snip
 
+    def reformatted_loc_getter(self, snip, **kwargs):
+        """Get a function that gets the length of what the part of snip before a given location is reformatted to.
+
+        For a statement that spans many lines, each call only reformats what comes after the closest line before the location
+        that an earlier call got to, since otherwise a statement with a warning on every line would take time proportional to
+        the square of its length."""
+        leading_indent, stmt = split_leading_indent(snip)
+        # where the first statement (all of whose lines but the first get the same indentation) ends
+        stmt_end = len(leading_indent) + min([ind for ind in map(stmt.find, indchars) if ind != -1] or [len(stmt)])
+        # the locations of the line breaks inside of it that have been gotten to, and the lengths of what's before them
+        break_locs, break_lens = [0], [0]
+
+        def get_new_loc(loc):
+            before = snip[:loc]
+            break_loc = before.rfind(non_syntactic_newline)
+            if break_loc <= len(leading_indent) or loc > stmt_end:
+                return len(self.reformat(self.with_ordinal_ref_index(before), **kwargs))
+            i = bisect_right(break_locs, break_loc) - 1
+            if break_locs[i] != break_loc:
+                lines = before[break_locs[i]:break_loc]
+                break_lens.insert(i + 1, break_lens[i] + len(self.reformat(leading_indent + lines if i else lines, **kwargs)))
+                i += 1
+                break_locs.insert(i, break_loc)
+            return break_lens[i] + len(self.reformat(leading_indent + self.with_ordinal_ref_index(before[break_loc:]), **kwargs))
+        return get_new_loc
+
+    def get_last_err_result(self, name, key, get_result):
+        """Get get_result(), or the last result for the given name if it was for the same key (which many errors in one long
+        statement have, and which doesn't take time to compare then, since the strings in it are the same objects)."""
+        last = self.last_err_results.get(name)
+        if last is None or last[0] != key:
+            last = self.last_err_results[name] = (key, get_result())
+        return last[1]
+
     def reformat_locs(self, snip, loc, endpt=None, endpt_after_text=False, **kwargs):
         """Reformats a snippet and adjusts the locations in it.
 
@@ -2124,8 +2159,11 @@ class Compiler(Grammar, CompilerSettings):
             if endpt is not None and snip[endpt:endpt + 1] == "`" and re.search(r"`" + custom_op_var + r"(?:_U[0-9a-f]+)+\Z", snip[:endpt]):
                 endpt += 1
 
-        new_snip = self.reformat(snip, **kwargs)
-        new_loc = len(self.reformat(self.with_ordinal_ref_index(snip[:loc]), **kwargs))
+        new_snip, get_new_loc = self.get_last_err_result("reformat_locs", (snip, kwargs), lambda: (
+            self.reformat(snip, **kwargs),
+            self.reformatted_loc_getter(snip, **kwargs),
+        ))
+        new_loc = get_new_loc(loc)
         if loc < len(snip) and snip[loc] not in default_whitespace_chars + "".join(indchars):
             # (reformatting can drop the whitespace at the end of snip[:loc], such as the indentation before loc, so skip it)
             while new_loc < len(new_snip) and new_snip[new_loc].isspace():
@@ -2135,7 +2173,7 @@ class Compiler(Grammar, CompilerSettings):
         if endpt is None:
             return new_snip, new_loc
 
-        new_endpt = len(self.reformat(self.with_ordinal_ref_index(snip[:endpt]), **kwargs))
+        new_endpt = get_new_loc(endpt)
         if not endpt_after_text:
             new_endpt = move_endpt_to_non_whitespace(new_snip, new_endpt)
         new_endpt = clip(new_endpt, min=new_loc)
@@ -2239,7 +2277,9 @@ class Compiler(Grammar, CompilerSettings):
             #  directly in the line (including after any brackets that loc is in, which is where comments in them are)
             line_end = original.find("\n", loc)
             comment_markers = self.comment_marker_regex.findall(original[original.rfind("\n", 0, loc) + 1:len(original) if line_end == -1 else line_end])
-        return " ".join([self.reformat(" ".join(comment_markers), ignore_errors=True)] + ["#" + comment for comment in self.f_str_expr_comments])
+        comment_markers = " ".join(comment_markers)
+        comment = self.get_last_err_result("comment", comment_markers, lambda: self.reformat(comment_markers, ignore_errors=True))
+        return " ".join([comment] + ["#" + comment for comment in self.f_str_expr_comments])
 
     def has_noqa_comment(self, original, loc):
         """Check if the given location has a NOQA comment."""
@@ -3009,7 +3049,7 @@ class Compiler(Grammar, CompilerSettings):
             message = self.as_written(message)
         if extra is not None:
             kwargs["extra"] = self.as_written(extra)
-        snippet_line_inds = self.get_snippet_line_inds(snippet, ln)
+        snippet_line_inds = self.get_last_err_result("snippet_line_inds", (snippet, ln), lambda: self.get_snippet_line_inds(snippet, ln))
         location = self.get_err_location(snippet, loc_in_snip, endpt_in_snip, snippet_line_inds)
         if location is not None:
             snippet, loc_in_snip, endpt_in_snip = self.put_comments_back(snippet, loc_in_snip, endpt_in_snip, snippet_line_inds, location)
@@ -3085,22 +3125,33 @@ class Compiler(Grammar, CompilerSettings):
         """Get the original source lines (and the locations in them) in place of the given snippet if they only differ in their
         comments, since in brackets that span lines, those are all at the end of the last line of the snippet instead of on
         the lines that they're about (and those on lines of their own aren't in it)."""
-        num_newlines = snippet.rstrip().count("\n")
-        if not num_newlines or "#" not in snippet:
+        source_lines = self.get_last_err_result("source_lines", (snippet, snippet_line_inds), lambda: self.get_source_lines_of(snippet, snippet_line_inds))
+        if source_lines is None:
             return snippet, loc_in_snip, endpt_in_snip
-        line_inds = snippet_line_inds[:num_newlines + 1]
-        source_lines = tuple(self.original_lines[line_inds[0]:line_inds[-1] + 1])
-        same_lines = "".join(self.original_lines[line_ind] for line_ind in line_inds if line_ind < len(self.original_lines))
-        if sorted("".join(same_lines.split())) != sorted("".join(snippet.split())):
-            return snippet, loc_in_snip, endpt_in_snip
+        source, line_starts = source_lines
 
-        def get_source_before(line, col):
-            line -= line_inds[0]
-            # (tabs would put what points at the error in the wrong place)
-            return "\n".join(source_lines[:line] + (source_lines[line][:col],)).expandtabs(tabideal)
+        def get_loc_in_source(line, col):
+            return line_starts[line - snippet_line_inds[0]] + len(self.original_lines[line][:col].expandtabs(tabideal))
 
         line, col, end_line, end_col = location
-        return "\n".join(source_lines).expandtabs(tabideal), len(get_source_before(line, col)), len(get_source_before(end_line, end_col))
+        return source, get_loc_in_source(line, col), get_loc_in_source(end_line, end_col)
+
+    def get_source_lines_of(self, snippet, snippet_line_inds):
+        """Get the original source lines that put_comments_back should put in place of the given snippet, joined, and where each of
+        them starts, or None if they differ in more than their comments."""
+        num_newlines = snippet.rstrip().count("\n")
+        if not num_newlines or "#" not in snippet:
+            return None
+        line_inds = snippet_line_inds[:num_newlines + 1]
+        same_lines = "".join(self.original_lines[line_ind] for line_ind in line_inds if line_ind < len(self.original_lines))
+        if sorted("".join(same_lines.split())) != sorted("".join(snippet.split())):
+            return None
+        # (tabs would put what points at the error in the wrong place)
+        source_lines = [line.expandtabs(tabideal) for line in self.original_lines[line_inds[0]:line_inds[-1] + 1]]
+        line_starts = [0]
+        for line in source_lines:
+            line_starts.append(line_starts[-1] + len(line) + 1)
+        return "\n".join(source_lines), line_starts
 
     def get_err_location(self, snippet, loc_in_snip, endpt_in_snip, snippet_line_inds):
         """Get the 0-based (line, col, end_line, end_col) of an error in the original source.
@@ -4746,11 +4797,8 @@ class Compiler(Grammar, CompilerSettings):
                     elif hold["stop"] is not None:
                         if c == hold["start"][0]:
                             hold["stop"] += c
-                        elif len(hold["stop"]) > len(hold["start"]):
-                            raise self.make_err(CoconutSyntaxError, "invalid number of closing " + repr(hold["start"][0]) + "s", inputstring, i, reformat=False)
-                        elif hold["stop"] == hold["start"]:
-                            done = True
-                            rerun = True
+                            # (any more quotes after these start another string, as in """a""""""b""")
+                            done = hold["stop"] == hold["start"]
                         else:
                             self.str_hold_contents(hold, append=hold["stop"])
                             hold["stop"] = None
@@ -5079,19 +5127,20 @@ class Compiler(Grammar, CompilerSettings):
             base_line = rem_comment(raw_line)
             stripped_line = base_line.lstrip()
 
-            in_import_parens = import_finder.in_parens_of is not None and stripped_line != base_line
+            # (an 'operator' in the middle of a statement, as in '(operator +' with the rest on the next line, is just a name)
+            in_stmt = import_finder.in_stmt or import_finder.in_parens_of is not None and stripped_line != base_line
             # (each 'operator <op>' that a from import imports, which is never valid Python)
             imported_ops = import_finder.find(base_line)
 
             # 'operator <op>' on a line of its own
             op = None
-            if not in_import_parens and "operator" in stripped_line:
+            if not in_stmt and "operator" in stripped_line:
                 op = self.cached_try_parse("operator_proc", self.operator_stmt, stripped_line)
             #  (whitespace, just the word operator, or a backslash continuation means it's not
             #  an operator declaration (e.g. it's something like "operator = 1" instead)
             if op is not None:
                 op = op.strip()
-                if not op or op.endswith("\\") or self.whitespace_regex.search(op):
+                if not op or op.endswith("\\") or self.whitespace_regex.search(op) or import_finder.comes_after_name(op, stripped_line == base_line):
                     op = None
 
             if op is not None:
@@ -13864,10 +13913,28 @@ else:
             import_code=import_code,
         )
 
-    def stmt_at_top_level(self, original, loc):
-        """Determine whether the statement starting at loc is unindented."""
+    def allows_native_lazy_import(self, original, loc):
+        """Determine whether Python 3.15 allows the lazy import at loc: only outside of functions, classes, and try statements."""
         line_start = original.rfind("\n", 0, loc) + 1
-        return not original[line_start:loc].replace(closeindent, "")
+        header = line_start, original[line_start:loc]
+        # (as in 'x = 1; lazy import a', which isn't in the header of a block)
+        before_stmt = strip_line(header[1]).rstrip()
+        if not before_stmt or before_stmt.endswith(";") and ":" not in before_stmt:
+            header = enclosing_header(original, line_start)
+        while header is not None:
+            header_start, header_line = header
+            header_match = self.native_lazy_header_regex.match(strip_line(header_line))
+            if header_match and header_match.group(1) == "else":
+                # (which could be the else of a try)
+                indent_width = indentation_of(header_line)
+                for _, line in previous_lines(original, header_start):
+                    if indentation_of(line) <= indent_width:
+                        header_match = self.native_lazy_header_regex.match(strip_line(line))
+                        break
+            if not header_match:
+                return False
+            header = enclosing_header(original, header_start)
+        return True
 
     def import_handle(self, original, loc, tokens):
         """Universalizes imports."""
@@ -13883,9 +13950,8 @@ else:
         if not lazy:
             lazy = None
         # native lazy imports are only allowed at the top level (not inside
-        #  functions, classes, or try/except blocks), so we only use them for
-        #  unindented statements and otherwise emulate them
-        elif self.target_info >= (3, 15) and self.stmt_at_top_level(original, loc):
+        #  functions, classes, or try/except blocks), so elsewhere we emulate them
+        elif self.target_info >= (3, 15) and self.allows_native_lazy_import(original, loc):
             lazy = "native"
         else:
             lazy = "emulated"
@@ -21698,6 +21764,7 @@ else:
             #  (as in 'globals().update(...)', 'builtins.name = ...', or 'setattr(builtins, "name", ...)')
             if not escaped and (
                 name == "global_enum"
+                or name == "enum" and original.startswith(".global_enum", loc + len(name))
                 or name in ("builtins", "__builtin__", "__builtins__") and (
                     self.attr_assign_regex.match(original, loc + len(name))
                     or original[:loc].rstrip().endswith("setattr(")
@@ -22409,20 +22476,19 @@ else:
             return True
         line_start = original.rfind("\n", 0, loc) + 1
         # TYPE_CHECKING = False (or typing.TYPE_CHECKING)
-        if not original[line_start:loc].strip(" \t" + openindent + closeindent) and self.type_checking_false_regex.match(original, loc):
+        if self.type_checking_false_regex.match(original, loc) and self.before_assign_regex.match(original[line_start:loc]):
             return True
         # from typing import TYPE_CHECKING (or as TYPE_CHECKING), including in parenthesized multi-line imports
-        before = original[:loc].rstrip()
-        if before.endswith(" as") or before.endswith("\tas"):
-            if not before[:-2].rstrip().endswith("TYPE_CHECKING"):
-                return False
+        import_words = original[line_start:loc].split()
+        if import_words[-1:] == ["as"] and not import_words[-2:-1][0].endswith("TYPE_CHECKING"):
+            return False
         module = self.type_checking_import_module(original, loc)
         return module is not None and (not is_class_attr or module in ("typing", "typing_extensions"))
 
     def type_checking_import_module(self, original, loc):
         """Get the module that the TYPE_CHECKING at loc is being imported from, or None."""
-        import_match = self.from_import_prefix_regex.search(original, max(0, loc - 4096), loc)
-        return import_match and import_match.group(1)
+        import_match = self.from_import_prefix_regex.search(original[original.rfind("\n", 0, loc) + 1:loc])
+        return import_match and "".join(import_match.group(1).split())
 
     @contextmanager
     def typedef_manage(self, original, loc, item):

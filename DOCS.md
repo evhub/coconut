@@ -3355,7 +3355,7 @@ When a lazy import is encountered, Coconut creates a proxy object instead of imm
 - **Import errors** are also deferred: if the module doesn't exist, the `ImportError` will be raised at the point of first use, not at the import statement.
 - **Type checkers** always see a normal import.
 
-When targeting Python 3.15+, Coconut compiles unindented (top-level) lazy imports to native Python lazy imports. Since Python only allows lazy imports at the top level of a module (not inside functions, classes, or `try`/`except` blocks), Coconut still supports lazy imports in those places by compiling indented lazy imports to the same proxy objects used on older targets.
+When targeting Python 3.15+, Coconut compiles top-level lazy imports to native Python lazy imports. Since Python only allows lazy imports at the top level of a module (not inside functions, classes, or `try` statements), Coconut supports lazy imports in those places by compiling them to the same proxy objects used on older targets.
 
 ##### Example
 

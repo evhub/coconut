@@ -209,6 +209,11 @@ def py38_test() -> bool:
     match v := 3,:
         case (c,):
             assert c == 3 == v
+    match [5, 6]:
+        case [a, b] if t := a + b:  # (without parentheses, as in Python)
+            assert (a, b, t) == (5, 6, 11)
+        case _:
+            assert False
     total = match u := 4, 5:
         case (d, e) = d + e
     assert total == 9 and u == 4

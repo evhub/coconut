@@ -133,6 +133,7 @@ from coconut.compiler.util import (
     CompAhead,
     InStatementAhead,
     NamedTupleAhead,
+    PythonNameAhead,
     stores_loc_item,
     invalid_syntax,
     skip_to_in_line,
@@ -1393,7 +1394,8 @@ class Grammar(object):
 
         except_star_kwd = fixto(keyword("except") + star, "except*")
         kwds["except"] = ~except_star_kwd + keyword("except")
-        kwds["lambda"] = keyword("lambda") | fixto(keyword("\u03bb"), "lambda")
+        # (the slice in 'xs[\u03bb:]' is valid Python, unlike anywhere else that \u03bb is right before a colon)
+        kwds["lambda"] = keyword("lambda") | ~PythonNameAhead(":?\u03bb[ \t\f]*:") + fixto(keyword("\u03bb"), "lambda")
         kwds["operator"] = base_keyword("operator", explicit_prefix=colon, require_whitespace=True)
 
         ellipsis = Forward()
@@ -2678,7 +2680,9 @@ class Grammar(object):
         matches_test_ref = (
             expr
             # (checked first since this is tried after every comparison operand, and the keywords are rarely there)
-            + FollowedBy(regex_item(r":|(?:not|matches)\b"))
+            # (in 'match matches:', it's match that's the keyword)
+            + FollowedBy(regex_item(r"(?!(?<=\bmatch )matches[ \t\f]*(?:[:,.]|(?:and|or|if|is)\b))(?::|(?:not|matches)\b)"))
+            + ~PythonNameAhead(r":matches\b", after_colon=True)
             + addspace(Optional(keyword("not")) + keyword("matches"))
             # (where the pattern starts and ends is used to tell what's inside of it; see is_bound_by_matches_pattern_around)
             - stores_loc_item
@@ -4645,7 +4649,8 @@ class Grammar(object):
         )
 
         rest_of_lambda = Forward()
-        lambdas = keyword("lambda") - rest_of_lambda - colon
+        # (this only parses compiled code, where \u03bb can only be a name)
+        lambdas = base_keyword("lambda") - rest_of_lambda - colon
         rest_of_lambda <<= ZeroOrMore(
             # handle anything that could capture colon
             parens
@@ -4655,7 +4660,7 @@ class Grammar(object):
             | ~colon + any_char
         )
         # (a character where none of the alternatives of rest_of_tfpdef that could capture comma, rparen, or equals can match)
-        simple_tfpdef_char = r"(?:(?!\blambda\b)[^,)=(\[{:\u03bb!<>])"
+        simple_tfpdef_char = r"(?:(?!\blambda\b)[^,)=(\[{:!<>])"
         rest_of_tfpdef = regex_item(
             # (almost all types and defaults only have those and brackets in them, followed by a comma, rparen, or equals that
             #  ends them, which is much faster to find with just a regex)
@@ -4809,9 +4814,18 @@ class Grammar(object):
         namedexpr_op_regex = lazy_compile_regex(r"[ \t]*:=")
         # (the headers of blocks with their own scope)
         scope_header_regex = lazy_compile_regex(r"(?:(?:async|match|addpattern|case|copyclosure|recursive|yield)[ \t]+)*(?:def|class|data)\b")
-        type_checking_false_regex = lazy_compile_regex(r"TYPE_CHECKING[ \t]*=[ \t]*(?:False|(?:typing|typing_extensions)[ \t]*\.[ \t]*TYPE_CHECKING)[ \t]*(?:$|[\n;#])", re.M)
+        # (the headers of blocks that Python allows native lazy imports in at the top level)
+        native_lazy_header_regex = lazy_compile_regex(r"(if|elif|else|for|while|with|match|case)\b(?![ \t]+(?:def|class|data|for|with)\b)")
+        # (by the time that these are used, a backslash continuation is just a non_syntactic_newline)
+        type_checking_false_regex = lazy_compile_regex(
+            r"TYPE_CHECKING\s*(?::[^\n;#=]*)?=\s*(?:\w+\s*=\s*)*(?:False|(?:typing|typing_extensions)\s*\.\s*TYPE_CHECKING)[ \t]*(?:$|[\n;#])",
+        )
+        # (matches what can come before that in the same line)
+        before_assign_regex = lazy_compile_regex(r"(?:.*[;:])?[\s" + openindent + closeindent + r"]*(?:\w+\s*=\s*)*$", options=re.S)
         # (matches up to the name being imported, from the start of a from import statement)
-        from_import_prefix_regex = lazy_compile_regex(r"(?:^|[\n;:])[ \t" + openindent + closeindent + r"]*(?:lazy[ \t]+)?from[ \t]+([\w. \t]+?)[ \t]+import[ \t]*(?:\([^()]*|[^\n;()]*)$", options=re.U)
+        from_import_prefix_regex = lazy_compile_regex(
+            r"(?:^|[\n;:])[\s" + openindent + closeindent + r"]*(?:lazy\s+)?from\s*((?:\.|(?<=\s)\w)[\w.\s]*?)(?<=[\s.])import\b\s*(?:\([^()]*|[^\n;()]*)$",
+        )
 
         # (as in Python, a colon followed by an equals sign starts a format spec, e.g. f"{x:=10}" pads x to 10 characters;
         #  assignment expressions have to be parenthesized, and so does Coconut's iterator chain operator, since f"{x::>10}" pads

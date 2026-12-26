@@ -205,6 +205,19 @@ def test_setup_none() -> bool:
     ):
         assert_raises(=> parse_with_state("xs = " + step_range), CoconutSyntaxError, err_has=step_hint)
     assert_raises(=> parse_with_state("x = 'it's'"), CoconutSyntaxError, err_has="unclosed string (a string has to end on the line that it starts on, unless its quotes are tripled)")
+    # a triple-quoted string ends at the first three quotes, however many come after them
+    with collect_warnings():
+        for quotes_code, quotes_result in (
+            ("""'''a''''''b'''""", "ab"),
+            ("""f'''{x}'''f'''b{x}'''""", "1b1"),
+            ("""f'''{x}''''''b'''""", "1b"),
+            ("""'''a'''''""", "a"),
+            ("""'''a''''b' """, "ab"),
+            ("""'''''''b' """, "b"),
+            ("""''''a'''''''''''''b''' """, "'a'b"),
+        ):
+            assert coconut_eval(quotes_code, {"x": 1}) == quotes_result == eval(quotes_code, {"x": 1}), quotes_code
+    assert_raises(=> parse_with_state("x = '''a''''"), CoconutSyntaxError, err_has="unclosed string")
     assert_raises(=> parse_with_state("x = [1 2, 3]"), CoconutSyntaxError, err_has="expected ',' or an operator between '1' and '2' (multiplying two or more numeric literals with implicit coefficient syntax is prohibited)")
     assert_raises(=> parse_with_state("f = 1 (.x) 2"), CoconutSyntaxError, err_has="expected ',' or an operator between '...' and '2'")
     assert_raises(=> parse_with_state(r'd"\n    hello"'), CoconutSyntaxError)
@@ -298,6 +311,67 @@ case def f[T]:
         ("<:>", "':', which always separates what's before and after it, as in 'xs[i:j]'"),
     ):
         assert_raises(=> parse("operator " + bad_op), CoconutSyntaxError, err_has="invalid custom operator (cannot contain " + cannot_contain + ")")
+    # (a variable named operator isn't an operator declaration, whatever whitespace comes after it)
+    for code, compiled in (
+        ("operator (x)", "operator(x)"),
+        ("operator [x]", "operator[x]"),
+        ("operator .add(1, 2)", "operator.add(1, 2)"),
+        ("if x:\n    operator (x)\n    operator .add()", "if x:\n    operator(x)\n    operator.add()"),
+        ("x = (\n    operator +\n    1)", "x = (operator + 1)"),
+        ("x = [\noperator ,\n]", "x = [operator,]"),
+        ("x = y['(', (),\n    operator :1]", "x = y['(', (), operator:1]"),
+        ("x = 1 + \\\n    operator .add", "x = 1 + operator.add"),
+        ("operator (\n    1)", "operator(1)"),
+        ("if x:\n    operator >y\n    operator -1", "if x:\n    operator > y\n    operator - 1"),
+        ("operator =x", "operator = x"),
+        ("operator =-1", "operator = -1"),
+        ("operator =(1)", "operator = (1)"),
+        ("operator .x=y", "operator.x = y"),
+        ("if x:\n    operator =5\n    operator +=1\n    operator ='a'", "if x:\n    operator = 5\n    operator += 1\n    operator = 'a'"),
+    ):
+        assert parse(code, "block").strip() == compiled, code
+    # (a colon that's Python's isn't there to say that matches after it is a keyword, whether or not there's a space between them)
+    for code in (
+        "xs[0:matches]",
+        "xs[0:matches - 1]",
+        "xs[i:matches[0], 1:matches(x):2]",
+        "xs[0:matches if y else z]",
+        "if x:matches(y)",
+        "if x:matches[0] = 1",
+        "for x in y:matches = 1",
+        "while f(x):matches",
+        "x = xs[\u03bb:n]",
+        "x = xs[0:\u03bb:2, \u03bb:n]",
+        "x = xs[:\u03bb:2]",
+    ):
+        assert parse(code, "block").replace("\n    ", "").strip() == code, code
+    for code, compiled in (
+        ("{x:matches}", "((x, matches),)"),
+        ("{x:matches(y), z:matches}", "((x, matches(y)), (z, matches))"),
+        ("{x:matches or y for x in z}", "((x), (matches or y)) for x in z"),
+        ("{x.match: y for x in z}", "((x.match), (y)) for x in z"),
+        ("{x + match: match for x, y in z}", "((x + match), (match)) for x, y in z"),
+    ):
+        assert compiled in parse(code, "block"), code
+    for code in (
+        "(x :matches (1, 2))",
+        "[x :matches (1, 2)]",
+        "return [x :matches (1, 2)]",
+        "{x :matches (1, 2): 3}",
+        "{x :matches (1, 2), 3}",
+        "{x for x in y if x :matches (1, 2)}",
+        "{1 if x :matches (1, 2) else 2}",
+        "xs[1 if x :matches (1, 2) else 2]",
+        "xs[x :matches z]",
+        "if x :matches (1, 2): pass",
+        "while x :matches [y, *_] and z: pass",
+    ):
+        assert "_coconut_matches_0(" in parse(code, "block"), code
+    for subject in ("matches", "matches.x", "matches, x", "matches or x"):
+        assert "_coconut_case_match_to_0 = " + subject + "\n" in parse("match " + subject + ":\n    case 1: pass", "block"), subject
+    assert "y=\u03bb):" in parse("def f(x: \u03bb, y=\u03bb) = x", "block")
+    assert parse("x = (1,\n    2)\noperator +++\n1 +++ 2", "block").strip().endswith("(1, 2)")
+    assert_raises(=> parse("if x:\n    operator +++"), CoconutSyntaxError, err_has="only allowed at top level")
     # operator definition syntax for Python operators (#675)
     assert "def __add__(self, other)" in parse("class A:\n    def self + other = 1", "block")
     assert "def __neg__(self)" in parse("class A:\n    def -self = 1", "block")
@@ -3884,6 +3958,7 @@ found undefined name 'न\u094dx' (use explicit '\\न\u094dx' syntax to bypass)
     for reads_builtin in ("x = builtins.len", "x = builtins.len == 1", "x = getattr(builtins, 'foldr', 1)"):
         assert_raises(=> parse("import builtins\n" + reads_builtin + "\nprint(foldr)\n"), CoconutStyleError, err_has="undefined name 'foldr'")
     assert parse("from enum import IntEnum, global_enum\n@global_enum\nclass Month(IntEnum):\n    JANUARY = 1\nprint(JANUARY)\n")
+    assert parse("import enum\n@enum.global_enum\nclass Month(enum.IntEnum):\n    JANUARY = 1\nprint(JANUARY)\n")
     # assignment expressions in f-strings assign to variables of the scope that the f-string is in (but the variables of
     #  comprehensions in f-strings are only theirs), including when they compile to a call of .format
     for f_str_target, f_str_start in (("3.8", 'f"'), ("3.8", r'f"{"\n"}'), ("3.12", 'f"')):
@@ -5785,12 +5860,28 @@ found undefined name 'न\u094dx' (use explicit '\\न\u094dx' syntax to bypass)
     assert "import TYPE_CHECKING\n" in parse("class C:\n    from typing import TYPE_CHECKING", "block")
     assert parse("\\TYPE_CHECKING = True", "block")
     assert parse("import typing\nTYPE_CHECKING = typing.TYPE_CHECKING", "block")
+    #  (however it's written)
+    for keeps_false in (
+        "TYPE_CHECKING: bool = False",
+        "TYPE_CHECKING \\\n    = \\\n    False",
+        "x = 1; TYPE_CHECKING = False",
+        "if x: TYPE_CHECKING = False",
+        "TYPE_CHECKING = x = False",
+        "x = TYPE_CHECKING = False",
+        "from typing \\\n    import TYPE_CHECKING",
+        "from \\\n    typing import x, TYPE_CHECKING",
+        "from typing import TYPE_CHECKING \\\n    as TYPE_CHECKING",
+    ):
+        assert not re.search(r"(?:^|; |= ) *TYPE_CHECKING *[:=]", parse(keeps_false, "block"), re.M), keeps_false
     assert parse("import typing_extensions\nTYPE_CHECKING = typing_extensions.TYPE_CHECKING", "block")
     #  (importing it from anywhere else checks that that's what it is, and deleting it does nothing)
     for type_checking_import, module in (
         ("from a import TYPE_CHECKING, b", "a"),
         ("from a import (\n    b,\n    TYPE_CHECKING as TYPE_CHECKING,\n)", "a"),
         ("lazy from .a import TYPE_CHECKING, b", ".a"),
+        ("from.a import(b, TYPE_CHECKING)", ".a"),
+        ("from . a import b, TYPE_CHECKING", ".a"),
+        ("from..import TYPE_CHECKING, b", ".."),
         ("def f():\n    from .. import TYPE_CHECKING, b\n    return TYPE_CHECKING", ".."),
     ):
         import_out = parse(type_checking_import + "\nif TYPE_CHECKING: print(b)", "block")
@@ -5823,6 +5914,8 @@ found undefined name 'न\u094dx' (use explicit '\\न\u094dx' syntax to bypass)
         "import TYPE_CHECKING",
         "TYPE_CHECKING = foo.TYPE_CHECKING",
         "TYPE_CHECKING = typing.TYPE_CHECKING or True",
+        "TYPE_CHECKING: bool = True",
+        "TYPE_CHECKING = x = True",
         "from typing import Any as TYPE_CHECKING",
         "class C:\n    TYPE_CHECKING = 1",
         "class C:\n    from foo import TYPE_CHECKING",
@@ -7745,11 +7838,33 @@ def f[T](x):
     # native lazy imports are only allowed at the top level
     assert parse("lazy import json", "lenient").strip() == "lazy import json"
     assert parse("lazy from json import dumps", "lenient").strip() == "lazy from json import dumps"
+    #  (which includes blocks other than functions, classes, and try statements)
+    for lazy_src in (
+        "if x:\n    x\n    lazy from json import dumps  # comment",
+        "if x:\n    x\nelse:\n    lazy from json import dumps",
+        "try:\n    x\nfinally:\n    x\nif x:\n    for x in x:\n        x\n    else:\n        lazy from json import dumps",
+        "with x:\n    while x:\n        lazy from json import dumps",
+        "match x:\n    case [x, *_]:\n        lazy from json import dumps",
+        "if x: lazy from json import dumps",
+        "x; lazy from json import dumps",
+        "def f():\n    x\nif x:\n    x; lazy from json import dumps",
+    ):
+        lazy_out = parse("x = 1\n" + lazy_src, "lenient")
+        assert "lazy from json import dumps" in lazy_out and "_coconut_lazy_module" not in lazy_out, lazy_out
+        if sys.version_info >= (3, 15):
+            assert compile(lazy_out, "<lazy>", "exec")
     for lazy_src in (
         "def f():\n    lazy import json",
         "class A:\n    lazy import json",
         "try:\n    lazy import json\nexcept ImportError:\n    pass",
         "def f(): lazy import json",
+        "x = 1\ndef f(): x; lazy import json",
+        "if x:\n    def f():\n        if x:\n            x\n        lazy import json",
+        "try:\n    if x:\n        x\n    if x:\n        lazy import json\nfinally:\n    pass",
+        "try:\n    x\nexcept ImportError:\n    x\nelse:\n    lazy import json",
+        "try: x\nexcept ImportError: x\nelse: lazy import json",
+        "try: x\nfinally: x; lazy import json",
+        "case def f:\n    case():\n        lazy import json",
     ):
         lazy_out = parse(lazy_src, "lenient")
         assert "lazy import" not in lazy_out, lazy_out
@@ -11216,6 +11331,37 @@ def test_nested_parses() -> bool:
     return True
 
 
+def test_warnings_in_long_statement() -> bool:
+    """Test that a statement with a warning on every line only takes time proportional to its length to compile, and that each
+    warning still points at the right place."""
+    reformatted_lens = []
+    str_repl = Compiler.str_repl
+    def counting_str_repl(self, inputstring, **kwargs):
+        reformatted_lens.append(len(inputstring))
+        return str_repl(self, inputstring, **kwargs)
+    setup(line_numbers=False, target="3.8")
+    Compiler.str_repl = counting_str_repl  # type: ignore
+    try:
+        lens = []
+        for num_lines in (50, 200):
+            del reformatted_lens[:]
+            code = "if x:\n    y = {  # (\n" + "".join(f"        'key {i}': f(  'a' 'b' ),  # comment {i}\n\n" for i in range(num_lines)) + "    }\n"
+            with collect_warnings() as collected:
+                assert parse("x = f = 1\n" + code, "block")
+            assert len(collected) == num_lines, collected
+            for i, warning in enumerate(collected):
+                assert "implicit string concatenation" in str(warning), warning
+                line, start = 3 + 2 * i, len(f"        'key {i}': f(  ")
+                assert (warning.line, warning.col, warning.end_line, warning.end_col) == (line, start, line, start + 7), (i, warning)
+                assert f"'key {i}': f(  'a' 'b' ),  # comment {i}\n" in str(warning), warning
+            lens.append(sum(reformatted_lens))
+        assert lens[1] < 6 * lens[0], lens
+    finally:
+        Compiler.str_repl = str_repl  # type: ignore
+        setup()
+    return True
+
+
 def test_f_strings() -> bool:
     """Check that f-strings compile to f-strings wherever what's in them can be in one on the target, and that they evaluate
     to the same thing on every target."""
@@ -14011,6 +14157,13 @@ def test_formatter() -> bool:
         ("x = f'a'\ny = [def (x) => x, y]\nz = x is 1\n", "x = f'a'\ny = [def (x) => x, y]\nz = x is 1\n"),
         #  (nor in # fmt: off regions)
         ("x=lambda x: x  # fmt: skip\ny=lambda x: x\n", "x=lambda x: x  # fmt: skip\ny = x => x\n"),
+        # (whitespace at the end of a line doesn't keep what's after it from being fixed)
+        ("x = 1  \n   \ny = lambda x: x\nz = (  \n  lambda x: x)\n", "x = 1\n\ny = x => x\nz = (\n    x => x)\n"),
+        # (strings that splitting a line puts on lines of their own have a + between them, as they do if they already were)
+        (
+            "x = \"" + "a" * 40 + " \" \"" + "b" * 40 + " \" \"c\"\n",
+            "x = (\n    \"" + "a" * 40 + " \"\n    + \"" + "b" * 40 + " \"\n    + \"c\"\n)\n",
+        ),
         # (unions are formatted like the classes and data types in them)
         ("union Tree[ T ]:\n  data Leaf(x:T)\n  class Empty\n  with:\n   def f(self)=1\nz=1\n", "union Tree[T]:\n    data Leaf(x: T)\n    class Empty\n    with:\n        def f(self) = 1\n\n\nz = 1\n"),
     ):
@@ -14328,7 +14481,7 @@ def f(first_arg, x):
         #  (whitespace is kept where the operator wouldn't be one without it, or something else would become one with it)
         ("operator !\nx = f( k = !a )\ny = (|  !a, b !  |)\n", "operator !\nx = f(k= !a)\ny = (| !a, b ! |)\n"),
         ("operator ++\nx = a -++ b\ny = a ++b\n", "operator ++\nx = a -++ b\ny = a ++ b\n"),
-        ("operator = [1]\noperator [ 0 ]\n", "operator = [1]\noperator [ 0 ]\n"),
+        ("operator = [1]\noperator [ 0 ]\n", "operator = [1]\noperator [0]\n"),
         #  (pipelines, and lines that are left as they are)
         ("operator <$>\nr = a<$>b |> f |> g\nr <$>= a |> f |> g\n", "operator <$>\nr = (\n    a <$> b\n    |> f\n    |> g\n)\nr <$>= a |> f |> g\n"),
         (
@@ -14374,6 +14527,8 @@ def f(first_arg, x):
         "operator ++\nx = [++a,b++;++;(++)]\ny = (| ++a |) + (|++a|)\nz = {a++:++}\n",
         "operator \u2295\nx = a\u2295b\u2295=c\n",
         "x = (\noperator !?\n)\ny = a !? b\n:operator <?>\nz = a <?> b\n",
+        "operator (x)\noperator [x]\noperator .f(x)\nx = a (b [c] (d)\n",
+        "x = 1 + \\\noperator +++\ny = (')', # )\noperator ++,\n1)\noperator <?>\nx = a +++ b ++ c <?> d\n",
         "operator   <+>   # declares <+>\nx = a<+>b  # a<+>b\nfrom a . b import  operator  <->  # too\ny = a<->b\n",
         "from .m import f as g , operator <+>,h, operator  !!  # both\ny = a<+>b!!\nlazy from m import (\n    operator %%,  # %%\n    operator,\n  operator +++); z = a+++b%%c\n+++ d\n",
         "from m import (operator --,\nx = a--b\n",
@@ -14432,6 +14587,7 @@ def test_extras() -> bool:
     if not SKIP_API_TESTS:
         assert test_stdlib_asts() is True
     assert test_one_warning_per_mistake() is True
+    assert test_warnings_in_long_statement() is True
     assert test_match_iterators() is True
     assert test_reused_iterators() is True
     assert test_interpreter_input() is True

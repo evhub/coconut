@@ -62,6 +62,9 @@ from coconut.constants import (
     CPYTHON,
     PY37,
     non_syntactic_newline,
+    strwrapper,
+    open_chars,
+    close_chars,
     setuptools_distribution_names,
     ai_docs_file,
     ai_docs_newest_python_marker,
@@ -295,15 +298,36 @@ class OperatorImportFinder(object):
     # 'operator <op>' (with <op> as group 1) where it can't be the name 'operator' in a list of names to import,
     #  which can only be followed by 'as', a delimiter, a comment, or a line continuation
     imported_operator_regex = lazy_regex(r"(?<![\w.]):?operator[ \t]+(?!as\b)([^\s,;()\\#]+)", re.U)
+    # what can come after a variable named operator, as in 'operator (x)', 'operator .add(x, y)', 'operator :int', or 'operator =x',
+    #  and can't be a custom operator, since those can't have any brackets or colons in them, or, for assignments, would be Python
+    after_name_regex = lazy_regex(
+        r"(?:\.[^\W\d]\w*)*(?:\(\)|[(\[](?:[*~.-]*[\w(\[{\"" + strwrapper + r"]|\Z)"
+        + r"|(?:[-+%@&|^]|\*\*?|//?|<<|>>)?=[-+~]*[\w(\[{\"" + strwrapper + r"])|:\w",
+        re.U,
+    )
+    # what else can, as in 'operator >x', where there can't be a declaration of a custom operator, since it's not at the top level
+    operand_after_regex = lazy_regex(r"(?:\.|[<>=!]=|[-+%@&|^<>]|\*\*?|//?|<<|>>)[-+~]*[\w\"" + strwrapper + r"]", re.U)
 
     def __init__(self):
         # the from import statement whose parentheses the next line is in, if any, as
         #  (the module it imports from, whether it starts a top-level line)
         self.in_parens_of = None
+        # how many brackets are open, and whether they, or a backslash continuation, make the next line go on with a statement
+        self.num_open = 0
+        self.in_stmt = False
+
+    def comes_after_name(self, op, at_top_level):
+        """Whether what comes after 'operator ' at the start of a statement means that operator is just a name."""
+        return (
+            self.after_name_regex.match(op) is not None
+            or not at_top_level and self.operand_after_regex.match(op) is not None
+        )
 
     def find(self, line):
         """Get [(module imported from, whether the import starts a top-level line, match of imported_operator_regex)]
         for each custom operator imported on the given line."""
+        self.num_open = max(0, self.num_open + sum(line.count(c) for c in open_chars) - sum(line.count(c) for c in close_chars))
+        self.in_stmt = self.num_open > 0 or line.rstrip().endswith("\\")
         # (an unindented line means the parentheses of the last line's import weren't closed, which is its own error)
         if line.strip() and not line[0].isspace() and not line.startswith(")"):
             self.in_parens_of = None
