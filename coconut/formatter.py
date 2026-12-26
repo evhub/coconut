@@ -1363,8 +1363,9 @@ class Formatter(object):
         # (whitespace next to a custom operator is only taken out if it's still a custom operator without it)
         if sep == "" and b.ws and a is not None and (a.kind in custom_op_kinds or b.kind in custom_op_kinds) and not custom_op_stays(a, b):
             return " "
-        # (an equality pattern for a keyword argument, as in Point(x= ==y), where === would be something else)
-        if sep == "" and a is not None and a.role == "keyword arg" and b.text == "==":
+        # (an equality pattern or an implicit lambda for a keyword argument, as in Point(x= ==y) or f(x= => _), where === or ==>
+        #  would be something else, and the same goes for an implicit lambda after a colon)
+        if sep == "" and a is not None and (a.role == "keyword arg" and b.text == "==" or a.text in ("=", ":") and b.text == "=>"):
             return " "
         return sep
 

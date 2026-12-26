@@ -13370,6 +13370,18 @@ def test_lambda_arrows() -> bool:
         "'->' for lambdas is deprecated (use 'x => ...' instead of 'x -> ...') (add '# NOQA' to suppress)",
     ]
     assert format_code("x = f'{(x -> x)(1)}'\n") == "x = f'{(x -> x)(1)}'\n"
+    # right after another operator, where => needs a space
+    for code, formatted in (
+        ("f = print$(sep=-> _)", "f = print$(sep= => _)"),
+        ("f=-> _", "f = => _"),
+        ("fs = {1:-> _}", "fs = {1: => _}"),
+        ("def f(x, g=-> _) = g(x)", "def f(x, g= => _) = g(x)"),
+    ):
+        (space_warning,) = warnings_of(code)
+        assert "(use '=> ...', with a space before it, instead of '-> ...'" in space_warning.bare_message, code
+        assert space_warning.suggestion == ("->", " =>"), code
+        assert format_code(code + "\n") == formatted + "\n" == format_code(formatted + "\n"), code
+        assert compiled(formatted) == compiled(code), code
     # only a statement lambda can have a return type
     for before, return_type in (("(x) ", "Foo"), ("(x, y) ", "(int, str)"), ("x ", "T"), ("", "int")):
         code = "f = " + before + "-> " + return_type + " => x"
@@ -13478,7 +13490,7 @@ def test_formatter() -> bool:
         ("ys = xs |> map$(match => match.group(1)) |> list\n", "ys = (\n    xs\n    |> map$(match => match.group(1))\n    |> list\n)\n"),
         ("y = xs |> g |> h  # NOQA\n", "y = xs |> g |> h  # NOQA\n"),
         ("ys = xs |> map$(.+1) |> y => [z for (z, [_]) in y]\n", "ys = xs |> map$(.+1) |> y => [z for (z, [_]) in y]\n"),
-        ("f = (x)->x\ng = x=>x\n", "f = (x) -> x\ng = x => x\n"),
+        ("f = (x)->x\ng = x=>x\n", "f = (x) => x\ng = x => x\n"),
         ("x = cast( type  int|str? ,y )\nclass A(B[ type (int,str)->(A ;int) ])\n", "x = cast(type int | str?, y)\nclass A(B[type (int, str) -> (A; int)])\n"),
         ("x = type(y)+type -1\ny = :type (+)\n", "x = type(y) + type - 1\ny = :type (+)\n"),
         ("match [a,b] in x:\n  pass\n", "match [a, b] in x:\n    pass\n"),

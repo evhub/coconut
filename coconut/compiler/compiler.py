@@ -22906,7 +22906,12 @@ else:
         arrow = "->" if original.startswith("->", loc) else "\u2192"
         arrow_end = loc + len(arrow)
         params, params_start = self.lambda_params_before(original, loc)
-        kwargs = {"endpoint": arrow_end, "suggestion": (arrow, "=>" if arrow == "->" else "\u21d2"), "keeps_meaning": True}
+        new_arrow = "=>" if arrow == "->" else "\u21d2"
+        # (after another operator, as in 'f(key=-> _)', it needs a space, since '==>' would be something else)
+        needs_space = arrow == "->" and re.search(r"[^\w\s()\[\]{},;]\Z", original[:loc]) is not None
+        if needs_space:
+            new_arrow = " " + new_arrow
+        kwargs = {"endpoint": arrow_end, "suggestion": (arrow, new_arrow), "keeps_meaning": True}
 
         return_type_match = None
         if not (params + " ").startswith("def "):
@@ -22945,7 +22950,11 @@ else:
             kwargs["keeps_meaning"] = False
         else:
             shown_params = params + " " if params else ""
-            message = "'->' for lambdas is deprecated (use '" + shown_params + "=> ...' instead of '" + shown_params + "-> ...'"
+            message = (
+                "'->' for lambdas is deprecated (use '" + shown_params + "=> ...'"
+                + (", with a space before it," if needs_space else "")
+                + " instead of '" + shown_params + "-> ...'"
+            )
             # (it doesn't change what's in strings)
             if not isinstance(original, InnerText):
                 message += ", which 'coconut --format' does for you"
