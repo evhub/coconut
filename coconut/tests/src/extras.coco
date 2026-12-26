@@ -3261,7 +3261,7 @@ line 6''')
     assert parse_with_state("data Const(name)\nmatch Const(*_) in Const('a'):\n    pass")
     assert parse_with_state("data Const(name='a')\nmatch Const() in Const():\n    pass")
     # (the same goes for data patterns that leave out some of the required fields)
-    assert_raises(=> parse_with_state("data Pair(a, b)\nmatch Pair(a=x) in Pair(1, 2):\n    pass"), CoconutStyleError, err_has=["never matches, since it leaves out the required field 'b' of 'Pair'", "add 'b=_' or '**_'", "\n        ^~~~~~~~~/"])
+    assert_raises(=> parse_with_state("data Pair(a, b)\nmatch Pair(a=x) in Pair(1, 2):\n    pass"), CoconutStyleError, err_has=["never matches, since it leaves out the required field 'b' of 'Pair'", "to match any value of it, use 'class Pair(...)', or add 'b=_' or '**_'", "\n        ^~~~~~~~~/"])
     # (including with a comment in brackets that the pattern is in a lambda in, or after a call of one)
     for noqa_code in ("fs = [\n    x => x matches Const(),{noqa}\n    x => x,\n]", "f(\n    => x matches Const(),{noqa}\n)", "(=> x matches Const())(){noqa}"):
         assert_raises(=> parse_with_state("data Const(name)\n" + noqa_code.format(noqa="")), CoconutStyleError, err_has="never matches")

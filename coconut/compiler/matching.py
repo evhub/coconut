@@ -3208,7 +3208,8 @@ if not TYPE_CHECKING and {assign_to} is _coconut_sentinel:
                 "data pattern " + repr(cls_name + "(...)") + " never matches, since it leaves out the required field"
                 + ("s " if len(missing_fields) > 1 else " ") + ", ".join(repr(field) for field in missing_fields)
                 + " of " + repr(cls_name) + " (data patterns match all of the data type's fields, and the fields they leave out have to"
-                + " have their defaults; to match any value of " + ("them" if len(missing_fields) > 1 else "it") + ", add "
+                + " have their defaults; to match any value of " + ("them" if len(missing_fields) > 1 else "it") + ", use "
+                + repr("class " + cls_name + "(...)") + ", or add "
                 + repr(", ".join(field + "=_" for field in missing_fields)) + " or " + repr("**_") + ")",
                 self.original,
                 loc,

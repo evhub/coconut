@@ -5363,7 +5363,7 @@ cd' == b"abcd"
     any_conf: Any = FmeConf
     any_rest: Any = FmeRest
     def fme_left_out(cls_name, *fields) =
-        f" ('{cls_name}(...)' only matches if the fields it leaves out have their defaults, and {', '.join(repr(str(field)).lstrip('u') for field in fields)} {'do' if len(fields) > 1 else 'does'}n't; add '**_' to ignore them)"
+        f" ('{cls_name}(...)' only matches if the fields it leaves out have their defaults, and {', '.join(repr(str(field)).lstrip('u') for field in fields)} {'do' if len(fields) > 1 else 'does'}n't; use 'class {cls_name}(...)' or add '**_' to ignore them)"
     match def fme_conf(any_conf(host=x)) = x
     assert fme_conf(FmeConf(1)) == 1
     addpattern def fme_conf((any_conf(port=x), 1)) = x
@@ -5385,11 +5385,21 @@ cd' == b"abcd"
         for any_conf(host=x) in [FmeConf(1), value]:
             assert x == 1
     def fme_comp(value) = [x for any_conf(host=x) in [value]]
+    # (what it suggests does ignore them, where class patterns can't have more positional patterns than there are __match_args__)
+    match def fme_ignored_class(class any_conf(host=x), class any_rest(y)) = (x, y)
+    match def fme_ignored_rest(any_conf(host=x, **_), any_rest(y, **_)) = (x, y)
+    assert fme_ignored_class(FmeConf(1, 81), FmeRest(1, 2)) == (1, 1) == fme_ignored_rest(FmeConf(1, 81), FmeRest(1, 2))
+    data FmeVec(*xs)
+    any_vec: Any = FmeVec
+    match def fme_vec(any_vec(x)) = x
+    match def fme_ignored_vec(any_vec(x, **_)) = x
+    assert fme_vec(FmeVec(1)) == 1 == fme_ignored_vec(FmeVec(1, 2))
     fme_unsure = FmeConf(1, extra=object())
     for fme_func, fme_arg, fme_hint in (
         (fme_conf, (FmeConf(1), 1), fme_left_out("any_conf", "host")),
         (fme_conf, 1, ""),
         (fme_rest$(?, 2), FmeRest(1, 2), fme_left_out("any_rest", "rest")),
+        (fme_vec, FmeVec(1, 2), fme_left_out("any_vec", "xs") |> .replace("use 'class any_vec(...)' or ", "")),
         (fme_case_conf, FmeConf(1, 81), fme_left_out("any_conf", "port")),
         (fme_case_conf, FmeConf(3), ""),
         (fme_destructure, FmeConf(1, tags=(2,), extra=[]), fme_left_out("any_conf", "tags", "extra")),

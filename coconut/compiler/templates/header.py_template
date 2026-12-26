@@ -5841,7 +5841,8 @@ def _coconut_left_out_hint(item, cls, cls_name, num_pos, names):
         left_out.append("'" + star_field + "'")
     if not left_out:
         return ""
-    return " ('" + cls_name + "(...)' only matches if the fields it leaves out have their defaults, and " + ", ".join(left_out) + (" don't" if _coconut.len(left_out) > 1 else " doesn't") + "; add '**_' to ignore them)"
+    class_pattern = "" if num_pos > _coconut.len(match_args) else "use 'class " + cls_name + "(...)' or "{COMMENT.a_class_pattern_can_only_have_as_many_positional_patterns_as_match_args_has_names}
+    return " ('" + cls_name + "(...)' only matches if the fields it leaves out have their defaults, and " + ", ".join(left_out) + (" don't" if _coconut.len(left_out) > 1 else " doesn't") + "; " + class_pattern + "add '**_' to ignore them)"
 class _coconut_star_import{object}:
     """Made before, and finished after, 'from name import *' in compiled code, to keep it from also importing the built-ins that Coconut's header put in the given module if it's compiled Coconut code without an __all__, since those would replace anything with the same names that's already in namespace."""
     __slots__ = ("namespace", "name", "level", "old_vars")
