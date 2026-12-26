@@ -63,6 +63,7 @@ from coconut.lsp.scopes import (
     enclosing_class,
     find_name,
     find_op,
+    is_update_section,
     offset_tokens,
     reaching,
     split_at,
@@ -1675,6 +1676,11 @@ class Resolver(object):
                 left, right = items[:i], items[i + 1:]
                 if right and right[0].is_op("."):
                     return self.trailers(self.infer(left, path, scope, suite, env), right, path, scope, suite, env)
+                if len(right) == 1 and right[0].is_group("(") and right[0].items and right[0].items[0].is_op("."):
+                    section = right[0].items
+                    values = self.infer(left, path, scope, suite, env)
+                    # (updating something gives another one)
+                    return values if is_update_section(section) else self.trailers(values, section, path, scope, suite, env)
                 args = left if items[i].text == "|>" else None
                 return [result for value in self.infer(right, path, scope, suite, env) for result in self.called(value, args, path, scope, suite)]
             if items[i].kind == OP and items[i].text in ("<|", "<*|", "<**|"):
@@ -1766,6 +1772,10 @@ class Resolver(object):
             if item.is_op(".") and i + 1 < len(items) and items[i + 1].kind == NAME:
                 values = [result for value in values for result in self.member_values(value, items[i + 1].text)]
                 i += 2
+                continue
+            if item.is_op(".") and i + 1 < len(items) and items[i + 1].is_group("["):
+                # (a section like .[0])
+                i += 1
                 continue
             if item.is_group("("):
                 results = []

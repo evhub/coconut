@@ -1185,6 +1185,8 @@ def «pt»() = ‹origin›().‹plus›(‹origin›()).‹x:Point.x›
 «base» = ‹Base›(‹size›=2).‹grow:Base.grow›(3)
 print(‹base›.‹size:Base.size›, ‹base›.‹limit›, ‹Base›.‹make›().‹_hidden›, types.‹Circle›(1).‹r›, ‹types:@shapes/types.coco›.‹Pair›)
 print(‹Circle›(1).‹describe›() |> .‹upper:!›(), (Circle(2) |> area_of), ‹origin›() |> .‹swapped› |> .‹y:Point.y›)
+print(‹origin›() |> (.‹x:Point.x› += 1) |> (.‹y:Point.y› = ‹origin›().‹x:Point.x› if ‹base› else 0) |> .‹plus›(‹origin›()).‹y:Point.y›)
+print(‹origin›() |?> (.‹swapped›.‹x:Point.x›), [‹origin›()] |> .[0].‹x:Point.x›, ‹base› |> (.‹size:Base.size› = 1 `min` 2) |> .‹limit›)
 ''',
     "main.coco": '''\
 import shapes
