@@ -216,6 +216,20 @@ print(scale(x=3))
 print(scale(3, by=4))
 '''
 
+pattern_methods_code = '''class Square:
+    match def __init__(self, int(side)):
+        self.side = side
+
+    @classmethod
+    match def of(cls, int(side)) =
+        square = cls(side)
+        square
+
+    def __repr__(self) = "Square"
+
+print(Square.of(3))
+'''
+
 multi_line_params_code = '''match def area(
     int(width),
     int(height) = 2,
@@ -353,6 +367,7 @@ all_code = {
     "set_trace.coco": set_trace_code,
     "multi_line.coco": multi_line_code,
     "patterns.coco": patterns_code,
+    "pattern_methods.coco": pattern_methods_code,
     "multi_line_params.coco": multi_line_params_code,
     "except_guards.coco": except_guard_code,
     "generators.coco": generators_code,
@@ -582,6 +597,23 @@ def test_arguments_of_pattern_matching_functions(code_dir):
         ("tbreak 3", "patterns.coco:3"),
         ("continue", "patterns.coco(3)scale()\n-> result"),
         ("p result", "12"),
+        ("quit", ""),
+    ])
+    # (methods have a parameter other than *args for their first argument, which goes with the others, even before the function has
+    #  put it there itself, and which is only shown once)
+    class_repr = "<class '__main__.Square'>"
+    debug(["pattern_methods.coco"], code_dir, [
+        ("tbreak 12", "pattern_methods.coco:12"),
+        ("continue", "pattern_methods.coco(12)<module>()"),
+        ("break 6", "pattern_methods.coco:6"),
+        ("break 2", "pattern_methods.coco:2"),
+        ("tbreak 8", "pattern_methods.coco:8"),
+        ("continue", "pattern_methods.coco(6)of()\n-> match def of(cls, int(side)) ="),
+        ("args", "*args = (" + class_repr + ", 3)\n**kwargs = {}"),
+        ("continue", "pattern_methods.coco(2)__init__()\n-> match def __init__(self, int(side)):"),
+        ("args", "*args = (Square, 3)\n**kwargs = {}"),
+        ("continue", "pattern_methods.coco(8)of()\n-> square"),
+        ("args", "*args = (" + class_repr + ", 3)\n**kwargs = {}"),
         ("quit", ""),
     ])
 
@@ -1084,6 +1116,20 @@ def test_debugpy(code_dir):
         assert client.run("stepOut") == [("<module>", "main.coco", 34)]
         assert client.run("continue") == [("<module>", "main.coco", 45)]
         assert client.run("continue") is None
+
+
+@needs_debugpy
+def test_debugpy_pattern_methods(code_dir):
+    path = os.path.join(code_dir, "pattern_methods.coco")
+    with debugpy_client(["--run", path], code_dir) as client:
+        client.start([(path, [{"line": 3}, {"line": 8}])])
+        assert client.run() == [("__init__", "pattern_methods.coco", 3), ("of", "pattern_methods.coco", 7), ("<module>", "pattern_methods.coco", 12)]
+        assert client.get_variables() == {"*args": "(Square, 3)", "**kwargs": "{}", "self": "Square", "side": "3"}
+        assert client.run("continue")[0] == ("of", "pattern_methods.coco", 8)
+        # (the function's own parameter for the class isn't shown)
+        assert client.get_variables() == {
+            "*args": "(<class '__main__.Square'>, 3)", "**kwargs": "{}", "class variables": "", "side": "3", "square": "Square",
+        }
 
 
 @needs_debugpy

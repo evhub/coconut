@@ -1015,15 +1015,23 @@ def is_header_variable(name, value):
     return not name.startswith("__") and any(name in header_vars and header_vars[name] is value for header_vars in header_namespaces.values())
 
 
-def get_match_args(frame_locals):
+def get_first_param(code):
+    """Get the name of the parameter that comes before *args in the given code object, or None if there isn't one. (Pattern-matching
+    functions take their arguments in *args, with nothing else before it than, in a class, a _coconut_match_first_arg, or, for an
+    __init__, a self, or, for methods that take their class first, a __cls.)"""
+    return code.co_varnames[0] if code.co_argcount else None
+
+
+def get_match_args(code, frame_locals):
     """Get the (args, kwargs) that a pattern-matching function, which takes them in _coconut_match_* arguments, was called with, given
-    its local variables, or None if it isn't one."""
+    its code object and its local variables, or None if it isn't one."""
     match_args = frame_locals.get("_coconut_match_args")
     if match_args is None:
         return None
-    # (the _coconut_match_first_arg of a function in a class is added to _coconut_match_args by the function itself)
-    if "_coconut_match_first_arg" in frame_locals and "_coconut_FunctionMatchError" not in frame_locals:
-        first_arg = frame_locals["_coconut_match_first_arg"]
+    # (the function itself adds its first parameter to _coconut_match_args)
+    first_param = get_first_param(code)
+    if first_param in frame_locals and "_coconut_FunctionMatchError" not in frame_locals:
+        first_arg = frame_locals[first_param]
         if type(first_arg).__name__ != "_coconut_Sentinel":
             match_args = (first_arg,) + tuple(match_args)
     return match_args, frame_locals.get("_coconut_match_kwargs")
@@ -1398,6 +1406,13 @@ class CoconutPdb(pdb.Pdb, object):
         """
         code = self.curframe.f_code
         frame_locals = self.curframe.f_locals
+        match_args = get_match_args(code, frame_locals)
+        if match_args is not None:
+            # (these include its first parameter, if it has one)
+            args, kwargs = match_args
+            self.message("*args = " + self.get_repr(args))
+            self.message("**kwargs = " + self.get_repr(kwargs))
+            return
         num_args = code.co_argcount + getattr(code, "co_kwonlyargcount", 0) + bool(code.co_flags & 0x04) + bool(code.co_flags & 0x08)
         names = [name for name in code.co_varnames[:num_args] if not is_internal_name(name)]
         for name in names:
@@ -1405,11 +1420,6 @@ class CoconutPdb(pdb.Pdb, object):
                 self.message(to_text(name) + " = " + self.get_repr(frame_locals[name]))
             else:
                 self.message(to_text(name) + " = *** undefined ***")
-        match_args = get_match_args(frame_locals)
-        if match_args is not None:
-            args, kwargs = match_args
-            self.message("*args = " + self.get_repr(args))
-            self.message("**kwargs = " + self.get_repr(kwargs))
 
     do_a = do_args
 
@@ -1689,12 +1699,19 @@ def make_debugpy_group_entries(pydevd_group_entries):
         """Group the given [(name, value, ...), ...] for the variables of a frame."""
         # (_coconut is only in global variables, which have the built-ins that the header defines too)
         is_global = any(entry[0] == "_coconut" for entry in entries)
-        match_args = get_match_args(dict(entry[:2] for entry in entries))
+        match_args = None
+        if not is_global:
+            code = self.frame.f_code
+            match_args = get_match_args(code, dict(entry[:2] for entry in entries))
         entries = [
             entry for entry in entries
             if not is_internal_name(entry[0]) and not (is_global and is_header_variable(entry[0], entry[1]))
         ]
         if match_args is not None:
+            # (the __cls of a method that takes its class first is Coconut's own, unlike the self of an __init__)
+            first_param = get_first_param(code)
+            if first_param is not None and first_param.endswith("__cls"):
+                entries = [entry for entry in entries if entry[0] != first_param]
             entries += [(name, value, None) for name, value in zip(("*args", "**kwargs"), match_args)]
         return pydevd_group_entries(self, entries, *args, **kwargs)
     return group_entries
