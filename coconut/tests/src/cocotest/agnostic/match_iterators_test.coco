@@ -353,6 +353,14 @@ def test_no_leaks():
         assert untyped(most_alive)(map((_) => Item(), gen(range(200)))) <= 10
 
 
+class FirstTwo:
+    match def __init__(self, [first, *_] and [_, second, *_] as items):
+        self.first = first
+        self.second = second
+        self.items = items
+    match def split(self, [first] :: rest as xs) = (first, rest, xs)
+
+
 def test_what_names_get():
     def echo():
         got = yield 1
@@ -386,6 +394,11 @@ def test_what_names_get():
         assert xs is lazy or lazy `isinstance` flatten
     _, rest, xs = untyped(heads)(map(ident, gen([0, 2])))
     assert xs `isinstance` map and list(xs) == [0, 2] and list(rest) == [2]
+    # (and likewise in methods)
+    first_two = FirstTwo([1, 2, 3])
+    assert (first_two.first, first_two.second, list(first_two.items)) == (1, 2, [1, 2, 3])
+    assert (first, list(rest), list(xs)) == (1, [2], [1, 2]) where:
+        first, rest, xs = untyped(first_two.split)(gen([1, 2]))
     # (what's left looks like the iterator that it's from, including in the messages of MatchErrors)
     items = iter([1, 3])
     assert repr(untyped(after_one)(items)) == repr(items)

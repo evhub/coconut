@@ -4058,7 +4058,7 @@ except _coconut.Exception as _coconut_view_func_exc:
                 pass
             elif is_func:
                 # (which has to come after what gets function_match_error_var)
-                self.replace_code([(self.setup_code, self.setup_code + shared_iterators.setup_code())])
+                self.replace_code([(self.setup_code, self.setup_code.rstrip("\n") + "\n" + shared_iterators.setup_code())])
             else:
                 out.append(shared_iterators.setup_code())
 
