@@ -1223,6 +1223,9 @@ if MYPY:
         def _coconut_result(self) -> _Tco: ...
         @property
         def _coconut_data_pattern(self) -> _t.Type[_coconut_ExpectedPattern]: ...
+        # (MyPy takes a Type[...] to possibly be a subclass, so that not all Expecteds match a positional pattern, but they are all
+        #  instances of Expected)
+        _coconut_is_own_isinstance_class: bool
         @property
         def _coconut_matched_any(self) -> Expected[_t.Any]: ...
 else:

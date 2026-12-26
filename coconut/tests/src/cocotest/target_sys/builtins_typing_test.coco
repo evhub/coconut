@@ -87,6 +87,13 @@ case def result_or_shown_error:
     case(Expected(res, None)) = res.upper()
     case(Expected(error=ValueError() as err)) = str(err.args[0])
     case(Expected(error=err)) = str(err.with_traceback(None))
+# (type checkers have to see that the last case matches every Expected that's left)
+def shown_or_error(exp: Expected[int]) -> str:
+    match exp:
+        case Expected(res, None):
+            return str(res)
+        case Expected(_, err):
+            return repr(err)
 def is_pos_and_show(x: int) -> (bool; str) = (is_pos(x), show(x))
 def pos_or_none(x: int) -> int? = x if x > 0 else None
 def int_and_str() -> (int; str) = (1, "a")
@@ -1696,6 +1703,8 @@ def expected_typing_test() -> bool:
     assert result_or_shown_error(Expected("a")) == "A"
     assert result_or_shown_error(bad) == "bad"
     assert result_or_shown_error(Expected(error=KeyError(1))) == "1"
+    assert shown_or_error(Expected(1)) == "1"
+    assert shown_or_error(Expected(error=OSError())) == "OSError()"
     return True
 
 

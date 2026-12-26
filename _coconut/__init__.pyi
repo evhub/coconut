@@ -411,17 +411,18 @@ if MYPY:
 else:
     # (what comes after the overloads can't be a def, which would be taken to be their implementation)
     pattern_class = _same_instance
-# isinstance_class(cls) is the same for an isinstance check of what a pattern for cls is for, except that it gives cls if that inherits from
-#  something that MyPy doesn't know the type of: as far as MyPy knows, such a class has every attribute, which pattern_class gives an Any
-#  for if it isn't a data type, and could inherit from any other class, so checking for one variant of a union would leave all of the
-#  others that do. mypy_isinstance_class is for `cls if not _coconut.MYPY else _coconut.mypy_isinstance_class(cls)`, which Pyright then
-#  sees as just cls, since it only takes what fails a check not to be a cls if it sees a class there, not a call.
+# isinstance_class(cls) is the same for an isinstance check of what a pattern for cls is for, except that it gives cls if that's Expected or
+#  inherits from something that MyPy doesn't know the type of: as far as MyPy knows, such a class has every attribute, which
+#  pattern_class gives an Any for if it isn't a data type, and could inherit from any other class, so checking for one variant of a
+#  union would leave all of the others that do. mypy_isinstance_class is for
+#  `cls if not _coconut.MYPY else _coconut.mypy_isinstance_class(cls)`, which Pyright then sees as just cls, since it only takes what
+#  fails a check not to be a cls if it sees a class there, not a call.
 if MYPY:
-    class _ClassWithUnknownBase(_t.Protocol):
-        _coconut_only_in_an_unknown_base: object
-    _T_unknown_base = _t.TypeVar("_T_unknown_base", bound=_t.Type[_ClassWithUnknownBase])
+    class _OwnIsinstanceClass(_t.Protocol):
+        _coconut_is_own_isinstance_class: bool
+    _T_own_isinstance_class = _t.TypeVar("_T_own_isinstance_class", bound=_t.Type[_OwnIsinstanceClass])
     @_t.overload
-    def isinstance_class(cls: _T_unknown_base) -> _T_unknown_base: ...
+    def isinstance_class(cls: _T_own_isinstance_class) -> _T_own_isinstance_class: ...
     @_t.overload
     def isinstance_class(cls: _t.Type[_DataTypeWithBasePattern[_T_with_pattern, _T_pattern]]) -> _T_pattern: ...
     @_t.overload
