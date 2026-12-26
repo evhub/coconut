@@ -3625,7 +3625,7 @@ except _coconut.Exception as _coconut_view_func_exc:
         if not captured and not any(get_all_match_names(match) for match in pos_matches + [match for match, _ in name_matches.values()]):
             return False
         if cls_name in self.comp.mypy_pattern_data_types:
-            return all(name in self.comp.data_type_fields[cls_name] for name in name_matches)
+            return all(name in self.comp.data_type_fields[cls_name][len(pos_matches):] for name in name_matches)
         if cls_name in self_match_types or cls_name in self.comp.data_type_fields and cls_name not in self.comp.maybe_mypy_pattern_data_types:
             return False
         return not name_matches and not captured and not any(could_match_none(match) for match in pos_matches)

@@ -780,8 +780,8 @@ def formula_value(term: Formula[int], names: Dict[str, float]) -> float:
             return value
         case NameTerm(name):
             return names[name]
-        case NegTerm(NegTerm(arg)) | InvTerm(InvTerm(arg)):
-            return formula_value(arg, names)
+        case NegTerm(NegTerm(same)) | InvTerm(InvTerm(same)):
+            return formula_value(same, names)
         case NegTerm(arg):
             return -formula_value(arg, names)
         case InvTerm(arg):
