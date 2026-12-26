@@ -2871,6 +2871,8 @@ def test_mistake_errors() -> bool:
         ("f = (. matches not int())", "use 'not matches' instead of 'matches not' (as in 'x not matches <pattern>')", (0, 7), ("matches not", "not matches")),
         ("x = y matches not int()", "use 'not matches' instead of 'matches not' (as in 'x not matches <pattern>')", (0, 6), ("matches not", "not matches")),
         ("f = (. not matches)", "expected a pattern after 'matches' (an operator section of 'matches' can only leave out the value, as in '(. matches <pattern>)')", (0, 18), None),
+        ("x[1] `f`= 3", "a backtick call has no in-place version (use 'x[1] = x[1] `f` ...')", (0, 8), None),
+        ("x.y `f` = 3", "a backtick call has no in-place version (use 'x.y = x.y `f` ...')", (0, 8), None),
         ("f(x: int = 5)", "a keyword argument can't have a type annotation (as in 'f(x=...)')", (0, 3), None),
         ("data union Shape:\n    data A()", "a union is defined with just 'union' (as in 'union Shape:')", (0, 0), None),
         ("type Shape = union:\n    data A()", "a union is defined with just 'union' (as in 'union Shape:')", (0, 0), None),
@@ -7865,6 +7867,14 @@ def f[T](x):
             parse(matches_code)
         assert len(collected) == 1 and "found '. matches' without a pattern, which accesses an attribute called 'matches'" in collected[0].bare_message, collected
         assert collected[0].suggestion is None, collected
+    # (a destructuring assignment that looks like an in-place backtick call, unless the backtick call doesn't end right at the '=')
+    with collect_warnings() as collected:
+        parse("f = x = max\nx `f`= 3")
+    assert len(collected) == 1 and "found 'x `f`= ...', which is a destructuring assignment that checks what it assigns with `f`, not an in-place backtick call (for that, use 'x = x `f` 3'; for a destructuring assignment, put a space before the '=')" in collected[0].bare_message, collected
+    assert collected[0].suggestion == ("x `f`=", "x = x `f`"), collected
+    with collect_warnings() as collected:
+        parse("operator <+>\nx = 1\ndef (a) <+> (b) = a\nx <+>= 3\nx `isinstance` = 3\nx `(. > 1)`= 3\ny = x `max` 3\ny = [x`max`3 == 3]\nprint(x`max`3, sep='`f`= 3')\n")
+    assert not collected, collected
     # (like tests, operator sections of 'matches' with a pattern that always matches do too)
     with collect_warnings() as collected:
         parse("x = int\nf = (. not matches x)")
@@ -13914,6 +13924,8 @@ def test_formatter() -> bool:
         #  (nor in the '.' of an operator section of 'matches')
         ("f = (.  matches   ==x)\ng = (.not matches Ok( _ ))\nh = x not matches ==y\n", "f = (. matches ==x)\ng = (. not matches Ok(_))\nh = x not matches ==y\n"),
         ("x = f $ y\nx = f(1) $ 2\nx = f $ (y)\nx <- 5\ny = x <- 5\n", "x = f $ y\nx = f(1) $ 2\nx = f$(y)\nx <- 5\ny = x < -5\n"),
+        #  (nor in an assignment with a backtick call right before its '=', which looks like it's in-place)
+        ("x `f`=3; y  `f` = 4\nx, y `f`=3\n", "x `f`= 3; y `f` = 4\nx, y `f` = 3\n"),
         ("x = f'a'\ny = [def (x) => x, y]\nz = x is 1\n", "x = f'a'\ny = [def (x) => x, y]\nz = x is 1\n"),
         #  (nor in # fmt: off regions)
         ("x=lambda x: x  # fmt: skip\ny=lambda x: x\n", "x=lambda x: x  # fmt: skip\ny = x => x\n"),

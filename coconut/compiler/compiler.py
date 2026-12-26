@@ -283,6 +283,7 @@ from coconut.compiler.parse_errors import (
     matches_section_re,
     no_matches_section_space_message,
     no_pattern_section_re,
+    infix_assign_re,
     no_section_pattern_message,
     lambda_blocks,
     opening_bracket,
@@ -3906,6 +3907,7 @@ class Compiler(Grammar, CompilerSettings):
         expressions, as in 'xs ++ ys' (concatenation in Haskell, but '+' followed by unary '+' here), and '<-' between
         two names, as in '[x * 2 | x <- xs]' (iteration in Haskell, but '<' followed by unary '-' here), and Haskell's
         operator sections '(+ 1)' and '(* 2)', and its 'f $ x' (a partial application of f that's called with x here). Also warn on
+        'x `f`= y', which looks like an in-place version of 'x `f` y', but is a destructuring assignment, on
         '(.matches x)', where '(. matches x)' would be an operator section, on '(. matches)', which isn't one, and on 'if x => 2:', whose condition is a lambda."""
         # (looking for just the operators first is much faster than looking for what's around them too)
         for spaced_dot_match in self.spaced_dot_regex.finditer(original) if re.search(r"[ \t]\.[ \t]", original) else ():
@@ -3943,6 +3945,21 @@ class Compiler(Grammar, CompilerSettings):
                 section_match.start(1),
                 noqa_able=True,
                 endpoint=section_match.end(1),
+            )
+        # (and 'x `f`= y', which isn't an in-place version of the backtick call 'x `f` y')
+        for infix_match in infix_assign_re.finditer(original) if "`=" in original else ():
+            target, func, value = infix_match.group(1, 2, 3)
+            in_place = target + " = " + target + " " + func + " "
+            self.strict_err_or_warn(
+                (
+                    "found '{target} {func}= ...', which is a destructuring assignment that checks what it assigns with {func}, not an in-place"
+                    + " backtick call (for that, use '{in_place}{value}'; for a destructuring assignment, put a space before the '=')"
+                ).format(target=target, func=func, in_place=in_place, value=value or "..."),
+                original,
+                infix_match.start(1),
+                noqa_able=True,
+                endpoint=infix_match.end(2) + 1,
+                suggestion=(infix_match.group(0)[infix_match.start(1) - infix_match.start():infix_match.end(2) + 1 - infix_match.start()], in_place.rstrip()) if value is not None else None,
             )
         for double_plus_match in self.double_plus_regex.finditer(original) if "++" in original else ():
             plus_loc = double_plus_match.start(2) + double_plus_match.group(2).index("++")

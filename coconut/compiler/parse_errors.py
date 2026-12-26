@@ -2231,6 +2231,13 @@ no_matches_section_space_message = (
     "found '.matches', which accesses an attribute called 'matches' (for an operator section, which makes a function that tests a"
     + " pattern, put a space after the '.', as in '(. matches <pattern>)')"
 )
+# an assignment to a name and a backtick call with nothing between it and the '=', as in 'x `f`= y', which looks like it's in-place
+#  (with what's assigned if it's simple enough to go after a backtick call without parentheses; but not with a custom operator,
+#  which does have an in-place version)
+infix_assign_re = lazy_regex(
+    r"(?:\A|[\n;:" + indent_chars + r"])[ \t" + indent_chars + r"]*([^\W\d]\w*)[ \t]*(`[ \t]*(?!" + custom_op_var + r")[^\W\d][\w.]*[ \t]*`)=(?![=>])[ \t]*(-?[\w.]+(?=[ \t]*(?:[;\n#]|\Z)))?",
+    re.U,
+)
 # an operator section of 'matches' without its pattern, as in '(. matches)', which is also an attribute called matches
 no_pattern_section_re = lazy_regex(r"[(\[{,|>=:][ \t\x0c]*(\.[ \t]+matches)[ \t\x0c]*(?=[)\]},;\n#`|<>*/%&^?]|(?:and|or|if|else|for|in|is)\b|\Z)")
 no_section_pattern_message = (
@@ -4233,8 +4240,6 @@ def paren_const_name_message(original, start, end):
     return None
 
 
-
-
 # a constant that can be the key of a dict pattern or an item of a set pattern: a number, a string, a dotted name, or a
 #  name that's a constant
 pattern_const_re = lazy_regex(
@@ -5929,6 +5934,10 @@ def other_mistake_message(original, endpoint):
         if re.match(r"\d\w*[^\W\d]\w*[ \t]*\Z", code_before, re.U):
             return ("names can't start with a digit", code_start)
         if open_index is None:
+            found = re.match(r"((?:[^\W\d]\w*|\)|\])(?:\.[^\W\d]\w*|\[[^\[\]]*\])+)[ \t]*(`[^`]*`)[ \t]*\Z", code_before, re.U)
+            if found and not any(c in found.group(0) for c in unquotable_chars):
+                target, func = found.groups()
+                return ("a backtick call has no in-place version (use '" + target + " = " + target + " " + func + " ...')", after_loc)
             found = lambda_assignment_re.search(code_before)
             if found:
                 return (lambda_stmt_message(("(" + found.group(1).strip() + ")") if found.group(1).strip() else "", found.group(2) + " ="), code_start + found.start(2))
