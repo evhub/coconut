@@ -3696,7 +3696,7 @@ As with [operator implicit partials](#implicit-partial-application) such as `(.+
 
 How each object along the path gets copied depends on its type:
 - the attributes of [`data` types](#data) and [`namedtuple`s](https://docs.python.org/3/library/collections.html#collections.namedtuple) are replaced using `._replace` (which also lets their fields be updated by their integer indexes), those of [dataclasses](https://docs.python.org/3/library/dataclasses.html) using `dataclasses.replace`, and those of any object that supports Python 3.13's [`copy.replace`](https://docs.python.org/3/library/copy.html#copy.replace) protocol by defining `__replace__` (on any Python version) using `__replace__`;
-- the items of `tuple`s are updated by making a new tuple, and those of `list`s and `dict`s by making a copy of the list or dict (which, for a `dict`, adds the key if it isn't already there), including slices of `tuple`s and `list`s; and
+- the items of `tuple`s and [`frozendict`s](#frozendict) are updated by making a new tuple or frozendict, and those of `list`s and `dict`s by making a copy of the list or dict (which, for a `dict` or `frozendict`, adds the key if it isn't already there), including slices of `tuple`s and `list`s; and
 - any other object is copied with [`copy.copy`](https://docs.python.org/3/library/copy.html#copy.copy), and then the new values are set on that shallow copy, using `setattr` for attributes (which can also add new attributes) and item assignment for items.
 
 At each step of the path, the object there is copied the way its own type is, such that, if `obj` is a `data` type but `obj.a` is an instance of a normal class, `obj |> (.a.x = 1)` uses `._replace` for `obj` and `copy.copy` for `obj.a`.

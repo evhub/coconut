@@ -1852,6 +1852,16 @@ def suite_test_part_4() -> bool:
     assert ordered |> (.["b"] = 2) == collections.OrderedDict([("a", 1), ("b", 2)]) and ordered == collections.OrderedDict([("a", 1)])  # type: ignore
     assert type(ordered |> (.["a"] = 0)) is collections.OrderedDict
     assert deque([1, 2]) |> (.[0] = 0) == deque([0, 2])
+    # frozendicts, whose items keep their order
+    frozen = fd{"b": 1, "a": 2}
+    new_frozen = frozen |> (.["a"] += 1) |> (.["c"] = 5) |> (.["b"] = 0)
+    assert type(new_frozen) is type(frozen) and list(new_frozen.items()) == [("b", 0), ("a", 3), ("c", 5)]
+    assert frozen == {"b": 1, "a": 2} and hash(new_frozen) == hash(fd{"c": 5, "b": 0, "a": 3})
+    frozen_players = fd{"p": player}
+    assert (frozen_players |> (.["p"].pos.x += 1))["p"] == (player |> (.pos.x += 1)) and frozen_players["p"] is player
+    assert UHolder(fd{"k": [1, 2]}, 0) |> (.x["k"][0] = 5) |> .x == fd{"k": [5, 2]}
+    assert_raises(=> frozen |> (.a = 2), TypeError, err_has="attribute 'a' of")  # type: ignore
+    assert_raises(=> frozen |> (.["z"] += 2), KeyError)
     # objects that copy.copy doesn't copy can't be updated without mutating them
     def no_copy_func() = None
     assert_raises(=> no_copy_func |> (.x = 1), TypeError, err_has="'function' object without mutating it")  # type: ignore
