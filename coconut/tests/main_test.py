@@ -8208,6 +8208,8 @@ assert not imported, imported
             ("x where:\n    x = y", [], ["where"]),
             ("x = where:\n    y", [], ["where"]),
             ("if x matches [1, *y] then y else x", [], ["if", "matches", "then", "else"]),
+            ("x matches `. > 2`\nmatches `f` x", [], ["matches"]),
+            ("match x:\n    case `. > 2`:\n    case `f` y = 1\ncase `f` x\ncase `f` y == 1", [], ["match", "case", "case"]),
             ("type X = int\n:type (+)\ntype int? |> print", [], ["type", ":type", "type"]),
             ("final x = 1", [], ["final"]),
             ("\u03bb x: x", [], ["\u03bb"]),

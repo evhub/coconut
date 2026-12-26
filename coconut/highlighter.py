@@ -72,6 +72,9 @@ value_ahead = r"(?:" + word_ahead + r"|[\d\"'{(\[]|(?:==|\*\*?|[-+~<])[^\s=])"
 # the soft keywords, except where they're names
 soft_keywords = word_start + r"(?::?(?:" + r"|".join((
     r"(?:match|case|cases|then|matches)(?=" + space + value_ahead + r")",
+    # (an infix check with nothing before it, as in x matches `f` or case `f` y:, but not matches `f` x or case `f` x)
+    r"matches(?=" + space + r"`)(?<=[^\s(\[{,:][^\S\n]matches)",
+    r"case(?=" + space + r"`[^`\n]*`[^\n]*(?::|\s=\s))",
     r"match(?=" + space + r"(?:async" + space + r")?for\b)(?<=[^\s(\[{,:]\smatch)",
     r"(?:addpattern|copyclosure|recursive)(?=" + space + r"(?:addpattern|async|case|class|copyclosure|data|def|match|recursive|yield)\b)",
     r"type(?=" + space + r"(?:" + word_ahead + r"|[\"'])|\s*" + parens + r"\s*(?:->|\u2192)|\s*\((?:[^()]|\([^()]*\))*;|(?<=:type)" + space + r"\()",
