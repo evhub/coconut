@@ -1889,7 +1889,11 @@ class Resolver(object):
                         else:
                             results += self.item(value)
                     elif isinstance(value, Instance):
-                        methods = [method for method in self.member_values(value, "__getitem__") if isinstance(method, Function)]
+                        methods = [
+                            method for method in self.member_values(value, "__getitem__") if isinstance(method, Function)
+                            # (not the overload of it for slices)
+                            and not any(param.annotation is not None and param.annotation[0][-1].is_name("slice") for param in method.binding.params or ())
+                        ]
                         if methods:
                             results += [result for method in methods for result in self.called(method)]
                         elif len(item.items) == 1 and item.items[0].kind == NUMBER and item.items[0].text.isdigit():

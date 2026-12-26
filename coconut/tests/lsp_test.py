@@ -1501,7 +1501,8 @@ def test_goto_references(goto_project):
         in_file = relative(analyzer(path).references(line, start))
         assert set(in_file) <= set(found) and set(loc[0] for loc in in_file) == {path}, label
         # renaming changes all of them that have the same name, or none if there's no way to tell whether something is one of them
-        if label in ("Base.__init__", "<+>", "missing_name", "children"):
+        #  (such as the .motor in map$(.motor))
+        if label in ("Base.__init__", "<+>", "missing_name", "children", "motor", "wheels", "spares"):
             with pytest.raises(ValueError):
                 analyzer(path).rename_locations(line, start)
         else:
