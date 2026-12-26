@@ -2750,6 +2750,9 @@ def lambda_operand_message(original, endpoint):
         # (the parser also gets past the deprecated '->', since what's around it could be a type)
         if lambda_loc > endpoint or endpoint > arrow_end and not (old_arrow and endpoint >= expression_end(original, arrow_end)) or old_arrow and is_in_type(original, lambda_loc):
             continue
+        # (the return type of a function that defines an operator, as in 'def self @ (other: Vec) -> float')
+        if old_arrow and def_start_re.match(code) and not re.search(r"[=:]", top_level_text(code[:operand_match.start()])):
+            continue
         op = " ".join((operand_match.group(1) or operand_match.group(2)).split())
         body_start = arrow_end
         if operand_match.group(3) == "lambda":
@@ -4597,6 +4600,8 @@ foreign_definition_words = {
     "trait": "class", "interface": "class", "abstract class": "class",
 }
 def_modifiers = ("async", "match", "addpattern", "copyclosure", "recursive", "yield", "case")
+# the start of a function definition, up to its def
+def_start_re = lazy_regex(r"\s*(?:(?:" + "|".join(def_modifiers) + r")[ \t]+)*def\b")
 foreign_definition_re = lazy_regex(
     r"(" + "|".join(sorted((word.replace(" ", r"[ \t]+") for word in foreign_definition_words), key=len, reverse=True))
     + r")[ \t]+([A-Z]\w*)[ \t]*(?=[(\[{:=<]|\Z)",
