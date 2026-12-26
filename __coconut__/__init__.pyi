@@ -3004,6 +3004,8 @@ if not MYPY:
     @_t.overload
     def fmap(func: _coconut_section, obj: _t.Union[_t.Iterator[_t.Any], _t.KeysView[_t.Any], _t.ValuesView[_t.Any], range]) -> map[_t.Any]: ...
 @_t.overload
+def fmap(func: _t.Callable[..., _t.Any], obj: _coconut_array) -> _t.Any: ...
+@_t.overload
 def fmap(func: _t.Callable[[_T], _U], obj: _t.Iterable[_T], *, fallback_to_init: bool = False) -> _t.Iterable[_U]:
     """fmap(func, obj) creates a copy of obj with func applied to its contents.
 
