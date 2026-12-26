@@ -466,6 +466,8 @@ duplicate data field 'x' (line 1)
         ("ys = xs |>\n    map$(str)", "expected an expression after '|>' (to continue the expression on the next line, put parentheses around the whole expression)"),
         ("f = def (x) =>\n    x + 1", "expected an expression after '=>' (to continue the expression on the next line, put parentheses around the whole expression)"),
         ("f = def (x) =>\n    y = x + 1\n    y * 2", "a lambda's body can't be an indented block (use a 'def' function instead) (line 1)"),
+        ("def g() =\n    def (x) =>\n        x", "a lambda's body can't be an indented block (put it on the same line as its '=>', or give the function a name to use a block, as in 'def f(...):') (line 2)"),
+        ("def g(y) =\n    match def (x: int) -> int =>\n        return y", "a lambda's body can't be an indented block"),
         ("f = x =>\n    print(x)\n    x", "a lambda's body can't be an indented block"),
         ("f = (def (x) => for y in x: print(y))", "a lambda's body can't have a block in it, like this 'for' (use a 'def' function instead)"),
         ("f = def (x) => print(x); while x: x -= 1", "a lambda's body can't have a block in it, like this 'while'"),

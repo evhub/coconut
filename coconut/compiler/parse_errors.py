@@ -4600,6 +4600,9 @@ def def_in_expr_message(original, endpoint):
     return (message, code_start + found.start(1))
 
 
+# a statement lambda that starts a line, and ends it with its arrow
+lambda_header_re = lazy_regex(r"((?:(?:async|copyclosure|recursive|match)[ \t]+)*def[ \t]*\(.*\S[ \t]*)=>[ \t\x0c]*\Z")
+
 # what comes before a value on its line, as in 'x = ', 'def f(x) = ', or 'return ', and in a statement lambda or not, 'f = x => '
 value_prefix = r"(.*?(?<![=!<>:+\-*/%@&|^~.?])=(?![=>])[ \t]*|return[ \t]+|.*=>[ \t]*)"
 # how other languages write matches, with what's being matched (after a value_prefix, as group 1) as group 2
@@ -4625,6 +4628,12 @@ def foreign_match_message(original, endpoint):
             if message is not None:
                 return message
         code_start, code = code_line_at(original, loc)
+        lambda_match = lambda_header_re.match(code)
+        if lambda_match and endpoint >= code_start + lambda_match.end(1) and unclosed_bracket(original, code_start) is None:
+            return (
+                "a lambda's body can't be an indented block (put it on the same line as its '=>', or give the function a name to use a block, as in 'def f(...):')",
+                code_start + lambda_match.end(1),
+            )
         for match_re in foreign_matches:
             found = match_re.match(code)
             if not found or i > 0 and found.group(1) or endpoint < code_start + found.end(1):
