@@ -2682,15 +2682,21 @@ Coconut's `matches` operator checks whether a value matches a [pattern](#match),
 ```
 where `<value>` is the item to match against and `<pattern>` is any [`match` pattern](#match), and `<value> not matches <pattern>` is the same as `not (<value> matches <pattern>)`.
 
+To make a function that tests a pattern, leave out the value: `(. matches <pattern>)` is `x => x matches <pattern>`, and `(. not matches <pattern>)` is `x => x not matches <pattern>`, as in `xs |> filter$(. matches Ok(_))`. As with other [operator sections](#implicit-partial-application):
+- It needs its own parentheses, unless it's the only argument to a function call or in backticks (as in the [infix check](#match) `` x `. matches Ok(_)` ``). Everything up to the closing parenthesis is the pattern, which needs parentheses of its own if it uses `and`, `or`, or `as`, as in `(. matches (A() as a))` (or, directly in backticks, if it has an infix check at the end).
+- It can be hashed and, if it isn't inside of a function or class, pickled, unlike the lambda.
+
+Unlike with other operator sections, whose operand is only evaluated once, when the section is, any expressions in the pattern are evaluated each time that the function is called, as they are for the lambda (but the variables of any comprehension around the section are what they were when it was made). There has to be a space after the `.`, since `.matches` is an attribute access, and the pattern can't be what's left out.
+
 `matches` only tests the pattern: any names the pattern binds stay inside the test, so they can't be used afterwards (and don't overwrite variables with the same names). To use the values a pattern binds, use a [`match` statement](#match), [`case` statement](#case), or [`match` expression](#match-expressions) instead (Coconut warns about a use of a name that nothing but a `matches` pattern binds, as in `a if x matches P(a) else b`; with [`--strict`](#strict-mode), that's an error). A pattern can still use any variables in scope, e.g. in `==<expr>` checks, including the parameters of enclosing lambdas and the variables of enclosing comprehensions.
 
-`matches` has the same precedence as `in`: everything to its left is the value, and the test as a whole goes inside `not`, `and`, `or`, and conditional expressions. Thus, `x matches A() and y` means `(x matches A()) and y`, so patterns using `and`, `or`, or `as` need parentheses, as in `x matches (A() as a)` (including after the `->` of a view pattern). Unlike `in`, `matches` doesn't chain with other comparisons, so `x matches 1 == y` is a syntax error, and anything that binds more tightly needs parentheses around the test, as in `(x matches 1) |> print`. There's also no [operator section](#implicit-partial-application) for `matches`: to make a function that tests a pattern, use a lambda, as in `x => x matches A()` (Coconut warns about `(. matches y)`, which accesses an attribute). `matches` is a [soft keyword](#handling-keywordvariable-name-overlap), so it can still be used as a variable name everywhere except right after a value (where `\matches` gives the variable).
+`matches` has the same precedence as `in`: everything to its left is the value, and the test as a whole goes inside `not`, `and`, `or`, and conditional expressions. Thus, `x matches A() and y` means `(x matches A()) and y`, so patterns using `and`, `or`, or `as` need parentheses, as in `x matches (A() as a)` (including after the `->` of a view pattern). Unlike `in`, `matches` doesn't chain with other comparisons, so `x matches 1 == y` is a syntax error, and anything that binds more tightly needs parentheses around the test, as in `(x matches 1) |> print`. `matches` is a [soft keyword](#handling-keywordvariable-name-overlap), so it can still be used as a variable name everywhere except right after a value (where `\matches` gives the variable).
 
 Since a bare name in a pattern matches anything (and assigns to it), Coconut warns about (or, with [`--strict`](#strict-mode), disallows) a `matches` test whose pattern always matches, such as `x matches Point` when `x matches Point()` was meant.
 
 `matches` compiles to a call to a function, defined right before the statement, that does the match. That means the pattern is only evaluated when the test is, that it can't use `yield` or `await`, and that the test can be used anywhere an expression can. Note that, like lambdas and comprehensions, a `matches` pattern in a class body can't see variables defined in the class body.
 
-Type checkers can narrow the type of the value with `matches`, except directly in a class body, just as they can with [`match`](#match). For example, if `shape: Shape` in the example below, then `shape.w` type checks in `shape.w if shape matches Rect(_, _) else 0`, and if `ports: dict[str, int]?`, then `ports` is known not to be `None` inside of `if ports matches {"http": _}:`. If the test is false, what the pattern always matches is only ruled out if it's `None` or all instances of built-in types and [`data`](#data) types defined in the same file. Thus, for `x: int | str`, `x` is an `int` inside of `if x matches int():` and a `str` inside of its `else:`.
+Type checkers can narrow the type of the value with `matches`, except directly in a class body, just as they can with [`match`](#match). For example, if `shape: Shape` in the example below, then `shape.w` type checks in `shape.w if shape matches Rect(_, _) else 0`, and if `ports: dict[str, int]?`, then `ports` is known not to be `None` inside of `if ports matches {"http": _}:`. If the test is false, what the pattern always matches is only ruled out if it's `None` or all instances of built-in types and [`data`](#data) types defined in the same file. Thus, for `x: int | str`, `x` is an `int` inside of `if x matches int():` and a `str` inside of its `else:`. Likewise, Pyright knows that `shapes |> filter$(. matches Rect(_, _))` only has `Rect`s in it.
 
 ##### Example
 
@@ -2702,7 +2708,7 @@ union Shape:
 
 shapes = [Circle(1), Rect(2, 3), Rect(4, 4)]
 squares = [s for s in shapes if s matches Rect(w, w)]
-assert squares == [Rect(4, 4)]
+assert squares == [Rect(4, 4)] == shapes |> filter$(. matches Rect(w, w)) |> list
 
 def is_command(words: list[str]) -> bool = words matches ["say", *_] | ["quit"]
 assert is_command(["say", "hi"]) and not is_command(["hello"])
@@ -2720,7 +2726,7 @@ def is_square(s):
 
 shapes = [Circle(1), Rect(2, 3), Rect(4, 4)]
 squares = [s for s in shapes if is_square(s)]
-assert squares == [Rect(4, 4)]
+assert squares == [Rect(4, 4)] == list(filter(is_square, shapes))
 
 def is_command(words: list[str]) -> bool:
     match words:
@@ -3538,7 +3544,12 @@ Furthermore, Coconut also supports implicit operator function partials for arbit
 (. `<name>` <arg>)
 (<arg> `<name>` .)
 ```
-based on Coconut's [infix notation](#infix-functions) where `<name>` is the name of the function. Additionally, `` `<name>` `` can instead be a [custom operator](#custom-operators) (in that case, no backticks should be used).
+based on Coconut's [infix notation](#infix-functions), and functions that test a pattern as
+```
+(. matches <pattern>)
+(. not matches <pattern>)
+```
+which are for the [`matches`](#matches) operator. For infix functions, `<name>` is the name of the function. Additionally, `` `<name>` `` can instead be a [custom operator](#custom-operators) (in that case, no backticks should be used).
 
 Attribute accesses, method calls, indexes, and iterator indexes can be chained in any order and any number, as in `.name.strip().lower()`, `.items[0].price`, or `.get("xs")$[0]`: the implicit partial applies each of them to its argument in turn, such that `(.a[0].b(x))(obj)` is `obj.a[0].b(x)`. As with a single method call or index, the method arguments and indexes are evaluated when the implicit partial is created, not each time it's called.
 

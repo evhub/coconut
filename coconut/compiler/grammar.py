@@ -1177,6 +1177,20 @@ def match_before(many_match, match, star, comma, start, end):
     )
 
 
+def make_matches_pattern(base_match_no_view, view_pattern, isinstance_item, bar):
+    """Make the grammar for the pattern of a matches test, other than any infix checks after it."""
+    base_match = Group(view_pattern("view") | base_match_no_view)
+    isinstance_match = (
+        labeled_group(base_match + OneOrMore(isinstance_item), "isinstance_is")
+        | base_match
+    )
+    bar_or_alternative = alternative(isinstance_match)
+    return (
+        alternatives(labeled_group(bar_or_alternative + OneOrMore(bar.suppress() + bar_or_alternative), "or"))
+        | isinstance_match
+    )
+
+
 case_def_case_regex = lazy_regex(r"case[ \t]*\(")
 
 
@@ -1789,18 +1803,27 @@ class Grammar(object):
             | ~only_comp_ahead + labeled_group(stores_loc_item + test_no_infix + stores_loc_item + partialable_op + stores_loc_item + dot.suppress(), "left partial")
         )
         right_partial_tokens_in_backticks = labeled_group(~(dot + dollar + lbrack) + dot.suppress() + stores_loc_item + partialable_op_in_backticks + stores_loc_item + test_no_infix + stores_loc_item, "right partial")
+        # what starts an operator section for matches (since matches can also be a name, the space after the '.' is what makes
+        #  it different from .matches, and there has to be something after it that a pattern can start with)
+        matches_section_start = FollowedBy(regex_item(
+            r"\.(?:\s*:?\s*not\s+|\s+|(?=\s*:)):?\s*matches(?:\s+(?!(?:and|or|not|if|else|for)\b)[\w\\.\-+" + strwrapper + r"]|\s*(?:[(\[{`]|==))"
+        ))
         partial_op_item_in_backticks = Forward()
         partial_op_item_in_backticks_ref = (
             right_partial_tokens_in_backticks
             | ~only_comp_ahead + labeled_group(stores_loc_item + test_no_infix + stores_loc_item + partialable_op_in_backticks + stores_loc_item + dot.suppress(), "left partial")
         )
         partial_op_item = Forward()
+        # (. matches <pattern>)
+        matches_section = Forward()
+        matches_section_in_backticks = Forward()
         # (.<path> <op> <value>); like operator sections, these need their own parentheses
         update_section_tokens = Forward()
         update_section = attach(update_section_tokens, update_section_handle)
         op_item = (
             # must stay in exactly this order
             partial_op_item
+            | matches_section
             | update_section
             | typedef_op_item
             | base_op_item
@@ -1811,6 +1834,7 @@ class Grammar(object):
         call_op_item = (
             # must stay in exactly this order
             partial_op_item
+            | matches_section
             | update_section_arg
             | typedef_op_item
             | base_op_item
@@ -1855,6 +1879,7 @@ class Grammar(object):
         many_match = Forward()
         many_match_before_in = Forward()
         matches_pattern = Forward()
+        matches_pattern_in_backticks = Forward()
 
         args_list = (
             ~just_op
@@ -2215,7 +2240,7 @@ class Grammar(object):
             + rbrack.suppress()
         )
         implicit_partial_chain_tokens = (
-            dot.suppress()
+            ~matches_section_start + dot.suppress()
             + (implicit_partial_name | implicit_partial_index)
             + ZeroOrMore((dot.suppress() + implicit_partial_name) | implicit_partial_index)
         )
@@ -2456,6 +2481,7 @@ class Grammar(object):
             | (
                 # (this has the same order as op_item)
                 partial_op_item_in_backticks
+                | matches_section_in_backticks
                 | attach(update_section_start + test_no_infix, update_section_handle)
                 | base_op_item
                 | quoted_custom_op
@@ -2606,6 +2632,8 @@ class Grammar(object):
         matches_test = Forward()
         matches_whole_pattern = Forward()
         matches_whole_pattern_ref = whole_pattern(matches_pattern)
+        matches_whole_pattern_in_backticks = Forward()
+        matches_whole_pattern_in_backticks_ref = whole_pattern(matches_pattern_in_backticks)
         matches_test_ref = (
             expr
             # (checked first since this is tried after every comparison operand, and the keywords are rarely there)
@@ -2616,6 +2644,9 @@ class Grammar(object):
             + matches_whole_pattern
             + stores_loc_item
         )
+        matches_section_kwd = matches_section_start + dot.suppress() + addspace(Optional(keyword("not")) + keyword("matches"))
+        matches_section_ref = matches_section_kwd + stores_loc_item + matches_whole_pattern + stores_loc_item
+        matches_section_in_backticks_ref = matches_section_kwd + stores_loc_item + matches_whole_pattern_in_backticks + stores_loc_item
         not_test = Forward()
         not_test_ref = ZeroOrMore(keyword("not")) + (matches_test | comparison)
         # we condense "and" and "or" into one, since Python handles the precedence, not Coconut
@@ -3177,19 +3208,18 @@ class Grammar(object):
         # the pattern in x matches <pattern> can't have and, or, or as at the top level (including after
         #  the -> of a view pattern), since x matches A() and y should mean (x matches A()) and y,
         #  so those patterns need parentheses (otherwise, these are the same as the patterns above)
-        matches_base_match = Group((negable_atom_item + arrow.suppress() + matches_pattern)("view") | base_match_no_view)
-        matches_isinstance_match = (
-            labeled_group(matches_base_match + OneOrMore(keyword("is").suppress() + negable_atom_item), "isinstance_is")
-            | matches_base_match
-        )
-        matches_bar_or_alternative = alternative(matches_isinstance_match)
-        matches_bar_or_match = (
-            alternatives(labeled_group(matches_bar_or_alternative + OneOrMore(bar.suppress() + matches_bar_or_alternative), "or"))
-            | matches_isinstance_match
-        )
+        matches_isinstance_item = keyword("is").suppress() + negable_atom_item
+        matches_bar_or_match = make_matches_pattern(base_match_no_view, negable_atom_item + arrow.suppress() + matches_pattern, matches_isinstance_item, bar)
         matches_pattern <<= (
             labeled_group(matches_bar_or_match + OneOrMore(infix_check), "infix")
             | matches_bar_or_match
+        )
+        # (directly in backticks, the next backtick is always the one that closes them)
+        matches_pattern_in_backticks <<= ~unsafe_backtick + make_matches_pattern(
+            base_match_no_view,
+            negable_atom_item + arrow.suppress() + matches_pattern_in_backticks,
+            matches_isinstance_item,
+            bar,
         )
 
         matchlist_as = infix_match + OneOrMore(keyword("as").suppress() + setname)

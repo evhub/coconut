@@ -554,6 +554,17 @@ def is_value_end(item):
     return item.kind in (STRING, NUMBER, GROUP) or item.kind == OP and item.text in ("$", "?", ")")
 
 
+def is_matches_section(items, i):
+    """Whether the 'matches' at i is the operator of a section like '(. matches int())', which needs a space after its '.' to not be an
+    attribute, as in '.matches'."""
+    if i and items[i - 1].is_name("not"):
+        i -= 1
+        spaced = True
+    else:
+        spaced = i and (items[i - 1].line, items[i - 1].col + 1) != (items[i].line, items[i].col)
+    return bool(spaced) and items[i - 1].is_op(".") and (i < 2 or items[i - 2].kind == OP and not is_value_end(items[i - 2]))
+
+
 def header_end(items, start, texts=(":",)):
     """Find where the header of a compound statement ends, skipping lambdas."""
     lambdas = 0
@@ -1826,7 +1837,8 @@ class FileScopes(object):
             item = items[i]
             following = items[i + 1] if i + 1 < size else None
             if item.kind == NAME:
-                after_dot = i and items[i - 1].is_op(".")
+                is_section = item.text == "matches" and following is not None and not item.escaped and is_matches_section(items, i)
+                after_dot = i and items[i - 1].is_op(".") and not is_section
                 if after_dot:
                     base = items[atom_start:i - 1] if atom_start is not None and atom_start < i - 1 else None
                     if base and base[-1].is_op("?"):
@@ -1859,7 +1871,7 @@ class FileScopes(object):
                         i = end
                         atom_start = None
                         continue
-                    if item.text == "matches" and i and is_value_end(items[i - 1] if not items[i - 1].is_name("not") or i < 2 else items[i - 2]) and following is not None:
+                    if is_section or item.text == "matches" and i and is_value_end(items[i - 1] if not items[i - 1].is_name("not") or i < 2 else items[i - 2]) and following is not None:
                         end = i + 1
                         while end < size and not items[end].is_name("if", "else", "and", "or"):
                             end += 1

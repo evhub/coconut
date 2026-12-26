@@ -1289,7 +1289,7 @@ class Formatter(object):
         if not is_atom_end(prev):
             return True
         if prev.kind == NAME and prev.text == "matches":
-            return i >= 2 and is_atom_end(tokens[i - 2])
+            return i >= 2 and (is_atom_end(tokens[i - 2]) or tokens[i - 2].kind == DOT or tokens[i - 2].text == "not")
         return prev.kind == NAME and prev.text == "case" and i == 1
 
     @staticmethod
@@ -1480,8 +1480,8 @@ class Formatter(object):
     def keep_misread_operators(self):
         """Leave the spacing that shows that an operator is probably another language's as it was: a '.' or '$' with spaces around
         it, as in 'f . g' and 'f $ x', '++', as in 'xs ++ ys', and '<-', as in 'x <- xs', which mean f.g, (f$)(x), xs + +ys, and
-        x < -xs, and of the '.' of '(. matches x)', which means (.matches x), since the compiler goes by it to warn about them
-        (see Compiler.check_other_language_operators)."""
+        x < -xs, since the compiler goes by it to warn about them (see Compiler.check_other_language_operators), and the space
+        that makes '(. matches x)' an operator section."""
         for line in self.lines:
             for k in range(1, len(line.tokens) - 1):
                 prev, tok, nxt = line.tokens[k - 1:k + 2]

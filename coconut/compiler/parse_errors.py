@@ -334,10 +334,10 @@ named_funcdef_start_re = lazy_regex(
 arrow_after_params_re = lazy_regex(r"[ \t\x0c]*(?:->[^=]*)?=>")
 
 # binary operators that can come after the '.' of an operator implicit partial (as in .+1)
-section_op_re = r"(?:\*\*|//|<<|>>|<=|>=|==|!=|[-+*/%@&|^<>]|`|(?:and|or|in|is|not)\b)"
+section_op_re = r"(?:\*\*|//|<<|>>|<=|>=|==|!=|[-+*/%@&|^<>]|`|(?:and|or|in|is|not|(?<=[ \t\x0c])matches(?=[ \t]+[\w(\[{" + strwrapper + r"]))\b)"
 # an operator implicit partial, where an expression can start
 section_start_re = lazy_regex(
-    r"(?:^|[=(\[{,:]|(?:^|[^\w])(?:return|yield|in|else|if))[ \t\x0c]*(\.)[ \t\x0c]*" + section_op_re,
+    r"(?:^|[=(\[{,:]|[|.]\??\*{0,2}>|(?:^|[^\w])(?:return|yield|in|else|if))[ \t\x0c]*(\.)[ \t\x0c]*" + section_op_re,
     re.U,
 )
 max_quoted_section_len = 20
@@ -2144,27 +2144,64 @@ pattern_pair_re = lazy_regex(
 )
 
 
-# an attempt at an operator section with 'matches' for its operator, as in '(. matches int())', which is an attribute called matches
-#  (as in '.matches(x)' or '.matches x'), or as in '(matches int())'
+# an attempt at an operator section with 'matches' for its operator that isn't one, as in '(matches int())', or as in
+#  '(.matches int())', which is an attribute called matches
 matches_section_re = lazy_regex(
-    r"(?:\A|[^\w.)\]} \t\x0c" + unwrapper + r"])[ \t\x0c]*((?:(\.)[ \t]+)?(not[ \t]+)?matches)(?=[ \t]+(?!(?:in|is|and|or|not|if|else|for|as)\b)[\w(\[{" + strwrapper + r"])",
+    r"(?:\A|[^\w.)\]} \t\x0c" + unwrapper + r"])[ \t\x0c]*(\.?(not[ \t]+)?matches)(?=[ \t]+(?!(?:in|is|and|or|not|if|else|for|as)\b)([\w(\[{" + strwrapper + r"]))",
     re.U,
+)
+no_matches_section_space_message = (
+    "found '.matches', which accesses an attribute called 'matches' (for an operator section, which makes a function that tests a"
+    + " pattern, put a space after the '.', as in '(. matches <pattern>)')"
 )
 
 # where the pattern of a 'matches' test ends
 after_matches_test_re = lazy_regex(r"[,;]|=>|->|(?<![=!<>])=(?!=)|:|(?<![\w.])(?:and|or|if|else|for|in|is|lambda|where)\b", re.U)
 
 
-def matches_section_message(section_match):
+def matches_section_message(original, section_match):
     """Get (message, where it is, suggestion) for a match of matches_section_re."""
-    section, dot, negated = section_match.groups()
+    section, negated, _ = section_match.groups()
     test = ("not " if negated else "") + "matches"
+    if section.startswith("."):
+        return (no_matches_section_space_message, section_match.start(1), (section, ". matches"))
     return (
-        ("there's no operator section for '" if dot else "expected an expression before '") + test
-        + "' (to make a function that tests a pattern, use a lambda, as in 'x => x " + test + " <pattern>')",
+        "expected an expression before '" + test + "' (for an operator section, use '(. " + test + " ...)')",
         section_match.start(1),
-        (section, "x => x " + test) if dot else None,
+        (section, ". " + test) if original[:section_match.start(1)].rstrip(" \t\x0c").endswith("(") else None,
     )
+
+
+# a 'matches' test, or an operator section of one, up to a keyword that's not part of its pattern
+matches_pattern_kwd_re = lazy_regex(
+    r"(?:[\w)\]}" + unwrapper + r"]|(\.))[ \t\x0c]*(?<![\w.])(?:not[ \t]+)?matches[ \t]+[^,;:=]*?(?<![\w.])(and|or|as|if)\b",
+    re.U,
+)
+
+
+def matches_pattern_kwd_message(original, endpoint):
+    """If the parser stopped at an 'as' in the pattern of a 'matches' test, or an 'and', 'or', or 'as' in an operator section of one,
+    which need parentheses there, or an 'if', get (message, where it is), or None."""
+    code_start, _ = code_line_at(original, endpoint)
+    open_index = unclosed_bracket(original, endpoint)
+    if open_index is not None:
+        code_start = max(code_start, open_index + 1)
+    # (without what's in any brackets)
+    text = top_level_text(original[code_start:line_bounds(original, endpoint)[1]])
+    for kwd_match in matches_pattern_kwd_re.finditer(text):
+        dot, kwd = kwd_match.groups()
+        kwd_start = code_start + kwd_match.start(2)
+        if (kwd == "as" or dot) and len(original[:kwd_start].rstrip(" \t\x0c")) <= endpoint <= kwd_start + len(kwd) + 1:
+            if kwd == "if":
+                return ("the pattern of a 'matches' test can't have a guard (use a lambda and 'and' instead, as in 'x => x matches int() and x > 0')", kwd_start)
+            pattern = "(<pattern> " + kwd + (" <name>)" if kwd == "as" else " <pattern>)")
+            return (
+                "a pattern with '" + kwd + "' needs parentheses around it after 'matches' (as in '" + ("(. matches " + pattern + ")" if dot else "x matches " + pattern) + "'"
+                + (", or, to test something else too, use a lambda, as in 'x => x matches <pattern> " + kwd + " ...'" if kwd != "as" else "")
+                + ")",
+                kwd_start,
+            )
+    return None
 
 
 def missing_else_message(original, endpoint):
@@ -2180,19 +2217,19 @@ def missing_else_message(original, endpoint):
 
 def after_matches_test_message(original, endpoint):
     """If the parser stopped at something that can't come after a 'matches' test, as in 'x matches int() |> print', or after an
-    attempt at an operator section with 'matches', as in '(. matches int())', get (message, where it is, suggestion), or None."""
+    attempt at an operator section with 'matches', as in '(matches int())', get (message, where it is, suggestion), or None."""
     code_start, _ = code_line_at(original, endpoint)
     open_index = unclosed_bracket(original, endpoint)
     if open_index is not None:
         code_start = max(code_start, open_index)
     for section_match in matches_section_re.finditer(original, code_start, line_bounds(original, endpoint)[1]):
         if re.match(r"[ \t]*[\w.]*\Z", original[section_match.end():max(section_match.end(), endpoint)], re.U):
-            return matches_section_message(section_match) if section_match.start(1) <= endpoint else None
+            return matches_section_message(original, section_match) if section_match.start(1) <= endpoint else None
     #  (or with its pattern left out, as in '(1 matches .)')
     dot_match = re.search(r"(?<![\w.])matches[ \t]+(\.)[ \t]*\Z", original[code_start:endpoint], re.U)
     if dot_match:
         return (
-            "expected a pattern after 'matches' (there's no operator section for 'matches', so '.' can't take its place)",
+            "expected a pattern after 'matches' (an operator section of 'matches' can only leave out the value, as in '(. matches <pattern>)')",
             code_start + dot_match.start(1),
             None,
         )
@@ -2206,10 +2243,16 @@ def after_matches_test_message(original, endpoint):
     if not op_match:
         return None
     before = top_level_text(original[code_start + (open_index == code_start):op_start])
-    tests = list(re.finditer(r"[\w)\]}" + unwrapper + r"][ \t\x0c]+(?:not[ \t]+)?matches[ \t]+(?=[^ \t])", before, re.U))
+    tests = list(re.finditer(r"(?:[\w)\]}" + unwrapper + r"][ \t\x0c]+|\.(?:[ \t\x0c]+|(?=not\b)))(?:not[ \t]+)?matches[ \t]+(?=[^ \t])", before, re.U))
     if not tests or after_matches_test_re.search(before[tests[-1].end():]):
         return None
     op = op_match.group(op_match.lastindex)
+    if tests[-1].group().startswith("."):
+        return (
+            "expected ')' after the pattern in an operator section of 'matches' (for anything else, use a lambda, as in 'x => (x matches <pattern>) " + op + " ...')",
+            op_start + op_match.start(op_match.lastindex),
+            None,
+        )
     return (
         "a 'matches' test needs parentheses around it before '" + op + "' (as in '(x matches <pattern>) " + op + " ...')",
         op_start + op_match.start(op_match.lastindex),
@@ -3667,7 +3710,7 @@ def misused_section_dot_message(original, endpoint):
 
 
 # an operator section of an operator that only has one operand, as in '(. not ready)'
-unary_op_section_re = lazy_regex(r"\([ \t]*\.[ \t]*(not\b(?!\W+in\b)|~)[ \t]*")
+unary_op_section_re = lazy_regex(r"\([ \t]*\.[ \t]*(not\b(?!\W+(?:in|matches)\b)|~)[ \t]*")
 
 
 def unary_op_section_message(original, endpoint):
@@ -4251,6 +4294,9 @@ def foreign_code_message(original, endpoint):
         found = re.match(r"&(?:mut[ \t]+)?([^\W\d][\w.]*)", original[amp_loc:], re.U)
         if found:
             return ("to pass something on, just use its name (as in '" + found.group(1) + "'), without a '&'", amp_loc, (found.group(0), found.group(1)))
+    message = matches_pattern_kwd_message(original, endpoint)
+    if message is not None:
+        return message
     for found in as_type_re.finditer(code):
         if (
             abs(stopped_at - found.start(2)) <= 1 or open_index is None and stopped_at >= found.end()
@@ -6878,6 +6924,8 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
         func_match = implicit_string_arg_re.search(before)
         if func_match:
             func = func_match.group(1)
+            if func == "matches" and before[:func_match.start(1)].endswith("."):
+                return (no_matches_section_space_message, func_match.start(1) - 1, (".matches", ". matches"))
             if func[0] in ")]":
                 return ("strings can't be arguments in implicit function application (call the function with parentheses instead)", False)
             if func in other_language_prints:
@@ -7426,7 +7474,7 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
     if message is not None:
         return message
 
-    # what can't come after a 'matches' test, as in 'x matches int() |> print', or a section of one, as in '(. matches int())'
+    # what can't come after a 'matches' test, as in 'x matches int() |> print', or what isn't a section of one, as in '(matches int())'
     message = after_matches_test_message(original, endpoint)
     if message is not None:
         return message

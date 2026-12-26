@@ -1273,6 +1273,7 @@ def «case_where»(«value:case_where.value») =
             «w8» = 1
 
 print(value matches («q1», ==‹q1›) for «value:genexp.value» in [(1, 1)])
+print((. matches («q2», ==‹q2›)), [(. not matches ‹Square›(«q3» `. matches ==‹q3›`))], (.matches), {‹first›: 1} |> .matches)
 print([‹elem› + ‹inner:comp.inner› for «elem» in range(3) if ‹elem› for «inner:comp.inner» in range(‹elem›)])
 print([«got» := 3, ‹got›], {‹kk›: ‹vv› for «kk», «vv» in {}.items()})
 

@@ -606,9 +606,9 @@ duplicate data field 'x' (line 1)
         ("import foo as bar, (baz)", "the parentheses in an 'import' go around everything that it imports (as in 'import (a, b as c)')"),
         ("import Data.List (sort, nub)", "to import names from a module, use 'from Data.List import sort, nub'"),
         ("import qualified Data.Map as M", "leave off the 'qualified' (names from an imported module always need its name before them)"),
-        # (tests with 'matches' don't have sections for the pattern)
-        ("f = (1 matches .)", "expected a pattern after 'matches' (there's no operator section for 'matches', so '.' can't take its place)"),
-        ("ys = filter$(x matches ., xs)", "expected a pattern after 'matches' (there's no operator section for 'matches'"),
+        # (sections of 'matches' can't leave out the pattern)
+        ("f = (1 matches .)", "expected a pattern after 'matches' (an operator section of 'matches' can only leave out the value, as in '(. matches <pattern>)')"),
+        ("ys = filter$(x matches ., xs)", "expected a pattern after 'matches' (an operator section of 'matches' can only leave out the value"),
         # (class patterns match a single item, so they can't be one side of a split pattern on their own)
         ("Comment(text) + _ = [x]", "the patterns on both sides of '+' have to match sequences, so a pattern for one item needs brackets around it (as in '[Comment(text)] + _')"),
         ("match xs:\n    case A(a) :: rest:\n        pass", "so a pattern for one item needs brackets around it (as in '[A(a)] :: rest') (line 2)"),
@@ -800,10 +800,21 @@ duplicate data field 'x' (line 1)
         ("lazy from import name", "expected a module after 'from'"),
         ("union Shape:\n    data Circle(r: )\n    data Square(side: float)", "expected a type annotation after ':' (line 2)"),
         ("squares = [s for s in shapes if s Rect(w, w)]", "expected ',' or an operator between 's' and 'Rect(...)'"),
-        # (what looks like an operator section for 'matches', or can't come after a 'matches' test)
-        ("f = filter$(. matches Rect(*_), shapes)", "there's no operator section for 'matches' (to make a function that tests a pattern, use a lambda, as in 'x => x matches <pattern>')"),
-        ("f = 3 |> . not matches {\"a\": 1}", "there's no operator section for 'not matches' (to make a function that tests a pattern, use a lambda, as in 'x => x not matches <pattern>')"),
-        ("f = map((matches int()), xs)", "expected an expression before 'matches' (to make a function that tests a pattern"),
+        # (operator sections of 'matches' without their own parentheses, their '.', or the space after it, or with anything but
+        #  a pattern after 'matches', and what can't come after a 'matches' test)
+        ("f = filter$(. matches Rect(*_), shapes)", "an operator implicit partial needs its own parentheses ('(. matches Rect(*_))')"),
+        ("f = filter$(. matches 1, shapes)", "an operator implicit partial needs its own parentheses ('(. matches 1)')"),
+        ("f = 3 |> . not matches {\"a\": 1}", "an operator implicit partial needs its own parentheses"),
+        ("f = map((matches int()), xs)", "expected an expression before 'matches' (for an operator section, use '(. matches ...)')"),
+        ("f = map((not matches int()), xs)", "expected an expression before 'not matches' (for an operator section, use '(. not matches ...)')"),
+        ("f = map((.matches int()), xs)", "found '.matches', which accesses an attribute called 'matches' (for an operator section, which makes a function that tests a pattern, put a space after the '.', as in '(. matches <pattern>)')"),
+        ("f = filter$(.matches 'a' | 'b')", "found '.matches', which accesses an attribute called 'matches' (for an operator section"),
+        ("f = (. matches A() and B())", "a pattern with 'and' needs parentheses around it after 'matches' (as in '(. matches (<pattern> and <pattern>))', or, to test something else too, use a lambda, as in 'x => x matches <pattern> and ...')"),
+        ("f = 3 `. not matches A() or B()`", "a pattern with 'or' needs parentheses around it after 'matches'"),
+        ("f = (. matches A() as x)", "a pattern with 'as' needs parentheses around it after 'matches' (as in '(. matches (<pattern> as <name>))')"),
+        ("print(x matches A() as y)", "a pattern with 'as' needs parentheses around it after 'matches' (as in 'x matches (<pattern> as <name>)')"),
+        ("f = (. matches n if n > 1)", "the pattern of a 'matches' test can't have a guard (use a lambda and 'and' instead, as in 'x => x matches int() and x > 0')"),
+        ("f = (. matches int() |> print)", "expected ')' after the pattern in an operator section of 'matches' (for anything else, use a lambda, as in 'x => (x matches <pattern>) |> ...')"),
         ("{1, 2} matches (1, 2) |> print", "a 'matches' test needs parentheses around it before '|>' (as in '(x matches <pattern>) |> ...')"),
         ("x = [\n    y matches 1 | 2\n    == True]", "a 'matches' test needs parentheses around it before '=='"),
         ("x = y matches int() + 1", "a 'matches' test needs parentheses around it before '+'"),
@@ -7592,15 +7603,19 @@ def f[T](x):
     with collect_warnings() as collected:
         parse("f = x = abs\ny = f$ x\ny = f $ (x)\ny = f $\ny = f $ [1]\nz = x < -5\nx<-5\ny = x <- 5\nif (x => 2)(3):\n    y = [x => 2]\ny = 'if x => 2: x <- 5 $ x'\n")
     assert not collected, collected
-    # (and what looks like an operator section for 'matches', which there isn't one for)
-    for matches_code in ("f = (. matches 1)", "f = [1] |> filter$(. matches [1, 2])", "f = 3 |> . matches (4)"):
+    # (and what looks like an operator section of 'matches', but doesn't have a space after the '.')
+    for matches_code in ("f = (.matches 1)", "f = [1] |> filter$(.matches None)", "f = 3 |> .matches x"):
         with collect_warnings() as collected:
-            parse(matches_code)
-        assert len(collected) == 1 and "found '. matches', which accesses an attribute called 'matches', since there's no operator section for 'matches'" in collected[0].bare_message, collected
-        assert collected[0].suggestion == (". matches", "x => x matches"), collected
+            parse("x = 1\n" + matches_code)
+        assert len(collected) == 1 and "found '.matches', which accesses an attribute called 'matches' (for an operator section" in collected[0].bare_message, collected
+        assert collected[0].suggestion == (".matches", ". matches"), collected
     with collect_warnings() as collected:
-        parse("x = (. matches)\ny = (x\n    . matches (4))\nz = [x[...] matches 4, (.matches 4)]\n")
+        parse("x = (. matches)\ny = (x\n    .matches (4))\nz = [x[...] matches 4, (.matches (4)), (. matches 4), (.matches), x.matches]\nz = x |> .matches[0] |> (.matches [0])")
     assert not collected, collected
+    # (like tests, operator sections of 'matches' with a pattern that always matches do too)
+    with collect_warnings() as collected:
+        parse("x = int\nf = (. not matches x)")
+    assert len(collected) == 1 and "'not matches x' is always False, since a bare name in a pattern matches anything" in collected[0].bare_message, collected
     # (a default in a case def's type(...) signature, which only type checkers see, warns, pointing at the default)
     with collect_warnings() as collected:
         parse("case def g:\n    type(n: int, typ: object = int) -> object\n    case(n, typ=int) = (n, typ)\n")
@@ -13476,6 +13491,8 @@ def test_formatter() -> bool:
         #  (but not where the warning is probably about a mistake)
         ("(.%2==0)\n", "(. % 2 == 0)\n"),
         ("x = f . g\ny = xs ++ ys\nz = x <- y\nw = a.b . c\nv = (. matches 1)\n", "x = f . g\ny = xs ++ ys\nz = x <- y\nw = a.b.c\nv = (. matches 1)\n"),
+        #  (nor in the '.' of an operator section of 'matches')
+        ("f = (.  matches   ==x)\ng = (.not matches Ok( _ ))\nh = x not matches ==y\n", "f = (. matches ==x)\ng = (. not matches Ok(_))\nh = x not matches ==y\n"),
         ("x = f $ y\nx = f(1) $ 2\nx = f $ (y)\nx <- 5\ny = x <- 5\n", "x = f $ y\nx = f(1) $ 2\nx = f$(y)\nx <- 5\ny = x < -5\n"),
         ("x = f'a'\ny = [def (x) => x, y]\nz = x is 1\n", "x = f'a'\ny = [def (x) => x, y]\nz = x is 1\n"),
         #  (nor in # fmt: off regions)
