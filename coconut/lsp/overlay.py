@@ -15,6 +15,9 @@ compiled to `helpers.py` would be invisible to it. For each document, the module
 (transitively, up to a limit) are compiled into a mirror directory tree, next to copies of the
 real `.py` files in the same directories, and jedi analyzes the document as if it lived in the
 mirror. Locations jedi reports inside the mirror are mapped back to the real files.
+
+What's in the mirror is kept for the next time that the server is started, and what's in it for files and
+workspaces that are gone, or that haven't been used for a while, is removed. Several servers can use it at once.
 """
 
 # -----------------------------------------------------------------------------------------------------------------------
@@ -25,19 +28,42 @@ from __future__ import print_function, absolute_import, unicode_literals, divisi
 
 from coconut.root import *  # NOQA
 
+import atexit
+import filecmp
 import hashlib
+import json
 import os
 import re
 import shutil
 import sys
 import tempfile
 import threading
+import time
 
+from coconut.lsp.compiler import compile_options
 from coconut.lsp.symbols import COCONUT_EXTENSIONS
 from coconut.lsp.uris import source_encoding
 
 MAX_MODULES = 40
 MAX_DEPTH = 2
+
+# in each workspace's directory in the mirror, what says where that workspace is, whose modification time is when it was last used
+ROOT_FILE = ".coconut-workspace"
+# how long to keep the directories of workspaces that aren't used, and how often to note that one is (in seconds)
+MAX_UNUSED_TIME = 30 * 24 * 60 * 60
+NOTE_USE_EVERY = 24 * 60 * 60
+# files that are being written are only left over from a server that was stopped after this long
+MAX_WRITE_TIME = 60 * 60
+# files are only taken for ones that nothing needs after this long, since what isn't saved, such as a new notebook, can also be there
+#  while a type checker is checking it
+MAX_MISSING_TIME = 24 * 60 * 60
+
+# (of the mirror's directory, if there's nowhere to keep it)
+TEMP_DIR_PREFIX = "coconut-ls-"
+MIRROR_DIR_RE = re.compile(r".*-[0-9a-f]{12}$", re.S)
+TEMP_SUFFIX = ".tmp"
+# (on the last line of what's compiled into the mirror)
+KEY_PREFIX = "# coconut-language-server: "
 
 IMPORT_RE = re.compile(r"^[ \t]*import[ \t]+([^\n#;]+)", re.MULTILINE)
 FROM_IMPORT_RE = re.compile(r"^[ \t]*from[ \t]+(\.*[\w.]*)[ \t]+import[ \t]+\(?([^\n#;)]+)", re.MULTILINE)
@@ -79,7 +105,21 @@ def default_base_dir():
                 return path
     except OSError:
         pass
-    return tempfile.mkdtemp(prefix="coconut-ls-")
+    return tempfile.mkdtemp(prefix=TEMP_DIR_PREFIX)
+
+
+def compiler_key():
+    """What compiled code depends on other than the source and the settings."""
+    # (without importing the compiler, which takes a lot of memory)
+    directory = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    changed = 0
+    # (the version stays the same while Coconut itself is being worked on)
+    for part in (directory, os.path.join(directory, "compiler"), os.path.join(directory, "compiler", "templates")):
+        try:
+            changed = max([changed] + [os.stat(os.path.join(part, name)).st_mtime for name in os.listdir(part) if name.endswith((".py", ".py_template"))])
+        except OSError:
+            pass
+    return [VERSION_STR, sys.version, directory, changed]
 
 
 def imported_modules(text):
@@ -122,10 +162,16 @@ def resolve_module(module, from_path, roots):
 
 class Overlay(object):
 
-    def __init__(self, compile_func, base_dir=None):
-        """compile_func(text) -> compiled Python (with line-number comments) or None."""
+    def __init__(self, compile_func, base_dir=None, get_settings=None):
+        """compile_func(text) -> compiled Python (with line-number comments) or None. get_settings() -> the settings that it uses, if
+        what it compiled when the server last ran can be used again."""
         self.compile_func = compile_func
+        self.get_settings = get_settings
         self.base_dir = base_dir or default_base_dir()
+        if base_dir is None and os.path.basename(self.base_dir).startswith(TEMP_DIR_PREFIX):
+            atexit.register(shutil.rmtree, self.base_dir, ignore_errors=True)
+        self.compiler_key = None
+        self.noted = {}  # directory of a workspace in the mirror -> when it was last noted that it's being used
         self.lock = threading.RLock()
         self.compiled = {}  # mirror .py path -> (real .coco path, source mtime)
         self.copied = {}  # mirror .py path -> (real .py path, mtime)
@@ -180,6 +226,7 @@ class Overlay(object):
     def prepare(self, doc_path, doc_text, roots):
         """Make the modules imported by a document (transitively) available in the mirror."""
         with self.lock:
+            self.note_use(self.root_for(doc_path, roots))
             seen = set()
             queue = [(doc_path, doc_text, 0)]
             dirs = {os.path.dirname(os.path.abspath(doc_path))}
@@ -232,17 +279,36 @@ class Overlay(object):
                 text = f.read()
         except (OSError, UnicodeDecodeError):
             return
-        try:
-            compiled = self.compile_func(text)
-        except Exception:
-            compiled = None
-        if compiled is None:
+        key = self._key(text)
+        if key is None or self._last_line(mirror) != KEY_PREFIX + key:
+            try:
+                compiled = self.compile_func(text)
+            except Exception:
+                compiled = None
+            if compiled is not None and key is not None:
+                compiled += ("" if compiled.endswith("\n") else "\n") + KEY_PREFIX + key + "\n"
             # keep a stale version rather than nothing; otherwise expose at least the definitions
-            if os.path.exists(mirror):
-                return
-            compiled = ""
-        self._write(mirror, compiled)
+            if compiled is not None or not os.path.exists(mirror):
+                self._write(mirror, compiled or "")
         self.compiled[mirror] = (real, mtime)
+
+    def _key(self, text):
+        """What says which source, settings, and version of Coconut something in the mirror was compiled with (or None)."""
+        if self.get_settings is None:
+            return None
+        if self.compiler_key is None:
+            self.compiler_key = compiler_key()
+        return hashlib.sha1(json.dumps([self.compiler_key, compile_options(self.get_settings()), text]).encode("utf-8")).hexdigest()
+
+    @staticmethod
+    def _last_line(path):
+        try:
+            with open(path, "rb") as f:
+                f.seek(0, os.SEEK_END)
+                f.seek(max(0, f.tell() - 200))
+                return f.read().decode("utf-8", "replace").rstrip("\r\n").split("\n")[-1]
+        except OSError:
+            return None
 
     def _mirror_directory(self, real_dir, roots):
         """Copy the real .py files of a directory into the mirror (skipping compiled outputs of .coco files)."""
@@ -266,16 +332,98 @@ class Overlay(object):
             if cached is not None and cached[1] == mtime and os.path.exists(mirror):
                 continue
             try:
-                os.makedirs(os.path.dirname(mirror), exist_ok=True)
-                shutil.copyfile(real, mirror)
+                # (leaving what's the same alone, since jedi parses files again whenever they're written)
+                if not os.path.isfile(mirror) or not filecmp.cmp(real, mirror, shallow=False):
+                    os.makedirs(os.path.dirname(mirror), exist_ok=True)
+                    tmp = self._temp_path(mirror)
+                    shutil.copyfile(real, tmp)
+                    os.replace(tmp, mirror)
             except OSError:
                 continue
             self.copied[mirror] = (real, mtime)
 
     @staticmethod
-    def _write(path, text):
+    def _temp_path(path):
+        # (other servers can be writing the same file)
+        return path + "." + str(os.getpid()) + TEMP_SUFFIX
+
+    def _write(self, path, text):
         os.makedirs(os.path.dirname(path), exist_ok=True)
-        tmp = path + ".tmp"
+        tmp = self._temp_path(path)
         with open(tmp, "w", encoding="utf-8") as f:
             f.write(text)
         os.replace(tmp, path)
+
+    # ------------------------------------------------------------------ cleaning up
+
+    def note_use(self, root):
+        """Note where the workspace that a directory in the mirror is for is, and that it's being used."""
+        directory = self.mirror_root(root)
+        now = time.time()
+        if now - self.noted.get(directory, 0) < NOTE_USE_EVERY and os.path.isdir(directory):
+            return
+        try:
+            self._write(os.path.join(directory, ROOT_FILE), root)
+        except (OSError, UnicodeError):
+            return
+        self.noted[directory] = now
+
+    def clean_up(self, should_stop=lambda: False):
+        """Remove what's in the mirror for workspaces that are gone or haven't been used for a while, and for files that are gone from the
+        others. Whatever another server turns out to still need is just made again."""
+        try:
+            names = sorted(os.listdir(self.base_dir))
+        except OSError:
+            return
+        for name in names:
+            directory = os.path.join(self.base_dir, name)
+            if should_stop():
+                return
+            # (nothing else in there, such as MyPy's cache, is for a single workspace)
+            if not MIRROR_DIR_RE.match(name) or os.path.islink(directory) or not os.path.isdir(directory):
+                continue
+            root, used = self._workspace_of(directory)
+            if time.time() - used > MAX_UNUSED_TIME or root is not None and not os.path.isdir(root):
+                shutil.rmtree(directory, ignore_errors=True)
+            elif root is not None:
+                self._clean_directory(directory, root, should_stop)
+
+    def _workspace_of(self, directory):
+        """Get (the workspace that a directory in the mirror is for, or None if that isn't known, when it was last used)."""
+        root_file = os.path.join(directory, ROOT_FILE)
+        try:
+            with open(root_file, encoding="utf-8") as f:
+                root = f.read()
+            # (it's also in the name of the directory, so nothing else that ends up in there is taken for one)
+            if os.path.isabs(root) and self.mirror_root(root) == directory:
+                return root, os.stat(root_file).st_mtime
+        except (OSError, UnicodeError):
+            pass
+        try:
+            return None, os.stat(directory).st_mtime
+        except OSError:
+            return None, time.time()
+
+    @staticmethod
+    def _clean_directory(directory, root, should_stop):
+        """Remove the files in the mirror of a workspace that there's nothing in the workspace for anymore."""
+        for dirpath, _, names in os.walk(directory, topdown=False):
+            if should_stop():
+                return
+            real_dir = os.path.normpath(os.path.join(root, os.path.relpath(dirpath, directory)))
+            for name in names:
+                path = os.path.join(dirpath, name)
+                base, ext = os.path.splitext(name)
+                try:
+                    age = time.time() - os.stat(path).st_mtime
+                    if ext == TEMP_SUFFIX and age > MAX_WRITE_TIME or ext == ".py" and age > MAX_MISSING_TIME and not any(
+                        os.path.exists(os.path.join(real_dir, base + real_ext)) for real_ext in COCONUT_EXTENSIONS + (".py",)
+                    ):
+                        os.remove(path)
+                except OSError:
+                    pass
+            if dirpath != directory and not os.path.isdir(real_dir):
+                try:
+                    os.rmdir(dirpath)  # (which only removes it if there's nothing left in it)
+                except OSError:
+                    pass

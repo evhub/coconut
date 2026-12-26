@@ -19,6 +19,7 @@ from __future__ import print_function, absolute_import, unicode_literals, divisi
 
 from coconut.root import *  # NOQA
 
+import copy
 import gc
 import os
 import re
@@ -27,9 +28,9 @@ import difflib
 import threading
 import time
 import traceback
-from collections import OrderedDict
+from collections import OrderedDict, deque
 
-from coconut.lsp import docs
+from coconut.lsp import docs, read_ahead
 from coconut.lsp.compiler import (
     DEFAULT_SETTINGS,
     SEVERITY_ERROR,
@@ -43,7 +44,7 @@ from coconut.lsp.compiler import (
 from coconut.lsp.folding import folding_ranges, merged_folds, selection_range
 from coconut.lsp.hints import HintFinder
 from coconut.lsp.imports import remove_import
-from coconut.lsp.intel import ANALYSIS_LOCK, Analyzer, coconut_source_for, jedi_available
+from coconut.lsp.intel import ANALYSIS_LOCK, Analyzer, coconut_source_for, forget_parsed, jedi_available
 from coconut.lsp.notebook import Cell, Layout, cell_diagnostics, combine, compile_cells, notebook_diagnostics, shifted
 from coconut.lsp.protocol import (
     INVALID_PARAMS,
@@ -62,11 +63,13 @@ from coconut.lsp.sourcemap import CompiledDocument, LineDiff, word_at
 from coconut.lsp.symbols import WorkspaceIndex, document_symbols, fit_to_source, flatten_symbols
 from coconut.lsp.overlay import Overlay
 from coconut.lsp.uris import path_to_uri, uri_to_path
-from coconut.lsp.worker import CompileTimeout, WorkerClient
+from coconut.lsp.worker import CompileTimeout, WorkerClient, prepare_to_exit, release_memory
 
 TEXT_SYNC_FULL = 1
 ASTRAL_RE = re.compile(u"[\U00010000-\U0010FFFF]")
+# how long to wait for more changes before compiling, which is less for what compiles quickly
 CHANGE_DEBOUNCE = 0.35
+MIN_CHANGE_DEBOUNCE = 0.2
 MAX_REPAIRS = 3
 FIRST_COMPILE_WAIT = 5.0
 FORMAT_TIMEOUT = 120.0
@@ -75,6 +78,13 @@ PREPARE_RENAME_TIME = 2.0
 ASK_AGAIN_AFTER = 0.2
 KEEP_FOUND_FOR = 2.0
 MAX_ASK_AGAIN = 3
+# how long there have to have been no messages for before doing what no one's waiting for
+IDLE_TIME = 0.3
+LONG_IDLE_TIME = 2.0  # (for what would hold up anything that's asked for while it's being done)
+READ_AHEAD_POLL = 0.1
+# how often to give back memory, and how long what's been read from files has to not have been used for to be forgotten then
+FORGET_EVERY = 120
+FORGET_AFTER = 300
 MESSAGE_ERROR = 1
 MESSAGE_WARNING = 2
 MESSAGE_INFO = 3
@@ -113,6 +123,9 @@ class Document(object):
         self.diagnostics = []
         self.needs_compile = True
         self.compile_after = 0.0
+        self.changed_at = 0.0
+        self.compile_time = CHANGE_DEBOUNCE  # how long the last compile took
+        self.is_read_ahead = False  # whether what completing a name in it needs has been read (see read_ahead)
         self.compiled_event = threading.Event()
         self.mypy_diagnostics = []
         self.mypy_source = None  # the text mypy_diagnostics were computed for
@@ -170,13 +183,20 @@ class CoconutLanguageServer(object):
         self.shutting_down = False
         self.exit_code = None
         self.index = WorkspaceIndex()
-        self.overlay = Overlay(self.compile_for_overlay)
+        self.overlay = Overlay(self.compile_for_overlay, get_settings=lambda: self.settings)
         self.files = Files(coconut_source_for)
         self.info = None
         self.reported_fatal = False
         self.shows_status = False  # whether the client says itself what's wrong with the Coconut installation, going by coconut/status
         self.compile_thread = threading.Thread(target=self.compile_loop, name="coconut-compile")
         self.compile_thread.daemon = True
+        self.is_compiling = False
+        self.has_garbage = False  # whether anything has been compiled since the last time that the worker gave back memory
+        self.to_prepare = OrderedDict()  # the URI of each document whose imports haven't been looked at since it was last compiled -> its text
+        self.prepare_cond = threading.Condition()
+        self.reading_ahead = None  # the process that's reading ahead, if that's ever been done
+        self.prepare_thread = threading.Thread(target=self.prepare_loop, name="coconut-imports")
+        self.prepare_thread.daemon = True
         self.mypy_queue = []
         self.mypy_cond = threading.Condition()
         self.mypy_thread = threading.Thread(target=self.mypy_loop, name="coconut-mypy")
@@ -191,7 +211,7 @@ class CoconutLanguageServer(object):
             "initialized": self.on_initialized,
             "shutdown": self.on_shutdown,
             "exit": self.on_exit,
-            "$/cancelRequest": self.on_cancel,
+            "$/cancelRequest": lambda params: None,  # (see read_loop)
             "$/setTrace": lambda params: None,
             "workspace/didChangeConfiguration": self.on_did_change_configuration,
             "workspace/didChangeWorkspaceFolders": self.on_did_change_workspace_folders,
@@ -232,25 +252,64 @@ class CoconutLanguageServer(object):
         # requests that look through the whole workspace, which are handled in threads of their own, as they can take a while
         self.slow_methods = ("textDocument/references", "textDocument/implementation", "textDocument/prepareRename", "textDocument/rename")
         self.running = set()  # the ids of the ones being handled that haven't been cancelled
+        self.messages = deque()  # the messages that have been read but not handled yet
+        self.messages_cond = threading.Condition()
+        self.cancelled = set()  # the ids of the requests in there that have been cancelled
+        self.last_message_at = 0.0
 
     # ------------------------------------------------------------------ main loop
 
     def run(self):
         self.compile_thread.start()
+        self.prepare_thread.start()
         self.mypy_thread.start()
+        reader = threading.Thread(target=self.read_loop, name="coconut-messages")
+        reader.daemon = True
+        reader.start()
         while self.exit_code is None:
+            with self.messages_cond:
+                while not self.messages:
+                    self.messages_cond.wait()
+                message = self.messages.popleft()
+                is_cancelled = message is not None and "method" in message and "id" in message and message["id"] in self.cancelled
+                if is_cancelled:
+                    self.cancelled.discard(message["id"])
+            if message is None:
+                break
+            if is_cancelled:
+                self.conn.respond(message["id"], error={"code": REQUEST_CANCELLED, "message": "cancelled"})
+            else:
+                self.dispatch(message)
+        from coconut.lsp.typecheck import kill_running
+        kill_running()
+        self.stop_reading_ahead()
+        self.compiler.close()
+        return self.exit_code if self.exit_code is not None else (0 if self.shutting_down else 1)
+
+    def read_loop(self):
+        """Read messages while others are being handled, so that requests that are cancelled before their turn comes aren't handled."""
+        is_done = False
+        while not is_done:
             try:
                 message = self.conn.read_message()
             except Exception:
                 log("failed to read message:", traceback.format_exc())
                 continue
-            if message is None:
-                break
-            self.dispatch(message)
-        from coconut.lsp.typecheck import kill_running
-        kill_running()
-        self.compiler.close()
-        return self.exit_code if self.exit_code is not None else (0 if self.shutting_down else 1)
+            # (nothing comes after an exit, and a thread that's still reading when Python exits can keep it from doing so)
+            is_done = message is None or message.get("method") == "exit"
+            self.last_message_at = time.time()
+            with self.messages_cond:
+                if message is not None and message.get("method") == "$/cancelRequest":
+                    self.cancel((message.get("params") or {}).get("id"))
+                else:
+                    self.messages.append(message)
+                    self.messages_cond.notify_all()
+
+    def cancel(self, msg_id):
+        """Cancel a request, whether or not it's being handled yet."""
+        self.running.discard(msg_id)
+        if any(message is not None and "method" in message and "id" in message and message["id"] == msg_id for message in self.messages):
+            self.cancelled.add(msg_id)
 
     def dispatch(self, message):
         if LOG_FILE:
@@ -305,9 +364,6 @@ class CoconutLanguageServer(object):
                 self.conn.respond(msg_id, error={"code": REQUEST_FAILED, "message": "{t}: {e}".format(t=type(err).__name__, e=err)})
         finally:
             self.running.discard(msg_id)
-
-    def on_cancel(self, params):
-        self.running.discard(params.get("id"))
 
     # ------------------------------------------------------------------ lifecycle
 
@@ -376,6 +432,8 @@ class CoconutLanguageServer(object):
             self.cond.notify_all()
         with self.mypy_cond:
             self.mypy_cond.notify_all()
+        with self.prepare_cond:
+            self.prepare_cond.notify_all()
         return None
 
     def on_exit(self, params):
@@ -448,6 +506,11 @@ class CoconutLanguageServer(object):
         doc.compiled_event.clear()
         self.cond.notify_all()
 
+    def schedule_change(self, doc):
+        """Schedule compiling a document that was changed."""
+        doc.changed_at = time.time()
+        self.schedule(doc, min(MIN_CHANGE_DEBOUNCE + doc.compile_time, CHANGE_DEBOUNCE))
+
     def on_did_open(self, params):
         td = params["textDocument"]
         with self.cond:
@@ -468,7 +531,7 @@ class CoconutLanguageServer(object):
                 else:
                     doc.text = change["text"]
             doc.version = td.get("version")
-            self.schedule(doc, CHANGE_DEBOUNCE)
+            self.schedule_change(doc)
 
     def on_did_save(self, params):
         with self.cond:
@@ -536,7 +599,7 @@ class CoconutLanguageServer(object):
                 self.cells.pop(uri, None)
                 self.show_in_cell(doc, uri, None, [])
             self.cells.update((cell.uri, doc) for cell in cells)
-            self.schedule(doc, CHANGE_DEBOUNCE)
+            self.schedule_change(doc)
 
     def on_did_save_notebook(self, params):
         doc = self.notebooks.get(params["notebookDocument"]["uri"])
@@ -712,10 +775,11 @@ class CoconutLanguageServer(object):
                 for doc in self.docs.values():
                     if doc.needs_compile:
                         remaining = doc.compile_after - now
-                        if remaining <= 0:
+                        # (starting with what's being worked on)
+                        if remaining > 0:
+                            wait = remaining if wait is None else min(wait, remaining)
+                        elif due is None or doc.changed_at > due.changed_at:
                             due = doc
-                            break
-                        wait = remaining if wait is None else min(wait, remaining)
                 if due is None:
                     self.cond.wait(wait if wait is not None else 1.0)
                     continue
@@ -724,7 +788,14 @@ class CoconutLanguageServer(object):
                 layout = doc.layout if isinstance(doc, NotebookDocument) else None
                 doc.needs_compile = False
                 settings = dict(self.settings)
-            self.compile_document(doc, text, version, settings, layout)
+                self.is_compiling = True
+            try:
+                self.compile_document(doc, text, version, settings, layout)
+            finally:
+                with self.cond:
+                    self.is_compiling = False
+                    self.has_garbage = True
+                    self.cond.notify_all()
 
     def compile_document(self, doc, text, version, settings, layout=None):
         """Compile a document (or, given the Layout of its cells, a notebook)."""
@@ -733,6 +804,7 @@ class CoconutLanguageServer(object):
         errors = {}
         known_errors = []
         config_diagnostics = []
+        is_shown = False
         try:
             if layout is None:
                 settings, config_diagnostics = project_settings(settings, doc.path, self.explicit_settings)
@@ -742,6 +814,7 @@ class CoconutLanguageServer(object):
                 known_errors = list(doc.known_errors)
                 result, good_text, errors = compile_cells(
                     layout, lambda code: self.compiler.call("compile", {"code": code, "settings": settings}), doc.known_errors, REPAIR_TIME_BUDGET,
+                    lambda i, error: self.show_error(doc, layout, i, error),
                 )
         except CompileTimeout as err:
             result = {"compiled": None, "diagnostics": [{
@@ -753,9 +826,16 @@ class CoconutLanguageServer(object):
             result = {"compiled": None, "diagnostics": []}
         good_compiled = result.get("compiled")
         diagnostics = notebook_diagnostics(layout, result, errors) if layout is not None else result.get("diagnostics", [])
-        slow = time.time() - started > REPAIR_TIME_BUDGET / 2
+        doc.compile_time = time.time() - started
+        slow = doc.compile_time > REPAIR_TIME_BUDGET / 2
         if layout is None and good_compiled is None and not result.get("fatal") and not (slow and doc.good is not None):
-            good_text, good_compiled = self.repaired_compile(text, result.get("diagnostics", []), settings)
+            # (which can take a while longer)
+            with self.cond:
+                is_shown = self.docs.get(doc.uri) is doc and doc.version == version
+                if is_shown:
+                    doc.diagnostics = config_diagnostics + diagnostics
+                    self.publish(doc)
+            good_text, good_compiled = self.repaired_compile(text, result.get("diagnostics", []), settings, lambda: doc.version != version)
         if result.get("fatal"):
             if not self.reported_fatal:
                 self.reported_fatal = True
@@ -785,7 +865,8 @@ class CoconutLanguageServer(object):
                 if not doc.needs_compile:
                     doc.compiled_event.set()
         if current:
-            self.publish(doc)
+            if not is_shown:
+                self.publish(doc)
             self.conn.notify("coconut/compiled", {
                 "uri": doc.uri if layout is None else doc.notebook_uri,
                 "version": version,
@@ -796,10 +877,93 @@ class CoconutLanguageServer(object):
                     self.conn.request("workspace/" + name + "/refresh")
                 doc.outdated_marks = set()
         if jedi_available() and good_compiled is not None:
+            with self.prepare_cond:
+                self.to_prepare.pop(doc.uri, None)
+                self.to_prepare[doc.uri] = text
+                self.prepare_cond.notify_all()
+
+    def show_error(self, doc, layout, i, error):
+        """Show an error that's been found in a cell, while the rest of the notebook is still being compiled."""
+        with self.cond:
+            if self.docs.get(doc.uri) is doc and doc.layout is layout:
+                error = shifted(self.encode_positions(copy.deepcopy(error), doc.uri), -layout.firsts[i])
+                self.show_in_cell(doc, layout.cells[i].uri, layout.cells[i].version, [error])
+
+    # ------------------------------------------------------------------ imports
+
+    def prepare_loop(self):
+        """Make what documents import available to jedi (starting with the ones that were compiled last), and then do what there's only time
+        for while nothing else is happening."""
+        to_read_ahead = OrderedDict()  # the URI of each document that jedi hasn't read what it uses for -> its text
+        is_cleaned = False
+        forget_at = 0
+        while not self.shutting_down and self.exit_code is None:
+            with self.prepare_cond:
+                if not self.to_prepare and not to_read_ahead:
+                    self.prepare_cond.wait(max(forget_at - time.time(), LONG_IDLE_TIME))
+                uri, text = self.to_prepare.popitem() if self.to_prepare else (None, None)
             try:
-                self.overlay.prepare(doc.path, text, self.roots)
+                doc = self.docs.get(uri)
+                if doc is not None:
+                    self.overlay.prepare(doc.path, text, self.roots)
+                    if not doc.is_read_ahead:
+                        to_read_ahead.pop(uri, None)
+                        to_read_ahead[uri] = text
+                elif to_read_ahead:
+                    uri, text = to_read_ahead.popitem()
+                    doc = self.docs.get(uri)
+                    if doc is not None and not self.read_ahead(doc, text):
+                        to_read_ahead[uri] = text
+                elif time.time() >= forget_at and self.is_idle(LONG_IDLE_TIME):
+                    forget_at = time.time() + FORGET_EVERY
+                    if not is_cleaned:
+                        is_cleaned = True
+                        self.overlay.clean_up(lambda: self.shutting_down or self.exit_code is not None)
+                    self.forget_unused()
             except Exception:
                 log("failed to prepare imports:", traceback.format_exc())
+
+    def is_idle(self, idle_time=IDLE_TIME):
+        """Whether nothing has been asked for just now, and nothing needs to be compiled."""
+        with self.cond:
+            is_busy = not self.initialized_event.is_set() or self.is_compiling or any(doc.needs_compile for doc in self.docs.values())
+        return not is_busy and not self.messages and time.time() - self.last_message_at > idle_time
+
+    def read_ahead(self, doc, text):
+        """Have jedi read what a document uses while nothing else is happening, since otherwise the first hover or completion in it can take
+        seconds. Returns False if it has to be done again, since there's something else to do first."""
+        self.reading_ahead = read_ahead.start(doc.path, text, self.roots, self.overlay, self.python)
+        parts = None
+        while True:
+            while self.reading_ahead.poll() is None or not self.is_idle():
+                is_closed = self.shutting_down or self.exit_code is not None or self.docs.get(doc.uri) is not doc
+                if is_closed or self.to_prepare:
+                    self.stop_reading_ahead()
+                    return is_closed
+                time.sleep(READ_AHEAD_POLL)
+            with ANALYSIS_LOCK:
+                if parts is None:
+                    parts = self.analyzer(doc).read_ahead()
+                if next(parts, self) is self:
+                    break
+        doc.is_read_ahead = True
+        return True
+
+    def stop_reading_ahead(self):
+        if self.reading_ahead is not None and self.reading_ahead.poll() is None:
+            self.reading_ahead.kill()
+            self.reading_ahead.wait()
+
+    def forget_unused(self):
+        """Give back the memory that's used for files that nothing has needed for a while."""
+        paths = [self.overlay.script_path(doc.path, self.roots) for doc in list(self.docs.values())]
+        with ANALYSIS_LOCK:
+            has_parsed, has_files = forget_parsed(FORGET_AFTER, paths), self.files.forget(FORGET_AFTER)
+            if has_parsed or has_files:
+                release_memory()
+        if self.has_garbage:
+            self.has_garbage = False
+            self.compiler.call("release_memory")
 
     def publish(self, doc):
         """Publish the compiler/lint diagnostics plus any (line-adjusted) mypy diagnostics."""
@@ -818,7 +982,6 @@ class CoconutLanguageServer(object):
             # send while holding the lock, so that diagnostics can't arrive out of order or after didClose
             if self.docs.get(doc.uri) is not doc:
                 return
-            import copy
             diagnostics = self.encode_positions(copy.deepcopy(diagnostics), doc.uri)
             if isinstance(doc, NotebookDocument):
                 layout = doc.layout
@@ -893,17 +1056,25 @@ class CoconutLanguageServer(object):
             self.publish(doc)
 
     def compile_for_overlay(self, text):
+        # (documents that are being edited go first)
+        with self.cond:
+            while not self.shutting_down and self.exit_code is None:
+                now = time.time()
+                if not self.is_compiling and not any(doc.needs_compile and doc.compile_after <= now for doc in self.docs.values()):
+                    break
+                self.cond.wait(1.0)
+        self.has_garbage = True
         result = self.compiler.call("compile", {"code": text, "settings": dict(self.settings, lint=False)})
         return result.get("compiled")
 
-    def repaired_compile(self, text, diagnostics, settings):
+    def repaired_compile(self, text, diagnostics, settings, is_outdated):
         """After a failed compile, compile a version with the broken line(s) neutralized, so
         that hover/completion/etc. keep working for the rest of the file."""
         start = time.time()
         settings = dict(settings, lint=False)
         for _ in range(MAX_REPAIRS):
             line = first_error_line(diagnostics)
-            if line is None or time.time() - start > REPAIR_TIME_BUDGET:
+            if line is None or time.time() - start > REPAIR_TIME_BUDGET or is_outdated():
                 break
             repaired = repair_source(text, line)
             if repaired is None:
@@ -1580,7 +1751,9 @@ def serve_stdio(default_settings=None):
         gc.set_threshold(10000, 10, 10)
     conn = stdio_connection()
     server = CoconutLanguageServer(conn, default_settings=default_settings)
-    return server.run()
+    exit_code = server.run()
+    prepare_to_exit()
+    return exit_code
 
 
 def main(args=None, default_settings=None):

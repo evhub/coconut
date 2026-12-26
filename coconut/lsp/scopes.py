@@ -74,29 +74,24 @@ _TOKENS = _SPACE + (
     r"(?:(?P<newline>\n)"
     r"|(?P<comment>\#[^\n]*|\\\r?\n)"
     r"|(?P<string>[rRbBuUfFtTdD]{0,3}(?:\"\"\"|'''|\"|'))"
-    r"|(?P<custom>CUSTOM)"
     r"|(?P<name>[^\W\d]\w*)"
     r"|(?P<number>NUMBER)"
     r"|(?P<op>OPS))"
 )
 
 
-_token_regexes = {}  # sorted custom operators -> regex
+_token_regex = re.compile(_TOKENS.replace("NUMBER", _NUMBER).replace("OPS", _OPS), re.U)
 
 
-def _token_regex(custom_ops=()):
-    custom_ops = tuple(sorted(custom_ops, key=lambda op: (-len(op), op)))
-    if custom_ops in _token_regexes:
-        return _token_regexes[custom_ops]
-    custom = "|".join(
+def _custom_token_regex(custom_ops):
+    """A regex for the given custom operators, which are looked for wherever there isn't a newline, comment, or string."""
+    # (making one with everything that's in _token_regex for each file would take longer than reading most of them)
+    return re.compile("|".join(
         (r"(?<!\w)" if re.match(r"\w", op, re.U) else "") + re.escape(op) + (r"(?!\w)" if re.search(r"\w\Z", op, re.U) else "")
-        for op in custom_ops
-    ) or "(?!)"
-    _token_regexes[custom_ops] = regex = re.compile(_TOKENS.replace("CUSTOM", custom).replace("NUMBER", _NUMBER).replace("OPS", _OPS), re.U)
-    return regex
+        for op in sorted(custom_ops, key=lambda op: (-len(op), op))
+    ), re.U)
 
 
-_plain_token_regex = _token_regex()
 _op_regex = re.compile(_OPS)
 _space_regex = re.compile(_SPACE)
 _name_rest_regex = re.compile(r"\w*", re.U)
@@ -182,7 +177,7 @@ class Reader(object):
         self.unclosed = False
         self.field_open = False  # whether the last field of an f-string that was read ended before its closing bracket
         self.custom_ops = set()
-        self.token_regex = _plain_token_regex
+        self.custom_regex = None
         self.top = None  # the Statement with everything that's been read in it
         self.comments = []  # the (line, column, text) of each comment
 
@@ -224,7 +219,7 @@ class Reader(object):
             custom_ops = [op for op in _custom_op_regex.findall(line) if op not in _not_custom_ops]
             if custom_ops:
                 self.custom_ops.update(custom_ops)
-                self.token_regex = _token_regex(self.custom_ops)
+                self.custom_regex = _custom_token_regex(self.custom_ops)
         return self.read_items(None)
 
     def read_items(self, closer, field=False):
@@ -239,13 +234,15 @@ class Reader(object):
                 if text.startswith((":", "!"), self.pos) and not text.startswith("!=", self.pos):
                     self.field_open = True
                     return items
-            m = self.token_regex.match(text, self.pos)
+            m = _token_regex.match(text, self.pos)
             if m is None:  # (such as at the end)
                 self.pos += 1
                 continue
             kind = m.lastgroup
             start = m.start(kind)
-            if kind == "custom":
+            custom = self.custom_regex.match(text, start) if self.custom_regex is not None and kind in ("name", "number", "op") else None
+            if custom is not None:
+                m, kind = custom, "custom"
                 # (a built-in operator that starts with a custom one wins, as with != when ! is one)
                 op = _op_regex.match(text, start)
                 if op is not None and op.end() > m.end():
@@ -474,7 +471,7 @@ class Binding(object):
         self.is_first_param = False
         self.decorators = ()
         self.params = None  # for functions and data types, the Bindings of the parameters
-        self.case_params = []  # for case defs, the Bindings of the parameters of every case
+        self.case_params = ()  # for case defs, the Bindings of the parameters of every case
         self.pattern_class = None  # (items, scope) of the class that a pattern says it's an instance of
         self.field_of = None  # (items, scope, name or number) of the class and field that it's matched with in a class pattern
         # what it's given of its value:
@@ -1331,7 +1328,7 @@ class FileScopes(object):
                     if binding.annotation is None:
                         binding.annotation = (items[3:], type_scope)
             else:
-                binding.case_params += params
+                binding.case_params += tuple(params)
                 end = find_op(items, (":", "="), 2)
                 if end is None:
                     end = len(items)

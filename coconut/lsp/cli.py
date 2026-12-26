@@ -146,7 +146,10 @@ class Engine(object):
         from coconut.lsp.resolve import Files
         # (what isn't found in time is left out, which e.g. a check for missing cases in CI shouldn't do just because the computer is busy)
         self.files = Files(coconut_source_for, infer_time=INFER_TIME)
-        self.overlay = Overlay(lambda text: self.compiler.call("compile", {"code": text, "settings": dict(self.settings, lint=False)}).get("compiled"))
+        self.overlay = Overlay(
+            lambda text: self.compiler.call("compile", {"code": text, "settings": dict(self.settings, lint=False)}).get("compiled"),
+            get_settings=lambda: self.settings,
+        )
 
     def read(self, path, text=None):
         """Get (the path to analyze the code in a file as, the code, the Layout of its cells if it's a notebook or else None)."""
@@ -185,6 +188,9 @@ class Engine(object):
             # only explicitly passed options are in self.settings, so they all take precedence
             settings, config_diagnostics = project_settings(self.settings, path, set(self.settings))
         key = (path, text, json.dumps(settings, sort_keys=True))
+        for other in [other for other in self.cache if other[0] == path and other[1] != text]:
+            # (the file has been changed since)
+            del self.cache[other]
         if key not in self.cache and layout is not None:
             result, good_text, errors = compile_cells(layout, lambda code: self.compiler.call("compile", {"code": code, "settings": settings}))
             good = CompiledDocument(good_text, result["compiled"]) if result.get("compiled") is not None else None

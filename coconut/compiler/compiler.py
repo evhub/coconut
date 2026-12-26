@@ -5221,10 +5221,10 @@ class Compiler(Grammar, CompilerSettings):
             line_id = object()
             for i, c in enumerate(line):
                 if c in open_chars:
-                    opens.append((c, line, i, self.adjust(len(new)), line_id))
+                    opens.append((c, line, i, self.adjust(ln), line_id))
                 elif c in close_chars:
                     if not opens:
-                        raise self.make_err(CoconutSyntaxError, "unmatched close " + repr(c), line, i, self.adjust(len(new)))
+                        raise self.make_err(CoconutSyntaxError, "unmatched close " + repr(c), line, i, self.adjust(ln))
                     open_char, _, open_col_ind, _, open_line_id = opens.pop()
                     if c != close_char_for(open_char):
                         if open_line_id is line_id:
@@ -5235,7 +5235,7 @@ class Compiler(Grammar, CompilerSettings):
                             CoconutSyntaxError,
                             "mismatched open " + repr(open_char) + " and close " + repr(c),
                             original=line,
-                            ln=self.adjust(len(new)),
+                            ln=self.adjust(ln),
                             **err_kwargs
                         ).set_formatting(point_to_endpoint=True)
 

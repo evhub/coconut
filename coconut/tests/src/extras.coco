@@ -246,7 +246,7 @@ mismatched open '[' and close ')' (line 1)
   \~~^
     """.strip())
     assert_raises(-> parse_with_state("[[\n])"), CoconutSyntaxError, err_has="""
-mismatched open '[' and close ')' (line 1)
+mismatched open '[' and close ')' (line 2)
   ])
    ^
     """.strip())
@@ -7445,6 +7445,10 @@ def f[T](x):
     assert unclosed_err.bare_message == "unclosed open '('"
     assert pickle.loads(pickle.dumps(unclosed_err)).location == (2, 8, 2, 8)
     assert unclosed_err.suggestion is None
+    # (including after statements that span lines)
+    assert_error_location("x = [\n    1,\n    2,\n]\ny = (1 +\nz = 3\n", (4, 4, 4, 4))
+    assert_error_location("x = [\n    1,\n]\ny = (\n    1,\n    2))\n", (5, 6, 5, 6))
+    assert_error_location("x = [\n    1,\n]\ny = (\n    1, [2)\n", (4, 7, 4, 9))
     # errors that suggest replacing something say what to replace with what (which editors offer as quick fixes)
     for bad_code, suggestion in (
         ("x = 1\nif x:\n    pass\nelsif x:\n    pass\n", ("elsif", "elif")),

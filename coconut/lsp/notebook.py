@@ -350,14 +350,15 @@ def repair_cell(lines, line):
     return new_lines if new_lines != lines else None
 
 
-def compile_cells(layout, compile_code, cache=None, time_limit=None):
+def compile_cells(layout, compile_code, cache=None, time_limit=None, on_error=None):
     """Compile the document that cells are put together into, replacing whatever doesn't compile, so that an error in one cell only
     matters to that cell.
 
     compile_code gives what compile_coconut does. cache is a dictionary for what's found out about each cell that doesn't compile, which
-    makes the next time that these cells are compiled faster. Returns (the result, the text that it's for, {index of a cell that doesn't
-    compile: the error in it}); if the result doesn't have compiled code, there wasn't enough time to find everything that doesn't
-    compile (or there's something wrong other than an error in one of the cells)."""
+    makes the next time that these cells are compiled faster. on_error is called with (the index of the cell, the error) for each new error
+    as soon as it's found. Returns (the result, the text that it's for, {index of a cell that doesn't compile: the error in it}); if the
+    result doesn't have compiled code, there wasn't enough time to find everything that doesn't compile (or there's something wrong other
+    than an error in one of the cells)."""
     cache = {} if cache is None else cache
     stop_time = time.time() + time_limit if time_limit is not None else None
     cells = [cell.lines for cell in layout.cells]
@@ -387,6 +388,8 @@ def compile_cells(layout, compile_code, cache=None, time_limit=None):
             fix = (diag.get("data") or {}).get("fix")
             if fix and layout.range_in(i, fix["range"]) is not None:
                 errors[i]["data"]["fix"] = fix
+            if on_error is not None:
+                on_error(i, errors[i])
         while line and not cells[i][line].strip():
             line -= 1
         repairs[i] = repairs.get(i, 0) + 1
