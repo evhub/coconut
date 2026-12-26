@@ -4566,6 +4566,13 @@ class Compiler(Grammar, CompilerSettings):
                             parsed, keep_state=keep_state, redefined_builtins=redefined_builtins, redeclared_builtins=redeclared_builtins,
                             redefining_modules=self.get_redefining_modules(pre_procd), **postargs
                         )
+                    except CoconutStyleError:
+                        # (finding the rest of the errors parses this code again, which has to find the same names bound by
+                        #  parses that failed, since is_undefined_name uses those)
+                        for name_info in self.name_info.values():
+                            for assign_loc in name_info["expr_assigned"]:
+                                dont_reuse_failures_over(pre_procd, assign_loc)
+                        raise
                     except ParseBaseException as err:
                         raise self.make_parse_err(err)
                     except CoconutDeferredSyntaxError as err:
@@ -22354,10 +22361,15 @@ else:
         #  before the context of the comprehension that they're in exists)
         if expr_setnames_context is not None or handled_early:
             outer_original, outer_loc = outer_text(original, loc)
-            if any(
-                assign_loc != outer_loc and "\n" not in outer_original[min(outer_loc, assign_loc):max(outer_loc, assign_loc)]
-                for assign_loc in self.name_info[name]["expr_assigned"]
-            ) or any(
+            same_line_locs = [
+                assign_loc for assign_loc in self.name_info[name]["expr_assigned"]
+                if assign_loc != outer_loc and "\n" not in outer_original[min(outer_loc, assign_loc):max(outer_loc, assign_loc)]
+            ]
+            # (which might only be bound in a parse that failed, so later parses of this code with incremental parsing have to
+            #  do that parse again to get the same answer)
+            for assign_loc in same_line_locs:
+                dont_reuse_failures_over(outer_original, assign_loc)
+            if same_line_locs or any(
                 f_str_loc == outer_loc and assign_loc != loc
                 for f_str_loc, assign_loc in self.name_info[name]["f_str_expr_assigned"]
             ):

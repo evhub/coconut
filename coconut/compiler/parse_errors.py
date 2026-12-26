@@ -1090,6 +1090,9 @@ def misplaced_where_message(original, loc):
         if prev is not None and strip_comment(strip_line(prev[1])).rstrip() == "where" and indentation_of(line) > indentation_of(prev[1]):
             is_haskell_where = True
             where_start = prev[0] + len(prev[1]) - len(strip_line(prev[1]))
+        #  (or a 'where:' with no block after it, where the parser can also stop at the start of the next line)
+        elif prev is not None and loc <= where_start and where_line_re.match(strip_comment(strip_line(prev[1]))):
+            return ("expected an indented block after 'where:'", prev[0] + len(prev[1]) - len(strip_line(prev[1])))
         if is_haskell_where:
             return ("'where' goes at the end of the line with the statement it's for, with a ':' and an indented block after it (as in 'x = y + 1 where:' followed by 'y = 1')", where_start)
         return None
