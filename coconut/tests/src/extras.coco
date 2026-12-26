@@ -14093,6 +14093,13 @@ def test_formatter() -> bool:
         ("x = f'a'\ny = [def (x) => x, y]\nz = x is 1\n", "x = f'a'\ny = [def (x) => x, y]\nz = x is 1\n"),
         #  (nor in # fmt: off regions)
         ("x=lambda x: x  # fmt: skip\ny=lambda x: x\n", "x=lambda x: x  # fmt: skip\ny = x => x\n"),
+        # (whitespace at the end of a line doesn't keep what's after it from being fixed)
+        ("x = 1  \n   \ny = lambda x: x\nz = (  \n  lambda x: x)\n", "x = 1\n\ny = x => x\nz = (\n    x => x)\n"),
+        # (strings that splitting a line puts on lines of their own have a + between them, as they do if they already were)
+        (
+            "x = \"" + "a" * 40 + " \" \"" + "b" * 40 + " \" \"c\"\n",
+            "x = (\n    \"" + "a" * 40 + " \"\n    + \"" + "b" * 40 + " \"\n    + \"c\"\n)\n",
+        ),
         # (unions are formatted like the classes and data types in them)
         ("union Tree[ T ]:\n  data Leaf(x:T)\n  class Empty\n  with:\n   def f(self)=1\nz=1\n", "union Tree[T]:\n    data Leaf(x: T)\n    class Empty\n    with:\n        def f(self) = 1\n\n\nz = 1\n"),
     ):

@@ -3174,7 +3174,8 @@ def suggested_fixes(formatter):
     starts, ends = {}, {}
     loc = 0
     for i, tok in enumerate(tokens):
-        loc += len(tok.ws)
+        # (tokens leave out any whitespace at the end of the line before them)
+        loc = code.index(tok.text, loc)
         starts[loc] = i
         loc += len(tok.text)
         ends[loc] = i
@@ -3734,6 +3735,9 @@ def format_code(code, verify=True, line_length=None, line_ranges=None):
     if formatted != unsplit:
         # (there are more blank lines around definitions that have been split)
         formatted = normalize_blank_lines(formatted)
+        if verify and runs is None:
+            # (splitting a long line can put strings that were next to each other on lines of their own)
+            formatted = apply_fixes(Formatter(formatted), lambda formatter: string_concat_fixes(formatter.tokens)).code
     if runs is not None:
         formatted = unmark_line_ranges(formatted, runs)
     while coding_ln is None and get_source_encoding(formatted.encode(default_encoding, "replace"))[0] != encoding:
