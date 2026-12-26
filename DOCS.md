@@ -5732,7 +5732,7 @@ def parse(text: str) -> Expected[str[], ParseError]:
     return Expected(lines)
 
 def add_up(lines: str[]) -> Expected[int, ValueError] =
-    safe_call(-> sum(map(int, lines))).expect_error(ValueError)
+    safe_call(=> sum(map(int, lines))).expect_error(ValueError)
 
 def describe(text: str) -> str:
     match parse(text).and_then(add_up):  # an Expected[int, ParseError | ValueError]
