@@ -68,6 +68,7 @@ def err_args(err: Exception) -> Tuple[Any, ...] = err.args
 def wrap_err(err: BaseException) -> BaseException = RuntimeError(err)
 def recover(err: BaseException) -> Expected[str] = Expected("recovered")
 def maybe_show(x: int) -> Expected[str] = Expected(str(x))
+def maybe_int(x: int) -> Expected[int] = Expected(x)
 # (what an Expected pattern matches isn't None, unlike the attributes of an Expected)
 def result_or_num_args(exp: Expected[int]) -> int = match exp:
     case Expected(res) =
@@ -87,6 +88,46 @@ case def result_or_shown_error:
     case(Expected(res, None)) = res.upper()
     case(Expected(error=ValueError() as err)) = str(err.args[0])
     case(Expected(error=err)) = str(err.with_traceback(None))
+# (an Expected can also say what type its error is)
+class AtLineError(Exception):
+    line: int
+    def __init__(self, line: int) -> None:
+        super().__init__(line)
+        self.line = line
+class TooBigError(Exception):
+    limit: int = 10
+def line_num(line: str) -> Expected[int, AtLineError] = Expected(int(line)) if line.isdigit() else Expected(error=AtLineError(3))
+def small_num(x: int) -> Expected[int, TooBigError] = Expected(x) if x < TooBigError.limit else Expected(error=TooBigError())
+def small_line_num(line: str) -> Expected[int, AtLineError | TooBigError] = line_num(line).and_then(small_num)
+def next_line_num(line: str) -> Expected[int, AtLineError] =
+    line_num(line).and_then(x -> Expected(x + 1) if x > 0 else Expected(error=AtLineError(x)))
+def error_line(exp: Expected[int, AtLineError]) -> int = match exp:
+    case Expected(num) = num
+    case Expected(error=err) =
+        if TYPE_CHECKING and sys.version_info >= (3, 10):
+            assert_type(err, AtLineError)
+        err.line
+def error_line_or_limit(exp: Expected[int, AtLineError | TooBigError]) -> int:
+    match exp:
+        case Expected(num):
+            return num
+        case Expected(error=AtLineError() as err):
+            return err.line
+        case Expected(error=TooBigError(limit=limit)):
+            return limit
+case def negative_line_or_num:
+    type(exp: Expected[int, AtLineError]) -> int
+    case(Expected(error=err)) = -err.line
+    case(Expected(num)) = num
+if TYPE_CHECKING or sys.version_info >= (3,):
+    def first_error[T, E <: BaseException](exps: List[Expected[T, E]]) -> E?:
+        for exp in exps:
+            match exp:
+                case Expected(error=err) if err is not None:
+                    return err
+        return None
+    def both[T, U, E <: BaseException, F <: BaseException](x: Expected[T, E], y: Expected[U, F]) -> Expected[(T; U), E | F] =
+        x.and_then(a -> y |> fmap$(b -> (a, b)))
 def is_pos_and_show(x: int) -> (bool; str) = (is_pos(x), show(x))
 def pos_or_none(x: int) -> int? = x if x > 0 else None
 def int_and_str() -> (int; str) = (1, "a")
@@ -1261,10 +1302,13 @@ def fmap_typing_test() -> bool:
         assert_type(fmap(inc, array.array("i", [1])), MutableSequence[int])
         assert_type(fmap(x -> x / 2, array.array("d", [1])), MutableSequence[float])
         assert_type(fmap(inc, Vec2(1, 2)), Vec2)
-        assert_type(fmap(show, Expected(1)), Expected[str])
-        assert_type(fmap(x -> x + 1, Expected(1)), Expected[int])
+        assert_type(fmap(show, maybe_int(1)), Expected[str])
+        assert_type(fmap(x -> x + 1, maybe_int(1)), Expected[int])
+        assert_type(fmap(show, Expected(1)), Expected[str, Any])
+        assert_type(fmap(show, line_num("1")), Expected[str, AtLineError])
+        assert_type(fmap(x -> x + 1, line_num("1")), Expected[int, AtLineError])
         expected_objects: Expected[List[object]] = fmap(x -> [x], Expected(1))
-        expected_wrong: Expected[int] = fmap(x -> str(x), Expected(1))  # type: ignore[assignment]
+        expected_wrong: Expected[int] = fmap(x -> str(x), maybe_int(1))  # type: ignore[assignment]
         assert_type(fmap(show, m{1}), multiset[str])
         multiset_objects: multiset[Tuple[object, ...]] = fmap(x -> (x,), m{1})
         map_objects: map[List[object]] = fmap(x -> [1], cycle([1]))
@@ -1552,13 +1596,15 @@ def match_narrowing_test() -> bool:
 
 def expected_typing_test() -> bool:
     """Expected and safe_call."""
-    good = Expected(1)
+    good = maybe_int(1)
     bad = Expected(error=ValueError("bad"))
     res, err = good
     if TYPE_CHECKING:
         assert_type(good, Expected[int])
-        assert_type(bad, Expected[NoReturn])
-        assert_type(Expected(None, ValueError()), Expected[NoReturn])
+        # (which can be used as an Expected with any type of result, or for a result, any type of error)
+        assert_type(bad, Expected[NoReturn, ValueError])
+        assert_type(Expected(None, ValueError()), Expected[NoReturn, ValueError])
+        assert_type(Expected(1), Expected[int, Any])
         assert_type(res, Optional[int])
         assert_type(err, Optional[BaseException])
         assert_type(good.result, Optional[int])
@@ -1567,11 +1613,13 @@ def expected_typing_test() -> bool:
         assert_type(bool(good), bool)
         assert_type(good.unwrap(), int)
         assert_type(good.and_then(maybe_show), Expected[str])
-        assert_type(Expected(good).join(), Expected[int])
+        assert_type(fmap(maybe_int, good).join(), Expected[int])
+        joined_exp: Expected[int] = Expected(good).join()
         assert_type(good.map_error(wrap_err), Expected[int])
         assert_type(good.handle(ValueError, err_args), Expected[Union[int, Tuple[Any, ...]]])
         assert_type(good.handle((TypeError, ValueError), neg_err), Expected[int])
-        assert_type(good.expect_error(ValueError), Expected[int])
+        assert_type(good.expect_error(ValueError), Expected[int, ValueError])
+        assert_type(good.expect_error(ValueError, KeyError), Expected[int, Union[ValueError, KeyError]])
         assert_type(good.or_else(recover), Expected[Union[int, str]])
         assert_type(good.result_or_else(neg_err), int)
         assert_type(good.result_or("s"), Union[int, str])
@@ -1588,13 +1636,38 @@ def expected_typing_test() -> bool:
         # Expected is covariant, and Expected(error=...) works as any Expected
         float_exp: Expected[float] = good
         int_exp: Expected[int] = bad
+        line_exp = line_num("1")
+        untyped_err_exp: Expected[float] = line_exp
+        assert_type(line_exp.error, Optional[AtLineError])
+        assert_type(line_exp[1], Optional[AtLineError])
+        assert_type(line_exp.and_then(small_num), Expected[int, Union[AtLineError, TooBigError]])
+        assert_type(line_exp.and_then(x -> line_num(str(x))), Expected[int, AtLineError])
+        assert_type(fmap(small_num, line_exp).join(), Expected[int, Union[AtLineError, TooBigError]])
+        assert_type(line_exp.map_error(err -> KeyError(err.line)), Expected[int, KeyError])
+        assert_type(line_exp.handle(AtLineError, err -> str(err.line)), Expected[Union[int, str], AtLineError])
+        assert_type(line_exp.or_else(err -> small_num(err.line)), Expected[int, TooBigError])
+        assert_type(line_exp.result_or_else(err -> err.line), int)
+        assert_type(first_error([line_exp]), Optional[AtLineError])
+        assert_type(both(line_exp, small_num(1)), Expected[Tuple[int, int], Union[AtLineError, TooBigError]])
+        # (what starts out with a result can still get an error, or be used as an Expected with any type of error)
+        total = Expected(0)
+        total = total.and_then(x -> Expected(error=AtLineError(x)))
+        total_exp: Expected[int, AtLineError] = total
+        good_or_bad = [Expected(1)]
+        good_or_bad.append(bad)
+        any_err_exp: Expected[int, AtLineError] = good  # type: ignore[assignment]
+        wrong_err_exp: Expected[int, AtLineError] = small_line_num("1")  # type: ignore[assignment]
+        wrong_err_made: Expected[int, AtLineError] = Expected(error=TooBigError())  # type: ignore[arg-type]
+        Expected[int, AtLineError](error=TooBigError())  # type: ignore[call-overload]
+        not_an_error: Expected[int, str]  # type: ignore[type-var]
+        line_exp.result_or_else(err -> err.limit)  # type: ignore[attr-defined]
         Expected()  # type: ignore[call-overload]
         Expected(1, ValueError())  # type: ignore[call-overload]
         # (an Expected of a given type only takes a result of that type)
-        assert_type(Expected[float](1), Expected[float])
+        assert_type(Expected[float](1), Expected[float, Any])
         Expected[int]("a")  # type: ignore[call-overload]
         good.join()  # type: ignore[misc]
-        good.expect_error(ValueError())  # type: ignore[arg-type]
+        good.expect_error(ValueError())  # type: ignore[call-overload]
         good.handle(ValueError, to_upper)  # type: ignore[arg-type]
         str_exp: Expected[str] = good  # type: ignore[assignment]
         safe_call(safe_div, 1)  # type: ignore[arg-type]
@@ -1628,6 +1701,14 @@ def expected_typing_test() -> bool:
     assert result_or_shown_error(Expected("a")) == "A"
     assert result_or_shown_error(bad) == "bad"
     assert result_or_shown_error(Expected(error=KeyError(1))) == "1"
+    assert (error_line(line_num("5")), error_line(line_num("a"))) == (5, 3) == (error_line(next_line_num("4")), error_line(line_num("a")))
+    assert [error_line_or_limit(small_line_num(line)) for line in ("7", "a", "99")] == [7, 3, 10]
+    if sys.version_info >= (3, 7):
+        # (at runtime, the type of the error does nothing, but has to work everywhere that the type of the result does)
+        class LineExpected(Expected[int, AtLineError])
+        line_expected_type: Any = Expected[int, AtLineError]
+        assert line_expected_type(5) == Expected(5) and LineExpected(5).unwrap() == 5 and LineExpected(5) `isinstance` Expected
+    assert (negative_line_or_num(line_num("a")), next_line_num("0").error `isinstance` AtLineError) == (-3, True)
     return True
 
 

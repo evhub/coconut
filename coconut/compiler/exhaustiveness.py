@@ -244,6 +244,15 @@ def pattern_coverage(tokens, data_type_fields):
                     or any(field.startswith("*") for field in fields)
                 ):
                     return NOTHING
+            # (an Expected only has the fields result and error, so that Expected(res) handles all that Expected(error=err) doesn't,
+            #  if it's the built-in; if it isn't, type checkers most likely see what's in its fields as an Any)
+            elif cls_name == "Expected" and set(name_matches) <= set(("result", "error")) and len(pos_matches) + len(name_matches) in (1, 2):
+                num_pos = 2
+                kwd_covs = dict(kwd_covs)
+                pos_covs = (
+                    pos_covs or [kwd_covs.get("result", ANY)]
+                ) + ([] if len(pos_covs) == 2 else [kwd_covs.get("error", ("literal", " is ", "None") if pos_matches else ANY)])
+                kwd_covs = []
             # (a keyword argument can also be for an attribute that isn't one of the fields)
             elif cls_name not in self_match_types and not name_matches:
                 num_pos = len(pos_matches)

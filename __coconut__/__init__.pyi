@@ -1209,6 +1209,36 @@ class _coconut_SupportsResult(_t.Protocol[_Tco]):
     @property
     def result(self) -> _t.Optional[_Tco]: ...
 
+_Tco_error = _TypeVar("_Tco_error", bound=BaseException, covariant=True, default=BaseException)
+
+class _coconut_ExpectedConstructor(_t.Generic[_Tco, _Tco_error]):
+    """What constructs an Expected, which has to be in a base class of it that comes before tuple, since MyPy ignores what the type
+    variables are in the type that __new__ returns if that's the class that it's defined in."""
+    # (with Expected's own type variables, so that Expected[int](...), and subclasses of Expected[int], check the result that
+    #  they're given)
+    # (the error of an Expected with a result is Any, so that it can be used as one with any type of error, as it couldn't be if
+    #  that were a BaseException, and so that a variable that starts out as one can still be set to one with an error, as it
+    #  couldn't be if that were a NoReturn)
+    @_t.overload
+    def __new__(
+        cls,
+        result: _Tco,
+        error: None = None,
+    ) -> Expected[_Tco, _t.Any]: ...
+    @_t.overload
+    def __new__(
+        cls,
+        result: None = None,
+        *,
+        error: _Tco_error,
+    ) -> Expected[_t.NoReturn, _Tco_error]: ...
+    @_t.overload
+    def __new__(
+        cls,
+        result: None,
+        error: _Tco_error,
+    ) -> Expected[_t.NoReturn, _Tco_error]: ...
+
 if MYPY:
     class _coconut_ExpectedPattern(__coconut.data_pattern):
         """What MyPy sees positional patterns for Expected match (see data_pattern in the _coconut stub)."""
@@ -1217,51 +1247,69 @@ if MYPY:
         @property
         def _coconut_result(self) -> _t.Any: ...
         @property
-        def _coconut_error(self) -> _t.Optional[BaseException]: ...
-    class _coconut_ExpectedWithPattern(__coconut.data_with_pattern, _coconut_ExpectedPattern, _t.Generic[_Tco]):
+        def _coconut_error(self) -> _t.Any: ...
+        # (what keyword patterns match)
+        @property
+        def _coconut_named_result(self) -> _t.Any: ...
+        @property
+        def _coconut_named_error(self) -> _t.Any: ...
+    class _coconut_ExpectedWithPattern(__coconut.data_with_pattern, _coconut_ExpectedPattern, _t.Generic[_Tco, _Tco_error]):
         @property
         def _coconut_result(self) -> _Tco: ...
         @property
+        def _coconut_error(self) -> _t.Optional[_Tco_error]: ...
+        @property
+        def _coconut_named_result(self) -> _Tco: ...
+        @property
+        def _coconut_named_error(self) -> _Tco_error: ...
+        @property
         def _coconut_data_pattern(self) -> _t.Type[_coconut_ExpectedPattern]: ...
         @property
-        def _coconut_matched_any(self) -> Expected[_t.Any]: ...
+        def _coconut_named_data_pattern(self) -> _t.Type[_coconut_ExpectedPattern]: ...
+        @property
+        def _coconut_matched_any(self) -> Expected[_t.Any, _t.Any]: ...
 else:
-    class _coconut_ExpectedWithPattern(_t.Generic[_Tco]): ...
+    class _coconut_ExpectedWithPattern(_t.Generic[_Tco, _Tco_error]): ...
 
-class Expected(_t.Tuple[_t.Optional[_Tco], _t.Optional[BaseException]], _coconut_ExpectedWithPattern[_Tco], _t.Generic[_Tco]):
+class Expected(
+    _coconut_ExpectedConstructor[_Tco, _Tco_error],
+    _t.Tuple[_t.Optional[_Tco], _t.Optional[_Tco_error]],
+    _coconut_ExpectedWithPattern[_Tco, _Tco_error],
+    _t.Generic[_Tco, _Tco_error],
+):
     '''Coconut's Expected built-in is a Coconut data that represents a value
     that may or may not be an error, similar to Haskell's Either.
 
     Effectively equivalent to:
-        data Expected[T](result: T? = None, error: BaseException? = None):
+        data Expected[T, E <: BaseException = BaseException](result: T? = None, error: E? = None):
             def __bool__(self) -> bool:
                 return self.error is None
-            def __fmap__[U](self, func: T -> U) -> Expected[U]:
+            def __fmap__[U](self, func: T -> U) -> Expected[U, E]:
                 """Maps func over the result if it exists.
 
                 __fmap__ should be used directly only when fmap is not available (e.g. when consuming an Expected in vanilla Python).
                 """
                 return self.__class__(func(self.result)) if self else self
-            def and_then[U](self, func: T -> Expected[U]) -> Expected[U]:
+            def and_then[U, F <: BaseException](self, func: T -> Expected[U, F]) -> Expected[U, E | F]:
                 """Maps a T -> Expected[U] over an Expected[T] to produce an Expected[U].
                 Implements a monadic bind. Equivalent to fmap ..> .join()."""
                 return self |> fmap$(func) |> .join()
-            def join(self: Expected[Expected[T]]) -> Expected[T]:
+            def join[F <: BaseException](self: Expected[Expected[T, F], E]) -> Expected[T, E | F]:
                 """Monadic join. Converts Expected[Expected[T]] to Expected[T]."""
                 if not self:
                     return self
                 if not self.result `isinstance` Expected:
                     raise TypeError("Expected.join() requires an Expected[Expected[_]]")
                 return self.result
-            def map_error(self, func: BaseException -> BaseException) -> Expected[T]:
+            def map_error[F <: BaseException](self, func: E -> F) -> Expected[T, F]:
                 """Maps func over the error if it exists."""
                 return self if self else self.__class__(error=func(self.error))
-            def handle(self, err_type, handler: BaseException -> T) -> Expected[T]:
+            def handle[U, F <: BaseException](self, err_type: type[F], handler: F -> U) -> Expected[T | U, E]:
                 """Recover from the given err_type by calling handler on the error to determine the result."""
                 if not self and isinstance(self.error, err_type):
                     return self.__class__(handler(self.error))
                 return self
-            def expect_error(self, *err_types: type[BaseException]) -> Expected[T]:
+            def expect_error[F <: BaseException](self, *err_types: type[F]) -> Expected[T, F]:
                 """Raise any errors that do not match the given error types."""
                 if not self and not isinstance(self.error, err_types):
                     raise self.error
@@ -1271,10 +1319,10 @@ class Expected(_t.Tuple[_t.Optional[_Tco], _t.Optional[BaseException]], _coconut
                 if not self:
                     raise self.error
                 return self.result
-            def or_else[U](self, func: BaseException -> Expected[U]) -> Expected[T | U]:
+            def or_else[U, F <: BaseException](self, func: E -> Expected[U, F]) -> Expected[T | U, F]:
                 """Return self if no error, otherwise return the result of evaluating func on the error."""
                 return self if self else func(self.error)
-            def result_or_else[U](self, func: BaseException -> U) -> T | U:
+            def result_or_else[U](self, func: E -> U) -> T | U:
                 """Return the result if it exists, otherwise return the result of evaluating func on the error."""
                 return self.result if self else func(self.error)
             def result_or[U](self, default: U) -> T | U:
@@ -1285,80 +1333,70 @@ class Expected(_t.Tuple[_t.Optional[_Tco], _t.Optional[BaseException]], _coconut
                 """
                 return self.result if self else default
 
-    In this stub, an Expected constructed with an error is typed as Expected[NoReturn],
-    which (since Expected is covariant) is compatible with Expected[T] for any T.
+    In this stub, an Expected constructed with an error is typed as Expected[NoReturn, E], which (since Expected is
+    covariant) is compatible with Expected[T, E] for any T, and one constructed with a result as Expected[T, Any].
     '''
     __slots__ = ()
     _coconut_is_data: bool
     __match_args__ = ("result", "error")
     _coconut_data_defaults: _t.Mapping[int, None] = ...
     @property
-    def _coconut_pattern_class(self) -> _coconut_patterns.Expected[_t.Any]: ...
-    @property
-    def _coconut_pattern_fields(self) -> _coconut_patterns.fields.Expected[_Tco]: ...
-    # (with Expected's own type variable, so that Expected[int](...), and subclasses of Expected[int], check the result
-    #  they're given; MyPy before 2.5 also wrongly rejects a __new__ of a generic tuple class that returns the class with
-    #  a type variable of the __new__'s own)
-    @_t.overload
-    def __new__(
-        cls,
-        result: _Tco,
-        error: None = None,
-    ) -> Expected[_Tco]: ...
-    @_t.overload
-    def __new__(
-        cls,
-        result: None = None,
-        *,
-        error: BaseException,
-    ) -> Expected[_t.NoReturn]: ...
-    @_t.overload
-    def __new__(
-        cls,
-        result: None,
-        error: BaseException,
-    ) -> Expected[_t.NoReturn]: ...
+    def _coconut_pattern_class(self) -> _coconut_patterns.Expected[_t.Any, _t.Any]: ...
+    # (MyPy uses the tuple itself, whose types isinstance(x, Expected) keeps when it makes _Tco and _Tco_error into Any, so that it
+    #  can tell which types of error a match doesn't handle)
+    if not MYPY:
+        @property
+        def _coconut_pattern_fields(self) -> _coconut_patterns.fields.Expected[_Tco, _t.Optional[_Tco_error]]: ...
     @property
     def result(self) -> _t.Optional[_Tco]: ...
     @property
-    def error(self) -> _t.Optional[BaseException]: ...
+    def error(self) -> _t.Optional[_Tco_error]: ...
     def __bool__(self) -> bool: ...
     # (this is only here to keep Expected from being a _coconut_SupportsFmapOver, since that would make MyPy see two overloads of
     #  fmap that match, which makes it a lot slower and less precise)
     def __sizeof__(self) -> object: ...  # type: ignore[override]
-    def __fmap__(self, func: _t.Callable[[_Tco], _U]) -> Expected[_U]:
+    def __fmap__(self, func: _t.Callable[[_Tco], _U]) -> Expected[_U, _Tco_error]:
         """Maps func over the result if it exists.
 
         __fmap__ should be used directly only when fmap is not available (e.g. when consuming an Expected in vanilla Python).
         """
         ...
-    def and_then(self, func: _t.Callable[[_Tco], Expected[_U]]) -> Expected[_U]:
+    def and_then(self, func: _t.Callable[[_Tco], Expected[_U, _Texc]]) -> Expected[_U, _t.Union[_Tco_error, _Texc]]:
         """Maps a T -> Expected[U] over an Expected[T] to produce an Expected[U].
         Implements a monadic bind. Equivalent to fmap ..> .join()."""
         ...
-    def join(self: _coconut_SupportsResult[Expected[_T]]) -> Expected[_T]:
+    def join(self: _coconut_SupportsResult[Expected[_T, _Texc]]) -> Expected[_T, _t.Union[_Tco_error, _Texc]]:
         """Monadic join. Converts Expected[Expected[T]] to Expected[T]."""
         ...
-    def map_error(self, func: _t.Callable[[BaseException], BaseException]) -> Expected[_Tco]:
+    def map_error(self, func: _t.Callable[[_Tco_error], _Texc]) -> Expected[_Tco, _Texc]:
         """Maps func over the error if it exists."""
         ...
     def handle(
         self,
         err_type: _t.Union[_t.Type[_Texc], _t.Tuple[_t.Type[_Texc], ...]],
         handler: _t.Callable[[_Texc], _U],
-    ) -> Expected[_t.Union[_Tco, _U]]:
+    ) -> Expected[_t.Union[_Tco, _U], _Tco_error]:
         """Recover from the given err_type by calling handler on the error to determine the result."""
         ...
-    def expect_error(self, *err_types: _t.Type[BaseException]) -> Expected[_Tco]:
-        """Raise any errors that do not match the given error types."""
-        ...
+    if MYPY:
+        # (when it's given several types, MyPy would otherwise only find a base class of all of them)
+        @_t.overload
+        def expect_error(self, _err1: _t.Type[_Texc], _err2: _t.Type[_Texc2], /) -> Expected[_Tco, _t.Union[_Texc, _Texc2]]: ...
+        @_t.overload
+        def expect_error(self, _err1: _t.Type[_Texc], _err2: _t.Type[_Texc2], _err3: _t.Type[_Texc3], /) -> Expected[_Tco, _t.Union[_Texc, _Texc2, _Texc3]]: ...
+        @_t.overload
+        def expect_error(self, *err_types: _t.Type[_Texc]) -> Expected[_Tco, _Texc]: ...
+    else:
+        def expect_error(self, *err_types: _t.Type[_Texc]) -> Expected[_Tco, _Texc]:
+            """Raise any errors that do not match the given error types."""
+            ...
     def unwrap(self) -> _Tco:
         """Unwrap the result or raise the error."""
         ...
-    def or_else(self, func: _t.Callable[[BaseException], Expected[_U]]) -> Expected[_t.Union[_Tco, _U]]:
+    def or_else(self, func: _t.Callable[[_Tco_error], Expected[_U, _Texc]]) -> Expected[_t.Union[_Tco, _U], _Texc]:
         """Return self if no error, otherwise return the result of evaluating func on the error."""
         ...
-    def result_or_else(self, func: _t.Callable[[BaseException], _U]) -> _t.Union[_Tco, _U]:
+    def result_or_else(self, func: _t.Callable[[_Tco_error], _U]) -> _t.Union[_Tco, _U]:
         """Return the result if it exists, otherwise return the result of evaluating func on the error."""
         ...
     def result_or(self, default: _U) -> _t.Union[_Tco, _U]:
@@ -1371,25 +1409,25 @@ class Expected(_t.Tuple[_t.Optional[_Tco], _t.Optional[BaseException]], _coconut
 
 _coconut_Expected = Expected
 
-_coconut_ExpectedOf = Expected[_Tco]
+_coconut_ExpectedOf = Expected[_Tco, _Tco_error]
 
 class _coconut_patterns:
     """What type checkers see as the class in patterns for a data type whose fields have narrower types in them (see
     _DataTypeWithPattern in the _coconut stub), under the same name, since that's what their messages show."""
-    class Expected(_coconut_ExpectedOf[_Tco], _t.Generic[_Tco]):
+    class Expected(_coconut_ExpectedOf[_Tco, _Tco_error], _t.Generic[_Tco, _Tco_error]):
         """An Expected(res) pattern only matches if there's no error, and an Expected(error=err) pattern only if there's no result, so
         err is only None for a result of None if there wasn't an Expected(res) case first."""
         __match_args__ = ("result", "_coconut_error_or_none")
         @property
         def result(self) -> _Tco: ...
         @property
-        def error(self) -> BaseException: ...
+        def error(self) -> _Tco_error: ...
         @property
-        def _coconut_error_or_none(self) -> _t.Optional[BaseException]: ...
+        def _coconut_error_or_none(self) -> _t.Optional[_Tco_error]: ...
     class fields:
         """What type checkers see as the tuple of the fields that positional patterns match, also under the same name (which is how
         Coconut knows that an error about there not being that many fields is about a pattern that never matches)."""
-        class Expected(_t.Tuple[_Tco, _t.Optional[BaseException]], _t.Generic[_Tco]): ...
+        class Expected(_t.Tuple[_Tco, _Uco], _t.Generic[_Tco, _Uco]): ...
 
 
 @_t.overload
@@ -2832,7 +2870,7 @@ _coconut_section = _t.Union[__coconut.operator._coconut_right_section[_t.Any], _
 @_t.overload
 def fmap(func: _t.NoReturn, obj: _t.NoReturn, _coconut_no_call: _t.NoReturn) -> _t.Any: ...
 @_t.overload
-def fmap(func: _t.Callable[[_T], _U], obj: Expected[_T]) -> Expected[_U]: ...
+def fmap(func: _t.Callable[[_T], _U], obj: Expected[_T, _Texc]) -> Expected[_U, _Texc]: ...
 if not MYPY:
     # (when Pyright matches an object with a generic __fmap__, it doesn't solve the type parameters of __fmap__ if the type that
     #  func returns has the type parameters of the function or class that the call is in in it, and gives fmap's result a type

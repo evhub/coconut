@@ -57,7 +57,7 @@ Write code that reads at a glance:
 - **Data first.** Model the domain with `data` types, and with `union` sum types when a value is one of several alternatives, and write functions on them with pattern matching (`case def` or `match`) instead of `isinstance` chains, tag strings, or flag attributes. Give each branch its own case, with a block body when it needs statements, rather than a case that just calls a helper function holding the real logic. Prefer `case def` to `addpattern def`, which redefines the function and so isn't pure; save `addpattern def` for adding a case to a function defined somewhere else.
 - **Let the type checker check your matches.** A `match` (block or expression) or typed `case def` on a `union` must handle every variant; type checkers (`--pyright`, `--mypy`) report what's missing (e.g. `not every union variant is handled (unhandled: Square)`), so add the missing cases rather than a catch-all. End a `match` with `case _: assert_never(x)` (`case _ = assert_never(x)` in a match expression; `from typing import assert_never`) to require it to handle every value of any type. They also narrow the matched value itself, as in Python (`shape` is a `Circle` in `case Circle(_):`, and isn't in the cases after it), so there's no need to capture the whole value again or `cast` it.
 - **Types on top-level definitions**, written in Coconut's type syntax rather than with `typing`'s forms: `A -> B` and `(A, B) -> C` rather than `Callable`, `A?` rather than `Optional[A]`, `A | B` rather than `Union[A, B]`, `(A; B)` rather than `Tuple[A, B]`, `A[]` rather than `Sequence[A]`, and `A$[]` rather than `Iterable[A]` (`--strict` enforces this in annotations and after `type`), with `type` for aliases and before types outside of annotations (`cast(type A?, x)`) so they can use it too. Import from `typing` only what has no such syntax (`Any`, `Literal`, `Protocol`, ...), and check types with `--pyright` (or `--mypy`) when it's available.
-- **Errors as values** for expected failures: return `Expected` (or `Optional`) values, wrap raising calls in `safe_call`, and chain with `.and_then`/`fmap` (`.and_then(safe_call$(f))` for an `f` that can raise); keep `try`/`except` for truly exceptional cases.
+- **Errors as values** for expected failures: return `Expected` (or `Optional`) values, with the type of the error after the type of the result (`Expected[int, ValueError]`), wrap raising calls in `safe_call` (then `.expect_error(ValueError)`, which says what error to expect and raises any others), and chain with `.and_then`/`fmap` (`.and_then(safe_call$(f))` for an `f` that can raise); keep `try`/`except` for truly exceptional cases.
 - **Lazy in the middle, concrete at the edges:** keep iterators lazy through a pipeline and materialize (`|> list`, `|> tuple`) only where a concrete value is needed.
 - **Partials over lambdas:** use `.attr`, `.method()`, `.[i]`, and operator functions; when a lambda grows beyond a short expression, make it a named `def`.
 
@@ -107,10 +107,10 @@ def deposit(account: Account, amount: int) -> Account =
     account |> (.balance += amount)          # an updated copy; account itself is unchanged
 assert deposit(Account("me", 1), 2) == Account("me", 3)
 
-def check_port(port: int) -> Expected[int] =
+def check_port(port: int) -> Expected[int, ValueError] =   # Expected[int] if it could be any error
     Expected(port) if 0 < port < 65536 else Expected(error=ValueError(f"bad port: {port}"))
 
-def parse_port(s: str) -> Expected[int] = safe_call(int, s).and_then(check_port)
+def parse_port(s: str) -> Expected[int, ValueError] = safe_call(int, s).expect_error(ValueError).and_then(check_port)
 assert parse_port("80") |> fmap$(.+1) == Expected(81) and parse_port("x").error `isinstance` ValueError
 assert parse_port("x").result_or(0) == 0     # also .unwrap(), .handle(ErrType, f), .map_error(f) (f returns an exception), .or_else(f)
 ```
