@@ -5547,8 +5547,6 @@ def other_mistake_message(original, endpoint):
             return ("'del' can only delete a name, an attribute, or an item (as in 'del xs[0]')", code_start + re.match(r"del[ \t]*", code).end())
     if re.match(r"(?:async[ \t]+)?with\b", code) and open_index is None and stripped_after.startswith(("->", "=>")):
         return ("use 'as' instead of '" + stripped_after[:2] + "' to give what a 'with' opens a name", after_loc, (stripped_after[:2], "as"))
-    if re.match(r"match[ \t]+(?:async[ \t]+)?with[ \t]+\Z", code_before) and re.match(r"[^\n]*[^\w.]as\b", stripped_after):
-        return ("there's no 'match with' (use a name after 'as', and match it in the body, as in 'with cm as x:' and then 'Point(a, b) = x')", code_start)
     if re.match(r"@[ \t]*[\w.]+", code) and open_index is None and has_space_before and re.match(r"=(?!=)", stripped_after):
         return ("a decorator has to come right before a 'def' or 'class'", code_start)
 

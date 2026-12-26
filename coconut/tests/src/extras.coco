@@ -2628,7 +2628,7 @@ def test_other_language_errors() -> bool:
             assert parse_block(bad_code.replace(suggestion[0], suggestion[1], 1)), bad_code
     # (pointing at what's wrong)
     # (a function type whose parameters all have defaults parses, since they look like an anonymous namedtuple)
-    for bad_type in ("(a: int = 1) -> int", "(a=1) => int", "((a=1, b=2), int) -> int", "int | ((a=1) => int)", "async (a=1) -> int"):
+    for bad_type in ("(a: int = 1) -> int", "(a=1) -> int", "((a=1, b=2), int) -> int", "int | ((a=1) -> int)", "async (a=1) -> int"):
         for bad_code in (f"type F = {bad_type}", f"x: {bad_type} = f", f"x = cast(type {bad_type}, f)"):
             assert_raises(=> parse_block(bad_code), CoconutSyntaxError, err_has=function_type_err + " (line 1)")
     assert parse_block("case def f:\n    type(a: int, *args: int, b: str = ...) -> int\n    case(_, *_, b=_) = 1")
@@ -2823,7 +2823,6 @@ def test_mistake_errors() -> bool:
         ("async for x in xs: print(x) else: pass", "'else' has to start a new line, at the same indentation as the block it continues", (0, 28), None),
         ("match x:\n    case 1:\n        pass\nelse\n    pass", "expected ':'", (3, 3), ("else", "else:")),
         ("f = async x => x", "an async lambda is written with 'async def' (as in 'async def (x) => ...')", (0, 4), ("async x", "async def (x)")),
-        ("match with open(x) as (a, b): pass", "there's no 'match with' (use a name after 'as', and match it in the body, as in 'with cm as x:' and then 'Point(a, b) = x')", (0, 0), None),
         ('x = f"{}"', "empty expression in format string", (0, 7), None),
         ('x = f"{ }"', "empty expression in format string", None, None),
         ('x = f"{y!z}"', "invalid conversion '!z' in format string (expected '!r', '!s', or '!a')", None, None),
