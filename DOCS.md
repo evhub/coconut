@@ -5719,7 +5719,7 @@ match some_expected:
     case Expected(error=err):
         print("error:", err)
 ```
-Put the case for the result first, since `Expected(error=err)` also matches a result of `None`.
+Put the case for the result first, since `Expected(error=err)` also matches a result of `None`. (Likewise, `Expected(error=None)` only matches a result of `None`, so use `Expected(_)` to match any result.)
 
 To say what kind of error an `Expected` can have, give its type a second argument, which type checkers use as the type of `err` above (`Expected[T]` by itself means `Expected[T, BaseException]`):
 ```coconut

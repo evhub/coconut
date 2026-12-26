@@ -983,6 +983,63 @@ def int_named_total_complete(x: int | str) -> int = match x:
     case str(s) = len(s)
     case _ as unreachable = assert_never(unreachable)
 
+# (the result of an Expected is None if and only if it has an error, unless its type allows that)
+def expected_missing_result(x: Expected[int, ValueError]) -> int = match x:  # ERR
+    case Expected(error=None) = 1
+    case Expected(error=err) = len(err.args)
+    case _ = assert_never(x)
+
+def expected_only_error(x: Expected[int, ValueError]) -> int = match x:  # ERR
+    case Expected(error=err) = 1
+    case _ = assert_never(x)
+
+def expected_missing_type_of_result(x: Expected[int | str, ValueError]) -> int = match x:  # ERR
+    case Expected(int(n)) = n
+    case Expected(error=err) = 1
+    case _ = assert_never(x)
+
+def expected_missing_type_of_error(x: Expected[int, KeyError | ValueError]) -> int = match x:  # ERR
+    case Expected(int(n), None) = n
+    case Expected(None, KeyError()) = 1
+    case _ = assert_never(x)
+
+def expected_complete(x: Expected[int, KeyError | ValueError]) -> int = match x:
+    case Expected(int(n)) = n
+    case Expected(error=KeyError() | ValueError()) = 1
+    case _ = assert_never(x)
+
+def expected_complete_positional(x: Expected[int, ValueError]) -> int:
+    match x:
+        case Expected(int(n), None):
+            return n
+        case Expected(None, ValueError()):
+            return 1
+
+def expected_complete_named(x: Expected[int, ValueError] | str) -> int:
+    match x:
+        case Expected(error=err, result=None):
+            return 1
+        case Expected(result=n):
+            return n
+        case str(s):
+            return len(s)
+
+def expected_complete_optional(x: Expected[int?, ValueError]) -> int = match x:
+    case Expected(int(n)) = n
+    case Expected(None, err) = 1
+    case _ = assert_never(x)
+
+def nested_expected_missing(x: Expected[Expected[Shape, KeyError], ValueError]) -> int = match x:  # ERR
+    case Expected(Expected(Circle(r))) = 1
+    case Expected(Expected(error=err)) = 2
+    case Expected(error=err) = 3
+
+def nested_expected_complete(x: Expected[Expected[Shape, KeyError], ValueError]) -> int = match x:
+    case Expected(Expected(Circle(r))) = 1
+    case Expected(Expected(error=err)) = 2
+    case Expected(error=err) = 3
+    case Expected(Expected(Square(s))) = 4
+
 # (match expressions in the cases of others get checks of their own)
 def nested_expr_missing(a: Shape, b: Shape) -> float = match a:
     case Circle(r) = match b:  # ERR
