@@ -14196,6 +14196,12 @@ def test_formatter() -> bool:
         ("variable: SomeGenericType[int, str, float, object]\n", "variable: SomeGenericType[\n    int, str, float, object\n]\n"),
         #  (with the trailing comma counting toward the length of the last line)
         ("y = f(first_arg, second_arg, g(third_arg_with_a_name, x))\n", "y = f(\n    first_arg,\n    second_arg,\n    g(third_arg_with_a_name, x),\n)\n"),
+        #  (but not after a statement lambda, which would have the comma in it)
+        ("y = f(first_arg, second_arg, def (x) => g(x, third))\n", "y = f(\n    first_arg,\n    second_arg,\n    def (x) => g(x, third)\n)\n"),
+        ("ys = [first_item, second_item, match def (0) => third_item]\n", "ys = [\n    first_item,\n    second_item,\n    match def (0) => third_item\n]\n"),
+        ("def g(first, second, key=def (x) => (x, x)) = 1\n", "def g(\n    first,\n    second,\n    key=def (x) => (x, x)\n) = 1\n"),
+        ("def g(\n    first,\n    key=def (x) => (x, x)\n) = first\n", "def g(\n    first,\n    key=def (x) => (x, x)\n) = first\n"),
+        ("y = f(first_arg, second_arg, g(def (x) => x), third)\n", "y = f(\n    first_arg,\n    second_arg,\n    g(def (x) => x),\n    third,\n)\n"),
         ("y = f(first_arg, second_arg, gggg(third_arg_with_a_name, firstx))\n", "y = f(\n    first_arg,\n    second_arg,\n    gggg(\n        third_arg_with_a_name, firstx\n    ),\n)\n"),
         ("value = some_value if some_condition else other\n", "value = (\n    some_value\n    if some_condition\n    else other\n)\n"),
         ("def g(first, second: int, third=None) -> int:\n    return first\n", "def g(\n    first,\n    second: int,\n    third=None,\n) -> int:\n    return first\n"),

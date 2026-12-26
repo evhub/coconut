@@ -1939,8 +1939,8 @@ class LineWrapper(object):
                     self.add_candidate(statement[0], self.statement_lines)
                 continue
             params_start, params_end = self.param_lines(statement)
-            # (a guard can be on several lines itself)
-            has_guard = self.has_guard([
+            # (what's last can be on several lines itself)
+            can_have_comma = not self.ends_without_comma([
                 tok for i in statement[params_start + 1:params_end] for tok in self.lines[i].tokens if tok.kind != COMMENT
             ])
             depth = 0
@@ -1952,7 +1952,7 @@ class LineWrapper(object):
                 if params_start < k < params_end and tokens:
                     # (whether the line has the last parameter)
                     is_last = all(tok.kind == COMMENT for i2 in statement[k + 1:params_end] for tok in self.lines[i2].tokens)
-                    needs_comma = is_last and tokens[-1].kind != COMMA and not has_guard
+                    needs_comma = is_last and tokens[-1].kind != COMMA and can_have_comma
                     self.add_params_candidate(i, tokens, starts_param=depth == 1 and prev.kind in (OPEN, COMMA), needs_comma=needs_comma)
                 elif depth > 0 and tokens and self.is_balanced(tokens) and self.too_long(line):
                     # (whether the line is all that's in a pair of brackets)
@@ -2270,11 +2270,17 @@ class LineWrapper(object):
         keywords = [tokens[i].text for i in cls.top_level_indices(tokens, lambda tok: tok.kind == KEYWORD and tok.text in ("if", "else", "for"))]
         return keywords[-1:] == ["if"] and "for" not in keywords
 
+    @classmethod
+    def ends_without_comma(cls, tokens):
+        """Whether the items in tokens end with something that can't have a comma after it: a guard, or a statement lambda, which would
+        take the comma as part of its value."""
+        return cls.has_guard(tokens) or bool(cls.top_level_indices(tokens, lambda tok: tok.text == "def"))
+
     def can_have_trailing_comma(self, tokens, start, end):
         """Whether there can be a comma right before the closing bracket at tokens[end], which tokens[start] opens."""
         if end + 1 < len(tokens) and tokens[end + 1].text in no_trailing_comma_after and not self.splits_params(tokens, start, end):
             return False
-        return not self.has_guard(tokens[start + 1:end])
+        return not self.ends_without_comma(tokens[start + 1:end])
 
     @staticmethod
     def top_level_indices(tokens, test):
