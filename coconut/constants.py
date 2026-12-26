@@ -349,6 +349,7 @@ union_base_prefix = reserved_prefix + "_union_"
 data_fields_prefix = reserved_prefix + "_data_fields_"
 data_items_prefix = reserved_prefix + "_data_items_"
 data_pattern_prefix = reserved_prefix + "_data_pattern_"
+data_pattern_field_prefix = "_" + reserved_prefix + "_data_field_"
 custom_op_var = reserved_prefix + "_op"
 data_defaults_var = reserved_prefix + "_data_defaults"
 

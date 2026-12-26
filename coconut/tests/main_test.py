@@ -1069,6 +1069,22 @@ union Chain[A]:
                 case End():
                     pass
 
+# (with enough variants that MyPy would never finish checking this or anything that matches it if it had to compare them all to each
+#  other as often as it does for generic NamedTuples in Python, including variants with starred fields, which it sees differently)
+union Doc[T]:
+    data Text(text: str)
+    data Noted(note: T, doc: Doc[T])
+    data Bold(doc: Doc[T])
+    data Italic(doc: Doc[T])
+    data Beside(left: Doc[T], right: Doc[T])
+    data Above(top: Doc[T], bottom: Doc[T])
+    data Titled(title: Doc[T], body: Doc[T])
+    data Items(first: Doc[T], *rest: Doc[T])
+    data Row(first: Doc[T], *rest: Doc[T])
+    data Table(caption: T, *rows: Doc[T])
+    data Folded(docs: Doc[T][])
+    data Empty()
+
 data Starred(x: int | None, *rest: int)
 data Defaults(x: int | None, y: int = 0)
 data Untyped(x, y)
@@ -1109,6 +1125,7 @@ from typing import Any, Iterator
 
 from .defs import Either, Left, Right, Tree, Leaf, Node, Expr, Num, Op, Add, Neg, Hole, Lst, Nil, Cons, Chain, Link, End
 from .defs import Leaf as L, Node as N
+from .defs import Doc, Text, Noted, Bold, Italic, Beside, Above, Titled, Items, Row, Table, Folded, Empty
 from .defs import Starred, Defaults, Untyped, SubUntyped, Animal, Dog, Cat, animals, Named, Pair, Point, Subint, Color
 from . import defs
 
@@ -1158,6 +1175,28 @@ def tree_named_missing(t: Tree) -> int = match t:  # ERR
     case Leaf(value=n) = n
     case Node(left=Leaf(_), right=Node(_, _)) = 1
     case Node(left=Node(_, _)) = 2
+
+def doc_complete[T](doc: Doc[T]) -> T[] = match doc:
+    case Text(_) | Empty() = []
+    case Noted(note, inner) = [note, *doc_complete(inner)]
+    case Bold(inner) | Italic(inner) = doc_complete(inner)
+    case Beside(first, second) | Above(first, second) = [*doc_complete(first), *doc_complete(second)]
+    case Titled(title=title, body=body) = [*doc_complete(title), *doc_complete(body)]
+    case Items(first, *rest) | Row(first, *rest) = [note for inner in (first, *rest) for note in doc_complete(inner)]
+    case Table(caption, *_) = [caption]
+    case Folded(docs) = [note for inner in docs for note in doc_complete(inner)]
+
+def doc_missing(doc: Doc[int]) -> int:
+    match doc:  # ERR
+        case Text(_) | Empty():
+            return 0
+        case Noted(note, inner):
+            return note + doc_missing(inner)
+        case Bold(inner) | Italic(inner) | Beside(inner, _) | Above(inner, _):
+            return doc_missing(inner)
+        case Items(_, *rest) | Row(_, *rest) | Table(_, *rest) | Folded(rest):
+            return len(rest)
+    return 0
 
 def expr_complete(e: Expr) -> int = match e:
     case Num(int(_)) | Num(str(_)) = 1

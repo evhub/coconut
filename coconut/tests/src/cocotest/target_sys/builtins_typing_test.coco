@@ -740,6 +740,71 @@ def first_som[T, U](opt: Opt[T], other: Opt[U]) -> Opt[T | U] = match opt, other
     case _, Som(_) as some = some
     case _ = Non()
 
+# a generic union with a lot of variants that refer to it, which MyPy would never finish checking if what it sees of them and their
+#  matches made it compare all of them to each other as often as it does for generic NamedTuples in Python
+union Formula[T]:
+    data LitTerm(value: T)
+    data NameTerm(name: str)
+    data NegTerm(arg: "Formula[T]")
+    data InvTerm(arg: "Formula[T]")
+    data AddTerm(left: "Formula[T]", right: "Formula[T]")
+    data SubTerm(left: "Formula[T]", right: "Formula[T]")
+    data MulTerm(left: "Formula[T]", right: "Formula[T]")
+    data DivTerm(left: "Formula[T]", right: "Formula[T]")
+    data IfZeroTerm(cond: "Formula[T]", then: "Formula[T]", other: "Formula[T]")
+    data LetTerm(name: str, bound: "Formula[T]", body: "Formula[T]")
+    data MaxTerm(options: "Sequence[Formula[T]]")
+    data CallTerm(func: str, *args: T)
+    data NoteTerm(term: "Formula[T]", note: str = "")
+def formula_names[T](term: Formula[T]) -> str[] = match term:
+    case LitTerm(_) = []
+    case NameTerm(name) = [name]
+    case NegTerm(arg) | InvTerm(arg) = formula_names(arg)
+    case AddTerm(left, right) | SubTerm(left, right) = [*formula_names(left), *formula_names(right)]
+    case MulTerm(left, right=right) = [*formula_names(left), *formula_names(right)]
+    case DivTerm(left, right) = [*formula_names(left), *formula_names(right)]
+    case IfZeroTerm(cond, then, other) = [name for part in (cond, then, other) for name in formula_names(part)]
+    case LetTerm(name, bound, body) = [name, *formula_names(bound), *formula_names(body)]
+    case MaxTerm([first, *rest]) =
+        if TYPE_CHECKING and sys.version_info >= (3, 10):
+            assert_type(first, Formula[T])
+        [*formula_names(first), *(name for option in rest for name in formula_names(option))]
+    case MaxTerm(_) = []
+    case CallTerm(func, *_) = [func]
+    case NoteTerm(inner, _) = formula_names(inner)
+def formula_value(term: Formula[int], names: Dict[str, float]) -> float:
+    match term:
+        case LitTerm(value):
+            if TYPE_CHECKING and sys.version_info >= (3, 10):
+                assert_type(value, int)
+            return value
+        case NameTerm(name):
+            return names[name]
+        case NegTerm(NegTerm(arg)) | InvTerm(InvTerm(arg)):
+            return formula_value(arg, names)
+        case NegTerm(arg):
+            return -formula_value(arg, names)
+        case InvTerm(arg):
+            return 1 / formula_value(arg, names)
+        case AddTerm(left, right):
+            return formula_value(left, names) + formula_value(right, names)
+        case SubTerm(left, right):
+            return formula_value(left, names) - formula_value(right, names)
+        case MulTerm(left, right):
+            return formula_value(left, names) * formula_value(right, names)
+        case DivTerm(left, right):
+            return formula_value(left, names) / formula_value(right, names)
+        case IfZeroTerm(cond, then, other):
+            return formula_value(then if formula_value(cond, names) == 0 else other, names)
+        case LetTerm(name, bound, body):
+            return formula_value(body, {**names, name: formula_value(bound, names)})
+        case MaxTerm(options):
+            return max(formula_value(option, names) for option in options)
+        case CallTerm(func, *args):
+            return names[func] * sum(args)
+        case NoteTerm(inner, _):
+            return formula_value(inner, names)
+
 # (or that the second item is only 0 where the first alternative matches)
 data ZeroAnd(pair)
 def beside_zero(x) -> Any:
@@ -1539,6 +1604,9 @@ def match_narrowing_test() -> bool:
     int_or_som: Labeled[int | Som[str]] = Labeled(1, [], "a")
     assert second_or_error(int_or_som, 0) == Som(b"1") and second_or_error(int_or_som, Som(b"a")) == Som(b"a") == second_or_error(int_or_som, 1) |> fmap$(.+b"a")
     assert first_som(some_opt(1), Som("a")) == Som(1) and first_som(Non(), Som("a")) == Som("a") and first_som(Non(), Non()) == Non()
+    term: Formula[int] = LetTerm("x", LitTerm(3), MaxTerm([NameTerm("x"), LitTerm(2)]))
+    assert formula_names(term) == ["x", "x"] and formula_value(term, {}) == 3
+    assert formula_value(NegTerm(term), {}) == -3 and formula_value(CallTerm("f", 1, 2), {"f": 2}) == 6
     # a frozendict can't change, so its values can be of any more specific type
     circs: frozendict[str, Circ] = frozendict(a=Circ(1))
     if TYPE_CHECKING:

@@ -101,6 +101,7 @@ from coconut.constants import (
     data_fields_prefix,
     data_items_prefix,
     data_pattern_prefix,
+    data_pattern_field_prefix,
     data_defaults_var,
     data_seq_methods,
     data_optional_seq_methods,
@@ -12058,7 +12059,7 @@ if not TYPE_CHECKING:
             #  which these are, and the data type has its own for all the fields with types, which are evaluated properly)
             set_name_stmt += base_name + ".__annotations__ = _coconut.dict.fromkeys(" + base_name + "._fields, _coconut.typing.Any)\n"
 
-        def get_type_checking_def(item_type, for_mypy=False):
+        def get_type_checking_def(item_type, class_name=class_name, for_mypy=False, fields_base="_coconut.data_fields"):
             header_types = [types.get(i, "_coconut.typing.Any") for i in range(len(namedtuple_args))]
             # (a sequence pattern in another module that this doesn't match makes Pyright see a tuple of any number of items that
             #  doesn't depend on any type parameters as another one wherever it's inherited from, which it then rejects in
@@ -12068,17 +12069,19 @@ if not TYPE_CHECKING:
                 item_types = header_types[:-1] + [starred_typedefs[0] or ""] if item_type is None else [item_type]
                 if not any(has_name(arg, typedef) for arg in generic_args for typedef in item_types):
                     tuple_class_name = data_items_prefix + name
-            return self.make_data_fields_class(class_name, generic, namedtuple_args, header_types, field_types, data_ln, starred_arg, starred_typedefs, new_return_type, data_own_bases, item_type, tuple_class_name, for_mypy)
+            return self.make_data_fields_class(class_name, generic, namedtuple_args, header_types, field_types, data_ln, starred_arg, starred_typedefs, new_return_type, data_own_bases, item_type, tuple_class_name, for_mypy, fields_base)
         type_checking_def = get_type_checking_def(item_type)
         if self.use_mypy_types:
-            if starred_arg is None and mypy_item_type is None and self.target_info >= (3, 6):
-                # (a NamedTuple made with the class syntax can't have other base classes, so this doesn't get data_own_bases,
-                #  which only help type checkers other than MyPy anyway)
-                mypy_def = self.make_mypy_pattern_data(name, class_name, generic, namedtuple_args, field_types, paramdefs, generic_args, name_prefix)
-                if mypy_def is None:
-                    mypy_def = self.make_namedtuple_class(class_name, generic, namedtuple_args, field_types)
+            def get_mypy_def(class_name, fields_base="_coconut.data_fields"):
+                if starred_arg is None and mypy_item_type is None and self.target_info >= (3, 6):
+                    # (a NamedTuple made with the class syntax can't have other base classes, so this doesn't get data_own_bases,
+                    #  which only help type checkers other than MyPy anyway)
+                    return self.make_namedtuple_class(class_name, generic, namedtuple_args, field_types, for_mypy=True)
+                return get_type_checking_def(mypy_item_type, class_name, True, fields_base)
+            if starred_arg is not None or mypy_item_type is not None or self.parsing_context["func"] or self.get_not_typevars(paramdefs):
+                mypy_def = get_mypy_def(class_name)
             else:
-                mypy_def = get_type_checking_def(mypy_item_type, for_mypy=True)
+                mypy_def = self.make_mypy_pattern_data(name, class_name, generic, namedtuple_args, field_types, generic_args, name_prefix, get_mypy_def)
             type_checking_def = self.show_only_mypy(mypy_def, type_checking_def)
 
         if not is_generic:
@@ -12104,21 +12107,23 @@ if not TYPE_CHECKING:
         ])
         return fields_def, base
 
-    def make_mypy_pattern_data(self, name, class_name, generic, namedtuple_args, field_types, paramdefs, generic_args, name_prefix):
-        """Get the definition of the class that MyPy sees the fields of a generic data type as coming from if it should also see it
-        as having a _coconut.data_pattern, which its patterns then match (see python_class_pattern), or None if it shouldn't.
+    def make_mypy_pattern_data(self, name, class_name, generic, namedtuple_args, field_types, generic_args, name_prefix, get_mypy_def):
+        """Get the definition of the class that MyPy sees the fields of a generic data type as coming from, where get_mypy_def makes
+        one with the given name and base class that just has the fields, such that it also sees it as having a
+        _coconut.data_pattern, which its patterns then match (see python_class_pattern and Matcher.add_data_isinstance_check).
 
         When MyPy sees something matched against a class whose type has type parameters and which is a tuple of a known number of
         items, it changes its type to one with Any for all of them, even if it knows that it's a Box[int], so that everything
         in it is an Any too. That doesn't happen for a class without type parameters that Box[int] inherits from, so there's
-        one with the same fields, which have Any for the type parameters if what's matched isn't known to be a Box.
+        one with the same fields, which have Any for the type parameters if what's matched isn't known to be a Box. (They have
+        names of their own there, which are private, and get their real types from another base class, since MyPy would
+        otherwise compare the two types of each field, which takes a long time if they're the union that the data type is in;
+        see make_namedtuple_class.)
 
-        (Not for data types defined in functions, since MyPy doesn't look at functions without type annotations, and says so if
-        there are any inside of them.)"""
-        if self.target_info < (3, 10) or self.parsing_context["func"] or self.get_not_typevars(paramdefs):
-            return None
-        fields = []
-        for argname, field_type in zip(namedtuple_args, field_types):
+        (This isn't used for data types defined in functions, since MyPy doesn't look at functions without type annotations, and says
+        so if there are any inside of them.)"""
+        pattern_field_types = []
+        for field_type in field_types:
             used_params = [arg for arg in generic_args if has_name(arg, field_type)]
             # (type parameters can also be in strings, which are behind markers here)
             if used_params and strwrapper not in field_type and not any("." + arg in field_type for arg in used_params):
@@ -12126,39 +12131,50 @@ if not TYPE_CHECKING:
                     field_type = replace_name(arg, "_coconut.typing.Any", field_type)
             elif used_params or strwrapper in field_type:
                 field_type = "_coconut.typing.Any"
-            fields.append((argname, field_type))
+            pattern_field_types.append(field_type)
         self.mypy_pattern_data_types.add(name)
 
         items_class = data_items_prefix + name
-        items_base = items_class + "[" + ", ".join(generic_args) + "]"
+        type_args = "[" + ", ".join(generic_args) + "]"
+        items_base = items_class + type_args
         pattern_class = data_pattern_prefix + name
         any_data = name_prefix + name + "[" + ", ".join(["_coconut.typing.Any"] * len(generic_args)) + "]"
+        pattern_fields = [data_pattern_field_prefix + argname for argname in namedtuple_args]
 
         def make_property(argname, typedef):
             """Get the definition of a property of the given type."""
+            if self.target.startswith("3"):
+                sig_end = " -> " + self.wrap_typedef(typedef, for_py_typedef=False, duplicate=True, always_wrap=True) + ":"
+            else:
+                sig_end = ":" + self.wrap_type_comment(typedef, is_return=True, duplicate=True)
             return "".join([
                 "@_coconut.property\n",
-                "def ", argname, "(self) -> ", self.wrap_typedef(typedef, for_py_typedef=False, duplicate=True, always_wrap=True), ":\n",
+                "def ", argname, "(self)", sig_end, "\n",
                 openindent, "raise _coconut.NotImplementedError()\n", closeindent,
             ])
+        type_params = class_name[len(data_fields_prefix + name):]
         return "".join(
             [
-                self.make_namedtuple_class(items_class + class_name[len(data_fields_prefix + name):], generic, namedtuple_args, field_types),
+                get_mypy_def(items_class + type_params, "_coconut.data_items"),
                 # (this is in another class for the data type to get it from as an attribute, since if this is in the body of a class,
                 #  other classes in it can only use what it defines in their base classes)
-                "class ", pattern_class, ":\n",
+                "class ", pattern_class, type_params, "(" + generic + ")" if generic else "", ":\n",
                 openindent,
                 "class _coconut_data_pattern(_coconut.data_pattern):\n",
                 openindent,
-                "__match_args__ = ", tuple_str_of(namedtuple_args, add_quotes=True), "\n",
+                "__match_args__ = ", tuple_str_of(pattern_fields, add_quotes=True), "\n",
                 make_property("_coconut_matched_any", any_data),
             ] + [
-                make_property(argname, field_type)
-                for argname, field_type in fields
+                make_property(pattern_field, field_type)
+                for pattern_field, field_type in zip(pattern_fields, pattern_field_types)
             ] + [
                 closeindent,
+            ] + [
+                make_property(pattern_field, field_type)
+                for pattern_field, field_type in zip(pattern_fields, field_types)
+            ] + [
                 closeindent,
-                "class ", class_name, "(", items_base, ", _coconut.data_with_pattern, ", pattern_class, "._coconut_data_pattern, ", pattern_class, "):",
+                "class ", class_name, "(", items_base, ", _coconut.data_with_pattern, ", pattern_class, type_args, ", ", pattern_class, "._coconut_data_pattern):",
                 self.wrap_comment(" pyright: ignore[reportIncompatibleMethodOverride, reportIncompatibleVariableOverride, reportRedeclaration]"), "\n",
                 openindent, "pass\n", closeindent,
             ]
@@ -12198,7 +12214,7 @@ if not TYPE_CHECKING:
         ])
         return fields_def, base_name
 
-    def make_namedtuple_class(self, class_name, generic, namedtuple_args, field_types):
+    def make_namedtuple_class(self, class_name, generic, namedtuple_args, field_types, for_mypy=False):
         """Define a NamedTuple with the given fields using the class syntax (which is the only way to define a generic one)."""
         fields = []
         # (MyPy doesn't allow any code that a field's type needs in the body of a NamedTuple, so that goes before the
@@ -12214,14 +12230,34 @@ if not TYPE_CHECKING:
         base = "_coconut.NamedTuple"
         if all_needed_code:
             base = self.add_code_before_marker_with_replacement(base, self.wrap_code_before(all_needed_code), add_spaces=False, ignore_names=all_needed_names)
-        return "".join(["class ", class_name, "(", base, (", " + generic if generic else ""), "):\n", openindent] + (fields or ["pass\n"]) + [closeindent])
+        methods = self.mypy_tuple_methods() if for_mypy else ""
+        return "".join(["class ", class_name, "(", base, (", " + generic if generic else ""), "):\n", openindent, "".join(fields) + methods or "pass\n", closeindent])
+
+    def match_args_type_comment(self, match_args):
+        """Get the comment that tells MyPy the type of a __match_args__ with the given names."""
+        return self.wrap_comment(" type: _coconut.typing.Tuple[" + (", ".join('_coconut.typing.Literal["' + arg + '"]' for arg in match_args) or "()") + "]")
+
+    def mypy_tuple_methods(self):
+        """Get the methods for the class that MyPy sees the fields of a generic data type as coming from to replace tuple's.
+
+        To infer whether the type parameters that a class defines itself are covariant, MyPy compares the types of everything in
+        it with object for each of them. For fields whose types are the union that the data type is in, it compares the
+        fields of each variant with those of each other one, and doesn't remember any of that. That's quick to do once, but
+        tuple.__add__ is an overloaded generic function, and checking that tuple.__hash__ takes what it's called on compares
+        each variant to a protocol, both of which do it so many times that MyPy would never finish for a union with a lot of
+        variants. Every data type has its own versions of both, so that class can have ones that are quick to compare."""
+        if not self.native_type_params:
+            return ""
+        return """def __add__(self, other: _coconut.typing.Any) -> _coconut.typing.Any: ...
+def __hash__(self) -> _coconut.int: ...
+"""
 
     def data_field_type_ignore(self, argname):
         """Get the comment, if any, to put on the line that declares the given field of a generic data type for type checkers,
         which, as for a NamedTuple made by calling it, shouldn't see a field that replaces one of tuple's methods as an error."""
         return " " + self.type_ignore_comment() if argname in ("count", "index") else ""
 
-    def make_data_fields_class(self, class_name, generic, namedtuple_args, header_types, field_types, data_ln, starred_arg=None, starred_typedefs=(None, None), new_return_type=None, data_own_bases=(), item_type=None, tuple_class_name=None, for_mypy=False):
+    def make_data_fields_class(self, class_name, generic, namedtuple_args, header_types, field_types, data_ln, starred_arg=None, starred_typedefs=(None, None), new_return_type=None, data_own_bases=(), item_type=None, tuple_class_name=None, for_mypy=False, fields_base="_coconut.data_fields"):
         """Define the class that type checkers (or just MyPy, if for_mypy) see the fields of a data type as coming from where
         they can't be shown a NamedTuple: a tuple of the fields' types whose constructor and attributes are the fields
         (everything else that a NamedTuple has comes from _coconut.data_fields, which only exists for type checkers), which
@@ -12270,7 +12306,7 @@ if not TYPE_CHECKING:
             new_def_line = self.ignore_untyped_def(new_def_line, new_return_type)
         fields_tuple = "_coconut.typing.Tuple[" + (", ".join(tuple_types) or "()") + "]"
         if item_type is None:
-            tuple_base, fields_base = fields_tuple, "_coconut.data_fields"
+            tuple_base = fields_tuple
         else:
             tuple_base, fields_base = "_coconut.typing.Tuple[" + always_wrap(item_type) + ", ...]", "_coconut.data_fields_of[" + fields_tuple + "]"
         out = []
@@ -12282,7 +12318,8 @@ if not TYPE_CHECKING:
             "class ", class_name, "(", ", ".join(bases), "):\n",
             openindent,
             # (as at runtime, a starred field can't be matched positionally by a class pattern)
-            "__match_args__ = ", tuple_str_of(namedtuple_args[:num_base_args], add_quotes=True), "\n",
+            "__match_args__ = ", tuple_str_of(namedtuple_args[:num_base_args], add_quotes=True),
+            self.match_args_type_comment(namedtuple_args[:num_base_args]) if for_mypy and self.native_type_params else "", "\n",
             # (the bodies are never run, and are written such that there's nothing in them for type checkers to reject
             #  when they get the type of a field wrong, as some do for recursive types that another module uses first,
             #  nor when the constructor returns the data type, which is a subclass that type checkers don't let
@@ -12315,6 +12352,8 @@ if not TYPE_CHECKING:
                 property_def, "\n",
                 openindent, property_body, "\n", closeindent,
             ]
+        if for_mypy:
+            out.append(self.mypy_tuple_methods())
         out.append(closeindent)
         return "".join(out)
 
@@ -13296,16 +13335,21 @@ if not TYPE_CHECKING:
             openindent,
         ]
 
+        # (MyPy can't infer the variance of the type parameters of a class with an attribute that it hasn't inferred the type of yet,
+        #  in which case it tries again whenever it compares two instances of it, which takes a long time for a recursive union)
+        infers_variance = self.use_mypy_types and self.native_type_params and bool(paramdefs)
+
         # add universal statements
         all_extra_stmts = handle_indentation(
             """
-__slots__ = ()
+__slots__ = (){slots_type}
 {is_data_var} = True
 {match_args_code}
             """,
             add_newline=True,
         ).format(
             is_data_var=is_data_var,
+            slots_type=self.wrap_comment(" type: _coconut.typing.Tuple[()]") if infers_variance else "",
             match_args_code=(
                 # (type checkers expect __match_args__ to list all the fields, including the starred one, and
                 #  the type-checker-only marker tells the code that only type checkers see to not use it)
@@ -13313,6 +13357,7 @@ __slots__ = ()
                 + "else:\n" + openindent + "__match_args__ = " + tuple_str_of(match_args, add_quotes=True) + "\n" + closeindent
             ) if match_args_differ else (
                 "__match_args__ = " + tuple_str_of(match_args, add_quotes=True)
+                + (self.match_args_type_comment(match_args) if infers_variance else "")
             ),
         )
         has_bases = self.data_has_bases(inherit)
@@ -13326,7 +13371,8 @@ __slots__ = ()
             (op_name, op_name + " = _coconut.data_" + op_name.strip("_") + self.wrap_comment(" type: _coconut.typing.Any") if has_bases else "def " + op_name + "(self, other): return _coconut.NotImplemented")
             for op_name in data_tuple_ops
         ] + [
-            ("__ne__", "__ne__ = _coconut.object.__ne__"),
+            # (which is the one that type checkers see it have anyway)
+            ("__ne__", ("if not TYPE_CHECKING: " if infers_variance and not has_bases else "") + "__ne__ = _coconut.object.__ne__"),
             # (tuple's __eq__ returns NotImplemented for anything that isn't a tuple, so that the other object's __eq__ gets
             #  to decide, as it does for namedtuples and dataclasses, e.g. for unittest.mock.ANY and pytest.approx)
             ("__eq__", "def __eq__(self, other):\n    return _coconut_fields_eq(self, other) if self.__class__ is other.__class__ or not _coconut.isinstance(other, _coconut.tuple) else False"),
@@ -16176,6 +16222,7 @@ if TYPE_CHECKING:
             self.generic_unions,
             self.get_temp_var,
             self.wrap_loc(original, loc),
+            self.exhaustiveness_pattern_data_types,
         )
         if tree is None:
             return ""
@@ -17936,6 +17983,11 @@ if not TYPE_CHECKING:
         the case's line number, as the code that checks the pattern of any other case does."""
         return self.mark_lines_with_ln(" = ".join(names + [match_var]) + "\n", lineno(int(case[0]), original)) if names else ""
 
+    @property
+    def exhaustiveness_pattern_data_types(self):
+        """What mypy_class in exhaustiveness.py takes."""
+        return self.mypy_pattern_data_types if self.use_mypy_types else None
+
     def match_subject_reset(self, match_var):
         """Get (the name of a copy of match_var that only type checkers see, the line that sets match_var back to it).
 
@@ -17971,7 +18023,7 @@ if not TYPE_CHECKING:
         if self.has_type_ignore_comment(original, loc):
             return "", default
         ln_marker = self.wrap_loc(original, loc)
-        code = exhaustiveness_tree([match_var], case_patterns, total, self.data_type_fields, self.is_field_tuple, self.get_temp_var, ln_marker, unmatched=True)
+        code = exhaustiveness_tree([match_var], case_patterns, total, self.data_type_fields, self.is_field_tuple, self.get_temp_var, ln_marker, unmatched=True, pattern_data_types=self.exhaustiveness_pattern_data_types)
         if code is None:
             return "", default
         _, reset_match_var = self.match_subject_reset(match_var)
@@ -18114,10 +18166,10 @@ if not TYPE_CHECKING:
             told_before = num_told
             conds = []
             if knows_item and needs[i]:
-                conds.append(excluded_cond(expr, excluded[num_told:]))
+                conds.append(excluded_cond(expr, excluded[num_told:], self.exhaustiveness_pattern_data_types))
                 num_told = len(excluded)
             if default_binds if is_unmatched else get_all_match_names(matches) and adds_to_checks(matches, excluded):
-                conds.append(excluded_cond(match_var, excluded))
+                conds.append(excluded_cond(match_var, excluded, self.exhaustiveness_pattern_data_types))
             before = " and ".join(cond for cond in conds if cond) or None
             if is_unmatched:
                 narrowing.unmatched = before

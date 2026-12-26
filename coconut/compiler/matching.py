@@ -2972,6 +2972,36 @@ if not TYPE_CHECKING and {assign_to} is _coconut_sentinel:
         """Check that item is an instance of cls."""
         self.add_fact_check("_coconut.isinstance(" + item + ", " + cls + ")", self.isinstance_fact(item, cls))
 
+    def add_data_isinstance_check(self, item, cls_name, may_be_data=True):
+        """Check that item is an instance of cls_name in a pattern for it, where may_be_data is whether the pattern can be for a
+        data type that isn't defined in this file, and return whether MyPy sees that as a check for its pattern_class.
+
+        Checking for a generic data type changes its type parameters to Any for MyPy (see make_mypy_pattern_data), which it then
+        compares to what they were for all of the variants of a union whenever anything uses item."""
+        cls = self.get_code_to_run(cls_name, is_outer=True)
+        fact = self.isinstance_fact(item, cls)
+        has_pattern = self.comp.use_mypy_types and cls_name in self.comp.mypy_pattern_data_types
+        if has_pattern or (
+            self.comp.use_mypy_types
+            and may_be_data
+            and dotted_name_regex.match(cls_name)
+            and cls_name not in self_match_types
+            and (cls_name not in self.comp.data_type_fields or cls_name in self.comp.maybe_mypy_pattern_data_types)
+        ):
+            cls = cls + " if not TYPE_CHECKING else _coconut.pattern_class(" + cls + ")"
+        self.add_fact_check("_coconut.isinstance(" + item + ", " + cls + ")", fact)
+        return has_pattern
+
+    @contextmanager
+    def item_with_any(self, item):
+        """Give item, for which add_data_isinstance_check returned True, a new name that MyPy sees as the data type with Any for its
+        type parameters, which is what it sees the attributes, but not the items, of what isinstance finds to be one as having."""
+        item_var = self.get_temp_var()
+        self.item_locations[item_var] = self.locate(item)
+        self.add_type_checking_def([item_var + " = _coconut.matched_any(" + item + ")"], [item_var + " = " + item])
+        with self.down_a_level():
+            yield item_var
+
     def isinstance_fact(self, item, cls):
         """Get the case fact that item is an instance of cls, or None if it isn't one."""
         fact_item = self.resolve_fact_item(item)
@@ -3011,7 +3041,7 @@ if not TYPE_CHECKING and {assign_to} is _coconut_sentinel:
             self.warn_never_matching_data(cls_name, pos_matches, name_matches, star_match, dubstar_match)
 
         cls = self.get_code_to_run(cls_name, is_outer=True)
-        self.add_isinstance_check(item, cls)
+        has_mypy_pattern = self.add_data_isinstance_check(item, cls_name, may_be_data)
 
         # _coconut_match_fields gets what the positional patterns match, and checks what only depends on the class (such as,
         #  for a data type, that the pattern doesn't leave out any fields without their defaults), which, for a pattern that
@@ -3052,7 +3082,10 @@ if not TYPE_CHECKING and {assign_to} is _coconut_sentinel:
                     # (which makes a pattern that never matches an error there; see _coconut_NeverMatches in the stub file)
                     fields_def += " " + self.comp.wrap_comment(" type: _coconut_matched_fields")
                 self.item_locations[fields] = self.locate(item).get_items(0, self)
-                self.add_def(fields_def)
+                if see_fields and has_mypy_pattern:
+                    self.add_type_checking_def([fields + " = _coconut.matched_items(" + item + ")"], [fields_def])
+                else:
+                    self.add_def(fields_def)
 
                 with self.down_a_level():
                     self.add_check(fields + " is not None")
@@ -3065,7 +3098,11 @@ if not TYPE_CHECKING and {assign_to} is _coconut_sentinel:
 
         with self.down_a_level():
             # handle keyword args
-            self.match_class_names(name_matches, item)
+            if has_mypy_pattern and any(strict for _, strict in name_matches.values()):
+                with self.item_with_any(item) as any_item:
+                    self.match_class_names(name_matches, any_item)
+            else:
+                self.match_class_names(name_matches, item)
 
             # handle double-starred arg
             if dubstar_match is not None:
@@ -3154,7 +3191,7 @@ if not TYPE_CHECKING and {assign_to} is _coconut_sentinel:
         self.warn_never_matching_data(cls_name, pos_matches, name_matches, star_match, dubstar_match)
         self.note_data_pattern_to_check(cls_name, len(pos_matches), name_matches, star_match, dubstar_match)
 
-        self.add_isinstance_check(item, self.get_code_to_run(cls_name, is_outer=True))
+        has_mypy_pattern = self.add_data_isinstance_check(item, cls_name)
         type_checking_lines = []
         runtime_lines = []
 
@@ -3167,14 +3204,15 @@ if not TYPE_CHECKING and {assign_to} is _coconut_sentinel:
         #  to index, so for it, the elements get indexed through a name that it sees as Any instead
         sub_matches = pos_matches + [match for match, _ in name_matches.values()] + ([star_match] if star_match is not None else [])
         index_as_any = self.comp.use_mypy_types and cls_name in self.comp.starred_data_type_names and (pos_matches or star_match is not None)
-        if index_as_any or any("var" not in match for match in sub_matches):
+        fields_item = "_coconut.matched_items(" + item + ")" if has_mypy_pattern else None
+        if index_as_any or has_mypy_pattern or any("var" not in match for match in sub_matches):
             narrowed_item = self.get_temp_var()
             narrowed_item_def = narrowed_item + " = " + item + (" " + self.comp.wrap_comment(" type: _coconut.typing.Any") if index_as_any else "")
             if index_as_any:
                 # (which type checkers see as Any whether or not they see item narrowed, so it can come first, as a plain def)
                 type_checking_lines.insert(0, narrowed_item_def)
             else:
-                type_checking_lines.append(narrowed_item_def)
+                type_checking_lines.append(narrowed_item + " = _coconut.matched_any(" + item + ")" if has_mypy_pattern else narrowed_item_def)
             runtime_lines.append(narrowed_item_def)
             self.item_locations[narrowed_item] = self.locate(item)
             item = narrowed_item
@@ -3185,7 +3223,8 @@ if not TYPE_CHECKING and {assign_to} is _coconut_sentinel:
         #  but this can match an object that isn't a tuple, whose fields are what it is as a sequence
         fields = self.get_temp_var()
         self.item_locations[fields] = self.locate(item).get_items(0, self)
-        type_checking_lines.append(fields + " = " + (item if self.comp.is_field_tuple.get(cls_name) else fields_tuple_func + "(" + item + ")"))
+        fields_item = fields_item or item
+        type_checking_lines.append(fields + " = " + (fields_item if self.comp.is_field_tuple.get(cls_name) else fields_tuple_func + "(" + fields_item + ")"))
         runtime_lines.append(fields + " = _coconut_tuple_getitem(" + item + ", _coconut_all_fields) if _coconut.isinstance(" + item + ", _coconut.tuple) else " + item)
         fields_len = "_coconut.len(" + fields + ")"
         self.add_type_checking_def(type_checking_lines, runtime_lines)
@@ -3566,7 +3605,7 @@ except _coconut.Exception as _coconut_view_func_exc:
             return cls_name + "("
         cls = "_coconut.pattern_class(" + cls_name + ")" if mypy_pattern else cls_name
         if not is_known:
-            cls = "_coconut.match_class(" + cls + ", " + cls_name + ")"
+            cls = "_coconut.match_class(" + cls + ", " + cls + ")"
         if cls not in class_vars:
             class_vars[cls] = self.get_temp_var()
         return class_vars[cls] + "("
@@ -3814,6 +3853,14 @@ except _coconut.Exception as _coconut_view_func_exc:
                 self.mypy_hidden_names = self.comp.names_hidden_from_mypy(self)
             old_names_being_hidden, self.names_being_hidden = self.names_being_hidden, self.mypy_hidden_names if mypy_pattern else ()
             args = [self.python_pattern(match, bound, class_vars, suppress)[0] for match in pos_matches]
+            if mypy_pattern and name_matches:
+                # (the fields have other names in a mypy_pattern, so this matches them by position instead)
+                fields = self.comp.data_type_fields[cls_name]
+                for name, (match, _) in name_matches.items():
+                    ind = fields.index(name)
+                    args += [wildcard] * (ind + 1 - len(args))
+                    args[ind] = self.python_pattern(match, bound, class_vars, suppress)[0]
+                name_matches = {}
             for name, (match, _) in name_matches.items():
                 if name == "_":
                     # leave out keyword patterns for an attribute named _ (such that their names keep their types from
