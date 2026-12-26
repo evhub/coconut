@@ -2681,7 +2681,7 @@ class Grammar(object):
             expr
             # (checked first since this is tried after every comparison operand, and the keywords are rarely there)
             # (in 'match matches:', it's match that's the keyword)
-            + FollowedBy(regex_item(r"(?!(?<=\bmatch )matches[ \t\f]*(?:[:,.]|(?:and|or|if|is)\b))(?::?matches|not)\b"))
+            + FollowedBy(regex_item(r"(?!(?<=\bmatch )matches[ \t\f]*(?:[:,.]|(?:and|or|if|is)\b))(?::|(?:not|matches)\b)"))
             + ~PythonNameAhead(r":matches\b", after_colon=True)
             + addspace(Optional(keyword("not")) + keyword("matches"))
             # (where the pattern starts and ends is used to tell what's inside of it; see is_bound_by_matches_pattern_around)
