@@ -200,6 +200,36 @@ if sys.version_info < (3, 7):
         """
         ...
 
+if sys.version_info < (3, 10):
+    class _SupportsAiter(_t.Protocol[_Tco]):
+        def __aiter__(self) -> _Tco: ...
+
+    class _SupportsAnext(_t.Protocol[_Tco]):
+        def __anext__(self) -> _Tco: ...
+
+    def aiter(async_iterable: _SupportsAiter[_T]) -> _T:
+        """Return an AsyncIterator for an AsyncIterable object."""
+        ...
+
+    @_t.overload
+    def anext(async_iterator: _SupportsAnext[_T]) -> _T:
+        """
+        Return the next item from the async iterator.
+
+        If default is given and the async iterator is exhausted, it is returned instead of raising StopAsyncIteration.
+        """
+        ...
+    @_t.overload
+    def anext(async_iterator: _SupportsAnext[_t.Awaitable[_T]], default: _U) -> _t.Awaitable[_t.Union[_T, _U]]: ...
+
+    EncodingWarning = Warning
+
+if sys.version_info < (3, 13):
+    PythonFinalizationError = RuntimeError
+
+if sys.version_info < (3, 15):
+    ImportCycleError = ImportError
+
 
 # the py_ versions always refer to the original Python built-ins (map, zip, filter,
 #  reversed, and enumerate are redefined below as Coconut's enhanced versions)
@@ -225,6 +255,9 @@ py_repr = _builtins.repr
 py_breakpoint = breakpoint
 py_min = _builtins.min
 py_max = _builtins.max
+py_sum = _builtins.sum
+py_pow = _builtins.pow
+py_round = _builtins.round
 
 # the built-ins that the header reassigns on some Python 3 version (others aren't defined by the header at all)
 min = _builtins.min

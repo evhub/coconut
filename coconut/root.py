@@ -77,7 +77,7 @@ def _coconut_wraps(base_func):
 #  built-ins stay looked up in builtins, so that patching them there (e.g. mock.patch("builtins.open")) works (#402);
 #  so if a new reassignment of a built-in is added to the header, it should be added here too
 _base_py3_header = r'''from builtins import dict, map, super, zip, filter, reversed, enumerate, min, max
-py_bytes, py_chr, py_dict, py_hex, py_input, py_int, py_map, py_object, py_oct, py_open, py_print, py_range, py_str, py_super, py_zip, py_filter, py_reversed, py_enumerate, py_repr, py_min, py_max = bytes, chr, dict, hex, input, int, map, object, oct, open, print, range, str, super, zip, filter, reversed, enumerate, repr, min, max
+py_bytes, py_chr, py_dict, py_hex, py_input, py_int, py_map, py_object, py_oct, py_open, py_print, py_range, py_str, py_super, py_zip, py_filter, py_reversed, py_enumerate, py_repr, py_min, py_max, py_round = bytes, chr, dict, hex, input, int, map, object, oct, open, print, range, str, super, zip, filter, reversed, enumerate, repr, min, max, round
 _coconut_py_str, _coconut_py_super, _coconut_py_dict, _coconut_py_min, _coconut_py_max, _coconut_type = str, super, dict, min, max, type
 exec("_coconut_exec = exec")
 class _coconut_partial(_coconut_functools.partial):
@@ -101,9 +101,9 @@ class _coconut_partial(_coconut_functools.partial):
 '''
 
 # if a new assignment is added below, a new builtins import should be added alongside it
-_base_py2_header = r'''from __builtin__ import chr, dict, hex, input, int, map, object, oct, open, print, range, str, super, zip, filter, reversed, enumerate, raw_input, xrange, repr, long, min, max, type
-py_bytes, py_chr, py_dict, py_hex, py_input, py_int, py_map, py_object, py_oct, py_open, py_print, py_range, py_str, py_super, py_zip, py_filter, py_reversed, py_enumerate, py_raw_input, py_xrange, py_repr, py_min, py_max = bytes, chr, dict, hex, input, int, map, object, oct, open, print, range, str, super, zip, filter, reversed, enumerate, raw_input, xrange, repr, min, max
-_coconut_py_raw_input, _coconut_py_xrange, _coconut_py_int, _coconut_py_long, _coconut_py_print, _coconut_py_str, _coconut_py_super, _coconut_py_unicode, _coconut_py_repr, _coconut_py_dict, _coconut_py_bytes, _coconut_py_min, _coconut_py_max, _coconut_type = raw_input, xrange, int, long, print, str, super, unicode, repr, dict, bytes, min, max, type
+_base_py2_header = r'''from __builtin__ import chr, dict, hex, input, int, map, object, oct, open, print, range, str, super, zip, filter, reversed, enumerate, raw_input, xrange, repr, long, min, max, type, sum, pow, round
+py_bytes, py_chr, py_dict, py_hex, py_input, py_int, py_map, py_object, py_oct, py_open, py_print, py_range, py_str, py_super, py_zip, py_filter, py_reversed, py_enumerate, py_raw_input, py_xrange, py_repr, py_min, py_max, py_sum, py_pow, py_round = bytes, chr, dict, hex, input, int, map, object, oct, open, print, range, str, super, zip, filter, reversed, enumerate, raw_input, xrange, repr, min, max, sum, pow, round
+_coconut_py_raw_input, _coconut_py_xrange, _coconut_py_int, _coconut_py_long, _coconut_py_print, _coconut_py_str, _coconut_py_super, _coconut_py_unicode, _coconut_py_repr, _coconut_py_dict, _coconut_py_bytes, _coconut_py_min, _coconut_py_max, _coconut_py_sum, _coconut_py_pow, _coconut_type = raw_input, xrange, int, long, print, str, super, unicode, repr, dict, bytes, min, max, sum, pow, type
 from collections import Sequence as _coconut_Sequence
 from future_builtins import *
 chr, str = unichr, unicode
@@ -176,18 +176,17 @@ class bytes(_coconut_py_bytes):
             return _coconut_type.__eq__(cls, other)
         def __hash__(cls):
             return _coconut.hash(_coconut_py_bytes)
-    def __new__(self, *args):
-        if not args:
-            return b""
-        elif _coconut.len(args) == 1:
-            if _coconut.isinstance(args[0], _coconut.int):
-                return b"\x00" * args[0]
-            elif _coconut.isinstance(args[0], _coconut.bytes):
-                return _coconut_py_bytes(args[0])
-            else:
-                return _coconut_py_bytes(_coconut.bytearray(args[0]))
+    def __new__(self, source=b"", encoding=None, errors=None):
+        if encoding is not None or errors is not None:
+            return source.encode("utf-8" if encoding is None else encoding, "strict" if errors is None else errors)
+        elif _coconut.isinstance(source, _coconut.int):
+            return b"\x00" * source
+        elif _coconut.isinstance(source, _coconut.bytes):
+            return _coconut_py_bytes(source)
+        elif _coconut.hasattr(_coconut_type(source), "__bytes__"):
+            return source.__bytes__()
         else:
-            return args[0].encode(*args[1:])
+            return _coconut_py_bytes(_coconut.bytearray(source))
 class range(object):
     __slots__ = ("_xrange",)
     __doc__ = getattr(_coconut_py_xrange, "__doc__", "<see help(py_xrange)>")
@@ -245,7 +244,9 @@ class range(object):
 _coconut_Sequence.register(range)
 @_coconut_wraps(_coconut_py_print)
 def print(*args, **kwargs):
-    file = kwargs.get("file", _coconut_sys.stdout)
+    file = kwargs.get("file")
+    if file is None:
+        file = _coconut_sys.stdout
     if "flush" in kwargs:
         flush = kwargs["flush"]
         del kwargs["flush"]
@@ -275,6 +276,29 @@ def repr(obj):
     finally:
         __builtin__.repr = _coconut_py_repr
 ascii = _coconut_repr = repr
+def _coconut_round_ratio(numerator, denominator):
+    """Round a fraction to the closest integer, and halves to the closest even one."""
+    rounded = numerator // denominator
+    twice_remainder = 2 * (numerator - rounded * denominator)
+    return rounded + 1 if twice_remainder > denominator or (twice_remainder == denominator and rounded % 2) else rounded
+@_coconut_wraps(py_round)
+def round(number, ndigits=None):
+    round_method = _coconut.getattr(_coconut_type(number), "__round__", None)
+    if round_method is not None:
+        return round_method(number) if ndigits is None else round_method(number, ndigits)
+    if _coconut.isinstance(number, (_coconut_py_int, _coconut_py_long)):
+        return +number if ndigits is None or ndigits >= 0 else _coconut_round_ratio(number, 10 ** -ndigits) * 10 ** -ndigits
+    number = _coconut.float(number)
+    if ndigits is None:
+        return _coconut_round_ratio(*number.as_integer_ratio())
+    if number - number != 0 or ndigits > 323:
+        return number
+    if ndigits >= 0:
+        return _coconut.float(("%." + _coconut.str(ndigits) + "f") % number)
+    if ndigits < -308:
+        return 0.0 * number
+    numerator, denominator = number.as_integer_ratio()
+    return _coconut.float(_coconut_round_ratio(numerator, denominator * 10 ** -ndigits) * 10 ** -ndigits) or 0.0 * number
 def raw_input(*args):
     """Coconut uses Python 3 'input' instead of Python 2 'raw_input'."""
     raise _coconut.NameError("Coconut uses Python 3 'input' instead of Python 2 'raw_input'")
@@ -345,25 +369,106 @@ _coconut_operator.methodcaller = _coconut_methodcaller
 '''
 
 _below_py34_extras = '''def min(*args, **kwargs):
+    if "key" in kwargs and kwargs["key"] is None:
+        del kwargs["key"]
     if _coconut.len(args) == 1 and "default" in kwargs:
         obj = _coconut.tuple(args[0])
         default = kwargs.pop("default")
-        if _coconut.len(obj):
-            return _coconut_py_min(obj, **kwargs)
-        else:
+        if not _coconut.len(obj):
             return default
-    else:
-        return _coconut_py_min(*args, **kwargs)
+        args = (obj,)
+    return _coconut_py_min(*args, **kwargs)
 def max(*args, **kwargs):
+    if "key" in kwargs and kwargs["key"] is None:
+        del kwargs["key"]
     if _coconut.len(args) == 1 and "default" in kwargs:
         obj = _coconut.tuple(args[0])
         default = kwargs.pop("default")
-        if _coconut.len(obj):
-            return _coconut_py_max(obj, **kwargs)
-        else:
+        if not _coconut.len(obj):
             return default
-    else:
-        return _coconut_py_max(*args, **kwargs)
+        args = (obj,)
+    return _coconut_py_max(*args, **kwargs)
+'''
+
+_py34_to_py37_extras = '''def min(*args, **kwargs):
+    if "key" in kwargs and kwargs["key"] is None:
+        del kwargs["key"]
+    return _coconut_py_min(*args, **kwargs)
+def max(*args, **kwargs):
+    if "key" in kwargs and kwargs["key"] is None:
+        del kwargs["key"]
+    return _coconut_py_max(*args, **kwargs)
+'''
+
+_below_py38_extras = '''@_coconut_wraps(_coconut_py_sum)
+def sum(*args, **kwargs):
+    if "start" in kwargs and _coconut.len(args) == 1:
+        args += (kwargs.pop("start"),)
+    return _coconut_py_sum(*args, **kwargs)
+@_coconut_wraps(_coconut_py_pow)
+def pow(base, exp, mod=None):
+    if mod is not None and _coconut.isinstance(exp, _coconut.int) and exp < 0 and _coconut.isinstance(base, _coconut.int) and _coconut.isinstance(mod, _coconut.int):
+        if mod == 0:
+            raise _coconut.ValueError("pow() 3rd argument cannot be 0")
+        divisor = mod if mod > 0 else -mod
+        remainder, inverse, next_inverse = base % divisor, 1, 0
+        while divisor:
+            quotient = remainder // divisor
+            remainder, divisor = divisor, remainder - quotient * divisor
+            inverse, next_inverse = next_inverse, inverse - quotient * next_inverse
+        if remainder != 1:
+            raise _coconut.ValueError("base is not invertible for the given modulus")
+        base, exp = inverse, -exp
+    return _coconut_py_pow(base, exp, mod)
+'''
+
+_below_py310_extras = '''class _coconut_anext_awaitable(object):
+    # what anext returns when it's given a default
+    __slots__ = ("awaitable", "default", "iterator")
+    def __init__(self, awaitable, default):
+        self.awaitable = awaitable
+        self.default = default
+        self.iterator = None
+    def _coconut_call(self, name, *args):
+        if self.iterator is None:
+            await_method = _coconut.getattr(_coconut_type(self.awaitable), "__await__", None)
+            # (what @types.coroutine gives, and, on Python 2, any generator, doesn't have __await__)
+            self.iterator = _coconut.iter(self.awaitable) if await_method is None else await_method(self.awaitable)
+        try:
+            return _coconut.next(self.iterator) if name is None else _coconut.getattr(self.iterator, name)(*args)
+        except _coconut.StopAsyncIteration:
+            raise _coconut.StopIteration(self.default)
+    def __await__(self):
+        return self
+    def __iter__(self):
+        return self
+    def __next__(self):
+        return self._coconut_call(None)
+    next = __next__
+    def send(self, value):
+        return self._coconut_call(None) if value is None else self._coconut_call("send", value)
+    def throw(self, *args):
+        return self._coconut_call("throw", *args)
+    def close(self):
+        return self._coconut_call("close")
+def aiter(async_iterable):
+    """Return an AsyncIterator for an AsyncIterable object."""
+    aiter_method = _coconut.getattr(_coconut_type(async_iterable), "__aiter__", None)
+    if aiter_method is None:
+        raise _coconut.TypeError("'" + _coconut_type(async_iterable).__name__ + "' object is not an async iterable")
+    async_iterator = aiter_method(async_iterable)
+    if _coconut.getattr(_coconut_type(async_iterator), "__anext__", None) is None:
+        raise _coconut.TypeError("aiter() returned not an async iterator of type '" + _coconut_type(async_iterator).__name__ + "'")
+    return async_iterator
+def anext(async_iterator, *default):
+    """Return the next item from the async iterator. If default is given and the async iterator is exhausted, it is returned instead of raising StopAsyncIteration."""
+    if _coconut.len(default) > 1:
+        raise _coconut.TypeError("anext expected at most 2 arguments, got " + _coconut.str(1 + _coconut.len(default)))
+    anext_method = _coconut.getattr(_coconut_type(async_iterator), "__anext__", None)
+    if anext_method is None:
+        raise _coconut.TypeError("'" + _coconut_type(async_iterator).__name__ + "' object is not an async iterator")
+    awaitable = anext_method(async_iterator)
+    return _coconut_anext_awaitable(awaitable, default[0]) if default else awaitable
 '''
 
 # (like the built-in dict's on Python 3.9+, copy and | give a dict, not a subclass, and | only takes dicts)
@@ -485,6 +590,8 @@ class StopAsyncIteration(Exception):
 '''),
     ((3, 13), '''PythonFinalizationError = RuntimeError
 '''),
+    ((3, 15), '''ImportCycleError = ImportError
+'''),
 )
 
 
@@ -540,10 +647,28 @@ def _get_root_header(version="universal"):
         header += _py26_extras
 
     if version.startswith("2"):
-        header += _below_py34_extras
-    elif version_info < (3, 4):
-        header += r'''if _coconut_sys.version_info < (3, 4):
+        header += _below_py34_extras + _below_py38_extras + _below_py310_extras
+    else:
+        if version_info < (3, 8):
+            header += r'''if _coconut_sys.version_info < (3, 8):
+    from builtins import sum, pow
+'''
+        header += r'''py_sum, py_pow = _coconut_py_sum, _coconut_py_pow = sum, pow
+'''
+        if version_info < (3, 4):
+            header += r'''if _coconut_sys.version_info < (3, 4):
 ''' + _indent(_below_py34_extras)
+        if version_info < (3, 8):
+            header += (
+                ("el" if version_info < (3, 4) else "")
+                + r'''if _coconut_sys.version_info < (3, 8):
+''' + _indent(_py34_to_py37_extras)
+                + r'''if _coconut_sys.version_info < (3, 8):
+''' + _indent(_below_py38_extras)
+            )
+        if version_info < (3, 10):
+            header += r'''if _coconut_sys.version_info < (3, 10):
+''' + _indent(_below_py310_extras)
 
     if version == "3":
         header += r'''if _coconut_sys.version_info < (3, 7):

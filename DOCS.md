@@ -538,16 +538,30 @@ To make Coconut built-ins universal across Python versions, Coconut makes availa
 - `py_breakpoint`
 - `py_min`
 - `py_max`
+- `py_sum`
+- `py_pow`
+- `py_round`
 
 _Note: Coconut's `repr` can be somewhat tricky, as it will attempt to remove the `u` before reprs of unicode strings on Python 2, but will not always be able to do so if the unicode string is nested. `!r`, `!a`, and `=` in f-strings use Coconut's `repr` on Python 2 as well._
 
 _Note: on Python 2, Coconut's `object` is a subclass of Python 2's `object` that gives classes inheriting from it Python 3's `__ne__` and `__bool__` (while `__next__` works in any class compiled with Coconut). Thus, on Python 2, `isinstance(x, object)` (and the class pattern `object()`) is only true for instances of classes that inherit from Coconut's `object`, not for built-in values like `5` or `"abc"`. To check for any object on every Python version, use `py_object` instead._
 
+The built-in functions, and arguments of them, that Coconut makes available on Python versions that don't have them are:
+- `aiter` and `anext` (added in Python 3.10), including `anext`'s default;
+- `breakpoint` (Python 3.7) and `ascii` (Python 3);
+- the `strict` argument of `zip` (Python 3.10) and `map` (Python 3.14);
+- `start` as a keyword argument of `sum`, `base`, `exp`, and `mod` as keyword arguments of `pow`, inverses modulo something, as in `pow(38, -1, 97)`, `key=None` for `min` and `max`, and `reversed` of a `dict` or one of its views (Python 3.8);
+- the `default` argument of `min` and `max` (Python 3.4); and
+- on Python 2, the `flush` argument of `print`, the `encoding` and `errors` arguments of `bytes` (and objects with a `__bytes__` method), and Python 3's `round`, which gives an `int` unless it's given a number of digits, rounds halves to the closest even number, and calls `__round__`.
+
+[`frozendict`](#frozendict) and [`sentinel`](#sentinel) (Python 3.15) are Coconut built-ins as well. Methods that later versions added to the built-in types, such as `str.removeprefix`, aren't backported, and neither are `closure` in `exec`, `opener` in `open`, or the arguments that later versions let `eval` and `exec` take as keywords.
+
 Similarly, exception classes added in later Python versions are available on every Python version, as aliases of the class they subclass on Pythons that don't have them:
 - on Python 2 and Python 3.2, `FileNotFoundError`, `PermissionError`, `TimeoutError`, and the other `OSError` subclasses added in Python 3.3 are `EnvironmentError` (and the `ConnectionError` subclasses are `ConnectionError`);
 - before Python 3.5, `RecursionError` is `RuntimeError`;
 - before Python 3.6, `ModuleNotFoundError` is `ImportError`;
-- before Python 3.13, `PythonFinalizationError` is `RuntimeError`; and
+- before Python 3.13, `PythonFinalizationError` is `RuntimeError`;
+- before Python 3.15, `ImportCycleError` is `ImportError`; and
 - so on, except for `StopAsyncIteration`, which is a new subclass of `Exception` before Python 3.5 (since aliasing `Exception` would make `except StopAsyncIteration` catch everything), and `ExceptionGroup` and `BaseExceptionGroup`, which are [backported](#backports) separately.
 
 Since these aliases are their base classes, an `except` clause for one also catches other exceptions of its base class on Pythons that don't have it (on Python 2, `except FileNotFoundError` catches any `IOError` or `OSError`).
