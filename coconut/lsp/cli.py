@@ -250,11 +250,15 @@ class Engine(object):
         diagnostics = list(result.get("diagnostics", []))
         # (what's wrong with one cell of a notebook doesn't keep the others from being checked)
         if good is not None and (result.get("compiled") is not None or layout is not None):
-            from coconut.lsp.typecheck import checker_setting, pyright_available, run_pyright, mypy_available, run_mypy
+            from coconut.lsp.typecheck import CheckerFailed, checker_setting, pyright_available, run_pyright, mypy_available, run_mypy
             for checker, available, run in (("pyright", pyright_available, run_pyright), ("mypy", mypy_available, run_mypy)):
                 if not checker_setting(self.settings, checker, available):
                     continue
-                found = run(path, good.source, good.compiled, self.overlay, self.roots)
+                try:
+                    found = run(path, good.source, good.compiled, self.overlay, self.roots)
+                except CheckerFailed as err:
+                    diagnostics.append(file_diagnostic(str(err)))
+                    continue
                 diagnostics += found if layout is None else in_cells(layout, cell_diagnostics(layout, found, result["errors"]))
         return sorted(diagnostics, key=lambda d: (d.get("cell", 0), d["range"]["start"]["line"], d["range"]["start"]["character"]))
 

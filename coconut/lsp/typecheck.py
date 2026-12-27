@@ -126,8 +126,21 @@ def write_compiled(doc_path, source, compiled, overlay, roots):
     return root, mirror_root, target
 
 
+class CheckerFailed(Exception):
+    """Raised when a type checker couldn't check a file, e.g. since it crashed, rather than finding errors in it or not."""
+
+
+def checker_failed(name, out, err, returncode):
+    """Get the CheckerFailed for a type checker that exited with the given output, after writing all of why to stderr."""
+    sys.stderr.write("{name} exited with code {c}:\n{o}\n{e}\n".format(name=name, c=returncode, o=out[-2000:], e=err[-2000:]))
+    lines = [line.strip() for line in (err + "\n" + out).splitlines() if line.strip()]
+    # (the first line that says that it's an error, or otherwise the last one, which is where a traceback has it)
+    reason = next((line for line in lines if "error:" in line.lower()), lines[-1] if lines else "no output")
+    return CheckerFailed("couldn't type check this file, since {name} failed with exit code {c}: {r}".format(name=name, c=returncode, r=reason))
+
+
 def run_checker(name, args, cwd, timeout, env=None):
-    """Run a type checker process; returns (stdout, stderr, return code), or None if it timed out."""
+    """Run a type checker process; returns (stdout, stderr, return code), or raises a CheckerFailed if it timed out."""
     # stdin must not be inherited: in the language server it's the LSP pipe from the editor
     proc = subprocess.Popen(
         args, cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
@@ -139,8 +152,7 @@ def run_checker(name, args, cwd, timeout, env=None):
     except subprocess.TimeoutExpired:
         proc.kill()
         proc.communicate()
-        sys.stderr.write("{name} timed out after {t} seconds\n".format(name=name, t=timeout))
-        return None
+        raise CheckerFailed("couldn't type check this file, since {name} timed out after {t} seconds".format(name=name, t=timeout))
     finally:
         _running.discard(proc)
     return out, err, proc.returncode
@@ -211,15 +223,12 @@ def run_pyright(doc_path, source, compiled, overlay, roots, timeout=300, python=
         cwd=mirror_root,
         timeout=timeout,
     )
-    if result is None:
-        return []
     out, err, returncode = result
     try:
         data = json.loads(out)
     except ValueError:
         # pyright itself failed (bad config, couldn't install, ...): say why rather than silently reporting nothing
-        sys.stderr.write("pyright exited with code {c}:\n{o}\n{e}\n".format(c=returncode, o=out[-2000:], e=err[-2000:]))
-        return []
+        raise checker_failed("pyright", out, err, returncode)
     return parse_pyright_output(data, target, source, compiled)
 
 
@@ -316,16 +325,17 @@ def run_mypy(doc_path, source, compiled, overlay, roots, timeout=300, extra_args
     # (Coconut's stubs go first, as with coconut --mypy, so that a compiled __coconut__.py in the workspace
     #  doesn't stand in for the __coconut__ stub package that the compiled code's header imports from)
     env["MYPYPATH"] = os.pathsep.join(path for path in (coconut_stubs_dir(), mirror_root, root) if path is not None)
-    result = run_checker("mypy", args, cwd=mirror_root, timeout=timeout, env=env)
-    if result is None:
-        return []
-    out, err, returncode = result
+    out, err, returncode = run_checker("mypy", args, cwd=mirror_root, timeout=timeout, env=env)
+    # (mypy can crash if another mypy, e.g. for another editor window, is writing to the cache at the same time)
+    if returncode not in (0, 1) and "INTERNAL ERROR" in out + err:
+        out, err, returncode = run_checker("mypy", args[:-1] + ["--cache-dir", os.devnull, target], cwd=mirror_root, timeout=timeout, env=env)
     diagnostics = parse_mypy_output(out, target, source, compiled, cwd=mirror_root)
     if not diagnostics and returncode == 1:
         sys.stderr.write("mypy reported errors, but none could be mapped to {t}:\n{o}\n".format(t=target, o=out[-2000:]))
-    if returncode not in (0, 1):
+    # (mypy also exits with 2 for errors that keep it from checking anything else)
+    if returncode not in (0, 1) and not diagnostics:
         # mypy itself failed (bad config, crash, ...): say why rather than silently reporting nothing
-        sys.stderr.write("mypy exited with code {c}:\n{o}\n{e}\n".format(c=returncode, o=out[-2000:], e=err[-2000:]))
+        raise checker_failed("mypy", out, err, returncode)
     return diagnostics
 
 

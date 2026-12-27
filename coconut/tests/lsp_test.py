@@ -4004,6 +4004,40 @@ def test_cli_check_mypy(tmp_path):
     assert code == 1 and ":1:24: error: Incompatible return value type" in out, out + err
 
 
+def test_type_checker_failures(tmp_path, monkeypatch):
+    # when a type checker fails, checking a file does too, rather than finding no problems in it
+    from coconut.lsp import typecheck
+    from coconut.lsp.cli import Engine
+    path = tmp_path / "typed.coco"
+    path.write_text("def f(x: int) -> int = x\n")
+    results = []
+    all_args = []
+
+    def run_checker(name, args, **kwargs):
+        all_args.append(args)
+        return results.pop(0)
+    monkeypatch.setattr(typecheck, "run_checker", run_checker)
+    monkeypatch.setattr(typecheck, "mypy_available", lambda: True)
+    monkeypatch.setattr(typecheck, "pyright_available", lambda: True)
+    crash = ("", "error: INTERNAL ERROR -- Please try using mypy master on GitHub:\nhttps://mypy.readthedocs.io\n", 2)
+    for checker, checker_results, message in (
+        # (mypy crashes when another mypy writes to its cache at the same time, so it's run again without one)
+        ("mypy", [crash, ("", "", 0)], None),
+        ("mypy", [crash, crash], "since mypy failed with exit code 2: error: INTERNAL ERROR"),
+        ("mypy", [("", "mypy: error: unrecognized arguments: --nonexistent\n", 2)], "since mypy failed with exit code 2: mypy: error: unrecognized"),
+        ("pyright", [("", "Traceback:\nOSError: no node\n", 1)], "since pyright failed with exit code 1: OSError: no node"),
+    ):
+        results[:] = checker_results
+        all_args[:] = []
+        diagnostics = Engine({checker: True}, [str(tmp_path)]).check(str(path))
+        assert not results, (checker, results)
+        assert ["--cache-dir", os.devnull] == all_args[-1][-3:-1] or len(checker_results) == 1, all_args
+        if message is None:
+            assert not diagnostics, diagnostics
+        else:
+            assert len(diagnostics) == 1 and message in diagnostics[0]["message"] and diagnostics[0]["severity"] == 1, diagnostics
+
+
 def test_cli_check_pyright(tmp_path):
     pytest.importorskip("pyright")
     path = tmp_path / "typed.coco"
