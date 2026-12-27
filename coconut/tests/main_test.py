@@ -8958,6 +8958,60 @@ assert not imported, imported
             finally:
                 shutil.rmtree(plugin_dir)
 
+        def test_pytest_plugin_mixed(self):
+            # in a package that's only partly in Coconut
+            pytest_args = [sys.executable, "-m", "pytest", "-p", "coconut.pytest_plugin", "-p", "no:cacheprovider"]
+            with using_temp_files({
+                "mixed_pkg/__init__.py": "from mixed_pkg.a import double\n",
+                "mixed_pkg/a.coco": "from .sub.b import id_\ndef double(x) = x * 2 |> id_\n",
+                "mixed_pkg/sub/__init__.coco": "",
+                "mixed_pkg/sub/b.coco": "def id_(x) = x\n",
+                "test_mixed.py": "from mixed_pkg import double\ndef test_double():\n    assert double(2) == 4\n",
+            }) as temp_dir:
+                def run_pytest(expect_retcode, *args):
+                    stdout, _, retcode = call_output(pytest_args + list(args), color=False, cwd=temp_dir)
+                    assert retcode == expect_retcode, stdout
+                    return stdout.replace("\r\n", "\n")
+
+                def read_compiled():
+                    compiled = {}
+                    for path in ("a.py", "sub/b.py", "__coconut__.py", "sub/__coconut__.py"):
+                        with univ_open(os.path.join(temp_dir, "mixed_pkg", *path.split("/")), "r") as opened:
+                            compiled[path] = opened.read()
+                    return compiled
+
+                def write(path, code):
+                    with univ_open(os.path.join(temp_dir, "mixed_pkg", *path.split("/")), "w") as opened:
+                        opened.write(code)
+
+                # the plugin compiles in-place, so it leaves what the coconut command compiled there how it is
+                for args in (["--target", "3.7"], ["--strict"], []):
+                    call(["coconut", "mixed_pkg"] + args, cwd=temp_dir)
+                    compiled = read_compiled()
+                    run_pytest(0)
+                    assert read_compiled() == compiled, args
+                    #  and compiles whatever's changed since then the same way
+                    write("a.coco", "from .sub.b import id_\ndef double(x) = x |> id_ |> (.*2)\n")
+                    run_pytest(0)
+                    recompiled = read_compiled()
+                    assert recompiled["a.py"] != compiled["a.py"], args
+                    call(["coconut", "mixed_pkg"] + args, cwd=temp_dir)
+                    assert read_compiled() == recompiled, args
+                    write("a.coco", "from .sub.b import id_\ndef double(x) = x * 2 |> id_\n")
+
+                # warnings say which file they're about, whichever folder of the package it's in
+                write("sub/b.coco", "def id_(x) = x\ndef unused(x) = missing\n")
+                assert "\nmixed_pkg/sub/b.coco:2\n" in run_pytest(0).replace(os.sep, "/")
+
+                # as in Python, when the filters for warnings make them errors, they're syntax errors, every time that it's imported
+                write("sub/b.coco", "def id_(x) = x\ndef still_unused(x) = missing\n")
+                for _ in range(2):
+                    output = run_pytest(2, "-W", "error::SyntaxWarning").replace(os.sep, "/")
+                    assert "mixed_pkg/sub/b.coco\", line 2\n" in output, output
+                    assert "SyntaxError: found undefined name 'missing'" in output, output
+                    # (where a Python test file that imports Coconut code gets an error from is shown in terms of the source too)
+                    assert "\nmixed_pkg/a.coco:1: in <module>\n    from .sub.b import id_\n" in output, output
+
     if LSP:
         def test_lsp(self):
             import json

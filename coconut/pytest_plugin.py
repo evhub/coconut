@@ -22,6 +22,7 @@ from __future__ import print_function, absolute_import, unicode_literals, divisi
 
 from coconut.root import *  # NOQA
 
+import ast
 import os
 import re
 import sys
@@ -39,9 +40,14 @@ from coconut.constants import (
     coconut_cache_dir,
     reserved_prefix,
 )
+from coconut.command import Command
 from coconut.exceptions import CoconutException, CoconutSyntaxWarning
 from coconut.terminal import logger
-from coconut.util import relative_path
+from coconut.util import (
+    relative_path,
+    univ_open,
+    get_target_info,
+)
 from coconut.api import (
     CoconutImporter,
     coconut_importer,
@@ -61,6 +67,47 @@ from coconut.tracebacks import (
 # -----------------------------------------------------------------------------------------------------------------------
 # IMPORTER:
 # -----------------------------------------------------------------------------------------------------------------------
+
+
+# matches what __coconut__.py says that it was compiled with, which everything that uses it was too
+header_info_regex = re.compile(r"^_coconut_header_info = (\(.*\))$", re.M)
+
+
+def get_header_info(header_path):
+    """Get the (version, target, strict) that the __coconut__.py at the given path was compiled with, or None if there isn't one."""
+    if not os.path.isfile(header_path):
+        return None
+    with univ_open(header_path, "r") as opened:
+        match = header_info_regex.search(opened.read())
+    return None if match is None else ast.literal_eval(match.group(1))
+
+
+def can_run_target(target):
+    """Whether this version of Python can run code compiled for the given target."""
+    target_info = get_target_info(target)
+    return not target_info or target_info[0] == sys.version_info[0] and target_info <= sys.version_info[:len(target_info)]
+
+
+class InPlaceCommand(Command):
+    """Command that gives Coconut's warnings as Python ones, so that pytest shows them in its summary."""
+
+    def submit_comp_job(self, path, callback, syntax_err_callback, handling_exceptions_kwargs, method, code, **kwargs):
+        """Compile the given code, and then give the warnings about it."""
+        def warning_callback(compiled):
+            # (before anything's written, since something that's been compiled doesn't give any warnings)
+            for warning in collected:
+                if isinstance(warning, CoconutSyntaxWarning):
+                    try:
+                        warnings.warn_explicit(warning.bare_message, SyntaxWarning, path, warning.kwargs["ln"] or 1)
+                    except SyntaxWarning:
+                        err = warning.python_syntax_err(os.path.abspath(path), code)
+                    else:
+                        continue
+                    # (as in Python, when the filters for warnings make this an error)
+                    raise err
+            callback(compiled)
+        with logger.collect_warnings() as collected:
+            super(InPlaceCommand, self).submit_comp_job(path, warning_callback, syntax_err_callback, handling_exceptions_kwargs, method, code, **kwargs)
 
 
 class InPlaceCoconutImporter(CoconutImporter, object):
@@ -86,16 +133,42 @@ class InPlaceCoconutImporter(CoconutImporter, object):
             self.compiled_packages.add(package)
         return self.compile(path, package=False)
 
+    def set_args(self, args):
+        """Set the Coconut command line args to use for files that the coconut command hasn't compiled."""
+        # (without the --keep-lines that automatic compilation uses, since we show the source anyway, so that these are the same
+        #  as what get_args_for gives for the __coconut__.py that compiling with them makes)
+        self.args = list(args)
+
+    def get_command(self):
+        """Get the Command to compile with."""
+        if self.command is None:
+            self.command = InPlaceCommand()
+            self.command.raise_errors = True
+        return self.command
+
     def compile(self, path, package):
-        """Compile a path to a file or package, giving Coconut's warnings as Python ones, so that pytest shows them in its summary."""
-        with logger.collect_warnings() as collected:
-            destpath = super(InPlaceCoconutImporter, self).compile(path, package)
-        for warning in collected:
-            if isinstance(warning, CoconutSyntaxWarning):
-                filename = warning.kwargs.get("filename")
-                source_path = os.path.join(path, filename) if package and filename is not None else path
-                warnings.warn_explicit(warning.bare_message, SyntaxWarning, source_path, warning.kwargs["ln"] or 1)
-        return destpath
+        """Compile a path to a file or package, the same way that the coconut command already has, if it has."""
+        old_args = self.args
+        self.args = self.get_args_for(path, package)
+        try:
+            return super(InPlaceCoconutImporter, self).compile(path, package)
+        finally:
+            self.args = old_args
+
+    def get_args_for(self, path, package):
+        """Get the command line args to compile the given path with. Since the coconut command also compiles in-place, whatever it's already
+        compiled has to stay compiled the same way, or else they'd both have to compile everything again each time that the other had."""
+        compiled_dir = self.get_command().get_compiled_dir(os.path.abspath(path), in_place=True)
+        if compiled_dir is None:
+            compiled_dir = path if package else os.path.dirname(path)
+        header_info = get_header_info(os.path.join(compiled_dir, "__coconut__.py"))
+        if header_info is None:
+            return self.args
+        version, target, strict = header_info
+        if version != VERSION or not can_run_target(target):
+            return self.args
+        # (--package since that's how the coconut command compiles a folder)
+        return ["--no-cache", "--package", "--target", target or "universal"] + (["--strict"] if strict else [])
 
     def get_spec(self, fullname, path=None):
         """Compile a Coconut module in-place and get a modulespec for it if it exists."""
@@ -255,15 +328,19 @@ def pytest_runtest_makereport(item, call):
 def pytest_make_collect_report(collector):
     """Show errors importing test files in terms of the Coconut source."""
     outcome = yield
-    show_coconut_source(outcome.get_result(), collector.config)
+    report = outcome.get_result()
+    # (an error importing a Python test file, where Coconut code that it imports can be what raised it, is already formatted)
+    if isinstance(getattr(report.longrepr, "longrepr", None), str) and not collector.config.getoption("fulltrace", False):
+        report.longrepr.longrepr = show_source_in_text(report.longrepr.longrepr)
+    show_coconut_source(report, collector.config)
 
 
 # -----------------------------------------------------------------------------------------------------------------------
 # FAILURES:
 # -----------------------------------------------------------------------------------------------------------------------
 
-# matches an entry of an already formatted pytest traceback in the short style
-text_frame_regex = re.compile(r"^(?P<path>.+):(?P<lineno>\d+): in (?P<name>.+)\n    .+$", re.M)
+# matches an entry of an already formatted pytest traceback in the short style (along with what marks where in its line the error is)
+text_frame_regex = re.compile(r"^(?P<path>.+):(?P<lineno>\d+): in (?P<name>.+)\n    .+$(?:\n +\^+$)?", re.M)
 # matches a line of the local variables that pytest's --showlocals shows that starts a new variable
 local_var_regex = re.compile(r"(\w+) +=")
 # matches a line with nothing but closing brackets
