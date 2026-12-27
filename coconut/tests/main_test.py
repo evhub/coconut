@@ -6339,7 +6339,10 @@ for i in range(20):
             call_python(["-m", "names"], assert_output=True, cwd=package_dir)
 
             # if the header that compiled code needs is missing, the error says how to make it
-            os.remove(os.path.join(package_dir, "names", "__coconut__.py"))
+            for ext in (".py", ".pyc"):  # (Python 2 puts the .pyc next to the .py, and can import it without it)
+                header_path = os.path.join(package_dir, "names", "__coconut__" + ext)
+                if os.path.exists(header_path):
+                    os.remove(header_path)
             stdout, stderr, retcode = call_output([sys.executable, "-c", "import names"], cwd=package_dir, color=False)
             assert retcode and "to make the __coconut__.py that it needs" in "".join(stdout + stderr), (stdout, stderr)
 
