@@ -11804,7 +11804,7 @@ results = f()
         ("", "", '''
 def none() = None
 class A:
-    def f(self, x=1) = ("A.f", x)
+    def f(self, x=1) = (0, x)
 class B(A):
     a = 1
     b = none() ?? a
@@ -11825,7 +11825,7 @@ def gen():
     yield (y, z)
 g = gen()
 results = [B.b, B.c, B.d, B.e, B().f(), list(B().g()), B().h(), B().upper(None), next(g), g.send(3), g.send(4)]
-''', [1, 2, 4, "1", ("A.f", 6), ["A.f", 1], "2('A.f', 2)2", ("A.f", ("A.f", 3)), 1, 3, (5, "4")]),
+''', [1, 2, 4, "1", (0, 6), [0, 1], "2(0, 2)2", (0, (0, 3)), 1, 3, (5, "4")]),
         ("3.7", "3.6", '''
 import asyncio
 def none() = None
