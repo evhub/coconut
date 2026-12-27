@@ -736,7 +736,12 @@ class CoconutCoveragePlugin(coverage.CoveragePlugin):
         if not os.path.isdir(src_dir):
             return
         for dirpath, dirnames, filenames in os.walk(src_dir):
-            dirnames[:] = [name for name in dirnames if not name.startswith(".") and name != auto_compilation_dir_name]
+            dirnames[:] = [
+                name for name in dirnames
+                if not name.startswith(".") and name != auto_compilation_dir_name
+                # (a virtual environment, which has Coconut files of its own if Coconut is installed in it)
+                and not os.path.exists(os.path.join(dirpath, name, "pyvenv.cfg"))
+            ]
             for filename in filenames:
                 if filename.endswith(coconut_source_exts):
                     source_path = os.path.join(dirpath, filename)

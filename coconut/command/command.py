@@ -145,7 +145,8 @@ from coconut.command.util import (
     imports_block_threads,
     run_cmd,
     set_mypy_path,
-    is_special_dir,
+    should_skip_dir,
+    is_in_skipped_dir,
     stale_compiled_files_in,
     launch_documentation,
     launch_tutorial,
@@ -911,7 +912,7 @@ class Command(object):
                 if os.path.splitext(filename)[1] in code_exts:
                     to_compile.append((os.path.join(dirpath, filename), writedir))
             for name in dirnames[:]:
-                if not is_special_dir(name) and name.startswith("."):
+                if should_skip_dir(os.path.join(dirpath, name)):
                     if logger.verbose:
                         logger.show_tabulated("Skipped directory", name, "(explicitly pass as source to override).")
                     dirnames.remove(name)  # directories removed from dirnames won't appear in further os.walk iterations
@@ -959,8 +960,8 @@ class Command(object):
         return set(stale_files)
 
     def coconut_files_in(self, source, exts=code_exts):
-        """Get the paths of the Coconut files (or the ones with other exts) in the given file or folder (skipping hidden folders, as
-        compile_folder does)."""
+        """Get the paths of the Coconut files (or the ones with other exts) in the given file or folder (skipping hidden folders and
+        virtual environments, as compile_folder does)."""
         source = fixpath(source)
         if os.path.isfile(source):
             return [source]
@@ -971,7 +972,7 @@ class Command(object):
             for filename in sorted(filenames):
                 if os.path.splitext(filename)[1] in exts:
                     paths.append(os.path.join(dirpath, filename))
-            dirnames[:] = sorted(name for name in dirnames if is_special_dir(name) or not name.startswith("."))
+            dirnames[:] = sorted(name for name in dirnames if not should_skip_dir(os.path.join(dirpath, name)))
         return paths
 
     def show_formatting_diff(self, code, formatted, shown_path):
@@ -1269,7 +1270,11 @@ class Command(object):
             if any(os.path.exists(os.path.join(check_dir, "__init__" + ext)) for ext in code_exts):
                 package_level = levels_up
             else:
-                if levels_up == 0 and self.settings.strict and in_package and check_dir not in self.dirs_missing_init:
+                # (in a package that's only partly in Coconut, the __init__ can be a Python file)
+                if (
+                    levels_up == 0 and self.settings.strict and in_package and check_dir not in self.dirs_missing_init
+                    and not os.path.exists(os.path.join(check_dir, "__init__" + comp_ext))
+                ):
                     self.dirs_missing_init |= {check_dir}
                     logger.warn("missing __init__" + code_exts[0] + " in package", check_dir, extra="remove --strict to dismiss")
                 if not in_source_dir:
@@ -2659,7 +2664,7 @@ class Command(object):
             path = fixpath(path)
             src = kwargs.pop("source")
             dest = kwargs.pop("dest")
-            if os.path.isfile(path) and os.path.splitext(path)[1] in code_exts:
+            if os.path.isfile(path) and os.path.splitext(path)[1] in code_exts and not is_in_skipped_dir(path, src):
                 compiling.add(job)
                 with compile_lock, self.handling_exceptions(error_callback=error_callback):
                     if dest is True or dest is None:

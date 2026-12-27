@@ -6337,8 +6337,37 @@ for i in range(20):
             check_path = "import sys; path = list(sys.path); import names; assert sys.path == path, sys.path; "
             call_python(["-c", check_path + check_names + "; print('<success>')"], assert_output=True, cwd=package_dir)
             call_python(["-m", "names"], assert_output=True, cwd=package_dir)
+
+            # an __init__.py that isn't compiled from anything, as in a package that's only partly in Coconut, isn't missing
+            write_files("mixed", {"a.coco": "x = 1"})
+            with open(os.path.join(package_dir, "mixed", "__init__.py"), "w"):
+                pass
+            stdout, stderr, retcode = call_output(["coconut", os.path.join(package_dir, "mixed"), "--strict"], color=False)
+            assert retcode == 0 and "missing __init__" not in "".join(stdout + stderr), (stdout, stderr)
         finally:
             shutil.rmtree(package_dir)
+
+    def test_skip_virtualenv(self):
+        # what's installed in a virtual environment in a project's folder, such as Coconut itself, isn't part of the project
+        unformatted = "x  =  1\n"
+        installed = "my_env/lib/site-packages/installed/__init__.coco"
+        with using_temp_files({
+            "mod.coco": unformatted,
+            "my_env/pyvenv.cfg": "",
+            installed: unformatted,
+        }) as proj_dir:
+            def read(path):
+                with univ_open(os.path.join(proj_dir, *path.split("/")), "r") as opened:
+                    return opened.read()
+
+            call(["coconut", "."], cwd=proj_dir)
+            assert os.path.exists(os.path.join(proj_dir, "mod.py"))
+            assert not os.path.exists(os.path.join(proj_dir, *installed.replace(".coco", ".py").split("/")))
+            call(["coconut", ".", "--format"], cwd=proj_dir)
+            assert read("mod.coco") == "x = 1\n" and read(installed) == unformatted
+            # (unless it's what's passed)
+            call(["coconut", os.path.join(*installed.split("/")[:-1])], cwd=proj_dir)
+            assert os.path.exists(os.path.join(proj_dir, *installed.replace(".coco", ".py").split("/")))
 
     def test_version(self):
         call(["coconut", "--version"])
@@ -6488,8 +6517,14 @@ for i in range(20):
                     ("no_line_numbers.coco", "def no_line_numbers() =\n    1\n"),
                     ("parallel.coco", "def square(x) =\n    x ** 2\n\ndef squares(xs) =\n    process_map(square, xs) |> list\n"),
                     ("branches.coco", coverage_branches_snip),
+                    # (what's in a virtual environment isn't part of the source)
+                    ("env/pyvenv.cfg", ""),
+                    ("env/installed.coco", "x = 1\n"),
                 ):
-                    with univ_open(os.path.join(pkg_dir, name), "w") as opened:
+                    path = os.path.join(pkg_dir, *name.split("/"))
+                    if not os.path.isdir(os.path.dirname(path)):
+                        os.makedirs(os.path.dirname(path))
+                    with univ_open(path, "w") as opened:
                         opened.write(code)
                 with univ_open(os.path.join(temp_dir, ".coveragerc"), "w") as opened:
                     opened.write("[run]\nplugins = coconut.coverage_plugin\nsource = coverage_test_pkg\nparallel = True\nconcurrency = multiprocessing\n")
@@ -6530,6 +6565,7 @@ for i in range(20):
                     ("no_line_numbers.py ", True),
                     ("no_line_numbers.coco", False),
                     ("parallel.coco ", True),
+                    ("installed.coco", False),
                 ):
                     assert (expected in report) is should_appear, (expected, report)
                 parallel_rows = [line for line in report.splitlines() if "parallel.coco " in line]
@@ -9245,6 +9281,8 @@ assert not imported, imported
             sub_py = os.path.join(dest_dir, sub_name, "watched_sub.py")
             new_coco = os.path.join(src_dir, sub_name, "watched_new.coco")
             new_py = os.path.join(dest_dir, sub_name, "watched_new.py")
+            env_dir = os.path.join(src_dir, "env")
+            installed_coco = os.path.join(env_dir, "installed.coco")
 
             def write(path, version):
                 with univ_open(path, "w") as opened:
@@ -9258,6 +9296,8 @@ assert not imported, imported
 
             try:
                 os.makedirs(os.path.join(src_dir, sub_name))
+                os.makedirs(env_dir)
+                write(os.path.join(env_dir, "pyvenv.cfg"), "")
                 write(main_coco, "first")
                 write(os.path.join(src_dir, sub_name, "watched_sub.coco"), "sub")
                 with running_watch([src_dir, dest_dir], os.path.join(watch_dir, "watch.log")) as watch:
@@ -9271,8 +9311,11 @@ assert not imported, imported
                     os.rename(main_coco + ".tmp", main_coco)
                     watch.wait_for("a file saved by renaming to be recompiled", lambda: compiled(main_py, "third"))
 
+                    # (but not what's installed in a virtual environment)
+                    write(installed_coco, "installed")
                     write(new_coco, "new")
                     watch.wait_for("a new file to be compiled", lambda: compiled(new_py, "new"))
+                    assert "installed.coco" not in watch.read_log(), watch.read_log()
 
                     # (undoing a mistake shows that the file is fine again, even though it's already been compiled like that)
                     with univ_open(new_coco, "w") as opened:
