@@ -14616,8 +14616,8 @@ if TYPE_CHECKING:
     # (next only gets the first item of the generator expression, so nothing changes the variables after that)
     next_call_before_regex = lazy_compile_regex(r"(?<![\w.])next\s*\(\s*(?:\(\s*)?\Z")
 
-    # what gets the names that a pattern of a comprehension binds (see match_comp_for_handle)
-    match_comp_call_regex = lazy_compile_regex(r"in \((_coconut_match_comp_\d+)\(")
+    # what could get the names that a pattern of a comprehension binds (see match_comp_for_handle; --minify gives it another name)
+    match_comp_call_regex = lazy_compile_regex(r"in \((" + reserved_prefix + r"_\w*)\(")
 
     # what comes before the def of a function that proc_funcdef hasn't processed yet, other than async
     raw_funcdef_prefix_regex = lazy_compile_regex(r"\b(?:(?:copyclosure|recursive|addpattern)\s+|(?:matchsig|matchself|case)\s+\d+" + unwrapper + r")+(?=(?:async\s+)?def\b)")
@@ -14650,7 +14650,7 @@ if TYPE_CHECKING:
         # (any other comprehensions inside of this one have already done this for their own patterns)
         match_calls = [self.match_comp_call_regex.match(comp, clause_loc) for _, _, clause_loc in own_clauses]
         hides_outer_names = False
-        for func_name in [match_call.group(1) for match_call in match_calls if match_call]:
+        for func_name in [match_call.group(1) for match_call in match_calls if match_call and match_call.group(1) in self.match_comp_funcs]:
             get_func_code, define_func, bound_names, unsure_names, unsure_checks, item_clause = self.match_comp_funcs[func_name]
 
             # a pattern can bind different names depending on what it matches, and it's only an error for a name that it

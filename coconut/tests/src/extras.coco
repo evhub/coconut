@@ -8095,6 +8095,9 @@ def f[T](x):
     minified_vars: dict = {}
     exec(parse("class A:\n    xs = (| (def () => 1)(), (def (x) => x)(2) |)\nxs = list(A.xs)", "exec"), minified_vars)
     assert minified_vars["xs"] == [1, 2]
+    # (nor do the names in the patterns of a comprehension depend on what --minify names the function that matches them)
+    exec(parse("xs = [1 match for (a,) | (b, _) in [(1,), (2, 3)]]", "exec"), minified_vars)
+    assert minified_vars["xs"] == [1, 1]
 
     # structured error locations
     setup(line_numbers=False)
