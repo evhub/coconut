@@ -3432,6 +3432,14 @@ class Compiler(Grammar, CompilerSettings):
         second_match = self.from_import_line_regex.match(original, original.rfind("\n", 0, second_loc) + 1)
         return second_match is not None and first_match.group(1) == second_match.group(1)
 
+    def module_with_builtin(self, original, loc):
+        """Get functools or itertools if the name at the given location is what's being imported, under its own name, from
+        one of those, which is where the names that they share with Coconut's builtins usually come from, or else None."""
+        module_match = None
+        for module_match in self.builtin_import_regex.finditer(original, 0, loc):
+            pass
+        return None if module_match is None else module_match.group(1)
+
     def get_string_annotation_names(self, original):
         """Get the names used in strings that are type annotations in original, as in
         'def f(x: "Node") -> "Optional[Node]"', 'List["Node"]', 'cast("Node", x)', or 'TypeVar("T", bound="Node")'."""
@@ -22349,8 +22357,16 @@ else:
                     return err
             elif name in all_builtins and name not in unshadow_checked_builtins and not keeps_type_checking_false:
                 shadows_builtin = True
+                python_module = self.module_with_builtin(original, loc)
                 err = self.strict_err_or_warn(
-                    "assignment shadows builtin '{name}' (use explicit '\\{name}' syntax when purposefully assigning to builtin names)".format(name=name),
+                    "assignment shadows builtin '{name}' (use explicit '\\{name}' syntax when purposefully assigning to builtin names)".format(name=name)
+                    if python_module is None else
+                    # (as is usual in Python, where these aren't builtins)
+                    "importing '{name}' from {module} shadows Coconut's builtin '{name}' (leave it out of the import to use the builtin{starts_over}, or use explicit '\\{name}' syntax to use the one from {module})".format(
+                        name=name,
+                        module=python_module,
+                        starts_over=", which starts over each time it's iterated over" if python_module == "itertools" and name != "tee" else "",
+                    ),
                     original,
                     loc,
                     raise_err_func=local_raise_or_wrap_error,

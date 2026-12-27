@@ -206,7 +206,7 @@ def test_mean():
 ```
 Then `pytest -p coconut.pytest_plugin` finds, compiles, and runs them. If a test fails, pytest shows you the Coconut code that failed. (To be able to run just `pytest`, put `pytest_plugins = ["coconut.pytest_plugin"]` in a file called `conftest.py`.)
 
-When you're ready to publish your project, see [publishing a library](./DOCS.md#publishing-a-library) for how to have it compiled whenever it's built. The people who install it won't need Coconut.
+To move an existing Python project to Coconut, see [moving a Python project to Coconut](./DOCS.md#moving-a-python-project-to-coconut), which goes through setting up its type checker, tests, and version control too. When you're ready to publish your project, see [publishing a library](./DOCS.md#publishing-a-library) for how to have it compiled whenever it's built. The people who install it won't need Coconut.
 
 ### Using IPython/Jupyter
 

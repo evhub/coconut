@@ -4679,7 +4679,27 @@ found undefined name 'न\u094dx' (use explicit '\\न\u094dx' syntax to bypass)
         setup(line_numbers=False, target="sys")
         with collect_warnings() as collected:
             parse("from itertools import count\ncount = 1\nprint(count)\n")
-        assert [warn.bare_message.split(" (")[0] for warn in collected] == ["assignment shadows builtin 'count'"] * 2, collected
+        assert [warn.bare_message.split(" (")[0] for warn in collected] == [
+            "importing 'count' from itertools shadows Coconut's builtin 'count'",
+            "assignment shadows builtin 'count'",
+        ], collected
+        #  (importing one of Python's functions that's a builtin in Coconut says that it can just be left out)
+        for import_code, import_messages in (
+            ("from functools import wraps, reduce\n", [
+                r"importing 'reduce' from functools shadows Coconut's builtin 'reduce' (leave it out of the import to use the builtin, or use explicit '\reduce' syntax to use the one from functools)",
+            ]),
+            ("from itertools import (  # comment\n    chain,  # comment, with a comma\n    count,\n    tee  # comment\n)\n", [
+                r"importing 'count' from itertools shadows Coconut's builtin 'count' (leave it out of the import to use the builtin, which starts over each time it's iterated over, or use explicit '\count' syntax to use the one from itertools)",
+                r"importing 'tee' from itertools shadows Coconut's builtin 'tee' (leave it out of the import to use the builtin, or use explicit '\tee' syntax to use the one from itertools)",
+            ]),
+            ("from itertools import accumulate as scan\n", [r"assignment shadows builtin 'scan' (use explicit '\scan' syntax when purposefully assigning to builtin names)"]),
+            ("from toolz import reduce\n", [r"assignment shadows builtin 'reduce' (use explicit '\reduce' syntax when purposefully assigning to builtin names)"]),
+            ("from itertools import chain\nx, count = chain([1], [2])\n", [r"assignment shadows builtin 'count' (use explicit '\count' syntax when purposefully assigning to builtin names)"]),
+            (r"from functools import \reduce" + "\n", []),
+        ):
+            with collect_warnings() as collected:
+                parse(import_code)
+            assert [warn.bare_message for warn in collected if "unused import" not in warn.bare_message] == import_messages, collected
     #  (while a statement before one that doesn't parse gets the same warning, once, as any other assignment does)
     if USE_COMPUTATION_GRAPH:
         setup(line_numbers=False, pure=True, target="sys")
@@ -5998,6 +6018,8 @@ found undefined name 'न\u094dx' (use explicit '\\न\u094dx' syntax to bypass)
     assert '_coconut_lazy_annotate_namespace(_coconut.locals(), _coconut.globals(), {"T": lambda: T})' in class_in_func_lazy
     assert "x: int = 1\n_coconut_lazy_annotate_namespace(_coconut.globals(), _coconut.globals())" in parse("x: int = 1", "block")
     assert "_coconut_lazy_annotate" not in parse("def f():\n    x: int = 1", "block")  # (function variable annotations aren't stored)
+    # nothing is reported about importing the built-ins when Pyright is run without Coconut, which has it treat the stubs for them as a library
+    assert "\nfrom __coconut__ import *  # pyright: ignore[reportAssignmentType, reportWildcardImportFromLibrary]\n" in parse("x = 1", "package")
     # imports that Coconut replaces at runtime (like typing) are only imported normally behind the bare TYPE_CHECKING, since that's all pyright recognizes
     assert "if TYPE_CHECKING:\n    import typing\nelse:\n" in parse("import typing", "block")
     assert "if TYPE_CHECKING:\n    import json\nelse:\n" in parse("lazy import json", "block")

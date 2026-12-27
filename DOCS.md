@@ -486,7 +486,7 @@ As in Python, source files are in UTF-8 unless one of their first two lines is a
 
 #### Compilation Modes
 
-Files compiled by the `coconut` command-line utility will vary based on compilation parameters. If an entire directory of files is compiled (which the compiler will search recursively for any folders containing `.coco` files), a `__coconut__.py` file will be created to house necessary functions (package mode), whereas if only a single file is compiled, that information will be stored within a header inside the file (standalone mode). Standalone mode is better for single files because it gets rid of the overhead involved in importing `__coconut__.py`, but package mode is better for large packages because it gets rid of the need to run the same Coconut header code again in every file, since it can just be imported from `__coconut__.py`.
+Files compiled by the `coconut` command-line utility will vary based on compilation parameters. If an entire directory of files is compiled (which the compiler will search recursively for any folders containing `.coco` files, other than hidden folders and virtual environments), a `__coconut__.py` file will be created to house necessary functions (package mode), whereas if only a single file is compiled, that information will be stored within a header inside the file (standalone mode). Standalone mode is better for single files because it gets rid of the overhead involved in importing `__coconut__.py`, but package mode is better for large packages because it gets rid of the need to run the same Coconut header code again in every file, since it can just be imported from `__coconut__.py`.
 
 There's one `__coconut__.py` for each package, in its base directory: the outermost directory with an `__init__.coco` that a file is in. The directories in between don't need an `__init__.coco` (Python treats those that don't have one as [namespace packages](https://packaging.python.org/en/latest/guides/packaging-namespace-packages/)), though [`--strict`](#strict-mode) warns about any that `.coco` files are directly in, since it's easy to forget.
 
@@ -860,12 +860,40 @@ to the `pyproject.toml`, and put this in a `hatch_build.py` next to it:
 ```coconut_python
 from hatchling.builders.hooks.plugin.interface import BuildHookInterface
 
+
 class CoconutBuildHook(BuildHookInterface):
     def initialize(self, version, build_data):
         from coconut.api import cmd
         cmd(["src", "--jobs", "0"])
 ```
 `uv_build` can't do that, but `uv` can use any of the other build backends, including `coconut.build_meta`.
+
+#### Moving a Python Project to Coconut
+
+Since all valid Python is valid Coconut, and Coconut and Python files can import each other, you can move a Python project to Coconut one file at a time. First, set the project up for it:
+
+- In the `pyproject.toml`, set the build backend, the `[tool.coconut]` options, and the [`pytest` plugin](#pytest-support) as in [publishing a library](#publishing-a-library) (even for an application), and add the [`coverage` plugin](#coverage-support) if you use it. Without the build backend, what you build is missing any files that haven't been compiled, and without a `target`, type checkers can't see the fields of [`dataclasses`](https://docs.python.org/3/library/dataclasses.html).
+- Add `__coconut__.py` and `__coconut_cache__/` to the `.gitignore`.
+- Have type checkers skip the `__coconut_cache__` directories that [automatic compilation](#automatic-compilation) makes, with `exclude = "__coconut_cache__"` for MyPy or `ignore = ["**/__coconut_cache__"]` for Pyright.
+
+Then, for each file that you want to move, such as `src/my_app/stats.py`, rename it, ignore what it compiles to, compile the folder, and check that everything still works:
+```
+git mv src/my_app/stats.py src/my_app/stats.coco
+echo "/src/my_app/stats.py" >> .gitignore
+coconut src
+pytest
+git add .gitignore
+git commit -m "Move stats to Coconut"
+```
+Once that's committed (on its own, so that `git` can tell that it's the same file), start using Coconut's features in it.
+
+Some things to keep in mind:
+- **Where to compile to.** Compile next to the source, as above, rather than to another directory, which would only get the Coconut files and not the Python ones that they import. While you're working, `coconut src --watch` keeps the compiled files up to date, and anyone who checks out the project has to run `coconut src` (or `pip install -e .`, which also does) before running it.
+- **Type checking.** `coconut src --pyright` and `coconut src --mypy` only check the Coconut files. To check the Python files too, including how they use the Coconut ones, run `pyright` or `mypy` as you did before, after compiling.
+- **Warnings.** Most of what Coconut warns about in Python code is worth fixing, but the code works the same if you don't. `from functools import reduce` and `from itertools import count`, for example, import what's already [built in](#built-ins), so you can remove them. (Coconut's versions of the `itertools` functions start over each time they're iterated over, so to use `next` on one, call `iter` on it first, as in `ids = iter(count())`.)
+- **Files to leave in Python.** Leave a file in Python if something reads or runs it without compiling the project first, such as `setup.py`, `conftest.py`, or a `_version.py` that `setup.py` runs with `exec`.
+- **Other tools.** Linters and formatters for Python that follow the `.gitignore`, such as Ruff and Black, skip the compiled files. Use [`coconut --format`](#formatting) and [`--strict`](#strict-mode) for the Coconut ones.
+- **Going back.** While a file is still valid Python, `git mv -f src/my_app/stats.coco src/my_app/stats.py` (`-f` since the compiled file is there) and removing it from the `.gitignore` undoes the move. After that, you can keep the Python that it compiles to instead: compile it with `coconut src/my_app/stats.coco --package --no-line-numbers`, delete the `.coco` file and the comment at the top of the `.py` file that says what it was compiled from, and commit the `.py` file and the `__coconut__.py` that it imports.
 
 
 ## Integrations
@@ -1341,7 +1369,7 @@ Coconut includes a [`pytest`](https://docs.pytest.org/) plugin that lets you wri
 ```coconut_python
 pytest_plugins = ["coconut.pytest_plugin"]
 ```
-to your top-level `conftest.py`. With the plugin enabled, `pytest` will collect Coconut test files matching its normal [`python_files`](https://docs.pytest.org/en/stable/reference/reference.html#confval-python_files) patterns (e.g. `test_*.coco` and `*_test.coco`), and any Coconut modules imported during the test session will be compiled automatically. Coconut test files (and any Coconut modules they import) are compiled in-place, such that `pytest` (including its assertion introspection) works on them exactly as it does on Python files, including for running only some of the tests, as in `pytest test_example.coco::test_name`. Failures show the Coconut source and its line numbers rather than the compiled Python, without any of Coconut's own functions, unless you pass `--full-trace` (or `--tb=native`, which shows both). `pytest`'s [`--doctest-modules`](https://docs.pytest.org/en/stable/how-to/doctest.html) option also runs the doctests in Coconut files, with their examples in Coconut (see [`coconut.doctest`](#coconutdoctest)). Coconut's warnings about files that have to be compiled are in `pytest`'s warnings summary. The plugin requires `pytest` 7 or later.
+to your top-level `conftest.py`. With the plugin enabled, `pytest` will collect Coconut test files matching its normal [`python_files`](https://docs.pytest.org/en/stable/reference/reference.html#confval-python_files) patterns (e.g. `test_*.coco` and `*_test.coco`), and any Coconut modules imported during the test session will be compiled automatically. Coconut test files (and any Coconut modules they import) are compiled in-place, such that `pytest` (including its assertion introspection) works on them exactly as it does on Python files, including for running only some of the tests, as in `pytest test_example.coco::test_name`. Failures show the Coconut source and its line numbers rather than the compiled Python, without any of Coconut's own functions, unless you pass `--full-trace` (or `--tb=native`, which shows both). `pytest`'s [`--doctest-modules`](https://docs.pytest.org/en/stable/how-to/doctest.html) option also runs the doctests in Coconut files, with their examples in Coconut (see [`coconut.doctest`](#coconutdoctest)). Files in a folder that you've already compiled with the `coconut` command are recompiled with the same `--target` and `--strict` setting when they change. Coconut's warnings about files that have to be compiled are in `pytest`'s warnings summary (or are errors, if `pytest`'s `filterwarnings` option makes `SyntaxWarning`s errors). The plugin requires `pytest` 7 or later.
 
 #### `coverage` Support
 

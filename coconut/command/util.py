@@ -256,6 +256,29 @@ def is_hidden_dir(dirname):
     return dirname.startswith(".") or dirname == coconut_cache_dir
 
 
+def is_virtualenv(path):
+    """Whether the given directory is a virtual environment."""
+    return os.path.exists(os.path.join(path, "pyvenv.cfg"))
+
+
+def should_skip_dir(path):
+    """Whether to skip the given directory when going through the directory that it's in for Coconut files, since it's hidden or a virtual
+    environment (which has Coconut files of its own if Coconut is installed in it)."""
+    dirname = os.path.basename(path)
+    return dirname.startswith(".") and not is_special_dir(dirname) or is_virtualenv(path)
+
+
+def is_in_skipped_dir(path, source_dir):
+    """Whether the given path is somewhere in a directory in source_dir that should_skip_dir."""
+    source_dir = os.path.abspath(source_dir)
+    dirpath = os.path.dirname(os.path.abspath(path))
+    while len(dirpath) > len(source_dir):
+        if should_skip_dir(dirpath):
+            return True
+        dirpath = os.path.dirname(dirpath)
+    return False
+
+
 def is_notebook_path(path):
     """Whether the given file is a Jupyter notebook, going by its name."""
     return os.path.splitext(path)[1] == notebook_ext
@@ -265,7 +288,7 @@ def skip_hidden_dirs(dirpath, dirnames):
     """Have os.walk go through the given subdirectories of dirpath in order, without hidden ones and virtual environments."""
     dirnames[:] = sorted(
         name for name in dirnames
-        if not is_hidden_dir(name) and not os.path.exists(os.path.join(dirpath, name, "pyvenv.cfg"))
+        if not is_hidden_dir(name) and not is_virtualenv(os.path.join(dirpath, name))
     )
 
 

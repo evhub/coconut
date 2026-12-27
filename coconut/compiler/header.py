@@ -1791,7 +1791,7 @@ def import_star_from(module, redefined_builtins, redeclared_builtins, redefining
     Pyright gives '_map' the type of what's declared unless the built-in comes from a star import, so then Pyright sees that,
     which MyPy doesn't (it sees MYPY as always true, and only Pyright sees what _coconut_after_mypy returns as NoReturn)."""
     import_star = "from " + module + " import *"
-    ignore_errs = "  # pyright: ignore[reportAssignmentType]\n"
+    ignore_errs = "  # pyright: ignore[reportAssignmentType, reportWildcardImportFromLibrary]\n"
     redefining_imports = ""
     if redefining_modules:
         ignore_errs = "  # type: ignore[assignment, misc, no-redef, unused-ignore]" + ignore_errs
@@ -1892,7 +1892,8 @@ else:
 
     levels_up = None
     # (the star imports of Coconut's built-ins have pyright: ignores since redefining a built-in, which is fine,
-    #  makes Pyright report an error on the import, which isn't anywhere in the Coconut source)
+    #  makes Pyright report an error on the import, which isn't anywhere in the Coconut source, and since, when Pyright is
+    #  run without Coconut, the stubs for __coconut__ are the ones installed along with Coconut, which makes them a library)
     if which.startswith("package"):
         levels_up = int(assert_remove_prefix(which, "package:"))
         coconut_file_dir = "_coconut_os.path.dirname(_coconut_os.path.abspath(__file__))"
