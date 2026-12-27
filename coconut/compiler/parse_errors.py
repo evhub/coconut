@@ -1214,6 +1214,11 @@ def misplaced_match_expr_message(original, loc):
                 if before.endswith("=") and ":" not in targets and block_keyword_of(before) is None and only_in_pattern_re.match(targets):
                     return ("a match expression can't be assigned to a pattern, so assign it to a variable first", match_start)
                 continue
+        if before.endswith("=>"):
+            return (
+                "a match expression can't be the body of a lambda, so define a function for it, as in 'def f(x) = match x:', and use that",
+                match_start,
+            )
         return (
             "a match expression has to be the whole value of an assignment (as in 'x = match ...:'), 'return', assignment"
             + " function, or match expression case, so to use its value here, assign it to a variable first",

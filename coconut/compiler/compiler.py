@@ -23055,6 +23055,13 @@ else:
             if misread_message is None:
                 return
             message = "found undefined name '{name}' ({message})".format(name=name, message=misread_message)
+        # (a call of one, as in 'fd(pairs)', or a pipe into one)
+        elif name in ("fd", "fs") and not self.may_get_defined_later(scope, expr_setnames_context) and (
+            original.startswith("(", loc + len(name)) or re.search(r"(?:>|\.\.)[ \t]*\Z", original[:loc])
+        ):
+            message = "found undefined name '{name}' ('{name}' is only for literals, as in '{name}{{...}}', so use '{func}')".format(
+                name=name, func="frozendict" if name == "fd" else "frozenset",
+            )
         # functions from other languages, as in 'typeof(x)' or 'xs |> length'
         if suggestion is None and misread is None and (name in other_language_functions or name in other_language_function_advice) and original.startswith(name, loc) and not self.may_get_defined_later(scope, expr_setnames_context) and (
             re.match(r"[ \t]*[$(]|[ \t]+(?!(?:in|is|if|and|or|not|else|for|then|as)\b)\w|[ \t]*`", original[loc + len(name):], re.U)
