@@ -1651,8 +1651,21 @@ def empty_tuple_type_test() -> bool:
     return True
 
 
+def known_fig_size() -> int:
+    """Pyright knows which variant is in a variable that was just assigned one, but shouldn't get the fields of others from it."""
+    fig: Fig = Circ(3)
+    match fig:
+        case Rect(w, h):
+            return w * h
+        case Circ(r):
+            return r
+        case Dot():
+            return 0
+
+
 def match_narrowing_test() -> bool:
     """What type checkers know about what a match matches, which doesn't change what the match does."""
+    assert known_fig_size() == 3
     assert MatchClassMethods.positive(1) == 1 and MatchClassMethods.limited(1, y=1) == 2 and isinstance(MatchClassMethods(0), MatchClassMethods)
     in_class = MatchCompsInClass()
     assert in_class.seconds(1, in_class.pairs) == [2, 2] and in_class.ending_with(3, in_class.pairs) == [1, 1]

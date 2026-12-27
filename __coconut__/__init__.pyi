@@ -3263,6 +3263,19 @@ def _coconut_match_data_fields(
     dubstar: bool = ...,
     data: bool = ...,
 ) -> _T_fields_tuple: ...
+# (what Pyright knows to be another data type before it's matched is a made-up subclass of both of them after isinstance, whose fields
+#  it takes from the other one, so it shouldn't get them from the item)
+@_t.overload
+def _coconut_match_data_fields(
+    item: _T,
+    cls: _t.Type[_T],
+    cls_name: _t.Text,
+    num_pos: int,
+    names: _t.Tuple[_t.Text, ...] = ...,
+    star: bool = ...,
+    dubstar: bool = ...,
+    data: bool = ...,
+) -> _T: ...
 @_t.overload
 def _coconut_match_data_fields(
     item: _T,
