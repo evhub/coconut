@@ -4273,6 +4273,12 @@ def test_caches_are_bounded(tmp_path, monkeypatch):
     assert sorted(index.cache) == paths[1:]
 
 
+def test_index_skips_virtual_environments(tmp_path):
+    from coconut.lsp.symbols import WorkspaceIndex
+    write_files(tmp_path, {"a.coco": "name1 = 1\n", "sub/b.coco": "name2 = 1\n", "py313/pyvenv.cfg": "", "py313/lib/c.coco": "name3 = 1\n"})
+    assert len(WorkspaceIndex().search([str(tmp_path)], "name")) == 2
+
+
 def test_memory_is_given_back(tmp_path):
     from coconut.lsp.server import CoconutLanguageServer
     from coconut.lsp.worker import WorkerClient

@@ -592,7 +592,26 @@ def ensure_dir(dirpath, logger=None, required=False):
             if logger is not None:
                 logger.log_exc()
             return False
+        ignore_cache_dir_of(dirpath)
     return True
+
+
+def ignore_cache_dir_of(dirpath):
+    """If the given directory is __coconut_cache__ or in one, have Git (and what follows its .gitignore files, such as Ruff) ignore it,
+    as MyPy and pytest do for their caches."""
+    while os.path.basename(dirpath) != coconut_cache_dir:
+        parent = os.path.dirname(dirpath)
+        if parent == dirpath:
+            return
+        dirpath = parent
+    gitignore_path = os.path.join(dirpath, ".gitignore")
+    if not os.path.lexists(gitignore_path):
+        try:
+            with open(gitignore_path, "w") as gitignore_file:
+                gitignore_file.write("*\n")
+        except (OSError, IOError):
+            # (it's only a convenience)
+            pass
 
 
 def get_file_size(path):

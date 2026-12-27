@@ -10784,6 +10784,12 @@ print("<success>")
         }) as temp_dir:
             for _ in range(2):  # (the second time, everything is already compiled)
                 call_python(["try_import.py"], cwd=temp_dir, assert_output=True)
+            # (Python 2 doesn't use __coconut_cache__ for this)
+            if PY34:
+                for cache_dir in "mixed_pkg/__coconut_cache__", "site-packages/uncompiled_pkg/__coconut_cache__":
+                    # Git should ignore it even if the project's own .gitignore doesn't
+                    with open(os.path.join(temp_dir, cache_dir, ".gitignore")) as gitignore_file:
+                        assert gitignore_file.read() == "*\n"
 
     if PY34:
         def test_import_hook_stale_files(self):

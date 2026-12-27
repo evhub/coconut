@@ -316,6 +316,10 @@ def scan_symbols(text):
 def iter_coconut_files(root, max_files=5000, exts=COCONUT_EXTENSIONS):
     count = 0
     for dirpath, dirnames, filenames in os.walk(root):
+        if dirpath != root and "pyvenv.cfg" in filenames:
+            # (a virtual environment, whatever it's called)
+            dirnames[:] = []
+            continue
         dirnames[:] = [d for d in dirnames if d not in SKIP_DIRS and not d.startswith(".")]
         for fn in filenames:
             if fn.endswith(exts):
