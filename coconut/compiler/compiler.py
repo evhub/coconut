@@ -360,6 +360,7 @@ from coconut.compiler.util import (
     should_indent,
     is_lambda_expr,
     split_display,
+    is_tuple_display,
     split_tail_expr,
     find_at_top_level,
     f_str_lambda_regex,
@@ -8880,24 +8881,64 @@ if TYPE_CHECKING:
                 pos_args = []
             if len(star_args) + len(kwd_args) + len(dubstar_args) > 255:
                 raise self.make_too_many_args_err("arguments", original, loc)
-        return (pos_args, self.universalize_star_args(star_args), kwd_args, self.universalize_dubstar_args(dubstar_args))
+        return (
+            pos_args,
+            self.universalize_star_args(star_args, later_args=kwd_args + dubstar_args),
+            kwd_args,
+            self.universalize_dubstar_args(dubstar_args),
+        )
 
-    def universalize_star_args(self, star_args):
+    def universalize_star_args(self, star_args, later_args=()):
         """Combine the given * arguments of a call into one if the target doesn't allow several."""
         if self.target_info < (3, 5) and len(star_args) > 1:
-            return ["*_coconut.itertools.chain(" + ", ".join(arg.lstrip("*") for arg in star_args) + ")"]
+            return ["*" + self.chain_code([arg.lstrip("*") for arg in star_args], later_args)]
         return star_args
 
     def universalize_dubstar_args(self, dubstar_args):
         """Combine the given ** arguments of a call, and any keyword arguments between them, into one if the target doesn't allow
         anything after a ** argument."""
         if self.target_info < (3, 5) and len(dubstar_args) > 1:
-            dicts = [
-                ", ".join(arg.lstrip("*") for arg in args) if are_dicts else "_coconut.dict(" + ", ".join(args) + ")"
-                for are_dicts, args in groupby(dubstar_args, key=lambda arg: arg.startswith("**"))
-            ]
-            return ["**_coconut_dict_merge(" + ", ".join(dicts) + ", for_func=True)"]
+            dicts = []
+            for are_dicts, args in groupby(dubstar_args, key=lambda arg: arg.startswith("**")):
+                if are_dicts:
+                    dicts += [(arg.lstrip("*"), None) for arg in args]
+                else:
+                    kwds = ", ".join(args)
+                    dicts.append(("_coconut.dict(" + kwds + ")", kwds))
+            return ["**" + self.dict_merge_code(dicts, for_func=True)]
         return dubstar_args
+
+    def runs_code(self, code):
+        """Whether evaluating the given compiled expression could do something other than compute a value, assuming that operators
+        and attributes that don't involve a call only do that (which includes the code in f-strings and passthroughs)."""
+        return bool(self.runs_code_regex.search(self.unhide_code(code)[0]))
+
+    def unpack_early(self, items, later, unpack_func):
+        """Get the code of the given items, which all get unpacked once every one of them has been evaluated, such that it's as if
+        each was unpacked before the ones after it, and any of the code in later, are evaluated, as Python does (e.g. in
+        '[*xs, xs.pop()]'), by calling unpack_func on those that something after them could change.
+
+        items are pairs of the (compiled) code of the item and, if it makes something new, so that nothing can change it, the
+        code in it that's from the source (otherwise None)."""
+        out = []
+        runs_code_after = any(self.runs_code(code) for code in later)
+        for code, code_in_new in reversed(items):
+            out.append(unpack_func + "(" + code + ")" if runs_code_after and code_in_new is None else code)
+            runs_code_after = runs_code_after or self.runs_code(code if code_in_new is None else code_in_new)
+        out.reverse()
+        return out
+
+    def chain_code(self, iterables, later=()):
+        """Get the code that chains the given (compiled) iterables, unpacking each before evaluating the ones after it (see
+        unpack_early)."""
+        items = [(code, code if is_tuple_display(code) else None) for code in iterables]
+        return "_coconut.itertools.chain(" + ", ".join(self.unpack_early(items, later, "_coconut.tuple")) + ")"
+
+    def dict_merge_code(self, dicts, for_func=False):
+        """Get the code that merges the given mappings (which are items for unpack_early), unpacking each before evaluating the
+        ones after it."""
+        merged = self.unpack_early(dicts, (), "_coconut_dict_merge")
+        return "_coconut_dict_merge(" + ", ".join(merged) + (", for_func=True" if for_func else "") + ")"
 
     def function_call_handle(self, original, loc, tokens):
         """Enforce properly ordered function parameters."""
@@ -9433,8 +9474,7 @@ if TYPE_CHECKING:
         return (
             all(self.is_independent_expr(original, later_expr) for later_expr in later_exprs) and ":=" not in expr
             or self.is_independent_expr(original, expr) and not any(":=" in later_expr for later_expr in later_exprs)
-            # (including the code in f-strings and passthroughs)
-            or not any(self.runs_code_regex.search(self.unhide_code(code)[0]) for code in [expr] + later_exprs)
+            or not any(self.runs_code(code) for code in [expr] + later_exprs)
         )
 
     def pipe_expr_handle(self, original, loc, tokens):
@@ -19456,9 +19496,17 @@ if not TYPE_CHECKING:
         # (which also doesn't support any spaces after a conversion, as in f'{x!r }')
         for i in range(1, len(string_parts)):
             string_parts[i] = self.f_str_conversion_spaces_regex.sub(r"\1", string_parts[i], count=1)
-        # (str.format doesn't support anything three deep, so what that's in has to be formatted first, by a call of its own)
+        # (str.format doesn't support anything three deep, so what that's in has to be formatted first, by a call of its own, as does
+        #  anything that evaluating what comes after it could change, as in f'{xs}{xs.pop()}', since str.format only formats what
+        #  it's given once all of it has been evaluated)
+        runs_code_after = runs_code_in_field = False
         for i in reversed(range(len(args))):
-            if depths[i] == 2 and depths[i + 1:i + 2] == [3]:
+            runs_code_in_field = self.runs_code(args[i]) or runs_code_in_field
+            format_early = depths[i] == 1 and runs_code_after
+            if depths[i] == 1:
+                runs_code_after = runs_code_after or runs_code_in_field
+                runs_code_in_field = False
+            if format_early or depths[i] == 2 and depths[i + 1:i + 2] == [3]:
                 end, field_parts, rest = split_f_str_field(string_parts, depths, i, raw)
                 args[i:end] = [self.format_call(
                     ["{"] + field_parts[:-1] + [field_parts[-1] + "}"],
@@ -19469,7 +19517,7 @@ if not TYPE_CHECKING:
                     origin,
                 )]
                 string_parts[i + 1:end + 1] = ["}" + rest]
-                depths[i:end] = [2]
+                depths[i:end] = [depths[i]]
         args = ["(" + arg + ")" for arg in args]
         # (Python 2's str.format doesn't support !a, and its !r shows strings differently from Coconut's repr)
         if not self.target.startswith("3"):
@@ -19642,7 +19690,7 @@ if not TYPE_CHECKING:
         if self.target_info >= (3, 5):
             return "(" + out + ("," if len(tokens) == 1 else "") + ")"
         to_chain = [item[1:] if is_star else "(" + item + ",)" for item, is_star in zip(items, starred)]
-        return "_coconut.tuple(_coconut.itertools.chain(" + ", ".join(to_chain) + "))"
+        return "_coconut.tuple(" + self.chain_code(to_chain) + ")"
 
     def testlist_star_expr_handle(self, original, loc, tokens, is_list=False):
         """Handle naked a, *b."""
@@ -19679,10 +19727,7 @@ if not TYPE_CHECKING:
             self.internal_assert(to_chain, original, loc, "invalid naked a, *b expression", tokens)
 
             # return immediately, since we handle is_list here
-            if is_list:
-                return "_coconut.list(_coconut.itertools.chain(" + ", ".join(to_chain) + "))"
-            else:
-                return "_coconut.tuple(_coconut.itertools.chain(" + ", ".join(to_chain) + "))"
+            return ("_coconut.list(" if is_list else "_coconut.tuple(") + self.chain_code(to_chain) + ")"
 
         if is_list:
             return "[" + out + "]"
@@ -19746,10 +19791,10 @@ if not TYPE_CHECKING:
             to_merge = []
             for g in groups:
                 if not isinstance(g, list):
-                    to_merge.append(g)
+                    to_merge.append((g, None))
                 elif g:
-                    to_merge.append(self.make_dict(g))
-            return "_coconut_dict_merge(" + ", ".join(to_merge) + ")"
+                    to_merge.append((self.make_dict(g), join_dict_group(g)))
+            return self.dict_merge_code(to_merge)
 
     def new_testlist_star_expr_handle(self, tokens):
         """Handles new starred expressions that only started being allowed

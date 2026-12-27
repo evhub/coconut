@@ -4772,6 +4772,8 @@ def _coconut_dict_merge(*dicts, **kwargs):
     newdict = {empty_dict}
     prevlen = 0
     for d in dicts:
+        if not _coconut.hasattr(d, "keys"):
+            raise _coconut.TypeError("'" + _coconut_type(d).__name__ + "' object is not a mapping")
         newdict.update(d)
         if for_func:
             if _coconut.len(newdict) != prevlen + _coconut.len(d):

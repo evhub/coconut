@@ -4916,6 +4916,17 @@ def split_display(code):
     return items
 
 
+comp_for_regex = lazy_regex(r"\bfor\b")
+
+
+def is_tuple_display(code):
+    """Whether the given (compiled) expression is just a tuple display in parentheses."""
+    if not code.startswith("(") or split_at_top_level(code, "", start=1, stop_at=close_chars)[1] != len(code) - 1:
+        return False
+    inside = code[1:-1]
+    return not inside.strip() or len(split_display(inside)) > 1 and not find_at_top_level(comp_for_regex, inside)
+
+
 # what a dict display or comprehension compiles to on targets without PEP 448, and an implicit lambda to (see implicit_lambdef_handle)
 display_func_regex = lazy_regex(r"(?:_coconut_mk_dict|_coconut\.iter|_coconut_implicit_lambda)(?=\()")
 
