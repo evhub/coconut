@@ -2759,7 +2759,7 @@ class JobQueue:
     def run(self, steps: int) -> List[str]:
         for step in range(steps):
             self.jobs = self.jobs |> filter$(job => job.left > step) |> map$(.left -= 1) |> sorted$(key=.left) |> filter$(.name) |> list
-            self.limits["low"] = self.limits["low"] |> map$(.+ step) |> filter$(.> 1) |> map$(.* 2) |> takewhile$(.< 50) |> list
+            self.limits["low"] = self.limits["low"] |> map$(n => n + step) |> filter$(n => n > 1) |> map$(n => n * 2) |> filter$(n => n < 50) |> sorted |> list
             for job in self.jobs |> filter$(job => job.left <= 1) |> sorted$(key=.name) |> reversed |> list:
                 self.names = self.names + [job.name]
             self.names, self.jobs = (
