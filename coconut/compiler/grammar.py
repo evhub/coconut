@@ -4769,6 +4769,8 @@ class Grammar(object):
         simple_name_regex = lazy_compile_regex(r"[^\W\d]\w*$", re.U)
         # (e.g. from a import b after from a import b just binds b to the same thing again)
         from_import_line_regex = lazy_compile_regex(r"[ \t" + openindent + closeindent + r"]*from[ \t]+([\w.]+)[ \t]+import\b(?![^\n]*\bas\b)", re.U)
+        # (matches everything before a name that's being imported from one of these modules, other than after 'as')
+        builtin_import_regex = lazy_compile_regex(r"\bfrom[ \t]+(functools|itertools)[ \t]+import\b(?:[ \t]*\((?:[^()]*,)?(?:[^\w(),#]|#[^\n]*\n)*|(?:[^\n()]*,)?[ \t]*)\Z", re.U)
         # (the start of the line of an 'addpattern def' up to the name of the function, as in 'addpattern def f' or 'addpattern def x `f`')
         addpattern_def_name_prefix_regex = lazy_compile_regex(
             r"[ \t" + openindent + closeindent + r"]*(?:(?:async|match|copyclosure|recursive|yield)[ \t]+)*addpattern[ \t]+(?:(?:async|match|copyclosure|recursive|yield)[ \t]+)*def[ \t]+(?:[^\n`]*`[ \t]*)?\Z",
