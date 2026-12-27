@@ -456,6 +456,7 @@ from coconut.compiler.util import (
     is_same_bracket_level,
     nested_brackets_pattern,
     get_comp_async_kind,
+    own_yield_or_await,
     async_or_await_regex,
     assignment_expr_target_regex,
     split_comp_targets,
@@ -10704,6 +10705,16 @@ if {target} is None:
     {target} = {item}
         """).format(target=target, item=item)
 
+    func_scope_dependent_regex = lazy_compile_regex(r"(?<![\w.])(?:(?:super|locals|vars|dir)\s*\(\s*\)|(?:eval|exec)\s*\()")
+
+    def depends_on_func_scope(self, code):
+        """Determine whether the given compiled expression calls anything that looks at the function that it's called from."""
+        return (
+            self.func_scope_dependent_regex.search(code) is not None
+            # (see base_name_handle)
+            or any(self.add_code_before_replacements.get(name) == "super" for name in self.add_code_before_names_in(code))
+        )
+
     def none_aware_code(self, loc, value, make_code, where, none_result="None"):
         """Compile a None-aware operation on value, which must be evaluated exactly once.
 
@@ -10711,7 +10722,7 @@ if {target} is None:
         refer to value, where first_ref is evaluated first (as what's compared to None)
         and ref is used for any later references, and none_result should be the result
         when value is None (if it's known without evaluating anything else). Lambdas are avoided where possible,
-        since they can't see class-level names or contain await or yield."""
+        since they can't see class-level names or contain await or yield, and super() and locals() are different in them."""
         if value == "None":
             return make_code(value, value) if none_result is None else none_result
         if plain_name_regex.match(value):
@@ -10733,12 +10744,34 @@ if TYPE_CHECKING:
             disallowed = "assignment expressions"
         else:
             await_yield_match = self.await_yield_regex.search(shown_body)
-            # (below --target 3.3, await compiles to a yield; see await_expr_handle)
-            disallowed = (
-                None if await_yield_match is None
-                else "'await'" if shown_body.startswith("yield _coconut.asyncio_From", await_yield_match.start())
-                else "'" + await_yield_match.group(0) + "'"
-            )
+            if await_yield_match is None:
+                disallowed = "'async for'" if own_yield_or_await(shown_body) else None
+            else:
+                # (below --target 3.3, await compiles to a yield; see await_expr_handle)
+                is_await = shown_body.startswith("yield _coconut.asyncio_From", await_yield_match.start())
+                disallowed = "'await'" if is_await else "'" + await_yield_match.group(0) + "'"
+            # where an assignment expression would work if the target had them, put the value in a list instead of using a lambda
+            #  that would change what the code means (but not otherwise, since type checkers can't see the types of what's in it)
+            scopes = self.parsing_context["expr_scope"]
+            if (
+                self.target_info < (3, 8)
+                and self.current_parsing_context("typedef") is None
+                and (
+                    self.assignment_exprs_bind_in_class_body()
+                    or scopes[-1:] in ([], ["function"]) and (disallowed is not None or self.depends_on_func_scope(shown_body))
+                )
+            ):
+                temp_var = none_aware_temp_var(self.get_temp_var("none_coalesce"))
+                self.add_code_before[temp_var] = handle_indentation("""
+if TYPE_CHECKING:
+    {temp_var} = {any_type_ellipsis}
+else:
+    {temp_var} = [None]
+                """).format(temp_var=temp_var, any_type_ellipsis=self.any_type_ellipsis())
+                return make_code(
+                    "({temp_var}.__setitem__(0, {value}) or {temp_var}[0])".format(temp_var=temp_var, value=value),
+                    temp_var + "[0]",
+                )
         if disallowed is not None:
             raise CoconutDeferredSyntaxError(
                 "{disallowed} can't be used {where} here, since that requires compiling it to an assignment expression, which needs"
