@@ -3274,10 +3274,12 @@ line 6''')
     for only_defaults in ("Const()", "[Const()]", "Expected()", "Expected(error=None)", "Expected(error=(None))"):
         only_defaults_code = "data Const(name='a')\nmatch " + only_defaults + " in x:{noqa}\n    pass"
         assert_raises(=> parse_with_state(only_defaults_code.format(noqa="")), CoconutStyleError, err_has="only matches")
+        if "Const" in only_defaults:
+            assert_raises(=> parse_with_state(only_defaults_code.format(noqa="")), CoconutStyleError, err_has="'class Const()' or 'Const(*_)' to only check the type, or 'data Const()' to match the defaults")
         assert parse_with_state(only_defaults_code.format(noqa="  # NOQA")), only_defaults
     for not_only_defaults in (
-        "class Const()", "Const(*_)", "Const(**_)", "Const(name='a')", "==Const()", "Unit()", "Vec()", "Opt()",
-        "Expected(None)", "Expected(_)", "Expected(error=err)", "Expected(error=None, **_)", "Expected(1, error=None)",
+        "class Const()", "Const(*_)", "Const(**_)", "Const(name='a')", "data Const()", "==Const()", "Unit()", "Vec()", "Opt()",
+        "data Expected()", "data Expected(error=None)", "Expected(None)", "Expected(_)", "Expected(error=err)", "Expected(error=None, **_)", "Expected(1, error=None)",
     ):
         assert parse_with_state("data Const(name='a')\ndata Unit()\ndata Vec(*xs)\ndata Opt(a=1, *xs)\nmatch " + not_only_defaults + " in x:\n    pass"), not_only_defaults
     # (the same goes for data patterns that leave out some of the required fields)

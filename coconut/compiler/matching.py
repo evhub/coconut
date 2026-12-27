@@ -3248,14 +3248,16 @@ if not TYPE_CHECKING and {assign_to} is _coconut_sentinel:
                 return
         self.get_top_matcher().data_patterns_to_check.append((cls_name, num_pos, tuple(name_matches)))
 
-    def warn_never_matching_data(self, cls_name, pos_matches, name_matches, star_match, dubstar_match):
+    def warn_never_matching_data(self, cls_name, pos_matches, name_matches, star_match, dubstar_match, explicit_data=False):
         """Warn about a data pattern that leaves out required fields of its data type, which never matches,
         since the fields that a data pattern leaves out have to have their defaults."""
         if star_match is not None or dubstar_match is not None:
             return
         required_fields = self.comp.get_data_type_required_fields(cls_name)
         if not required_fields:
-            self.warn_only_matches_defaults(cls_name, required_fields, pos_matches, name_matches)
+            # (data State() says outright that it matches the fields, so it's how to ask for the defaults without a warning)
+            if not explicit_data:
+                self.warn_only_matches_defaults(cls_name, required_fields, pos_matches, name_matches)
             return
         if not pos_matches and not name_matches:
             loc, endpoint = self.data_pattern_span(cls_name, name_matches)
@@ -3297,7 +3299,7 @@ if not TYPE_CHECKING and {assign_to} is _coconut_sentinel:
             message = (
                 "data pattern " + repr(cls_name + "()") + " only matches if all of the fields of " + repr(cls_name) + " have their defaults"
                 " (data patterns match the data type's fields; use " + repr("class " + cls_name + "()") + " or " + repr(cls_name + "(*_)")
-                + " to only check the type, or " + repr("==" + cls_name + "()") + " to check for the defaults)"
+                + " to only check the type, or " + repr("data " + cls_name + "()") + " to match the defaults)"
             )
         elif cls_name == "Expected" and not self.comp.is_shadowed_builtin(cls_name):
             if name_matches and (list(name_matches) != ["error"] or not could_only_match_none(name_matches["error"][0])):
@@ -3340,7 +3342,7 @@ if not TYPE_CHECKING and {assign_to} is _coconut_sentinel:
         that's ambiguous between a data type and a class; see match_class_named), where item is a name."""
         cls_name, matches = tokens
         pos_matches, name_matches, star_match, dubstar_match = self.split_data_or_class_matches(matches)
-        self.warn_never_matching_data(cls_name, pos_matches, name_matches, star_match, dubstar_match)
+        self.warn_never_matching_data(cls_name, pos_matches, name_matches, star_match, dubstar_match, explicit_data=True)
         self.note_data_pattern_to_check(cls_name, len(pos_matches), name_matches, star_match, dubstar_match)
 
         has_mypy_pattern = self.add_data_isinstance_check(item, cls_name)
