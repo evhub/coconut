@@ -229,7 +229,10 @@ from coconut.terminal import (
 from coconut.compiler.match_iterators import (
     share_iterators,
 )
-from coconut.compiler.nested_calls import split_nested_calls
+from coconut.compiler.nested_calls import (
+    get_assigned,
+    split_nested_calls,
+)
 from coconut.compiler.matching import (
     Matcher,
     case_prefilters,
@@ -8436,11 +8439,13 @@ if TYPE_CHECKING:
         """Show type checkers what they can check in a reasonable amount of time where there are nested calls (see
         coconut/compiler/nested_calls.py and show_none_aware)."""
         inputstring = self.show_none_aware_lambdas(inputstring)
+        # the line, where its code starts and ends, what the names assigned to in the outermost loop that it's in in the same
+        #  function get their values from, if it's in one, whether it can be split up, and whether it's in any block at all
         lines = []
-        # for each block that the current line is in, whether it's in a loop in the same function, and whether it's directly in
-        #  the body of a class (whose variables would become part of the class) or hidden from type checkers
+        # for each block that the current line is in, the names in the loop that it's in, and whether it's directly in the body of
+        #  a class (whose variables would become part of the class) or hidden from type checkers
         blocks = []
-        next_block = no_block = (False, False)
+        next_block = no_block = (None, False)
         for line in literal_lines(inputstring, True):
             code_start = self.leading_indent_regex.match(line).end()
             after_code = self.after_code_regex.search(line, code_start)
@@ -8451,46 +8456,57 @@ if TYPE_CHECKING:
                     blocks.append(next_block)
                 elif c == closeindent and blocks:
                     blocks.pop()
-            in_loop, is_excluded = blocks[-1] if blocks else no_block
-            shown_lines = None
+            uses_in_loop, is_excluded = blocks[-1] if blocks else no_block
             # (blank lines and comments can come between a header and its block)
             if code and not code.startswith("#"):
                 kind_match = self.block_kind_regex.match(code)
                 kind = None if kind_match is None else kind_match.lastgroup
+                if kind == "loop" and uses_in_loop is None:
+                    uses_in_loop = {}
                 next_block = (
-                    kind == "loop" or in_loop and kind not in ("def", "class"),
+                    None if kind in ("def", "class") else uses_in_loop,
                     kind in ("class", "hidden") or is_excluded and kind != "def",
                 )
-                # (an expression on its own at the top level could be what's evaluated or displayed, so it has to stay one)
-                if not is_excluded and self.outer_ln is None:
-                    comments_match = self.comments_at_end_regex.search(code)
-                    comments = "" if comments_match is None else comments_match.group()
-                    shown_lines = split_nested_calls(
-                        code[:len(code) - len(comments)],
-                        in_loop,
-                        bool(blocks),
-                        self.use_mypy_types,
-                        partial(self.get_temp_var, "stage"),
-                        self.wrap_comment(" pyright: ignore"),
-                    )
-                    if shown_lines is not None:
-                        # (including the type comment of an annotated assignment on targets without annotations)
-                        shown_lines[-1] += comments
-            if shown_lines is None:
-                lines.append(self.show_none_aware(line))
+                if uses_in_loop is not None:
+                    names, used_names = get_assigned(code)
+                    for name in names:
+                        uses_in_loop.setdefault(name, []).extend(used_names)
             else:
-                line_end = "".join(marker.group() for marker in self.ln_number_regex.finditer(line, code_end)) + "\n"
-                lines += [line[:code_start], "if TYPE_CHECKING:", line_end, openindent]
-                for shown_line in shown_lines:
-                    lines += [self.show_none_aware(shown_line), line_end]
-                lines += [closeindent, "else:", line_end, openindent, code, line_end, closeindent]
-                lines += self.indent_marker_regex.findall(line, code_end)
+                is_excluded = True
+            lines.append((line, code_start, code_end, uses_in_loop, is_excluded, bool(blocks)))
             for c in line[code_end:]:
                 if c == openindent:
                     blocks.append(next_block)
                 elif c == closeindent and blocks:
                     blocks.pop()
-        return "".join(lines)
+
+        out = []
+        for line, code_start, code_end, uses_in_loop, is_excluded, in_block in lines:
+            code = line[code_start:code_end]
+            shown_lines = None
+            # (in an f-string, there's nowhere to put any other statements)
+            if not is_excluded and self.outer_ln is None:
+                comments_match = self.comments_at_end_regex.search(code)
+                comments = "" if comments_match is None else comments_match.group()
+                shown_lines = split_nested_calls(
+                    code[:len(code) - len(comments)],
+                    uses_in_loop,
+                    in_block,
+                    self.use_mypy_types,
+                    partial(self.get_temp_var, "stage"),
+                    self.wrap_comment(" pyright: ignore"),
+                    comments,
+                )
+            if shown_lines is None:
+                out.append(self.show_none_aware(line))
+            else:
+                line_end = "".join(marker.group() for marker in self.ln_number_regex.finditer(line, code_end)) + "\n"
+                out += [line[:code_start], "if TYPE_CHECKING:", line_end, openindent]
+                for shown_line in shown_lines:
+                    out.append(shown_line if shown_line in (openindent, closeindent) else self.show_none_aware(shown_line) + line_end)
+                out += [closeindent, "else:", line_end, openindent, code, line_end, closeindent]
+                out += self.indent_marker_regex.findall(line, code_end)
+        return "".join(out)
 
     def renumber_temp_vars_proc(self, inputstring, **kwargs):
         """Number the temporary variables (see get_temp_var) in the order that they first appear in the compiled code, and give

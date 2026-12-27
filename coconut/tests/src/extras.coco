@@ -5880,6 +5880,34 @@ found undefined name 'न\u094dx' (use explicit '\\न\u094dx' syntax to bypass)
     assert parse("def F(xs):\n    while a:\n        " + loop_pipe.replace("xs =", "xs: T ="), "block") == (
         "def F(xs):\n    while a:\n" + indented(split_pipe, 8).replace("xs =", "xs: T =")
     )
+    #  (including where that's through something else that gets assigned to in the loop)
+    assert parse("for a in b:\n    " + loop_pipe.replace("xs =", "ys =") + "\n    zs = ys\n    xs, y = zs, y", "block") == (
+        "for a in b:\n" + indented(split_pipe, 4).replace("xs = ", "ys = ") + "    zs = ys\n    xs, y = zs, y\n"
+    )
+    for split_stmt, last_shown in (
+        ("xs = X + [1]", "xs = (X) + [1,]"),
+        ("xs += X", "xs += X"),
+        ("xs = f(1, X)", "xs = f(1, X)"),
+        ("y, xs = 1, X", "y, xs = 1, X"),
+        ("xs = [*X]", "xs = [*(X),]"),
+    ):
+        looped = parse("def F(xs):\n    while a:\n        " + split_stmt.replace("X", loop_pipe.replace("xs = ", "(") + ")"), "block").splitlines()
+        assert "            " + last_shown.replace("X", "(list)(_coconut_stage_3)") in looped, (last_shown, looped)
+    # (and in conditional expressions, but without getting rid of what the condition says about what's in them)
+    assert parse("while a:\n    xs = xs if xs is None else xs |> map$(f) |> filter$(g) |> map$(h) |> list", "block") == "while a:\n" + indented((
+        "if TYPE_CHECKING:",
+        "    if xs is None:",
+        "        xs = xs",
+        "    else:",
+        *indented(split_pipe[1:6], 4).splitlines(),
+        "else:",
+        "    xs = xs if xs is None else (list)((map)(h, (filter)(g, (map)(f, xs))))",
+        "",
+    ), 4)
+    # (and nothing in a lambda can be taken out of it)
+    assert "_coconut_stage_0 = (starmap)(lambda x, y: (list)((map)(f, y)), (map)(g, xs))" in parse(
+        "while a:\n    xs = xs |> map$(g) |> starmap$((x, y) => y |> map$(f) |> list) |> list", "block"
+    )
     setup(line_numbers=False, target="3.5")
     assert "        xs = (list)(_coconut_stage_3)  # type: T" in parse("while a:\n    " + loop_pipe.replace("xs =", "xs: T ="), "block").splitlines()
     setup(line_numbers=False, target="3.8")
@@ -5887,6 +5915,8 @@ found undefined name 'न\u094dx' (use explicit '\\न\u094dx' syntax to bypass)
         loop_pipe,
         "if a:\n    " + loop_pipe,
         "while a:\n    " + loop_pipe.replace("xs =", "ys ="),
+        "while a:\n    " + loop_pipe.replace("xs =", "ys =") + "\n    zs = ys",
+        "while a:\n    y = xs |> map$(f) |> filter$(g) |> map$(h) |> list if xs else z",
         "while a:\n    " + loop_pipe.replace("xs =", "ys: xs ="),
         "while a:\n    " + loop_pipe.replace(" |> map$(h)", ""),
         "while a:\n    " + loop_pipe.replace("map$(f)", "map$(await f)"),
