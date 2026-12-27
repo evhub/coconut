@@ -39,6 +39,7 @@ from coconut.exceptions import (
 from coconut.constants import (
     named_field_prefix,
     wildcard,
+    reserved_prefix,
     openindent,
     closeindent,
     function_match_error_var,
@@ -263,11 +264,14 @@ def const_code(const):
     return const if isinstance(const, str) else tuple_str_of([const_code(item[0]) for item in const])
 
 
+# what an assert that only narrows a type for type checkers starts with (see Compiler.narrowing_assert_proc)
+narrowing_assert_start = reserved_prefix + "_narrowing assert "
+
+
 def narrowing_lines(cond):
-    """Get lines of code that show type checkers that cond is true (or none if it's None). The try is for Pyright, which
-    otherwise thinks that any except clause that they're in could run with cond being false, where even an Any would then be
-    narrowed accordingly."""
-    return [] if cond is None else ["try: assert " + cond, "finally: pass"]
+    """Get lines of code that show type checkers that cond is true (or none if it's None). See Compiler.narrowing_assert_proc
+    for what these lines become."""
+    return [] if cond is None else [narrowing_assert_start + cond]
 
 
 def type_checking_block(lines, kwd="if"):

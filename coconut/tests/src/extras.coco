@@ -6616,10 +6616,10 @@ class Pair[A, B](_coconut_data_fields_Pair[A, B]):
     assert parse("y = match x:\n    case _ = 2\n", "lenient")
     # a final case that just binds a name (or names) is compiled as an else that binds them first
     named_stmt = parse("def f(x):\n    match x:\n        case 0:\n            return 'zero'\n        case other:\n            return other\n", "lenient")
-    assert named_stmt.endswith("\n    if _coconut_case_match_check_0 is False:\n        if TYPE_CHECKING:\n            other = _coconut_case_match_to_0 = _coconut_case_match_to_0_orig\n            try: assert _coconut_case_match_to_0 not in (0,)\n            finally: pass\n        other = _coconut_case_match_to_0\n        return other"), named_stmt
+    assert named_stmt.endswith("\n    if _coconut_case_match_check_0 is False:\n        if TYPE_CHECKING:\n            other = _coconut_case_match_to_0 = _coconut_case_match_to_0_orig\n            assert _coconut_case_match_to_0 not in (0,)\n        other = _coconut_case_match_to_0\n        return other"), named_stmt
     assert "_coconut_match_set_name" not in named_stmt and "match_already_handled" not in named_stmt, named_stmt
     named_assign_expr = parse("y = match x:\n    case 0 = 1\n    case (other) =\n        z = other + 1\n        z * 2\n", "lenient")
-    assert named_assign_expr.endswith("\n    y = 1\nelse:\n    if TYPE_CHECKING:\n        other = _coconut_case_match_to_0 = _coconut_case_match_to_0_orig\n        try: assert _coconut_case_match_to_0 not in (0,)\n        finally: pass\n    other = _coconut_case_match_to_0\n    z = other + 1\n    y = z * 2"), named_assign_expr
+    assert named_assign_expr.endswith("\n    y = 1\nelse:\n    if TYPE_CHECKING:\n        other = _coconut_case_match_to_0 = _coconut_case_match_to_0_orig\n        assert _coconut_case_match_to_0 not in (0,)\n    other = _coconut_case_match_to_0\n    z = other + 1\n    y = z * 2"), named_assign_expr
     assert "_coconut_match_set_name" not in named_assign_expr and "_coconut_MatchError" not in named_assign_expr, named_assign_expr
     named_return_expr = parse("def f(x) = match x:\n    case [a] = a\n    case _ as rest = rest\n", "lenient")
     assert named_return_expr.endswith("\n    if _coconut_case_match_check_0 is True:\n        return a\n    if TYPE_CHECKING:\n        _coconut_case_match_to_0 = _coconut_case_match_to_0_orig\n    rest = _coconut_case_match_to_0\n    return rest"), named_return_expr
@@ -6635,11 +6635,15 @@ class Pair[A, B](_coconut_data_fields_Pair[A, B]):
     # (the name gets the case's line number, as the check of any other case's pattern does)
     setup(line_numbers=True, target="3.8")
     named_lines = parse("match x:\n    case 0:\n        y = 1\n    case other:\n        y = other\n", "lenient")
-    assert "\nelse:  #4 (line in Coconut source)\n    if TYPE_CHECKING:  #4 (line in Coconut source)\n        other = _coconut_case_match_to_0 = _coconut_case_match_to_0_orig  #4 (line in Coconut source)\n        try: assert _coconut_case_match_to_0 not in (0,)  #4 (line in Coconut source)\n        finally: pass  #4 (line in Coconut source)\n    other = _coconut_case_match_to_0  #4 (line in Coconut source)\n    y = other  #5 (line in Coconut source)" in named_lines, named_lines
+    assert "\nelse:  #4 (line in Coconut source)\n    if TYPE_CHECKING:  #4 (line in Coconut source)\n        other = _coconut_case_match_to_0 = _coconut_case_match_to_0_orig  #4 (line in Coconut source)\n        assert _coconut_case_match_to_0 not in (0,)  #4 (line in Coconut source)\n    other = _coconut_case_match_to_0  #4 (line in Coconut source)\n    y = other  #5 (line in Coconut source)" in named_lines, named_lines
     setup(line_numbers=False, target="3.8")
     # type checkers get told what's known about what a match matches, but only where that makes a difference (see
     #  test_match_narrowing in main_test.py for the type checking itself)
-    def narrowing(code) = [line.split("try: assert ", 1)[1] for line in parse(code, "lenient").splitlines() if "try: assert " in line]
+    #  (guards, which aren't what this is for, get asserted as well)
+    def narrowing(code) = [
+        line.split("assert ", 1)[1] for line in parse(code, "lenient").splitlines()
+        if re.match(r" +assert ", line) and not line.endswith("assert x.b")
+    ]
     x_is, x_is_not = "_coconut.isinstance(x, {})".format, "not _coconut.isinstance(x, {})".format
     assert narrowing(two_cases) == []
     assert narrowing(two_cases.replace("pass", "x.y", 1)) == [x_is("Circle")]
@@ -6676,7 +6680,7 @@ class Pair[A, B](_coconut_data_fields_Pair[A, B]):
     # (guards that use it are shown to type checkers once they know what it is, unless they bind names that later cases can use)
     guard_code = parse("match x:\n    case A() if x.b: x\n    case _: x\n", "lenient")
     assert "if _coconut_case_match_check_0 and not (_coconut.bool() if TYPE_CHECKING else (x.b)):\n" in guard_code, guard_code
-    assert "try: assert _coconut.isinstance(x, A)\n        finally: pass\n        assert x.b\n" in guard_code, guard_code
+    assert "assert _coconut.isinstance(x, A)\n        assert x.b\n" in guard_code, guard_code
     assert " and not ((y := x.b)):\n" in parse("match x:\n    case A() if (y := x.b): x\n    case _: y\n", "lenient")
     # (the cases after one that uses it go in an else, but only up to a limit, since Python only allows 100 levels of indentation)
     setup(line_numbers=False, target="sys")
@@ -6709,9 +6713,38 @@ match a.b:
     # (the last statement of the last case is still a tail call, and every line gets the line number of what it's from)
     setup(line_numbers=True, target="3.8")
     else_lines = parse("def f(x):\n    match x:\n        case A():\n            x.b\n        case B():\n            return g(\n                x)\n\n        case _:\n            return g(x)\n", "lenient")
-    assert re.search(r"\n    else:  #5 .*\n        if TYPE_CHECKING:  #5 .*\n(?:            .*  #5 .*\n)*            try: assert not _coconut.isinstance\(x, _coconut.unhandled_data_type\(A, 0\)\[0\] or A\)  #5 ", else_lines), else_lines
+    assert re.search(r"\n    else:  #5 .*\n        if TYPE_CHECKING:  #5 .*\n(?:            .*  #5 .*\n)*            assert not _coconut.isinstance\(x, _coconut.unhandled_data_type\(A, 0\)\[0\] or A\)  #5 ", else_lines), else_lines
     assert re.search(r"\n        if _coconut_case_match_check_0 is False:  #9 .*\n(?:            .*  #9 .*\n)*            return _coconut_tail_call_of\(g\)\(x\)  #10 ", else_lines), else_lines
     setup(line_numbers=False, target="3.8")
+    # (cases that assign to anything also have what comes after them in an else, since it can take Pyright exponentially long in
+    #  a loop otherwise, though not whatever comes after the match)
+    assigning_cases = "for x in xs:\n    match x:\n        case 0: a = b\n        case 1: b = a\n        case 2: a = b{end}\nprint(a)\n".format
+    assert len(re.findall(r"else:\n +if TYPE_CHECKING:\n", parse(assigning_cases(end=""), "lenient"))) == 3
+    assert parse(assigning_cases(end="\n        case _: b = a"), "lenient").count("else:\n") == 3
+    assert "is False" not in parse(assigning_cases(end=""), "lenient")
+    assert "else:\n" not in parse("for x in xs:\n    match x:\n        case 0: f()\n        case 1: f(1)\n        case _: g()\n", "lenient")
+    # (what narrows a type only gets a try of its own in the body of a try, and not in a loop that has too many of those)
+    match_in = (header, indent, num_cases) => parse(
+        header + "\n" + indent + "match x:\n"
+        + "".join("{indent}    case A{n}(): f(x)\n".format(indent=indent, n=n) for n in range(num_cases))
+        + "except E:\n    pass\n" * ("try" in header),
+        "lenient",
+    )
+    for header, num_cases, num_tries in (
+        ("try:  # a", 2, 3),
+        ("try:\n    # a\n\n    if x:", 2, 3),
+        ("try:\n    with x:", 20, 39),
+        ("try:\n    for x in xs:", 2, 3),
+        ("try:\n    while x:\n        if x:", 20, 0),
+        ("try:\n    def f(x):", 2, 0),
+        ("try:\n    class A:", 2, 0),
+        ("for x in xs:", 2, 0),
+        ("with x:", 2, 0),
+    ):
+        tries_code = match_in(header, "    " * (1 + len(re.findall(r"\n +\w", header))), num_cases)
+        assert tries_code.count("try: assert _coconut") + tries_code.count("try: assert not _coconut") == tries_code.count("finally: pass") == num_tries, tries_code
+        assert tries_code.count("assert _coconut.isinstance(") == num_cases, tries_code
+        assert "_narrowing" not in tries_code, tries_code
     # (case def only has to handle everything its signatures accept under --pure)
     assert "_coconut.match_must_handle_union(" in parse("case def f:\n    type(x: int) -> int\n    case(0) = 1\n", "lenient")
     assert "match_must" not in parse("case def f:\n    case(0) = 1\n", "lenient")

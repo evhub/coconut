@@ -181,6 +181,7 @@ from coconut.constants import (
     max_name_lookbehind,
     max_call_arg_lookbehind,
     max_match_nesting,
+    max_narrowing_tries_in_loop,
     op_func_protocols,
 )
 from coconut.compiler_settings import CompilerSettings
@@ -241,6 +242,7 @@ from coconut.compiler.matching import (
     matches_as_sequence,
     text_check,
     empty_collection_regex,
+    narrowing_assert_start,
     narrowing_lines,
     type_checking_block,
 )
@@ -1077,6 +1079,7 @@ class Compiler(Grammar, CompilerSettings):
     #  exc_group_proc after all of the code but what's in strings is there
     postprocs = reformatprocs[:2] + [
         lambda self: self.class_temp_vars_proc,
+        lambda self: self.narrowing_assert_proc,
     ] + reformatprocs[2:-2] + [
         lambda self: self.exc_group_proc,
     ] + reformatprocs[-2:] + [
@@ -8243,6 +8246,68 @@ if TYPE_CHECKING:
                 out.append(part)
 
         self.class_temp_vars -= other_names
+        return "".join(out)
+
+    block_kind_regex = lazy_compile_regex(r"(?P<try>try:)|(?P<loop>(?:async\s+)?for\b|while\b)|(?P<scope>(?:async\s+)?def\b|class\b)")
+    # what comes after the code on a line: a line number, the start or end of a block, or the end of the line
+    after_code_regex = lazy_compile_regex("[" + lnwrapper + openindent + closeindent + "\n]")
+
+    def narrowing_assert_proc(self, inputstring, **kwargs):
+        """Turn the lines made by narrowing_lines into asserts.
+
+        In the body of a try, they have to be in a try of their own, since Pyright otherwise thinks that the except clauses
+        could run with what's asserted being false, where even an Any would then be narrowed accordingly. Anywhere else, they
+        can't be, and nor can they in a loop with too many of them, since the time it takes Pyright to work out types in a
+        loop is exponential in how many of those there are."""
+        if narrowing_assert_start not in inputstring:
+            return inputstring
+
+        # the lines, where each one with an assert is (what's before the condition, the condition, what's after it, whether
+        #  it's in the body of a try, the list of the number of asserts in the outermost loop that it's in or None)
+        lines = []
+        # for each block that the current line is in, whether it's in the body of a try and the outermost loop that it's in, in
+        #  the same function
+        blocks = []
+        next_block = no_block = (False, None)
+        for raw_line in literal_lines(inputstring, True):
+            before, start, after = raw_line.partition(narrowing_assert_start)
+            for part in self.indent_marker_regex.split(before):
+                in_try, loop = blocks[-1] if blocks else no_block
+                if part == openindent:
+                    blocks.append(next_block)
+                elif part == closeindent:
+                    if blocks:
+                        blocks.pop()
+                # (blank lines and comments can come between a header and its block)
+                elif part.strip() and not part.lstrip().startswith(("#", lnwrapper)):
+                    kind_match = self.block_kind_regex.match(part.lstrip())
+                    kind = None if kind_match is None else kind_match.lastgroup
+                    if kind == "scope":
+                        next_block = no_block
+                    else:
+                        next_block = (in_try or kind == "try", [0] if kind == "loop" and loop is None else loop)
+            if not start:
+                lines.append(raw_line)
+                continue
+            in_try, loop = blocks[-1] if blocks else no_block
+            if loop is not None:
+                loop[0] += 1
+            cond = self.after_code_regex.split(after, maxsplit=1)[0]
+            after = after[len(cond):]
+            lines.append((before, cond, after, in_try, loop))
+            # (nothing but the ends of blocks can come after an assert)
+            blocks = blocks[:max(0, len(blocks) - after.count(closeindent))]
+
+        out = []
+        for line in lines:
+            if isinstance(line, tuple):
+                before, cond, after, in_try, loop = line
+                if in_try and (loop is None or loop[0] <= max_narrowing_tries_in_loop):
+                    ln_markers = "".join(marker.group() for marker in self.ln_number_regex.finditer(after))
+                    line = before + "try: assert " + cond + ln_markers + "\nfinally: pass" + after
+                else:
+                    line = before + "assert " + cond + after
+            out.append(line)
         return "".join(out)
 
     def renumber_temp_vars_proc(self, inputstring, **kwargs):
@@ -18402,7 +18467,9 @@ if not TYPE_CHECKING:
         before, since that would keep type checkers from narrowing it in lambdas, and could make it a local variable.
 
         They also have to if every way to get to the code after the match assigns the same name, since type checkers would
-        otherwise think that it might not have been assigned."""
+        otherwise think that it might not have been assigned. And they do, where possible, if the cases assign to anything that
+        the code after the match can see, since it can take Pyright exponentially long in a loop to work out the types of names
+        that depend on each other if it thinks that every case could come after every other."""
         narrowing = MatchNarrowing(len(cases))
         # (what has a where block is hidden)
         cases = [(matches, cond, None if code is None else self.unhide_code("".join(code))[0]) for matches, cond, code in cases]
@@ -18436,6 +18503,11 @@ if not TYPE_CHECKING:
                 if not all_exclusive:
                     narrowing.exclusive = [False] * len(cases)
 
+        # whether to put what comes after each case that something comes after in an else, given that the cases assign to names
+        else_after = match_var is not None and any(
+            assigned_names(code) for (_, _, code), case_ends in zip(cases, ends) if code is not None and not case_ends
+        )
+        last_i = len(cases) - (unmatched is None and not has_check)
         depth = 0
         # what the earlier cases handle, how much of that type checkers have been told that item isn't, whether we know that
         #  item is still what they matched, and whether the code after an earlier case can also get to the next one, as far as
@@ -18460,12 +18532,12 @@ if not TYPE_CHECKING:
             narrowing.before[i] = before
 
             can_narrow = needs[i]
-            if needs[i] and not ends[i] and not all_exclusive:
+            if (needs[i] or else_after and i < last_i) and not ends[i] and not all_exclusive:
                 new_depth = depth_after(i, depth)
                 narrowing.exclusive[i] = new_depth + max_depth <= max_match_nesting
                 if narrowing.exclusive[i]:
                     depth = new_depth
-                else:
+                elif needs[i]:
                     can_narrow = knows_item = False
             if can_narrow:
                 narrowing.matched[i] = implied[i]

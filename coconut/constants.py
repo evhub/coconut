@@ -252,6 +252,10 @@ parent_check_interval = 1  # seconds
 #  allows in total, which includes everything that the match is in and the code that checks its patterns)
 max_match_nesting = 20
 
+# how many asserts that narrow types for type checkers in a loop in the body of a try can each be in a try of their own, which
+#  Pyright takes exponentially long to check (see Compiler.narrowing_assert_proc)
+max_narrowing_tries_in_loop = 12
+
 # how long the repr of a value shown in the error message of a failed assert can be
 max_assert_msg_repr_len = 1000
 
