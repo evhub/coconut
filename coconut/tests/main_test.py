@@ -6338,6 +6338,11 @@ for i in range(20):
             call_python(["-c", check_path + check_names + "; print('<success>')"], assert_output=True, cwd=package_dir)
             call_python(["-m", "names"], assert_output=True, cwd=package_dir)
 
+            # if the header that compiled code needs is missing, the error says how to make it
+            os.remove(os.path.join(package_dir, "names", "__coconut__.py"))
+            stdout, stderr, retcode = call_output([sys.executable, "-c", "import names"], cwd=package_dir, color=False)
+            assert retcode and "to make the __coconut__.py that it needs" in "".join(stdout + stderr), (stdout, stderr)
+
             # an __init__.py that isn't compiled from anything, as in a package that's only partly in Coconut, isn't missing
             write_files("mixed", {"a.coco": "x = 1"})
             with open(os.path.join(package_dir, "mixed", "__init__.py"), "w"):
