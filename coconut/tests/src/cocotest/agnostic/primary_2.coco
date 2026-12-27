@@ -2408,7 +2408,7 @@ def primary_test_2() -> bool:
     assert got_y == 10
     TestDefaultMatching() = TestDefaultMatching()  # NOQA
     assert TestDefaultMatching() matches data TestDefaultMatching()
-    assert TestDefaultMatching(1) not matches data TestDefaultMatching()
+    assert TestDefaultMatching("1") not matches data TestDefaultMatching()
     data HasStar(x, y, *zs)
     HasStar(x, *ys) = HasStar(1, 2, 3, 4)
     assert x == 1
