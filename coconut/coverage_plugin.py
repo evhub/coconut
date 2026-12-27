@@ -296,6 +296,17 @@ def walk_function_body(func_node):
 tre_check_var_prefix = "_coconut_tre_check_"
 
 
+def is_tre_check(test):
+    """Get whether the given test of an if statement is the test that tail recursion elimination does of whether to continue its
+    loop, 'not TYPE_CHECKING and <tre_check_var>'."""
+    return (
+        isinstance(test, ast.BoolOp)
+        and isinstance(test.op, ast.And)
+        and isinstance(test.values[-1], ast.Name)
+        and test.values[-1].id.startswith(tre_check_var_prefix)
+    )
+
+
 def get_source_arcs(compiled_code, line_map, parser, source_lines):
     """Map the arcs between lines of the given compiled Coconut code that can run (as found by the given PythonParser of it)
     to arcs between the lines of its Coconut source that they came from (given by line_map). Arcs to negative line numbers
@@ -402,11 +413,7 @@ def get_source_arcs(compiled_code, line_map, parser, source_lines):
                     if isinstance(body_node, ast.stmt) and body_ln is not None and line_map.get(body_ln) == def_source_ln:
                         skipped_lines.add(first_line(get_statement_line(body_node)))
                     # (tail recursion elimination turns a tail call into a continue, which counts as returning from the function)
-                    if (
-                        isinstance(body_node, ast.If)
-                        and isinstance(body_node.test, ast.Name)
-                        and body_node.test.id.startswith(tre_check_var_prefix)
-                    ):
+                    if isinstance(body_node, ast.If) and is_tre_check(body_node.test):
                         for if_body_node in body_node.body:
                             if isinstance(if_body_node, ast.Continue):
                                 tre_continues[first_line(if_body_node.lineno)] = exit_line
