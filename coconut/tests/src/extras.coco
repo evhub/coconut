@@ -10501,6 +10501,12 @@ class F:
     x = 1
     y = 2
 """)
+    # what was parsed before something doesn't change what it compiles to
+    setup(line_numbers=False)
+    for before in ("match def f{num}(x) = x\n", "match B(x) in y: pass\n"):
+        parse("".join(before.format(num=num) for num in range(40)))
+        out = parse("z = 1\nmatch data A(x, y=(def () => z)() if (def () => x == z)())")
+        assert "_coconut_lambda_1 = _coconut.typing.cast(" in out, out
     # handling the same code more than once doesn't lose the warnings about it, or show them again
     setup(line_numbers=False, pure=True, target="sys")
     for _ in range(2):

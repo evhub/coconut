@@ -1544,17 +1544,19 @@ class Compiler(Grammar, CompilerSettings):
             cls.method("class_manage"),
             include_in_packrat_context=False,
         )
+        # (these are tried on the same code, but only a match data's defaults are in the class body, so without the packrat context,
+        #  what the lambdas in them compile to would depend on which is tried first, which adaptive parsing changes)
         cls.datadef <<= handle_and_manage(
             cls.datadef_ref,
             cls.method("datadef_handle"),
             cls.method("class_manage"),
-            include_in_packrat_context=False,
+            include_in_packrat_context=True,
         )
         cls.match_datadef <<= handle_and_manage(
             cls.match_datadef_ref,
             cls.method("match_datadef_handle"),
             cls.method("class_manage"),
-            include_in_packrat_context=False,
+            include_in_packrat_context=True,
         )
         cls.case_datadef <<= handle_and_manage(
             cls.case_datadef_ref,
