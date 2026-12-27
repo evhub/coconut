@@ -2731,11 +2731,18 @@ def check_time_typing_test() -> bool:
     doubled = (groups.get("a") ?? []) |> map$(x => x * 2) |> filter$(x => max(x, 1) > 2) |> sorted |> tuple |> list
     added = (groups.get("b") ?? nested["items"] ?? [5]) |> map$(.+1) |> enumerate |> map$(pair => pair[0] + sum([pair[1]])) |> list
     shouted = (groups.get("c")?.copy() ?? []) |> map$(str) |> map$(.upper()) |> sorted |> ",".join
+    total = sum(x + 1 for x in groups.get("c") ?? [])
+    widest = max(len(str(x)) for x in groups.get("a")?.copy() ?? [10])
+    either = [x + 1 for x in nested.get("items") ?? []]
     if TYPE_CHECKING:
+        assert_type(total, int)
+        assert_type(widest, int)
+        assert_type(either, List[int])
         assert_type(doubled, List[int])
         assert_type(added, List[int])
         assert_type(shouted, str)
     assert (doubled, added, shouted) == ([4, 6], [6], "")
+    assert (total, widest, either) == (0, 1, [])
     assert step_nums([1, 2, 3, 4], 1) == [6, 8, 7, 5, 3, 1]
     words = (
         ["ab", "c", "def", "ghij"]

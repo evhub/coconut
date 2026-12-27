@@ -367,6 +367,7 @@ from coconut.compiler.util import (
     split_f_str_field,
     get_old_f_str_quotes,
     split_none_aware_lambda,
+    none_aware_lambda_start,
     stored_lambda_regex,
     is_bool_expr,
     block_code,
@@ -8384,12 +8385,57 @@ if TYPE_CHECKING:
             return "".join(out)
         return convert(0, len(inputstring))
 
+    empty_none_result_regex = lazy_compile_regex(r"\((?:\[\]|\{\}) if ")
+
+    def show_none_aware_lambdas(self, inputstring, for_type_checkers=False):
+        """Convert the given compiled code to show type checkers a generator expression, or if for_type_checkers,
+        only that, where a None-aware operator that compiles to a lambda that gets called right there (see none_aware_code) is
+        in the arguments of a call, as in sum(x for x in y() ?? []), or gives an empty list or dict.
+
+        Pyright checks calls of overloaded functions like sum again for each overload, but it only works out the types in such
+        a lambda the first time, and in what a lambda returns, it doesn't work out what an empty list or dict has in it."""
+        out = []
+        start = 0
+        while True:
+            lambda_start = inputstring.find(none_aware_lambda_start, start)
+            if lambda_start == -1:
+                break
+            body_start = lambda_start + len(none_aware_lambda_start)
+            _, body_end = split_at_top_level(inputstring, "", start=body_start, stop_at=close_chars)
+            _, value_end = split_at_top_level(inputstring, "", start=body_end + 2, stop_at=close_chars)
+            is_shown = for_type_checkers or self.empty_none_result_regex.match(inputstring, body_start) is not None
+            depth = 0
+            for i in range(lambda_start - 1, -1, -1):
+                c = inputstring[i]
+                if is_shown or c == "\n":
+                    break
+                elif c in close_chars:
+                    depth += 1
+                elif c in open_chars and depth:
+                    depth -= 1
+                elif c == "(" and self.before_call_regex.match(inputstring, i - 1) is not None:
+                    is_shown = True
+            out.append(inputstring[start:lambda_start])
+            start = value_end + 1
+            if not is_shown:
+                out.append(inputstring[lambda_start:start])
+                continue
+            shown = "({body} for {var} in ({value},)).__next__()".format(
+                var=none_coalesce_var,
+                body=self.show_none_aware_lambdas(inputstring[body_start:body_end], for_type_checkers=True),
+                value=self.show_none_aware_lambdas(inputstring[body_end + 2:value_end], for_type_checkers=True),
+            )
+            out.append(shown if for_type_checkers else "(" + shown + " if TYPE_CHECKING else " + inputstring[lambda_start:start] + ")")
+        out.append(inputstring[start:])
+        return "".join(out)
+
     leading_indent_regex = lazy_compile_regex("[" + openindent + closeindent + r"\s]*")
     comments_at_end_regex = lazy_compile_regex(r"(?:\s*#\d+" + unwrapper + r")+\s*\Z")
 
     def nested_calls_proc(self, inputstring, **kwargs):
         """Show type checkers what they can check in a reasonable amount of time where there are nested calls (see
         coconut/compiler/nested_calls.py and show_none_aware)."""
+        inputstring = self.show_none_aware_lambdas(inputstring)
         lines = []
         # for each block that the current line is in, whether it's in a loop in the same function, and whether it's directly in
         #  the body of a class (whose variables would become part of the class) or hidden from type checkers

@@ -5842,6 +5842,22 @@ found undefined name 'न\u094dx' (use explicit '\\न\u094dx' syntax to bypass)
         for not_nested in ("a = {}", "a = g({})", "a = [g((1, {}))]", "g(1)\ng({})"):
             assert "TYPE_CHECKING" not in parse(not_nested.format(none_aware), "lenient"), (not_nested, none_aware)
 
+    # where they have to be a lambda, type checkers see a generator expression instead in the arguments of calls and for empty lists
+    #  and dicts, since Pyright doesn't always work out the types of the others
+    for value, result in (("f() ?? []", "[] if X is None else X"), ("f() ?? y", "y if X is None else X"), ("f()?.y", "None if X is None else X.y")):
+        result = result.replace("X", "_coconut_x")
+        as_lambda = "(lambda _coconut_x: (" + result + "))(f())"
+        shown = "(((" + result + ") for _coconut_x in (f(),)).__next__() if TYPE_CHECKING else " + as_lambda + ")"
+        assert parse("a = g(x for x in " + value + ")", "lenient") == "a = g((x for x in " + shown + "))", value
+        assert parse("a = [x for x in " + value + "]", "lenient") == "a = [x for x in " + (shown if "[]" in value else as_lambda) + "]", value
+        setup(line_numbers=False)
+        assert parse("a = " + value, "lenient") == "a = " + (shown if "[]" in value else as_lambda), value
+        setup(line_numbers=False, target="3.8")
+    assert parse("a = g(x for x in f()?.y ?? z)", "lenient") == (
+        "a = g((x for x in (((z if _coconut_x is None else _coconut_x) for _coconut_x in (((None if _coconut_x is None else _coconut_x.y)"
+        + " for _coconut_x in (f(),)).__next__(),)).__next__() if TYPE_CHECKING"
+        + " else (lambda _coconut_x: (z if _coconut_x is None else _coconut_x))((lambda _coconut_x: (None if _coconut_x is None else _coconut_x.y))(f())))))"
+    )
     # assignments of nested calls of built-ins that use what's assigned to in a loop are shown to type checkers as one statement for
     #  each call, since both of them can take exponentially long to check those otherwise
     loop_pipe = "xs = xs |> map$(f) |> filter$(g) |> map$(h) |> list"
