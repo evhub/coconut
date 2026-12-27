@@ -2474,11 +2474,20 @@ class Compiler(Grammar, CompilerSettings):
         """Wrap a format string."""
         return strwrapper + self.add_ref("f_str", (strchar, string_parts, exprs)) + unwrapper
 
-    def wrap_compiled_f_str(self, strchar, string_parts, exprs, origin):
+    def wrap_compiled_f_str(self, strchar, string_parts, exprs, origin, shown_exprs=()):
         """Wrap the text of a format string that is compiled to one, given and keeping track of its expressions as compiled
         by inner_parse_eval but before post-processing, where origin is the reference to it in the source. Returns None if
-        the target is below 3.12, where not everything can go in a format string, and what's in it can't."""
+        the target is below 3.12, where not everything can go in a format string, and what's in it can't.
+
+        For a t-string, whose code can see the text of its expressions, shown_exprs is the source of each one (or None for those
+        in format specs, which it can't see), and this also returns None if they compile to anything different."""
         compiled_exprs = [self.inner_post(expr) for expr in exprs]
+        for i, shown_expr in enumerate(shown_exprs):
+            if shown_expr is not None:
+                # (other than in its spaces, in which case the source can go in it as it is)
+                if "\n" in shown_expr or self.whitespace_regex.sub("", shown_expr) != self.whitespace_regex.sub("", compiled_exprs[i]):
+                    return None
+                compiled_exprs[i] = shown_expr
         if self.target_info < (3, 12):
             compiled_exprs = [make_old_f_str_expr(expr, self.target_info) for expr in compiled_exprs]
             if None in compiled_exprs or not is_old_f_str_text(string_parts):
@@ -19493,14 +19502,19 @@ if not TYPE_CHECKING:
 
         # handle t-strings
         if is_t:
+            # (as in Python, the text of an expression doesn't include comments or trailing whitespace)
+            exprs = [(strip_comments_and_join_lines(expr, join_lines=False) if "#" in expr else expr).rstrip() for expr in exprs]
             if self.target_info >= (3, 14) and not uses_code_before:
                 # Native t-string syntax
-                return "t" + ("r" if raw else "") + self.wrap_compiled_f_str(strchar, string_parts, parsed_exprs, origin=string)
-            else:
-                # build the Template with the tstr backport from the values of the compiled expressions, rather than
-                #  with tstr.t, which evaluates them in its caller's frame (which tail call optimization changes, and
-                #  which doesn't have the variables of enclosing functions that only the t-string uses)
-                return self.backport_t_string(string_parts, exprs, parsed_exprs, depths, strchar, raw)
+                shown_exprs = [expr if depth == 1 else None for expr, depth in zip(exprs, depths)]
+                wrapped = self.wrap_compiled_f_str(strchar, string_parts, parsed_exprs, origin=string, shown_exprs=shown_exprs)
+                if wrapped is not None:
+                    return "t" + ("r" if raw else "") + wrapped
+
+            # build the Template with the tstr backport from the values of the compiled expressions, rather than
+            #  with tstr.t, which evaluates them in its caller's frame (which tail call optimization changes, and
+            #  which doesn't have the variables of enclosing functions that only the t-string uses)
+            return self.backport_t_string(string_parts, exprs, parsed_exprs, depths, strchar, raw)
 
         else:
             # reconstitute string
@@ -19610,8 +19624,7 @@ if not TYPE_CHECKING:
             args.append(
                 "_coconut.tstr.Interpolation(("
                 + compiled_exprs[i]
-                # (as in Python, the expression's text doesn't include trailing whitespace)
-                + "), " + self.wrap_str_of(exprs[i].rstrip())
+                + "), " + self.wrap_str_of(exprs[i])
                 + ", " + conversion
                 + ", " + format_spec
                 + ")"
