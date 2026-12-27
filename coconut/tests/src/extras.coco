@@ -5135,15 +5135,22 @@ found undefined name 'न\u094dx' (use explicit '\\न\u094dx' syntax to bypass)
     yield lambda: (yield from range(3))""", "block")
     # (coroutines can already return values)
     assert "_coconut_async_gen_return" not in parse("async def f():\n    return 1", "block")
-    # below 3.8, None-aware operators on anything but a name are compiled to lambdas, which can't contain await or yield
+    # below 3.8, None-aware operators on anything but a name are compiled to lambdas, except in the body of a class or for what
+    #  can't be in a lambda (see also test_same_on_every_target)
     assert "lambda _coconut_x" in parse("x = f()?.y", "block")
+    assert "lambda _coconut_x" in parse("def f(g):\n    return g() ?? g(1)", "block")
+    assert "lambda _coconut_x" in parse("def f(g):\n    return [g() ?? super().y for x in y]", "block")
     assert "lambda _coconut_x" not in parse("x = f?.y", "block")
-    assert_raises(=> parse("async def f(g, h):\n    return g()?.x(await h())"), CoconutSyntaxError, err_has="can't be used after a None-coalescing '?' here")
-    assert_raises(=> parse("def f(g):\n    yield g() ?? (yield)"), CoconutSyntaxError, err_has="'yield' can't be used with the None-coalescing operator here")
+    assert "lambda _coconut_x" not in parse("class A:\n    x = f() ?? y", "block")
+    assert "lambda _coconut_x" not in parse("async def f(g, h):\n    return g()?.x(await h())", "block")
+    assert "lambda _coconut_x" not in parse("def f(g):\n    yield g() ?? (yield)", "block")
+    assert_raises(=> parse("async def f(g, h):\n    return [g()?.x(await h()) for x in y]"), CoconutSyntaxError, err_has="can't be used after a None-coalescing '?' here")
+    assert_raises(=> parse("f = g => g() ?? (yield)"), CoconutSyntaxError, err_has="'yield' can't be used with the None-coalescing operator here")
+    assert_raises(=> parse("async def f(g, h):\n    return [x for x in g() ?? [y async for y in h]]"), CoconutSyntaxError, err_has="'async for' can't be used with the None-coalescing operator here")
     # (including where await gets compiled to a yield)
     for await_target in ("2.7", "3", "3.5"):
         setup(line_numbers=False, target=await_target)
-        assert_raises(=> parse("async def f(g, h) = g() ?? await h()"), CoconutSyntaxError, err_has="'await' can't be used with the None-coalescing operator here")
+        assert "lambda _coconut_x" not in parse("async def f(g, h) = g() ?? await h()", "block")
     setup(line_numbers=False, target="3.6")
     assert "a[(*b,)]" in parse("a[*b]")
     assert "@" not in parse("async def f(x): yield x")
@@ -5975,7 +5982,7 @@ found undefined name 'न\u094dx' (use explicit '\\न\u094dx' syntax to bypass)
     assert "lambda _coconut_x" not in parse("class A:\n    fs = [=> f()?.y for f in fs]", "block")
     assert "lambda _coconut_x" in parse("xs = [x for x in f()?.y]", "block")
     assert "lambda _coconut_x" in parse("xs = [x for x in z for y in f()?.y]", "block")
-    assert "lambda _coconut_x" in parse("xs = [*f()?.y for f in fs]", "block")
+    assert "lambda _coconut_x" not in parse("xs = [*f()?.y for f in fs]", "block")
     assert "lambda _coconut_x" in parse("class A:\n    xs = [f()?.y for f in fs]", "block")
     assert "lambda _coconut_x" in parse("class A:\n    xs = [x for x in xs if f()?.y]", "block")
     assert "lambda _coconut_x" not in parse("xs = (| f()?.y |)", "block")
@@ -11680,6 +11687,174 @@ def test_warnings_in_long_statement() -> bool:
     return True
 
 
+def test_same_on_every_target() -> bool:
+    """Test that what newer syntax gets compiled to on the targets that don't have it evaluates everything as many times and in the
+    same order as it does natively, and that it can use the same things."""
+    # each is (what's needed to run it, the first target that it works on, the code, what it sets results to)
+    snippets = [
+        # each item is unpacked before the ones after it are evaluated
+        ("", "", '''
+def items() = iter([1, 2, 3, 4])
+def noted(log, x, *ys):
+    for y in ys:
+        log.append(y)
+        yield y
+    log.append(x)
+def note(log, x):
+    log.append(x)
+    return x
+def args(*args, **kwargs) = args, sorted(kwargs.items())
+class Keys:
+    def __getitem__(self, key) = key
+def f():
+    it = items()
+    results = [[*it$[:2], next(it), *it]]
+    it = items()
+    results.append((*it$[:2], next(it)))
+    it = items()
+    results.append(args(*it$[:2], next(it), *it, last=next(it, None)))
+    it = items()
+    results.append(3 |*> args$(*it$[:1], next(it)) if False else [1, 2] |*> args$(*it$[:2], next(it)))
+    it = items()
+    results.append(Keys()[*it$[:2], next(it)])
+    xs = [1, 2]
+    results.append([*xs, xs.pop(), *xs, xs.append(5), *xs])
+    log = []
+    results.append([note(log, 0), *noted(log, 1, 2, 3), note(log, 4), *(note(log, 5), note(log, 6)), note(log, 7)])
+    results.append(log)
+    d = {"a": 1, "b": 2}
+    results.append(sorted({**d, "c": d.pop("a"), **d, "d": d.clear(), **d}.items()))
+    d = {"a": 1, "b": 2}
+    results.append(args(**d, c=d.pop("a"), d=d.pop("b"), **d))
+    log = []
+    try:
+        {**5, note(log, 1): 2}
+    except TypeError:
+        results.append(log)
+    return results
+results = f()
+''', [
+            [1, 2, 3, 4],
+            (1, 2, 3),
+            ((1, 2, 3, 4), [("last", None)]),
+            ((1, 2, 3, 1, 2), []),
+            (1, 2, 3),
+            [1, 2, 2, 1, None, 1, 5],
+            [0, 2, 3, 4, 5, 6, 7],
+            [0, 2, 3, 1, 4, 5, 6, 7],
+            [("a", 1), ("b", 2), ("c", 1), ("d", None)],
+            ((), [("a", 1), ("b", 2), ("c", 1), ("d", 2)]),
+            [],
+        ]),
+        # each expression in an f-string is formatted before the ones after it are evaluated
+        ("", "", r'''
+class Shown:
+    def __init__(self, log, x):
+        self.log, self.x = log, x
+        log.append(("made", x))
+    def __format__(self, spec):
+        self.log.append(("formatted", self.x, spec))
+        return str(self.x)
+def f():
+    xs = [1]
+    results = [f"{xs}{xs.append(2)}{xs}", f"{xs}{"\n"}{xs.pop()}{"\n"}{xs}"]
+    results.append(f"{xs}{(def () => xs.append(3))()}{xs!s:>{len(xs)}}{xs.pop()}{xs!r}")
+    log = []
+    results.append(f"{Shown(log, 1)}{"\\"}{Shown(log, 2):>{Shown(log, 3)}}{Shown(log, 4)!s:.0}" |> .replace("<", ""))
+    results.append([item for item in log if not (item[0] == "made" and item[1] == 4)])
+    return results
+results = f()
+''', [
+            "[1]None[1, 2]",
+            "[1, 2]\n2\n[1]",
+            "[1]None[1, 3]3[1]",
+            "1\\2",
+            [("made", 1), ("formatted", 1, ""), ("made", 2), ("made", 3), ("formatted", 3, ""), ("formatted", 2, ">3")],
+        ]),
+        # None-aware operators can use the variables of a class body and the function that they're in
+        ("", "", '''
+def none() = None
+class A:
+    def f(self, x=1) = ("A.f", x)
+class B(A):
+    a = 1
+    b = none() ?? a
+    c = none()?.x ?? (b + 1) ?? 5
+    d = 3 |> ident |?> (.+a)
+    e = f"{none() ?? a}"
+    def f(self, x=none() ?? a + 5) = none() ?? super().f(x)
+    def g(self):
+        for x in none() ?? super().f():
+            yield x
+    def h(self, x=2):
+        return f"{x ?? 0}" + f"{none() ?? super().f(x)}" + str((none() ?? locals())["x"])
+    def upper(self, x) = x.upper(none() ?? super().f()) if x is not None else ident(self)?.f(super().f(3))
+def gen():
+    x = none() ?? (yield 1)
+    y = ident(5) ?? (yield 2)
+    z = f"{none() ?? (yield x)}"
+    yield (y, z)
+g = gen()
+results = [B.b, B.c, B.d, B.e, B().f(), list(B().g()), B().h(), B().upper(None), next(g), g.send(3), g.send(4)]
+''', [1, 2, 4, "1", ("A.f", 6), ["A.f", 1], "2('A.f', 2)2", ("A.f", ("A.f", 3)), 1, 3, (5, "4")]),
+        ("3.7", "3.6", '''
+import asyncio
+def none() = None
+async def double(x) = [x, x]
+async def agen():
+    yield 1
+    yield 2
+class Obj:
+    def get(self, *args) = args
+async def f():
+    results = [none() ?? await double(1), ident(Obj())?.get(await double(2)), await double(3) |?> len]
+    results.append(none() ?? [x async for x in agen()])
+    results.append(f"{none() ?? await double(5)}")
+    return results
+async def g() = none() ?? await double(6)
+async def main() = (await f(), await g())
+results = asyncio.new_event_loop().run_until_complete(main())
+''', ([[1, 1], ([2, 2],), 2, [1, 2], "[5, 5]"], [6, 6])),
+        # what's unpacked in a comprehension can have an assignment expression in it
+        ("3.8", "3.8", '''
+import asyncio
+def none() = None
+async def double(x) = [x, x]
+def f(xs):
+    results = [[*[(y := x), 1] for x in xs], y, {*[(y := x + 1), 1] for x in xs}, y, list((*[(y := x + 2), 1] for x in xs)), y]
+    results += [{**{(y := x): 1} for x in xs}, y, [*(none() ?? [x]) for x in xs], [*f"{(y := x + 3)}a" for x in xs], y]
+    return results
+async def g(xs) = [*(none() ?? await double(x)) for x in xs]
+results = f([1, 2]), asyncio.new_event_loop().run_until_complete(g([1, 2]))
+''', (
+            [[1, 1, 2, 1], 2, {1, 2, 3}, 3, [3, 1, 4, 1], 4, {1: 1, 2: 1}, 2, [1, 2], ["4", "a", "5", "a"], 5],
+            [1, 1, 2, 2],
+        )),
+        # a t-string has the source of what's in it
+        ("3.14", "", '''
+def f(x):
+    template = t"{x+1}{ x  +  1 }{x|>(.+1)}{x + 1 = }{x:>{x+1}}{\n  x  # comment\n}{x == 1!r}{ {x: 1}[x] }{1_000}"
+    return [(interp.expression, interp.value) for interp in template.interpolations]
+results = f(1)
+''', [
+            ("x+1", 2), (" x  +  1", 2), ("x|>(.+1)", 2), ("x + 1", 2), ("x", 1), ("\n  x", 1), ("x == 1", True), (" {x: 1}[x]", 1), ("1_000", 1000),
+        ]),
+    ]
+    setup(line_numbers=False, target="sys")
+    header_vars: dict = {}
+    exec(parse("", "exec"), header_vars)
+    def as_info(ver) = tuple(int(num) for num in ver.split(".") if num)
+    for run_since, works_since, source, expected in snippets:
+        if sys.version_info < as_info(run_since):
+            continue
+        for target in ("", "2.7", "3", "3.3", "3.5", "3.6", "3.7", "3.8", "3.9", "3.11", "3.12", "3.14", "3.15"):
+            if as_info(works_since) <= as_info(target) <= sys.version_info and (PY2 or not target.startswith("2")):
+                setup(line_numbers=False, target=target)
+                snippet_vars = header_vars.copy()
+                exec(parse(source, "block"), snippet_vars)
+                assert snippet_vars["results"] == expected, (target, snippet_vars["results"], expected)
+    return True
+
 def test_f_strings() -> bool:
     """Check that f-strings compile to f-strings wherever what's in them can be in one on the target, and that they evaluate
     to the same thing on every target."""
@@ -14923,6 +15098,7 @@ def test_extras() -> bool:
         assert test_other_language_errors() is True
         assert test_mistake_errors() is True
         assert test_newer_syntax_targets() is True
+        assert test_same_on_every_target() is True
         assert test_except_star() is True
         assert test_exc_groups() is True
         assert test_external_packages() is True
