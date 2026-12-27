@@ -1775,11 +1775,6 @@ class Compiler(Grammar, CompilerSettings):
             cls.method("param_default_manage"),
             include_in_packrat_context=True,
         )
-        cls.unpack_comp_item <<= manage(
-            cls.unpack_comp_item_ref,
-            cls.method("unpack_comp_item_manage"),
-            include_in_packrat_context=True,
-        )
 
         # greedy handlers (we need to know about them even if suppressed and/or they use the parsing_context)
         cls.comment <<= attach(cls.comment_tokens, cls.method("comment_handle"), greedy=True)
@@ -14881,7 +14876,16 @@ if TYPE_CHECKING:
             return "*" + item + " " + comp
         # [*e for x in xs] is equivalent to [y for x in xs for y in e]
         unpack_var = self.get_temp_var("unpack_item", loc)
-        return unpack_var + " " + comp + " for " + unpack_var + " in " + item
+        return unpack_var + " " + comp + self.unpack_comp_item_clauses("unpack_items", loc, unpack_var, item, "{item}")
+
+    def unpack_comp_item_clauses(self, base_var, loc, unpack_var, item, iterable):
+        """Get the clauses to add to a comprehension that unpacks the given (compiled) item such that unpack_var is each thing in
+        iterable, which is a template that uses the item."""
+        if ":=" not in self.with_f_str_exprs(item):
+            return " for " + unpack_var + " in " + iterable.format(item=item)
+        # (Python doesn't allow assignment expressions in the iterables of a comprehension, but does in its conditions)
+        item_var = none_aware_temp_var(self.get_temp_var(base_var, loc))
+        return " if [(" + item_var + " := " + item + ")] for " + unpack_var + " in " + iterable.format(item=item_var)
 
     def unpack_dict_comp_handle(self, original, loc, tokens):
         """Process PEP 798 dict unpacking in dict comprehensions."""
@@ -14895,7 +14899,10 @@ if TYPE_CHECKING:
         # {**e for x in xs} is equivalent to {k: m[k] for x in xs for m in (e,) for k in m.keys()}
         map_var = self.get_temp_var("unpack_mapping", loc)
         key_var = self.get_temp_var("unpack_key", loc)
-        unpack_comp = comp + " for " + map_var + " in (" + item + ",) for " + key_var + " in " + map_var + ".keys()"
+        unpack_comp = (
+            comp + self.unpack_comp_item_clauses("unpack_mappings", loc, map_var, item, "({item},)")
+            + " for " + key_var + " in " + map_var + ".keys()"
+        )
         return self.normal_dict_comp_handle(original, loc, [key_var, map_var + "[" + key_var + "]", unpack_comp])
 
     # what can end a pattern, the header of a statement with one, or the parameters of a definition, other than what's in brackets
@@ -21885,15 +21892,6 @@ else:
         """Manage parses that can't contain assignment expressions (e.g. comprehension iterables)."""
         with self.add_to_parsing_context({"expr_scope": "no_assignment_expr"}):
             yield
-
-    @contextmanager
-    def unpack_comp_item_manage(self, original, loc, item):
-        """Manage the unpacked item of a PEP 798 comprehension, which becomes a comprehension iterable below 3.15."""
-        if self.target_info >= (3, 15):
-            yield
-        else:
-            with self.no_assignment_expr_manage(original, loc, item):
-                yield
 
     def in_async_func_body(self):
         """Determine whether the code being compiled is directly in the body of an async function
