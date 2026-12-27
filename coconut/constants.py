@@ -256,8 +256,8 @@ max_match_nesting = 20
 #  Pyright takes exponentially long to check (see Compiler.narrowing_assert_proc)
 max_narrowing_tries_in_loop = 12
 
-# about how many times type checkers can check what's in nested calls before they get split up into several statements for them
-#  (see coconut/compiler/nested_calls.py), with MyPy, and in an assignment in a loop to a name that the calls use
+# about how many times type checkers can check what's in nested calls before they get split up for them (see
+#  coconut/compiler/nested_calls.py), with MyPy, and for all of the ones that a loop assigns anything from put together
 max_nested_call_checks = 200
 max_nested_call_checks_in_loop = 50
 
