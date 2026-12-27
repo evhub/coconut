@@ -9632,7 +9632,8 @@ if TYPE_CHECKING:
                         else:
                             kwd_args = ["**" + subexpr] + kwd_args
                     elif stars == 1 or star_args and self.target_info < (3, 5):
-                        star_args = self.universalize_star_args(star_args + ["*" + (subexpr if stars else "(" + subexpr + ",)")])
+                        piped_args = "*" + (subexpr if stars else "(" + subexpr + ",)")
+                        star_args = self.universalize_star_args(star_args + [piped_args], later_args=kwd_args + dubstar_args)
                     else:
                         star_args = star_args + [subexpr]
                     return "({f})({args})".format(f=func, args=join_args(pos_args, star_args, kwd_args, dubstar_args))

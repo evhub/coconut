@@ -11722,6 +11722,8 @@ def f():
     it = items()
     results.append(3 |*> args$(*it$[:1], next(it)) if False else [1, 2] |*> args$(*it$[:2], next(it)))
     it = items()
+    results.append([1, 2] |*> args$(*it$[:2], last=next(it)))
+    it = items()
     results.append(Keys()[*it$[:2], next(it)])
     xs = [1, 2]
     results.append([*xs, xs.pop(), *xs, xs.append(5), *xs])
@@ -11744,6 +11746,7 @@ results = f()
             (1, 2, 3),
             ((1, 2, 3, 4), [("last", None)]),
             ((1, 2, 3, 1, 2), []),
+            ((1, 2, 1, 2), [("last", 3)]),
             (1, 2, 3),
             [1, 2, 2, 1, None, 1, 5],
             [0, 2, 3, 4, 5, 6, 7],
