@@ -1080,6 +1080,7 @@ class Compiler(Grammar, CompilerSettings):
     postprocs = reformatprocs[:2] + [
         lambda self: self.class_temp_vars_proc,
         lambda self: self.narrowing_assert_proc,
+        lambda self: self.none_aware_proc,
     ] + reformatprocs[2:-2] + [
         lambda self: self.exc_group_proc,
     ] + reformatprocs[-2:] + [
@@ -8309,6 +8310,76 @@ if TYPE_CHECKING:
                     line = before + "assert " + cond + after
             out.append(line)
         return "".join(out)
+
+    none_aware_test_regex = lazy_compile_regex(r" if \((_" + reserved_prefix + r"_\w+__) := ")
+    none_aware_else = " is None else "
+    before_call_regex = lazy_compile_regex(r"[\w)\]]", re.U)
+
+    def none_aware_proc(self, inputstring, **kwargs):
+        """Show Pyright what it can check in a reasonable amount of time where a None-aware operator (see none_aware_code) is in
+        the arguments of nested calls, as in (x() ?? []) |> map$(f) |> list.
+
+        To find the right overloads and type parameters for those, Pyright checks what's in them many times. Each time, it
+        already knows the type of (<var> := <value>) is None, since it remembers the type of every expression other than an
+        assignment expression, but not that of <var>, for which it then has to check the whole statement again, which takes
+        exponentially long. So the assignment expression can't be in another expression that comes before <var> is used."""
+        if self.use_mypy_types or self.none_aware_test_regex.search(inputstring) is None:
+            return inputstring
+
+        # (the start, the end, whether it's in nested calls, the variable, and the (start, end) of the value, of the result if
+        #  the value is None, and of the result if it isn't) of each None-aware operator, in the order that they start in
+        operators = []
+        for test_match in self.none_aware_test_regex.finditer(inputstring):
+            _, value_end = split_at_top_level(inputstring, "", start=test_match.end(), stop_at=close_chars)
+            result_start = value_end + 1 + len(self.none_aware_else)
+            if inputstring[value_end + 1:result_start] != self.none_aware_else:
+                continue
+            _, end = split_at_top_level(inputstring, "", start=result_start, stop_at=close_chars)
+            start = None
+            depth = num_calls = 0
+            for i in range(test_match.start() - 1, -1, -1):
+                c = inputstring[i]
+                if c in close_chars:
+                    depth += 1
+                elif c in open_chars and depth:
+                    depth -= 1
+                elif c in open_chars:
+                    if start is None:
+                        start = i
+                    elif c == "(" and self.before_call_regex.match(inputstring, i - 1) is not None:
+                        num_calls += 1
+                        if num_calls >= 2:
+                            break
+                elif c == "\n":
+                    break
+            if start is not None:
+                operators.append((start, end, num_calls >= 2, test_match.group(1), (test_match.end(), value_end), (start + 1, test_match.start()), (result_start, end)))
+        operators.sort()
+
+        def convert(start, end, for_type_checkers=False):
+            """Get the given part of the code with the None-aware operators in it converted (or just what type checkers see)."""
+            out = []
+            for op_start, op_end, is_nested, var, value, none_result, result in operators:
+                if op_start < start or op_end >= end:
+                    continue
+                out.append(inputstring[start:op_start])
+                start = op_end + 1
+                if not is_nested and not for_type_checkers:
+                    out.append("(" + convert(op_start + 1, op_end) + ")")
+                    continue
+                value, none_result, result = (convert(*span, for_type_checkers=True) for span in (value, none_result, result))
+                if result == var:
+                    # (both the truthy and the falsy values that aren't None)
+                    shown = "{var} if ({var} := {value}) else {none_result} if {var} is None else {var}"
+                elif result.startswith((var + ".", var + "[")):
+                    shown = "(({var} := {value}), {none_result} if {var} is None else {result})[1]"
+                else:
+                    shown = "{none_result} if ({var} := {value}) is None else {result}"
+                shown = shown.format(var=var, value=value, none_result=none_result, result=result)
+                out.append("(" + shown + ")" if for_type_checkers else "((" + shown + ") if TYPE_CHECKING else " + inputstring[op_start + 1:op_end] + ")")
+            out.append(inputstring[start:end])
+            return "".join(out)
+        return convert(0, len(inputstring))
 
     def renumber_temp_vars_proc(self, inputstring, **kwargs):
         """Number the temporary variables (see get_temp_var) in the order that they first appear in the compiled code, and give

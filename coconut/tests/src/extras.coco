@@ -5820,6 +5820,31 @@ found undefined name 'न\u094dx' (use explicit '\\न\u094dx' syntax to bypass)
     assert "lambda _coconut_x" not in parse("class A:\n    x = f()?.y", "block")
     # (MyPy doesn't see names that assignment expressions bind directly in class bodies until the next statement, so they're declared for it first)
     assert parse("class A:\n    x = f()?.y", "block") == "class A():\n    if TYPE_CHECKING:\n        __coconut_none_coalesce_0__ = _coconut_sentinel\n    x = (None if (__coconut_none_coalesce_0__ := f()) is None else __coconut_none_coalesce_0__.y)\n"
+    # in the arguments of nested calls, type checkers see something that doesn't take Pyright exponentially long
+    setup(line_numbers=False, target="3.8")
+    for none_aware, compiled in (
+        (
+            "(f() ?? [])",
+            "(((X0 if (X0 := f()) else [] if X0 is None else X0) if TYPE_CHECKING else [] if (X0 := f()) is None else X0))",
+        ),
+        (
+            "f()?.y[0]",
+            "((((X0 := f()), None if X0 is None else X0.y[0])[1]) if TYPE_CHECKING else None if (X0 := f()) is None else X0.y[0])",
+        ),
+        (
+            "(f()?.y ?? z)",
+            "(((X0 if (X0 := (((X1 := f()), None if X1 is None else X1.y)[1])) else z if X0 is None else X0) if TYPE_CHECKING"
+            + " else z if (X0 := (None if (X1 := f()) is None else X1.y)) is None else X0))",
+        ),
+    ):
+        compiled = re.sub(r"X(\d)", r"__coconut_none_coalesce_\1__", compiled)
+        assert parse("a = g(h(" + none_aware + "))", "lenient") == "a = g(h(" + compiled + "))", none_aware
+        for not_nested in ("a = {}", "a = g({})", "a = [g((1, {}))]", "g(1)\ng({})"):
+            assert "TYPE_CHECKING" not in parse(not_nested.format(none_aware), "lenient"), (not_nested, none_aware)
+        setup(line_numbers=False, target="3.8", use_mypy_types=True)
+        assert "TYPE_CHECKING" not in parse("a = g(h(" + none_aware + "))", "lenient"), none_aware
+        setup(line_numbers=False, target="3.8")
+
     assert "TYPE_CHECKING" not in parse("class A:\n    def g(self) = f()?.y", "block")
     assert "lambda _coconut_x" not in parse("xs = [f()?.y for f in fs]", "block")
     assert "lambda _coconut_x" not in parse("class A:\n    def g(self):\n        return [f()?.y for f in fs]", "block")
@@ -9389,13 +9414,17 @@ def f[T](x):
     #  given to something overloaded, like map, since that would take type checkers exponentially long; see test_lazy_list_type_checks
     #  in main_test.py)
     setup(line_numbers=False, target="3.8")
+    #  (since these are in nested calls, type checkers see something else for them; see Compiler.none_aware_proc)
+    shown_attr = (
+        "((((X := f()), None if X is None else X.x)[1]) if TYPE_CHECKING else None if (X := f()) is None else X.x)"
+    ).replace("X", "__coconut_none_coalesce_0__")
     assert parse("(| f()?.x, *y |)", "lenient") == (
         "_coconut_reiterable((lambda _coconut_funcs: (_coconut_lazy_item for _coconut_func in _coconut_funcs for _coconut_lazy_item in _coconut_func()))"
-        + "((lambda: ((None if (__coconut_none_coalesce_0__ := f()) is None else __coconut_none_coalesce_0__.x),), lambda: y)))"
+        + "((lambda: (" + shown_attr + ",), lambda: y)))"
     )
     assert parse("[1] :: (f()?.x,)", "lenient") == (
         "_coconut_flatten(_coconut_reiterable((lambda _coconut_funcs: (_coconut_func() for _coconut_func in _coconut_funcs))"
-        + "((lambda: [1,], lambda: ((None if (__coconut_none_coalesce_0__ := f()) is None else __coconut_none_coalesce_0__.x),)))))"
+        + "((lambda: [1,], lambda: (" + shown_attr + ",)))))"
     )
     setup(line_numbers=False)
     # (once for all the comprehensions around them)

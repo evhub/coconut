@@ -2657,6 +2657,79 @@ def case_def_typing_test() -> bool:
     return True
 
 
+union Event:
+    data Started(at: int)
+    data Moved(by: int, note: str)
+    data Renamed(name: str)
+    data Paid(cents: int)
+    data Tagged(tags: (str; ...))
+    data Merged(first: int, second: int)
+    data Counted(num: int)
+    data Closed(reason: str?)
+    data Reopened(at: int, note: str)
+    data Failed(error: str, code: int)
+
+
+data Progress(count: int, notes: (str; ...))
+
+
+def follow_events(events: Event[]) -> (int; int; int; Progress):
+    """Many cases that reassign names which depend on each other, in a loop."""
+    a, b, c = 0, 1, 2
+    progress = Progress(0, ())
+    for event in events:
+        try:
+            match event:
+                case Started(at):
+                    a, b, c = at, a + c, b
+                case Moved(by, note):
+                    a, b, c = a + by, c + b, a
+                    progress = progress |> (.notes += (note,))
+                case Renamed(name):
+                    a, b, c = len(name), a, b + c
+                case Paid(cents):
+                    a, b, c = c + cents, a + b, c
+                case Tagged(tags):
+                    a, b, c = b, a + len(tags), a + c
+                    progress = progress |> (.notes += tags)
+                case Merged(first, second):
+                    a, b, c = first + b, second + c, a
+                case Counted(num):
+                    a, b, c = b + c, num, a + num
+                case Closed(None):
+                    a, b, c = c, a, b
+                case Closed(str(reason)):
+                    a, b, c = c + len(reason), a, b
+                case Reopened(at, _):
+                    a, b, c = a + at, b + at, c + at
+                case Failed(error, code):
+                    a, b, c = b + code, a + len(error), c
+                    raise ValueError(error)
+        except ValueError as err:
+            if TYPE_CHECKING:
+                assert_type(event, Event)
+            progress = progress |> (.notes += (str(err),))
+        progress = progress |> (.count += 1)
+    return a, b, c, progress
+
+
+def check_time_typing_test() -> bool:
+    """Code that type checkers would take a very long time (or forever) on if it compiled to the simplest thing that works."""
+    events: List[Event] = [Started(3), Moved(1, "x"), Tagged(("a", "b")), Failed("bad", 4), Closed(None), Counted(2)]
+    assert follow_events(events) == (16, 2, 9, Progress(6, ("x", "a", "b", "bad")))
+    groups: Dict[str, List[int]] = {"a": [3, 1, 2]}
+    nested: Dict[str, List[int]?] = {"items": None}
+    doubled = (groups.get("a") ?? []) |> map$(x => x * 2) |> filter$(x => max(x, 1) > 2) |> sorted |> tuple |> list
+    added = (groups.get("b") ?? nested["items"] ?? [5]) |> map$(.+1) |> enumerate |> map$(pair => pair[0] + sum([pair[1]])) |> list
+    shouted = (groups.get("c")?.copy() ?? []) |> map$(str) |> map$(.upper()) |> sorted |> ",".join
+    if TYPE_CHECKING:
+        assert_type(doubled, List[int])
+        assert_type(added, List[int])
+        assert_type(shouted, str)
+    assert (doubled, added, shouted) == ([4, 6], [6], "")
+    return True
+
+
 def builtins_typing_test() -> bool:
     """Tests the type stubs for Coconut's built-ins (see the module docstring)."""
     assert enhanced_builtins_typing_test() is True
@@ -2672,6 +2745,7 @@ def builtins_typing_test() -> bool:
     assert syntax_typing_test() is True
     assert type_expr_typing_test() is True
     assert case_def_typing_test() is True
+    assert check_time_typing_test() is True
     return True
 
 
