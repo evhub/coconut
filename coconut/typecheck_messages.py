@@ -456,6 +456,10 @@ internal_ignore_note_regex = re.compile(r'not\s+covered\s+by\s+"type:\s+ignore\[
 # (which are the only lines that it puts them on, unlike comments in the Coconut code)
 method_def_regex = re.compile(r"\s*(?:@|(?:async\s+)?def\s)")
 
+# matches MyPy's error for a variable that it can't work out all of the type of, for one of the variables that a nested call gets
+#  split up into only for type checkers (see coconut/compiler/nested_calls.py), which it doesn't say about the call itself
+stage_annotation_regex = re.compile(r'Need\s+type\s+annotation\s+for\s+"_coconut_stage_\d+"')
+
 # -----------------------------------------------------------------------------------------------------------------------
 # UTILITIES:
 # -----------------------------------------------------------------------------------------------------------------------
@@ -521,8 +525,10 @@ def unused_ignore_comment_regex(message):
 
 def is_internal_note(message, compiled_lines, line_ind):
     """Whether the message, about the given line of compiled code, is MyPy's note that it isn't checking the function that an
-    annotation is in (since it doesn't check functions with no annotations), but for one of Coconut's own variables, or its
-    note about one of Coconut's own type: ignore comments."""
+    annotation is in (since it doesn't check functions with no annotations), but for one of Coconut's own variables, its note
+    about one of Coconut's own type: ignore comments, or its error about one of Coconut's own variables needing an annotation."""
+    if stage_annotation_regex.search(message):
+        return True
     if internal_ignore_note_regex.search(message):
         line_regex = method_def_regex
     elif unchecked_annotation_regex.search(message):

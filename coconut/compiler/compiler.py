@@ -181,6 +181,7 @@ from coconut.constants import (
     max_name_lookbehind,
     max_call_arg_lookbehind,
     max_match_nesting,
+    max_narrowing_tries_in_loop,
     op_func_protocols,
 )
 from coconut.compiler_settings import CompilerSettings
@@ -228,6 +229,10 @@ from coconut.terminal import (
 from coconut.compiler.match_iterators import (
     share_iterators,
 )
+from coconut.compiler.nested_calls import (
+    get_assigned,
+    split_nested_calls,
+)
 from coconut.compiler.matching import (
     Matcher,
     case_prefilters,
@@ -241,6 +246,7 @@ from coconut.compiler.matching import (
     matches_as_sequence,
     text_check,
     empty_collection_regex,
+    narrowing_assert_start,
     narrowing_lines,
     type_checking_block,
 )
@@ -364,6 +370,7 @@ from coconut.compiler.util import (
     split_f_str_field,
     get_old_f_str_quotes,
     split_none_aware_lambda,
+    none_aware_lambda_start,
     stored_lambda_regex,
     is_bool_expr,
     block_code,
@@ -1077,6 +1084,8 @@ class Compiler(Grammar, CompilerSettings):
     #  exc_group_proc after all of the code but what's in strings is there
     postprocs = reformatprocs[:2] + [
         lambda self: self.class_temp_vars_proc,
+        lambda self: self.narrowing_assert_proc,
+        lambda self: self.nested_calls_proc,
     ] + reformatprocs[2:-2] + [
         lambda self: self.exc_group_proc,
     ] + reformatprocs[-2:] + [
@@ -8243,6 +8252,260 @@ if TYPE_CHECKING:
                 out.append(part)
 
         self.class_temp_vars -= other_names
+        return "".join(out)
+
+    block_kind_regex = lazy_compile_regex(
+        r"(?P<try>try:)|(?P<loop>(?:async\s+)?for\b|while\b)|(?P<def>(?:async\s+)?def\b)|(?P<class>class\b)|(?P<hidden>if not TYPE_CHECKING\b)",
+    )
+    # what comes after the code on a line: a line number, the start or end of a block, or the end of the line
+    after_code_regex = lazy_compile_regex("[" + lnwrapper + openindent + closeindent + "\n]")
+
+    def narrowing_assert_proc(self, inputstring, **kwargs):
+        """Turn the lines made by narrowing_lines into asserts.
+
+        In the body of a try, they have to be in a try of their own, since Pyright otherwise thinks that the except clauses
+        could run with what's asserted being false, where even an Any would then be narrowed accordingly. Anywhere else, they
+        can't be, and nor can they in a loop with too many of them, since the time it takes Pyright to work out types in a
+        loop is exponential in how many of those there are."""
+        if narrowing_assert_start not in inputstring:
+            return inputstring
+
+        # the lines, where each one with an assert is (what's before the condition, the condition, what's after it, whether
+        #  it's in the body of a try, the list of the number of asserts in the outermost loop that it's in or None)
+        lines = []
+        # for each block that the current line is in, whether it's in the body of a try and the outermost loop that it's in, in
+        #  the same function
+        blocks = []
+        next_block = no_block = (False, None)
+        for raw_line in literal_lines(inputstring, True):
+            before, start, after = raw_line.partition(narrowing_assert_start)
+            for part in self.indent_marker_regex.split(before):
+                in_try, loop = blocks[-1] if blocks else no_block
+                if part == openindent:
+                    blocks.append(next_block)
+                elif part == closeindent:
+                    if blocks:
+                        blocks.pop()
+                # (blank lines and comments can come between a header and its block)
+                elif part.strip() and not part.lstrip().startswith(("#", lnwrapper)):
+                    kind_match = self.block_kind_regex.match(part.lstrip())
+                    kind = None if kind_match is None else kind_match.lastgroup
+                    if kind in ("def", "class"):
+                        next_block = no_block
+                    else:
+                        next_block = (in_try or kind == "try", [0] if kind == "loop" and loop is None else loop)
+            if not start:
+                lines.append(raw_line)
+                continue
+            in_try, loop = blocks[-1] if blocks else no_block
+            if loop is not None:
+                loop[0] += 1
+            cond = self.after_code_regex.split(after, maxsplit=1)[0]
+            after = after[len(cond):]
+            lines.append((before, cond, after, in_try, loop))
+            # (nothing but the ends of blocks can come after an assert)
+            blocks = blocks[:max(0, len(blocks) - after.count(closeindent))]
+
+        out = []
+        for line in lines:
+            if isinstance(line, tuple):
+                before, cond, after, in_try, loop = line
+                if in_try and (loop is None or loop[0] <= max_narrowing_tries_in_loop):
+                    ln_markers = "".join(marker.group() for marker in self.ln_number_regex.finditer(after))
+                    line = before + "try: assert " + cond + ln_markers + "\nfinally: pass" + after
+                else:
+                    line = before + "assert " + cond + after
+            out.append(line)
+        return "".join(out)
+
+    none_aware_test_regex = lazy_compile_regex(r" if \((_" + reserved_prefix + r"_\w+__) := ")
+    none_aware_else = " is None else "
+    before_call_regex = lazy_compile_regex(r"[\w)\]]", re.U)
+
+    def show_none_aware(self, inputstring):
+        """Convert the given compiled code to show type checkers what Pyright can check in a reasonable amount of time where a
+        None-aware operator (see none_aware_code) is in the arguments of nested calls, as in (x() ?? []) |> map$(f) |> list.
+
+        To find the right overloads and type parameters for those, Pyright checks what's in them many times. Each time, it
+        already knows the type of (<var> := <value>) is None, since it remembers the type of every expression other than an
+        assignment expression, but not that of <var>, for which it then has to check the whole statement again, which takes
+        exponentially long. So the assignment expression can't be in another expression that comes before <var> is used."""
+        if self.none_aware_test_regex.search(inputstring) is None:
+            return inputstring
+
+        # (the start, the end, whether it's in nested calls, the variable, and the (start, end) of the value, of the result if
+        #  the value is None, and of the result if it isn't) of each None-aware operator, in the order that they start in
+        operators = []
+        for test_match in self.none_aware_test_regex.finditer(inputstring):
+            _, value_end = split_at_top_level(inputstring, "", start=test_match.end(), stop_at=close_chars)
+            result_start = value_end + 1 + len(self.none_aware_else)
+            if inputstring[value_end + 1:result_start] != self.none_aware_else:
+                continue
+            _, end = split_at_top_level(inputstring, "", start=result_start, stop_at=close_chars)
+            start = None
+            depth = num_calls = 0
+            for i in range(test_match.start() - 1, -1, -1):
+                c = inputstring[i]
+                if c in close_chars:
+                    depth += 1
+                elif c in open_chars and depth:
+                    depth -= 1
+                elif c in open_chars:
+                    if start is None:
+                        start = i
+                    elif c == "(" and self.before_call_regex.match(inputstring, i - 1) is not None:
+                        num_calls += 1
+                        if num_calls >= 2:
+                            break
+                elif c == "\n":
+                    break
+            if start is not None:
+                operators.append((start, end, num_calls >= 2, test_match.group(1), (test_match.end(), value_end), (start + 1, test_match.start()), (result_start, end)))
+        operators.sort()
+
+        def convert(start, end, for_type_checkers=False):
+            """Get the given part of the code with the None-aware operators in it converted (or just what type checkers see)."""
+            out = []
+            for op_start, op_end, is_nested, var, value, none_result, result in operators:
+                if op_start < start or op_end >= end:
+                    continue
+                out.append(inputstring[start:op_start])
+                start = op_end + 1
+                if not is_nested and not for_type_checkers:
+                    out.append("(" + convert(op_start + 1, op_end) + ")")
+                    continue
+                value, none_result, result = (convert(*span, for_type_checkers=True) for span in (value, none_result, result))
+                if result == var:
+                    # (both the truthy and the falsy values that aren't None)
+                    shown = "{var} if ({var} := {value}) else {none_result} if {var} is None else {var}"
+                elif result.startswith((var + ".", var + "[")):
+                    shown = "(({var} := {value}), {none_result} if {var} is None else {result})[1]"
+                else:
+                    shown = "{none_result} if ({var} := {value}) is None else {result}"
+                shown = shown.format(var=var, value=value, none_result=none_result, result=result)
+                out.append("(" + shown + ")" if for_type_checkers else "((" + shown + ") if TYPE_CHECKING else " + inputstring[op_start + 1:op_end] + ")")
+            out.append(inputstring[start:end])
+            return "".join(out)
+        return convert(0, len(inputstring))
+
+    empty_none_result_regex = lazy_compile_regex(r"\((?:\[\]|\{\}) if ")
+
+    def show_none_aware_lambdas(self, inputstring, for_type_checkers=False):
+        """Convert the given compiled code to show type checkers a generator expression, or if for_type_checkers,
+        only that, where a None-aware operator that compiles to a lambda that gets called right there (see none_aware_code) is
+        in the arguments of a call, as in sum(x for x in y() ?? []), or gives an empty list or dict.
+
+        Pyright checks calls of overloaded functions like sum again for each overload, but it only works out the types in such
+        a lambda the first time, and in what a lambda returns, it doesn't work out what an empty list or dict has in it."""
+        out = []
+        start = 0
+        while True:
+            lambda_start = inputstring.find(none_aware_lambda_start, start)
+            if lambda_start == -1:
+                break
+            body_start = lambda_start + len(none_aware_lambda_start)
+            _, body_end = split_at_top_level(inputstring, "", start=body_start, stop_at=close_chars)
+            _, value_end = split_at_top_level(inputstring, "", start=body_end + 2, stop_at=close_chars)
+            is_shown = for_type_checkers or self.empty_none_result_regex.match(inputstring, body_start) is not None
+            depth = 0
+            for i in range(lambda_start - 1, -1, -1):
+                c = inputstring[i]
+                if is_shown or c == "\n":
+                    break
+                elif c in close_chars:
+                    depth += 1
+                elif c in open_chars and depth:
+                    depth -= 1
+                elif c == "(" and self.before_call_regex.match(inputstring, i - 1) is not None:
+                    is_shown = True
+            out.append(inputstring[start:lambda_start])
+            start = value_end + 1
+            if not is_shown:
+                out.append(inputstring[lambda_start:start])
+                continue
+            shown = "({body} for {var} in ({value},)).__next__()".format(
+                var=none_coalesce_var,
+                body=self.show_none_aware_lambdas(inputstring[body_start:body_end], for_type_checkers=True),
+                value=self.show_none_aware_lambdas(inputstring[body_end + 2:value_end], for_type_checkers=True),
+            )
+            out.append(shown if for_type_checkers else "(" + shown + " if TYPE_CHECKING else " + inputstring[lambda_start:start] + ")")
+        out.append(inputstring[start:])
+        return "".join(out)
+
+    leading_indent_regex = lazy_compile_regex("[" + openindent + closeindent + r"\s]*")
+    comments_at_end_regex = lazy_compile_regex(r"(?:\s*#\d+" + unwrapper + r")+\s*\Z")
+
+    def nested_calls_proc(self, inputstring, **kwargs):
+        """Show type checkers what they can check in a reasonable amount of time where there are nested calls (see
+        coconut/compiler/nested_calls.py and show_none_aware)."""
+        inputstring = self.show_none_aware_lambdas(inputstring)
+        # the line, where its code starts and ends, what the names assigned to in the outermost loop that it's in in the same
+        #  function get their values from, if it's in one, whether it can be split up, and whether it's in any block at all
+        lines = []
+        # for each block that the current line is in, the names in the loop that it's in, and whether it's directly in the body of
+        #  a class (whose variables would become part of the class) or hidden from type checkers
+        blocks = []
+        next_block = no_block = (None, False)
+        for line in literal_lines(inputstring, True):
+            code_start = self.leading_indent_regex.match(line).end()
+            after_code = self.after_code_regex.search(line, code_start)
+            code_end = len(line) if after_code is None else after_code.start()
+            code = line[code_start:code_end]
+            for c in line[:code_start]:
+                if c == openindent:
+                    blocks.append(next_block)
+                elif c == closeindent and blocks:
+                    blocks.pop()
+            uses_in_loop, is_excluded = blocks[-1] if blocks else no_block
+            # (blank lines and comments can come between a header and its block)
+            if code and not code.startswith("#"):
+                kind_match = self.block_kind_regex.match(code)
+                kind = None if kind_match is None else kind_match.lastgroup
+                if kind == "loop" and uses_in_loop is None:
+                    uses_in_loop = {}
+                next_block = (
+                    None if kind in ("def", "class") else uses_in_loop,
+                    kind in ("class", "hidden") or is_excluded and kind != "def",
+                )
+                if uses_in_loop is not None:
+                    names, used_names = get_assigned(code)
+                    for name in names:
+                        uses_in_loop.setdefault(name, []).extend(used_names)
+            else:
+                is_excluded = True
+            lines.append((line, code_start, code_end, uses_in_loop, is_excluded, bool(blocks)))
+            for c in line[code_end:]:
+                if c == openindent:
+                    blocks.append(next_block)
+                elif c == closeindent and blocks:
+                    blocks.pop()
+
+        out = []
+        for line, code_start, code_end, uses_in_loop, is_excluded, in_block in lines:
+            code = line[code_start:code_end]
+            shown_lines = None
+            # (in an f-string, there's nowhere to put any other statements)
+            if not is_excluded and self.outer_ln is None:
+                comments_match = self.comments_at_end_regex.search(code)
+                comments = "" if comments_match is None else comments_match.group()
+                shown_lines = split_nested_calls(
+                    code[:len(code) - len(comments)],
+                    uses_in_loop,
+                    in_block,
+                    self.use_mypy_types,
+                    partial(self.get_temp_var, "stage"),
+                    self.wrap_comment(" pyright: ignore"),
+                    comments,
+                )
+            if shown_lines is None:
+                out.append(self.show_none_aware(line))
+            else:
+                line_end = "".join(marker.group() for marker in self.ln_number_regex.finditer(line, code_end)) + "\n"
+                out += [line[:code_start], "if TYPE_CHECKING:", line_end, openindent]
+                for shown_line in shown_lines:
+                    out.append(shown_line if shown_line in (openindent, closeindent) else self.show_none_aware(shown_line) + line_end)
+                out += [closeindent, "else:", line_end, openindent, code, line_end, closeindent]
+                out += self.indent_marker_regex.findall(line, code_end)
         return "".join(out)
 
     def renumber_temp_vars_proc(self, inputstring, **kwargs):
@@ -18402,7 +18665,9 @@ if not TYPE_CHECKING:
         before, since that would keep type checkers from narrowing it in lambdas, and could make it a local variable.
 
         They also have to if every way to get to the code after the match assigns the same name, since type checkers would
-        otherwise think that it might not have been assigned."""
+        otherwise think that it might not have been assigned. And they do, where possible, if the cases assign to anything that
+        the code after the match can see, since it can take Pyright exponentially long in a loop to work out the types of names
+        that depend on each other if it thinks that every case could come after every other."""
         narrowing = MatchNarrowing(len(cases))
         # (what has a where block is hidden)
         cases = [(matches, cond, None if code is None else self.unhide_code("".join(code))[0]) for matches, cond, code in cases]
@@ -18436,6 +18701,11 @@ if not TYPE_CHECKING:
                 if not all_exclusive:
                     narrowing.exclusive = [False] * len(cases)
 
+        # whether to put what comes after each case that something comes after in an else, given that the cases assign to names
+        else_after = match_var is not None and any(
+            assigned_names(code) for (_, _, code), case_ends in zip(cases, ends) if code is not None and not case_ends
+        )
+        last_i = len(cases) - (unmatched is None and not has_check)
         depth = 0
         # what the earlier cases handle, how much of that type checkers have been told that item isn't, whether we know that
         #  item is still what they matched, and whether the code after an earlier case can also get to the next one, as far as
@@ -18460,12 +18730,12 @@ if not TYPE_CHECKING:
             narrowing.before[i] = before
 
             can_narrow = needs[i]
-            if needs[i] and not ends[i] and not all_exclusive:
+            if (needs[i] or else_after and i < last_i) and not ends[i] and not all_exclusive:
                 new_depth = depth_after(i, depth)
                 narrowing.exclusive[i] = new_depth + max_depth <= max_match_nesting
                 if narrowing.exclusive[i]:
                     depth = new_depth
-                else:
+                elif needs[i]:
                     can_narrow = knows_item = False
             if can_narrow:
                 narrowing.matched[i] = implied[i]
