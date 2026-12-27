@@ -1966,6 +1966,8 @@ class Command(object):
                     # (map_mypy_line has read the compiled code if it's Coconut's)
                     if location and is_internal_note(line, compiled_lines_cache.get(location.group("path"), []), int(location.group("ln")) - 1):
                         logger.log("[MyPy:{std}] (hidden)".format(std="err" if is_err else "out"), line)
+                        if ": error: " in line:
+                            num_hidden += 1
                         continue
                     shown_msg = mypy_compiled_location_regex.sub("", line)
                     is_error = ": error: " in line

@@ -5841,8 +5841,58 @@ found undefined name 'न\u094dx' (use explicit '\\न\u094dx' syntax to bypass)
         assert parse("a = g(h(" + none_aware + "))", "lenient") == "a = g(h(" + compiled + "))", none_aware
         for not_nested in ("a = {}", "a = g({})", "a = [g((1, {}))]", "g(1)\ng({})"):
             assert "TYPE_CHECKING" not in parse(not_nested.format(none_aware), "lenient"), (not_nested, none_aware)
+
+    # assignments of nested calls of built-ins that use what's assigned to in a loop are shown to type checkers as one statement for
+    #  each call, since both of them can take exponentially long to check those otherwise
+    loop_pipe = "xs = xs |> map$(f) |> filter$(g) |> map$(h) |> list"
+    orig_pipe = "xs = (list)((map)(h, (filter)(g, (map)(f, xs))))"
+    #  (after which Pyright only looks for errors in the original calls, since it misses some in the others)
+    split_pipe = (
+        "if TYPE_CHECKING:",
+        "    _coconut_stage_0 = (map)(h, (filter)(g, (map)(f, xs)))",
+        "    _coconut_stage_1 = (map)(f, xs)  # pyright: ignore",
+        "    _coconut_stage_2 = (filter)(g, _coconut_stage_1)  # pyright: ignore",
+        "    _coconut_stage_3 = (map)(h, _coconut_stage_2)  # pyright: ignore",
+        "    xs = (list)(_coconut_stage_3)",
+        "else:",
+        "    " + orig_pipe,
+        "",
+    )
+    indented = (lines, indent) => "\n".join((" " * indent + line if line else line) for line in lines)
+    assert parse("while a:\n    " + loop_pipe, "block") == "while a:\n" + indented(split_pipe, 4)
+    assert parse("for a in b:\n    if a:\n        " + loop_pipe + "\n    c", "block") == "for a in b:\n    if a:\n" + indented(split_pipe, 8) + "    c\n"
+    assert parse("def F(xs):\n    while a:\n        " + loop_pipe.replace("xs =", "xs: T ="), "block") == (
+        "def F(xs):\n    while a:\n" + indented(split_pipe, 8).replace("xs =", "xs: T =")
+    )
+    setup(line_numbers=False, target="3.5")
+    assert "        xs = (list)(_coconut_stage_3)  # type: T" in parse("while a:\n    " + loop_pipe.replace("xs =", "xs: T ="), "block").splitlines()
+    setup(line_numbers=False, target="3.8")
+    for not_split in (
+        loop_pipe,
+        "if a:\n    " + loop_pipe,
+        "while a:\n    " + loop_pipe.replace("xs =", "ys ="),
+        "while a:\n    " + loop_pipe.replace("xs =", "ys: xs ="),
+        "while a:\n    " + loop_pipe.replace(" |> map$(h)", ""),
+        "while a:\n    " + loop_pipe.replace("map$(f)", "map$(await f)"),
+        "while a:\n    " + loop_pipe.replace("map$(f)", "map$(y := f)"),
+        "while a:\n    def f(xs):\n        " + loop_pipe,
+        "while a:\n    class A:\n        " + loop_pipe,
+    ):
+        assert "_coconut_stage" not in parse(not_split, "block"), not_split
+    # (which only MyPy also needs for very long ones when there isn't any loop)
+    long_pipe = "xs" + " |> filter$(x => x)" * 6 + " |> list"
+    for long_stmt, last_shown in (
+        ("ys = " + long_pipe, "    ys = (list)(_coconut_stage_5)"),
+        ("def f(xs) = " + long_pipe, "        return (list)(_coconut_stage_5)"),
+        ("def f(xs):\n    " + long_pipe, "        (list)(_coconut_stage_5)"),
+    ):
+        assert "_coconut_stage" not in parse(long_stmt, "block"), long_stmt
         setup(line_numbers=False, target="3.8", use_mypy_types=True)
-        assert "TYPE_CHECKING" not in parse("a = g(h(" + none_aware + "))", "lenient"), none_aware
+        assert last_shown in parse(long_stmt, "block").splitlines(), parse(long_stmt, "block")
+        # (what's evaluated or displayed has to stay an expression)
+        assert "_coconut_stage" not in parse(long_pipe, "block")
+        assert "_coconut_stage" not in parse("class A:\n    ys = " + long_pipe, "block")
+        assert "_coconut_stage" not in parse("ys = f'{" + long_pipe + "}'", "block")
         setup(line_numbers=False, target="3.8")
 
     assert "TYPE_CHECKING" not in parse("class A:\n    def g(self) = f()?.y", "block")
@@ -9414,7 +9464,7 @@ def f[T](x):
     #  given to something overloaded, like map, since that would take type checkers exponentially long; see test_lazy_list_type_checks
     #  in main_test.py)
     setup(line_numbers=False, target="3.8")
-    #  (since these are in nested calls, type checkers see something else for them; see Compiler.none_aware_proc)
+    #  (since these are in nested calls, type checkers see something else for them; see Compiler.show_none_aware)
     shown_attr = (
         "((((X := f()), None if X is None else X.x)[1]) if TYPE_CHECKING else None if (X := f()) is None else X.x)"
     ).replace("X", "__coconut_none_coalesce_0__")
@@ -13142,6 +13192,9 @@ def test_typecheck_messages() -> bool:
     compiled_lines = ["    _coconut_case_match_check_0 = False  # type: _coconut.bool  #1", "    y = 1  # type: int  #2"]
     assert [is_internal_note(unchecked_note, compiled_lines, i) for i in range(3)] == [True, False, False]
     assert not is_internal_note("Incompatible types in assignment", compiled_lines, 0)
+    # (nor are there any variables to annotate for its errors about the ones that nested calls get split up into)
+    assert is_internal_note('Need type annotation for\n"_coconut_stage_12"  [var-annotated]', compiled_lines, 1)
+    assert not is_internal_note('Need type annotation for "y"  [var-annotated]', compiled_lines, 1)
     for own_ignore, is_own in (("misc", True), ("override, unused-ignore", True), ("no-untyped-def, unused-ignore", True), ("override", False), ("no-untyped-def", False), ("arg-type, misc", False)):
         ignore_note = f'Error code "arg-type" not covered by "type: ignore[{own_ignore}]" comment'
         for ignore_line, on_method in (("    def f(self: U) -> int:  #1", True), ("    @overload  #1", True), ("    y = f(1)  #1", False)):

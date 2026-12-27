@@ -2713,6 +2713,15 @@ def follow_events(events: Event[]) -> (int; int; int; Progress):
     return a, b, c, progress
 
 
+def step_nums(nums: List[int], steps: int) -> List[int]:
+    """Pipelines that reassign what they start with in a loop."""
+    evens, odds = nums |> list, nums |> list
+    for step in range(steps):
+        evens = evens |> map$(n => n + step) |> filter$(n => n % 2 == 0) |> map$(.+ len(odds)) |> list
+        odds = odds |> enumerate |> map$(pair => pair[0] + pair[1]) |> filter$(n => n % 2 == 1) |> reversed |> list
+    return evens + odds
+
+
 def check_time_typing_test() -> bool:
     """Code that type checkers would take a very long time (or forever) on if it compiled to the simplest thing that works."""
     events: List[Event] = [Started(3), Moved(1, "x"), Tagged(("a", "b")), Failed("bad", 4), Closed(None), Counted(2)]
@@ -2727,6 +2736,23 @@ def check_time_typing_test() -> bool:
         assert_type(added, List[int])
         assert_type(shouted, str)
     assert (doubled, added, shouted) == ([4, 6], [6], "")
+    assert step_nums([1, 2, 3, 4], 1) == [6, 8, 7, 5, 3, 1]
+    words = (
+        ["ab", "c", "def", "ghij"]
+        |> map$(word => (word, len(word)))
+        |> filter$(pair => pair[1] > 1)
+        |> map$(pair => (pair[0].upper(), pair[1] * 2))
+        |> sorted$(key=pair => -pair[1])
+        |> filter$(pair => pair[1] < 8)
+        |> map$(pair => (pair[0], str(pair[1])))
+        |> filter$(shown => len(shown) == 2)
+        |> map$(shown => shown[0] + shown[1])
+        |> filter$(shown => shown)
+        |> list
+    )
+    if TYPE_CHECKING:
+        assert_type(words, List[str])
+    assert words == ["DEF6", "AB4"]
     return True
 
 

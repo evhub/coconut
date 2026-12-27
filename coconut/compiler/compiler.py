@@ -229,6 +229,7 @@ from coconut.terminal import (
 from coconut.compiler.match_iterators import (
     share_iterators,
 )
+from coconut.compiler.nested_calls import split_nested_calls
 from coconut.compiler.matching import (
     Matcher,
     case_prefilters,
@@ -1080,7 +1081,7 @@ class Compiler(Grammar, CompilerSettings):
     postprocs = reformatprocs[:2] + [
         lambda self: self.class_temp_vars_proc,
         lambda self: self.narrowing_assert_proc,
-        lambda self: self.none_aware_proc,
+        lambda self: self.nested_calls_proc,
     ] + reformatprocs[2:-2] + [
         lambda self: self.exc_group_proc,
     ] + reformatprocs[-2:] + [
@@ -8249,7 +8250,9 @@ if TYPE_CHECKING:
         self.class_temp_vars -= other_names
         return "".join(out)
 
-    block_kind_regex = lazy_compile_regex(r"(?P<try>try:)|(?P<loop>(?:async\s+)?for\b|while\b)|(?P<scope>(?:async\s+)?def\b|class\b)")
+    block_kind_regex = lazy_compile_regex(
+        r"(?P<try>try:)|(?P<loop>(?:async\s+)?for\b|while\b)|(?P<def>(?:async\s+)?def\b)|(?P<class>class\b)|(?P<hidden>if not TYPE_CHECKING\b)",
+    )
     # what comes after the code on a line: a line number, the start or end of a block, or the end of the line
     after_code_regex = lazy_compile_regex("[" + lnwrapper + openindent + closeindent + "\n]")
 
@@ -8283,7 +8286,7 @@ if TYPE_CHECKING:
                 elif part.strip() and not part.lstrip().startswith(("#", lnwrapper)):
                     kind_match = self.block_kind_regex.match(part.lstrip())
                     kind = None if kind_match is None else kind_match.lastgroup
-                    if kind == "scope":
+                    if kind in ("def", "class"):
                         next_block = no_block
                     else:
                         next_block = (in_try or kind == "try", [0] if kind == "loop" and loop is None else loop)
@@ -8315,15 +8318,15 @@ if TYPE_CHECKING:
     none_aware_else = " is None else "
     before_call_regex = lazy_compile_regex(r"[\w)\]]", re.U)
 
-    def none_aware_proc(self, inputstring, **kwargs):
-        """Show Pyright what it can check in a reasonable amount of time where a None-aware operator (see none_aware_code) is in
-        the arguments of nested calls, as in (x() ?? []) |> map$(f) |> list.
+    def show_none_aware(self, inputstring):
+        """Convert the given compiled code to show type checkers what Pyright can check in a reasonable amount of time where a
+        None-aware operator (see none_aware_code) is in the arguments of nested calls, as in (x() ?? []) |> map$(f) |> list.
 
         To find the right overloads and type parameters for those, Pyright checks what's in them many times. Each time, it
         already knows the type of (<var> := <value>) is None, since it remembers the type of every expression other than an
         assignment expression, but not that of <var>, for which it then has to check the whole statement again, which takes
         exponentially long. So the assignment expression can't be in another expression that comes before <var> is used."""
-        if self.use_mypy_types or self.none_aware_test_regex.search(inputstring) is None:
+        if self.none_aware_test_regex.search(inputstring) is None:
             return inputstring
 
         # (the start, the end, whether it's in nested calls, the variable, and the (start, end) of the value, of the result if
@@ -8380,6 +8383,68 @@ if TYPE_CHECKING:
             out.append(inputstring[start:end])
             return "".join(out)
         return convert(0, len(inputstring))
+
+    leading_indent_regex = lazy_compile_regex("[" + openindent + closeindent + r"\s]*")
+    comments_at_end_regex = lazy_compile_regex(r"(?:\s*#\d+" + unwrapper + r")+\s*\Z")
+
+    def nested_calls_proc(self, inputstring, **kwargs):
+        """Show type checkers what they can check in a reasonable amount of time where there are nested calls (see
+        coconut/compiler/nested_calls.py and show_none_aware)."""
+        lines = []
+        # for each block that the current line is in, whether it's in a loop in the same function, and whether it's directly in
+        #  the body of a class (whose variables would become part of the class) or hidden from type checkers
+        blocks = []
+        next_block = no_block = (False, False)
+        for line in literal_lines(inputstring, True):
+            code_start = self.leading_indent_regex.match(line).end()
+            after_code = self.after_code_regex.search(line, code_start)
+            code_end = len(line) if after_code is None else after_code.start()
+            code = line[code_start:code_end]
+            for c in line[:code_start]:
+                if c == openindent:
+                    blocks.append(next_block)
+                elif c == closeindent and blocks:
+                    blocks.pop()
+            in_loop, is_excluded = blocks[-1] if blocks else no_block
+            shown_lines = None
+            # (blank lines and comments can come between a header and its block)
+            if code and not code.startswith("#"):
+                kind_match = self.block_kind_regex.match(code)
+                kind = None if kind_match is None else kind_match.lastgroup
+                next_block = (
+                    kind == "loop" or in_loop and kind not in ("def", "class"),
+                    kind in ("class", "hidden") or is_excluded and kind != "def",
+                )
+                # (an expression on its own at the top level could be what's evaluated or displayed, so it has to stay one)
+                if not is_excluded and self.outer_ln is None:
+                    comments_match = self.comments_at_end_regex.search(code)
+                    comments = "" if comments_match is None else comments_match.group()
+                    shown_lines = split_nested_calls(
+                        code[:len(code) - len(comments)],
+                        in_loop,
+                        bool(blocks),
+                        self.use_mypy_types,
+                        partial(self.get_temp_var, "stage"),
+                        self.wrap_comment(" pyright: ignore"),
+                    )
+                    if shown_lines is not None:
+                        # (including the type comment of an annotated assignment on targets without annotations)
+                        shown_lines[-1] += comments
+            if shown_lines is None:
+                lines.append(self.show_none_aware(line))
+            else:
+                line_end = "".join(marker.group() for marker in self.ln_number_regex.finditer(line, code_end)) + "\n"
+                lines += [line[:code_start], "if TYPE_CHECKING:", line_end, openindent]
+                for shown_line in shown_lines:
+                    lines += [self.show_none_aware(shown_line), line_end]
+                lines += [closeindent, "else:", line_end, openindent, code, line_end, closeindent]
+                lines += self.indent_marker_regex.findall(line, code_end)
+            for c in line[code_end:]:
+                if c == openindent:
+                    blocks.append(next_block)
+                elif c == closeindent and blocks:
+                    blocks.pop()
+        return "".join(lines)
 
     def renumber_temp_vars_proc(self, inputstring, **kwargs):
         """Number the temporary variables (see get_temp_var) in the order that they first appear in the compiled code, and give
