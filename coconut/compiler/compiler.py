@@ -22067,6 +22067,21 @@ else:
         line_start = original.rfind("\n", 0, loc) + 1
         return original.find("del", line_start, loc) != -1 and self.del_target_prefix_regex.search(original, line_start, loc) is not None
 
+    # what comes after a function that's called without any arguments
+    empty_call_regex = lazy_compile_regex(r"\s*\(\s*\)")
+
+    def get_super_name(self):
+        """Get what super is compiled to, which, on targets that support Python 2, adds the code that it needs there to what's before
+        the statement (see base_name_handle)."""
+        if self.target.startswith("3") or not self.in_method:
+            return "super"
+        cls_context = self.current_parsing_context("class")
+        return self.add_code_before_marker_with_replacement(
+            "super",
+            "_coconut_get_class = lambda: " + cls_context["name_prefix"] + cls_context["name"] + "\n",
+            add_spaces=False,
+        )
+
     def base_name_handle(self, original, loc, tokens, assign=False, outer_setname=False, expr_setname=False, classname=False, is_final=False, is_module=False):
         """Handle the given base name."""
         if classname:
@@ -22590,13 +22605,24 @@ else:
                 )
             else:
                 return "_coconut_exec"
+        elif (
+            not assign
+            and name == "super"
+            and self.current_parsing_context("except_guard") is not None
+            and self.parsing_context["expr_scope"][-1] == "comprehension"
+            and self.empty_call_regex.match(original, loc + len(name))
+        ):
+            # super() only works in the function that it's in, but the guard goes in a comprehension or lambda
+            super_func = self.get_temp_var("super", loc)
+            self.add_code_before[super_func] = super_func + " = lambda obj=" + self.get_super_name() + "(): obj"
+            return super_func
         elif not assign and name in super_names and not self.target.startswith("3"):
             # Python 3 gives any function in a class that uses one of these names the class it's in, even if the class doesn't
             #  have its name yet or anymore, so only Python 2 looks it up by its name (see _coconut_super in the header)
-            if self.in_method:
+            if name == "super":
+                return self.get_super_name()
+            elif self.in_method:
                 enclosing_cls = cls_context["name_prefix"] + cls_context["name"]
-                if name == "super":
-                    return self.add_code_before_marker_with_replacement(name, "_coconut_get_class = lambda: " + enclosing_cls + "\n", add_spaces=False)
                 # (MyPy doesn't know __class__)
                 return self.add_code_before_marker_with_replacement(
                     "_coconut_class",

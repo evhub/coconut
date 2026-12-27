@@ -13,9 +13,26 @@ class HttpError(Exception):
         self.code = code
         self.msg = msg
 
+    def is_code(self, code: int) -> bool = self.code == code
+
 
 class ServerError(HttpError):
     pass
+
+
+class SubError(ServerError):
+    def is_code(self, code: int) -> bool = False
+
+    def classify(self, err: HttpError) -> str:
+        try:
+            raise err
+        # (super() only works directly in the method)
+        except ServerError if super().is_code(self.code):
+            return "same"
+        except HttpError as e if super().is_code(e.code):
+            return e.msg
+        except HttpError:
+            return "other"
 
 
 def classify(err: BaseException) -> object:
@@ -299,6 +316,11 @@ def except_guard_test() -> bool:
                 got.append(None)
         return got
     assert nested() == [None, (1, (1,)), "four"]
+
+    # super() works in guards
+    assert SubError(500).classify(ServerError(501)) == "same"
+    assert SubError(500).classify(HttpError(500, "msg")) == "msg"
+    assert SubError(500).classify(HttpError(501)) == "other"
 
     # conditional expressions still work as types
     use_key = False

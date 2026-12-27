@@ -11758,6 +11758,23 @@ results = f()
             ((), [("a", 1), ("b", 2), ("c", 1), ("d", 2)]),
             [],
         ]),
+        # the guard of an except clause can use the function that it's in
+        ("", "", '''
+class A:
+    def ok(self, err=None) = err is None or err.args == (1,)
+class B(A):
+    def ok(self, err=None) = False
+    def f(self, err):
+        try:
+            raise err
+        except KeyError if super().ok():
+            return "KeyError"
+        except ValueError as e if super().ok(e) and all(super(B, self).ok(e) for _ in [0]):
+            return "ValueError"
+        except ValueError as e if not super().ok(e):
+            return e.args
+results = [B().f(err) for err in (KeyError(), ValueError(1), ValueError(2))]
+''', ["KeyError", "ValueError", (2,)]),
         # each expression in an f-string is formatted before the ones after it are evaluated
         ("", "", r'''
 class Shown:
