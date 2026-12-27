@@ -1,6 +1,6 @@
 from dataclasses import dataclass
 from enum import Enum
-from typing import Any, NamedTuple, Protocol, TypedDict, cast, get_type_hints, runtime_checkable
+from typing import Any, List, NamedTuple, Protocol, TypedDict, cast, get_type_hints, runtime_checkable
 if TYPE_CHECKING:
     from typing_extensions import assert_type
 
@@ -125,9 +125,9 @@ def operator_intersections_test() -> bool:
     return True
 
 
-def walrus_pipes(nums: list[int], steps: int) -> (list[int]; list[int]):
+def walrus_pipes(nums: List[int], steps: int) -> (List[int]; List[int]):
     """Pipelines with assignment expressions that type checkers would take forever on if they compiled to the simplest thing."""
-    kept: list[int] = []
+    kept: List[int] = []
     for step in range(steps):
         nums = (kept := nums |> map$(n => n + step) |> filter$(n => n > 1) |> list) |> map$(n => n + 1) |> filter$(n => n > 3) |> list
         if (few := nums |> filter$(n => n > step) |> map$(n => n + 1) |> filter$(n => n < 9) |> list):

@@ -8457,8 +8457,11 @@ if TYPE_CHECKING:
             code_start = self.leading_indent_regex.match(line).end()
             after_code = self.after_code_regex.search(line, code_start)
             code_end = len(line) if after_code is None else after_code.start()
-            comments_match = self.comments_at_end_regex.search(line, code_start, code_end)
-            comments = "" if comments_match is None else comments_match.group()
+            comments = ""
+            if line.endswith(unwrapper, code_start, code_end):
+                comments_match = self.comments_at_end_regex.search(line, code_start, code_end)
+                if comments_match is not None:
+                    comments = comments_match.group()
             code = line[code_start:code_end - len(comments)]
             for c in line[:code_start]:
                 if c == openindent:

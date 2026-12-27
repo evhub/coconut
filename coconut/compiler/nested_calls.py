@@ -113,6 +113,8 @@ token_regex = lazy_compile_regex(
     + r"|(?P<assign>:=|(?:<<|>>|(?<![=!<>]))=(?!=)|:)"
     + r"|[)\[\]{},]",
 )
+# what's in any code where we would split off one of those from another (which is much faster to look for than parsing it is)
+two_builtins_regex = lazy_compile_regex(r".*?".join([r"(?<![\w.])(?:" + "|".join(sorted(builtin_check_counts)) + r")\)?[(,]"] * 2), re.S)
 func_name_regex = lazy_compile_regex(r"[\w.]+\Z")
 join_regex = lazy_compile_regex(str_regex_str + r"\.join\Z")
 item_start_regex = lazy_compile_regex(r"\s*\*{0,2}\s*")
@@ -485,7 +487,7 @@ def split_nested_calls(line, loop, for_mypy, get_name, pyright_ignore, comments)
     if "(" not in line or unsplittable_regex.search(line) is not None:
         return None
     if loop is None or no_stages_before_regex.match(line) is not None or not loop.is_from_itself(line):
-        if not for_mypy:
+        if not for_mypy or two_builtins_regex.search(line) is None:
             return None
         expr = parse_nested_calls(line, 0, len(line))
         splitter = NestedCallSplitter(line, max_nested_call_checks, for_mypy, get_name)
