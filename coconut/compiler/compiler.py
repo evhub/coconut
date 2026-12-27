@@ -8318,9 +8318,33 @@ if TYPE_CHECKING:
             out.append(line)
         return "".join(out)
 
-    none_aware_test_regex = lazy_compile_regex(r" if \((_" + reserved_prefix + r"_\w+__) := ")
+    none_aware_test_regex = lazy_compile_regex(r" if (?=\((_" + reserved_prefix + r"_\w+__) := )")
     none_aware_else = " is None else "
     before_call_regex = lazy_compile_regex(r"[\w)\]]", re.U)
+    bracket_regex = lazy_compile_regex(r"[()\[\]{}\n]")
+
+    def is_call_bracket(self, inputstring, ind):
+        """Whether what's at the given index of the given compiled code is the opening parenthesis of a call."""
+        return inputstring[ind] == "(" and ind > 0 and self.before_call_regex.match(inputstring, ind - 1) is not None
+
+    def enclosing_brackets(self, inputstring, regex):
+        """Get (the match, where the innermost bracket that it's in starts on the same line or None, how many calls it's in the
+        arguments of on the same line) for each match of the given regex, which can't match any brackets."""
+        # (where each open bracket is, and how many of the ones up to it are calls')
+        brackets = []
+        last_end = 0
+        for found in regex.finditer(inputstring):
+            for bracket_match in self.bracket_regex.finditer(inputstring, last_end, found.start()):
+                c, ind = bracket_match.group(), bracket_match.start()
+                if c in open_chars:
+                    brackets.append((ind, (brackets[-1][1] if brackets else 0) + self.is_call_bracket(inputstring, ind)))
+                elif c == "\n":
+                    brackets = []
+                elif brackets:
+                    brackets.pop()
+            last_end = found.start()
+            start, num_calls = brackets[-1] if brackets else (None, 0)
+            yield found, start, num_calls
 
     def show_none_aware(self, inputstring):
         """Convert the given compiled code to show type checkers what Pyright can check in a reasonable amount of time where a
@@ -8336,37 +8360,28 @@ if TYPE_CHECKING:
         # (the start, the end, whether it's in nested calls, the variable, and the (start, end) of the value, of the result if
         #  the value is None, and of the result if it isn't) of each None-aware operator, in the order that they start in
         operators = []
-        for test_match in self.none_aware_test_regex.finditer(inputstring):
-            _, value_end = split_at_top_level(inputstring, "", start=test_match.end(), stop_at=close_chars)
+        for test_match, start, num_calls in self.enclosing_brackets(inputstring, self.none_aware_test_regex):
+            if start is None:
+                continue
+            value_start = test_match.end() + len("(" + test_match.group(1) + " := ")
+            _, value_end = split_at_top_level(inputstring, "", start=value_start, stop_at=close_chars)
             result_start = value_end + 1 + len(self.none_aware_else)
             if inputstring[value_end + 1:result_start] != self.none_aware_else:
                 continue
             _, end = split_at_top_level(inputstring, "", start=result_start, stop_at=close_chars)
-            start = None
-            depth = num_calls = 0
-            for i in range(test_match.start() - 1, -1, -1):
-                c = inputstring[i]
-                if c in close_chars:
-                    depth += 1
-                elif c in open_chars and depth:
-                    depth -= 1
-                elif c in open_chars:
-                    if start is None:
-                        start = i
-                    elif c == "(" and self.before_call_regex.match(inputstring, i - 1) is not None:
-                        num_calls += 1
-                        if num_calls >= 2:
-                            break
-                elif c == "\n":
-                    break
-            if start is not None:
-                operators.append((start, end, num_calls >= 2, test_match.group(1), (test_match.end(), value_end), (start + 1, test_match.start()), (result_start, end)))
+            # (the brackets that it's directly in are only a call's if it's the call's only argument)
+            if self.is_call_bracket(inputstring, start):
+                num_calls -= 1
+            operators.append((start, end, num_calls >= 2, test_match.group(1), (value_start, value_end), (start + 1, test_match.start()), (result_start, end)))
         operators.sort()
+        op_starts = [operator[0] for operator in operators]
 
         def convert(start, end, for_type_checkers=False):
             """Get the given part of the code with the None-aware operators in it converted (or just what type checkers see)."""
             out = []
-            for op_start, op_end, is_nested, var, value, none_result, result in operators:
+            for i in range(bisect_left(op_starts, start), bisect_left(op_starts, end)):
+                op_start, op_end, is_nested, var, value, none_result, result = operators[i]
+                # (the ones in the last one have already been converted)
                 if op_start < start or op_end >= end:
                     continue
                 out.append(inputstring[start:op_start])
@@ -8388,6 +8403,7 @@ if TYPE_CHECKING:
             return "".join(out)
         return convert(0, len(inputstring))
 
+    none_aware_lambda_regex = lazy_compile_regex("(?=" + re.escape(none_aware_lambda_start) + ")")
     empty_none_result_regex = lazy_compile_regex(r"\((?:\[\]|\{\}) if ")
 
     def show_none_aware_lambdas(self, inputstring, for_type_checkers=False):
@@ -8399,25 +8415,15 @@ if TYPE_CHECKING:
         a lambda the first time, and in what a lambda returns, it doesn't work out what an empty list or dict has in it."""
         out = []
         start = 0
-        while True:
-            lambda_start = inputstring.find(none_aware_lambda_start, start)
-            if lambda_start == -1:
-                break
+        for lambda_match, _, num_calls in self.enclosing_brackets(inputstring, self.none_aware_lambda_regex):
+            lambda_start = lambda_match.start()
+            # (the ones in the last one have already been converted)
+            if lambda_start < start:
+                continue
             body_start = lambda_start + len(none_aware_lambda_start)
             _, body_end = split_at_top_level(inputstring, "", start=body_start, stop_at=close_chars)
             _, value_end = split_at_top_level(inputstring, "", start=body_end + 2, stop_at=close_chars)
-            is_shown = for_type_checkers or self.empty_none_result_regex.match(inputstring, body_start) is not None
-            depth = 0
-            for i in range(lambda_start - 1, -1, -1):
-                c = inputstring[i]
-                if is_shown or c == "\n":
-                    break
-                elif c in close_chars:
-                    depth += 1
-                elif c in open_chars and depth:
-                    depth -= 1
-                elif c == "(" and self.before_call_regex.match(inputstring, i - 1) is not None:
-                    is_shown = True
+            is_shown = for_type_checkers or num_calls or self.empty_none_result_regex.match(inputstring, body_start) is not None
             out.append(inputstring[start:lambda_start])
             start = value_end + 1
             if not is_shown:
