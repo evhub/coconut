@@ -1,6 +1,6 @@
 from dataclasses import dataclass
 from enum import Enum
-from typing import Any, NamedTuple, Protocol, TypedDict, cast, get_type_hints, runtime_checkable
+from typing import Any, List, NamedTuple, Protocol, TypedDict, cast, get_type_hints, runtime_checkable
 if TYPE_CHECKING:
     from typing_extensions import assert_type
 
@@ -123,6 +123,16 @@ def operator_intersections_test() -> bool:
         assert isinstance(AddableArea(), has_both), has_both.__mro__
         assert not isinstance(Picture(), has_both) and not isinstance(1, has_both), has_both.__mro__
     return True
+
+
+def walrus_pipes(nums: List[int], steps: int) -> (List[int]; List[int]):
+    """Pipelines with assignment expressions that type checkers would take forever on if they compiled to the simplest thing."""
+    kept: List[int] = []
+    for step in range(steps):
+        nums = (kept := nums |> map$(n => n + step) |> filter$(n => n > 1) |> list) |> map$(n => n + 1) |> filter$(n => n > 3) |> list
+        if (few := nums |> filter$(n => n > step) |> map$(n => n + 1) |> filter$(n => n < 9) |> list):
+            nums = few
+    return nums, (last := kept) |> filter$(n => n > 1) |> map$(n => n + 1) |> filter$(n => n > 2) |> map$(n => n - 1) |> filter$(n => n < 9) |> list
 
 
 def py38_test() -> bool:
@@ -367,4 +377,7 @@ def py38_test() -> bool:
         case(==0) = (def (x=(num := 3)) => x + num)()
         case(_) = num
     assert default_assigns(0) == 6 and default_assigns(1) == 7
+
+    # what type checkers get shown for nested calls still includes the assignment expressions in them
+    assert walrus_pipes([1, 2, 3, 4], 2) == ([8], [6, 7])
     return True

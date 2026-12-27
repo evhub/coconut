@@ -102,6 +102,9 @@ if sys.version_info >= (3, 11):
     from typing import NamedTuple as NamedTuple
 else:
     from typing_extensions import NamedTuple as NamedTuple
+# (always false when the code runs; its type is what makes MyPy know that what's in an if on it always gets evaluated, even in
+#  an expression (see show_only_to_type_checkers in coconut/compiler/nested_calls.py))
+TYPE_CHECKING: _Literal[True] = ...
 collections = _collections
 copy = _copy
 functools = _functools
