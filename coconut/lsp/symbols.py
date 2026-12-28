@@ -59,15 +59,47 @@ def _range(line, start, end_line=None, end=None):
     }
 
 
+def only_definitions(body):
+    """Get the statements in the body of something in compiled code that document_symbols looks at, without everything else in them (so
+    that keeping them doesn't take much memory)."""
+    found = []
+    for node in body:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            node.args = node.returns = None
+            node.decorator_list = []
+        elif isinstance(node, ast.ClassDef):
+            # (a data type's body starts with _coconut_is_data = True, which a class with a data type in it doesn't)
+            node.is_data = any(
+                isinstance(stmt, ast.Assign) and any(isinstance(target, ast.Name) and target.id == "_coconut_is_data" for target in stmt.targets)
+                for stmt in node.body[:6]
+            )
+            node.keywords = node.decorator_list = []
+        elif isinstance(node, (ast.Assign, ast.AnnAssign)):
+            node.value = node.annotation = None
+        elif isinstance(node, (ast.If, ast.Try, ast.With, ast.For, ast.While)):
+            node.test = node.items = node.target = node.iter = None
+            for handler in getattr(node, "handlers", []) or []:
+                handler.body = only_definitions(handler.body)
+        else:
+            continue
+        for field in ("body", "orelse", "finalbody"):
+            if getattr(node, field, None):
+                setattr(node, field, only_definitions(getattr(node, field)))
+        found.append(node)
+    return found
+
+
 def document_symbols(doc, line_mapper=None, reader=None, cell_of=None):
     """Build hierarchical LSP DocumentSymbols for a CompiledDocument.
 
     line_mapper optionally maps a source line of the compiled document to the current document, which reader is a Reader for. If it's
     the cells of a notebook, cell_of says which one a line of it is in, since each one has its own symbols."""
-    try:
-        tree = ast.parse(doc.compiled)
-    except SyntaxError:
-        return []
+    # (what doesn't depend on the current document is kept, since it's asked for after every change to it)
+    if doc.definitions is None:
+        try:
+            doc.definitions = only_definitions(ast.parse(doc.compiled).body)
+        except SyntaxError:
+            doc.definitions = []
     mapper = line_mapper or (lambda line: line)
 
     def src_of(lineno):
@@ -174,12 +206,7 @@ def document_symbols(doc, line_mapper=None, reader=None, cell_of=None):
                 if union_prefix is not None:
                     sym = make(node.name[len(union_prefix):], KIND_CLASS, node, parent_src)
                 else:
-                    # (a data type's body starts with _coconut_is_data = True, which a class with a data type in it doesn't)
-                    is_data = any(
-                        isinstance(stmt, ast.Assign) and any(isinstance(target, ast.Name) and target.id == "_coconut_is_data" for target in stmt.targets)
-                        for stmt in node.body[:6]
-                    )
-                    sym = make(node.name, KIND_STRUCT if is_data else KIND_CLASS, node, parent_src)
+                    sym = make(node.name, KIND_STRUCT if node.is_data else KIND_CLASS, node, parent_src)
                 if sym is not None:
                     sym["children"] = visit(node.body, src_of(node.lineno), True)
                     if union_prefix is not None:
@@ -223,7 +250,7 @@ def document_symbols(doc, line_mapper=None, reader=None, cell_of=None):
                 finish_union(sym)
         return symbols
 
-    return fit_to_source(visit(tree.body, None, False), reader or Reader(doc.source))
+    return fit_to_source(visit(doc.definitions, None, False), reader or Reader(doc.source))
 
 
 def fit_to_source(symbols, reader):

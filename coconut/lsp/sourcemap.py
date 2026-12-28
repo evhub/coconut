@@ -163,6 +163,8 @@ class CompiledDocument(object):
                 self.src_to_compiled.setdefault(si, []).append(ci)
         # the first compiled line that came from user code (everything before is the header)
         self.body_start = next((i for i, s in enumerate(self.line_map) if s is not None), len(self.line_map))
+        self.definitions = None  # (made by document_symbols)
+        self.located = {}  # what locate_name has found
 
     def source_line(self, line):
         if 0 <= line < len(self.source_lines):
@@ -239,6 +241,12 @@ class CompiledDocument(object):
 
     def locate_name(self, src, name, neighbors=True):
         """Find identifier name on source line src (or, failing that, an adjacent line): (line, col)."""
+        key = (src, name, neighbors)
+        if key not in self.located:
+            self.located[key] = self.find_name(src, name, neighbors)
+        return self.located[key]
+
+    def find_name(self, src, name, neighbors):
         deltas = (0, 1, -1, 2, -2) if neighbors else (0,)
         for delta in deltas:
             near = src + delta
