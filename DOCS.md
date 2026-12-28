@@ -544,6 +544,8 @@ To make Coconut built-ins universal across Python versions, Coconut makes availa
 
 _Note: Coconut's `repr` can be somewhat tricky, as it will attempt to remove the `u` before reprs of unicode strings on Python 2, but will not always be able to do so if the unicode string is nested. `!r`, `!a`, and `=` in f-strings use Coconut's `repr` on Python 2 as well._
 
+_Note: below Python 3.5, Python evaluates the keyword arguments of a call before what's unpacked with a `*` in it, even if they come after it. Coconut doesn't change that, so there, `f(*xs(), last=y())` calls `y` first. Otherwise, Coconut evaluates and unpacks what's in a call or display with `*` or `**` in it in the same order as the newest Python does._
+
 _Note: on Python 2, Coconut's `object` is a subclass of Python 2's `object` that gives classes inheriting from it Python 3's `__ne__` and `__bool__` (while `__next__` works in any class compiled with Coconut). Thus, on Python 2, `isinstance(x, object)` (and the class pattern `object()`) is only true for instances of classes that inherit from Coconut's `object`, not for built-in values like `5` or `"abc"`. To check for any object on every Python version, use `py_object` instead._
 
 _Note: Coconut's string literals are unicode strings on Python 2, while the names of classes and functions have to be native strings there, so code that needs to run on Python 2 should wrap a name that it gives to `type` or assigns to `__name__` in `py_str`, as in `type(py_str("Name"), (Base,), {})`._

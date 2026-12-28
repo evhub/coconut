@@ -11785,11 +11785,9 @@ def f():
     it = items()
     results.append((*it$[:2], next(it)))
     it = items()
-    results.append(args(*it$[:2], next(it), *it, last=next(it, None)))
+    results.append(args(*it$[:2], next(it), *it))
     it = items()
     results.append(3 |*> args$(*it$[:1], next(it)) if False else [1, 2] |*> args$(*it$[:2], next(it)))
-    it = items()
-    results.append([1, 2] |*> args$(*it$[:2], last=next(it)))
     it = items()
     results.append(Keys()[*it$[:2], next(it)])
     xs = [1, 2]
@@ -11815,9 +11813,8 @@ results = f()
 ''', [
             [1, 2, 3, 4],
             (1, 2, 3),
-            ((1, 2, 3, 4), [("last", None)]),
+            ((1, 2, 3, 4), []),
             ((1, 2, 3, 1, 2), []),
-            ((1, 2, 1, 2), [("last", 3)]),
             (1, 2, 3),
             [1, 2, 2, 1, None, 1, 5],
             [0, 2, 3, 4, 5, 6, 7],
@@ -11828,6 +11825,18 @@ results = f()
             [1, 2, 4, 30],
             [],
         ]),
+        # (Python itself evaluates keyword arguments before anything with a * below 3.5)
+        ("3.5", "", '''
+def items() = iter([1, 2, 3, 4])
+def args(*args, **kwargs) = args, sorted(kwargs.items())
+def f():
+    it = items()
+    results = [args(*it$[:2], next(it), *it, last=next(it, None))]
+    it = items()
+    results.append([1, 2] |*> args$(*it$[:2], last=next(it)))
+    return results
+results = f()
+''', [((1, 2, 3, 4), [("last", None)]), ((1, 2, 1, 2), [("last", 3)])]),
         # the guard of an except clause can use the function that it's in
         ("", "", '''
 class A:
