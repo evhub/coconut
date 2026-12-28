@@ -46,7 +46,18 @@ def release_memory():
     clear_caches = getattr(sys, "_clear_internal_caches", None) or getattr(sys, "_clear_type_cache", None)  # (which it replaced in Python 3.13)
     if clear_caches is not None:
         clear_caches()
+    collect_garbage()
+
+
+def collect_garbage(freeze=False):
+    """Look for garbage in everything there is, and then, if freeze, have what's left (which takes up to a second to go through, while nothing
+    else can happen) left out of the collections that Python does by itself, until the next time that this is called."""
+    can_freeze = hasattr(gc, "freeze")  # (which PyPy doesn't have)
+    if can_freeze:
+        gc.unfreeze()
     gc.collect()
+    if can_freeze and freeze:
+        gc.freeze()
 
 
 def prepare_to_exit():

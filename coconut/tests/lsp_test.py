@@ -19,6 +19,7 @@ from __future__ import print_function, absolute_import, unicode_literals, divisi
 
 from coconut.root import *  # NOQA
 
+import gc
 import json
 import os
 import random
@@ -29,6 +30,7 @@ import sys
 import textwrap
 import threading
 import time
+import weakref
 
 import pytest
 
@@ -4429,6 +4431,38 @@ def test_index_skips_virtual_environments(tmp_path):
     from coconut.lsp.symbols import WorkspaceIndex
     write_files(tmp_path, {"a.coco": "name1 = 1\n", "sub/b.coco": "name2 = 1\n", "py313/pyvenv.cfg": "", "py313/lib/c.coco": "name3 = 1\n"})
     assert len(WorkspaceIndex().search([str(tmp_path)], "name")) == 2
+
+
+@pytest.mark.skipif(not hasattr(gc, "freeze"), reason="PyPy's garbage collector doesn't have gc.freeze")
+def test_garbage_is_collected():
+    from coconut.lsp.worker import collect_garbage, release_memory
+
+    class Node(object):
+        pass
+
+    def make_cycle():
+        node = Node()
+        node.itself = node
+        return node, weakref.ref(node)
+
+    try:
+        node, ref = make_cycle()
+        collect_garbage(freeze=True)
+        # (what's there isn't gone through again by the collections that Python does by itself)
+        assert gc.get_freeze_count() > 0
+        del node
+        gc.collect()
+        assert ref() is not None
+        # but it doesn't stay there forever if it isn't needed anymore
+        collect_garbage(freeze=True)
+        assert ref() is None
+        node, ref = make_cycle()
+        gc.freeze()
+        del node
+        release_memory()
+        assert ref() is None and gc.get_freeze_count() == 0
+    finally:
+        gc.unfreeze()
 
 
 def test_memory_is_given_back(tmp_path):

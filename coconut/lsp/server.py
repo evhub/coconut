@@ -63,7 +63,7 @@ from coconut.lsp.sourcemap import CompiledDocument, LineDiff, word_at
 from coconut.lsp.symbols import WorkspaceIndex, document_symbols, fit_to_source, flatten_symbols
 from coconut.lsp.overlay import Overlay
 from coconut.lsp.uris import path_to_uri, uri_to_path
-from coconut.lsp.worker import CompileCancelled, CompileTimeout, WorkerClient, prepare_to_exit, release_memory
+from coconut.lsp.worker import CompileCancelled, CompileTimeout, WorkerClient, collect_garbage, prepare_to_exit, release_memory
 
 TEXT_SYNC_FULL = 1
 ASTRAL_RE = re.compile(u"[\U00010000-\U0010FFFF]")
@@ -89,6 +89,8 @@ READ_AHEAD_POLL = 0.1
 # how often to give back memory, and how long what's been read from files has to not have been used for to be forgotten then
 FORGET_EVERY = 120
 FORGET_AFTER = 300
+# how often to look for garbage everywhere, so that Python doesn't have to do it while someone's typing
+COLLECT_EVERY = 60
 MESSAGE_ERROR = 1
 MESSAGE_WARNING = 2
 MESSAGE_INFO = 3
@@ -930,11 +932,11 @@ class CoconutLanguageServer(object):
         for while nothing else is happening."""
         to_read_ahead = OrderedDict()  # the URI of each document that jedi hasn't read what it uses for -> its text
         is_cleaned = False
-        forget_at = 0
+        forget_at = collect_at = 0
         while not self.shutting_down and self.exit_code is None:
             with self.prepare_cond:
                 if not self.to_prepare and not to_read_ahead:
-                    self.prepare_cond.wait(max(forget_at - time.time(), LONG_IDLE_TIME))
+                    self.prepare_cond.wait(max(min(forget_at, collect_at) - time.time(), LONG_IDLE_TIME))
                 uri, text = self.to_prepare.popitem() if self.to_prepare else (None, None)
             try:
                 doc = self.docs.get(uri)
@@ -948,12 +950,16 @@ class CoconutLanguageServer(object):
                     doc = self.docs.get(uri)
                     if doc is not None and not self.read_ahead(doc, text):
                         to_read_ahead[uri] = text
-                elif time.time() >= forget_at and self.is_idle(LONG_IDLE_TIME):
-                    forget_at = time.time() + FORGET_EVERY
-                    if not is_cleaned:
-                        is_cleaned = True
-                        self.overlay.clean_up(lambda: self.shutting_down or self.exit_code is not None)
-                    self.forget_unused()
+                elif time.time() >= min(forget_at, collect_at) and self.is_idle(LONG_IDLE_TIME):
+                    if time.time() >= forget_at:
+                        forget_at = time.time() + FORGET_EVERY
+                        if not is_cleaned:
+                            is_cleaned = True
+                            self.overlay.clean_up(lambda: self.shutting_down or self.exit_code is not None)
+                        self.forget_unused()
+                    if self.last_message_at > collect_at - COLLECT_EVERY:  # (or else there's nothing new)
+                        collect_garbage(freeze=True)
+                    collect_at = time.time() + COLLECT_EVERY
             except Exception:
                 log("failed to prepare imports:", traceback.format_exc())
 
