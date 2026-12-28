@@ -15026,7 +15026,16 @@ if TYPE_CHECKING:
         #  would give the values of {k: 0 for k in ks} the type Literal[0], rather than int)
         if self.target_info >= (3, 9):
             return "{" + key + ": " + val + " " + comp + "}"
-        elif async_or_await_regex.search(self.with_f_str_exprs(key + " " + val + " " + comp)):
+        comp_code = self.with_f_str_exprs(key + " " + val + " " + comp)
+        if self.depends_on_func_scope(comp_code):
+            # since Python 3.12, only generator expressions are in a scope of their own, so super() and locals(), for example,
+            #  only mean the same thing in one as in a dict comprehension before then
+            #  (below Python 3, where list comprehensions leak their variables, this has to be a real dict comprehension, which
+            #  doesn't remember what order its items were in below Python 3.6)
+            if self.target.startswith("3") and not async_or_await_regex.search(comp_code):
+                return "_coconut_mk_dict(_coconut.iter([((" + key + "), (" + val + ")) " + comp + "]))"
+            return "_coconut_mk_dict({" + key + ": " + val + " " + comp + "})"
+        elif async_or_await_regex.search(comp_code):
             # an asynchronous comprehension written as a generator expression would be an asynchronous
             #  generator, which dict can't iterate over, so we have to convert a real dict comprehension
             return "_coconut_mk_dict({" + key + ": " + val + " " + comp + "})"
@@ -17004,6 +17013,9 @@ if TYPE_CHECKING:
             items = contents[0]
             internal_assert(items.startswith("[") and items.endswith("]"), "invalid starred set literal items", items)
             return "{" + items[1:-1] + "}"
+        elif "comp" in contents and self.target_info < (3, 8) and self.depends_on_func_scope(self.with_f_str_exprs(contents[0])):
+            # (see normal_dict_comp_handle)
+            return "{" + contents[0] + "}"
         elif self.target_info < (2, 7) or "testlist_star_expr" in contents:
             return "_coconut.set(" + set_to_iterable(contents) + ")"
         elif "comp" in contents and (3, 8) <= self.target_info < (3, 10) and self.starts_with_namedexpr_regex.match(contents[0]):
