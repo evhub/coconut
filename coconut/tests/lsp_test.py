@@ -21,6 +21,7 @@ from coconut.root import *  # NOQA
 
 import json
 import os
+import random
 import re
 import warnings
 import subprocess
@@ -46,7 +47,7 @@ from coconut.lsp.intel import Analyzer, jedi_available  # noqa: E402
 from coconut.lsp.notebook import Cell  # noqa: E402
 from coconut.lsp import resolve  # noqa: E402
 from coconut.lsp.resolve import Cancelled  # noqa: E402
-from coconut.lsp.scopes import FileScopes  # noqa: E402
+from coconut.lsp.scopes import FileScopes, Reader  # noqa: E402
 from coconut.lsp.sourcemap import CompiledDocument, LineDiff, blank_strings_and_comments, word_occurrences  # noqa: E402
 from coconut.lsp.uris import path_to_uri, uri_to_path  # noqa: E402
 from coconut.util import python_module_argv  # noqa: E402
@@ -4221,9 +4222,9 @@ def test_errors_are_shown_first(tmp_path):
     from coconut.lsp.worker import InProcessCompiler
 
     class Compiler(InProcessCompiler):
-        def call(self, method, params=None, timeout=None):
+        def call(self, method, params=None, timeout=None, job=None):
             events.append(params["code"])
-            return super(Compiler, self).call(method, params, timeout)
+            return super(Compiler, self).call(method, params, timeout, job)
 
     events = []
     connection = FakeConnection()
@@ -4246,6 +4247,157 @@ def test_errors_are_shown_first(tmp_path):
     _, _, errors = compile_cells(layout, lambda code: server.compiler.call("compile", {"code": code}), on_error=lambda i, error: events.append((i, error["message"])))
     assert sorted(event for event in events if isinstance(event, tuple)) == sorted((i, error["message"]) for i, error in errors.items())
     assert sorted(errors) == [0, 2] and isinstance(events[1], tuple) and not isinstance(events[-1], tuple)
+
+
+def test_stopping_a_compile():
+    from coconut.lsp.worker import CompileCancelled, WorkerClient
+    code = "f = x => x |> (y => y + 1) |> str\n" * 3000
+    worker = WorkerClient()
+    outcomes = []
+
+    def compile_it(job):
+        try:
+            outcomes.append(worker.call("compile", {"code": code}, job=job)["compiled"] is not None)
+        except CompileCancelled as err:
+            outcomes.append(err)
+
+    job, other_job = object(), object()
+    try:
+        assert worker.call("compile", {"code": "x = 1\n"}, job=job)["compiled"]
+        assert worker.time_spent(job) is None and worker.time_spent(None) is None
+        thread = threading.Thread(target=compile_it, args=(job,))
+        thread.start()
+        while worker.time_spent(job) is None:
+            time.sleep(0.01)
+        # (only what it's being asked to stop is stopped)
+        worker.cancel(other_job)
+        worker.cancel(None)
+        assert worker.time_spent(other_job) is None and worker.time_spent(job) >= 0 and thread.is_alive()
+        worker.cancel(job)
+        thread.join(60)
+        assert not thread.is_alive() and len(outcomes) == 1 and isinstance(outcomes[0], CompileCancelled), outcomes
+        # (nothing's left of that for the next one)
+        worker.cancel(job)
+        assert worker.call("compile", {"code": "y = 1\n"}, job=job)["compiled"].count("y = 1") == 1
+    finally:
+        worker.close()
+
+
+def test_which_compiles_are_stopped():
+    from coconut.lsp import server as server_module
+    from coconut.lsp.server import CoconutLanguageServer, Document
+    from coconut.lsp.worker import InProcessCompiler
+
+    class Compiler(InProcessCompiler):
+        spent = None
+
+        def time_spent(self, job):
+            return self.spent if job is doc else None
+
+        def cancel(self, job):
+            cancelled.append(job)
+
+    compiler = Compiler()
+    server = CoconutLanguageServer(FakeConnection(), compiler)
+    server.worker_start_time = 0.5
+    doc = Document("file:///a.coco", "/a.coco", "x = 1\n", 1)
+    for spent, compile_time, age, is_stopped in (
+        (None, 10, 0, False),  # (it's not being compiled)
+        (1, 10, 0, True),
+        (1, 0, 0, False),  # (it's never been compiled before)
+        (9.8, 10, 0, False),  # (it's almost done)
+        (0.1, 0.55, 0, False),  # (it doesn't take longer than starting the worker again)
+        (0.1, 2, server_module.MAX_RESULT_AGE - 1, True),
+        # (something has to be compiled every so often even while someone keeps typing)
+        (0.1, 2, server_module.MAX_RESULT_AGE * 2, False),
+        (0.1, 20, server_module.MAX_RESULT_AGE * 2, True),
+        (0.1, 20, 20 * server_module.MAX_RESULT_AGE_FACTOR + 1, False),
+    ):
+        cancelled = []
+        compiler.spent, doc.good_compile_time, doc.compiled_at, doc.needs_compile = spent, compile_time, time.time() - age, False
+        with server.cond:
+            server.schedule_change(doc)
+        assert cancelled == ([doc] if is_stopped else []), (spent, compile_time, age)
+        # (it always has to be compiled again)
+        assert doc.needs_compile
+
+
+def test_results_after_typing(tmp_path):
+    # whatever is stopped or skipped while someone's typing, what's shown once they stop is about the code as it is then
+    base = "import os\n" + "".join("def f{i}(x) = x |> (y => y + {i}) |> str\n".format(i=i) for i in range(600))
+    typed = "result = f1(undefined_name) |> len"
+    texts = [base + typed[:i] + "\nlast = 1\n" for i in range(1, len(typed) + 1)]
+    broken = [base + typed + "\nlast = (1\n", base + typed + "\nlast = (1 +\n"]
+    c = LspClient(str(tmp_path))
+    try:
+        uri = c.open(str(tmp_path / "a.coco"), base)
+        c.diagnostics(uri, version=1)
+        found = []
+        version = 1
+        for sequence in (texts, broken, texts[-3:]):
+            for i, text in enumerate(sequence):
+                version += 1
+                c.change(uri, text, version)
+                # (long enough for some of them to start being compiled)
+                time.sleep(0.6 if i % 8 == 5 else 0.05)
+            found.append(sorted((diag["range"]["start"]["line"], diag["message"]) for diag in c.diagnostics(uri, version=version)))
+            symbols = [symbol["name"] for symbol in c.request("textDocument/documentSymbol", {"textDocument": td(uri)})]
+            assert "f599" in symbols and "result" in symbols, symbols[-5:]
+        fresh = []
+        for i, text in enumerate((texts[-1], broken[-1])):
+            other = c.open(str(tmp_path / "b{i}.coco".format(i=i)), text)
+            fresh.append(sorted((diag["range"]["start"]["line"], diag["message"]) for diag in c.diagnostics(other, version=1)))
+        assert found == fresh + fresh[:1]
+        assert any("undefined_name" in message for _, message in found[0]) and any("unclosed" in message for _, message in found[1]), found
+    finally:
+        c.close()
+
+
+def test_reading_statements_again():
+    def described(token):
+        items = [described(item) for item in token.items] if token.items is not None else None
+        return token.kind, token.text, token.line, token.col, token.escaped, token.end, items
+
+    def tree(statements):
+        return [(statement.indent, [described(item) for item in statement.items], tree(statement.children)) for statement in statements]
+
+    def read(text, last):
+        reader, new = Reader(text, last), Reader(text)
+        assert tree(reader.statements()) == tree(new.statements()), text
+        assert reader.comments == new.comments and reader.custom_ops == new.custom_ops, text
+        return reader
+
+    blocks = [
+        "import os\n", "# comment\n", "def f(x):\n    # inside\n    return (x,\n        1)\n", "x = [\n    1,  # one\n]\n\n",
+        "data A(x):\n    def g(self) = f\"{self.x!r:>{10}}\"\n", 's = \"\"\"a\nb\"\"\"\n', "y = 1; z = 2\n",
+    ]
+    text = "".join(blocks * 3)
+    last = read(text, None)
+    # only what's around a change is read again
+    changed = read(text.replace("y = 1; z", "y = 12; z", 1), last)
+    count = len(last.statements())
+    is_same = [new is old for new, old in zip(changed.statements(), last.statements())]
+    assert len(is_same) == count and count - 3 <= sum(is_same) < count, is_same
+    # (from the change on, if it adds a line)
+    changed = read(text.replace("y = 1; z", "\ny = 1; z", 1), last)
+    assert not any(new is old for new, old in zip(changed.statements()[-5:], last.statements()[-5:]))
+    # changes to what the code around them is part of
+    for old, new in (
+        ("def f", "    def f"), ("x = [", "    x = ["), ("]\n", "\n"), ("(x,", "x,"), ("        1)", "        1"), ('s = \"\"\"', "s = "),
+        ("# comment", "if x: # comment"), ("import os\n", "operator %%\n"), ("import os\n", "from a import (\noperator %%"), ("y = 1", "y = 1 \\\n"),
+        ("import os", ""), ("data A(x):\n", ""), ("f\"{", "f\"{("), ("y = 1", "y = \"\"\""),
+    ):
+        for changed_text in (text.replace(old, new, 1), text.replace(old, new), new.join(text.rsplit(old, 1))):
+            read(text, read(changed_text, last))
+    rand = random.Random(0)
+    pieces = ["(", ")", "[", "]", "{", "'", '\"\"\"', "\n", "\\\n", "#", " ", "    ", "f'{", "operator %%\n", "from a import (\n", "def f(x) =\n", "x", "%%"]
+    for _ in range(20):
+        current, last = text, read(text, None)
+        for _ in range(20):
+            start = rand.randrange(len(current))
+            end = start + rand.choice((0, 0, 0, 1, 5, 40))
+            current = current[:start] + rand.choice(pieces) * (start == end or rand.random() < 0.3) + current[end:]
+            last = read(current, last)
 
 
 def test_caches_are_bounded(tmp_path, monkeypatch):

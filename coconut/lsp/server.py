@@ -63,13 +63,17 @@ from coconut.lsp.sourcemap import CompiledDocument, LineDiff, word_at
 from coconut.lsp.symbols import WorkspaceIndex, document_symbols, fit_to_source, flatten_symbols
 from coconut.lsp.overlay import Overlay
 from coconut.lsp.uris import path_to_uri, uri_to_path
-from coconut.lsp.worker import CompileTimeout, WorkerClient, prepare_to_exit, release_memory
+from coconut.lsp.worker import CompileCancelled, CompileTimeout, WorkerClient, prepare_to_exit, release_memory
 
 TEXT_SYNC_FULL = 1
 ASTRAL_RE = re.compile(u"[\U00010000-\U0010FFFF]")
 # how long to wait for more changes before compiling, which is less for what compiles quickly
 CHANGE_DEBOUNCE = 0.35
 MIN_CHANGE_DEBOUNCE = 0.2
+# how old the last result of compiling a document can be (or how many times as long as compiling it takes, if that's more) for a compile
+#  that a newer change has made pointless to be stopped, so that what's known about it doesn't get too old while someone keeps typing
+MAX_RESULT_AGE = 5.0
+MAX_RESULT_AGE_FACTOR = 3
 MAX_REPAIRS = 3
 FIRST_COMPILE_WAIT = 5.0
 FORMAT_TIMEOUT = 120.0
@@ -125,6 +129,8 @@ class Document(object):
         self.compile_after = 0.0
         self.changed_at = 0.0
         self.compile_time = CHANGE_DEBOUNCE  # how long the last compile took
+        self.good_compile_time = 0.0  # how long the last one that succeeded took
+        self.compiled_at = 0.0  # when the last one was done
         self.is_read_ahead = False  # whether what completing a name in it needs has been read (see read_ahead)
         self.compiled_event = threading.Event()
         self.mypy_diagnostics = []
@@ -190,6 +196,7 @@ class CoconutLanguageServer(object):
         self.shows_status = False  # whether the client says itself what's wrong with the Coconut installation, going by coconut/status
         self.compile_thread = threading.Thread(target=self.compile_loop, name="coconut-compile")
         self.compile_thread.daemon = True
+        self.worker_start_time = 0.0  # how long starting the compile worker takes
         self.is_compiling = False
         self.has_garbage = False  # whether anything has been compiled since the last time that the worker gave back memory
         self.to_prepare = OrderedDict()  # the URI of each document whose imports haven't been looked at since it was last compiled -> its text
@@ -509,7 +516,14 @@ class CoconutLanguageServer(object):
     def schedule_change(self, doc):
         """Schedule compiling a document that was changed."""
         doc.changed_at = time.time()
-        self.schedule(doc, min(MIN_CHANGE_DEBOUNCE + doc.compile_time, CHANGE_DEBOUNCE))
+        delay = min(MIN_CHANGE_DEBOUNCE + doc.compile_time, CHANGE_DEBOUNCE)
+        self.schedule(doc, delay)
+        # (stop compiling an earlier version of it, if that would hold this up)
+        spent = self.compiler.time_spent(doc)
+        if spent is not None and doc.good_compile_time - spent > max(delay, self.worker_start_time):
+            max_age = max(MAX_RESULT_AGE, MAX_RESULT_AGE_FACTOR * doc.good_compile_time)
+            if time.time() - doc.compiled_at < max_age:
+                self.compiler.cancel(doc)
 
     def on_did_open(self, params):
         td = params["textDocument"]
@@ -761,10 +775,7 @@ class CoconutLanguageServer(object):
         self.initialized_event.wait(30)
         self.send_status()
         if self.info.get("coconut_version"):
-            try:
-                self.compiler.call("warm_up", {"settings": self.settings}, timeout=120)
-            except Exception:
-                log("warm up failed:", traceback.format_exc())
+            self.warm_up()
         while True:
             with self.cond:
                 if self.shutting_down or self.exit_code is not None:
@@ -791,11 +802,23 @@ class CoconutLanguageServer(object):
                 self.is_compiling = True
             try:
                 self.compile_document(doc, text, version, settings, layout)
+            except CompileCancelled:
+                # (so that it's ready once there haven't been any more changes for long enough)
+                self.warm_up()
             finally:
                 with self.cond:
                     self.is_compiling = False
                     self.has_garbage = True
                     self.cond.notify_all()
+
+    def warm_up(self):
+        """Get the compile worker ready, starting it if it isn't running."""
+        started = time.time()
+        try:
+            self.compiler.call("warm_up", {"settings": self.settings}, timeout=120)
+        except Exception:
+            log("warm up failed:", traceback.format_exc())
+        self.worker_start_time = time.time() - started
 
     def compile_document(self, doc, text, version, settings, layout=None):
         """Compile a document (or, given the Layout of its cells, a notebook)."""
@@ -808,14 +831,16 @@ class CoconutLanguageServer(object):
         try:
             if layout is None:
                 settings, config_diagnostics = project_settings(settings, doc.path, self.explicit_settings)
-                result = self.compiler.call("compile", {"code": text, "settings": settings})
+                result = self.compile_text(doc, text, settings)
             else:
                 # (as in the Coconut kernel, the project's configuration doesn't apply)
                 known_errors = list(doc.known_errors)
                 result, good_text, errors = compile_cells(
-                    layout, lambda code: self.compiler.call("compile", {"code": code, "settings": settings}), doc.known_errors, REPAIR_TIME_BUDGET,
+                    layout, lambda code: self.compile_text(doc, code, settings), doc.known_errors, REPAIR_TIME_BUDGET,
                     lambda i, error: self.show_error(doc, layout, i, error),
                 )
+        except CompileCancelled:
+            raise
         except CompileTimeout as err:
             result = {"compiled": None, "diagnostics": [{
                 "range": make_range(0, 0, 0, 0), "severity": SEVERITY_ERROR, "source": "coconut",
@@ -835,7 +860,7 @@ class CoconutLanguageServer(object):
                 if is_shown:
                     doc.diagnostics = config_diagnostics + diagnostics
                     self.publish(doc)
-            good_text, good_compiled = self.repaired_compile(text, result.get("diagnostics", []), settings, lambda: doc.version != version)
+            good_text, good_compiled = self.repaired_compile(doc, text, version, result.get("diagnostics", []), settings)
         if result.get("fatal"):
             if not self.reported_fatal:
                 self.reported_fatal = True
@@ -854,6 +879,7 @@ class CoconutLanguageServer(object):
                 except Exception:
                     log("failed to process compiled code:", traceback.format_exc())
             doc.compiled_version = version
+            doc.compiled_at = time.time()
             current = doc.version == version
             if current:
                 doc.diagnostics = config_diagnostics + diagnostics
@@ -881,6 +907,14 @@ class CoconutLanguageServer(object):
                 self.to_prepare.pop(doc.uri, None)
                 self.to_prepare[doc.uri] = text
                 self.prepare_cond.notify_all()
+
+    def compile_text(self, doc, text, settings):
+        """Compile a version of the text of a document, raising CompileCancelled if a change to it makes that pointless."""
+        started = time.time()
+        result = self.compiler.call("compile", {"code": text, "settings": settings}, job=doc)
+        if result.get("compiled") is not None:
+            doc.good_compile_time = time.time() - started
+        return result
 
     def show_error(self, doc, layout, i, error):
         """Show an error that's been found in a cell, while the rest of the notebook is still being compiled."""
@@ -1069,20 +1103,22 @@ class CoconutLanguageServer(object):
         result = self.compiler.call("compile", {"code": text, "settings": dict(self.settings, lint=False)})
         return result.get("compiled")
 
-    def repaired_compile(self, text, diagnostics, settings, is_outdated):
+    def repaired_compile(self, doc, text, version, diagnostics, settings):
         """After a failed compile, compile a version with the broken line(s) neutralized, so
         that hover/completion/etc. keep working for the rest of the file."""
         start = time.time()
         settings = dict(settings, lint=False)
         for _ in range(MAX_REPAIRS):
             line = first_error_line(diagnostics)
-            if line is None or time.time() - start > REPAIR_TIME_BUDGET or is_outdated():
+            if line is None or time.time() - start > REPAIR_TIME_BUDGET or doc.version != version:
                 break
             repaired = repair_source(text, line)
             if repaired is None:
                 break
             try:
-                result = self.compiler.call("compile", {"code": repaired, "settings": settings})
+                result = self.compile_text(doc, repaired, settings)
+            except CompileCancelled:
+                raise
             except Exception:
                 break
             text, diagnostics = repaired, result.get("diagnostics", [])
