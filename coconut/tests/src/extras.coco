@@ -15103,6 +15103,17 @@ def test_formatter() -> bool:
         ("try:\n    pass\nexcept IndexError as e if is_handled(e, 1):\n    pass\n", "try:\n    pass\nexcept IndexError as e if is_handled(\n    e, 1\n):\n    pass\n"),
         # (lines with nothing to split them at and the parameters of lambdas aren't split)
         ("some_long_name_that_wont_fit_anywhere_at_all\n", "some_long_name_that_wont_fit_anywhere_at_all\n"),
+        # (the body of a statement goes on its own line, if it was on the same line as the rest of the statement)
+        (
+            "match x:\n    case [y, z] if y > 1: return some_function(y)\n    case _: return 0\n".replace("return", "x ="),
+            "match x:\n    case [y, z] if y > 1:\n        x = some_function(y)\n    case _: x = 0\n",
+        ),
+        ("match [y, z] in x: print(some_function(y))\n", "match [y, z] in x:\n    print(some_function(y))\n"),
+        ("if some_condition: some_name = {1: some_value}  # a\nelse: x = 1\n", "if some_condition:\n    some_name = {1: some_value}  # a\nelse: x = 1\n"),
+        ("for x in xs: some_function(first, second, third_one)\n", "for x in xs:\n    some_function(\n        first, second, third_one\n    )\n"),
+        ("def f(x, y): return some_function(x, y, x)\n", "def f(x, y):\n    return some_function(x, y, x)\n"),
+        ("if x: pass\nelse: some_function(first, second, third)\n", "if x: pass\nelse:\n    some_function(first, second, third)\n"),
+        ("f = (x) => lambda: {1: some_function(x, x)}\n".replace("lambda:", "() =>"), "f = (x) => () => {\n    1: some_function(x, x)\n}\n"),
         ("g = def (int(first), second) => first + second\n", "g = def (int(first), second) => first + second\n"),
         ("ys = map((def ([x, y]) => x + y), xs_and_more)\n", "ys = map(\n    (def ([x, y]) => x + y),\n    xs_and_more,\n)\n"),
         ("y = (first_argument, second_arg) => first_argument\n", "y = (first_argument, second_arg) => first_argument\n"),

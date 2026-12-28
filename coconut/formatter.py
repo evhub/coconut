@@ -1891,6 +1891,9 @@ no_trailing_comma_after = frozenset(("=>", "⇒", "->", "→"))
 # the keywords that an expression can start with
 expression_keywords = frozenset(("not", "await", "None", "True", "False"))
 
+# what a compound statement that isn't a definition can start with
+block_words = frozenset(("if", "elif", "else", "while", "for", "with", "try", "except", "finally", "async", "match", "case"))
+
 
 class LineWrapper(object):
     """Splits the lines of formatted code that are line_length characters or longer (not counting a comment at the end) onto
@@ -1909,6 +1912,11 @@ class LineWrapper(object):
             first_condition
             and second_condition
         ):
+
+    or, for a compound statement with its body on the same line, putting the body on its own line, as in
+
+        if condition:
+            return some_function(first_argument, second_argument)
 
     or, for a pattern, putting each of the items in its brackets on its own line, as in
 
@@ -2379,9 +2387,34 @@ class LineWrapper(object):
             prev = tok
         return delimiters
 
+    @classmethod
+    def header_end(cls, tokens):
+        """Get the index of the colon that ends the header of a compound statement with its body on the same line, or None if it isn't
+        one."""
+        if cls.def_start(tokens) is None and (tokens[0].text not in block_words or cls.is_name(tokens, 0)):
+            return None
+        # (the first colon in def f(x) = lambda y: y is the lambda's)
+        ends = cls.top_level_indices(tokens, lambda tok: tok.kind == COLON or tok.text in lambda_keywords or tok.kind == OP and tok.text == "=")
+        return ends[0] if ends and tokens[ends[0]].kind == COLON and ends[0] < len(tokens) - 1 else None
+
+    def header_and_body_lines(self, tokens, header_end, indent):
+        """Get the lines to split a compound statement with its body on the same line into, with the body on its own line."""
+        header, body = tokens[:header_end + 1], tokens[header_end + 1:]
+        self.mark_patterns(body)
+        new_lines = []
+        for part, part_indent in ((header, indent), (body, indent + indent_unit)):
+            text = render_tokens(part)
+            part_lines = None if self.fits(part_indent, text) else self.statement_lines(part, part_indent)
+            new_lines += [part_indent + text] if part_lines is None else part_lines
+        return new_lines
+
     def statement_lines(self, tokens, indent):
         """Get the lines to replace a single-line statement with, or None."""
         first = tokens[0]
+        # what's before anything else that can be split, since the body often fits on a line of its own
+        header_end = self.header_end(tokens)
+        if header_end is not None:
+            return self.header_and_body_lines(tokens, header_end, indent)
         # function and class definitions, which split their parameters, as do the cases of a case def, as in
         #  case(x, xs if cond) = ..., rather than a short value after them
         k = self.def_start(tokens)
