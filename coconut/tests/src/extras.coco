@@ -6366,6 +6366,15 @@ found undefined name 'न\u094dx' (use explicit '\\न\u094dx' syntax to bypass)
     # (with --no-wrap-types, they're just their value, annotated with TypeAlias, in a type comment below 3.6 and for globals)
     setup(line_numbers=False, target="", no_wrap=True)
     assert "X = int  # type: _coconut.typing.TypeAlias" in parse("type X = int")
+    # (and the annotations of attributes and items are evaluated right after them, though not stored, as in Python)
+    assert parse("a.b: f(1) = 2", "lenient") == "a.b = 2  # type: f(1)\nif not TYPE_CHECKING:\n    f(1)"
+    assert parse("a[0]: int? = 2", "lenient").endswith("\nif not TYPE_CHECKING:\n    _coconut.typing.Optional[int]")
+    assert "\nif not TYPE_CHECKING:\n    f(1)" in parse("a.b: f(1)", "lenient")
+    assert "TYPE_CHECKING" not in parse("def f(a):\n    a.b: g(1) = 2", "lenient")
+    setup(line_numbers=False, target="")
+    assert parse("a.b: f(1) = 2", "lenient") == "a.b = 2  # type: f(1)"
+    setup(line_numbers=False, target="3.6", no_wrap=True)
+    assert parse("a.b: f(1) = 2", "lenient") == "a.b: f(1) = 2"
     setup(line_numbers=False, target="3.8", no_wrap=True)
     assert "X: _coconut.typing.TypeAlias = int" in parse("type X = int")
     assert "X = int  # type: _coconut.typing.TypeAlias" in parse("def f():\n    global X\n    type X = int")

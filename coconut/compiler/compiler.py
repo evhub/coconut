@@ -18413,6 +18413,16 @@ if not TYPE_CHECKING:
                     name=name,
                     annotation=self.wrap_typedef(typedef, for_py_typedef=False, duplicate=True, for_runtime=True, evaluated=True),
                 )
+            elif self.no_wrap and not stores_annotation and self.annotation_scope_kind() != "function":
+                # (Python evaluates the annotations of attributes and items, after assigning them, but doesn't store them)
+                out += "\n" + handle_indentation(
+                    """
+if not TYPE_CHECKING:
+    {annotation}
+                    """,
+                ).format(
+                    annotation=self.wrap_typedef(typedef, for_py_typedef=False, duplicate=True, for_runtime=True, evaluated=True),
+                )
 
         # backport Python 3.14's lazy annotations for classes and modules
         #  (functions don't store the annotations of their variables)
