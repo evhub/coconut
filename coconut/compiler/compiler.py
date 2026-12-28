@@ -21392,6 +21392,9 @@ else:
     # a subscript up to a colon that's at its start or that of one of its items
     slice_start_regex = lazy_compile_regex(r"\[(?:[^()\]{}]*,)?\s*:\Z")
 
+    # matches a type expression that's just a name and gets compared to something, as in 'type x == int'
+    type_expr_comparison_regex = lazy_compile_regex(r"(?P<shown>type[ \t]+(?P<name>[^\W\d][\w.]*))[ \t]*(?:==|!=|(?:is|(?:not[ \t]+)?in)\b)", re.U)
+
     def type_expr_handle(self, original, loc, tokens):
         """Process type expressions (type <type>).
 
@@ -21420,6 +21423,18 @@ else:
                 loc,
             )
         disallow_yield_and_await(self.with_f_str_exprs(typedef), loc, "a type expression", "what's in it is only evaluated once it's needed")
+        comparison_match = self.type_expr_comparison_regex.match(original, loc)
+        if comparison_match is not None:
+            self.strict_err_or_warn(
+                "'{shown}' is a type expression, which is never equal to anything else (to compare what type a value has, use 'type({name})')".format(
+                    shown=comparison_match.group("shown"),
+                    name=comparison_match.group("name"),
+                ),
+                original,
+                loc,
+                noqa_able=True,
+                suggestion=(comparison_match.group("shown"), "type(" + comparison_match.group("name") + ")"),
+            )
         typedef = self.place_protocols(typedef)
 
         loc_in_context = self.loc_in_context(loc)

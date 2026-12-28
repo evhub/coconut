@@ -14006,6 +14006,16 @@ xs = [_coconut.Annotated['t', _coconut_type_expr_0, t] for t in (int, str)]
             assert warnings_of(not_warned)[0] == [], not_warned
     for not_warned in ("x = type (int)", "x = type (int)[0]", "x = type (1 + 2)", "x = type (.real)", "x = type (is not)", "x: type (int)[] = []"):
         assert warnings_of(not_warned)[0] == [], not_warned
+    # comparisons of type expressions, which are never equal to anything
+    for shown, name, comparison in (("type x", "x", "== int"), ("type x.y", "x.y", "is not int"), ("type x", "x", "in (int, str)"), ("type x", "x", "!=int")):
+        comparison_code = "x = 1\ny = " + shown + " " + comparison
+        assert warnings_of(comparison_code)[0] == [
+            "'" + shown + "' is a type expression, which is never equal to anything else (to compare what type a value has, use 'type(" + name + ")') (add '# NOQA' to suppress)",
+        ], comparison_code
+        assert warnings_of(comparison_code + "  # NOQA")[0] == []
+        assert warnings_of("x = 1\ny = type(" + name + ") " + comparison)[0] == []
+    for not_warned in ("x = type int if type(5) == int else type str", "x = [type t for t in (int, str)]", "x = type int |> print"):
+        assert warnings_of(not_warned)[0] == [], not_warned
     # type statements that are missing their value
     for no_value in ("type int", "type int?", "type list[int]", "(type int)", "def f():\n    type int"):
         assert warnings_of(no_value + "\n", "package")[0] == ["this statement does nothing, since it's just an expression whose value is thrown away (to define a type alias, use 'type <name> = <type>') (add '# NOQA' to suppress)"], no_value
