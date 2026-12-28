@@ -5921,25 +5921,52 @@ found undefined name 'न\u094dx' (use explicit '\\न\u094dx' syntax to bypass)
     )
     for split_stmt, last_shown in (
         ("xs = X + [1]", "xs = (X) + [1,]"),
-        ("xs += X", "xs += X"),
-        ("xs = f(1, X)", "xs = f(1, X)"),
-        ("y, xs = 1, X", "y, xs = 1, X"),
+        ("xs += X", "xs += (X)"),
+        ("xs = f(1, X)", "xs = f(1, (X))"),
+        ("y, xs = 1, X", "y, xs = 1, (X)"),
         ("xs = [*X]", "xs = [*(X),]"),
+        ("xs = (y := X) + y", "xs = (y := (X)) + y"),
+        ("xs = X or xs", "xs = (X) or xs"),
+        ("xs: T = X", "xs: T = (X)"),
     ):
         looped = parse("def F(xs):\n    while a:\n        " + split_stmt.replace("X", loop_pipe.replace("xs = ", "(") + ")"), "block").splitlines()
         assert "            " + last_shown.replace("X", "(list)(_coconut_stage_3)") in looped, (last_shown, looped)
-    # (and in conditional expressions, but without getting rid of what the condition says about what's in them)
-    assert parse("while a:\n    xs = xs if xs is None else xs |> map$(f) |> filter$(g) |> map$(h) |> list", "block") == "while a:\n" + indented((
-        "if TYPE_CHECKING:",
-        "    if xs is None:",
-        "        xs = xs",
-        "    else:",
-        *indented(split_pipe[1:6], 4).splitlines(),
-        "else:",
-        "    xs = xs if xs is None else (list)((map)(h, (filter)(g, (map)(f, xs))))",
-        "",
-    ), 4)
-    # (and nothing in a lambda can be taken out of it)
+    # (which is also the case for attributes and for items with constant indices, but not for any other items)
+    for target, value in (("self.xs", "self.xs"), ("self.x.xs", "self.x.xs"), ("x['a']", "x['a']"), ("x.y[-1]", "x.y[-1]"), ("self.x, y", "1, self.x")):
+        assert "_coconut_stage" in parse("while a:\n    " + target + " = " + value + loop_pipe[len("xs = xs"):], "block"), target
+    for target, value in (("self.xs", "self.ys"), ("self.xs", "xs"), ("x['a']", "y['a']"), ("x[y]", "x[y]"), ("self.x[y]", "self.x[y]")):
+        assert "_coconut_stage" not in parse("while a:\n    " + target + " = " + value + loop_pipe[len("xs = xs"):], "block"), target
+    # (and in the starts of blocks, where that has to be before it, so not if that would also be before the loop that it starts)
+    split_block = (stmt) => parse(f"while a:\n    {stmt}\n        xs = y", "block").replace("\n    ", "\n")
+    loop_expr, orig_expr = loop_pipe[len("xs = "):], orig_pipe[len("xs = (list)("):-1]
+    for block_start in ("for y in X:", "if (y := X):"):
+        assert split_block(block_start.replace("X", loop_expr)) == "while a:\n" + "\n".join(split_pipe[:5]) + "\n" + (
+            block_start.replace("X", f"(list)((_coconut_stage_3 if TYPE_CHECKING else {orig_expr}))") + "\n    xs = y\n"
+        )
+    for block_start in ("while (y := X):", "if y:\n        pass\n    elif (y := X):"):
+        assert "_coconut_stage" not in split_block(block_start.replace("X", loop_expr))
+    # (and where it only sometimes gets evaluated, but without getting rid of what the condition says about what's in it)
+    in_block = (start, lines) => [start, *indented(lines, 4).splitlines()]
+    shown_when = cond => ["if " + cond + ":", *split_pipe[1:5]]
+    for split_stmt, last_shown, shown_lines in (
+        ("xs = xs if xs is None else X", "xs = xs if xs is None else X", shown_when("not (xs is None)")),
+        ("xs, y = X if xs else y, 1", "xs, y = X if xs else y, 1", shown_when("xs")),
+        ("xs = xs and X", "xs = xs and X", shown_when("xs")),
+        ("xs = xs or y or X", "xs = xs or y or X", in_block("if not (xs):", shown_when("not (y)"))),
+        ("xs = y ?? (X)", "xs = ((X) if y is None else y)", shown_when("y is None")),
+        ("xs = xs + (y if y else z if z else X)", "xs = xs + (y if y else z if z else X)", in_block("if not (y):", shown_when("not (z)"))),
+    ):
+        assert parse("while a:\n    " + split_stmt.replace("X", loop_expr), "block") == "while a:\n" + indented([
+            *in_block("if TYPE_CHECKING:", shown_lines + [last_shown.replace("X", "(list)(_coconut_stage_3)")]),
+            "else:",
+            "    " + last_shown.replace("X", "(list)(" + orig_expr + ")"),
+            "",
+        ], 4), split_stmt
+    # (up to a limit, since Python only allows 100 levels of indentation)
+    many_conds = parse("while a:\n    xs = " + " or ".join([f"({loop_expr})"] * 120), "block")
+    assert 1 < max(len(line) - len(line.lstrip()) for line in many_conds.splitlines()) // 4 < 50
+    compile(many_conds, "<string>", "exec")
+    # (but nothing in a lambda can be taken out of it)
     assert "_coconut_stage_0 = (starmap)(lambda x, y: (list)((map)(f, y)), (map)(g, xs))" in parse(
         "while a:\n    xs = xs |> map$(g) |> starmap$((x, y) => y |> map$(f) |> list) |> list", "block"
     )
@@ -5955,26 +5982,62 @@ found undefined name 'न\u094dx' (use explicit '\\न\u094dx' syntax to bypass)
         "while a:\n    " + loop_pipe.replace("xs =", "ys: xs ="),
         "while a:\n    " + loop_pipe.replace(" |> map$(h)", ""),
         "while a:\n    " + loop_pipe.replace("map$(f)", "map$(await f)"),
-        "while a:\n    " + loop_pipe.replace("map$(f)", "map$(y := f)"),
         "while a:\n    def f(xs):\n        " + loop_pipe,
         "while a:\n    class A:\n        " + loop_pipe,
     ):
         assert "_coconut_stage" not in parse(not_split, "block"), not_split
-    # (which only MyPy also needs for very long ones when there isn't any loop)
-    long_pipe = "xs" + " |> filter$(x => x)" * 6 + " |> list"
-    for long_stmt, last_shown in (
-        ("ys = " + long_pipe, "    ys = (list)(_coconut_stage_5)"),
-        ("def f(xs) = " + long_pipe, "        return (list)(_coconut_stage_5)"),
-        ("def f(xs):\n    " + long_pipe, "        (list)(_coconut_stage_5)"),
+    # (which calls that aren't nested that much also need if there are a lot of them in the loop)
+    short_pipe = loop_pipe.replace(" |> map$(h)", "")
+    assert parse("while a:\n    " + short_pipe + "\n    ys = ys |> map$(f) |> list\n    zs = zs |> filter$(ys.count) |> list", "block").startswith("while a:\n" + indented((
+        "if TYPE_CHECKING:",
+        "    _coconut_stage_0 = (filter)(g, (map)(f, xs))",
+        "    _coconut_stage_1 = (map)(f, xs)  # pyright: ignore",
+        "    _coconut_stage_2 = (filter)(g, _coconut_stage_1)  # pyright: ignore",
+        "    xs = (list)(_coconut_stage_2)",
+    ), 4))
+    # (as do update sections, whose types are always those of what they update)
+    one_update = "s = s |> (.x = y)"
+    assert "_coconut_stage" not in parse("while a:\n    " + one_update, "block")
+    many_updates = parse("while a:\n" + ("    " + one_update + "\n") * 20, "block").splitlines()
+    shown_update, shown_updated, shown_stmt = many_updates[2:5]
+    assert shown_update.startswith("        _coconut_stage_0 = _coconut_update(s, "), many_updates
+    assert (shown_updated, shown_stmt) == ("        _coconut_stage_1 = s  # pyright: ignore", "        s = _coconut_stage_1"), many_updates
+    # (without a loop, only MyPy needs any of this, but for anything that calls lambdas are in, or that are in lambdas, so it gets
+    #  something that can go anywhere that they can)
+    long_pipe = "xs |> filter$(x => y) |> map$(x => z) |> filter$(x => y)"
+    orig_long = "(filter)(lambda x: y, (map)(lambda x: z, (filter)(lambda x: y, xs)))"
+    shown_long = (
+        "((filter)(lambda x: y, _coconut_stage_0) for _coconut_stage_1 in ((filter)(lambda x: y, xs),)"
+        + " for _coconut_stage_0 in ((map)(lambda x: z, _coconut_stage_1),)).__next__()"
+    )
+    only_shown = "({shown} if _coconut.TYPE_CHECKING or TYPE_CHECKING else (TYPE_CHECKING or {orig}))".format
+    for long_stmt in (
+        "X", "ys = X", "ys = a and X or b", "ys = X if a else b", "ys = [X for a in b]", "assert X", "f(1, b=X)", "x[X]", "f(1); X", "a = f'{X}'",
+        "for a in X:\n    a", "while X:\n    a", "if a:\n    a\nelif X:\n    a", "@f(X)\ndef g():\n    a", "def g():\n    return X", "f(lambda a: X)",
     ):
-        assert "_coconut_stage" not in parse(long_stmt, "block"), long_stmt
+        long_code = long_stmt.replace("X", "(" + long_pipe + " |> list)")
+        orig_code = parse(long_code, "block")
+        assert orig_code.count(orig_long) == 1, orig_code
         setup(line_numbers=False, target="3.8", use_mypy_types=True)
-        assert last_shown in parse(long_stmt, "block").splitlines(), parse(long_stmt, "block")
-        # (what's evaluated or displayed has to stay an expression)
-        assert "_coconut_stage" not in parse(long_pipe, "block")
-        assert "_coconut_stage" not in parse("class A:\n    ys = " + long_pipe, "block")
-        assert "_coconut_stage" not in parse("ys = f'{" + long_pipe + "}'", "block")
+        assert parse(long_code, "block") == orig_code.replace(orig_long, only_shown(shown=shown_long, orig=orig_long)), long_stmt
         setup(line_numbers=False, target="3.8")
+    setup(line_numbers=False, target="3.8", use_mypy_types=True)
+    #  (which is only there once for a lambda in something else that it's there for)
+    in_lambda = f"a |> map$(xs => {long_pipe} |> list) |> list"
+    shown_in_lambda = f"(map)(lambda xs: (list)({shown_long}), a)"
+    assert parse(in_lambda, "block") == "(list)(" + only_shown(shown=shown_in_lambda, orig=f"(map)(lambda xs: (list)({orig_long}), a)") + ")\n"
+    #  (assignment expressions can't be in what a generator expression iterates over)
+    assert "(((_coconut_stage_0 := (filter)(lambda x: y, (xs := a))), (_coconut_stage_1 := (map)(lambda x: z, _coconut_stage_0)), (filter)(lambda x: y, _coconut_stage_1))[-1]" in parse(
+        "ys = (xs := a)" + long_pipe[len("xs"):] + " |> list", "block"
+    )
+    #  (nor can the names in the body of a class be used in one)
+    assert "_coconut_stage" not in parse(f"class A:\n    ys = {long_pipe} |> list", "block")
+    assert "_coconut_stage" in parse(f"class A:\n    def f(xs) = {long_pipe} |> list", "block")
+    #  (in a loop, it gets the same thing as Pyright, but without what's only for Pyright)
+    assert parse("while a:\n    " + loop_pipe, "block") == "while a:\n" + (
+        indented(split_pipe[:1] + split_pipe[2:], 4).replace("  # pyright: ignore", "").replace("stage_1", "stage_0").replace("stage_2", "stage_1").replace("stage_3", "stage_2")
+    )
+    setup(line_numbers=False, target="3.8")
 
     assert "TYPE_CHECKING" not in parse("class A:\n    def g(self) = f()?.y", "block")
     assert "lambda _coconut_x" not in parse("xs = [f()?.y for f in fs]", "block")

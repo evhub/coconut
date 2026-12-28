@@ -2745,6 +2745,42 @@ def merge_nums(nums: List[int], more: List[int]?, steps: int) -> List[int]:
     return merged
 
 
+data Job(name: str, left: int)
+
+
+class JobQueue:
+    """Pipelines that reassign the attributes and items that they start with in a loop."""
+
+    def __init__(self, jobs: List[Job], limits: Dict[str, List[int]]) -> None:
+        self.jobs = jobs
+        self.names: List[str] = []
+        self.limits = limits
+
+    def run(self, steps: int) -> List[str]:
+        for step in range(steps):
+            self.jobs = self.jobs |> filter$(job => job.left > step) |> map$(.left -= 1) |> sorted$(key=.left) |> filter$(.name) |> list
+            self.limits["low"] = self.limits["low"] |> map$(n => n + step) |> filter$(n => n > 1) |> map$(n => n * 2) |> filter$(n => n < 50) |> sorted |> list
+            for job in self.jobs |> filter$(job => job.left <= 1) |> sorted$(key=.name) |> reversed |> list:
+                self.names = self.names + [job.name]
+            self.names, self.jobs = (
+                self.names |> map$(.lower()) |> filter$(name => len(name) < 9) |> list,
+                (self.jobs |> filter$(job => job.left > 1) |> list) or self.jobs[:1],
+            )
+        return self.names
+
+
+def group_nums(rows: List[List[int]], least: int, extra: List[int]?) -> List[List[int]]:
+    """Pipelines that are in lambdas, comprehensions, conditions, and operators."""
+    kept = rows |> map$(
+        row => row |> filter$(n => n > least) |> map$(n => n * 2) |> filter$(n => n % 3 != 0) |> map$(n => n + 1) |> sorted$(key=n => -n)
+    ) |> filter$(row => row |> map$(n => n - 1) |> filter$(n => n > 0) |> map$(n => n * 2) |> filter$(n => n > 4) |> list |> len) |> list
+    if not (kept |> map$(row => row[0]) |> filter$(n => n > 1) |> map$(n => n + 1) |> filter$(n => n < 99) |> map$(n => n * 2) |> list):
+        kept = [[least] |> filter$(n => n > 0) |> map$(n => n * 2) |> filter$(n => n > row[0]) |> map$(n => n + 1) |> list for row in rows]
+    return kept + [
+        (extra ?? [least]) |> map$(n => n + 1) |> filter$(n => n > 1) |> map$(n => n * 2) |> filter$(n => n < 9) |> map$(n => n - 1) |> list
+    ]
+
+
 def check_time_typing_test() -> bool:
     """Code that type checkers would take a very long time (or forever) on if it compiled to the simplest thing that works."""
     events: List[Event] = [Started(3), Moved(1, "x"), Tagged(("a", "b")), Failed("bad", 4), Closed(None), Counted(2)]
@@ -2768,6 +2804,13 @@ def check_time_typing_test() -> bool:
     assert (total, widest, either) == (0, 1, [])
     assert step_nums([1, 2, 3, 4], 1) == [6, 8, 7, 5, 3, 1]
     assert merge_nums([1, 2, 3], None, 2) == [1, 16, 44, 52]
+    queue = JobQueue([Job("Ab", 3), Job("", 5), Job("cd", 1), Job("E", 2)], {"low": [1, 2, 3]})
+    assert queue.run(2) == ["cd", "e", "ab"]
+    assert (queue.jobs, queue.limits) == ([Job("Ab", 1)], {"low": [10, 14]})
+    assert group_nums([[1, 2, 5], [0]], 1, None) == [[11, 5], [3]]
+    assert group_nums([[1], [0]], 1, [0, 1, 2]) == [[3], [3], [3, 5]]
+    if TYPE_CHECKING:
+        assert_type(queue.jobs |> map$(.left) |> list, List[int])
     words = (
         ["ab", "c", "def", "ghij"]
         |> map$(word => (word, len(word)))
