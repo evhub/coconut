@@ -13270,7 +13270,7 @@ def test_line_numbers() -> bool:
 
 
 def test_typecheck_messages() -> bool:
-    from coconut.typecheck_messages import CopiedErrors, clean_message, is_internal_note, mentions_internals
+    from coconut.typecheck_messages import CopiedErrors, add_fall_through_hint, clean_message, find_fall_through, is_internal_note, mentions_internals
     def no_match_args(cls) = (
         f' (positional arguments in a class pattern match the attributes that the class lists in "__match_args__", and "{cls}" doesn\'t list any,'
         + f' so match its attributes by name instead, as in "{cls}(attr=pattern)")'
@@ -13639,6 +13639,48 @@ def test_typecheck_messages() -> bool:
         )
     ] == [False, True, False, True]
     assert not copied_errors.is_copy(union_method_err("__iter__"), "other.coco", variant_lines, 0)
+    # (which match a function falls off the end of, if that's certain, though not on Python 2, which can't parse the compiled code, and which no type checker runs on)
+    if not PY2:
+        setup(line_numbers=True, target="sys")
+        case_hint = " (when no case of the match on line 2 matches, the function ends without returning anything, so it needs more cases or an 'else:')"
+        match_hint = " (when the match on line 2 fails, the function ends without returning anything, so it needs an 'else:')"
+        pyright_missing = 'Function with declared return type "int" must return value on all code paths'
+        for body, hint in (
+            ("match x:\n        case int(): return 1", case_hint),
+            ("match x:\n        case int(): return 1\n        case str():\n            raise ValueError()", case_hint),
+            ("match x:\n        case int():\n            if x: return 1\n            else: return 2", case_hint),
+            ("match int() in x:\n        return 1", match_hint),
+            ("match int() in x if x > 1:\n        return 1", match_hint),
+            # (where something else can be why it does)
+            ("match x:\n        case int(): return 1\n        case str(): print(x)", None),
+            ("match x:\n        case int(): return 1\n    else: print(x)", None),
+            ("match x:\n        case int():\n            if x: return 1", None),
+            ("match int() in x:\n        return 1\n    else: x = 5", None),
+            ("match int() in x:\n        print(x)", None),
+            ("match int() in x:\n        return 1\n    print(x)", None),
+            ("if x: return 1", None),
+            ("for y in x:\n        match int() in x:\n            return 1", None),
+        ):
+            compiled_lines = parse("def f(x):\n    " + body + "\n").splitlines()
+            def_ind, = [i for i, line in enumerate(compiled_lines) if line.startswith("def f(")]
+            for missing_return, after in ((pyright_missing, '\n  "None" is not assignable to "int"'), ("Missing return statement", "  [return]")):
+                fall_through = find_fall_through(missing_return + after, compiled_lines, def_ind)
+                if hint is None:
+                    assert fall_through is None, body
+                else:
+                    match_ind, has_cases = fall_through
+                    assert "#2 " in compiled_lines[match_ind], (body, compiled_lines[match_ind])
+                    assert add_fall_through_hint(missing_return + after, 2, has_cases) == missing_return + hint + after, body
+            assert find_fall_through('"x" is not defined', compiled_lines, def_ind) is None
+        #  (which, if it's tail recursive, is at a return None of Coconut's own)
+        compiled_lines = parse("def f(x):\n    match x:\n        case int(): return f(1)\n").splitlines()
+        none_ind, = [i for i, line in enumerate(compiled_lines) if line.strip().startswith("return None")]
+        for returns_none in ('Type "None" is not assignable to return type "int"', 'Incompatible return value type (got "None", expected "int")'):
+            match_ind, has_cases = find_fall_through(returns_none, compiled_lines, none_ind)
+            assert "#2 " in compiled_lines[match_ind] and has_cases
+            assert add_fall_through_hint(returns_none, 2, has_cases) == returns_none + case_hint
+            assert find_fall_through(returns_none, compiled_lines, none_ind - 1) is None
+        setup(line_numbers=False)
     # (MyPy's notes about annotations that it doesn't check are only for those in the Coconut code)
     unchecked_note = "By default the bodies of untyped functions are not checked, consider\nusing --check-untyped-defs  [annotation-unchecked]"
     compiled_lines = ["    _coconut_case_match_check_0 = False  # type: _coconut.bool  #1", "    y = 1  # type: int  #2"]

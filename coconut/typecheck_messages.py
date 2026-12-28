@@ -23,6 +23,7 @@ from __future__ import print_function, absolute_import, unicode_literals, divisi
 from coconut.root import *  # NOQA
 
 import re
+import ast
 
 # -----------------------------------------------------------------------------------------------------------------------
 # CONSTANTS:
@@ -454,6 +455,17 @@ internal_var_regex = re.compile(r"\s*_coconut\w* = ")
 #  Compiler.ignore_untyped_def)
 internal_ignore_note_regex = re.compile(r'not\s+covered\s+by\s+"type:\s+ignore\[(?:misc|(?:override|no-untyped-def),\s+unused-ignore)\]"\s+comment')
 # (which are the only lines that it puts them on, unlike comments in the Coconut code)
+# type checkers' messages about a function that can end without returning anything, which are about its def, or, if it's tail
+#  recursive, about the return None that Coconut puts at its end (Pyright's come first)
+missing_return_regex = re.compile(r'Function with declared return type "[^\n]*" must return value on all code paths|Missing return statement(?=\s|$)')
+returns_none_regex = re.compile(r'Type "None" is not assignable to return type "[^\n]*"|Incompatible return value type \(got "None", expected "[^\n]*"\)')
+# the variables that say whether a match statement with one pattern, or one with cases, matched
+match_check_var_regex = re.compile(r"_coconut_match_check_\d+$")
+case_check_var_regex = re.compile(r"_coconut_case_match_check_\d+$")
+func_def_nodes = (ast.FunctionDef,) + ((ast.AsyncFunctionDef,) if hasattr(ast, "AsyncFunctionDef") else ())
+match_fall_through_hint = " (when the match on line {ln} fails, the function ends without returning anything, so it needs an 'else:')"
+case_fall_through_hint = " (when no case of the match on line {ln} matches, the function ends without returning anything, so it needs more cases or an 'else:')"
+
 method_def_regex = re.compile(r"\s*(?:@|(?:async\s+)?def\s)")
 
 # matches MyPy's error for a variable that it can't work out all of the type of, for one of the variables that a nested call gets
@@ -521,6 +533,103 @@ def unused_ignore_comment_regex(message):
     if match.group("rule"):
         return re.compile(r"#\s*pyright:\s*ignore\[[^\]]*\b" + match.group("rule") + r"\b")
     return re.compile(r"#\s*pyright:\s*ignore(?!\[)")
+
+
+def terminates(stmts):
+    """Determine whether the given statements (as from ast) always return, raise, or, in a tail-recursive function, start over."""
+    last_stmt = stmts[-1] if stmts else None
+    return isinstance(last_stmt, (ast.Return, ast.Raise, ast.Continue)) or (
+        isinstance(last_stmt, ast.If) and terminates(last_stmt.body) and terminates(last_stmt.orelse)
+    )
+
+
+def is_type_checking_if(stmt):
+    """Determine whether the given statement (as from ast) is an if TYPE_CHECKING without an else."""
+    return isinstance(stmt, ast.If) and isinstance(stmt.test, ast.Name) and stmt.test.id == "TYPE_CHECKING" and not stmt.orelse
+
+
+def get_match_check(stmt):
+    """If the given statement (as from ast) is an if that checks whether a pattern matched, get (the name of the variable that says
+    so, whether it's a match that the if checks for), else (None, None)."""
+    if isinstance(stmt, ast.If):
+        # (the first is for match statements with one pattern, the second for ones with cases)
+        if isinstance(stmt.test, ast.Name) and match_check_var_regex.match(stmt.test.id):
+            return stmt.test.id, True
+        if isinstance(stmt.test, ast.Compare) and isinstance(stmt.test.left, ast.Name) and case_check_var_regex.match(stmt.test.left.id):
+            checked_for = stmt.test.comparators[0]
+            return stmt.test.left.id, getattr(checked_for, "value", None) is True or getattr(checked_for, "id", None) == "True"
+    return None, None
+
+
+def find_fall_through(message, compiled_lines, line_ind):
+    """If the message, about the given line of compiled code, says that a function can end without returning anything, and that's
+    certainly because nothing in the match that it ends with matched, get (the index of the compiled line for that match, whether
+    it has cases), else None."""
+    is_missing_return = missing_return_regex.match(message) is not None
+    if not is_missing_return and not returns_none_regex.match(message):
+        return None
+    try:
+        tree = ast.parse("\n".join(compiled_lines) + "\n")
+    except Exception:
+        # (it's for a newer Python than this one)
+        return None
+    func = None
+    for node in ast.walk(tree):
+        if isinstance(node, func_def_nodes) and node.lineno <= line_ind + 1 and (func is None or node.lineno > func.lineno):
+            func = node
+    if func is None or is_missing_return and line_ind + 1 >= func.body[0].lineno:
+        return None
+    body = func.body
+    # tail-recursive functions are compiled to a loop that ends with a return None of Coconut's own
+    if isinstance(body[-1], ast.While) and "_coconut_tre_check" in "".join(compiled_lines[body[-1].lineno - 1:body[-1].body[-1].lineno]):
+        return_none = body[-1].body[-1]
+        if not isinstance(return_none, ast.Return) or not is_missing_return and return_none.lineno != line_ind + 1:
+            return None
+        body = body[-1].body[:-1]
+    elif not is_missing_return:
+        return None
+    if not body:
+        return None
+
+    last_stmt = body[-1]
+    check_var, checks_for_match = get_match_check(last_stmt)
+    if check_var is None:
+        return None
+    if match_check_var_regex.match(check_var):
+        # (without an else, the only thing in it is what it tells type checkers about what didn't match)
+        else_stmts = last_stmt.orelse
+        has_else = bool(else_stmts) and not (
+            len(else_stmts) == 1 and is_type_checking_if(else_stmts[0]) and all(isinstance(stmt, ast.Assert) for stmt in else_stmts[0].body)
+        )
+        return None if has_else or not terminates(last_stmt.body) else (last_stmt.lineno - 1, False)
+    # (what's run if no case matches is either in the else of the last check for a match, or in a check for there not being one)
+    unmatched_stmts = [last_stmt]
+    while checks_for_match and unmatched_stmts and not is_type_checking_if(unmatched_stmts[-1]):
+        last_stmt = unmatched_stmts[-1]
+        inner_check_var, checks_for_match = get_match_check(last_stmt)
+        if inner_check_var != check_var:
+            return None
+        unmatched_stmts = last_stmt.orelse
+    if not checks_for_match:
+        if last_stmt.orelse:
+            return None
+        unmatched_stmts = last_stmt.body
+    # (without an else, the only thing in it checks for type checkers whether every possible value is handled)
+    if len(unmatched_stmts) != 1 or not is_type_checking_if(unmatched_stmts[0]):
+        return None
+    if not any(isinstance(node, ast.Attribute) and node.attr == "match_unhandled" for node in ast.walk(unmatched_stmts[0])):
+        return None
+    for node in ast.walk(func):
+        if get_match_check(node) == (check_var, True) and not terminates(node.body):
+            return None
+    return unmatched_stmts[0].lineno - 1, True
+
+
+def add_fall_through_hint(message, coconut_ln, has_cases):
+    """Add which match the function that the message is about can end without returning anything after (see find_fall_through)."""
+    match = missing_return_regex.match(message) or returns_none_regex.match(message)
+    hint = (case_fall_through_hint if has_cases else match_fall_through_hint).format(ln=coconut_ln)
+    return message[:match.end()] + hint + message[match.end():]
 
 
 def is_internal_note(message, compiled_lines, line_ind):
