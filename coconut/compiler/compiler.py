@@ -360,6 +360,7 @@ from coconut.compiler.util import (
     should_indent,
     is_lambda_expr,
     split_display,
+    is_tuple_display,
     split_tail_expr,
     find_at_top_level,
     f_str_lambda_regex,
@@ -455,6 +456,7 @@ from coconut.compiler.util import (
     is_same_bracket_level,
     nested_brackets_pattern,
     get_comp_async_kind,
+    own_yield_or_await,
     async_or_await_regex,
     assignment_expr_target_regex,
     split_comp_targets,
@@ -1211,6 +1213,8 @@ class Compiler(Grammar, CompilerSettings):
         # the expressions (after pre-processing) of the f-strings in the source that were compiled to something that has their
         #  expressions in it (see f_string_handle)
         self.inline_f_str_exprs = {}
+        # {the reference to each f-string or t-string in the source: its expressions after pre-processing} (see is_python_expr)
+        self.pre_procd_f_str_exprs = {}
         self.skips = []
         self.docstring = ""
         # what name_chars_proc replaced characters with, and what each of those replaced
@@ -1542,17 +1546,19 @@ class Compiler(Grammar, CompilerSettings):
             cls.method("class_manage"),
             include_in_packrat_context=False,
         )
+        # (these are tried on the same code, but only a match data's defaults are in the class body, so without the packrat context,
+        #  what the lambdas in them compile to would depend on which is tried first, which adaptive parsing changes)
         cls.datadef <<= handle_and_manage(
             cls.datadef_ref,
             cls.method("datadef_handle"),
             cls.method("class_manage"),
-            include_in_packrat_context=False,
+            include_in_packrat_context=True,
         )
         cls.match_datadef <<= handle_and_manage(
             cls.match_datadef_ref,
             cls.method("match_datadef_handle"),
             cls.method("class_manage"),
-            include_in_packrat_context=False,
+            include_in_packrat_context=True,
         )
         cls.case_datadef <<= handle_and_manage(
             cls.case_datadef_ref,
@@ -1771,11 +1777,6 @@ class Compiler(Grammar, CompilerSettings):
         param_default = manage(
             cls.param_default_ref,
             cls.method("param_default_manage"),
-            include_in_packrat_context=True,
-        )
-        cls.unpack_comp_item <<= manage(
-            cls.unpack_comp_item_ref,
-            cls.method("unpack_comp_item_manage"),
             include_in_packrat_context=True,
         )
 
@@ -2477,11 +2478,20 @@ class Compiler(Grammar, CompilerSettings):
         """Wrap a format string."""
         return strwrapper + self.add_ref("f_str", (strchar, string_parts, exprs)) + unwrapper
 
-    def wrap_compiled_f_str(self, strchar, string_parts, exprs, origin):
+    def wrap_compiled_f_str(self, strchar, string_parts, exprs, origin, shown_exprs=()):
         """Wrap the text of a format string that is compiled to one, given and keeping track of its expressions as compiled
         by inner_parse_eval but before post-processing, where origin is the reference to it in the source. Returns None if
-        the target is below 3.12, where not everything can go in a format string, and what's in it can't."""
+        the target is below 3.12, where not everything can go in a format string, and what's in it can't.
+
+        For a t-string, whose code can see the text of its expressions, shown_exprs is the text of each one (or None for those
+        in format specs, which it can't see), and this also returns None if they compile to anything different."""
         compiled_exprs = [self.inner_post(expr) for expr in exprs]
+        for i, shown_expr in enumerate(shown_exprs):
+            if shown_expr is not None and shown_expr != compiled_exprs[i]:
+                # (other than in its spaces, in which case the source can go in it as it is)
+                if "\n" in shown_expr or self.whitespace_regex.sub("", shown_expr) != self.whitespace_regex.sub("", compiled_exprs[i]):
+                    return None
+                compiled_exprs[i] = shown_expr
         if self.target_info < (3, 12):
             compiled_exprs = [make_old_f_str_expr(expr, self.target_info) for expr in compiled_exprs]
             if None in compiled_exprs or not is_old_f_str_text(string_parts):
@@ -3271,6 +3281,118 @@ class Compiler(Grammar, CompilerSettings):
     f_str_conversion_spaces_regex = lazy_compile_regex(r"\A(![rsa])\s+")
     # a lambda that a replacement field's expression ends before the ':' of
     f_str_lambda_params_regex = lazy_compile_regex(r"(?<![\w.])lambda\b[^:()\[\]{}]*\Z", options=re.U)
+
+    # each token that a Python expression can have, after pre-processing
+    python_expr_token_regex = lazy_compile_regex(
+        r"\s*(?:"
+        r"(?P<string>(?:[bBuU]|[bB]?[rR]|[rR][bB])?" + strwrapper + r"[0-9]+" + unwrapper + r")"
+        r"|(?P<f_string>(?:[fFtT][rR]?|[rR][fFtT])" + strwrapper + r"([0-9]+)" + unwrapper + r")"
+        r"|(?P<number>0[xXoObB]\w+|(?:[0-9][0-9_]*\.?[0-9_]*|\.[0-9][0-9_]*)(?:[eE][+-]?[0-9][0-9_]*)?[jJ]?|\.\.\.)"
+        r"|(?P<binary>not\s+in\b|async\s+for\b|(?:and|or|is|in|if|else|for)\b|\*\*|//|<<|>>|[<>=!]=|[-+*/%@&|^<>])"
+        r"|(?P<unary>(?:not|await|yield\s+from)\b|~)"
+        r"|(?P<name>[^\W\d]\w*)"
+        r"|(?P<punctuation>:=|[()\[\]{},:.=])"
+        r"|\Z)",
+        options=re.U,
+    )
+    not_python_name_vars = frozenset(keyword_vars + ("\u03bb",))
+
+    def is_python_expr(self, pre_procd):
+        """Whether the given expression, which is valid Coconut that has been through pre-processing, is also valid Python (of
+        the newest version).
+
+        Everything Coconut adds to Python's expressions uses something that Python doesn't have, or has something where Python
+        needs an operator, or doesn't have anything where Python needs an operand (as in 'f x', '(+)', and '.attr'), so this only
+        checks the tokens and that operands and operators alternate, and not anything that's an error in Coconut too."""
+        # what each bracket (or lambda whose ':' hasn't been found yet) around the current token is, with a star added for parentheses
+        #  around a single starred item, which is only a tuple in Coconut
+        openers = [""]
+        # whether what's before the current token ends an operand, and what kind of token (or which punctuation) the two before it are
+        after_operand = False
+        before_prev = prev = "("
+        # how many stars there are in what the items of a comprehension are being assigned to, or None if not in that
+        target_stars = None
+        pos = 0
+        while True:
+            token = self.python_expr_token_regex.match(pre_procd, pos)
+            if token is None:
+                return False
+            kind = token.lastgroup
+            if kind is None:
+                return openers == [""] and (after_operand or prev in (",", "yield"))
+            pos = token.end()
+            text = token.group(kind)
+            if kind == "f_string":
+                exprs = self.pre_procd_f_str_exprs.get(token.group(token.lastindex + 1))
+                if exprs is None or not all(self.is_python_expr(expr) for expr in exprs):
+                    return False
+                kind = "string"
+            elif kind == "binary" and text.endswith("for"):
+                kind = "for"
+            elif kind == "punctuation" or text in ("*", "**", "/", "lambda", "yield"):
+                kind = text
+            # (in Coconut, what a comprehension assigns its items to can be a pattern, so only what's obviously not one counts as Python)
+            if target_stars is not None:
+                if text == "in":
+                    target_stars = None
+                elif kind == "*" and not target_stars:
+                    target_stars = 1
+                elif not (kind == "name" and text not in const_vars or kind in (",", ")", "]") or kind in ("(", "[") and not after_operand):
+                    return False
+            if kind == "for":
+                target_stars = 0
+            if prev == "." and kind != "name" or kind == "name" and text in self.not_python_name_vars:
+                return False
+
+            if kind in ("string", "number", "name"):
+                # (strings can be next to each other)
+                if after_operand and not prev == kind == "string":
+                    return False
+                after_operand = True
+            elif kind in ("(", "[", "{"):
+                if after_operand:
+                    if kind == "{":
+                        return False
+                    kind = "call" if kind == "(" else "subscript"
+                openers.append(kind)
+                after_operand = False
+                kind = "("
+            elif kind in (")", "]", "}"):
+                if not (after_operand or prev in (",", "yield") or prev == ("(" if openers[-1] != "subscript" else ":")):
+                    return False
+                if openers.pop() not in {")": ("(", "call"), "]": ("[", "subscript"), "}": ("{",)}[kind]:
+                    return False
+                after_operand = True
+            elif kind == ":":
+                if openers[-1] == "lambda":
+                    openers.pop()
+                elif openers[-1] != "subscript" and not (openers[-1] == "{" and after_operand):
+                    return False
+                after_operand = False
+            elif kind in ("=", ":="):
+                if prev != "name" or (before_prev not in ("(", ",") if kind == ":=" else openers[-1] not in ("call", "lambda")):
+                    return False
+                after_operand = False
+            elif kind == ",":
+                # (a lambda's parameters can have a '*' or '/' by itself)
+                if not (after_operand or openers[-1] == "lambda" and prev in ("*", "/") or openers[-1] == "subscript" and prev == ":"):
+                    return False
+                after_operand = False
+            elif kind in ("unary", "lambda", "yield") or text in ("+", "-") and not after_operand:
+                if after_operand:
+                    return False
+                if kind == "lambda":
+                    openers.append(kind)
+            # the rest are binary operators, other than the stars of starred items and the '/' in a lambda's parameters
+            elif after_operand:
+                after_operand = False
+            elif kind == "*" and prev == "(" and openers[-1] in ("(", ""):
+                openers[-1] += "*"
+            elif not (kind in ("*", "**") and prev in ("(", ",", "lambda", "yield", "for") or kind == "/" and openers[-1] == "lambda" and prev == ","):
+                return False
+            if kind in (",", "for"):
+                openers[-1] = openers[-1].rstrip("*")
+            before_prev, prev = prev, kind
 
     def compile_f_str_expr(self, original, loc, co_expr, expr_ind):
         """Compile the given expression, which is the one at index expr_ind of the f-string at loc.
@@ -8885,24 +9007,64 @@ if TYPE_CHECKING:
                 pos_args = []
             if len(star_args) + len(kwd_args) + len(dubstar_args) > 255:
                 raise self.make_too_many_args_err("arguments", original, loc)
-        return (pos_args, self.universalize_star_args(star_args), kwd_args, self.universalize_dubstar_args(dubstar_args))
+        return (
+            pos_args,
+            self.universalize_star_args(star_args, later_args=kwd_args + dubstar_args),
+            kwd_args,
+            self.universalize_dubstar_args(dubstar_args),
+        )
 
-    def universalize_star_args(self, star_args):
+    def universalize_star_args(self, star_args, later_args=()):
         """Combine the given * arguments of a call into one if the target doesn't allow several."""
         if self.target_info < (3, 5) and len(star_args) > 1:
-            return ["*_coconut.itertools.chain(" + ", ".join(arg.lstrip("*") for arg in star_args) + ")"]
+            return ["*" + self.chain_code([arg.lstrip("*") for arg in star_args], later_args)]
         return star_args
 
     def universalize_dubstar_args(self, dubstar_args):
         """Combine the given ** arguments of a call, and any keyword arguments between them, into one if the target doesn't allow
         anything after a ** argument."""
         if self.target_info < (3, 5) and len(dubstar_args) > 1:
-            dicts = [
-                ", ".join(arg.lstrip("*") for arg in args) if are_dicts else "_coconut.dict(" + ", ".join(args) + ")"
-                for are_dicts, args in groupby(dubstar_args, key=lambda arg: arg.startswith("**"))
-            ]
-            return ["**_coconut_dict_merge(" + ", ".join(dicts) + ", for_func=True)"]
+            dicts = []
+            for are_dicts, args in groupby(dubstar_args, key=lambda arg: arg.startswith("**")):
+                if are_dicts:
+                    dicts += [(arg.lstrip("*"), None) for arg in args]
+                else:
+                    kwds = ", ".join(args)
+                    dicts.append(("_coconut.dict(" + kwds + ")", kwds))
+            return ["**" + self.dict_merge_code(dicts, for_func=True)]
         return dubstar_args
+
+    def runs_code(self, code):
+        """Whether evaluating the given compiled expression could do something other than compute a value, assuming that operators
+        and attributes that don't involve a call only do that (which includes the code in f-strings and passthroughs)."""
+        return bool(self.runs_code_regex.search(self.unhide_code(code)[0]))
+
+    def unpack_early(self, items, later, unpack_func):
+        """Get the code of the given items, which all get unpacked once every one of them has been evaluated, such that it's as if
+        each was unpacked before the ones after it, and any of the code in later, are evaluated, as Python does (e.g. in
+        '[*xs, xs.pop()]'), by calling unpack_func on those that something after them could change.
+
+        items are pairs of the (compiled) code of the item and, if it makes something new, so that nothing can change it, the
+        code in it that's from the source (otherwise None)."""
+        out = []
+        runs_code_after = any(self.runs_code(code) for code in later)
+        for code, code_in_new in reversed(items):
+            out.append(unpack_func + "(" + code + ")" if runs_code_after and code_in_new is None else code)
+            runs_code_after = runs_code_after or self.runs_code(code if code_in_new is None else code_in_new)
+        out.reverse()
+        return out
+
+    def chain_code(self, iterables, later=()):
+        """Get the code that chains the given (compiled) iterables, unpacking each before evaluating the ones after it (see
+        unpack_early)."""
+        items = [(code, code if is_tuple_display(code) else None) for code in iterables]
+        return "_coconut.itertools.chain(" + ", ".join(self.unpack_early(items, later, "_coconut.tuple")) + ")"
+
+    def dict_merge_code(self, dicts, for_func=False):
+        """Get the code that merges the given mappings (which are items for unpack_early), unpacking each before evaluating the
+        ones after it."""
+        merged = self.unpack_early(dicts, (), "_coconut_dict_merge")
+        return "_coconut_dict_merge(" + ", ".join(merged) + (", for_func=True" if for_func else "") + ")"
 
     def function_call_handle(self, original, loc, tokens):
         """Enforce properly ordered function parameters."""
@@ -9438,8 +9600,7 @@ if TYPE_CHECKING:
         return (
             all(self.is_independent_expr(original, later_expr) for later_expr in later_exprs) and ":=" not in expr
             or self.is_independent_expr(original, expr) and not any(":=" in later_expr for later_expr in later_exprs)
-            # (including the code in f-strings and passthroughs)
-            or not any(self.runs_code_regex.search(self.unhide_code(code)[0]) for code in [expr] + later_exprs)
+            or not any(self.runs_code(code) for code in [expr] + later_exprs)
         )
 
     def pipe_expr_handle(self, original, loc, tokens):
@@ -9590,7 +9751,8 @@ if TYPE_CHECKING:
                         else:
                             kwd_args = ["**" + subexpr] + kwd_args
                     elif stars == 1 or star_args and self.target_info < (3, 5):
-                        star_args = self.universalize_star_args(star_args + ["*" + (subexpr if stars else "(" + subexpr + ",)")])
+                        piped_args = "*" + (subexpr if stars else "(" + subexpr + ",)")
+                        star_args = self.universalize_star_args(star_args + [piped_args], later_args=kwd_args + dubstar_args)
                     else:
                         star_args = star_args + [subexpr]
                     return "({f})({args})".format(f=func, args=join_args(pos_args, star_args, kwd_args, dubstar_args))
@@ -10669,6 +10831,16 @@ if {target} is None:
     {target} = {item}
         """).format(target=target, item=item)
 
+    func_scope_dependent_regex = lazy_compile_regex(r"(?<![\w.])(?:(?:super|locals|vars|dir)\s*\(\s*\)|(?:eval|exec)\s*\()")
+
+    def depends_on_func_scope(self, code):
+        """Determine whether the given compiled expression calls anything that looks at the function that it's called from."""
+        return (
+            self.func_scope_dependent_regex.search(code) is not None
+            # (see base_name_handle)
+            or any(self.add_code_before_replacements.get(name) == "super" for name in self.add_code_before_names_in(code))
+        )
+
     def none_aware_code(self, loc, value, make_code, where, none_result="None"):
         """Compile a None-aware operation on value, which must be evaluated exactly once.
 
@@ -10676,7 +10848,7 @@ if {target} is None:
         refer to value, where first_ref is evaluated first (as what's compared to None)
         and ref is used for any later references, and none_result should be the result
         when value is None (if it's known without evaluating anything else). Lambdas are avoided where possible,
-        since they can't see class-level names or contain await or yield."""
+        since they can't see class-level names or contain await or yield, and super() and locals() are different in them."""
         if value == "None":
             return make_code(value, value) if none_result is None else none_result
         if plain_name_regex.match(value):
@@ -10698,12 +10870,34 @@ if TYPE_CHECKING:
             disallowed = "assignment expressions"
         else:
             await_yield_match = self.await_yield_regex.search(shown_body)
-            # (below --target 3.3, await compiles to a yield; see await_expr_handle)
-            disallowed = (
-                None if await_yield_match is None
-                else "'await'" if shown_body.startswith("yield _coconut.asyncio_From", await_yield_match.start())
-                else "'" + await_yield_match.group(0) + "'"
-            )
+            if await_yield_match is None:
+                disallowed = "'async for'" if own_yield_or_await(shown_body) else None
+            else:
+                # (below --target 3.3, await compiles to a yield; see await_expr_handle)
+                is_await = shown_body.startswith("yield _coconut.asyncio_From", await_yield_match.start())
+                disallowed = "'await'" if is_await else "'" + await_yield_match.group(0) + "'"
+            # where an assignment expression would work if the target had them, put the value in a list instead of using a lambda
+            #  that would change what the code means (but not otherwise, since type checkers can't see the types of what's in it)
+            scopes = self.parsing_context["expr_scope"]
+            if (
+                self.target_info < (3, 8)
+                and self.current_parsing_context("typedef") is None
+                and (
+                    self.assignment_exprs_bind_in_class_body()
+                    or scopes[-1:] in ([], ["function"]) and (disallowed is not None or self.depends_on_func_scope(shown_body))
+                )
+            ):
+                temp_var = none_aware_temp_var(self.get_temp_var("none_coalesce"))
+                self.add_code_before[temp_var] = handle_indentation("""
+if TYPE_CHECKING:
+    {temp_var} = {any_type_ellipsis}
+else:
+    {temp_var} = [None]
+                """).format(temp_var=temp_var, any_type_ellipsis=self.any_type_ellipsis())
+                return make_code(
+                    "({temp_var}.__setitem__(0, {value}) or {temp_var}[0])".format(temp_var=temp_var, value=value),
+                    temp_var + "[0]",
+                )
         if disallowed is not None:
             raise CoconutDeferredSyntaxError(
                 "{disallowed} can't be used {where} here, since that requires compiling it to an assignment expression, which needs"
@@ -14541,8 +14735,8 @@ if TYPE_CHECKING:
     # (next only gets the first item of the generator expression, so nothing changes the variables after that)
     next_call_before_regex = lazy_compile_regex(r"(?<![\w.])next\s*\(\s*(?:\(\s*)?\Z")
 
-    # what gets the names that a pattern of a comprehension binds (see match_comp_for_handle)
-    match_comp_call_regex = lazy_compile_regex(r"in \((_coconut_match_comp_\d+)\(")
+    # what could get the names that a pattern of a comprehension binds (see match_comp_for_handle; --minify gives it another name)
+    match_comp_call_regex = lazy_compile_regex(r"in \((" + reserved_prefix + r"_\w*)\(")
 
     # what comes before the def of a function that proc_funcdef hasn't processed yet, other than async
     raw_funcdef_prefix_regex = lazy_compile_regex(r"\b(?:(?:copyclosure|recursive|addpattern)\s+|(?:matchsig|matchself|case)\s+\d+" + unwrapper + r")+(?=(?:async\s+)?def\b)")
@@ -14575,7 +14769,7 @@ if TYPE_CHECKING:
         # (any other comprehensions inside of this one have already done this for their own patterns)
         match_calls = [self.match_comp_call_regex.match(comp, clause_loc) for _, _, clause_loc in own_clauses]
         hides_outer_names = False
-        for func_name in [match_call.group(1) for match_call in match_calls if match_call]:
+        for func_name in [match_call.group(1) for match_call in match_calls if match_call and match_call.group(1) in self.match_comp_funcs]:
             get_func_code, define_func, bound_names, unsure_names, unsure_checks, item_clause = self.match_comp_funcs[func_name]
 
             # a pattern can bind different names depending on what it matches, and it's only an error for a name that it
@@ -14813,7 +15007,16 @@ if TYPE_CHECKING:
             return "*" + item + " " + comp
         # [*e for x in xs] is equivalent to [y for x in xs for y in e]
         unpack_var = self.get_temp_var("unpack_item", loc)
-        return unpack_var + " " + comp + " for " + unpack_var + " in " + item
+        return unpack_var + " " + comp + self.unpack_comp_item_clauses("unpack_items", loc, unpack_var, item, "{item}")
+
+    def unpack_comp_item_clauses(self, base_var, loc, unpack_var, item, iterable):
+        """Get the clauses to add to a comprehension that unpacks the given (compiled) item such that unpack_var is each thing in
+        iterable, which is a template that uses the item."""
+        if ":=" not in self.with_f_str_exprs(item):
+            return " for " + unpack_var + " in " + iterable.format(item=item)
+        # (Python doesn't allow assignment expressions in the iterables of a comprehension, but does in its conditions)
+        item_var = none_aware_temp_var(self.get_temp_var(base_var, loc))
+        return " if [(" + item_var + " := " + item + ")] for " + unpack_var + " in " + iterable.format(item=item_var)
 
     def unpack_dict_comp_handle(self, original, loc, tokens):
         """Process PEP 798 dict unpacking in dict comprehensions."""
@@ -14827,7 +15030,10 @@ if TYPE_CHECKING:
         # {**e for x in xs} is equivalent to {k: m[k] for x in xs for m in (e,) for k in m.keys()}
         map_var = self.get_temp_var("unpack_mapping", loc)
         key_var = self.get_temp_var("unpack_key", loc)
-        unpack_comp = comp + " for " + map_var + " in (" + item + ",) for " + key_var + " in " + map_var + ".keys()"
+        unpack_comp = (
+            comp + self.unpack_comp_item_clauses("unpack_mappings", loc, map_var, item, "({item},)")
+            + " for " + key_var + " in " + map_var + ".keys()"
+        )
         return self.normal_dict_comp_handle(original, loc, [key_var, map_var + "[" + key_var + "]", unpack_comp])
 
     # what can end a pattern, the header of a statement with one, or the parameters of a definition, other than what's in brackets
@@ -19415,17 +19621,33 @@ if not TYPE_CHECKING:
         #  itself, rather than in a string or behind a reference to them)
         if uses_code_before:
             self.inline_f_str_exprs[string] = pre_procd_exprs
+        self.pre_procd_f_str_exprs[string] = pre_procd_exprs
 
         # handle t-strings
         if is_t:
+            shown_exprs = []
+            for expr, pre_procd_expr, parsed_expr, depth in zip(exprs, pre_procd_exprs, parsed_exprs, depths):
+                # (the text of what's in a format spec isn't part of the t-string)
+                if depth != 1:
+                    shown_expr = None
+                # (as in Python, the text of an expression doesn't include comments or trailing whitespace, and an expression that
+                #  needs code before the statement isn't any one Python expression)
+                elif self.is_python_expr(pre_procd_expr) or self.uses_code_added_before(parsed_expr):
+                    shown_expr = (strip_comments_and_join_lines(expr, join_lines=False) if "#" in expr else expr).rstrip()
+                # (what isn't Python is shown as what it compiles to, so that the text is always something that eval can evaluate)
+                else:
+                    shown_expr = self.inner_post(parsed_expr)
+                shown_exprs.append(shown_expr)
             if self.target_info >= (3, 14) and not uses_code_before:
                 # Native t-string syntax
-                return "t" + ("r" if raw else "") + self.wrap_compiled_f_str(strchar, string_parts, parsed_exprs, origin=string)
-            else:
-                # build the Template with the tstr backport from the values of the compiled expressions, rather than
-                #  with tstr.t, which evaluates them in its caller's frame (which tail call optimization changes, and
-                #  which doesn't have the variables of enclosing functions that only the t-string uses)
-                return self.backport_t_string(string_parts, exprs, parsed_exprs, depths, strchar, raw)
+                wrapped = self.wrap_compiled_f_str(strchar, string_parts, parsed_exprs, origin=string, shown_exprs=shown_exprs)
+                if wrapped is not None:
+                    return "t" + ("r" if raw else "") + wrapped
+
+            # build the Template with the tstr backport from the values of the compiled expressions, rather than
+            #  with tstr.t, which evaluates them in its caller's frame (which tail call optimization changes, and
+            #  which doesn't have the variables of enclosing functions that only the t-string uses)
+            return self.backport_t_string(string_parts, shown_exprs, parsed_exprs, depths, strchar, raw)
 
         else:
             # reconstitute string
@@ -19461,9 +19683,17 @@ if not TYPE_CHECKING:
         # (which also doesn't support any spaces after a conversion, as in f'{x!r }')
         for i in range(1, len(string_parts)):
             string_parts[i] = self.f_str_conversion_spaces_regex.sub(r"\1", string_parts[i], count=1)
-        # (str.format doesn't support anything three deep, so what that's in has to be formatted first, by a call of its own)
+        # (str.format doesn't support anything three deep, so what that's in has to be formatted first, by a call of its own, as does
+        #  anything that evaluating what comes after it could change, as in f'{xs}{xs.pop()}', since str.format only formats what
+        #  it's given once all of it has been evaluated)
+        runs_code_after = runs_code_in_field = False
         for i in reversed(range(len(args))):
-            if depths[i] == 2 and depths[i + 1:i + 2] == [3]:
+            runs_code_in_field = self.runs_code(args[i]) or runs_code_in_field
+            format_early = depths[i] == 1 and runs_code_after
+            if depths[i] == 1:
+                runs_code_after = runs_code_after or runs_code_in_field
+                runs_code_in_field = False
+            if format_early or depths[i] == 2 and depths[i + 1:i + 2] == [3]:
                 end, field_parts, rest = split_f_str_field(string_parts, depths, i, raw)
                 args[i:end] = [self.format_call(
                     ["{"] + field_parts[:-1] + [field_parts[-1] + "}"],
@@ -19474,7 +19704,7 @@ if not TYPE_CHECKING:
                     origin,
                 )]
                 string_parts[i + 1:end + 1] = ["}" + rest]
-                depths[i:end] = [2]
+                depths[i:end] = [depths[i]]
         args = ["(" + arg + ")" for arg in args]
         # (Python 2's str.format doesn't support !a, and its !r shows strings differently from Coconut's repr)
         if not self.target.startswith("3"):
@@ -19488,10 +19718,11 @@ if not TYPE_CHECKING:
             name + "=" + arg for name, arg in zip(names, args)
         ) + ")"
 
-    def backport_t_string(self, string_parts, exprs, compiled_exprs, depths, strchar, raw):
+    def backport_t_string(self, string_parts, shown_exprs, compiled_exprs, depths, strchar, raw):
         """Compile a t-string to a call of the tstr backport's Template.
 
-        string_parts and exprs alternate as in the source, where string_parts end with the { that starts a replacement
+        shown_exprs are the texts that its expressions have, or None for those in format specs. string_parts and compiled_exprs
+        alternate as in the source, where string_parts end with the { that starts a replacement
         field (including those nested in format specs) and start with the rest of the field after its expression, and depths
         are how deep each field is (see next_f_str_field_depth)."""
         args = []
@@ -19499,10 +19730,10 @@ if not TYPE_CHECKING:
         i = 0
         while True:
             # literal text, where {{ and }} are escaped braces
-            if i < len(exprs):
+            if i < len(compiled_exprs):
                 text = assert_remove_suffix(text, "{")
             args.append(self.wrap_f_str_text(text.replace("{{", "{").replace("}}", "}"), strchar, raw))
-            if i >= len(exprs):
+            if i >= len(compiled_exprs):
                 break
 
             # a replacement field: its expression, then !conversion and :format_spec
@@ -19527,8 +19758,7 @@ if not TYPE_CHECKING:
             args.append(
                 "_coconut.tstr.Interpolation(("
                 + compiled_exprs[i]
-                # (as in Python, the expression's text doesn't include trailing whitespace)
-                + "), " + self.wrap_str_of(exprs[i].rstrip())
+                + "), " + self.wrap_str_of(shown_exprs[i])
                 + ", " + conversion
                 + ", " + format_spec
                 + ")"
@@ -19647,7 +19877,7 @@ if not TYPE_CHECKING:
         if self.target_info >= (3, 5):
             return "(" + out + ("," if len(tokens) == 1 else "") + ")"
         to_chain = [item[1:] if is_star else "(" + item + ",)" for item, is_star in zip(items, starred)]
-        return "_coconut.tuple(_coconut.itertools.chain(" + ", ".join(to_chain) + "))"
+        return "_coconut.tuple(" + self.chain_code(to_chain) + ")"
 
     def testlist_star_expr_handle(self, original, loc, tokens, is_list=False):
         """Handle naked a, *b."""
@@ -19684,10 +19914,7 @@ if not TYPE_CHECKING:
             self.internal_assert(to_chain, original, loc, "invalid naked a, *b expression", tokens)
 
             # return immediately, since we handle is_list here
-            if is_list:
-                return "_coconut.list(_coconut.itertools.chain(" + ", ".join(to_chain) + "))"
-            else:
-                return "_coconut.tuple(_coconut.itertools.chain(" + ", ".join(to_chain) + "))"
+            return ("_coconut.list(" if is_list else "_coconut.tuple(") + self.chain_code(to_chain) + ")"
 
         if is_list:
             return "[" + out + "]"
@@ -19751,10 +19978,10 @@ if not TYPE_CHECKING:
             to_merge = []
             for g in groups:
                 if not isinstance(g, list):
-                    to_merge.append(g)
+                    to_merge.append((g, None))
                 elif g:
-                    to_merge.append(self.make_dict(g))
-            return "_coconut_dict_merge(" + ", ".join(to_merge) + ")"
+                    to_merge.append((self.make_dict(g), join_dict_group(g)))
+            return self.dict_merge_code(to_merge)
 
     def new_testlist_star_expr_handle(self, tokens):
         """Handles new starred expressions that only started being allowed
@@ -21813,15 +22040,6 @@ else:
         with self.add_to_parsing_context({"expr_scope": "no_assignment_expr"}):
             yield
 
-    @contextmanager
-    def unpack_comp_item_manage(self, original, loc, item):
-        """Manage the unpacked item of a PEP 798 comprehension, which becomes a comprehension iterable below 3.15."""
-        if self.target_info >= (3, 15):
-            yield
-        else:
-            with self.no_assignment_expr_manage(original, loc, item):
-                yield
-
     def in_async_func_body(self):
         """Determine whether the code being compiled is directly in the body of an async function
         (and not in a lambda, comprehension, or class inside of it)."""
@@ -21979,6 +22197,21 @@ else:
         """Whether the name at loc is being deleted, as in 'del x'."""
         line_start = original.rfind("\n", 0, loc) + 1
         return original.find("del", line_start, loc) != -1 and self.del_target_prefix_regex.search(original, line_start, loc) is not None
+
+    # what comes after a function that's called without any arguments
+    empty_call_regex = lazy_compile_regex(r"\s*\(\s*\)")
+
+    def get_super_name(self):
+        """Get what super is compiled to, which, on targets that support Python 2, adds the code that it needs there to what's before
+        the statement (see base_name_handle)."""
+        if self.target.startswith("3") or not self.in_method:
+            return "super"
+        cls_context = self.current_parsing_context("class")
+        return self.add_code_before_marker_with_replacement(
+            "super",
+            "_coconut_get_class = lambda: " + cls_context["name_prefix"] + cls_context["name"] + "\n",
+            add_spaces=False,
+        )
 
     def base_name_handle(self, original, loc, tokens, assign=False, outer_setname=False, expr_setname=False, classname=False, is_final=False, is_module=False):
         """Handle the given base name."""
@@ -22503,13 +22736,24 @@ else:
                 )
             else:
                 return "_coconut_exec"
+        elif (
+            not assign
+            and name == "super"
+            and self.current_parsing_context("except_guard") is not None
+            and self.parsing_context["expr_scope"][-1] == "comprehension"
+            and self.empty_call_regex.match(original, loc + len(name))
+        ):
+            # super() only works in the function that it's in, but the guard goes in a comprehension or lambda
+            super_func = self.get_temp_var("super", loc)
+            self.add_code_before[super_func] = super_func + " = lambda obj=" + self.get_super_name() + "(): obj"
+            return super_func
         elif not assign and name in super_names and not self.target.startswith("3"):
             # Python 3 gives any function in a class that uses one of these names the class it's in, even if the class doesn't
             #  have its name yet or anymore, so only Python 2 looks it up by its name (see _coconut_super in the header)
-            if self.in_method:
+            if name == "super":
+                return self.get_super_name()
+            elif self.in_method:
                 enclosing_cls = cls_context["name_prefix"] + cls_context["name"]
-                if name == "super":
-                    return self.add_code_before_marker_with_replacement(name, "_coconut_get_class = lambda: " + enclosing_cls + "\n", add_spaces=False)
                 # (MyPy doesn't know __class__)
                 return self.add_code_before_marker_with_replacement(
                     "_coconut_class",

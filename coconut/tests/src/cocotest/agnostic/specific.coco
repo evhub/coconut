@@ -529,6 +529,13 @@ def py310_spec_test() -> bool:
     raw_before = rt"a\{(def () => before_xs)()}\n"
     assert raw_before.strings == ("a\\", "\\n") and raw_before.values == ([1, 2],), raw_before
 
+    # (what isn't Python is shown as the Python that it compiles to if that's a single expression)
+    evaluable = t"{before_xs |> map$(.+1) |> list}{before_xs ?? 3}{(xs => xs + xs)(before_xs)}{(def (a) => a)(1)}{len( before_xs )}"
+    assert evaluable.interpolations |> map$(.value) |> list == [[2, 3], [1, 2], [1, 2, 1, 2], 1, 2], evaluable
+    for i in evaluable.interpolations[:3]:
+        assert eval(i.expression, globals(), {"before_xs": before_xs}) == i.value, evaluable
+    assert evaluable.interpolations[3:] |> map$(.expression) |> list == ["(def (a) => a)(1)", "len( before_xs )"], evaluable
+
     # t-strings with format specs that are nested twice, or that have named characters in them
     deep = t"\N{BULLET}{1!r:a{2:{3}}{4:>{(def () => 3)()}}b{5}}{6:\N{BULLET}>{7}}\N{BULLET}{8:\N{BULLET}<9}"
     assert deep.strings == ("\u2022", "", "\u2022", ""), deep
