@@ -517,6 +517,8 @@ justify_len = 79  # ideal line length
 taberrfmt = 2  # spaces to indent exceptions
 min_squiggles_in_err_msg = 1
 default_max_err_msg_lines = 10
+# (how much of a line that's longer than this to show)
+max_err_msg_line_len = 300
 
 # how many warnings about the same thing (if they're ones that get limited) to show for each file
 max_repeated_warnings = 3

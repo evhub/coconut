@@ -8880,6 +8880,14 @@ def f[T](x):
     assert "(line 2)" in str(error_of("y = 2\ndef f(x) =\n")), str(error_of("y = 2\ndef f(x) =\n"))
     assert CoconutSyntaxError("derp").location is None
     assert CoconutSyntaxError("derp").line is None
+    # very long lines are only shown around what's wrong with them
+    long_items = ", ".join(f"item_{i}" for i in range(1000))
+    long_err_lines = str(error_of("xs = [" + long_items + ", 1 +, " + long_items + "]\n")).splitlines()
+    assert len(long_err_lines) == 3, long_err_lines
+    assert long_err_lines[1].startswith("  ...") and long_err_lines[1].endswith("...") and len(long_err_lines[1]) < 320, long_err_lines
+    assert long_err_lines[1][:long_err_lines[2].index("^")].rstrip().endswith("1 +"), long_err_lines
+    short_err_line = "xs = [" + ", ".join(f"item_{i}" for i in range(25)) + ", 1 +, 2]"
+    assert "  " + short_err_line + "\n" in str(error_of(short_err_line + "\n"))
     # errors that only Python's own compiler finds point at the Coconut source when compiling
     return_err = error_of("x = 1\nreturn x\n")
     assert "outside function" in return_err.bare_message, return_err.bare_message
