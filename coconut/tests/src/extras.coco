@@ -345,6 +345,9 @@ case def f[T]:
         "x = xs[\u03bb:n]",
         "x = xs[0:\u03bb:2, \u03bb:n]",
         "x = xs[:\u03bb:2]",
+        "if \u03bb:x = 1",
+        "while x and \u03bb:x = 1",
+        "for x in \u03bb:y = 1",
     ):
         assert parse(code, "block").replace("\n    ", "").strip() == code, code
     for code, compiled in (
@@ -358,6 +361,18 @@ case def f[T]:
         ("{x: y, \u03bb :1}", "((x, y), (\u03bb, 1))"),
         ("{\u03bb:1 for \u03bb in x}", "((\u03bb), (1)) for \u03bb in x"),
         ("{x: \u03bb:1}", "((x, lambda : 1),)"),
+        # (and, with a space after the colon, where a name can't come before one)
+        ("(\u03bb: 1)", "(lambda : 1)"),
+        ("x = \u03bb : 1", "x = lambda : 1"),
+        ("f(\u03bb: 1, x=\u03bb: 2)", "f(lambda : 1, x=lambda : 2)"),
+        ("[\u03bb: 1]", "[lambda : 1"),
+        ("{x: \u03bb: 1}", "((x, lambda : 1),)"),
+        ("{\u03bb: 1}", "((\u03bb, 1),)"),
+        ("if x: y = \u03bb: 1", "y = lambda : 1"),
+        ("if \u03bb: y = 1", "if \u03bb:\n    y = 1"),
+        ("while x or \u03bb: y = 1", "while x or \u03bb:\n    y = 1"),
+        ("xs[\u03bb: 3]", "xs[\u03bb:3]"),
+        ("lambda y=\u03bb: 3", "lambda y=\u03bb: 3"),
         ("s{\u03bb:1}", "lambda : 1"),
     ):
         assert compiled in parse(code, "block"), code

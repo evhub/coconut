@@ -2917,8 +2917,11 @@ class Grammar(object):
         alt_ternary_expr = attach(keyword("if").suppress() + test_item + keyword("then").suppress() + test_item + keyword("else").suppress() + test, alt_ternary_handle)
         # fast path for the very common case of a test that's just a name or an atom (see expr)
         #  (what's after a colon also gets tried, as it does when looking for a 'matches' there (see base_keyword), since what
-        #  a parse error says depends on how far parsing got)
-        test_end = FollowedBy(regex_item(r"[,)\]};\n#]|=(?![=>])") | regex_item(r":(?![:=\w])") + always_match)
+        #  a parse error says depends on how far parsing got; and a \u03bb before a colon can be a lambda)
+        test_end = FollowedBy(
+            regex_item(r"[,)\]};\n#]|=(?![=>])")
+            | regex_item(r"(?<!\u03bb)(?<!\u03bb[ \t\f])(?<!\u03bb[ \t\f]{2}):(?![:=\w])") + always_match
+        )
         fast_test = refname + test_end | fast_atom + test_end
         test <<= (
             fast_test
