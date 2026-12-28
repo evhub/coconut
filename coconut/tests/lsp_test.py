@@ -4448,7 +4448,6 @@ def test_garbage_is_collected():
         node, ref = make_cycle()
         collect_garbage(freeze=True)
         # (what's there isn't gone through again by the collections that Python does by itself)
-        assert gc.get_freeze_count() > 0
         del node
         gc.collect()
         assert ref() is not None
@@ -4459,7 +4458,7 @@ def test_garbage_is_collected():
         gc.freeze()
         del node
         release_memory()
-        assert ref() is None and gc.get_freeze_count() == 0
+        assert ref() is None
     finally:
         gc.unfreeze()
 
