@@ -11922,14 +11922,34 @@ results = f([1, 2]), asyncio.new_event_loop().run_until_complete(g([1, 2]))
             [[1, 1, 2, 1], 2, {1, 2, 3}, 3, [3, 1, 4, 1], 4, {1: 1, 2: 1}, 2, [1, 2], ["4", "a", "5", "a"], 5],
             [1, 1, 2, 2],
         )),
-        # a t-string has the source of what's in it
-        ("3.14", "", '''
+        # the text of an expression in a t-string is its source if it's Python, which can still compile to something else
+        ("3.10", "", '''
 def f(x):
-    template = t"{x+1}{ x  +  1 }{x|>(.+1)}{x + 1 = }{x:>{x+1}}{\n  x  # comment\n}{x == 1!r}{ {x: 1}[x] }{1_000}"
-    return [(interp.expression, interp.value) for interp in template.interpolations]
+    template = t"{x+1}{ x  +  1 }{x + 1 = }{x:>{x|>(.+1)}}{\n  x  # comment\n}{x == 1!r}{ {x: 1}[x] }{1_000}{x!=1}"
+    templates = [
+        t"{x+1}", t"{x+1}{x |> (.+1)}", t"{x+1}{(def (y) => y)(x)}", t"{[*[x], x]}{({**{"a":x},"b":1})["a"]}",
+        t"{f"{x+1}" "a"}{(lambda y, *, z=1, **_:-y)(x)}", t"{[y for y,*_ in [(x, 2)] if not x is None]}{(x,)[0:][-1]}",
+    ]
+    return [(interp.expression.lstrip(" "), interp.value) for template in [template] + templates for interp in template.interpolations]
 results = f(1)
 ''', [
-            ("x+1", 2), (" x  +  1", 2), ("x|>(.+1)", 2), ("x + 1", 2), ("x", 1), ("\n  x", 1), ("x == 1", True), (" {x: 1}[x]", 1), ("1_000", 1000),
+            ("x+1", 2), ("x  +  1", 2), ("x + 1", 2), ("x", 1), ("\n  x", 1), ("x == 1", True), ("{x: 1}[x]", 1), ("1_000", 1000), ("x!=1", False),
+            ("x+1", 2), ("x+1", 2), ("((x) + (1))", 2), ("x+1", 2), ("(def (y) => y)(x)", 1), ("[*[x], x]", [1, 1]), ('({**{"a":x},"b":1})["a"]', 1),
+            ('f"{x+1}" "a"', "2a"), ("(lambda y, *, z=1, **_:-y)(x)", -1), ("[y for y,*_ in [(x, 2)] if not x is None]", [1]), ("(x,)[0:][-1]", 1),
+        ]),
+        # and the Python that it compiles to if it isn't, unless that needs other code before the statement
+        ("3.10", "", '''
+def f(x):
+    interps = [t"{x |> (.+1)}", t"{x ?? 3}", t"{[x] |> map$(.+1) |> list}", t"{(y => y+1)(x)}"] |> map$(.interpolations[0]) |> list
+    interps += t"{x|>(.+1)=}{ident(None)?.real ?? "a\\nb"}{ident(ident(x) ?? 2) ?? 3:>{x ?? 4}}{f"{(+)(x, 1)}"}{\n (*[x])  # comment\n}".interpolations
+    results = [(eval(interp.expression, globals(), {"x": x}) == interp.value, interp.value) for interp in interps]
+    assert all(syntax not in interp.expression for interp in interps for syntax in ("|>", "??", "?.", "$", "=>", "\\u2021", "#"))
+    return results + [(interp.expression, interp.value) for interp in t"{x matches int()}{(def (y) => y)(x)}{[y match for (y, 2) in [(x, 2)]]}".interpolations]
+results = f(1)
+''', [
+            (True, 2), (True, 1), (True, [2]), (True, 2),
+            (True, 2), (True, "a\nb"), (True, 1), (True, "2"), (True, (1,)),
+            ("x matches int()", True), ("(def (y) => y)(x)", 1), ("[y match for (y, 2) in [(x, 2)]]", [1]),
         ]),
     ]
     setup(line_numbers=False, target="sys")

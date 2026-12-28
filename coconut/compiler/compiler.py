@@ -1213,6 +1213,8 @@ class Compiler(Grammar, CompilerSettings):
         # the expressions (after pre-processing) of the f-strings in the source that were compiled to something that has their
         #  expressions in it (see f_string_handle)
         self.inline_f_str_exprs = {}
+        # {the reference to each f-string or t-string in the source: its expressions after pre-processing} (see is_python_expr)
+        self.pre_procd_f_str_exprs = {}
         self.skips = []
         self.docstring = ""
         # what name_chars_proc replaced characters with, and what each of those replaced
@@ -2481,11 +2483,11 @@ class Compiler(Grammar, CompilerSettings):
         by inner_parse_eval but before post-processing, where origin is the reference to it in the source. Returns None if
         the target is below 3.12, where not everything can go in a format string, and what's in it can't.
 
-        For a t-string, whose code can see the text of its expressions, shown_exprs is the source of each one (or None for those
+        For a t-string, whose code can see the text of its expressions, shown_exprs is the text of each one (or None for those
         in format specs, which it can't see), and this also returns None if they compile to anything different."""
         compiled_exprs = [self.inner_post(expr) for expr in exprs]
         for i, shown_expr in enumerate(shown_exprs):
-            if shown_expr is not None:
+            if shown_expr is not None and shown_expr != compiled_exprs[i]:
                 # (other than in its spaces, in which case the source can go in it as it is)
                 if "\n" in shown_expr or self.whitespace_regex.sub("", shown_expr) != self.whitespace_regex.sub("", compiled_exprs[i]):
                     return None
@@ -3279,6 +3281,118 @@ class Compiler(Grammar, CompilerSettings):
     f_str_conversion_spaces_regex = lazy_compile_regex(r"\A(![rsa])\s+")
     # a lambda that a replacement field's expression ends before the ':' of
     f_str_lambda_params_regex = lazy_compile_regex(r"(?<![\w.])lambda\b[^:()\[\]{}]*\Z", options=re.U)
+
+    # each token that a Python expression can have, after pre-processing
+    python_expr_token_regex = lazy_compile_regex(
+        r"\s*(?:"
+        r"(?P<string>(?:[bBuU]|[bB]?[rR]|[rR][bB])?" + strwrapper + r"[0-9]+" + unwrapper + r")"
+        r"|(?P<f_string>(?:[fFtT][rR]?|[rR][fFtT])" + strwrapper + r"([0-9]+)" + unwrapper + r")"
+        r"|(?P<number>0[xXoObB]\w+|(?:[0-9][0-9_]*\.?[0-9_]*|\.[0-9][0-9_]*)(?:[eE][+-]?[0-9][0-9_]*)?[jJ]?|\.\.\.)"
+        r"|(?P<binary>not\s+in\b|async\s+for\b|(?:and|or|is|in|if|else|for)\b|\*\*|//|<<|>>|[<>=!]=|[-+*/%@&|^<>])"
+        r"|(?P<unary>(?:not|await|yield\s+from)\b|~)"
+        r"|(?P<name>[^\W\d]\w*)"
+        r"|(?P<punctuation>:=|[()\[\]{},:.=])"
+        r"|\Z)",
+        options=re.U,
+    )
+    not_python_name_vars = frozenset(keyword_vars + ("\u03bb",))
+
+    def is_python_expr(self, pre_procd):
+        """Whether the given expression, which is valid Coconut that has been through pre-processing, is also valid Python (of
+        the newest version).
+
+        Everything Coconut adds to Python's expressions uses something that Python doesn't have, or has something where Python
+        needs an operator, or doesn't have anything where Python needs an operand (as in 'f x', '(+)', and '.attr'), so this only
+        checks the tokens and that operands and operators alternate, and not anything that's an error in Coconut too."""
+        # what each bracket (or lambda whose ':' hasn't been found yet) around the current token is, with a star added for parentheses
+        #  around a single starred item, which is only a tuple in Coconut
+        openers = [""]
+        # whether what's before the current token ends an operand, and what kind of token (or which punctuation) the two before it are
+        after_operand = False
+        before_prev = prev = "("
+        # how many stars there are in what the items of a comprehension are being assigned to, or None if not in that
+        target_stars = None
+        pos = 0
+        while True:
+            token = self.python_expr_token_regex.match(pre_procd, pos)
+            if token is None:
+                return False
+            kind = token.lastgroup
+            if kind is None:
+                return openers == [""] and (after_operand or prev in (",", "yield"))
+            pos = token.end()
+            text = token.group(kind)
+            if kind == "f_string":
+                exprs = self.pre_procd_f_str_exprs.get(token.group(token.lastindex + 1))
+                if exprs is None or not all(self.is_python_expr(expr) for expr in exprs):
+                    return False
+                kind = "string"
+            elif kind == "binary" and text.endswith("for"):
+                kind = "for"
+            elif kind == "punctuation" or text in ("*", "**", "/", "lambda", "yield"):
+                kind = text
+            # (in Coconut, what a comprehension assigns its items to can be a pattern, so only what's obviously not one counts as Python)
+            if target_stars is not None:
+                if text == "in":
+                    target_stars = None
+                elif kind == "*" and not target_stars:
+                    target_stars = 1
+                elif not (kind == "name" and text not in const_vars or kind in (",", ")", "]") or kind in ("(", "[") and not after_operand):
+                    return False
+            if kind == "for":
+                target_stars = 0
+            if prev == "." and kind != "name" or kind == "name" and text in self.not_python_name_vars:
+                return False
+
+            if kind in ("string", "number", "name"):
+                # (strings can be next to each other)
+                if after_operand and not prev == kind == "string":
+                    return False
+                after_operand = True
+            elif kind in ("(", "[", "{"):
+                if after_operand:
+                    if kind == "{":
+                        return False
+                    kind = "call" if kind == "(" else "subscript"
+                openers.append(kind)
+                after_operand = False
+                kind = "("
+            elif kind in (")", "]", "}"):
+                if not (after_operand or prev in (",", "yield") or prev == ("(" if openers[-1] != "subscript" else ":")):
+                    return False
+                if openers.pop() not in {")": ("(", "call"), "]": ("[", "subscript"), "}": ("{",)}[kind]:
+                    return False
+                after_operand = True
+            elif kind == ":":
+                if openers[-1] == "lambda":
+                    openers.pop()
+                elif openers[-1] != "subscript" and not (openers[-1] == "{" and after_operand):
+                    return False
+                after_operand = False
+            elif kind in ("=", ":="):
+                if prev != "name" or (before_prev not in ("(", ",") if kind == ":=" else openers[-1] not in ("call", "lambda")):
+                    return False
+                after_operand = False
+            elif kind == ",":
+                # (a lambda's parameters can have a '*' or '/' by itself)
+                if not (after_operand or openers[-1] == "lambda" and prev in ("*", "/") or openers[-1] == "subscript" and prev == ":"):
+                    return False
+                after_operand = False
+            elif kind in ("unary", "lambda", "yield") or text in ("+", "-") and not after_operand:
+                if after_operand:
+                    return False
+                if kind == "lambda":
+                    openers.append(kind)
+            # the rest are binary operators, other than the stars of starred items and the '/' in a lambda's parameters
+            elif after_operand:
+                after_operand = False
+            elif kind == "*" and prev == "(" and openers[-1] in ("(", ""):
+                openers[-1] += "*"
+            elif not (kind in ("*", "**") and prev in ("(", ",", "lambda", "yield", "for") or kind == "/" and openers[-1] == "lambda" and prev == ","):
+                return False
+            if kind in (",", "for"):
+                openers[-1] = openers[-1].rstrip("*")
+            before_prev, prev = prev, kind
 
     def compile_f_str_expr(self, original, loc, co_expr, expr_ind):
         """Compile the given expression, which is the one at index expr_ind of the f-string at loc.
@@ -19507,14 +19621,25 @@ if not TYPE_CHECKING:
         #  itself, rather than in a string or behind a reference to them)
         if uses_code_before:
             self.inline_f_str_exprs[string] = pre_procd_exprs
+        self.pre_procd_f_str_exprs[string] = pre_procd_exprs
 
         # handle t-strings
         if is_t:
-            # (as in Python, the text of an expression doesn't include comments or trailing whitespace)
-            exprs = [(strip_comments_and_join_lines(expr, join_lines=False) if "#" in expr else expr).rstrip() for expr in exprs]
+            shown_exprs = []
+            for expr, pre_procd_expr, parsed_expr, depth in zip(exprs, pre_procd_exprs, parsed_exprs, depths):
+                # (the text of what's in a format spec isn't part of the t-string)
+                if depth != 1:
+                    shown_expr = None
+                # (as in Python, the text of an expression doesn't include comments or trailing whitespace, and an expression that
+                #  needs code before the statement isn't any one Python expression)
+                elif self.is_python_expr(pre_procd_expr) or self.uses_code_added_before(parsed_expr):
+                    shown_expr = (strip_comments_and_join_lines(expr, join_lines=False) if "#" in expr else expr).rstrip()
+                # (what isn't Python is shown as what it compiles to, so that the text is always something that eval can evaluate)
+                else:
+                    shown_expr = self.inner_post(parsed_expr)
+                shown_exprs.append(shown_expr)
             if self.target_info >= (3, 14) and not uses_code_before:
                 # Native t-string syntax
-                shown_exprs = [expr if depth == 1 else None for expr, depth in zip(exprs, depths)]
                 wrapped = self.wrap_compiled_f_str(strchar, string_parts, parsed_exprs, origin=string, shown_exprs=shown_exprs)
                 if wrapped is not None:
                     return "t" + ("r" if raw else "") + wrapped
@@ -19522,7 +19647,7 @@ if not TYPE_CHECKING:
             # build the Template with the tstr backport from the values of the compiled expressions, rather than
             #  with tstr.t, which evaluates them in its caller's frame (which tail call optimization changes, and
             #  which doesn't have the variables of enclosing functions that only the t-string uses)
-            return self.backport_t_string(string_parts, exprs, parsed_exprs, depths, strchar, raw)
+            return self.backport_t_string(string_parts, shown_exprs, parsed_exprs, depths, strchar, raw)
 
         else:
             # reconstitute string
@@ -19593,10 +19718,11 @@ if not TYPE_CHECKING:
             name + "=" + arg for name, arg in zip(names, args)
         ) + ")"
 
-    def backport_t_string(self, string_parts, exprs, compiled_exprs, depths, strchar, raw):
+    def backport_t_string(self, string_parts, shown_exprs, compiled_exprs, depths, strchar, raw):
         """Compile a t-string to a call of the tstr backport's Template.
 
-        string_parts and exprs alternate as in the source, where string_parts end with the { that starts a replacement
+        shown_exprs are the texts that its expressions have, or None for those in format specs. string_parts and compiled_exprs
+        alternate as in the source, where string_parts end with the { that starts a replacement
         field (including those nested in format specs) and start with the rest of the field after its expression, and depths
         are how deep each field is (see next_f_str_field_depth)."""
         args = []
@@ -19604,10 +19730,10 @@ if not TYPE_CHECKING:
         i = 0
         while True:
             # literal text, where {{ and }} are escaped braces
-            if i < len(exprs):
+            if i < len(compiled_exprs):
                 text = assert_remove_suffix(text, "{")
             args.append(self.wrap_f_str_text(text.replace("{{", "{").replace("}}", "}"), strchar, raw))
-            if i >= len(exprs):
+            if i >= len(compiled_exprs):
                 break
 
             # a replacement field: its expression, then !conversion and :format_spec
@@ -19632,7 +19758,7 @@ if not TYPE_CHECKING:
             args.append(
                 "_coconut.tstr.Interpolation(("
                 + compiled_exprs[i]
-                + "), " + self.wrap_str_of(exprs[i])
+                + "), " + self.wrap_str_of(shown_exprs[i])
                 + ", " + conversion
                 + ", " + format_spec
                 + ")"
