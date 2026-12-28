@@ -4301,14 +4301,13 @@ def test_which_compiles_are_stopped():
 
     compiler = Compiler()
     server = CoconutLanguageServer(FakeConnection(), compiler)
-    server.worker_start_time = 0.5
     doc = Document("file:///a.coco", "/a.coco", "x = 1\n", 1)
     for spent, compile_time, age, is_stopped in (
         (None, 10, 0, False),  # (it's not being compiled)
         (1, 10, 0, True),
         (1, 0, 0, False),  # (it's never been compiled before)
         (9.8, 10, 0, False),  # (it's almost done)
-        (0.1, 0.55, 0, False),  # (it doesn't take longer than starting the worker again)
+        (0.1, 0.9 * server_module.MIN_TIME_SAVED, 0, False),
         (0.1, 2, server_module.MAX_RESULT_AGE - 1, True),
         # (something has to be compiled every so often even while someone keeps typing)
         (0.1, 2, server_module.MAX_RESULT_AGE * 2, False),

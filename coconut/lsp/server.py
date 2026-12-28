@@ -70,8 +70,11 @@ ASTRAL_RE = re.compile(u"[\U00010000-\U0010FFFF]")
 # how long to wait for more changes before compiling, which is less for what compiles quickly
 CHANGE_DEBOUNCE = 0.35
 MIN_CHANGE_DEBOUNCE = 0.2
-# how old the last result of compiling a document can be (or how many times as long as compiling it takes, if that's more) for a compile
-#  that a newer change has made pointless to be stopped, so that what's known about it doesn't get too old while someone keeps typing
+# how much longer a compile that a newer change has made pointless has to be going to take to be stopped, since what stops it is starting the
+#  worker again (which takes about 0.3 seconds, and the next compile takes a bit longer)
+MIN_TIME_SAVED = 1.0
+# how old the last result of compiling a document can be (or how many times as long as compiling it takes, if that's more) for one to be
+#  stopped, so that what's known about it doesn't get too old while someone keeps typing
 MAX_RESULT_AGE = 5.0
 MAX_RESULT_AGE_FACTOR = 3
 MAX_REPAIRS = 3
@@ -198,7 +201,6 @@ class CoconutLanguageServer(object):
         self.shows_status = False  # whether the client says itself what's wrong with the Coconut installation, going by coconut/status
         self.compile_thread = threading.Thread(target=self.compile_loop, name="coconut-compile")
         self.compile_thread.daemon = True
-        self.worker_start_time = 0.0  # how long starting the compile worker takes
         self.is_compiling = False
         self.has_garbage = False  # whether anything has been compiled since the last time that the worker gave back memory
         self.to_prepare = OrderedDict()  # the URI of each document whose imports haven't been looked at since it was last compiled -> its text
@@ -518,11 +520,10 @@ class CoconutLanguageServer(object):
     def schedule_change(self, doc):
         """Schedule compiling a document that was changed."""
         doc.changed_at = time.time()
-        delay = min(MIN_CHANGE_DEBOUNCE + doc.compile_time, CHANGE_DEBOUNCE)
-        self.schedule(doc, delay)
+        self.schedule(doc, min(MIN_CHANGE_DEBOUNCE + doc.compile_time, CHANGE_DEBOUNCE))
         # (stop compiling an earlier version of it, if that would hold this up)
         spent = self.compiler.time_spent(doc)
-        if spent is not None and doc.good_compile_time - spent > max(delay, self.worker_start_time):
+        if spent is not None and doc.good_compile_time - spent > MIN_TIME_SAVED:
             max_age = max(MAX_RESULT_AGE, MAX_RESULT_AGE_FACTOR * doc.good_compile_time)
             if time.time() - doc.compiled_at < max_age:
                 self.compiler.cancel(doc)
@@ -815,12 +816,10 @@ class CoconutLanguageServer(object):
 
     def warm_up(self):
         """Get the compile worker ready, starting it if it isn't running."""
-        started = time.time()
         try:
             self.compiler.call("warm_up", {"settings": self.settings}, timeout=120)
         except Exception:
             log("warm up failed:", traceback.format_exc())
-        self.worker_start_time = time.time() - started
 
     def compile_document(self, doc, text, version, settings, layout=None):
         """Compile a document (or, given the Layout of its cells, a notebook)."""

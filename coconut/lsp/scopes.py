@@ -99,7 +99,7 @@ _name_rest_regex = re.compile(r"\w*", re.U)
 # declarations of custom operators
 _custom_op_line_regex = re.compile(r":?operator[ \t]|from[ \t]+[.\w]+[ \t]+import[ \t]+(?:\([^)]*)?[^)\n]*\boperator[ \t]", re.U)
 _custom_op_regex = re.compile(r"(?:^|\bimport\s*\(?\s*|,\s*):?operator[ \t]+([^\s,;:#()\[\]{}'\"`]+)", re.U)
-
+# (what there has to be somewhere if there are any)
 _maybe_custom_op_regex = re.compile(r"operator[ \t]")
 
 _not_custom_ops = frozenset(("as", "import", "=", "==", "!=", "<=", ">=", "+=", "-=", "in", "is", "and", "or", "not", "if", "else", "for"))
@@ -221,8 +221,8 @@ class Reader(object):
         return top.children
 
     def reuse_start(self):
-        """Take the statements before what's changed from the last Reader, and get which of its starts everything is the same after, as
-        how much there is after them -> their index."""
+        """Take the statements before what's changed from the last Reader, and get the starts that everything is the same after, as
+        how much there is after each -> (the last Reader, its index)."""
         last, self.last = self.last, None
         # (custom operators change how everything after the line that declares them is read)
         if last is None or not last.starts or _maybe_custom_op_regex.search(last.text) or _maybe_custom_op_regex.search(self.text):
