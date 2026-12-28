@@ -5087,6 +5087,18 @@ found undefined name 'न\u094dx' (use explicit '\\न\u094dx' syntax to bypass)
         assert_raises(=> parse(bad_target + " = d"), CoconutSyntaxError, err_has=err_has)
         assert_raises(=> parse("for " + bad_target + " in d: pass"), CoconutSyntaxError, err_has=err_has)
         assert_raises(=> parse("[1 for " + bad_target + " in d]"), CoconutSyntaxError, err_has=err_has)
+    # (on every target, with a pattern that does what was meant, if there is one)
+    for bad_target_ver in ("", "2.7", "3", "sys", "3.15"):
+        setup(line_numbers=False, target=bad_target_ver)
+        for bad_code, pattern_code in (
+            ("[*a, x, *b] = xs", ":match [*a, x, *b] = xs"),
+            ("for [*a, x, *b] in xs: pass", "match for [*a, x, *b] in xs"),
+        ):
+            starred_err = "multiple starred expressions in assignment (a pattern can have more than one, if there's something to look for between them, as in '" + pattern_code + "')"
+            assert_raises(=> parse(bad_code), CoconutSyntaxError, err_has=starred_err)
+            assert parse(pattern_code + (": pass" if " for " in pattern_code else ""))
+        assert_raises(=> parse("a, *b, *c = xs"), CoconutSyntaxError, err_has="multiple starred expressions in assignment (line 1)")
+    setup(line_numbers=False)
     # (the name of a custom operator's function is the same plain string literal on every target)
     assert '__all__ = ["plus", "_coconut_op_U3c_U2b_U3e"]' in parse('operator <+>\n__all__ = ["plus", (<+>).__name__]\n', "block")
 
@@ -8915,6 +8927,20 @@ def f[T](x):
     assert "pattern-matching" not in duplicate_err.bare_message, duplicate_err.bare_message
     assert_raises(=> parse("f = (_, _) => 1", "sys"), CoconutSyntaxError, err_has="(only pattern-matching functions can have several parameters called '_', as in 'match def (_, _) => ...')")
     assert parse("f = match def (_, _) => 1", "sys")
+    #  (even for targets that this Python can't run, if it's an error whatever the version)
+    if PY38 and CPYTHON:
+        for any_target in ("", "2.7", "3", "3.4", "sys", "3.15"):
+            setup(line_numbers=False, target=any_target)
+            for wrong_code, err_has in (
+                ("return 1", "'return' outside function"),
+                ("for x in y: pass\nbreak", "'break' outside loop"),
+                ("def f():\n    for x in y: pass\n    continue", "'continue' not properly in loop"),
+                ("def f(x, x): pass", " 'x' in function definition"),
+                ("def f():\n    x = 1\n    global x", "name 'x' is assigned to before global declaration"),
+            ):
+                assert_raises(=> parse(wrong_code), CoconutSyntaxError, err_has=err_has)
+            assert parse("def f():\n    for x in y:\n        if x: continue\n        break\n    return 1")
+        setup(line_numbers=False)
     #  (with or without line numbers, as long as it's clear which source line the error is on)
     setup(line_numbers=True)
     assert error_of("s = '''\nmulti\nline\n'''\nreturn s\n").line == 4
@@ -10550,6 +10576,8 @@ def test_newer_syntax_targets() -> bool:
             list_comp_code = "async def f(a): return " + list_comp
             if works:
                 assert parse(list_comp_code)
+                # (even with Python's own check for errors, which only applies to the version that it's done with)
+                assert parse(list_comp_code, "file")
             else:
                 assert_raises(=> parse(list_comp_code), CoconutTargetError)
     setup(line_numbers=False, target="2.7")
