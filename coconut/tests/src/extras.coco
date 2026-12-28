@@ -11800,6 +11800,10 @@ def f():
     results.append(sorted({**d, "c": d.pop("a"), **d, "d": d.clear(), **d}.items()))
     d = {"a": 1, "b": 2}
     results.append(args(**d, c=d.pop("a"), d=d.pop("b"), **d))
+    d = {"a": 1}
+    results.append(d |**> args$(b=d.pop("a"), **{"c": d.clear()}))
+    it = items()
+    results.append(sorted({*it$[:2], next(it) * 10, *it}))
     log = []
     try:
         {**5, note(log, 1): 2}
@@ -11819,6 +11823,8 @@ results = f()
             [0, 2, 3, 1, 4, 5, 6, 7],
             [("a", 1), ("b", 2), ("c", 1), ("d", None)],
             ((), [("a", 1), ("b", 2), ("c", 1), ("d", 2)]),
+            ((), [("a", 1), ("b", 1), ("c", None)]),
+            [1, 2, 4, 30],
             [],
         ]),
         # the guard of an except clause can use the function that it's in
@@ -11965,6 +11971,19 @@ results = f(1)
                 snippet_vars = header_vars.copy()
                 exec(parse(source, "block"), snippet_vars)
                 assert snippet_vars["results"] == expected, (target, snippet_vars["results"], expected)
+    # below 3.9, Python itself evaluates every item before unpacking any of them, so what's unpacked has to be copied first,
+    #  but only if evaluating something after it could change it
+    for target, items_func, mapping_func in (
+        ("3.5", "_coconut.unpacked_items", "_coconut.unpacked_mapping"),
+        ("3.8", "_coconut.unpacked_items", "_coconut.unpacked_mapping"),
+        ("3.9", "", ""),
+    ):
+        setup(line_numbers=False, target=target)
+        def unpacked(func, code) = f"{func}({code})" if func else code
+        assert f"[*{unpacked(items_func, "xs")}, f(), *ys]" in parse("[*xs, f(), *ys]")
+        assert f"g(*{unpacked(items_func, "xs")}, f(), **{unpacked(mapping_func, "d")}, a=f(), **e)" in parse("g(*xs, f(), **d, a=f(), **e)")
+        for unchanged in ("[*xs, x + 1, *ys]", "[*(x, y), f()]", "g(*xs, y, *ys, a=f(), **d)", "*xs, ys[f()] = zs"):
+            assert unchanged in parse(unchanged), (target, unchanged)
     return True
 
 def test_f_strings() -> bool:

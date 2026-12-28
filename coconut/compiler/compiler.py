@@ -9018,7 +9018,7 @@ if TYPE_CHECKING:
         """Combine the given * arguments of a call into one if the target doesn't allow several."""
         if self.target_info < (3, 5) and len(star_args) > 1:
             return ["*" + self.chain_code([arg.lstrip("*") for arg in star_args], later_args)]
-        return star_args
+        return self.unpack_natively(star_args)
 
     def universalize_dubstar_args(self, dubstar_args):
         """Combine the given ** arguments of a call, and any keyword arguments between them, into one if the target doesn't allow
@@ -9032,7 +9032,7 @@ if TYPE_CHECKING:
                     kwds = ", ".join(args)
                     dicts.append(("_coconut.dict(" + kwds + ")", kwds))
             return ["**" + self.dict_merge_code(dicts, for_func=True)]
-        return dubstar_args
+        return self.unpack_natively(dubstar_args)
 
     def runs_code(self, code):
         """Whether evaluating the given compiled expression could do something other than compute a value, assuming that operators
@@ -9059,6 +9059,27 @@ if TYPE_CHECKING:
         unpack_early)."""
         items = [(code, code if is_tuple_display(code) else None) for code in iterables]
         return "_coconut.itertools.chain(" + ", ".join(self.unpack_early(items, later, "_coconut.tuple")) + ")"
+
+    def unpack_natively(self, items):
+        """Get the given (compiled) items of a display or call, some of which are starred, such that each is unpacked before the
+        ones after it are evaluated (see unpack_early) when the target can have several stars.
+
+        Python only does that itself from 3.9 on: before that, it evaluates everything before unpacking any of it."""
+        if not (3, 5) <= self.target_info < (3, 9):
+            return items
+        out = []
+        runs_code_after = False
+        for item in reversed(items):
+            code = item.lstrip("*")
+            stars = len(item) - len(code)
+            # (type checkers see what these functions return as being what they're given; the arguments of a partial that gets
+            #  called right away can already be in one)
+            if stars and runs_code_after and not is_tuple_display(code) and not code.startswith("_coconut.unpacked_"):
+                item = "*" * stars + "_coconut.unpacked_" + ("items" if stars == 1 else "mapping") + "(" + code + ")"
+            out.append(item)
+            runs_code_after = runs_code_after or self.runs_code(code)
+        out.reverse()
+        return out
 
     def dict_merge_code(self, dicts, for_func=False):
         """Get the code that merges the given mappings (which are items for unpack_early), unpacking each before evaluating the
@@ -9746,10 +9767,7 @@ if TYPE_CHECKING:
                         return "(({arg}) {op} ({x}))".format(arg=pos_args[0].strip(), op=infix_ops_for_funcs[func], x=subexpr)
                     # (below Python 3.5, there can't be a positional argument after a * argument, or anything after a ** argument)
                     if stars == 2:
-                        if self.target_info < (3, 5):
-                            kwd_args, dubstar_args = [], self.universalize_dubstar_args(["**" + subexpr] + kwd_args + dubstar_args)
-                        else:
-                            kwd_args = ["**" + subexpr] + kwd_args
+                        kwd_args, dubstar_args = [], self.universalize_dubstar_args(["**" + subexpr] + kwd_args + dubstar_args)
                     elif stars == 1 or star_args and self.target_info < (3, 5):
                         piped_args = "*" + (subexpr if stars else "(" + subexpr + ",)")
                         star_args = self.universalize_star_args(star_args + [piped_args], later_args=kwd_args + dubstar_args)
@@ -19871,6 +19889,8 @@ if not TYPE_CHECKING:
                 item if isinstance(tok, str) else "_coconut.slice(" + ", ".join(part or "None" for part in list(tok) + [""] * (3 - len(tok))) + ")"
                 for item, tok in zip(items, tokens[::2])
             ]
+        if any(starred):
+            items = self.unpack_natively(items)
         out = add_list_spacing([items[i // 2] if i % 2 == 0 else tok for i, tok in enumerate(tokens)])
         if self.target_info >= (3, 11) or not any(starred):
             return out
@@ -19900,7 +19920,7 @@ if not TYPE_CHECKING:
                     to_literal.extend(g)
                 else:
                     to_literal.append("*" + g)
-            out = tuple_str_of(to_literal, add_parens=False)
+            out = tuple_str_of(self.unpack_natively(to_literal), add_parens=False)
 
         # otherwise universalize
         else:
@@ -19937,7 +19957,7 @@ if not TYPE_CHECKING:
                 else:
                     items.append("*" + g)
             self.internal_assert(items, original, loc, "invalid starred set literal", tokens)
-            return "[" + ", ".join(items) + "]"
+            return "[" + ", ".join(self.unpack_natively(items)) + "]"
         else:
             return "(" + self.testlist_star_expr_handle(original, loc, tokens) + ")"
 
@@ -19971,7 +19991,7 @@ if not TYPE_CHECKING:
                     to_literal.append("**" + g)
                 elif g:
                     to_literal.append(join_dict_group(g))
-            return "{" + ", ".join(to_literal) + "}"
+            return "{" + ", ".join(self.unpack_natively(to_literal)) + "}"
 
         # otherwise universalize
         else:

@@ -4564,9 +4564,9 @@ class Grammar(object):
         trailing_attr_regex = lazy_compile_regex(r"^(.+)\.\s*([^\W\d]\w*)$", options=re.S)
         simple_index_regex = lazy_compile_regex(r"^-?(?:\d[\w.]*|" + re.escape(strwrapper) + r"\d+" + re.escape(unwrapper) + r")$")
         await_yield_regex = lazy_compile_regex(r"(?<![\w.])(?:await|yield)\b")
-        # (a call, comprehension, await, yield, assignment expression, or unpacking)
+        # (a call, other than those that dicts and slices compile to, comprehension, await, yield, assignment expression, or unpacking)
         runs_code_regex = lazy_compile_regex(
-            r"(?<!\w)(?!(?:and|or|not|in|is|if|else)\b)[^\W\d]\w*\s*\(|[)\]}]\s*\(|(?<![\w.])(?:for|await|yield)\b|:=|^\s*\*",
+            r"(?<!\w)(?!(?:and|or|not|in|is|if|else)\b|_coconut_mk_dict\()(?:(?<!_coconut\.)|(?!slice\())[^\W\d]\w*\s*\(|[)\]}]\s*\(|(?<![\w.])(?:for|await|yield)\b|:=|^\s*\*",
         )
 
         original_function_call_tokens = (

@@ -414,6 +414,11 @@ class _coconut{object}:{COMMENT.EVERYTHING_HERE_MUST_BE_COPIED_TO_STUB_FILE}
     def data_fields_repr(self):
         """The __repr__ of a data type, which gets its fields without going through its __len__ and __iter__ (which namedtuple's goes through on PyPy 2)."""
         return self.__class__.__name__ + "(" + ", ".join(_coconut.map("%s=%r".__mod__, _coconut.zip(self._fields, _coconut.tuple.__iter__(self)))) + ")"
+    unpacked_items = tuple
+    @staticmethod
+    def unpacked_mapping(mapping):
+        """Copy the given mapping before what comes after it in a display or call is evaluated, as Python 3.9+ does by itself."""
+        return _coconut_dict_merge(mapping)
 {def_with_cause}{def_imatmul}    @staticmethod
     def with_single_constraint(type_var, constraint):
         """Get the given type variable with the given type as its only constraint, which typing.TypeVar doesn't allow (but type parameters do)."""
