@@ -60,6 +60,8 @@ compiled_from_source_regex = re.compile(r"^# This file was compiled from (.+?) b
 line_number_comment_regex = re.compile(r"#(\d+) \(line in Coconut source\)\s*$")
 shown_line_number_comment_regex = re.compile(r"\s*" + line_number_comment_regex.pattern)
 keep_lines_comment_regex = re.compile(r"\s#(\d+): (.*?)\s*$")
+# a line of compiled code that raises the error for a pattern that didn't match, which says nothing that the error itself doesn't
+raise_match_error_regex = re.compile(r"\s*raise _coconut_(Function)?MatchError\(")
 
 # the comment that starts the compiled code (after the header) in compiled Coconut files
 compiled_code_section_regex = re.compile(r"^# Compiled Coconut: -+[ \t]*$", re.MULTILINE)
@@ -402,7 +404,8 @@ original_functions = None
 def with_source_line_number(frame_str, filename, lineno):
     """Get the given frame of a traceback with the number of the line that it came from in the Coconut source instead of in the compiled
     code, if that's all that there is to show about where it came from, or else None. That's when nobody can look at either in a file
-    (as for input to the interpreter) and both lines have the same code (other than spaces)."""
+    (as for input to the interpreter), and either both lines have the same code (other than spaces) or the compiled one only raises the
+    error for a pattern that didn't match."""
     try:
         filename = to_text(filename)
         if filename not in unwritten_sources:
@@ -412,7 +415,10 @@ def with_source_line_number(frame_str, filename, lineno):
             return None
         source_name, source_ln, source_line = source_info
         compiled_line, has_comment = line_number_comment_regex.subn("", getline(filename, lineno))
-        if source_name != filename or not has_comment or source_line is None or "".join(compiled_line.split()) != "".join(source_line.split()):
+        if source_name != filename or not has_comment or source_line is None:
+            return None
+        raises_match_error = raise_match_error_regex.match(compiled_line) is not None
+        if not raises_match_error and "".join(compiled_line.split()) != "".join(source_line.split()):
             return None
         frame_lines = to_text(frame_str).split("\n")
         old_location, new_location = (', line {n}'.format(n=n) for n in (lineno, source_ln))
@@ -420,6 +426,8 @@ def with_source_line_number(frame_str, filename, lineno):
         if not sep or not location.endswith(old_location):
             return None
         frame_lines[0] = location[:-len(old_location)] + new_location + sep + name
+        if raises_match_error:
+            frame_lines = [frame_lines[0], source_indent + to_text(source_line).strip(), ""]
         return to_native("\n".join(shown_line_number_comment_regex.sub("", line) for line in frame_lines))
     except Exception:
         # (showing a traceback should never fail because of this)

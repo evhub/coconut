@@ -802,7 +802,10 @@ def compile_cached(source, filename, cache_path, dont_inherit=False):
                 and cached[8:16] == source_hash
             ):
                 try:
-                    return marshal.loads(cached[16:])
+                    code = marshal.loads(cached[16:])
+                    # (which is what tracebacks show, and which the hash doesn't cover)
+                    if code.co_filename == filename:
+                        return code
                 except Exception:
                     logger.log_exc()
     code = compile(source, filename, "exec", dont_inherit=dont_inherit)

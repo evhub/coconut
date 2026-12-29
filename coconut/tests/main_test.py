@@ -6425,6 +6425,14 @@ for i in range(20):
                 assert_output=expected,
                 assert_output_only_at_end=False,
             )
+        # what raises a MatchError only shows the pattern, not the code generated to raise it, or any of the header
+        match_snip = "x = 1\ncase def f:\n    case(1) = 2\nf(3)"
+        stdout, stderr, retcode = call_output(["coconut", "-c", match_snip])
+        match_traceback = "".join(stdout + stderr).replace("\r\n", "\n")
+        assert retcode == 1, match_traceback
+        assert 'File "<coconut -c>", line 2, in f\n    case def f:\nMatchError: ' in match_traceback, match_traceback
+        for not_shown in ("_coconut_FunctionMatchError", "compiled from", "<string>"):
+            assert not_shown not in match_traceback, match_traceback
         # (as should warnings issued by compiled code, though only on Python 3.8+, since below that the warnings module
         #  says code run without a __file__ came from sys.argv[0] rather than from the filename it was compiled with)
         if sys.version_info >= (3, 8):
@@ -10185,6 +10193,9 @@ assert not imported, imported
                 header = Compiler().getheader("code")
                 uncached_code = compile_cached(header, "<string>", None)
                 assert compile_cached(header, "<string>", cache_path) == uncached_code
+                assert compile_cached(header, "<string>", cache_path) == uncached_code
+                # (nor bytecode that tracebacks would show under another filename)
+                assert compile_cached(header, "<other>", cache_path).co_filename == "<other>"
                 assert compile_cached(header, "<string>", cache_path) == uncached_code
                 if not sys.dont_write_bytecode:
                     with open(cache_path, "rb") as cache_file:
