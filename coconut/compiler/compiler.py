@@ -12115,9 +12115,13 @@ if not TYPE_CHECKING:
             #  it's fine on any target since it's only seen by type checkers, which require 3.10+ anyway)
             type_checking_def = name + " = " + " | ".join(union_members)
         # (with postponed evaluation of annotations, Pyright only knows that a name that's imported from more than one module, as
-        #  star imports of modules that import each other's names do, is a type alias if it's an explicit one)
-        if len(self.parsing_context["class"]) == 1 and not self.parsing_context["func"] and not type_checking_def.startswith("type "):
-            type_checking_def += self.wrap_type_comment("_coconut.typing.TypeAlias")
+        #  star imports of modules that import each other's names do, is a type alias if it's an explicit one; but it doesn't know
+        #  what the type variables in one that's declared in a type comment are)
+        if len(self.parsing_context["class"]) == 1 and not self.parsing_context["func"] and type_checking_def.startswith(name + " = "):
+            if self.target_info >= (3, 6):
+                type_checking_def = name + ": _coconut.typing.TypeAlias" + type_checking_def[len(name):]
+            elif not params["paramdefs"]:
+                type_checking_def += self.wrap_type_comment("_coconut.typing.TypeAlias")
         # (and the runtime sets __union_variants__, now that the variants exist, to what their names are bound to, and __union__ to
         #  the base class, which is what the union's name is bound to, after any decorators, and which every variant inherits it
         #  from, since the base class comes first in the bases of each of its variants, which puts it before the base classes of
