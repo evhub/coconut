@@ -7953,7 +7953,8 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
     section = unparenthesized_section(strip_comment(line_text))
     if section is not None:
         return ("an operator implicit partial needs its own parentheses (" + quoted_section(section) + ")", False)
-    if stripped_after.startswith("=>") and block_keyword_of(full_line) == "case":
+    # (but not the '=>' of a lambda in the case's result)
+    if stripped_after.startswith("=>") and block_keyword_of(full_line) == "case" and re.match(r"(?:[^=]|[=!<>]=)*=>", top_level_text(line_text)):
         if in_case_def(original, endpoint):
             return ("use '=' instead of '=>' after a 'case def' case's patterns ('case(<patterns>) = <result>')", False, ("=>", "="))
         if in_match_expr(original, endpoint):

@@ -6832,7 +6832,10 @@ found undefined name 'न\u094dx' (use explicit '\\न\u094dx' syntax to bypass)
     assert "def _replace(_self" not in parse("union E:\n    match data A(int(x))\n    with:\n        def _replace(self, **kwds) = self\n", "lenient")
     assert "Opt = _coconut.typing.Union[Some[_coconut_typevar_T_0], Nada[_coconut_typevar_T_0]]" in union_out
     assert "Opt = _coconut_union_Opt" in union_out
-    assert "Shape = Circle | Square" in parse("union Shape:\n    data Circle(r)\n    data Square(s)\n", "lenient")
+    # (Pyright needs it to be an explicit type alias to use it in annotations when it's imported from more than one module)
+    assert "    Shape = Circle | Square  # type: _coconut.typing.TypeAlias\n" in parse("union Shape:\n    data Circle(r)\n    data Square(s)\n", "lenient")
+    assert "        Shape = Circle | Square\n" in parse("class C:\n    union Shape:\n        data Circle(r)\n        data Square(s)\n", "lenient")
+    assert "        Shape = Circle | Square\n" in parse("def f():\n    union Shape:\n        data Circle(r)\n        data Square(s)\n", "lenient")
     # a union in a union subclasses the base class of the union it's in, and its variants are variants of both (as far as
     #  type checkers know too), while a class variant lists the union's base class, then its own, then the union's
     nested_out = parse('union Expr from Base:\n    """An expression."""\n    data Num(n: int)\n    union Op:\n        data Add(l: Expr, r: Expr)\n        class Neg(Mixin):\n            pass\n    class Hole\n    with:\n        def f(self) = 1\n', "lenient")

@@ -33,6 +33,7 @@ from coconut.root import *  # NOQA
 
 import re
 import itertools
+from collections import OrderedDict
 
 from coconut.constants import (
     openindent,
@@ -43,6 +44,7 @@ from coconut.constants import (
     wildcard,
 )
 from coconut.util import lazy_regex
+from coconut.compiler.util import split_at_top_level, split_display
 
 # -----------------------------------------------------------------------------------------------------------------------
 # CONSTANTS:
@@ -728,15 +730,17 @@ not_none_pattern_kinds = (
 class MatchNarrowing(object):
     """What to tell type checkers about what a match with the given number of cases matches (see Compiler.get_match_narrowing):
     the conditions for it to be something that each case might match (matched), something that the cases before each case don't
-    all handle (before), and something that none of the cases handle (unmatched), each None if there's nothing to say; whether
+    all handle (before), and something that none of the cases handle (unmatched), each None if there's nothing to say; the lines
+    that show type checkers what each case could bind names in it to, if it's a tuple display (bound); whether
     each case's guard should only be shown to type checkers in its body, where they know what it matched (hides_guards); and
     whether what comes after each case has to be in an else of the case's body rather than after it (exclusive)."""
-    __slots__ = ("matched", "before", "unmatched", "hides_guards", "exclusive")
+    __slots__ = ("matched", "before", "unmatched", "bound", "hides_guards", "exclusive")
 
     def __init__(self, num_cases):
         self.matched = [None] * num_cases
         self.before = [None] * num_cases
         self.unmatched = None
+        self.bound = [[] for _ in range(num_cases)]
         self.hides_guards = [False] * num_cases
         self.exclusive = [False] * num_cases
 
@@ -749,6 +753,159 @@ def narrowable_subject(item):
     if narrowable_regex.match(item) is None or item in ("None", "True", "False"):
         return None
     return item
+
+
+def tuple_display_items(item):
+    """Get the compiled expressions of the items of the given compiled expression if it's a tuple display without any starred
+    items, as in (x, y), and otherwise None."""
+    item = item.strip()
+    if item.startswith("(") and item.endswith(")"):
+        inner, end = split_at_top_level(item, "", start=1, stop_at=")")
+        if end == len(item) - 1:
+            item, = inner
+    items = [part.strip() for part in split_display(item)]
+    if len(items) > 1 and not items[-1]:
+        items.pop()
+    elif len(items) == 1:
+        return None
+    return None if any(not part or part.startswith("*") for part in items) else items
+
+
+def sequence_parts(tokens):
+    """Get (the patterns before what the given sequence pattern captures the rest as, that, or None if it doesn't, those after it,
+    "(" or "[" if everything else in the pattern is one of those), or None if it's not known how many patterns there are."""
+    if "implicit_tuple" in tokens:
+        return list(tokens), None, [], None
+    before, capture, after, seq_type = [], None, [], None
+    for group in tokens:
+        if "capture" in group and len(group) == 1 and capture is None:
+            capture, = group
+            continue
+        elems = after if capture is not None else before
+        if "literal" in group:
+            for lit_type, matches in group:
+                seq_type = lit_type if seq_type in (None, lit_type) else "mixed"
+                elems += list(matches)
+        elif "elem" in group:
+            elems += list(group)
+        else:
+            return None
+    return before, capture, after, "[" if "star" in tokens else seq_type
+
+
+def tuple_item_patterns(tokens, num_items):
+    """Get, for each of the alternatives of a pattern, what each of the items of a tuple with num_items items has to match for
+    the tuple to match the alternative: a pattern, or True for anything, or None if we can't tell."""
+    if "paren" in tokens or "as" in tokens:
+        return tuple_item_patterns(tokens[0], num_items)
+    if "or" in tokens:
+        return [patterns for match in tokens for patterns in tuple_item_patterns(match, num_items)]
+    if "var" in tokens:
+        return [[True] * num_items]
+    parts = sequence_parts(tokens) if "sequence" in tokens or "implicit_tuple" in tokens or "star" in tokens else None
+    if parts is not None:
+        before, capture, after, _ = parts
+        num_captured = num_items - len(before) - len(after)
+        if num_captured == 0 and capture is None or num_captured >= 0 and capture is not None and "var" in capture:
+            return [before + [True] * num_captured + after]
+    return [[None] * num_items]
+
+
+class SubjectPart(object):
+    """What to know about an expression that a match statement matches, or that's an item of the tuple display that it matches,
+    to tell type checkers about it (see Compiler.get_match_narrowing): its compiled code (or None if type checkers can't narrow
+    it) and its index in the tuple (or None); and, for each case, the implied_checks, excluded_checks, and handled_checks of
+    what the case's pattern needs that expression to match, and, for an item, what the case binds a name in it to can't be,
+    given what the earlier cases handle (not_bound)."""
+
+    def __init__(self, expr, index=None):
+        self.expr = expr
+        self.index = index
+        self.implied = []
+        self.excluded = []
+        self.handled = []
+        self.not_bound = []
+
+
+def common_checks(all_checks):
+    """Get the checks that are in every one of the given lists of checks."""
+    return [check for check in all_checks[0] if all(check in checks for checks in all_checks[1:])]
+
+
+def subject_parts(item, cases, data_type_fields):
+    """Get (a SubjectPart for each of the expressions that type checkers can narrow when the given compiled expression is matched
+    against the (pattern, whether it has a guard) of each of the given cases, whether it's a tuple display that one of the cases
+    always matches, as in case (x, y))."""
+    expr = narrowable_subject(item)
+    items = None if expr is not None else tuple_display_items(item)
+    if items is None:
+        if expr is None:
+            return [], False
+        part = SubjectPart(expr)
+        for matches, has_guard in cases:
+            part.implied.append(implied_checks(matches))
+            part.excluded.append(excluded_checks(matches, data_type_fields))
+            part.handled.append([] if has_guard else handled_checks(matches, data_type_fields))
+            part.not_bound.append([])
+        return [part], False
+
+    def matches_all_of(match, other_match=None):
+        """Whether we know that match matches everything, or, if given, everything that other_match does."""
+        if match is None or match is True:
+            return bool(match)
+        try:
+            if is_any(pattern_coverage(match, data_type_fields)):
+                return True
+        except Unanalyzable:
+            return False
+        implied = None if other_match is None or other_match is True else implied_checks(other_match)
+        return bool(implied) and all(check in handled_checks(match, data_type_fields) for check in implied)
+    parts = [SubjectPart(narrowable_subject(item_code), i) for i, item_code in enumerate(items)]
+    # (each of the alternatives of the earlier cases without guards)
+    earlier = []
+    always_matched = False
+    for matches, has_guard in cases:
+        alternatives = tuple_item_patterns(matches, len(items))
+        names = bound_names(matches)
+        for i, part in enumerate(parts):
+            item_patterns = [patterns[i] for patterns in alternatives]
+            all_implied = [None if match is None or match is True else implied_checks(match) for match in item_patterns]
+            part.implied.append(None if None in all_implied else list(OrderedDict.fromkeys(check for checks in all_implied for check in checks)))
+
+            # what the case's own not patterns exclude, and then what the earlier cases would have matched given what this case
+            #  needs the other items to match (e.g. that y isn't None in case (None, y) after case (None, None))
+            part.excluded.append(common_checks([
+                [] if match is None or match is True else excluded_checks(match, data_type_fields, names) for match in item_patterns
+            ]))
+            not_bound = common_checks([
+                [
+                    check for earlier_patterns in earlier
+                    if earlier_patterns[i] is not None and earlier_patterns[i] is not True and all(
+                        matches_all_of(earlier_patterns[k], patterns[k]) for k in range(len(items)) if k != i
+                    )
+                    for check in handled_checks(earlier_patterns[i], data_type_fields)
+                ]
+                for patterns in alternatives
+            ])
+            not_bound = [check for check in not_bound if part.implied[-1] is None or check not in part.implied[-1]]
+            part.excluded[-1] += [check for check in not_bound if check not in part.excluded[-1]]
+            binds = any(match is None or match is not True and bound_names(match) for match in item_patterns)
+            part.not_bound.append(not_bound if binds else [])
+
+        # (a pattern that binds the same name twice only matches when the values it binds are equal, like one with a guard)
+        if has_guard or pattern_names(matches) is None:
+            alternatives = []
+        for i, part in enumerate(parts):
+            part.handled.append(list(OrderedDict.fromkeys(
+                check for patterns in alternatives
+                if patterns[i] is not None and patterns[i] is not True and all(
+                    matches_all_of(match) for k, match in enumerate(patterns) if k != i
+                )
+                for check in handled_checks(patterns[i], data_type_fields)
+            )))
+        earlier += alternatives
+        always_matched = always_matched or any(all(map(matches_all_of, patterns)) for patterns in alternatives)
+    return parts, always_matched
 
 
 def implied_checks(tokens):

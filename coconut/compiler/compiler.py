@@ -540,6 +540,7 @@ from coconut.compiler.exhaustiveness import (
     case_def_arg_conflict,
     always_matches,
     narrowable_subject,
+    subject_parts,
     implied_checks,
     handled_checks,
     excluded_checks,
@@ -12114,6 +12115,10 @@ if not TYPE_CHECKING:
             # (the X | Y form, rather than Union[X, Y], also lets type checkers accept isinstance(x, name);
             #  it's fine on any target since it's only seen by type checkers, which require 3.10+ anyway)
             type_checking_def = name + " = " + " | ".join(union_members)
+        # (with postponed evaluation of annotations, Pyright only knows that a name that's imported from more than one module, as
+        #  star imports of modules that import each other's names do, is a type alias if it's an explicit one)
+        if len(self.parsing_context["class"]) == 1 and not self.parsing_context["func"] and not type_checking_def.startswith("type "):
+            type_checking_def += self.wrap_type_comment("_coconut.typing.TypeAlias")
         # (and the runtime sets __union_variants__, now that the variants exist, to what their names are bound to, and __union__ to
         #  the base class, which is what the union's name is bound to, after any decorators, and which every variant inherits it
         #  from, since the base class comes first in the bases of each of its variants, which puts it before the base classes of
@@ -19208,15 +19213,14 @@ if not TYPE_CHECKING:
 
     assign_op_regex = lazy_compile_regex(r"[ \t]*(?:[-+*/%@&|^:]|//|\*\*|<<|>>)?=(?!=)")
 
-    def narrow_match_item(self, item, cases, unmatched, handled, ends, unmatched_ends):
-        """Get what to tell type checkers about item, the compiled expression that a match matches, for get_match_narrowing:
-        (item, or None if there's nothing to say about it, and then for each case, the condition for it to be something that the
-        case might match, whether anything needs to know that (which has another value at the end for unmatched), and whether
-        the case's guard does, and so should only be shown to type checkers once they do)."""
-        nothing = None, [None] * len(cases), [False] * (len(cases) + 1), [False] * len(cases)
-        expr = narrowable_subject(item)
+    def narrow_match_item(self, part, cases, unmatched, ends, unmatched_ends):
+        """Get what to tell type checkers about the given SubjectPart, for get_match_narrowing: None if there's nothing to say
+        about it, or else (its code, and then for each case, what the case handles of it, the condition for it to be something
+        that the case might match, whether anything needs to know that (which has another value at the end for unmatched), and
+        whether the case's guard does, and so should only be shown to type checkers once they do)."""
+        expr = part.expr
         if expr is None or expr.startswith(reserved_prefix):
-            return nothing
+            return None
 
         def assigns_expr(code):
             return any(self.assign_op_regex.match(code, loc + len(expr)) for loc in find_name(expr, code, or_attr=False))
@@ -19226,11 +19230,11 @@ if not TYPE_CHECKING:
             or any(":=" in code for code in iter_strings([matches for matches, _, _ in cases]))
             or any(cond and assigns_expr(cond) for _, cond, _ in cases)
         ):
-            return nothing
+            return None
 
+        handled = [usable_checks(checks, bound_names) for checks in part.handled]
         implied = []
-        for i, (matches, _, _) in enumerate(cases):
-            checks = implied_checks(matches)
+        for i, checks in enumerate(part.implied):
             if checks is not None and usable_checks(checks, bound_names) == checks:
                 # (some type checkers don't allow comparing it to a value that it's known not to be, as an earlier case handled it)
                 checks = [check for check in checks if check[0] == "class" or not any(check in earlier_checks for earlier_checks in handled[:i])] or checks
@@ -19239,14 +19243,14 @@ if not TYPE_CHECKING:
                 implied.append(None)
             # (what a not pattern in the case excludes)
             excluded = [
-                check for check in usable_checks(excluded_checks(matches, self.data_type_fields), bound_names)
+                check for check in usable_checks(part.excluded[i], bound_names)
                 if check != ("is", "None") or implied[-1] is None
             ]
             if excluded:
                 excluded_conds = excluded_cond(expr, excluded, self.exhaustiveness_pattern_data_types)
                 implied[-1] = excluded_conds if implied[-1] is None else "(" + implied[-1] + ") and " + excluded_conds
         if not any(implied) and not any(handled):
-            return nothing
+            return None
 
         # (strings are hidden, so any constant indexes are left out)
         name = expr.split("[", 1)[0]
@@ -19262,7 +19266,7 @@ if not TYPE_CHECKING:
         ] + [after_depends and not unmatched_ends or uses_expr(unmatched)]
         # (names that a guard assigns can also be used if it's false)
         hides_guards = [implied[i] is not None and guard_uses[i] and ":=" not in cond for i, (_, cond, _) in enumerate(cases)]
-        return expr, implied, needs, hides_guards
+        return expr, handled, implied, needs, hides_guards
 
     def names_bound_by_patterns(self, patterns):
         """Get the names that any of the given patterns might bind."""
@@ -19271,9 +19275,10 @@ if not TYPE_CHECKING:
     def get_match_narrowing(self, item, cases, unmatched, match_var=None, default_binds=False, has_check=False):
         """Work out what to tell type checkers about what a match statement (or match expression, match ... in statement, or
         destructuring statement) matches where they could tell that from an equivalent Python match: about item, the compiled
-        expression that it matches, which they don't narrow, since the compiled code only checks a copy of it, and about
-        match_var, that copy, if it can have more than one case, since each one after the first sets it back to what it was (see
-        match_subject_reset), which includes whatever the cases before it handle. Returns a MatchNarrowing.
+        expression that it matches, or, if it's a tuple display like (x, y), the expressions in it, which they don't narrow, since
+        the compiled code only checks a copy of it, and about match_var, that copy, if it can have more than one case, since each
+        one after the first sets it back to what it was (see match_subject_reset), which includes whatever the cases before it
+        handle. Returns a MatchNarrowing.
 
         cases has the (pattern, guard or None, code) of each case, and unmatched is the code that runs if none of them match,
         where None for either code means that it's just what comes after the statement. default_binds is whether unmatched binds
@@ -19301,7 +19306,14 @@ if not TYPE_CHECKING:
         ]
         ends = [code is not None and not self.may_fall_through(code) for _, _, code in cases]
         unmatched_ends = unmatched is not None and not self.may_fall_through(unmatched)
-        expr, implied, needs, hides_guards = self.narrow_match_item(item, cases, unmatched, handled, ends, unmatched_ends)
+        narrowed_parts = []
+        parts, always_matched = subject_parts(item, [(matches, bool(cond)) for matches, cond, _ in cases], self.data_type_fields)
+        for part in parts:
+            narrowed_part = self.narrow_match_item(part, cases, unmatched, ends, unmatched_ends)
+            if narrowed_part is not None:
+                narrowed_parts.append(narrowed_part)
+        # (whether anything needs to know what any of them are, for each case and then unmatched)
+        needs = [any(part_needs[i] for _, _, _, part_needs, _ in narrowed_parts) for i in range(len(cases) + 1)]
 
         all_code = [code for _, _, code in cases if code is not None] + ([] if unmatched is None else [unmatched])
         # (which only matters for the cases that don't end what they're in)
@@ -19323,31 +19335,50 @@ if not TYPE_CHECKING:
                 if not all_exclusive:
                     narrowing.exclusive = [False] * len(cases)
 
+        # (type checkers only know what the items of a tuple are once it's been made out of them, unlike for match_var itself)
+        for i in range(1 if match_var is not None else len(cases), len(cases)):
+            for part in parts:
+                not_bound = usable_checks(part.not_bound[i], bound_names)
+                if not_bound:
+                    narrowing.bound[i] += narrowing_lines(excluded_cond(
+                        match_var + "[" + str(part.index) + "]",
+                        not_bound,
+                        self.exhaustiveness_pattern_data_types,
+                    ))
+            if narrowing.bound[i]:
+                items = [match_var + "[" + str(part.index) + "]" for part in parts]
+                narrowing.bound[i].append(match_var + " = (" + ", ".join(items) + ")")
+
         # whether to put what comes after each case that something comes after in an else, given that the cases assign to names
         else_after = match_var is not None and any(
             assigned_names(code) for (_, _, code), case_ends in zip(cases, ends) if code is not None and not case_ends
         )
         last_i = len(cases) - (unmatched is None and not has_check)
         depth = 0
-        # what the earlier cases handle, how much of that type checkers have been told that item isn't, whether we know that
-        #  item is still what they matched, and whether the code after an earlier case can also get to the next one, as far as
-        #  type checkers know (so that they'd forget what they were only told if the earlier case didn't match)
+        # what the earlier cases handle, both of match_var and of each of the narrowed_parts, how much of that type checkers have
+        #  been told that each part isn't, whether we know that the parts are still what they matched, and whether the code after
+        #  an earlier case can also get to the next one, as far as type checkers know (so that they'd forget what they were only
+        #  told if the earlier case didn't match)
         excluded = []
-        num_told = 0
-        knows_item = expr is not None
+        excluded_parts = [[] for _ in narrowed_parts]
+        num_told = [0] * len(narrowed_parts)
+        knows_item = bool(narrowed_parts)
         rejoins = False
         for i, (matches, _, code) in enumerate(cases + [(None, None, unmatched)]):
             is_unmatched = i == len(cases)
-            told_before = num_told
+            told_before = num_told[:]
             conds = []
-            if knows_item and needs[i]:
-                conds.append(excluded_cond(expr, excluded[num_told:], self.exhaustiveness_pattern_data_types))
-                num_told = len(excluded)
+            if knows_item:
+                for k, (expr, _, _, part_needs, _) in enumerate(narrowed_parts):
+                    if part_needs[i]:
+                        conds.append(excluded_cond(expr, excluded_parts[k][num_told[k]:], self.exhaustiveness_pattern_data_types))
+                        num_told[k] = len(excluded_parts[k])
             if default_binds if is_unmatched else get_all_match_names(matches) and adds_to_checks(matches, excluded):
                 conds.append(excluded_cond(match_var, excluded, self.exhaustiveness_pattern_data_types))
             before = " and ".join(cond for cond in conds if cond) or None
             if is_unmatched:
-                narrowing.unmatched = before
+                # (type checkers can't tell that a tuple always matches a pattern like (x, y), as they can for a Python match)
+                narrowing.unmatched = "False" if always_matched and unmatched is None and match_var is not None else before
                 break
             narrowing.before[i] = before
 
@@ -19360,14 +19391,18 @@ if not TYPE_CHECKING:
                 elif needs[i]:
                     can_narrow = knows_item = False
             if can_narrow:
-                narrowing.matched[i] = implied[i]
-                narrowing.hides_guards[i] = hides_guards[i]
+                matched = [implied[i] for _, _, implied, part_needs, _ in narrowed_parts if part_needs[i] and implied[i] is not None]
+                if matched:
+                    narrowing.matched[i] = matched[0] if len(matched) == 1 else " and ".join("(" + cond + ")" for cond in matched)
+                narrowing.hides_guards[i] = any(hides_guards[i] for _, _, _, part_needs, hides_guards in narrowed_parts if part_needs[i])
             # (if either is exclusive, then what comes after this case goes in the same block as it; see match_cases_code)
             if rejoins and not narrowing.exclusive[i] and not narrowing.exclusive[i - 1]:
                 num_told = told_before
             else:
                 rejoins = not ends[i] and not narrowing.exclusive[i]
             excluded += [check for check in handled[i] if check not in excluded]
+            for part_excluded, (_, part_handled, _, _, _) in zip(excluded_parts, narrowed_parts):
+                part_excluded += [check for check in part_handled[i] if check not in part_excluded]
         return narrowing
 
     def match_cases_code(self, original, loc, item, match_var, check_var, cases, exhaustiveness_code, default, default_code, irrefutable_case=None, bound_names=(), where_names=()):
@@ -19405,7 +19440,7 @@ if not TYPE_CHECKING:
             matching.hides_guards = narrowing.hides_guards[i]
             if i > 0:
                 matching.type_checking_setup.append(reset_match_var)
-            matching.type_checking_setup += narrowing_lines(narrowing.before[i])
+            matching.type_checking_setup += narrowing_lines(narrowing.before[i]) + narrowing.bound[i]
         prefilters = case_prefilters(matchers, lambda: self.get_temp_var("case_fact"))
         declarations_placeholder = self.type_checking_declarations_placeholder(matchers, check_var)
         match_outs = [matching.out() for matching in matchers]

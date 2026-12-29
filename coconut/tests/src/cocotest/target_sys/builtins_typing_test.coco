@@ -1774,6 +1774,73 @@ def known_fig_size() -> int:
             return 0
 
 
+def tuple_match_narrowing_test() -> bool:
+    """Test that type checkers know what matching a tuple display says about what's in it."""
+    data Leaf(value: int)
+    data Pair(x: int?, y: str)
+
+    def less(left: str | int, right: str | int) -> bool = match (left, right):
+        case (str(), str()) = left < right
+        case (not str(), not str()) = left < right
+        case _ = False
+    assert (less("a", "b"), less(2, 1), less("a", 1)) == (True, False, False)
+
+    def add(a: int?, b: int?) -> int = match (a, b):
+        case (None, _) | (_, None) = 0
+        case _ = a + b
+    assert (add(1, 2), add(None, 2), add(1, None)) == (3, 0, 0)
+
+    # (given what the earlier cases matched, since y can only be None in the second case if the first one matched)
+    def either(a: int?, b: int?) -> int:
+        match a, b:
+            case (None, None):
+                return 0
+            case (None, y):
+                if TYPE_CHECKING:
+                    assert_type(y, int)
+                return y + b
+            case (x, None):
+                return x + a
+            case (x, y):
+                return x + y + a + b
+    assert (either(None, None), either(None, 1), either(2, None), either(3, 4)) == (0, 2, 4, 14)
+
+    # (including where type checkers can't narrow what's being matched itself)
+    def merge(leaves: Leaf?[], others: Leaf?[]) -> Leaf? = match (leaves |> .$[0], others |> .$[0], len(leaves)):
+        case (None, None, _) = None
+        case (None, leaf, _) = Leaf(leaf.value)
+        case (leaf, None, _) = Leaf(leaf.value)
+        case (l, r, n) = Leaf(l.value + r.value + n)
+    assert merge([Leaf(1)], [Leaf(2)]) == Leaf(4) and merge([None], [Leaf(2)]) == Leaf(2) and merge([None], [None]) is None
+
+    # (and that a pattern that only binds names always matches it, so that nothing gets past it)
+    def count_ints(a: str | int, b: str | int) -> int:
+        match (a, b):
+            case (int(), int()):
+                return 2
+            case (x, y):
+                res = int(x matches int()) + int(y matches int())
+        return res
+    assert (count_ints(1, 2), count_ints("", 1), count_ints("", "")) == (2, 1, 0)
+
+    # but not from a case with a guard or that needs more than that
+    def unsure(a: int?, b: int?, p: Pair) -> int = match (a, b, p.x):
+        case (None, x, x) = 1
+        case (_, None, _) if p.y == "a" = 2
+        case (_, _, None) = 3
+        case (a_, b_, _) = p.x + (0 if a is None or a_ is None else a) + (0 if b is None or b_ is None else b)
+    assert (unsure(None, 1, Pair(1, "")), unsure(1, None, Pair(1, "a")), unsure(1, 2, Pair(None, "b"))) == (1, 2, 3)
+    assert (unsure(None, 1, Pair(2, "")), unsure(1, None, Pair(1, "")), unsure(1, 2, Pair(3, "a"))) == (3, 2, 6)
+
+    # and in match statements with one pattern
+    def both(a: int?, b: int?) -> int:
+        match (int(), int()) in (a, b):
+            return a + b
+        return 0
+    assert (both(1, 2), both(None, 2)) == (3, 0)
+    return True
+
+
 def match_narrowing_test() -> bool:
     """What type checkers know about what a match matches, which doesn't change what the match does."""
     assert known_fig_size() == 3
@@ -2967,6 +3034,7 @@ def builtins_typing_test() -> bool:
     assert data_methods_typing_test() is True
     assert empty_tuple_type_test() is True
     assert match_narrowing_test() is True
+    assert tuple_match_narrowing_test() is True
     assert expected_typing_test() is True
     assert function_builtins_typing_test() is True
     assert syntax_typing_test() is True

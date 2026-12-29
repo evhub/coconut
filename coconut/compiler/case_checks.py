@@ -86,6 +86,7 @@ from coconut.compiler.exhaustiveness import (
     is_literal,
     pattern_coverage,
     pattern_names,
+    sequence_parts,
 )
 
 # -----------------------------------------------------------------------------------------------------------------------
@@ -660,28 +661,6 @@ def dict_rest_names(tokens):
         if not isinstance(toks, str):
             names += dict_rest_names(toks)
     return names
-
-
-def sequence_parts(tokens):
-    """Get (the patterns before what the given sequence pattern captures the rest as, that, or None if it doesn't, those after it,
-    "(" or "[" if everything else in the pattern is one of those), or None if it's not known how many patterns there are."""
-    if "implicit_tuple" in tokens:
-        return list(tokens), None, [], None
-    before, capture, after, seq_type = [], None, [], None
-    for group in tokens:
-        if "capture" in group and len(group) == 1 and capture is None:
-            capture, = group
-            continue
-        elems = after if capture is not None else before
-        if "literal" in group:
-            for lit_type, matches in group:
-                seq_type = lit_type if seq_type in (None, lit_type) else "mixed"
-                elems += list(matches)
-        elif "elem" in group:
-            elems += list(group)
-        else:
-            return None
-    return before, capture, after, "[" if "star" in tokens else seq_type
 
 
 def has_empty_dict_pattern(tokens):
