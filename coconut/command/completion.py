@@ -19,13 +19,17 @@ from __future__ import print_function, absolute_import, unicode_literals, divisi
 
 from coconut.root import *  # NOQA
 
+import os
+import pkgutil
 import re
+import sys
 import types
 from collections import namedtuple
 if PY2:
     import __builtin__ as builtins
 else:
     import builtins
+    from importlib.machinery import PathFinder
 
 # (coconut.command.util only imports this module once the prompt needs it, since prompt_toolkit is slow to import)
 from prompt_toolkit.completion import Completer, Completion
@@ -37,6 +41,7 @@ except ImportError:  # (before prompt_toolkit 2.0.10)
 from coconut.util import lazy_regex
 from coconut.constants import (
     all_keywords,
+    code_exts,
     tabideal,
 )
 
@@ -49,8 +54,14 @@ from coconut.constants import (
 attr_of_name_re = lazy_regex(r"(?:(?<![\w.)\]}'\"`])|(?<=\.\.))([^\W\d]\w*(?:\??\.[^\W\d]\w*)*)\??\.\w*\Z", re.U)
 # an attribute being completed, whatever it's an attribute of (but not a name after an operator like '..')
 any_attr_re = lazy_regex(r"(?<!\.)\.\w*\Z", re.U)
+# the module being completed in an import statement, up to the last part of its name
+module_import_re = lazy_regex(r"^\s*(?:lazy\s+)?(?:from\s+|import\s+(?:[^()]*,\s*)?)((?:\w+\.)*)\w*\Z", re.U)
+# the name being completed after 'from ... import', and what it's being imported from
+from_import_re = lazy_regex(r"^\s*(?:lazy\s+)?from\s+(\w+(?:\.\w+)*)\s+import\b(?:[^#]*[\s,(])\w*\Z", re.U)
 # the name being completed
 partial_name_re = lazy_regex(r"\w*\Z", re.U)
+# any name
+name_re = lazy_regex(r"[^\W\d]\w*", re.U)
 # anything that can't be in a name (names that aren't ASCII are left to Python)
 non_name_re = lazy_regex(r"^\d|[\x00-/:-@\[-^`{-\x7f]")
 
@@ -150,10 +161,57 @@ def attr_names(obj_code, namespace):
         return []
 
 
-def completions_for(code, namespace):
-    """The names that could complete the end of code, a line of input up to the cursor, in the given namespace."""
+def package_path(package):
+    """The directories that the modules in the given package are in (or None for top-level modules, if package is empty), without
+    importing it, or an empty list if it isn't a package that can be found."""
+    path = None
+    parts = package.split(".") if package else []
+    for i in range(len(parts)):
+        module = sys.modules.get(".".join(parts[:i + 1]))
+        if module is not None:
+            path = getattr(module, "__path__", None)
+        elif PY2:
+            path = None
+        else:
+            spec = PathFinder.find_spec(".".join(parts[:i + 1]), path)
+            path = None if spec is None else spec.submodule_search_locations
+        path = list(path or ())
+        if not path:
+            break
+    return path
+
+
+def module_names(package):
+    """The names of the modules in the given package, or of the top-level modules, if package is empty."""
+    try:
+        path = package_path(package)
+        names = set(sys.builtin_module_names) if path is None else set()
+        names.update(module[1] for module in pkgutil.iter_modules(path))
+        # (which can be modules that aren't in any file there, like os.path)
+        prefix = package + "." if package else ""
+        names.update(name[len(prefix):].split(".")[0] for name in list(sys.modules) if name.startswith(prefix))
+        # (the interpreter can import Coconut files without them having been compiled first)
+        for directory in sys.path if path is None else path:
+            if os.path.isdir(directory or os.curdir):
+                names.update(os.path.splitext(name)[0] for name in os.listdir(directory or os.curdir) if name.endswith(code_exts))
+        return names
+    except Exception:
+        return set()
+
+
+def completions_for(code, namespace, other_names=()):
+    """The names that could complete the end of code, a line of input up to the cursor, in the given namespace or from other_names."""
+    module_match = module_import_re.search(code)
+    from_match = from_import_re.search(code)
     attr_match = attr_of_name_re.search(code)
-    if attr_match:
+    if module_match:
+        names = module_names(module_match.group(1)[:-1])
+    elif from_match:
+        module_name = from_match.group(1)
+        names = module_names(module_name)
+        if module_name in sys.modules:
+            names.update(safe_dir(sys.modules[module_name]))
+    elif attr_match:
         names = attr_names(attr_match.group(1), namespace)
     # (the attributes of anything else aren't known without running it)
     elif any_attr_re.search(code):
@@ -162,6 +220,7 @@ def completions_for(code, namespace):
         names = set(namespace)
         names.update(dir(builtins))
         names.update(all_keywords)
+        names.update(other_names)
 
     # private names, and Coconut's own, only complete input that starts like them
     partial_name = partial_name_re.search(code).group(0)
@@ -191,8 +250,9 @@ class NamesCompleter(Completer):
 
 
 class CoconutCompleter(Completer):
-    """Completes the names in namespace, a mapping (which can change), and their attributes, along with built-ins and
-    keywords. At the start of a line, completes indentation instead if in_block."""
+    """Completes the names in namespace, a mapping (which can change), and their attributes, along with built-ins, keywords,
+    the other names in the same input, and, in import statements, modules. At the start of a line, completes indentation instead
+    if it isn't the first line of the input or in_block."""
 
     def __init__(self, namespace, in_block=False):
         self.namespace = namespace
@@ -201,9 +261,10 @@ class CoconutCompleter(Completer):
     def get_completions(self, document, complete_event):
         """Get prompt_toolkit's completions for the given document."""
         line = document.current_line_before_cursor
-        if self.in_block and not line.strip():
+        if (self.in_block or document.cursor_position_row > 0) and not line.strip():
             return [Completion(" " * (tabideal - len(line) % tabideal))]
-        names = completions_for(line, self.namespace)
+        other_names = name_re.findall(partial_name_re.sub("", document.text_before_cursor) + "\n" + document.text_after_cursor)
+        names = completions_for(line, self.namespace, other_names)
         if FuzzyCompleter is None:
             partial_name = partial_name_re.search(line).group(0)
             return [Completion(name, start_position=-len(partial_name)) for name in names if name.startswith(partial_name)]
