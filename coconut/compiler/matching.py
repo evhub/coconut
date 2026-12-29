@@ -93,6 +93,8 @@ from coconut.compiler.util import (
     has_assignment_expr,
     has_name,
     is_literal_code,
+    join_words,
+    split_at_top_level,
     dont_reuse_failures_over,
     LocatedToken,
     iter_strings,
@@ -101,6 +103,35 @@ from coconut.compiler.util import (
 # -----------------------------------------------------------------------------------------------------------------------
 # UTILITIES:
 # -----------------------------------------------------------------------------------------------------------------------
+
+
+def find_data_pattern(original, loc, cls_name, names, num_pos=None):
+    """Get (loc, endpoint) for the first data pattern of cls_name from loc on with exactly the given names as its keyword arguments,
+    and either nothing else or, if given, num_pos positional patterns (judged from the source), or (loc, None) if there isn't one."""
+    for pattern_match in re.compile(r"(?<![\w.])" + re.escape(cls_name) + r"[ \t]*\(").finditer(original, loc):
+        # (the contents of the brackets, up to the matching closing bracket)
+        depth = 1
+        end = pattern_match.end()
+        while end < len(original) and depth:
+            depth += {"(": 1, "[": 1, "{": 1, ")": -1, "]": -1, "}": -1}.get(original[end], 0)
+            end += 1
+        if depth:
+            break
+        contents = original[pattern_match.end():end - 1]
+        if num_pos is None:
+            keywords = re.findall(r"(?:^|,)[ \t]*\.?([^\W\d]\w*)[ \t]*=(?!=)", contents, re.U)
+            is_match = set(keywords) == set(names) and (names or not contents.strip())
+        else:
+            args = [arg.strip() for arg in split_at_top_level(contents, ",")[0]]
+            keyword_matches = [re.match(r"\.?([^\W\d]\w*)[ \t]*=(?!=)", arg, re.U) for arg in args]
+            is_match = (
+                set(keyword_match.group(1) for keyword_match in keyword_matches if keyword_match) == set(names)
+                and len([arg for arg, keyword_match in zip(args, keyword_matches) if arg and not arg.startswith("*") and not keyword_match]) == num_pos
+            )
+        if is_match:
+            return pattern_match.start(), end
+    return loc, None
+
 
 _real_number_regex_str = r"(?:0[xX][0-9a-fA-F_]+|0[oO][0-7_]+|0[bB][01_]+|(?:\d[\d_]*\.?[\d_]*|\.\d[\d_]*)(?:[eE][+-]?\d[\d_]*)?)"
 _imag_number_regex_str = r"(?:(?:\d[\d_]*\.?[\d_]*|\.\d[\d_]*)(?:[eE][+-]?\d[\d_]*)?[jJ])"
@@ -2057,6 +2088,8 @@ if not TYPE_CHECKING and {assign_to} is _coconut_sentinel:
         """Matches a pattern-matching function. If its parameters are on several lines, ln_markers says which of them each is on."""
         self.names_are_new = self.is_def = True
         self.set_whole_pattern(list(pos_only_match_args) + list(match_args) + [star_arg] + list(kwd_only_match_args) + [dubstar_arg])
+        # (the data types in the pattern are what their names mean outside of the function; see get_code_to_run)
+        self.comp.current_parsing_context("scope")["param_names"] = self.get_whole_pattern_names()
 
         num_pos = len(pos_only_match_args) + len(match_args)
         num_star = int(star_arg is not None)
@@ -3434,16 +3467,28 @@ if not TYPE_CHECKING and {assign_to} is _coconut_sentinel:
     def warn_never_matching_data(self, cls_name, pos_matches, name_matches, star_match, dubstar_match, explicit_data=False):
         """Warn about a data pattern that leaves out required fields of its data type, which never matches,
         since the fields that a data pattern leaves out have to have their defaults."""
+        fields = self.comp.data_type_fields.get(cls_name) or ()
+        unknown_names = [name for name in name_matches if name not in fields and "*" + name not in fields]
+        # (whatever could still turn out to never match once everything is defined gets checked then; see check_data_pattern_fields)
+        #  (as an attribute that a pattern like '.name=_' never gets doesn't have to exist, those don't count as names)
+        names = tuple(name for name, (_, strict) in name_matches.items() if not strict)
+        data_pattern = (self.original, self.loc, cls_name, len(pos_matches), tuple(name_matches), names)
         if star_match is not None or dubstar_match is not None:
+            self.comp.data_patterns.append(data_pattern)
             return
         required_fields = self.comp.get_data_type_required_fields(cls_name)
         if not required_fields:
             # (data State() says outright that it matches the fields, so it's how to ask for the defaults without a warning)
             if not explicit_data:
                 self.warn_only_matches_defaults(cls_name, required_fields, pos_matches, name_matches)
+            self.comp.data_patterns.append(data_pattern)
             return
-        if not pos_matches and not name_matches:
-            loc, endpoint = self.data_pattern_span(cls_name, name_matches)
+        missing_fields = [field for field in required_fields[len(pos_matches):] if field not in name_matches]
+        # (it's fine not to warn if we can't be sure which data type this is)
+        if not missing_fields or self.comp.might_redefine_type(self.original, self.loc, cls_name):
+            self.comp.data_patterns.append(data_pattern)
+        elif not pos_matches and not name_matches:
+            loc, endpoint = find_data_pattern(self.original, self.loc, cls_name, name_matches)
             self.comp.strict_err_or_warn(
                 "data pattern " + repr(cls_name + "()") + " never matches, since " + repr(cls_name) + " data types always have fields"
                 " (data patterns match the data type's fields; use " + repr("class " + cls_name + "()") + " or " + repr(cls_name + "(*_)") + " to only check the type)",
@@ -3452,14 +3497,14 @@ if not TYPE_CHECKING and {assign_to} is _coconut_sentinel:
                 noqa_able=True,
                 endpoint=endpoint,
             )
-            return
-        missing_fields = [field for field in required_fields[len(pos_matches):] if field not in name_matches]
-        if missing_fields:
-            loc, endpoint = self.data_pattern_span(cls_name, name_matches)
+        else:
+            loc, endpoint = find_data_pattern(self.original, self.loc, cls_name, name_matches)
             self.comp.strict_err_or_warn(
                 "data pattern " + repr(cls_name + "(...)") + " never matches, since it leaves out the required field"
                 + ("s " if len(missing_fields) > 1 else " ") + ", ".join(repr(field) for field in missing_fields)
-                + " of " + repr(cls_name) + " (data patterns match all of the data type's fields, and the fields they leave out have to"
+                + " of " + repr(cls_name)
+                + (", which doesn't have " + join_words(["a field " + repr(name) for name in unknown_names], "or") if unknown_names and fields else "")
+                + " (data patterns match all of the data type's fields, and the fields they leave out have to"
                 + " have their defaults; to match any value of " + ("them" if len(missing_fields) > 1 else "it") + ", use "
                 + repr("class " + cls_name + "(...)") + ", or add "
                 + repr(", ".join(field + "=_" for field in missing_fields)) + " or " + repr("**_") + ")",
@@ -3477,7 +3522,10 @@ if not TYPE_CHECKING and {assign_to} is _coconut_sentinel:
         if required_fields is not None:
             fields = self.comp.get_data_type_fields(cls_name)
             # (an empty pattern is the clearest one for a data type that can be empty)
-            if name_matches or not fields or any(field.startswith("*") for field in fields):
+            if (
+                name_matches or not fields or any(field.startswith("*") for field in fields)
+                or self.comp.might_redefine_type(self.original, self.loc, cls_name)
+            ):
                 return
             message = (
                 "data pattern " + repr(cls_name + "()") + " only matches if all of the fields of " + repr(cls_name) + " have their defaults"
@@ -3494,26 +3542,8 @@ if not TYPE_CHECKING and {assign_to} is _coconut_sentinel:
             )
         else:
             return
-        loc, endpoint = self.data_pattern_span(cls_name, name_matches)
+        loc, endpoint = find_data_pattern(self.original, self.loc, cls_name, name_matches)
         self.comp.strict_err_or_warn(message, self.original, loc, noqa_able=True, endpoint=endpoint)
-
-    def data_pattern_span(self, cls_name, name_matches):
-        """Get (loc, endpoint) for the first data pattern of cls_name from self.loc on with exactly the given keyword arguments
-        and nothing else (judged from the source), or (self.loc, None) if there isn't one."""
-        for pattern_match in re.compile(r"(?<![\w.])" + re.escape(cls_name) + r"[ \t]*\(").finditer(self.original, self.loc):
-            # (the contents of the brackets, up to the matching closing bracket)
-            depth = 1
-            end = pattern_match.end()
-            while end < len(self.original) and depth:
-                depth += {"(": 1, "[": 1, "{": 1, ")": -1, "]": -1, "}": -1}.get(self.original[end], 0)
-                end += 1
-            if depth:
-                break
-            contents = self.original[pattern_match.end():end - 1]
-            keywords = re.findall(r"(?:^|,)[ \t]*\.?([^\W\d]\w*)[ \t]*=(?!=)", contents, re.U)
-            if set(keywords) == set(name_matches) and (name_matches or not contents.strip()):
-                return pattern_match.start(), end
-        return self.loc, None
 
     def match_data(self, tokens, item):
         """Matches a data type."""

@@ -6447,6 +6447,19 @@ for i in range(20):
                     assert_output=expected,
                     assert_output_only_at_end=False,
                 )
+        # flags that are for compiling files say what to do instead when there's only -c code
+        for flags, expected in (
+            (["--no-write"], "cannot use -c/--code with --no-write unless a source file/folder is also given"),
+            (["--no-write"], "to check the code without running it, put it in a file and use 'coconut <file> --no-write'"),
+            (["--run", "--force"], "cannot use -c/--code with --run or --force unless a source file/folder is also given"),
+        ):
+            call(
+                ["coconut", "-c", "print('ran')"] + flags,
+                check_errors=False,
+                expect_retcode=1,
+                assert_output=expected,
+                assert_output_only_at_end=False,
+            )
         temp_dir = tempfile.mkdtemp()
         try:
             temp_file = os.path.join(temp_dir, "traceback_test.coco")

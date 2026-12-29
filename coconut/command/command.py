@@ -701,16 +701,28 @@ class Command(object):
             # validate args if no source is given
             elif getattr(args, "and"):
                 raise CoconutException("--and should only be used for extra source/dest pairs, not the first source/dest pair")
-            elif args.module is None and (
-                (args.run and not args.interact)
-                or args.no_write
-                or args.force
-                or args.package
-                or args.standalone
-                or args.watch
-                or args.jobs not in (None, "0")  # (which is what cmd_sys defaults to)
-            ):
-                raise CoconutException("a source file/folder must be specified when options that depend on the source are enabled")
+            elif args.module is None:
+                source_flags = [
+                    flag for flag, flag_passed in (
+                        ("--run", args.run and not args.interact),
+                        ("--no-write", args.no_write),
+                        ("--force", args.force),
+                        ("--package", args.package),
+                        ("--standalone", args.standalone),
+                        ("--watch", args.watch),
+                        ("--jobs", args.jobs not in (None, "0")),  # (which is what cmd_sys defaults to)
+                    ) if flag_passed
+                ]
+                if source_flags and args.code is not None:
+                    raise CoconutException(
+                        "cannot use -c/--code with {flags} unless a source file/folder is also given".format(flags=" or ".join(source_flags)),
+                        extra="-c/--code just runs the code it's given, without writing anything, so leave out {flags}{check_hint}".format(
+                            flags=" and ".join(source_flags),
+                            check_hint="; or, to check the code without running it, put it in a file and use 'coconut <file> --no-write'" if args.no_write else "",
+                        ),
+                    )
+                elif source_flags:
+                    raise CoconutException("a source file/folder must be specified when options that depend on the source are enabled")
 
             # run the module for -m/--module now that it's compiled
             if args.module is not None:

@@ -270,7 +270,7 @@ mismatched open '[' and close ')' (line 2)
     b = f"{1+}"
     c = 3
     """), CoconutSyntaxError, err_has="""
-parsing failed for format string expression: 1+ (line 2)
+parsing failed for format string expression: 1+ (expected an expression after '+') (line 2)
   b = f"{1+}"
       ^
       """.strip())
@@ -3201,6 +3201,45 @@ def test_mistake_errors() -> bool:
     setup(line_numbers=False, target="3.8")
     parse_block = parse_with_state$(?, "block")
     for bad_code, expected_msg, location, suggestion in (
+        # (in patterns)
+        ("r = 1 matches A(_) or data B(_)", "a pattern with 'or' needs parentheses around it after 'matches' (as in 'x matches (<pattern> or <pattern>)')", (0, 19), None),
+        ("r = 1 matches A(_) and class B(_)", "a pattern with 'and' needs parentheses around it after 'matches' (as in 'x matches (<pattern> and <pattern>)')", (0, 19), None),
+        ("match x with (a, b):\n    pass", "to match one pattern, use 'match <pattern> in <value>:' instead of 'match <value> with <pattern>:'", (0, 8), None),
+        ("match (a, b) of x:\n    pass", "use 'in' instead of 'of' to match one pattern (as in 'match <pattern> in x:')", (0, 13), ("of x", "in x")),
+        ("match x:\n    case [a, *, b]: pass", "expected a name after '*' (as in '*rest', or '*_' to match any number of items without naming them)", (1, 13), None),
+        ("match {1, 2, *} in x: pass", "expected a name after '*' (as in '*rest', or '*_' to match any number of items without naming them)", (0, 13), None),
+        ("match x:\n    case {'a': 1, **}: pass", "expected a name after '**' (as in '**rest', or '**_' to ignore the rest)", (1, 18), None),
+        ("[x, *] = y", "expected a name after '*' (as in '*rest', or '*_' to match any number of items without naming them)", (0, 4), None),
+        ("match x:\n    case not 1 and: pass", "expected a pattern after 'and'", (1, 15), None),
+        ("match x:\n    case a |: pass", "expected a pattern after '|'", (1, 11), None),
+        ("match a and in y: pass", "expected a pattern after 'and'", (0, 8), None),
+        ("match a or in y: pass", "expected a pattern after 'or'", (0, 8), None),
+        ("match [a] :: in y: pass", "expected a pattern after '::'", (0, 10), None),
+        ("match int(x) as in y: pass", "expected a name after 'as'", (0, 13), None),
+        ("match not in x: pass", "expected a pattern before 'not in' (as in 'match <pattern> not in <value>:')", (0, 6), None),
+        ("{'a': x, **y, 'b': z} = d", "'**y' has to come last in a mapping pattern", (0, 9), None),
+        # (in 'case def's, data types, and unions)
+        ("case def f:\n    def case(x) = 2", "the cases of a 'case def' don't have a 'def' (they look like 'case(...) = ...')", (1, 4), ("def case", "case")),
+        ("case def f:\n    case(x, y): = 2", "use either '=' or ':' after a 'case def' case's patterns, not both ('case(<patterns>) = <result>', or 'case(<patterns>):' followed by statements)", (1, 14), ("case(x, y): =", "case(x, y) =")),
+        ("union Shape[T]", "a union needs a ':' and then an indented block of its variants after 'union Shape[T]'", (0, 14), None),
+        ("union A with:\n    data B()", "a union's base classes go after 'from', and the methods that all of its variants share go in a 'with:' block at the end of its own block", (0, 8), None),
+        ("data A(x): def f(self) = 1", "the methods of a data type go in an indented block after its ':'", (0, 11), None),
+        ("type A(T) = T", "type parameters go in '[...]' (as in 'type A[T] = ...')", (0, 6), ("type A(T)", "type A[T]")),
+        # (operators and lazy lists)
+        ("def x `op` y => x", "use '=' instead of '=>' in an assignment function ('def x `f` y = ...')", (0, 13), ("=>", "=")),
+        ("operator a b", "'operator' declares just one operator (put each one on a line of its own)", (0, 11), None),
+        ("y = (1, 2 |)", "expected '(|' to start the lazy list that ends with '|)'", (0, 4), ("(", "(|")),
+        ("f(a |> ., 1)", "an operator implicit partial needs its own parentheses ('(a |> .)')", (0, 7), None),
+        # (where, await, and else)
+        ("def f():\n    return where: 1", "expected an expression between 'return' and 'where:' (as in 'return x where:'; only an assignment can leave it out, as in 'x = where:')", (1, 11), None),
+        ("for x in xs where:\n    pass", "'where:' goes after a statement on one line, not the header of a block, like this 'for' (put its statements before the 'for' instead)", (0, 12), None),
+        ("x = y where: y = f(a, b=2), z = 2", "the statements after 'where:' are separated by ';' rather than ',' (as in 'x = y + z where: y = 1; z = 2')", (0, 26), None),
+        ("async def f():\n    async for await x in y:\n        pass", "'async for' already awaits each item, so leave off the 'await' (as in 'async for x in xs')", (1, 14), ("async for await", "async for")),
+        ("if x: pass\nelse pass", "expected ':' after 'else'", (1, 5), ("else pass", "else: pass")),
+        # (string prefixes)
+        ("x = tf'{y}'", "a string can't be both an f-string and a t-string, so it can't have the prefix 'tf'", (0, 4), None),
+        ("x = bf'{y}'", "a string can't be both an f-string and bytes, so it can't have the prefix 'bf'", (0, 4), None),
+        ("x = ff'{y}'", "'ff' can't be a string prefix, since it has the same letter twice", (0, 4), None),
         ("x = str await f(5)", "an 'await' that's an argument has to be in parentheses (as in 'str(await f(5))')", (0, 8), None),
         ("x = xs |> map await f", "an 'await' that's an argument has to be in parentheses (as in 'map$(await f)')", (0, 14), None),
         ("x = f(1) await y", "expected an operator before 'await'", (0, 9), None),
@@ -3393,6 +3432,215 @@ def test_mistake_errors() -> bool:
         setup(line_numbers=False, target=target)
         x = "a"
         assert eval(parse_with_state('f"{x!s }{x!s :>2}"', "eval"), {"x": x}) == "a a"
+    setup(line_numbers=False)
+    return True
+
+
+def test_deferred_mistake_errors() -> bool:
+    """Test the errors for mistakes that aren't what parsing stops at, and that those for mistakes don't affect valid code or
+    hide or add other errors."""
+    # a repeated keyword argument, which has to be found wherever the compiled call could hide it
+    for target in ("universal", "2.7", "3.3", "3.5", "3.13", "sys"):
+        setup(line_numbers=False, target=target)
+        for repeated_code, expected in (
+            ("f(x=1, x=2)", "\n  f(x=1, x=2)\n         ^~"),
+            ("f(x=1, **y, x=2)", "\n  f(x=1, **y, x=2)\n              ^~"),
+            ("g(f(x=1, z=2), x=1, **y, x=2)", "\n  g(f(x=1, z=2), x=1, **y, x=2)\n                           ^~"),
+            ("f$(x=1, **y, x=2)", "\n  f$(x=1, **y, x=2)\n               ^~"),
+            ("a.b(x=, **y, x=2)", "\n  a.b(x=, **y, x=2)\n               ^~"),
+        ):
+            assert_raises(=> parse(repeated_code, "lenient"), CoconutSyntaxError, err_has=["keyword argument repeated: x (line 1)", expected])
+        for not_repeated_code in ("f(x=1, **y, z=2)", "f(g(x=1), x=2)", "f(x, x=x)", "f(x=1, **g(x=2))"):
+            assert parse(not_repeated_code, "lenient"), not_repeated_code
+    setup(line_numbers=False, target="sys")
+    # an operator at the end of an f-string's expression
+    for f_str_code, expected in (
+        ('f"{x +}"', "x + (expected an expression after '+')"),
+        ('f"{x |}"', "x | (expected an expression after '|')"),
+        ('f"{x and}"', "x and (expected an expression after 'and')"),
+    ):
+        assert_raises(=> parse(f_str_code, "lenient"), CoconutSyntaxError, err_has="parsing failed for format string expression: " + expected)
+    # the return type of a 'case def'
+    assert_raises(
+        => parse("case def f -> int:\n    case(1) = 2\n    case(_) = 3"),
+        CoconutSyntaxError,
+        err_has=["a 'case def' can't have a return type annotation after its name (put it in a 'type(...) -> <type>' line at the start of its block)", "\n  case def f -> int:\n             ^"],
+    )
+    # what a mistake in one line shouldn't be blamed on in others
+    for later_code, expected in (
+        ("match def f(a, *, b) = 1 +", "expected an expression after '+'"),
+        ("case def f:\n    case(x, *, y) = 1 +", "expected an expression after '+'"),
+        ("match a or in b in y: 1 +", "expected an expression after '+'"),
+        ("if x: y = z where: z = 1 +", "expected an expression after '+'"),
+        ("x = 1 where: y = 1, 2; z = 3 +", "expected an expression after '+'"),
+        ("z = [1, *, 2]", "an operator function needs its own parentheses ('(*)')"),
+        ("for item, rest: pass", ""),
+    ):
+        assert_raises(=> parse(later_code, "lenient"), CoconutParseError, err_has=expected)
+    # a section next to another pipe or operator, or in its own parentheses
+    for good_code in ("f(a |> .)", "g = (a |> .)", "f((a |> .), 1)", "f((a ..> .), (b <| .))", "x = await_ where: await_ = 1", "f(x matches (int() or str()), 1)"):
+        assert parse(good_code, "lenient"), good_code
+    # an imported name in the pattern of a matches test, which nothing after it can see
+    setup(line_numbers=False, strict=True, target="sys")
+    for shadowing_code in ("from q import y\nif 1 matches [y]: pass\nprint(y)", "if 1 matches [len]: pass"):
+        assert_raises(=> parse(shadowing_code), CoconutStyleError, err_has="start with '_'")
+    #  (which other names in the pattern aren't)
+    assert parse("from q import y\nif input() matches (y -> 1): pass")
+    assert parse("if 1 matches (int() and _ `isinstance` (int, float)): pass")
+    assert_raises(=> parse("from q import y\nif 1 matches ((y => y + 1) -> 1): pass"), CoconutStyleError, err_has="assignment shadows imported 'y'")
+    assert_raises(=> parse("from q import y\nmatch [y] in 1: pass"), CoconutStyleError, err_has="assignment shadows imported 'y'")
+    setup(line_numbers=False)
+    return True
+
+
+def test_data_pattern_fields() -> bool:
+    """Test the warnings for data patterns with more patterns than their data type has fields, or a name that isn't a field."""
+    setup(line_numbers=False, strict=True, target="sys")
+    for bad_code, expected in (
+        ("data Atom(value)\nmatch Atom(1, 2) in input(): pass", ["data pattern 'Atom(...)' never matches, since it has 2 positional patterns, but 'Atom' only has 1 field ('value')", "(line 2)", "\n        ^~~~~~~~~~/"]),
+        ("data Pair(a, b)\nmatch input():\n    case Pair(1, 2): pass\n    case Pair(1, 2, _): pass", ["since it has 3 positional patterns, but 'Pair' only has 2 fields ('a', 'b')", "(line 4)"]),
+        ("data Atom(value=1)\nmatch Atom(valeu=1) in input(): pass", "data pattern 'Atom(...)' never matches, since 'Atom' doesn't have a field 'valeu', only 'value'"),
+        ("data Atom(value=1)\nmatch Atom(valeu=1, **_) in input(): pass", "since 'Atom' doesn't have a field 'valeu'"),
+        ("data Atom(value)\nmatch Atom(valeu=1) in input(): pass", "leaves out the required field 'value' of 'Atom', which doesn't have a field 'valeu'"),
+        # (including one that comes before its data type, or that's in something else)
+        ("def f(x) = x matches Atom(1, 2)\ndata Atom(value)", "never matches"),
+        ("data Atom(value)\ncase def f:\n    case([Atom(a, b), *_]) = 1", "never matches"),
+        ("union Tree:\n    data Leaf(n)\n    data Node(l, r)\nmatch Leaf(_, _) in input(): pass", "never matches"),
+    ):
+        assert_raises(=> parse(bad_code), CoconutStyleError, err_has=expected)
+        noqa_code = "\n".join(line + "  # NOQA" for line in bad_code.split("\n"))
+        assert parse(noqa_code), noqa_code
+    for good_code in (
+        "data Atom(value)\nmatch Atom(1) in input(): pass",
+        "data Atom(value)\nmatch class Atom(value=1) in input(): pass",
+        "data Atom(*values)\nmatch Atom(1, 2) in input(): pass",
+        "data Atom(a, *values)\nmatch Atom(1, 2, 3) in input(): pass",
+        "data Atom(value)\nmatch Atom(1, *_) in input(): pass",
+        "data Atom(value)\nmatch Atom(1, .other=_) in input(): pass",
+        # (attributes that aren't fields)
+        "data Atom(value):\n    other = 1\nmatch Atom(1, other=1) in input(): pass",
+        "data Atom(value):\n    @property\n    def other(self) = 1\nmatch Atom(1, other=1) in input(): pass",
+        "data Atom(value)\nAtom.other = 1\nmatch Atom(1, other=1) in input(): pass",
+        "data Atom(value)\ndef f(a):\n    a.other = 1\nmatch Atom(1, other=1) in input(): pass",
+        "data Atom(value)\nmatch Atom(1, count=f) in input(): pass",
+        # (what could have instances with other fields)
+        "data Atom(value)\nclass Sub(Atom):\n    other = 1\nmatch Atom(1, other=1) in input(): pass",
+        "data Atom(value)\ndata Sub(a, b) from Atom\nmatch Atom(1, 2) in input(): pass",
+        "data Atom(value)\ndef f(base):\n    class Sub(base):\n        pass\nmatch Atom(1, 2) in input(): pass",
+        "data Atom(value):\n    def __new__(cls, *args) = makedata(cls, *args)\nmatch Atom(1, 2) in input(): pass",
+        "data Atom(value)\nsetattr(Atom, 'other', 1)\nmatch Atom(1, other=1) in input(): pass",
+        # (what might not be the data type)
+        "data Atom(value)\ndef f(x, Atom) = x matches Atom(1, 2)",
+        "data Atom(value)\nf = Atom => (x => x matches Atom(1, 2))",
+        "@ident\ndata Atom(value)\nmatch Atom(1, 2) in input(): pass",
+        "if input():\n    data Atom(value)\nelse:\n    data Atom(a, b)\nmatch Atom(1, 2) in input(): pass",
+        "from q import Atom\nmatch Atom(1, 2) in input(): pass",
+    ):
+        assert parse(good_code), good_code
+    setup(line_numbers=False)
+    return True
+
+
+def test_same_named_data_types() -> bool:
+    """Test that patterns go by the data type that its name means in their scope when others have the same name."""
+    setup(line_numbers=False, strict=True, target="sys")
+    leaves_out = "never matches, since it leaves out the required field"
+    for good_code in (
+        "data Atom(value)\nclass Foo:\n    data Atom(x, y)\n    def f(self, a) = a matches Atom(1)\nmatch Atom(_) in input(): pass",
+        "data Atom(value)\ndef f(a):\n    data Atom(x, y, z)\n    return a\nmatch Atom(_) in input(): pass",
+        "data Atom(x, y)\ndef f(a):\n    data Atom(value)\n    return a matches Atom(1)\nmatch Atom(_, _) in input(): pass",
+        "class Foo:\n    data Atom(x, y)\n    def f(self, a) = a matches Atom(1)\ndata Atom(value)",
+        "data State(a=1)\ndef f(a):\n    data State()\n    return a matches State()",
+        "data State()\ndef f(a):\n    data State(a, b=1)\n    return a matches State(1)\nmatch State() in input(): pass",
+        "union Shape:\n    data Atom(value)\n    data Pair(a, b)\ndef f(a):\n    data Pair(value)\n    return a matches Pair(1)",
+        # (what isn't certain)
+        "if input():\n    data Atom(value)\nelse:\n    data Atom(a, b)\nmatch Atom(1) in input(): pass",
+        "data Atom(a, b)\ndef f(x, Atom) = x matches Atom(1)",
+        "data Atom(a, b)\nf = Atom => (x => x matches Atom())",
+        "data Atom(a, b)\nxs = [1 for Atom in (int, str) if input() matches Atom()]",
+        "data Atom(a, b)\ndef f(x):\n    def g() = x matches Atom(1)\n    data Atom(value)\n    return g()",
+        "data Atom(a, b)\ndef f(x):\n    from q import Atom\n    return x matches Atom(1)",
+    ):
+        assert parse(good_code), good_code
+    for bad_code, expected in (
+        ("data Atom(x, y)\nmatch Atom(1) in input(): pass", leaves_out),
+        ("data Atom(x, y)\nmatch data Atom(1) in input(): pass", leaves_out),
+        ("data Atom(x, y)\ndef is_atom(x: Atom) = isinstance(x, Atom)\ndef f(x) = x matches Atom(1)\ng = def (x: Atom) => x", leaves_out),
+        ("data Atom(x, y)\nmatch Atom() in input(): pass", "always have fields"),
+        ("data State(a=1)\nmatch State() in input(): pass", "only matches if all of the fields"),
+        ("def f(a):\n    data Atom(x, y)\n    def g() = a matches Atom(1)\n    return g", leaves_out),
+        ("class Foo:\n    data Atom(x, y)\n    is_atom = input() matches Atom(1)", leaves_out),
+        ("union Shape:\n    data Atom(value)\n    data Pair(a, b)\nmatch Pair(1) in input(): pass", leaves_out),
+        ("class Foo:\n    data Atom(value)\ndata Pair(a, b)\nmatch Pair(1) in input(): pass", leaves_out),
+        # (where the pattern makes the name something else)
+        ("data Atom(value)\ndef f(x):\n    match x:\n        case Atom: return 1", "to match an instance of 'Atom', use 'Atom(value)'"),
+    ):
+        assert_raises(=> parse(bad_code), CoconutStyleError, err_has=expected)
+
+    # what type checkers see is the same as if all of the names were different
+    code_template = """
+data Atom(value: int)
+union Shape:
+    data Circle(r: int)
+    data Square(s: int, name: str)
+def in_func(shape: Shape) -> None:
+    data {Pair}(x: int, y: str, *rest: int)
+    def f(v: {Pair} | Atom):
+        match v:
+            case {Pair}(x, y, *_): print(x, y)
+            case Atom(value): print(value)
+class InClass:
+    data {Atom}(x: int, y: str)
+    data {Circle}(d: float, *rest: int)
+    data {Pair}(a: str)
+    def f(self, v: Atom):
+        match Atom(value) in v:
+            print(value)
+    case def g:
+        type(self, shape: Shape) -> object
+        case(self, Circle(r)) = r
+        case(self, Square(s=side, name=_)) = side
+def after(v: Atom | Shape):
+    match v:
+        case Atom(value): print(value)
+        case Circle(r): print(r)
+        case Square(s, name): print(s, name)
+    if v matches Atom(_) or v matches (Square(_, name=_)): print(v)
+    data {Atom}()
+    print({Atom}())
+"""
+    names = ["Atom", "Pair", "Circle"]
+    same_code = code_template.format(**{name: name for name in names})
+    # (which are the same length, for the same line breaks)
+    other_code = code_template.format(**{name: "Q" + name[1:] for name in names})
+    for use_mypy_types, target in ((False, "sys"), (True, "sys"), (True, "3")):
+        setup(line_numbers=False, target=target, use_mypy_types=use_mypy_types)
+        other_out = parse(other_code, "block")
+        for name in names:
+            other_out = other_out.replace("Q" + name[1:], name)
+        def without_direct_reads(code):
+            """Leave out the code that's only for names that nothing else has, which doesn't change what the code does."""
+            return re.sub(r"\w+ if _coconut_type\(\w+\) is \w+ and _coconut\.len\(\w+\) == \d+ else ", "", code)
+        assert without_direct_reads(parse(same_code, "block")) == without_direct_reads(other_out), (use_mypy_types, target)
+
+    # redefining a union
+    setup(line_numbers=False, target="sys")
+    out: dict = {}
+    exec(parse("""
+def f():
+    union Shape:
+        data Dot(x)
+    return Dot
+union Shape:
+    data Pair(a, b)
+    with:
+        def __getitem__(self, i) = "item"  # NOQA
+def fields(x):
+    match Pair(a, b) in x:
+        return a, b
+result = fields(Pair(1, 2))
+"""), out)
+    assert out["result"] == (1, 2)
     setup(line_numbers=False)
     return True
 
@@ -12028,6 +12276,7 @@ def test_interpreter_warnings() -> bool:
         (["def fact(0) = 1", "def f():\n    fact(n) = 1"], "'fact' is a function (to add a pattern to it, use 'addpattern def fact(...) = ...'"),
         (["data Pair(a, b)", "f = x => x matches Pair(1)"], "leaves out the required field 'b' of 'Pair'"),
         (["data Pair(a, b)", "f = x => x matches Pair()"], "'Pair' data types always have fields"),
+        (["data Pair(a)", "data Pair(a, b)", "f = x => x matches Pair(1)"], "leaves out the required field 'b' of 'Pair'"),
         (["data Item(x)", "Items = Item[]"], "use a type expression, 'type Item[]'"),
         (["f = => list[]"], "use a type expression, 'type list[]'"),
         (["[1] matches [_x]", "f = => _x"], "a 'matches' pattern only tests a value"),
@@ -12060,6 +12309,8 @@ def test_interpreter_warnings() -> bool:
         ["def fact(0) = 1", "fact(0)", "def fact(n) = n * fact(n - 1)"],
         ["def same(f) = f", "@same\ndef f(0) = 1", "def f(1) = 1"],
         ["data Pair(a, b=2, *c)", "Pair(1) matches Pair(1)", "data Pair(a)", "Pair(1) matches Pair(1)", "Pair = [1]", "Pair[]"],
+        ["data Pair(a)", "class Pairs:\n    data Pair(a, b)", "Pair(1) matches Pair(1)"],
+        ["data Pair(a, b)", "def f(x):\n    data Pair(a)\n    return x matches Pair(1)", "f(1)"],
         ["import collections", "Counter = collections.Counter", "Counter(a=1) matches Counter()"],
         ["data Item(x)", "Item = [1]", "item = Item[]"],
         ["def IO(f) = f()", "[IO(=> x) for x in range(3)]"],
@@ -15834,6 +16085,9 @@ def test_extras() -> bool:
         assert test_all_syntax_errors() is True
         assert test_other_language_errors() is True
         assert test_mistake_errors() is True
+        assert test_deferred_mistake_errors() is True
+        assert test_data_pattern_fields() is True
+        assert test_same_named_data_types() is True
         assert test_newer_syntax_targets() is True
         assert test_same_on_every_target() is True
         assert test_except_star() is True
