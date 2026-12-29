@@ -18125,6 +18125,15 @@ def {builder_name}({params}):
         elif span not in self.explained_mistakes:
             self.strict_err_or_warn(msg, *args, **kwargs)
 
+    def warn_shadowing_outside_inner_pattern(self, name, msg, original, loc, raise_err_func=None, **kwargs):
+        """Once everything has been parsed, give the given warning about binding name at loc shadowing something else, unless it's the
+        pattern of a matches test or a not pattern that binds it, which check_inner_pattern_names has a better one for."""
+        def warn(outer_ln=self.outer_ln):
+            """Give the warning if it's needed."""
+            if not self.is_bound_by_matches_pattern_around(original, loc, name):
+                self.strict_err_or_warn(msg, original, loc, ln=outer_ln, **kwargs)
+        self.root_scope(self.current_parsing_context("scope"))["callbacks"].append(warn)
+
     # what comes before a value that a pattern checks for
     checked_value_regex = lazy_compile_regex(r"(?:==|(?<![\w.])(?:is|in)\b)[\s(\[]*\Z")
 
@@ -23128,6 +23137,10 @@ else:
             # (importing TYPE_CHECKING from typing, or setting it to False, as is usual in Python, is fine)
             misread_type = misread_type_message(original, loc, name, self.data_type_fields)
             shadows_builtin = False
+            # (in a matches or not pattern, check_inner_pattern_names already says to call it something else, other than for the names
+            #  bound by expressions in it, which are handled greedily, so parses that don't get used mustn't add a callback)
+            in_inner_pattern = not expr_setname and self.current_parsing_context("scope").get("inner_pattern") in ("matches", "not") and not name.startswith("_")
+            warn_shadowing = partial(self.warn_shadowing_outside_inner_pattern, name) if in_inner_pattern else self.strict_err_or_warn
             if misread_type is not None and misread_type[2] in self.explained_mistakes:
                 pass
             elif misread_type is not None:
@@ -23145,7 +23158,7 @@ else:
             elif name in all_builtins and name not in unshadow_checked_builtins and not keeps_type_checking_false:
                 shadows_builtin = True
                 python_module = self.module_with_builtin(original, loc)
-                err = self.strict_err_or_warn(
+                err = warn_shadowing(
                     "assignment shadows builtin '{name}' (use explicit '\\{name}' syntax when purposefully assigning to builtin names)".format(name=name)
                     if python_module is None else
                     # (as is usual in Python, where these aren't builtins)
@@ -23176,7 +23189,7 @@ else:
                 for imp_loc in name_info["imported_not_as_module" if is_module else "imported"]
             ):
                 # (one warning is enough for a name that's both, as after 'from itertools import count')
-                err = None if shadows_builtin else self.strict_err_or_warn(
+                err = None if shadows_builtin else warn_shadowing(
                     "assignment shadows imported custom operator '{op}' (to redefine it instead, remove the import and declare it with 'operator {op}')".format(op=self.unmangle_custom_ops(name))
                     if name in self.operators else
                     # (an 'addpattern def' of an imported function doesn't add patterns to it, but defines a new function
