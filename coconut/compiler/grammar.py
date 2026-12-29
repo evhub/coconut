@@ -1239,6 +1239,11 @@ def make_with_item_list(with_item, lparen, comma, rparen, colon):
     )
 
 
+def make_not_pattern(not_kwd, pattern):
+    """Make the grammar for a not pattern of the given pattern (which can be another one), with where that starts and ends."""
+    return not_kwd.suppress() + stores_loc_item + pattern + stores_loc_item
+
+
 def make_matches_pattern(base_match_no_view, view_pattern, isinstance_item, bar):
     """Make the grammar for the pattern of a matches test, other than any infix checks after it."""
     base_match = Group(view_pattern("view") | base_match_no_view)
@@ -1868,7 +1873,7 @@ class Grammar(object):
         # what starts an operator section for matches (since matches can also be a name, the space after the '.' is what makes
         #  it different from .matches, and there has to be something after it that a pattern can start with)
         matches_section_start = FollowedBy(regex_item(
-            r"\.(?:\s*:?\s*not\s+|\s+|(?=\s*:)):?\s*matches(?:\s+(?!(?:and|or|not|if|else|for)\b)[\w\\.\-+" + strwrapper + r"]|\s*(?:[(\[{`]|==))"
+            r"\.(?:\s*:?\s*not\s+|\s+|(?=\s*:)):?\s*matches(?:\s+(?!(?:and|or|not\s+in|if|else|for)\b)[\w\\.\-+" + strwrapper + r"]|\s*(?:[(\[{`]|==))"
         ))
         partial_op_item_in_backticks = Forward()
         partial_op_item_in_backticks_ref = (
@@ -1941,6 +1946,9 @@ class Grammar(object):
         many_match_before_in = Forward()
         matches_pattern = Forward()
         matches_pattern_in_backticks = Forward()
+        not_match = Forward()
+        not_matches_pattern = Forward()
+        not_matches_pattern_in_backticks = Forward()
 
         args_list = (
             ~just_op
@@ -3297,19 +3305,29 @@ class Grammar(object):
         matches_pattern <<= (
             labeled_group(matches_bar_or_match + OneOrMore(infix_check), "infix")
             | matches_bar_or_match
+            | labeled_group(not_matches_pattern, "not")
         )
+        not_matches_pattern_ref = make_not_pattern(keyword("not"), matches_pattern)
         # (directly in backticks, the next backtick is always the one that closes them)
-        matches_pattern_in_backticks <<= ~unsafe_backtick + make_matches_pattern(
-            base_match_no_view,
-            negable_atom_item + arrow.suppress() + matches_pattern_in_backticks,
-            matches_isinstance_item,
-            bar,
+        matches_pattern_in_backticks <<= ~unsafe_backtick + (
+            make_matches_pattern(
+                base_match_no_view,
+                negable_atom_item + arrow.suppress() + matches_pattern_in_backticks,
+                matches_isinstance_item,
+                bar,
+            )
+            | labeled_group(not_matches_pattern_in_backticks, "not")
         )
+        not_matches_pattern_in_backticks_ref = make_not_pattern(keyword("not"), matches_pattern_in_backticks)
 
-        matchlist_as = infix_match + OneOrMore(keyword("as").suppress() + setname)
+        # (as in an expression, 'not A | B' is 'not (A | B)', and 'not A and B' is '(not A) and B')
+        infix_or_not_match = infix_match | labeled_group(not_match, "not")
+        not_match_ref = make_not_pattern(keyword("not"), infix_or_not_match)
+
+        matchlist_as = infix_or_not_match + OneOrMore(keyword("as").suppress() + setname)
         as_match = (
             labeled_group(matchlist_as, "as")
-            | infix_match
+            | infix_or_not_match
         )
 
         matchlist_and = as_match + OneOrMore(keyword("and").suppress() + as_match)

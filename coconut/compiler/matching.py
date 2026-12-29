@@ -61,9 +61,16 @@ from coconut.util import (
     lazy_regex,
 )
 from coconut.compiler.grammar import split_args_list
-from coconut.compiler.scoping import Renamer
+from coconut.compiler.scoping import (
+    Renamer,
+    rename_in_expr,
+)
 from coconut.compiler.exhaustiveness import (
     Unanalyzable,
+    always_matches,
+    excluded_checks,
+    excluded_cond,
+    used_name_regex,
     fields_tuple_func,
     is_any,
     pattern_coverage,
@@ -110,6 +117,17 @@ assigned_name_regex = lazy_compile_regex(r"[ \t" + openindent + closeindent + r"
 mapping_rest_regex = lazy_compile_regex(r"\*\*([^\W\d]\w*)")
 # (whether a Python pattern's sequence patterns have a *name in them, other than *_)
 starred_name_regex = lazy_compile_regex(r"(?<!\*)\*(?!_\b)[^\W\d]")
+
+
+# (for negated_check: a check of just whether a name, or an item of one, is something, and one that's just of the opposite of a call or
+#  comparison, and one that's just a call or a comparison)
+_item_regex_str = r"[^\W\d]\w*(?:\[-?\d+\])?"
+_simple_check_regex_str = (
+    r"(?:_coconut\.isinstance\([\w.\[\]-]+, [\w.]+\)|" + _item_regex_str + r" (?:==|in) (?:[\w.]+|-?[\d.]+|" + strwrapper + r"\d+" + unwrapper + r"))"
+)
+is_check_regex = lazy_compile_regex(r"(" + _item_regex_str + r") is (not )?([\w.]+)\Z", re.U)
+not_check_regex = lazy_compile_regex(r"not (" + _simple_check_regex_str + r")\Z", re.U)
+simple_check_regex = lazy_compile_regex(_simple_check_regex_str + r"\Z", re.U)
 
 
 def type_checkers_always_pass(check):
@@ -246,11 +264,55 @@ def get_all_match_names(match):
         names.extend(match[1:])
     elif "dict" in match:
         names.extend(match[1:])
-    for toks in match:
+    # (what's inside of a not pattern can't bind anything outside of it)
+    for toks in match if "not" not in match else ():
         if not isinstance(toks, str):
             names.extend(get_all_match_names(toks))
     # (a dictionary pattern's rest is "{}" for **{}, which doesn't bind anything)
     return [name for name in names if name not in (wildcard, "{}")]
+
+
+def find_not_patterns(match, bound_names, not_patterns):
+    """Add (the tokens of the not pattern, the set of names that what comes before it in the whole pattern binds) to not_patterns for each
+    not pattern in the given match, where bound_names is a list of the names that what comes before the match binds, to which this adds
+    those that it binds."""
+    if isinstance(match, str) or match is None:
+        return
+    if isinstance(match, tuple):
+        match, _ = match
+    if "not" in match:
+        not_patterns.append((match, set(bound_names)))
+        # (nor can what's in a not pattern inside of another one)
+        bound_names = bound_names[:]
+    elif "var" in match:
+        bound_names.append(match[0])
+    elif "as" in match:
+        bound_names.extend(match[1:])
+    if "or" in match:
+        all_names = []
+        for alternative in match:
+            alt_names = bound_names[:]
+            find_not_patterns(alternative, alt_names, not_patterns)
+            all_names += alt_names[len(bound_names):]
+        bound_names += all_names
+    else:
+        for toks in match:
+            find_not_patterns(toks, bound_names, not_patterns)
+    if "dict" in match:
+        bound_names.extend(match[1:])
+
+
+def negated_check(check):
+    """Get the opposite of the given check (which isn't what != gives if what's compared defines that some other way)."""
+    is_check = is_check_regex.match(check)
+    if is_check:
+        return is_check.group(1) + (" is " if is_check.group(2) else " is not ") + is_check.group(3)
+    not_check = not_check_regex.match(check)
+    if not_check:
+        return not_check.group(1)
+    if simple_check_regex.match(check):
+        return "not " + check
+    return "not (" + check + ")"
 
 
 def consts_in(item):
@@ -465,6 +527,8 @@ def get_group_children(child_group):
 
 def group_definite_names(child_group):
     """Get the names that a child group of a matcher always binds when it succeeds (those that all of its children bind)."""
+    if get_group_children(child_group)[0].negated_match is not None:
+        return set()
     child_names = [child.definite_names() for child in get_group_children(child_group) if not child.never_succeeds]
     if not child_names:
         return set()
@@ -472,6 +536,12 @@ def group_definite_names(child_group):
 
 
 dotted_name_regex = lazy_regex(r"[^\W\d]\w*(\.[^\W\d]\w*)*\Z", re.U)
+
+# just a name, or an attribute of one, in any parentheses
+parens_name_regex = lazy_regex(r"\(*([^\W\d]\w*)((?:\.[^\W\d]\w*)*)\)*\Z", re.U)
+
+# just a name, or an item of one
+item_regex = lazy_regex(_item_regex_str + r"\Z", re.U)
 
 # how many blocks deep a matcher can get before what has to come after everything before it goes in a child group instead
 #  (Python only allows 100)
@@ -791,6 +861,8 @@ class Matcher(object):
         "mypy_hidden_names",
         "names_being_hidden",
         "names_hidden",
+        "name_checks",
+        "case_name_checks",
         "nested_items",
         "root_sequences",
         "type_checking_shadow_info",
@@ -825,6 +897,11 @@ class Matcher(object):
         "outer_params",
         "outer_vars",
         "can_be_retried",
+        "negated_match",
+        "not_names",
+        "not_outer_names",
+        "substituted_names",
+        "runs_user_code",
         "subject_check",
         "hides_guards",
         "param",
@@ -867,6 +944,7 @@ class Matcher(object):
         "view": lambda self: self.match_view,
         "infix": lambda self: self.match_infix,
         "isinstance_is": lambda self: self.match_isinstance_is,
+        "not": lambda self: self.match_not,
     }
     valid_styles = (
         "coconut",
@@ -950,6 +1028,10 @@ class Matcher(object):
         self.mypy_hidden_names = None
         self.names_being_hidden = ()
         self.names_hidden = set()
+        # (for python_cases: [(a name, a condition that what it's bound to passes, since it's bound to what a not pattern matches), ...],
+        #  and, for each of the cases that it gives, the ones for the names that that binds)
+        self.name_checks = []
+        self.case_name_checks = []
         # (for nested_text_checks: what the pattern that python_pattern is making for it binds what gets matched against the sequence
         #  patterns in it to, if it's making one, and the ones that aren't inside of anything, which that doesn't do that for)
         self.nested_items = None
@@ -998,6 +1080,16 @@ class Matcher(object):
         # (whether something else gets tried if this matcher fails, which is for one of the alternatives of an or pattern or for
         #  one of the places that a search tries, so that it has to restore the names that it assigned itself)
         self.can_be_retried = False
+        # (for a child matcher that has to not match for its parent to, the pattern that it matches; for any matcher in one, {each name that
+        #  not pattern binds: the variable to use for it instead, since it can't be bound outside of that}, or None; for the top-level
+        #  matcher, {where each not pattern starts: the names that are bound by what comes before it in the pattern}; {each name that
+        #  the code of this matcher uses a variable in place of: (that variable, the position it can be used from)}; and whether this
+        #  matcher runs any code that could raise an error for something that the patterns before it don't match)
+        self.negated_match = None
+        self.not_names = None
+        self.not_outer_names = {}
+        self.substituted_names = {}
+        self.runs_user_code = False
         # (for assign_names_used_by: the matcher that this is a child of, the code that this matcher and its children use to
         #  check what's being matched, each with the position it's used at (or None if it's used by a child), the names that
         #  code uses that get assigned before it's run, each with the position that code can use it from, and the names that
@@ -1095,6 +1187,7 @@ class Matcher(object):
         child.parent = self
         child.names_being_bound = self.names_being_bound
         child.names_are_new = self.names_are_new
+        child.not_names = self.not_names
         child.search_depth = self.search_depth
         child.in_starred_search = self.in_starred_search
         # (python_cases, which only the top-level matcher uses, needs any or pattern that gets matched by a child)
@@ -1104,12 +1197,12 @@ class Matcher(object):
         return child
 
     def all_names(self):
-        """Get the names that this matcher or any of its children might bind."""
+        """Get the names that this matcher or any of its children might bind (other than inside of a not pattern in it)."""
         names = list(self.names)
         for children in self.child_groups:
             if isinstance(children[0], str):
                 children = children[1:]
-            for child in children:
+            for child in children if children[0].negated_match is None else ():
                 for name in child.all_names():
                     if name not in names:
                         names.append(name)
@@ -1130,9 +1223,10 @@ class Matcher(object):
         """Get the names that have to be restored if what this matcher is part of fails, which are those that it or any of its
         children might assign before then. last is whether this matcher is the last thing in it that has to match."""
         # (a matcher assigns its names once it matches)
-        names = list(self.assigned_names) + ([] if last else list(self.names))
+        names = list(self.assigned_names) + ([] if last else [name for name in self.names if not name.startswith(reserved_prefix)])
         for i, children in enumerate(self.child_groups):
-            last_group = last and i == len(self.child_groups) - 1
+            # (this fails when what's inside of a not pattern matches)
+            last_group = last and i == len(self.child_groups) - 1 and get_group_children(children)[0].negated_match is None
             for child in children:
                 # (a child that can be retried restores its names itself if it fails)
                 if not isinstance(child, str) and not (last_group and child.can_be_retried):
@@ -1292,7 +1386,10 @@ class Matcher(object):
 
     def uses_old_rules(self):
         """Whether this matcher or any of its children might match using Coconut's old sequence matching rules."""
-        return bool(self.old_rule_conds) or any(child.uses_old_rules() for child in self.iter_children())
+        # (what's inside of a not pattern gives the warning itself when it matches, since that's when the match changes)
+        return bool(self.old_rule_conds) or any(
+            child.uses_old_rules() for child in self.iter_children() if child.negated_match is None
+        )
 
     def old_rules_warning(self):
         """Get code to issue a deprecation warning for a match that only succeeded due to Coconut's old sequence matching rules."""
@@ -1358,7 +1455,12 @@ class Matcher(object):
 
     def get_set_name_var(self, name):
         """Gets the var that stores what a name matched until everything has matched."""
-        return match_set_name_var + "_" + name
+        # (which the names in a not pattern are already replaced by)
+        return name if name.startswith(reserved_prefix) else match_set_name_var + "_" + name
+
+    def get_bound_name(self, name):
+        """Get what the given name in the pattern is in names, which is different for a name that's only bound inside of a not pattern."""
+        return name if self.not_names is None else self.not_names.get(name, name)
 
     def add_default_expr(self, assign_to, default):
         """Add code that evaluates expr in the context of any names that have been matched so far
@@ -1424,14 +1526,23 @@ if not TYPE_CHECKING and {assign_to} is _coconut_sentinel:
         """Register a new name at the current position."""
         internal_assert(lambda: name not in self.parent_names and name not in self.names, "attempt to register duplicate name", name)
         self.names[name] = self.position
-        if self.name_list is not None and name not in self.name_list:
+        if self.name_list is not None and name not in self.name_list and not name.startswith(reserved_prefix):
             self.name_list.append(name)
 
     def make_child_match(self, do_match):
         """Get what match_in_children needs to match something again: (do_match, all the names that are bound so far,
         names_being_bound, the parameter that it's for)."""
-        top_matcher = self.get_top_matcher()
-        return do_match, top_matcher.all_names(), self.names_being_bound, top_matcher.param
+        return do_match, self.names_bound_so_far(), self.names_being_bound, self.get_top_matcher().param
+
+    def names_bound_so_far(self):
+        """Get the names that are bound by everything that has been matched so far, including in any not patterns that this is in."""
+        names = []
+        matcher = self
+        while matcher is not None:
+            if matcher.parent is None or matcher.negated_match is not None:
+                names += matcher.all_names()
+            matcher = matcher.parent
+        return names
 
     def match_in_children(self, names, matches, do_match):
         """If any of the given names, which have to be the ones that something in the given matches or their defaults needs, are
@@ -1452,8 +1563,8 @@ if not TYPE_CHECKING and {assign_to} is _coconut_sentinel:
 
         # figure out which groups to move into the first one
         child_matches = [self.make_child_match(do_match)]
-        moved_names = set(get_all_match_names(matches))
-        moved_names.update(name for name in self.get_top_matcher().all_names() if name in names)
+        moved_names = set(self.get_bound_name(name) for name in get_all_match_names(matches))
+        moved_names.update(name for name in self.names_bound_so_far() if name in names)
         for i in reversed(range(first_ind + 1, len(self.child_groups))):
             group_children = get_group_children(self.child_groups[i])
             group_code_names = self.comp.names_used_by([
@@ -1476,7 +1587,7 @@ if not TYPE_CHECKING and {assign_to} is _coconut_sentinel:
         self.child_group_matches[first_ind][1].extend(child_matches)
 
         # match them in the first one
-        bound_names = self.get_top_matcher().all_names()
+        bound_names = self.names_bound_so_far()
         for child in get_group_children(self.child_groups[first_ind]):
             for do_child_match, names_before, names_being_bound, _ in child_matches:
                 # (code that came before a name still can't use it)
@@ -1490,7 +1601,12 @@ if not TYPE_CHECKING and {assign_to} is _coconut_sentinel:
         """Make a child group match the given matches by calling do_match on its children, since code in them has to come after
         a child group (see assign_names_used_by)."""
         if not self.match_in_children(self.get_name_uses(matches), matches, do_match):
-            if self.child_groups and len(get_group_children(self.child_groups[-1])) == 1 and not isinstance(self.child_groups[-1][0], str):
+            if (
+                self.child_groups
+                and len(get_group_children(self.child_groups[-1])) == 1
+                and not isinstance(self.child_groups[-1][0], str)
+                and self.child_groups[-1][0].negated_match is None
+            ):
                 # (nothing else makes groups of one branch, so it's from the last time that this was called)
                 (only_child,), child_matches = self.child_groups[-1], self.child_group_matches[-1][1]
                 child_matches.append(self.make_child_match(do_match))
@@ -1498,7 +1614,12 @@ if not TYPE_CHECKING and {assign_to} is _coconut_sentinel:
                 only_child, = self.branches(1, do_match)
             do_match(only_child)
 
-    def get_name_uses(self, matches, only_code=False):
+    def get_name_uses(self, matches):
+        """get_pattern_name_uses with each name as what it is in names (see get_bound_name)."""
+        uses = self.get_pattern_name_uses(matches)
+        return uses if not self.not_names else OrderedDict((self.get_bound_name(name), count) for name, count in uses.items())
+
+    def get_pattern_name_uses(self, matches, only_code=False):
         """Get a dict of how many times the given matches (or function arguments) use each name, to bind it (unless only_code)
         or in code that could use what it's bound to. For an or pattern, only the alternative that uses it the most counts."""
         uses = OrderedDict()
@@ -1514,6 +1635,13 @@ if not TYPE_CHECKING and {assign_to} is _coconut_sentinel:
                 match, default = match
             if match is None or isinstance(match, (str, int)):
                 continue
+            if "not" in match:
+                # (the names that what comes before it binds are only checked in it, just as any code that uses them does)
+                own_names = self.get_own_not_names(match)
+                for name, count in self.get_pattern_name_uses([match[1]]).items():
+                    if name not in own_names:
+                        add_uses([name], count)
+                continue
             for flag in self.matchers:
                 if flag in match:
                     code, _ = self.get_used_code(flag, match)
@@ -1521,7 +1649,7 @@ if not TYPE_CHECKING and {assign_to} is _coconut_sentinel:
                         add_uses(self.comp.names_used_by([code_piece]))
                     break
             if "or" in match:
-                alt_uses = [self.get_name_uses([alt_match], only_code) for alt_match in match]
+                alt_uses = [self.get_pattern_name_uses([alt_match], only_code) for alt_match in match]
                 for name in OrderedDict.fromkeys(name for alt in alt_uses for name in alt):
                     add_uses([name], max(alt.get(name, 0) for alt in alt_uses))
             else:
@@ -1531,7 +1659,7 @@ if not TYPE_CHECKING and {assign_to} is _coconut_sentinel:
                     add_uses(match)
                 elif "as" in match or "dict" in match:
                     add_uses(match[1:])
-                for name, count in self.get_name_uses(match, only_code).items():
+                for name, count in self.get_pattern_name_uses(match, only_code).items():
                     add_uses([name], count)
             # (a default can only keep a function from matching if it's matched against something other than a new name)
             if default is not None and ("var" not in match or uses.get(match[0], 0) > 1):
@@ -1539,8 +1667,13 @@ if not TYPE_CHECKING and {assign_to} is _coconut_sentinel:
         return uses
 
     def get_whole_name_uses(self):
-        """Get get_name_uses for everything that the top-level matcher matches."""
-        top_matcher = self.get_top_matcher()
+        """Get get_name_uses for everything that the top-level matcher, or the not pattern that this is in, matches."""
+        matcher = self
+        while matcher.parent is not None:
+            if matcher.negated_match is not None:
+                return matcher.get_name_uses([matcher.negated_match])
+            matcher = matcher.parent
+        top_matcher = matcher
         if top_matcher.whole_name_uses is None:
             top_matcher.whole_name_uses = top_matcher.get_name_uses(top_matcher.whole_pattern)
         return top_matcher.whole_name_uses
@@ -1548,6 +1681,14 @@ if not TYPE_CHECKING and {assign_to} is _coconut_sentinel:
     def set_whole_pattern(self, matches):
         """Set everything that this matcher, which has to be the top-level one, matches."""
         self.whole_pattern = matches
+        not_patterns = []
+        bound_names = []
+        for match in matches:
+            find_not_patterns(match, bound_names, not_patterns)
+        for tokens, outer_names in not_patterns:
+            self.not_outer_names[tokens[0]] = outer_names
+        for tokens, _ in not_patterns:
+            self.comp.check_not_pattern(self, self.original, tokens, self.get_own_not_names(tokens))
         if self.comp.strict:
             for token in iter_strings(matches):
                 # (if the pattern binds x, ==x.y might not mean the same thing as x.y; see get_used_code)
@@ -1557,7 +1698,7 @@ if not TYPE_CHECKING and {assign_to} is _coconut_sentinel:
     def get_definite_match_names(self, match, or_matches):
         """Get the names that the given match always binds, adding each or pattern in it with alternatives that don't bind a name
         that others do to the list that or_matches has for that name."""
-        if isinstance(match, str) or match is None:
+        if isinstance(match, str) or match is None or "not" in match:
             return set()
         names = set()
         if "var" in match:
@@ -1618,9 +1759,28 @@ if not TYPE_CHECKING and {assign_to} is _coconut_sentinel:
         """Get what to run for the given piece of code in the pattern, once assign_names_used_by has assigned the names that it
         uses that have already been bound, such that every other name in it (or every name, if is_outer; see get_used_code) is
         what it was before the match."""
+        bound_names = {} if is_outer else self.assigned_names
+        if not is_outer and self.substituted_names:
+            new_names = OrderedDict((name, self.substituted_names[name][0]) for name in self.comp.names_used_by([code]) if name in self.substituted_names)
+            if new_names:
+                name_match = parens_name_regex.match(code)
+                if name_match:
+                    return new_names[name_match.group(1)] + name_match.group(2)
+                if any(True for _ in self.comp.add_code_before_names_in(code)):
+                    # (the code for e.g. a statement lambda goes before whatever statement uses it, so it needs a function to go in)
+                    args = "(" + ", ".join(new_names.values()) + ")"
+                    if self.hides_outer_names():
+                        return self.get_default_func(code, tuple(new_names), in_pattern=True) + args
+                    func_name = self.get_temp_var()
+                    orig_position = self.position
+                    self.set_position(orig_position - 1)
+                    self.add_def("def " + func_name + "(" + ", ".join(new_names) + "):\n" + openindent + "return " + code + closeindent)
+                    self.set_position(orig_position)
+                    return func_name + args
+                code = rename_in_expr(self.comp, code, new_names)
+                bound_names = set(bound_names).union(new_names.values())
         if self.hides_outer_names():
             # (if it uses what any of the names were, a function outside of the one that matches the pattern has to run it)
-            bound_names = {} if is_outer else self.assigned_names
             used_names = self.comp.names_used_by([code])
             outer_names = set(name for name in used_names if name in self.get_whole_pattern_names() and name not in bound_names)
             if outer_names and Renamer(self.comp, outer_names).get_outer_names(piece for piece, _ in self.comp.code_used_by([code])):
@@ -1655,8 +1815,9 @@ if not TYPE_CHECKING and {assign_to} is _coconut_sentinel:
     def match_var(self, tokens, item, bind_wildcard=False):
         """Matches a variable."""
         varname, = tokens
-        if varname == wildcard and not bind_wildcard:
+        if varname == wildcard and (not bind_wildcard or self.not_names is not None):
             return
+        varname = self.get_bound_name(varname)
         # (what's inside of an as pattern can use a name that the as pattern binds if it binds it too)
         self.names_being_bound = tuple(name for name in self.names_being_bound if name != varname)
         set_name_var = self.get_set_name_var(varname)
@@ -1673,7 +1834,8 @@ if not TYPE_CHECKING and {assign_to} is _coconut_sentinel:
         elif self.match_in_children([varname], [tokens], lambda child: child.match_var(tokens, item, bind_wildcard)):
             pass
         else:
-            self.iterator_looks.append(IteratorLook("name", self, self.locate(item), item, name=varname))
+            if not varname.startswith(reserved_prefix):
+                self.iterator_looks.append(IteratorLook("name", self, self.locate(item), item, name=varname))
             set_name_def = set_name_var + " = " + item
             # (an argument of a function, or the arguments after some of them, is just taken out of its arguments)
             if is_simple_name(item) or item.startswith(match_to_args_var + "["):
@@ -1715,7 +1877,9 @@ if not TYPE_CHECKING and {assign_to} is _coconut_sentinel:
         be run by a new child group. The code can also be run again up to last_level levels after that position."""
         position = self.position
         # code that might raise an error for what the patterns before it don't match has to come after everything they check
-        if calls or not all(self.is_literal_const(piece) or dotted_name_regex.match(piece) for piece in code):
+        only_names = not calls and all(self.is_literal_const(piece) or dotted_name_regex.match(piece) for piece in code)
+        if not only_names:
+            self.runs_user_code = True
             if self.child_groups or len(self.checkdefs) > max_match_levels:
                 return None
             position = max(position, len(self.checkdefs) - 1)
@@ -1724,7 +1888,16 @@ if not TYPE_CHECKING and {assign_to} is _coconut_sentinel:
 
         assign_at = {}
         for name in used_names:
-            if name in self.names or name in self.parent_names:
+            var = self.get_bound_name(name)
+            if var != name or self.not_names is not None and only_names and (name in self.names or name in self.parent_names):
+                # (a name that's only bound inside of a not pattern never gets assigned, nor does it have to be to just compare to a name)
+                if var in self.names_being_bound:
+                    pass
+                elif var in self.names or var in self.parent_names:
+                    self.substituted_names[name] = self.get_set_name_var(var), self.names.get(var, 1)
+                elif any(var in child.all_names() for child in self.iter_children()):
+                    return None
+            elif name in self.names or name in self.parent_names:
                 if name not in self.assigned_names:
                     # (a name that a parent binds is already bound when this matcher starts)
                     assign_at[name] = self.names.get(name, 1)
@@ -1748,10 +1921,12 @@ if not TYPE_CHECKING and {assign_to} is _coconut_sentinel:
                 self.set_position(orig_position)
             if name in self.assigned_names:
                 position = max(position, self.assigned_names[name])
+            elif name in self.substituted_names:
+                position = max(position, self.substituted_names[name][1])
 
         if code or outer_code:
             self.used_code.append((code + outer_code, position + last_level))
-            self.get_top_matcher().all_used_code += [(code, tuple(self.assigned_names)), (outer_code, ())]
+            self.get_top_matcher().all_used_code += [(code, tuple(self.assigned_names) + tuple(self.substituted_names)), (outer_code, ())]
             parent = self.parent
             while parent is not None:
                 parent.used_code.append((code + outer_code, None))
@@ -2423,7 +2598,7 @@ if not TYPE_CHECKING and {assign_to} is _coconut_sentinel:
         """Whether any code in first_matches or second_matches uses any names that the other binds, such that first_matches have
         to be matched before second_matches (since code uses the names that are bound before it in the pattern)."""
         for code_matches, name_matches in ((first_matches, second_matches), (second_matches, first_matches)):
-            code_names = self.get_name_uses(code_matches, only_code=True)
+            code_names = self.get_pattern_name_uses(code_matches, only_code=True)
             if any(name in code_names for name in get_all_match_names(name_matches)):
                 return True
         return False
@@ -2510,7 +2685,7 @@ if not TYPE_CHECKING and {assign_to} is _coconut_sentinel:
                         + search_one_at_a_time_hint,
                         self.loc,
                     )
-            elif capture[0] != wildcard and (capture[0] in already_bound or whole_uses.get(capture[0], 0) > 1):
+            elif capture[0] != wildcard and (self.get_bound_name(capture[0]) in already_bound or whole_uses.get(self.get_bound_name(capture[0]), 0) > 1):
                 always_match = False
                 repeated_name = repeated_name or capture[0]
         if len(separators) > 1:
@@ -2519,7 +2694,8 @@ if not TYPE_CHECKING and {assign_to} is _coconut_sentinel:
                 sep_uses = self.get_name_uses(sep_matches)
                 for name in get_all_match_names(sep_matches):
                     # (what a separator matches also can't depend on what's matched after it)
-                    if name not in already_bound and whole_uses.get(name, 0) > sep_uses.get(name, 0):
+                    var = self.get_bound_name(name)
+                    if var not in already_bound and whole_uses.get(var, 0) > sep_uses.get(var, 0):
                         repeated_name = repeated_name or name
             if repeated_name is not None:
                 raise CoconutDeferredSyntaxError(
@@ -2604,13 +2780,14 @@ if not TYPE_CHECKING and {assign_to} is _coconut_sentinel:
             if "var" not in last_capture:
                 copy_item = "{copy}"
             elif last_capture[0] != wildcard:
+                last_name = self.get_bound_name(last_capture[0])
                 if (
-                    last_capture[0] in BoundNames(self.names, self.parent_names, self.child_groups)
-                    or self.get_name_uses(captures + get_search_matches(separators))[last_capture[0]] > 1
+                    last_name in BoundNames(self.names, self.parent_names, self.child_groups)
+                    or self.get_name_uses(captures + get_search_matches(separators))[last_name] > 1
                 ):
                     # (it's only equal to the captures before the last one, which are lists, if it's one too)
                     copy_item = "_coconut.list({copy})"
-                elif self.get_whole_name_uses().get(last_capture[0], 0) > 1:
+                elif self.get_whole_name_uses().get(last_name, 0) > 1:
                     copy_item = "{copy}"
             if copy_item is not None:
                 tee_var = self.get_temp_var()
@@ -3497,7 +3674,7 @@ else:
         match, as_names = tokens[0], tokens[1:]
         outer_names_being_bound = self.names_being_bound
         new_names = tuple(
-            varname for varname in as_names
+            varname for varname in map(self.get_bound_name, as_names)
             if varname not in self.names and varname not in self.parent_names
             and not any(varname in child.all_names() for child in self.iter_children())
         )
@@ -3573,7 +3750,7 @@ else:
                 continue
             name, = match
             # (a name that's already bound, as in '(x, x or 5)', only matches what's equal to it)
-            if name in already_bound:
+            if self.get_bound_name(name) in already_bound:
                 continue
             loc, endpoint = self.loc, None
             # (Haskell's and Elixir's '[x | xs]')
@@ -3625,6 +3802,68 @@ else:
                 else:
                     m.match(tok, item)
                 checked_parts = checked_parts or checks_parts
+
+    def get_own_not_names(self, tokens):
+        """Get the names that the given not pattern binds, rather than what comes before it in the pattern, which can't be used outside of
+        it."""
+        outer_names = self.get_top_matcher().not_outer_names[tokens[0]]
+        return [name for name in OrderedDict.fromkeys(get_all_match_names(tokens[1])) if name not in outer_names]
+
+    def match_not(self, tokens, item):
+        """Matches whatever the pattern in a not pattern doesn't match."""
+        start, match, end = tokens
+        match = strip_match_parens(match)
+        if "or" in match:
+            # (none of the alternatives can match, and each of them has its own names)
+            self.warn_irrefutable_alternative(match)
+            for alternative in match:
+                self.match(self.make_match("not", [start, alternative, end]), item)
+            return
+
+        def do_match(matcher):
+            matcher.match(tokens, item)
+        # (what's inside has to not match wherever a search finds the names that it uses, as it does with any other pattern)
+        if self.child_groups and self.match_in_children(self.get_name_uses([tokens]), [tokens], do_match):
+            return
+
+        # the names that what's inside binds, including any that only some of the alternatives of an or pattern before this do
+        own_names = self.get_own_not_names(tokens)
+        already_bound = BoundNames(self.names, self.parent_names, self.child_groups)
+        new_names = [
+            name for name in OrderedDict.fromkeys(get_all_match_names(match))
+            if name in own_names or self.get_bound_name(name) not in already_bound
+        ]
+        if set(new_names) == set(get_all_match_names(match)) and always_matches(match, self.comp.data_type_fields):
+            self.add_check("False")
+            return
+
+        # (which is only computed once)
+        if not item_regex.match(item):
+            with self.item_as_name(item) as item:
+                do_match(self)
+            return
+
+        child_match = self.make_child_match(do_match)
+        child = self.make_child()
+        child.negated_match = match
+        child.not_names = dict(self.not_names or {}, **dict((name, self.get_temp_var()) for name in new_names))
+        child.match(match, item)
+
+        # if that's just some checks, their opposite can just be one of this matcher's checks
+        if not (child.names or child.child_groups or child.old_rule_conds or any(defs for _, defs in child.checkdefs)):
+            position = max([self.position] + [self.names[name] for name in self.get_name_uses([tokens]) if name in self.names])
+            if not child.runs_user_code or not self.child_groups and len(self.checkdefs) <= max_match_levels:
+                if child.runs_user_code:
+                    position = max(position, len(self.checkdefs) - 1)
+                self.runs_user_code = self.runs_user_code or child.runs_user_code
+                self.runs_other_code = self.runs_other_code or child.runs_other_code
+                self.type_checking_decls += child.type_checking_decls
+                checks = [check for checks, _ in child.checkdefs for check in checks]
+                with self.down_to(position):
+                    self.add_check(negated_check(checks[0] if len(checks) == 1 else paren_join(checks, "and")))
+                return
+        self.child_groups.append([child])
+        self.child_group_matches.append(((), [child_match]))
 
     def match_view(self, tokens, item):
         """Matches view patterns"""
@@ -3827,6 +4066,17 @@ except _coconut.Exception as _coconut_view_func_exc:
             return False
         return True
 
+    def add_name_checks(self, names, match, bound):
+        """Record what's known not to be true of what the given names are bound to, which the given match matches."""
+        if not names:
+            return
+        checks = [
+            (kind, value) for kind, value in excluded_checks(match, self.comp.data_type_fields, set(self.get_whole_pattern_names()))
+            if value is None or not any(self.uses_bound_name(name, bound) for name in used_name_regex.findall(value))
+        ]
+        if checks:
+            self.name_checks += [(name, excluded_cond(name, checks, self.comp.exhaustiveness_pattern_data_types)) for name in names]
+
     def add_as_names(self, pattern, names):
         """Make the given Python pattern also bind what it matches to the given names."""
         for varname in names:
@@ -3873,6 +4123,7 @@ except _coconut.Exception as _coconut_view_func_exc:
                 if self.can_bind(varname, bound, suppress):
                     bound.append(varname)
                     new_names.append(varname)
+            self.add_name_checks(new_names, match, bound)
             return self.python_captured_pattern(match, new_names, bound, class_vars, suppress, captured)
 
         if "and" in tokens or "infix" in tokens:
@@ -3894,6 +4145,7 @@ except _coconut.Exception as _coconut_view_func_exc:
             main_pattern = None
             irrefutable = True
             as_names = []
+            num_bound = len(bound)
             for part in parts:
                 if isinstance(part, str):
                     if main_pattern is None:
@@ -3902,6 +4154,9 @@ except _coconut.Exception as _coconut_view_func_exc:
                     varname, _ = self.python_pattern(part, bound, class_vars, suppress)
                     if varname != wildcard:
                         as_names.append(varname)
+                elif "not" in strip_match_parens(part):
+                    # (which Python patterns don't have, unlike what might be in the other parts)
+                    pass
                 elif main_pattern is None:
                     other_names = [other_part[0] for other_part in parts if not isinstance(other_part, str) and "var" in other_part]
                     if self.comp.use_mypy_types and not any(name in get_all_match_names(part) for name in other_names):
@@ -3914,6 +4169,9 @@ except _coconut.Exception as _coconut_view_func_exc:
                         as_names = []
                     else:
                         main_pattern, irrefutable = self.python_pattern(part, bound, class_vars, suppress, captured or bool(other_names))
+            self.add_name_checks([
+                part[0] for part in parts if not isinstance(part, str) and "var" in part and part[0] in bound[num_bound:]
+            ], tokens, bound)
             if main_pattern is None or main_pattern == wildcard:
                 main_pattern = as_names.pop(0) if as_names else wildcard
             return self.add_as_names(main_pattern, as_names), irrefutable
@@ -3924,6 +4182,7 @@ except _coconut.Exception as _coconut_view_func_exc:
             #  cases instead), so the names here become wildcards; Python also only allows an
             #  irrefutable alternative as the last alternative
             nested_items, self.nested_items = self.nested_items, None
+            num_name_checks = len(self.name_checks)
             alternatives = []
             new_suppress = set(suppress)
             for match in tokens:
@@ -3940,6 +4199,7 @@ except _coconut.Exception as _coconut_view_func_exc:
                 patterns.append("(" + pattern + ")")
                 any_irrefutable = any_irrefutable or irrefutable
             self.nested_items = nested_items
+            del self.name_checks[num_name_checks:]
             return " | ".join(patterns), any_irrefutable
 
         if "const" in tokens or "is" in tokens:
@@ -4064,7 +4324,9 @@ except _coconut.Exception as _coconut_view_func_exc:
         if "or" not in tokens:
             num_bound = len(bound)
             self.names_hidden.clear()
+            self.name_checks = []
             pattern, irrefutable = self.python_pattern(tokens, bound, class_vars, suppress)
+            self.case_name_checks = [[cond for name, cond in self.name_checks if name in bound[num_bound:]]]
             # (any names the pattern doesn't bind are ones that no case binds)
             return [(pattern, bound[num_bound:], irrefutable, [])]
         alt_matchers = None
@@ -4074,11 +4336,14 @@ except _coconut.Exception as _coconut_view_func_exc:
                 break
         cases = []
         all_bound = bound[:]
+        self.case_name_checks = []
         for i, match in enumerate(tokens):
             alt_bound = bound[:]
             self.names_hidden.clear()
+            self.name_checks = []
             pattern, irrefutable = self.python_pattern(match, alt_bound, class_vars, suppress)
             alt_names = alt_bound[len(bound):]
+            self.case_name_checks.append([cond for name, cond in self.name_checks if name in alt_names])
             if alt_matchers is None:
                 other_names = None
             else:
@@ -4204,9 +4469,13 @@ except _coconut.Exception as _coconut_view_func_exc:
                 subject = item
             match_stmt += "match " + subject + ":\n" + openindent
             lost_names = []
-            for pattern, case_names, irrefutable, other_names in cases:
+            for (pattern, case_names, irrefutable, other_names), name_checks in zip(cases, self.case_name_checks):
                 missing_names = [name for name in new_names if name not in case_names]
-                match_stmt += "case " + pattern + ":\n" + openindent + bind_others(missing_names, other_names) + closeindent
+                match_stmt += (
+                    "case " + pattern + ":\n" + openindent
+                    + bind_others(missing_names, other_names) + "".join("assert " + cond + "\n" for cond in name_checks)
+                    + closeindent
+                )
                 lost_names.extend(name for name in missing_names if (other_names is None or name in other_names) and name not in lost_names)
                 if irrefutable:
                     break
@@ -4381,6 +4650,14 @@ if not {check_var}:
                 )
 
             # handle normal child groups
+            elif children[0].negated_match is not None:
+                child, = children
+                match_children = (
+                    self.check_var + " = False\n"
+                    + child.out()
+                    + self.check_var + " = not " + self.check_var + "\n"
+                )
+
             else:
                 child_flags = [self.init_child_old_rules_flag(child, out, old_rule_conds) for child in children]
                 child_outs = [child.out(child_flag) for child, child_flag in zip(children, child_flags)]
@@ -4435,7 +4712,7 @@ if not {check_var} and not TYPE_CHECKING and {old_var} is not _coconut_sentinel:
         # commit variable definitions (once this has matched, all of them have been set)
         #  (type_checking_shadow binds all of them again if use_mypy_types, so then type checkers don't see this, since MyPy could see
         #  what a name gets set to here as not narrowed to what the pattern that it's bound to checks, which it'd say is an error)
-        name_set_code = "".join(name + " = " + self.get_set_name_var(name) + "\n" for name in self.names)
+        name_set_code = "".join(name + " = " + self.get_set_name_var(name) + "\n" for name in self.names if not name.startswith(reserved_prefix))
         top_matcher = self.get_top_matcher()
         hide_name_sets = self.comp.use_mypy_types and top_matcher.include_type_checking_shadow and not top_matcher.hidden_from_all_type_checkers
         if hide_name_sets and name_set_code and (raise_stmt is not None or body is not None):

@@ -2465,10 +2465,6 @@ def after_matches_test_message(original, endpoint):
     section_match = re.compile(r"\.[ \t]+(match)[ \t]+(?=[\w(\[{" + strwrapper + "])", re.U).search(original, code_start, line_bounds(original, endpoint)[1])
     if section_match and section_match.start() <= endpoint and not re.search(r"[\w)\]}" + unwrapper + r"][ \t\x0c]*\Z", original[code_start:section_match.start()], re.U):
         return ("an operator section that tests a pattern uses 'matches', not 'match' (as in '(. matches <pattern>)')", section_match.start(1), ("match", "matches"))
-    #  (or a 'not' that goes before 'matches')
-    not_match = re.compile(r"[\w)\]}." + unwrapper + r"][ \t\x0c]+(matches[ \t]+not)[ \t]+(?=[\w(\[{" + strwrapper + "])", re.U).search(original, code_start, line_bounds(original, endpoint)[1])
-    if not_match and not_match.start(1) <= endpoint <= not_match.end():
-        return ("use 'not matches' instead of 'matches not' (as in 'x not matches <pattern>')", not_match.start(1), (not_match.group(1), "not matches"))
     #  (or a tuple pattern without parentheses in a condition, as in 'if x matches 1, 2:')
     if original.startswith(",", endpoint) and open_index is None and re.match(r"(?:if|elif|while)\b.*(?<![\w.])matches[ \t]+[^:]*\Z", original[code_start:endpoint], re.U):
         return ("a tuple pattern after 'matches' needs parentheses around it (as in 'x matches (1, 2)')", endpoint, None)
@@ -4370,13 +4366,14 @@ joined_equality_re = lazy_regex(
 rest_pattern_re = lazy_regex(r"(?:\A|[(\[,])[ \t\x0c]*(\.\.\.?[ \t]*([^\W\d]\w*)?)[ \t\x0c]*(?=[)\],]|\Z)", re.U)
 # a range, as in '1..5' or Rust's '1..=5'
 range_pattern_re = lazy_regex(r"(-?\d\w*|" + strwrapper + r"\d+" + unwrapper + r")[ \t]*\.\.\.?=?[ \t]*(-?\d\w*|" + strwrapper + r"\d+" + unwrapper + r")")
-# a comparison, or a negation (where nothing comes before the 'not')
+# a comparison
 comparison_re = lazy_regex(r"(?<![-+*/%@&|^~<>=!.:$?])(?:<=|>=|!=|==|<|>)(?![-+*/%@&|^~<>=!.:$?])|(?<![\w.])(?:not[ \t]+)?in(?!\w)", re.U)
 math_pattern_re = lazy_regex(
     r"(?:\A|[(\[{,|=]|(?<!:):|(?<![\w.])(?:and|or))[ \t\x0c]*([\w.]+)[ \t]*(\+|-|\*\*?|//?|%)[ \t]*([\w.]+)[ \t\x0c]*(?=[)\]},|]|(?:and|or)\b|\Z)",
     re.U,
 )
-negated_pattern_re = lazy_regex(r"(?:\A|[(\[,|]|(?<![\w.])(?:and|or))[ \t\x0c]*(not\b|!(?!=))", re.U)
+# a negation with a '!', or one with a 'not' that comes after what binds more tightly than it does
+negated_pattern_re = lazy_regex(r"(?:\A|[(\[{,|:+]|(?<![=<>!])=|(?<![\w.])(?:and|or|not))[ \t\x0c]*(!)(?!=)|([|+])[ \t\x0c]*not\b", re.U)
 # Haskell's 'x:xs' (as opposed to 'n: int')
 cons_pattern_re = lazy_regex(r"([^\W\d]\w*):((?:[^\W\d]\w*:)*(?:[^\W\d]\w*s|rest|tail|tl|t|_))\Z", re.U)
 # a name with a ':' and something after it in parentheses or square brackets, as in the 'n: int' of '(n: int, m)'
@@ -4709,9 +4706,16 @@ def foreign_pattern_message(original, endpoint):
             "a pattern can't have a comparison in it (use a guard, as in '" + header + (name if whole else "<pattern>") + guard + close + "')",
             op_loc,
         )
-    not_match = find(negated_pattern_re, 1) if has_guard else None
+    not_match = find(negated_pattern_re, 0)
+    if not_match and not_match.group(1):
+        return ("a pattern uses 'not' instead of '!' (as in 'not None')", start + not_match.start(1), ("!", "not "))
     if not_match:
-        return ("a pattern can't have a '" + not_match.group(1) + "' in it (use a guard, as in '" + header + "x if x is not None" + close + "')", start + not_match.start(1))
+        op = not_match.group(2)
+        return (
+            "a 'not' in a pattern can't come right after a '" + op + "'"
+            + (" (use 'or' instead, as in 'None or not int()')" if op == "|" else ""),
+            start + not_match.start(2),
+        )
 
     message = cons_pattern_message(stripped.strip("()[]"))
     if message is not None:
@@ -6093,6 +6097,8 @@ def foreign_expression_message(original, endpoint):
                 after_loc,
             )
 
+    if re.match(r"!(?!=)", stripped_after) and re.search(r"(?<![\w.])matches\Z", stripped_before):
+        return ("a pattern uses 'not' instead of '!' (as in 'not None')", after_loc, ("!", "not "))
     if re.match(r"!(?!=)", stripped_after) and re.search(r"[\w)\]]\Z", stripped_before, re.U):
         return ("a '!' can't come after a value", after_loc, ("!", ""))
 

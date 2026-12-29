@@ -243,6 +243,7 @@ from coconut.compiler.matching import (
     get_match_names,
     get_all_match_names,
     get_match_class,
+    strip_match_parens,
     matches_as_sequence,
     text_check,
     empty_collection_regex,
@@ -533,12 +534,11 @@ from coconut.compiler.exhaustiveness import (
     exhaustiveness_tree,
     case_def_exhaustiveness_tree,
     case_def_arg_conflict,
-    pattern_coverage,
-    is_any,
-    Unanalyzable,
+    always_matches,
     narrowable_subject,
     implied_checks,
     handled_checks,
+    excluded_checks,
     adds_to_checks,
     usable_checks,
     implied_cond,
@@ -1149,7 +1149,8 @@ class Compiler(Grammar, CompilerSettings):
             # (and the locations in final_vars of those names, which, as in --pure mode, a later def can add to)
             "final_def_locs": set(),
             "all_vars": None if inner else set(),
-            # (the names that the patterns of matches tests in this scope bind, each in a scope of its own; see inner_pattern_manage)
+            # (the names that the not patterns and the patterns of matches tests in this scope bind, each in a scope of its own;
+            #  see inner_pattern_manage)
             "matches_vars": set(),
             # ({each name bound in this scope: {where it's bound: the outermost loop there that's in this scope}}; see record_binding)
             "bindings": {},
@@ -1266,8 +1267,8 @@ class Compiler(Grammar, CompilerSettings):
         #  __init__ file)
         #  (with (the location of the f-string, the location in its expression) in f_str_expr_assigned)
         self.name_info = defaultdict(lambda: {"imported": set(), "imported_not_as_module": set(), "set_to_module": set(), "reexported": set(), "imported_relatively": set(), "referenced": set(), "assigned": set(), "expr_assigned": set(), "stmt_assigned": set(), "module_assigned": set(), "f_str_expr_assigned": set(), "handled": set()})
-        # {each name that the pattern of a matches test binds: (the text that the pattern is in (see inner_text_key), where in it
-        #  the pattern starts, where it ends) for each such pattern}
+        # {each name that a not pattern or the pattern of a matches test binds: (the text that the pattern is in (see inner_text_key),
+        #  where in it the pattern starts, where it ends, which of the two it is) for each such pattern}
         self.matches_pattern_spans = defaultdict(set)
         # what's undefined only because of a mistake that already gets a warning that explains it (see find_explained_names),
         #  as (scope, names), along with the keys of what's already gotten such a warning, and where undefined names are
@@ -1649,6 +1650,11 @@ class Compiler(Grammar, CompilerSettings):
         cls.matches_whole_pattern <<= manage_throughout(cls.matches_whole_pattern_ref, cls.method("inner_pattern_manage", kind="matches"))
         cls.matches_whole_pattern_in_backticks <<= manage_throughout(cls.matches_whole_pattern_in_backticks_ref, cls.method("inner_pattern_manage", kind="matches"))
         cls.match_comp_pattern <<= manage_throughout(cls.many_match_before_in, cls.method("inner_pattern_manage", kind="comprehension"))
+
+        # handle parsing_context for not patterns
+        cls.not_match <<= manage_throughout(cls.not_match_ref, cls.method("inner_pattern_manage", kind="not"))
+        cls.not_matches_pattern <<= manage_throughout(cls.not_matches_pattern_ref, cls.method("inner_pattern_manage", kind="not"))
+        cls.not_matches_pattern_in_backticks <<= manage_throughout(cls.not_matches_pattern_in_backticks_ref, cls.method("inner_pattern_manage", kind="not"))
 
         # handle parsing_context for type aliases
         cls.type_alias_stmt <<= handle_and_manage(
@@ -17808,6 +17814,71 @@ def {builder_name}({params}):
                 self.add_code_before_replacements.pop(func_name, None)
         return define_func
 
+    def add_inner_pattern_spans(self, original, start, end, names, kind):
+        """Record that the not pattern or pattern of a matches test (depending on kind) from start to end binds the given names."""
+        for name in names:
+            self.matches_pattern_spans[name].add((inner_text_key(original), int(start), int(end), kind))
+
+    def check_inner_pattern_names(self, matcher, original, start, pattern, end, names, kind):
+        """Warn about any of the names that the not pattern or pattern of a matches test (depending on kind) from start to end binds,
+        which can't be used outside of it, that don't start with an underscore, so that it's clear that nothing else uses them."""
+        bad_names = [name for name in names if not name.startswith("_")]
+        if not bad_names:
+            return
+        start, end = int(start), int(end)
+        uses = matcher.get_pattern_name_uses([pattern])
+        source = original[start:end].strip()
+        fixed = source
+        for name in bad_names:
+            fixed = self.underscore_pattern_name(fixed, name, "_" + name if uses.get(name, 0) > 1 else wildcard)
+        shown_names = ["'" + name + "'" for name in bad_names]
+        self.strict_err_or_warn(
+            "names that are bound inside of a '{kind}' pattern can't be used outside of it, so they have to start with '_', unlike {names} here{fix}".format(
+                kind=kind,
+                names=shown_names[0] if len(shown_names) == 1 else ", ".join(shown_names[:-1]) + " and " + shown_names[-1],
+                fix="" if fixed == source or non_syntactic_newline in source else " (use '" + self.reformat(fixed, ignore_errors=True, for_display=True) + "')",
+            ),
+            original,
+            start,
+            noqa_able=True,
+            endpoint=start + len(source),
+            suggestion=None if fixed == source or non_syntactic_newline in source else tuple(self.reformat(text, ignore_errors=True) for text in (source, fixed)),
+        )
+
+    def underscore_pattern_name(self, source, name, new_name):
+        """Get the given source of a pattern with the given name that it binds replaced by the given one, which starts with an underscore,
+        without what binds it if that doesn't do anything else."""
+        name_regex = re.compile(r"(?<![\w.])\\?" + re.escape(name) + r"\b", re.U)
+        if new_name == wildcard:
+            source = re.sub(r"\s+as\s+" + name_regex.pattern, "", source, flags=re.U)
+
+        def replace(name_match):
+            """Get what to replace a use of the name with."""
+            after = source[name_match.end():].lstrip()
+            # (the name of a field, which stays what it is, as in P(x=) for P(x=x))
+            if after.startswith("=") and not after.startswith("=="):
+                return name_match.group() if after[1:].lstrip()[:1] not in ("", ",", ")") else name_match.group() + "\0"
+            return new_name
+        fixed = name_regex.sub(replace, source)
+        return re.sub(r"\0(\s*=)", lambda eq_match: eq_match.group(1) + new_name, fixed)
+
+    def check_not_pattern(self, matcher, original, tokens, names):
+        """Check the given not pattern, which binds the given names in addition to those that what comes before it does."""
+        start, pattern, end = tokens
+        self.add_inner_pattern_spans(original, start, end, names, "not")
+        if set(names) == set(get_all_match_names(pattern)) and always_matches(pattern, self.data_type_fields):
+            inner = strip_match_parens(pattern)
+            if "var" in inner and inner[0] != wildcard:
+                msg = (
+                    "'not {name}' never matches, since a bare name in a pattern matches anything (and assigns to it);"
+                    " to check that the value isn't equal to {name}, use 'not =={name}', or to check that it isn't an instance of {name}, use 'not {name}()'"
+                ).format(name=inner[0])
+            else:
+                msg = "the pattern after this 'not' always matches, so the 'not' pattern never does"
+            self.strict_err_or_warn(msg, original, int(start), noqa_able=True, endpoint=int(end))
+            return
+        self.check_inner_pattern_names(matcher, original, start, pattern, end, names, "not")
+
     def matches_test_handle(self, original, loc, tokens):
         """Process <item> [not] matches <pattern> boolean pattern tests (#253).
 
@@ -17825,25 +17896,28 @@ def {builder_name}({params}):
         If <item> is None, compiles (. [not] matches <pattern>) into just <match func>, which then takes no other arguments."""
         item, matches_kwd, pattern_start, pattern, pattern_end = tokens
         is_section = item is None
-        for name in get_all_match_names(pattern):
-            self.matches_pattern_spans[name].add((inner_text_key(original), int(pattern_start), int(pattern_end)))
         if matches_kwd == "matches":
             negate = False
         elif matches_kwd == "not matches":
             negate = True
         else:
             raise CoconutInternalException("invalid matches keyword", matches_kwd)
+        # (x matches not P is the same as x not matches P)
+        inner_kind = "matches"
+        while "not" in strip_match_parens(pattern):
+            pattern_start, pattern, pattern_end = strip_match_parens(pattern)
+            negate = not negate
+            matches_kwd += " not"
+            inner_kind = "not"
+        inner_names = list(OrderedDict.fromkeys(get_all_match_names(pattern)))
+        self.add_inner_pattern_spans(original, pattern_start, pattern_end, inner_names, inner_kind)
         if not is_section:
             self.check_none_coalesce_operands(original, [item])
             if isinstance(item, ImplicitPartialResult) and item.display is not None:
                 self.warn_implicit_partial_operand(original, loc, item.display, matches_kwd, is_match_test=True)
 
         # a test with a pattern that always matches is always True, which is almost certainly a mistake
-        try:
-            irrefutable = is_any(pattern_coverage(pattern, self.data_type_fields))
-        except Unanalyzable:
-            irrefutable = False
-        if irrefutable:
+        if always_matches(pattern, self.data_type_fields):
             result = "False" if negate else "True"
             if "var" in pattern and pattern[0] != wildcard:
                 msg = (
@@ -17853,6 +17927,7 @@ def {builder_name}({params}):
             else:
                 msg = "'{matches_kwd}' pattern always matches, so the test is always {result}".format(matches_kwd=matches_kwd, result=result)
             self.strict_err_or_warn(msg, original, loc, noqa_able=True)
+            inner_names = []
 
         # (what the function compiles to depends on the lambdas and comprehensions it's in; see loc_in_context)
         loc_in_context = self.loc_in_context(loc)
@@ -17864,6 +17939,7 @@ def {builder_name}({params}):
         matcher.shown_endpoint = int(pattern_end)
         matcher.could_match_text = False
         matcher.match(pattern, match_to_var)
+        self.check_inner_pattern_names(matcher, original, pattern_start, pattern, pattern_end, inner_names, inner_kind)
         match_code = matcher.build()
         disallow_yield_and_await(self.with_f_str_exprs(match_code), loc, "a 'matches' pattern", "patterns in expressions are matched in a function of their own")
 
@@ -18795,11 +18871,7 @@ if not TYPE_CHECKING:
             if len(case) != 3:
                 continue
             case_loc, matches, _ = case
-            try:
-                irrefutable = is_any(pattern_coverage(matches, self.data_type_fields))
-            except Unanalyzable:
-                irrefutable = False
-            if irrefutable:
+            if always_matches(matches, self.data_type_fields):
                 num_reachable = i + 1
                 pattern_loc, pattern_endpoint = self.find_case_pattern(original, int(case_loc))
                 if pattern_endpoints is not None:
@@ -19004,6 +19076,14 @@ if not TYPE_CHECKING:
                 implied.append(implied_cond(expr, checks, self.data_type_fields))
             else:
                 implied.append(None)
+            # (what a not pattern in the case excludes)
+            excluded = [
+                check for check in usable_checks(excluded_checks(matches, self.data_type_fields), bound_names)
+                if check != ("is", "None") or implied[-1] is None
+            ]
+            if excluded:
+                excluded_conds = excluded_cond(expr, excluded, self.exhaustiveness_pattern_data_types)
+                implied[-1] = excluded_conds if implied[-1] is None else "(" + implied[-1] + ") and " + excluded_conds
         if not any(implied) and not any(handled):
             return nothing
 
@@ -21843,20 +21923,20 @@ else:
 
     @contextmanager
     def inner_pattern_manage(self, original, loc, item, kind):
-        """Manage the pattern of a matches test or a comprehension (depending on kind), which is matched in a function of its own,
-        so the names that it binds are different variables from those of the same names outside of it."""
+        """Manage the pattern of a matches test or a comprehension, which is matched in a function of its own, or a not pattern
+        (depending on kind), so the names that it binds are different variables from those of the same names outside of it."""
         with self.add_to_parsing_context({
             "scope": dict(self.get_empty_scope(), inner_pattern=kind),
         }):
             yield
 
     def is_bound_by_matches_pattern_around(self, original, loc, name):
-        """Determine whether what's at loc is inside of the pattern of a matches test that binds the given name."""
+        """Determine whether what's at loc is inside of a not pattern or the pattern of a matches test that binds the given name."""
         while True:
             text_key = inner_text_key(original)
             if any(
                 pattern_text_key == text_key and pattern_start <= loc < pattern_end
-                for pattern_text_key, pattern_start, pattern_end in self.matches_pattern_spans[name]
+                for pattern_text_key, pattern_start, pattern_end, _ in self.matches_pattern_spans[name]
             ):
                 return True
             if not isinstance(original, InnerText):
@@ -22520,7 +22600,7 @@ else:
             elif not expr_setname:
                 if assigned_scope["all_vars"] is not None:
                     assigned_scope["all_vars"].add(name)
-                while assigned_scope.get("inner_pattern") == "matches":
+                while assigned_scope.get("inner_pattern") in ("matches", "not"):
                     assigned_scope = self.scope_assigned_to(assigned_scope["parent"])
                     assigned_scope["matches_vars"].add(name)
         else:
@@ -23352,7 +23432,7 @@ else:
         return True
 
     def is_matches_var(self, name, scope):
-        """Determine whether the pattern of a matches test in the scope chain binds the given name."""
+        """Determine whether a not pattern or the pattern of a matches test in the scope chain binds the given name."""
         while scope is not None:
             if name in scope["matches_vars"]:
                 return True
@@ -23598,10 +23678,12 @@ else:
         return False
 
     def matches_pattern_before(self, original, loc, name):
-        """Get the pattern of a matches test before loc that binds the given name, if any (else just the name)."""
+        """Get (what the last not pattern or pattern of a matches test before loc that binds the given name is, if any, or else just
+        the name, "matches" or "not")."""
         text_key = inner_text_key(original)
         spans = [span for span in self.matches_pattern_spans[name] if span[0] == text_key and span[2] <= loc]
-        return max(spans, key=lambda span: span[2]) if spans else name
+        last_span = max(spans, key=lambda span: span[2]) if spans else None
+        return (name, "matches") if last_span is None else (last_span, last_span[-1])
 
     def check_undefined_name(self, original, loc, name, scope, expr_setnames_context, outer_ln, handled_early=False):
         """Run a deferred check for name being undefined in the scope chain, where handled_early is whether it's in a statement
@@ -23827,10 +23909,14 @@ else:
         # a name that only the pattern of a matches test binds, as in 'a if x matches P(a) else b', which is more likely to be
         #  what was meant than anything above
         if self.is_matches_var(name, scope):
-            mistake = self.matches_pattern_before(original, loc, name)
+            mistake, kind = self.matches_pattern_before(original, loc, name)
             message = (
-                "found undefined name '{name}' (a 'matches' pattern only tests a value, so the names that it binds, like this '{name}',"
-                + " stay inside of it; to use them, use 'match <pattern> in <value>:' or a match expression instead)"
+                "found undefined name '{name}' (" + (
+                    "a 'not' pattern matches when what's in it doesn't, so the names that it binds, like this '{name}', stay inside of it)"
+                    if kind == "not" else
+                    "a 'matches' pattern only tests a value, so the names that it binds, like this '{name}',"
+                    + " stay inside of it; to use them, use 'match <pattern> in <value>:' or a match expression instead)"
+                )
             ).format(name=name)
             suggestion = None
         # (the interpreter shows a NameError for an undefined name when it runs the code anyway, so it only warns when
