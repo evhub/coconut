@@ -5472,6 +5472,8 @@ def spawn_interpreter(temp_dir, hold_module=None, fail_module=None):
     env["TERM"] = "xterm"
     env["PROMPT_TOOLKIT_NO_CPR"] = "1"
     p = spawn_cmd(sys.executable, [script_file], env=env, encoding="utf-8")
+    # (which only shows up if the test fails)
+    p.logfile_read = sys.stdout
 
     def go():
         with univ_open(go_file, "w"):

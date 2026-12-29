@@ -458,14 +458,26 @@ def format_frame_summary(self, frame_summary, *args, **kwargs):
     """StackSummary.format_frame_summary that also shows where in the Coconut source the frame came from."""
     out = original_functions["format_frame_summary"](self, frame_summary, *args, **kwargs)
     if out is not None and frame_summary.lineno is not None:
-        # (Python leaves out frames that are None)
-        out = show_coconut_source(out, frame_summary.filename, frame_summary.lineno) or None
+        out = show_coconut_source(out, frame_summary.filename, frame_summary.lineno)
     return out
 
 
+def without_header_frames(stack_summary):
+    """Get the given StackSummary without any frames in the header that the interpreter runs, which have nothing to show."""
+    if all(frame_summary.filename != header_code_filename for frame_summary in stack_summary):
+        return stack_summary
+    return traceback.StackSummary.from_list([frame_summary for frame_summary in stack_summary if frame_summary.filename != header_code_filename])
+
+
 def format_stack_summary(self, *args, **kwargs):
+    """StackSummary.format that leaves out frames that have nothing to show, for when format_frame_summary does the rest."""
+    # (rather than having format_frame_summary return None for them, since formatting a traceback with one failed on PyPy 3.11)
+    return original_functions["format"](without_header_frames(self), *args, **kwargs)
+
+
+def format_stack_summary_with_source(self, *args, **kwargs):
     """StackSummary.format that also shows where in the Coconut source each frame came from."""
-    return add_coconut_source_lines(original_functions["format"](self, *args, **kwargs))
+    return add_coconut_source_lines(original_functions["format"](without_header_frames(self), *args, **kwargs))
 
 
 def format_list(extracted_list):
@@ -556,9 +568,11 @@ def use_coconut_tracebacks(on=True):
         if StackSummary is not None and hasattr(StackSummary, "format_frame_summary"):  # Python 3.11+
             original_functions["format_frame_summary"] = StackSummary.format_frame_summary
             StackSummary.format_frame_summary = format_frame_summary
-        elif StackSummary is not None:  # Python 3.5-3.10
             original_functions["format"] = StackSummary.format
             StackSummary.format = format_stack_summary
+        elif StackSummary is not None:  # Python 3.5-3.10
+            original_functions["format"] = StackSummary.format
+            StackSummary.format = format_stack_summary_with_source
         else:  # Python 2 (where traceback.print_tb doesn't use traceback.format_list)
             original_functions["format_list"] = traceback.format_list
             traceback.format_list = format_list
