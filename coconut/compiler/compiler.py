@@ -543,7 +543,6 @@ from coconut.compiler.exhaustiveness import (
     subject_parts,
     implied_checks,
     handled_checks,
-    excluded_checks,
     adds_to_checks,
     usable_checks,
     implied_cond,

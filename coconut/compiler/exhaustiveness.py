@@ -731,9 +731,9 @@ class MatchNarrowing(object):
     """What to tell type checkers about what a match with the given number of cases matches (see Compiler.get_match_narrowing):
     the conditions for it to be something that each case might match (matched), something that the cases before each case don't
     all handle (before), and something that none of the cases handle (unmatched), each None if there's nothing to say; the lines
-    that show type checkers what each case could bind names in it to, if it's a tuple display (bound); whether
-    each case's guard should only be shown to type checkers in its body, where they know what it matched (hides_guards); and
-    whether what comes after each case has to be in an else of the case's body rather than after it (exclusive)."""
+    that show type checkers what each case could bind names in it to, if it's a tuple display (bound); whether each case's guard
+    should only be shown to type checkers in its body, where they know what it matched (hides_guards); and whether what comes
+    after each case has to be in an else of the case's body rather than after it (exclusive)."""
     __slots__ = ("matched", "before", "unmatched", "bound", "hides_guards", "exclusive")
 
     def __init__(self, num_cases):
@@ -768,7 +768,8 @@ def tuple_display_items(item):
         items.pop()
     elif len(items) == 1:
         return None
-    return None if any(not part or part.startswith("*") for part in items) else items
+    # (a yield takes the whole tuple)
+    return None if any(not part or part.startswith(("*", "yield ", ":", "=")) for part in items) else items
 
 
 def sequence_parts(tokens):
@@ -859,7 +860,9 @@ def subject_parts(item, cases, data_type_fields):
         except Unanalyzable:
             return False
         implied = None if other_match is None or other_match is True else implied_checks(other_match)
-        return bool(implied) and all(check in handled_checks(match, data_type_fields) for check in implied)
+        # (each case has its own names)
+        return bool(implied) and usable_checks(implied, all_names) == implied and all(check in handled_checks(match, data_type_fields) for check in implied)
+    all_names = set(name for matches, _ in cases for name in bound_names(matches))
     parts = [SubjectPart(narrowable_subject(item_code), i) for i, item_code in enumerate(items)]
     # (each of the alternatives of the earlier cases without guards)
     earlier = []

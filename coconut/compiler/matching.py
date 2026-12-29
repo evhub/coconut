@@ -74,6 +74,7 @@ from coconut.compiler.exhaustiveness import (
     fields_tuple_func,
     is_any,
     pattern_coverage,
+    sequence_parts,
 )
 from coconut.compiler.match_iterators import (
     ItemLocation,
@@ -4449,13 +4450,27 @@ except _coconut.Exception as _coconut_view_func_exc:
                     code += " = ".join(any_names) + " = _coconut_sentinel\n"
                 return code
             match_stmt = ""
-            if (
+            item_name = re.match(r"\w+", item, re.U).group()
+            # (the checks for a pattern like (x, y), which can match any iterable, put the items in a list or tuple of their own,
+            #  so Pyright only sees the union of all of their types there, which might not be assignable to a name that's been
+            #  annotated, like a parameter, so what they look at is an Any for it, if this gives it the types of all the names)
+            hide_from_checks = (
+                after_checks
+                and not self.comp.use_mypy_types
+                and item_name == item
+                and item.startswith(reserved_prefix)
+                and len(self.top_level_matches) == 1
+                and set(new_names) == set(self.all_names())
+                and item not in self.names_assigned_by_checks()
+                and any("star" in match or (sequence_parts(match) or "(")[-1] != "[" for match in root_sequence_patterns(tokens))
+            )
+            if hide_from_checks or (
                 after_checks
                 and (
                     any(starred_name_regex.search(pattern) for pattern, _, _, _ in cases)
                     or any("_coconut.pattern_class" in cls for cls in class_vars)
                 )
-                and re.match(r"\w+", item, re.U).group() not in self.names_assigned_by_checks()
+                and item_name not in self.names_assigned_by_checks()
             ):
                 # (Pyright gets the items of a tuple whose items are tuples themselves wrong in a pattern with a star in it
                 #  once it's seen a check of how long the tuple is, so this matches what it was before Coconut checked that;
@@ -4463,6 +4478,8 @@ except _coconut.Exception as _coconut_view_func_exc:
                 #  make_mypy_pattern_data))
                 subject = self.get_temp_var()
                 self.type_checking_decls.append(subject + " = " + item)
+                if hide_from_checks:
+                    self.type_checking_decls.append(item + " = _coconut_sentinel")
             elif self.shares_subject:
                 subject = self.get_temp_var()
                 match_stmt = subject + " = " + item + "\n"

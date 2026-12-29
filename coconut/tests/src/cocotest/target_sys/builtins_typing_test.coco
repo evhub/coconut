@@ -1832,6 +1832,16 @@ def tuple_match_narrowing_test() -> bool:
     assert (unsure(None, 1, Pair(1, "")), unsure(1, None, Pair(1, "a")), unsure(1, 2, Pair(None, "b"))) == (1, 2, 3)
     assert (unsure(None, 1, Pair(2, "")), unsure(1, None, Pair(1, "")), unsure(1, 2, Pair(3, "a"))) == (3, 2, 6)
 
+    # (and that what a pattern binds a parameter to is only what's at that place in the tuple)
+    def last_two(n: int | str, x: int, y: str) -> str:
+        match n, x, y:
+            case (int(), x, y):
+                return y * x
+            case (y, *_):
+                (x, *_, y) = (2, None, y)
+                return y * x
+    assert (last_two(0, 3, "a"), last_two("b", 3, "a")) == ("aaa", "bb")
+
     # and in match statements with one pattern
     def both(a: int?, b: int?) -> int:
         match (int(), int()) in (a, b):
