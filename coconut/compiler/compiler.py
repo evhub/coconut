@@ -63,6 +63,9 @@ from coconut._pyparsing import (
 
 from coconut.root import _coconut_partial as partial
 from coconut.constants import (
+    max_syntax_errs,
+    max_reparsed_lines_factor,
+    min_reparsed_lines,
     PY35,
     supported_py3_vers,
     byte_order_mark,
@@ -229,6 +232,7 @@ from coconut.terminal import (
 from coconut.compiler.match_iterators import (
     share_iterators,
 )
+from coconut.compiler.error_recovery import SourceRepairer
 from coconut.compiler.nested_calls import (
     Loop,
     split_nested_calls,
@@ -1348,6 +1352,8 @@ class Compiler(Grammar, CompilerSettings):
         self.possible_sequence_types = []
         # whether everything has been parsed, so that every name that the code defines is known
         self.done_parsing = False
+        # whether all of the pre-processing, which goes through the whole file before any of it is parsed, is done
+        self.done_preprocessing = False
         # need to keep earlier_names in interpreter, since later input uses what earlier input defined
         if self.earlier_names is None or not keep_state:
             # ("types" holds those that are types that can't be indexed (see is_defined_as_type), "matches_vars" those that the
@@ -4673,7 +4679,7 @@ class Compiler(Grammar, CompilerSettings):
         The first error of --strict is raised where it's found, so finding all of them costs nothing for code that has none.
         If there is one, the code is compiled again, carrying on after each of them as if it were a warning (which works for
         all of them, since --strict never changes what code does), to raise the first one with the rest as its
-        other_errors."""
+        other_errors. The other syntax errors are added to that too (see add_other_syntax_errs)."""
         parse_kwargs = dict(
             streamline=streamline,
             keep_state=keep_state,
@@ -4683,9 +4689,13 @@ class Compiler(Grammar, CompilerSettings):
         )
         try:
             return self.parse_once(inputstring, parser, preargs, postargs, **parse_kwargs)
-        except CoconutStyleError as err:
-            style_err = err
-        raise self.add_other_style_errs(style_err, inputstring, parser, preargs, postargs, **parse_kwargs)
+        except CoconutSyntaxError as err:
+            raised_err = err
+        if isinstance(raised_err, CoconutStyleError):
+            raised_err = self.add_other_style_errs(raised_err, inputstring, parser, preargs, postargs, **parse_kwargs)
+        if self.finds_other_errs:
+            raised_err = self.add_other_syntax_errs(raised_err, inputstring, parser, preargs, postargs, **parse_kwargs)
+        raise raised_err
 
     def add_other_style_errs(self, style_err, inputstring, parser, preargs, postargs, **parse_kwargs):
         """Get the error to raise for the given code, which compiling raised the given error of --strict for, with the rest of
@@ -4717,6 +4727,110 @@ class Compiler(Grammar, CompilerSettings):
             errs.setdefault((err.kwargs["ln"], 0) if err.location is None else err.location[:2], err)
         return raised_err.set_other_errors(errs[loc] for loc in sorted(errs) if errs[loc] is not raised_err)
 
+    # whether to look for more syntax errors after the first one
+    finds_other_errs = True
+
+    def add_other_syntax_errs(self, first_err, inputstring, parser, preargs, postargs, **parse_kwargs):
+        """Add the other syntax errors in the given code, which compiling raised the given error for, to its other_errors.
+
+        To find each of them, the statement with the last one found in it is replaced with something valid, and the code is parsed
+        again, starting from the top-level statement that it was in, since what's before that has already been parsed (so
+        with just one error, this takes no longer than compiling the code would have without it). An error that wouldn't be there
+        once the others are fixed is worse than not finding one, so this doesn't look at what could be different then (such as
+        everything after a triple-quoted string that isn't closed; see SourceRepairer)."""
+        if (
+            # (without it, what gets raised can be about how something was only tried to be parsed)
+            not USE_COMPUTATION_GRAPH
+            or parser is not self.file_parser
+            or preargs.get("strip")
+            or first_err.location is None
+            or isinstance(first_err, (CoconutStyleError, CoconutInternalException))
+            # (then there aren't any others)
+            or self.done_parsing
+        ):
+            return first_err
+        kept_state = (self.temp_var_counts.copy(), list(self.operators), list(self.operator_repl_table)) if parse_kwargs["keep_state"] else None
+        parse_kwargs["use_cache"] = False
+        errs = [first_err]
+        try:
+            self.find_other_syntax_errs(errs, parser, preargs, postargs, parse_kwargs)
+        except CoconutException:
+            # (such as for code that's nested too deeply)
+            logger.log_exc()
+        except Exception:
+            # (a bug here shouldn't hide the actual error)
+            if DEVELOP:
+                raise
+            logger.log_exc()
+        finally:
+            if kept_state is not None:
+                self.temp_var_counts, self.operators, self.operator_repl_table = kept_state
+        if len(errs) == 1:
+            return first_err
+        return first_err.set_other_errors(sorted(first_err.other_errors + tuple(errs[1:]), key=lambda err: err.location or (0, 0)))
+
+    def find_other_syntax_errs(self, errs, parser, preargs, postargs, parse_kwargs):
+        """Add the errors found after the one in the given list to it (see add_other_syntax_errs)."""
+        err = errs[0]
+        repairer = SourceRepairer(self.original_lines)
+        repairer.uses_unknown_operator(err.line, err.bare_message)
+        start_line = 0
+        # (how much there is to parse again, rather than how long it takes, so that the errors found are always the same)
+        lines_left = max_reparsed_lines_factor * len(self.original_lines) + min_reparsed_lines
+        while len(errs) < max_syntax_errs:
+            if self.done_preprocessing:
+                start_line = repairer.clear_before(err.line)
+            if err.line >= repairer.unsure_from:
+                if not repairer.remove_unsure():
+                    return
+            elif not repairer.repair(
+                err.line,
+                err.bare_message,
+                # (pre-processing only looks at brackets, strings, and indentation)
+                is_in_header=not self.done_preprocessing or err.bare_message.startswith("expected ':'"),
+            ):
+                return
+            text, is_all = repairer.text, True
+            while True:
+                try:
+                    self.parse_once(text, parser, preargs, postargs, style_errs=[], only_parse=True, **parse_kwargs)
+                    return
+                except CoconutSyntaxError as new_err:
+                    err = new_err
+                if self.done_parsing or err.location is None or isinstance(err, CoconutInternalException):
+                    return
+                if err.line >= repairer.unsure_from:
+                    # (once pre-processing is done, what's before this has all been parsed)
+                    if self.done_preprocessing or not repairer.remove_unsure():
+                        return
+                    text, is_all = repairer.text, True
+                    continue
+                # (what's in strings and what isn't changed when the statement of another error was replaced)
+                if err.bare_message.startswith("unclosed string (nothing closes"):
+                    return
+                # (pre-processing, which always starts at the beginning, takes a lot less time than parsing)
+                lines_left -= err.line - start_line if self.done_preprocessing else err.line // 10
+                if lines_left < 0:
+                    return
+                # (once pre-processing is done, everything's closed, but maybe by another error)
+                if is_all:
+                    broken_text = repairer.get_text_to_broken(err.line)
+                    if broken_text is not None:
+                        text, is_all = broken_text, False
+                        continue
+                if self.done_preprocessing and repairer.could_need_replaced(err.line):
+                    return
+                near = repairer.repair_near(err.line, err.bare_message)
+                if near is None:
+                    break
+                if not repairer.expand_repair(near, err.line):
+                    return
+                text, is_all = repairer.text, True
+            # (fixing the first of these fixes the rest too)
+            is_same = isinstance(err, CoconutTargetError) and any(isinstance(other, CoconutTargetError) for other in errs)
+            if not repairer.uses_unknown_operator(err.line, err.bare_message) and not is_same:
+                errs.append(err)
+
     def parse_once(
         self,
         inputstring,
@@ -4729,9 +4843,10 @@ class Compiler(Grammar, CompilerSettings):
         use_cache=None,
         destpath=None,
         style_errs=None,
+        only_parse=False,
     ):
         """Use the parser to parse the inputstring (see parse), raising the first error of --strict, or, if given a list of
-        style_errs, adding all of them to it (and not showing any warnings)."""
+        style_errs, adding all of them to it (and not showing any warnings). If only_parse, just check that it can be parsed."""
         # (as in Python, a UTF-8 byte order mark at the start of the code is ignored)
         if inputstring.startswith(byte_order_mark):
             inputstring = inputstring[len(byte_order_mark):]
@@ -4764,6 +4879,7 @@ class Compiler(Grammar, CompilerSettings):
                 with logger.gather_parsing_stats():
                     try:
                         pre_procd = self.pre(inputstring, keep_state=keep_state, **preargs)
+                        self.done_preprocessing = True
                         # (type checkers don't allow using both type parameters and type variables in the same definition, so if
                         #  one definition needs type variables, everything uses them)
                         self.backport_type_params = (3, 12) <= self.target_info < (3, 13) and self.has_type_param_defaults(pre_procd)
@@ -4784,6 +4900,8 @@ class Compiler(Grammar, CompilerSettings):
                                 parsed = parse(parser, pre_procd, inner=False)
                             # (before the scope's callbacks run, which are for checks that need every name to be known)
                             self.done_parsing = True
+                        if only_parse:
+                            return None
                         redefined_builtins, redeclared_builtins = self.get_redefined_builtins(pre_procd)
                         out = self.post(
                             parsed, keep_state=keep_state, redefined_builtins=redefined_builtins, redeclared_builtins=redeclared_builtins,

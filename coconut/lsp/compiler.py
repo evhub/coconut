@@ -472,11 +472,13 @@ def _err_to_diagnostic(err, source_lines, severity):
 
 
 def compile_coconut(code, settings=None):
-    """Compile code; returns {"compiled": str or None, "diagnostics": [...], "info": {...}}."""
+    """Compile code; returns {"compiled": str or None, "diagnostics": [...], "info": {...}}. If the other_errors setting is False, only
+    looks for the first syntax error, which takes less time for code that has any, and the result says whether there "could_be_others"."""
     settings = dict(DEFAULT_SETTINGS, **(settings or {}))
     source_lines = code.splitlines()
     diagnostics = []
     compiled = None
+    could_be_others = False
     try:
         from coconut.api import get_state, parse
         from coconut.exceptions import CoconutException
@@ -494,10 +496,17 @@ def compile_coconut(code, settings=None):
             _setup(settings)
             _set_incremental(code)
             # (as opposed to giving it the file's name, which would then be in its messages)
-            get_state(False).comp.is_init_file = bool(settings.get("is_init_file"))
+            comp = get_state(False).comp
+            comp.is_init_file = bool(settings.get("is_init_file"))
+            # (some versions of Coconut only ever find the first one)
+            if hasattr(type(comp), "finds_other_errs"):
+                comp.finds_other_errs = bool(settings.get("other_errors", True))
+                could_be_others = not comp.finds_other_errs
             compiled = parse(code, "sys")
         except CoconutException as err:
-            diagnostics.append(_err_to_diagnostic(err, source_lines, SEVERITY_ERROR))
+            errs = (err,) + tuple(getattr(err, "other_errors", ()))
+            diagnostics += [_err_to_diagnostic(one_err, source_lines, SEVERITY_ERROR) for one_err in errs]
+            diagnostics.sort(key=lambda diag: (diag["range"]["start"]["line"], diag["range"]["start"]["character"]))
         except RecursionError:
             diagnostics.append({
                 "range": make_range(0, 0, 0, 0), "severity": SEVERITY_ERROR, "source": "coconut",
@@ -533,7 +542,7 @@ def compile_coconut(code, settings=None):
         except Exception:
             traceback.print_exc(file=sys.stderr)
 
-    return {"compiled": compiled, "diagnostics": diagnostics}
+    return {"compiled": compiled, "diagnostics": diagnostics, "could_be_others": could_be_others and compiled is None}
 
 
 def format_with(run_format, path=None):
@@ -555,11 +564,19 @@ def format_with(run_format, path=None):
             line_length = configured_line_length(path)
         except CoconutException as err:
             config_warnings.append("ignoring invalid project configuration: " + _first_line(err))
+    from coconut.compiler import Compiler
     with _coconut_lock, collect_warnings() as warnings:
+        # (since only the first error is shown; some versions of Coconut only ever find that one)
+        finds_other_errs = getattr(Compiler, "finds_other_errs", False)
+        if finds_other_errs:
+            Compiler.finds_other_errs = False
         try:
             formatted = run_format(functools.partial(format_code, line_length=line_length))
         except CoconutException as err:
             return {"error": _first_line(err)}
+        finally:
+            if finds_other_errs:
+                Compiler.finds_other_errs = True
     return {"formatted": formatted, "warnings": config_warnings + [_first_line(warning) for warning in warnings]}
 
 

@@ -371,7 +371,7 @@ class TestHeader(unittest.TestCase):
                 for filename in filenames:
                     if filename.endswith(".py"):
                         with open(os.path.join(path, filename), "rb") as source_file:
-                            sources[filename] = source_file.read()
+                            sources[os.path.relpath(os.path.join(path, filename), base_dir)] = source_file.read()
         assert len(sources) > 20, sources.keys()
         for target in ("", "2", "27"):
             sources["__coconut__.py for " + repr(target)] = getheader("__coconut__", use_hash=None, target=target, no_tco=False, strict=False, no_wrap=False)

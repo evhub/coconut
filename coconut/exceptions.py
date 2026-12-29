@@ -195,8 +195,8 @@ class CoconutSyntaxError(CoconutException):
     #  string, such that more code after it could fix it (see Compiler.check_complete)
     at_end = False
 
-    # the other errors to show along with this one: the rest of the --strict errors in the same code, since only the first
-    #  one gets raised (see Compiler.parse)
+    # the other errors to show along with this one: the rest of the syntax errors and --strict errors in the same code, since
+    #  only the first one that's found gets raised (see Compiler.parse)
     other_errors = ()
 
     def set_other_errors(self, errs):
@@ -205,6 +205,13 @@ class CoconutSyntaxError(CoconutException):
         # (which tracebacks show, from Python 3.11 on, as does format_error on every version)
         self.__notes__ = [err.__class__.__name__ + ": " + str(err) for err in self.other_errors]
         return self
+
+    def format_all(self):
+        """Get what to show for this error and its other errors, in the order that they come in in the code."""
+        errs = (self,) + self.other_errors
+        if self.location is not None:
+            errs = sorted(errs, key=lambda err: (0, 0) if err.location is None else err.location[:2])
+        return "\n".join(err.__class__.__name__ + ": " + str(err) for err in errs)
 
     @property
     def bare_message(self):
