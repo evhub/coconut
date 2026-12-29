@@ -360,7 +360,7 @@ incdec_re = lazy_regex(name_or_close_re + r"[ \t]*(\+\+|--)\Z", re.U)
 #  part of a None-aware operator ('?.', '?[', '?(', '??') or the end of an optional type ('int?)', 'int? =', 'int?:'),
 #  then something other than a comment, then a ':' on the same line (lines joined inside brackets are separated by
 #  form feeds), where the '?' isn't part of a None-aware pipe or composition operator either ('|?>', '..?>', '<*?|')
-c_conditional_re = lazy_regex(r"[^\s(\[{,=?:.|<*][ \t]*\?[ \t]*[^\s?.\[(=)\]},:#>|*][^\n\x0c]*:(?!=)")
+c_conditional_re = lazy_regex(r"[^\s(\[{,=?:.|<*][ \t]*\?[ \t]*(?:[^\s?.\[(=)\]},:#>|*][^\n\x0c]*|(?<=\s\?\s)[(\[][^\n\x0c]*[)\]][ \t]*):(?!=)")
 c_conditional_message = "use 'a if cond else b' instead of 'cond ? a : b'"
 # the Elvis operator, as in 'x ?: default', from languages like Kotlin and Groovy
 elvis_message = "use '??' instead of '?:' (as in 'x ?? default', which is 'default' when 'x' is None, or 'x or default' for when 'x' is falsy)"
@@ -425,7 +425,7 @@ brace_block_message = "blocks start with ':' and are indented, rather than being
 # a block in '{...}' on one line, as in 'def f(x) { return x }' or 'else { y }' (but not a set or dict, as in
 #  'for x in {1, 2}')
 one_line_brace_block_re = lazy_regex(
-    r"(?:(?:if|elif|for|while|with|except|def|class|match|case)\b[^\n\x0c{:]*?(?:[)\]" + unwrapper + r"]|(?<![\w.])(?!(?:in|is|if|else|and|or|not)\b)\w+)|(?:else|try|finally)\b)"
+    r"(?:(?:if|elif|for|while|with|except|def|data|class|match|case)\b[^\n\x0c{:]*?(?:[)\]" + unwrapper + r"]|(?<![\w.])(?!(?:in|is|if|else|and|or|not)\b)\w+)|(?:else|try|finally)\b)"
     + r"([ \t]*\{[ \t]*)([^\n\x0c]*?)[ \t;]*\}\Z",
     re.U,
 )
@@ -7857,6 +7857,13 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
         item = top_level_text(original[open_index + 1:endpoint]).split(",")[-1] if open_index is not None else top_level_text(line_before)
         if not re.search(r"(?:^|[^\w.])(?:if|match|case|for|while|try|except|else)\b", item, re.U):
             return ("expected 'if' before 'else' (a conditional expression looks like 'a if cond else b')", len(original) - len(stripped_after))
+
+    # a conditional expression without its 'if', as in 'x = a then b else c'
+    if re.match(r"then\b[^\n]*(?<![\w.])else\b", stripped_after, re.U):
+        open_index = unclosed_bracket(original, endpoint)
+        item = top_level_text(original[open_index + 1:endpoint]).split(",")[-1] if open_index is not None else top_level_text(line_before)
+        if not re.search(r"(?:^|[^\w.])(?:if|match|case|for|while|elif)\b", item, re.U):
+            return ("expected 'if' before the condition (a conditional expression looks like 'if cond then a else b' or 'a if cond else b')", len(original) - len(stripped_after))
 
     # a conditional expression without its value, as in 'x = if y else 2', or with a ':', as in 'f = x => if x: 1 else: 2'
     #  (where the parser stops at the 'else' or after the ':')
