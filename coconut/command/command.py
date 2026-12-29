@@ -2235,7 +2235,8 @@ class Command(object):
 
         def run(**kwargs):
             """Run Pyright with the given arguments for subprocess.run."""
-            kwargs.update(stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True)
+            # (Pyright always writes UTF-8, which isn't what Python expects by default on Windows)
+            kwargs.update(stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True, encoding="utf-8", errors="replace")
             if stderr_file is not None:
                 with open(stderr_file, "w") as opened:
                     kwargs["stderr"] = opened

@@ -2416,6 +2416,22 @@ def test_pyright_type_checking(project, setting):
         client.close()
 
 
+def test_checker_output_encoding():
+    # what type checkers write is read as UTF-8, whatever encoding Python uses by default (e.g. on Windows)
+    code = r"""
+import sys
+from coconut.lsp.typecheck import run_checker
+raw = r"import sys; sys.stdout.buffer.write(b'\xc2\xa0')"
+encoded = r"print(u'\u03c0')"
+print([ascii(run_checker("test", [sys.executable, "-c", args], None, 60)[0].strip("\r\n")) for args in (raw, encoded)])
+"""
+    env = dict(os.environ, LC_ALL="C", PYTHONCOERCECLOCALE="0", PYTHONUTF8="0")
+    env.pop("PYTHONIOENCODING", None)
+    env["PYTHONPATH"] = os.pathsep.join(path for path in sys.path if path)
+    out = subprocess.check_output([sys.executable, "-c", code], env=env)
+    assert out.decode("ascii").strip() == str([ascii("\xa0"), ascii("\u03c0")])
+
+
 def test_pyright_server_notices_changes(tmp_path, monkeypatch):
     # Pyright keeps running between checks, but finds what it would if it had just been started
     pytest.importorskip("pyright")

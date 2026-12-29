@@ -179,9 +179,12 @@ def checker_failed(name, out, err, returncode):
 def run_checker(name, args, cwd, timeout, env=None, own_group=False):
     """Run a type checker process; returns (stdout, stderr, return code), or raises a CheckerFailed if it timed out. own_group is as for start_checker."""
     # stdin must not be inherited: in the language server it's the LSP pipe from the editor
+    # (on Windows, Pyright's output isn't in the encoding that Python expects by default, and mypy, which uses that one, can fail to
+    #  write what's not in it)
     proc = start_checker(
-        args, cwd=cwd, env=env, own_group=own_group, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-        universal_newlines=True,
+        args, cwd=cwd, env=dict(os.environ if env is None else env, PYTHONIOENCODING="utf-8"), own_group=own_group,
+        stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        universal_newlines=True, encoding="utf-8", errors="replace",
     )
     try:
         out, err = proc.communicate(timeout=timeout)
