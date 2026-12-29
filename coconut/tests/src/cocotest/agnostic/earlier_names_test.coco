@@ -10,6 +10,16 @@ class HasB:
     def __hash__(self) = hash(self.b)
 
 
+class EqualsAll:
+    def __eq__(self, other) = True
+    def __hash__(self) = 0
+
+def last_is_repeated(v):
+    # (which uses the x that the search binds, not what x was before the match)
+    match ((*z, x, *z, ==x) as x) in v:
+        return True
+    return False
+
 def same_boxes(v):
     match (Box(n), Box(==n)) in v:
         return n
@@ -171,6 +181,9 @@ names = Outer
 
 def earlier_names_test() -> bool:
     """Tests patterns that use names that they've already bound."""
+
+    assert last_is_repeated((EqualsAll(), EqualsAll()))
+    assert not last_is_repeated((1, 1)) and not last_is_repeated((1, 2, 3)) and not last_is_repeated(())
 
     # every kind of code in a pattern, after every kind of pattern
     assert same_boxes((Box(1), Box(1))) == 1

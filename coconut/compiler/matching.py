@@ -1818,7 +1818,11 @@ if not TYPE_CHECKING and {assign_to} is _coconut_sentinel:
             return
         varname = self.get_bound_name(varname)
         # (what's inside of an as pattern can use a name that the as pattern binds if it binds it too)
-        self.names_being_bound = tuple(name for name in self.names_being_bound if name != varname)
+        matcher = self
+        while matcher is not None:
+            # (and so can what comes after it, which a parent of this matcher might match)
+            matcher.names_being_bound = tuple(name for name in matcher.names_being_bound if name != varname)
+            matcher = matcher.parent
         set_name_var = self.get_set_name_var(varname)
         if varname in self.parent_names:
             # no need to increment if it's from the parent
