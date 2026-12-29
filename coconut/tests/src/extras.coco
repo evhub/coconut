@@ -10067,6 +10067,23 @@ def f[T](x):
             assert mixed_compiled in mixed_line, (mixed_partial, mixed_line)
             assert not_compiled not in mixed_line, (mixed_partial, mixed_line)
 
+    # pipes into chains, like xs |> f :: ys, which can't be called
+    for chain_line, chain_col in (
+        ("ys = xs |> f :: [3]", 13),
+        ("ys = [0] :: xs |> f :: [3] |> list", 20),
+        ("ys = [0] :: xs |> map$((x) => [x] :: xs) :: [1]", 41),
+        ("ys = f :: [3] <| xs", 7),
+        ("ys = xs |?> f :: [3]", 14),
+    ):
+        with collect_warnings() as collected:
+            parse("xs = [1]\nf = map$(.+1)\n" + chain_line + "\n")
+        assert len(collected) == 1, (chain_line, collected)
+        assert "'::' binds more tightly than pipes" in collected[0].bare_message, collected
+        assert chain_line.index("::", chain_col) == chain_col and "\n" + "  " + chain_line[:chain_col] in str(collected[0]), (chain_line, str(collected[0]))
+    with collect_warnings() as collected:
+        parse("xs = [1]\nf = map$(.+1)\nys = (xs |> f) :: [3]\nys = [0] :: xs |> f |> map$(str)\nys = f <| [0] :: xs\nys = xs |> f :: [3]  # NOQA\nys = xs |> map$(x => [x] :: xs)\n")
+    assert not collected, collected
+
     # pipes into calls of built-ins with too few arguments, like xs |> map(f), which call what the call returns
     def pipe_into_call_warnings(code) =
         with collect_warnings() as collected:

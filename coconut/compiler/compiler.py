@@ -650,6 +650,8 @@ pipe_into_call_start_regex = lazy_regex(r"([^\W\d]\w*)[ \t]*\(", re.U)
 # the end of a forward pipe (|>, |*>, |?>, ..., or a unicode one like ↦), or the start of a backward pipe (<|, ..., or ↤)
 forward_pipe_end_regex = lazy_regex("(?:\\|\\??\\*{0,2}>|\u21a6)\\Z")
 backward_pipe_start_regex = lazy_regex("<\\*{0,2}\\??\\||\u21a4")
+# any pipe, chain, or bracket
+pipe_or_chain_regex = lazy_regex("::|\\|\\??\\*{0,2}>|\u21a6|<\\*{0,2}\\??\\||\u21a4|[()\\[\\]{}]")
 # the end or start of a function composition operator (.., ..>, <.., ..*>, <*?.., ..., or a unicode one like ∘ or ∘>)
 compose_op_end_regex = lazy_regex("(?:(?<!\\.)\\.\\.(?:\\??\\*{0,2}>)?|<\\*{0,2}\\??\\.\\.|\u2218(?:\\??\\*{0,2}>)?|<\\*{0,2}\\??\u2218)\\Z")
 compose_op_start_regex = lazy_regex("\\.\\.(?!\\.)|<\\*{0,2}\\??(?:\\.\\.|\u2218)|\u2218")
@@ -9622,6 +9624,42 @@ if TYPE_CHECKING:
             endpoint=method_match.end() - 1 if method_match else None,
         )
 
+    def warn_pipe_into_chain(self, original, loc):
+        """Warn about piping into a chain, as in 'xs |> f :: ys', which always raises a TypeError, since a chain can't be called."""
+        # (the first :: in the pipeline that's in something that's piped into, from before or after)
+        depth = 0
+        after_pipe = False
+        chain_loc = first_chain_loc = None
+        for match in pipe_or_chain_regex.finditer(original, loc):
+            token = match.group()
+            if token in open_chars:
+                depth += 1
+            elif token in close_chars:
+                depth -= 1
+                if depth < 0:
+                    break
+            elif depth:
+                continue
+            elif token == "::":
+                if after_pipe:
+                    chain_loc = match.start()
+                    break
+                if first_chain_loc is None:
+                    first_chain_loc = match.start()
+            elif forward_pipe_end_regex.match(token):
+                after_pipe = True
+                first_chain_loc = None
+            else:
+                chain_loc = first_chain_loc
+                break
+        self.strict_err_or_warn(
+            "'::' binds more tightly than pipes, so this pipes into the whole chain, as in 'x |> (f :: ys)', which raises a TypeError (to chain onto what the pipe returns, put parentheses around the pipe, as in '(x |> f) :: ys')",
+            original,
+            loc if chain_loc is None else chain_loc,
+            noqa_able=True,
+            endpoint=None if chain_loc is None else chain_loc + 2,
+        )
+
     def is_independent_expr(self, original, expr):
         """Whether evaluating the given compiled expression does nothing, and gives the same thing whatever has been run before
         it: whether it's a literal, a name that isn't assigned anywhere other than in its own scope, a lambda without
@@ -9770,6 +9808,8 @@ if TYPE_CHECKING:
                 if name == "expr":
                     func, = split_item
                     self.check_pipe_into_call(loc, func)
+                    if func.startswith("_coconut_flatten("):
+                        self.warn_pipe_into_chain(original, loc)
                     # (a partial with a ?, as in x |> f$(?, y), which would evaluate y before x)
                     if isinstance(func, PlaceholderPartialResult) and not stars and self.can_swap_evaluation(original, subexpr, func.values_after):
                         return "({f})({args})".format(f=func.func, args=join_args((func.args_before, subexpr, func.args_after)))
