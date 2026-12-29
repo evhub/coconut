@@ -2769,7 +2769,9 @@ class Grammar(object):
         no_fat_arrow_stmt_lambdef_body, _fat_arrow = disable_inside(stmt_lambdef_body, unsafe_fat_arrow)
         fat_arrow <<= _fat_arrow
         stmt_lambdef_suite = (
-            lambda_dash_arrow + no_fat_arrow_stmt_lambdef_body + ~fat_arrow
+            # (if there's still something after the body that would've been part of it if it could be, then the body is only the start
+            #  of a return type that isn't an expression, such as the 'list' of 'list[(int; str)]' or the 'int' of 'int | (int; str)')
+            lambda_dash_arrow + no_fat_arrow_stmt_lambdef_body + ~regex_item(r"=>|\u21d2|->|\u2192|[\[(|&?$.]")
             | Optional(arrow.suppress() + typedef_test) + fat_arrow.suppress() + stmt_lambdef_body
         )
 

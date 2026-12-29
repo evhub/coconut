@@ -14719,6 +14719,12 @@ def test_lambda_arrows() -> bool:
             ), code
             assert type_warning.suggestion == (func_type, "type " + func_type), code
             assert format_code(code + "\n") == code + "\n"
+    with collect_warnings() as collected:
+        tuple_return = parse("f = def (x: int) -> list[(int; ...)] => [(x,)]", "sys")
+    assert not collected, collected
+    tuple_return_vars = {}
+    exec(tuple_return, tuple_return_vars)
+    assert tuple_return_vars["f"](1) == [(1,)]
     # what isn't a lambda keeps its ->, including where it's first parsed as one
     for not_warned in (
         "def f(x: int -> int, *args: (int, str) -> int) -> int -> int = x",
@@ -14729,6 +14735,13 @@ def test_lambda_arrows() -> bool:
         "x = cast(type (int, str) -> int, f)",
         "f = def (x) -> int => x",
         "f = def (x: int -> int) -> int -> int => x",
+        # (return types that aren't expressions, but start with one that could be the body of a lambda that uses ->)
+        "f = def (x) -> list[(int; ...)] => [(x,)]",
+        "f = def (x) -> list[(int; str)?] | None => x",
+        "f = def (x) -> list[[(int; ...)]] -> int => x",
+        "f = def (x) -> int | (int; str) => x",
+        "f = def (x) -> a.b[(int;)][] => x",
+        "f = print$(def (x) -> dict[str, (int; ...)] => x)",
         "f = copyclosure def (x) -> int => x",
         "case def f:\n    type(x: int) -> int\n    case(x) = x",
         "match f -> y = x",
