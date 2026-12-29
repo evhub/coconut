@@ -6836,6 +6836,8 @@ found undefined name 'न\u094dx' (use explicit '\\न\u094dx' syntax to bypass)
     # (Pyright needs it to be an explicit type alias to use it in annotations when it's imported from more than one module)
     assert "Opt: _coconut.typing.TypeAlias = _coconut.typing.Union[Some[_coconut_typevar_T_0], Nada[_coconut_typevar_T_0]]\n" in union_out
     assert "Opt = _coconut_union_Opt" in union_out
+    # (and doesn't accept a Union of just one type)
+    assert "One: _coconut.typing.TypeAlias = Only[_coconut_typevar_T_0]\n" in parse("union One[T]:\n    data Only(x: T)\n", "lenient")
     assert "    Shape: _coconut.typing.TypeAlias = Circle | Square\n" in parse("union Shape:\n    data Circle(r)\n    data Square(s)\n", "lenient")
     assert "        Shape = Circle | Square\n" in parse("class C:\n    union Shape:\n        data Circle(r)\n        data Square(s)\n", "lenient")
     assert "        Shape = Circle | Square\n" in parse("def f():\n    union Shape:\n        data Circle(r)\n        data Square(s)\n", "lenient")

@@ -12108,7 +12108,7 @@ if not TYPE_CHECKING:
             # (type checkers don't let the value of a type statement in a class body see the names in the class body,
             #  so there the variants are qualified by the classes they're in)
             type_checking_def = "type " + name + params["native_params"] + " = " + " | ".join(name_prefix + member for member in union_members)
-        elif params["paramdefs"]:
+        elif params["paramdefs"] and len(union_members) > 1:
             type_checking_def = name + " = _coconut.typing.Union[" + ", ".join(union_members) + "]"
         else:
             # (the X | Y form, rather than Union[X, Y], also lets type checkers accept isinstance(x, name);
