@@ -192,7 +192,7 @@ class Engine(object):
             # (the file has been changed since)
             del self.cache[other]
         if key not in self.cache and layout is not None:
-            result, good_text, errors = compile_cells(layout, lambda code: self.compiler.call("compile", {"code": code, "settings": settings}))
+            result, good_text, errors = compile_cells(layout, lambda code: self.compiler.call("compile", {"code": code, "settings": dict(settings, other_errors=False)}))
             good = CompiledDocument(good_text, result["compiled"]) if result.get("compiled") is not None else None
             result = dict(
                 result, errors=errors, diagnostics=in_cells(layout, notebook_diagnostics(layout, result, errors)),
@@ -212,7 +212,7 @@ class Engine(object):
                 repaired = repair_source(repaired, line) if line is not None else None
                 if repaired is None:
                     break
-                attempt = self.compiler.call("compile", {"code": repaired, "settings": dict(settings, lint=False)})
+                attempt = self.compiler.call("compile", {"code": repaired, "settings": dict(settings, lint=False, other_errors=False)})
                 diags = attempt.get("diagnostics", [])
                 if attempt.get("compiled") is not None:
                     good = CompiledDocument(repaired, attempt["compiled"])

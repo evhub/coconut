@@ -74,6 +74,9 @@ MIN_CHANGE_DEBOUNCE = 0.2
 # how much longer a compile that a newer change has made pointless has to be going to take to be stopped, since what stops it is starting the
 #  worker again (which takes about 0.3 seconds, and the next compile takes a bit longer)
 MIN_TIME_SAVED = 1.0
+# how long looking for the errors after the first one has to have been going on to be stopped by a change, since the first one of the changed
+#  document has to wait for it, and the longer it's taken, the longer it probably will
+MAX_FINDING_OTHERS_TIME = 0.5
 # how old the last result of compiling a document can be (or how many times as long as compiling it takes, if that's more) for one to be
 #  stopped, so that what's known about it doesn't get too old while someone keeps typing
 MAX_RESULT_AGE = 5.0
@@ -131,11 +134,13 @@ class Document(object):
         self.good_version = None
         self.compiled_version = None  # version of the last compile attempt
         self.diagnostics = []
+        self.all_errors = None  # (the last text that more than one syntax error was found in, those errors)
         self.needs_compile = True
         self.compile_after = 0.0
         self.changed_at = 0.0
         self.compile_time = CHANGE_DEBOUNCE  # how long the last compile took
         self.good_compile_time = 0.0  # how long the last one that succeeded took
+        self.finding_others = False  # whether the errors after the first one are being looked for (see show_all_errors)
         self.compiled_at = 0.0  # when the last one was done
         self.is_read_ahead = False  # whether what completing a name in it needs has been read (see read_ahead)
         self.compiled_event = threading.Event()
@@ -527,7 +532,9 @@ class CoconutLanguageServer(object):
         self.schedule(doc, min(MIN_CHANGE_DEBOUNCE + doc.compile_time, CHANGE_DEBOUNCE))
         # (stop compiling an earlier version of it, if that would hold this up)
         spent = self.compiler.time_spent(doc)
-        if spent is not None and doc.good_compile_time - spent > MIN_TIME_SAVED:
+        if spent is not None and doc.finding_others and spent > MAX_FINDING_OTHERS_TIME:
+            self.compiler.cancel(doc)
+        elif spent is not None and doc.good_compile_time - spent > MIN_TIME_SAVED:
             max_age = max(MAX_RESULT_AGE, MAX_RESULT_AGE_FACTOR * doc.good_compile_time)
             if time.time() - doc.compiled_at < max_age:
                 self.compiler.cancel(doc)
@@ -836,12 +843,13 @@ class CoconutLanguageServer(object):
         try:
             if layout is None:
                 settings, config_diagnostics = project_settings(settings, doc.path, self.explicit_settings)
-                result = self.compile_text(doc, text, settings)
+                # (so that looking for the rest of the errors doesn't hold up showing the first one)
+                result = self.compile_text(doc, text, dict(settings, other_errors=False))
             else:
                 # (as in the Coconut kernel, the project's configuration doesn't apply)
                 known_errors = list(doc.known_errors)
                 result, good_text, errors = compile_cells(
-                    layout, lambda code: self.compile_text(doc, code, settings), doc.known_errors, REPAIR_TIME_BUDGET,
+                    layout, lambda code: self.compile_text(doc, code, dict(settings, other_errors=False)), doc.known_errors, REPAIR_TIME_BUDGET,
                     lambda i, error: self.show_error(doc, layout, i, error),
                 )
         except CompileCancelled:
@@ -855,17 +863,20 @@ class CoconutLanguageServer(object):
             log("compile failed:", err)
             result = {"compiled": None, "diagnostics": []}
         good_compiled = result.get("compiled")
+        if good_compiled is not None:
+            doc.all_errors = None
         diagnostics = notebook_diagnostics(layout, result, errors) if layout is not None else result.get("diagnostics", [])
         doc.compile_time = time.time() - started
         slow = doc.compile_time > REPAIR_TIME_BUDGET / 2
+        all_diagnostics = None
         if layout is None and good_compiled is None and not result.get("fatal") and not (slow and doc.good is not None):
             # (which can take a while longer)
             with self.cond:
                 is_shown = self.docs.get(doc.uri) is doc and doc.version == version
                 if is_shown:
-                    doc.diagnostics = config_diagnostics + diagnostics
+                    doc.diagnostics = config_diagnostics + diagnostics + self.last_errors(doc, text, diagnostics)
                     self.publish(doc)
-            good_text, good_compiled = self.repaired_compile(doc, text, version, result.get("diagnostics", []), settings)
+            good_text, good_compiled, all_diagnostics = self.repaired_compile(doc, text, version, result, settings, config_diagnostics)
         if result.get("fatal"):
             if not self.reported_fatal:
                 self.reported_fatal = True
@@ -886,8 +897,15 @@ class CoconutLanguageServer(object):
             doc.compiled_version = version
             doc.compiled_at = time.time()
             current = doc.version == version
+            if all_diagnostics is not None:
+                diagnostics = all_diagnostics
+            # (if it compiles once one line is replaced, there aren't any errors other than the first one)
+            has_others = layout is None and all_diagnostics is None and good_compiled is None and result.get("could_be_others")
             if current:
-                doc.diagnostics = config_diagnostics + diagnostics
+                old_diagnostics = doc.diagnostics
+                doc.diagnostics = config_diagnostics + diagnostics + (self.last_errors(doc, text, diagnostics) if has_others else [])
+                if doc.diagnostics != old_diagnostics:
+                    is_shown = False
                 if layout is not None:
                     doc.errors = errors
                     if good_compiled is None and list(doc.known_errors) != known_errors:
@@ -912,6 +930,56 @@ class CoconutLanguageServer(object):
                 self.to_prepare.pop(doc.uri, None)
                 self.to_prepare[doc.uri] = text
                 self.prepare_cond.notify_all()
+        if current and has_others:
+            self.show_all_errors(doc, text, version, settings, config_diagnostics)
+
+    def show_all_errors(self, doc, text, version, settings, config_diagnostics):
+        """Look for all of the syntax errors in a document whose first one is already shown, and show the rest too. Returns its
+        diagnostics, or None if they weren't found."""
+        if self.is_outdated(doc, version):
+            return None
+        doc.finding_others = True
+        try:
+            result = self.compile_text(doc, text, dict(settings, lint=False))
+        except CompileCancelled:
+            raise
+        except Exception as err:
+            log("looking for more errors failed:", err)
+            return None
+        finally:
+            doc.finding_others = False
+        diagnostics = result.get("diagnostics", [])
+        with self.cond:
+            if self.docs.get(doc.uri) is not doc:
+                return None
+            errors = [diag for diag in diagnostics if diag.get("severity") == SEVERITY_ERROR]
+            doc.all_errors = (text, errors) if len(errors) > 1 else None
+            if doc.version == version and doc.diagnostics != config_diagnostics + diagnostics:
+                doc.diagnostics = config_diagnostics + diagnostics
+                self.publish(doc)
+        return diagnostics
+
+    def last_errors(self, doc, text, diagnostics):
+        """Get the errors to keep showing while looking for the rest of the errors after the first one (which the given diagnostics have), so
+        that they don't disappear and come back every time that something else in the document is changed: those that were found the last
+        time, if they're on lines that haven't changed since."""
+        if doc.all_errors is None or not diagnostics:
+            return []
+        old_text, errors = doc.all_errors
+        diff = LineDiff(old_text.splitlines(), text.splitlines())
+        found = set(diag["range"]["start"]["line"] for diag in diagnostics if diag.get("severity") == SEVERITY_ERROR)
+        kept = []
+        for diag in errors:
+            rng = diag["range"]
+            start, end = [diff.old_to_new(rng[key]["line"]) for key in ("start", "end")]
+            if start is not None and end is not None and start not in found:
+                kept.append(dict(diag, range=make_range(start, rng["start"]["character"], end, rng["end"]["character"]), data={}))
+        return kept
+
+    def is_outdated(self, doc, version):
+        """Whether the given version of a document has been changed since, or is going to be compiled again anyway."""
+        with self.cond:
+            return self.docs.get(doc.uri) is not doc or doc.version != version or doc.needs_compile
 
     def compile_text(self, doc, text, settings):
         """Compile a version of the text of a document, raising CompileCancelled if a change to it makes that pointless."""
@@ -1131,31 +1199,40 @@ class CoconutLanguageServer(object):
                     break
                 self.cond.wait(1.0)
         self.has_garbage = True
-        result = self.compiler.call("compile", {"code": text, "settings": dict(self.settings, lint=False)})
+        result = self.compiler.call("compile", {"code": text, "settings": dict(self.settings, lint=False, other_errors=False)})
         return result.get("compiled")
 
-    def repaired_compile(self, doc, text, version, diagnostics, settings):
+    def repaired_compile(self, doc, text, version, result, settings, config_diagnostics):
         """After a failed compile, compile a version with the broken line(s) neutralized, so
-        that hover/completion/etc. keep working for the rest of the file."""
+        that hover/completion/etc. keep working for the rest of the file. Returns the text of that version, the compiled code
+        (both None if it doesn't compile either), and all of the diagnostics for the original text, if replacing one line wasn't
+        enough, so that there was a reason to look for more of them (see show_all_errors), or else None."""
         start = time.time()
-        settings = dict(settings, lint=False)
-        for _ in range(MAX_REPAIRS):
-            line = first_error_line(diagnostics)
-            if line is None or time.time() - start > REPAIR_TIME_BUDGET or doc.version != version:
+        original_text, diagnostics, all_diagnostics = text, result.get("diagnostics", []), None
+        repair_settings = dict(settings, lint=False, other_errors=False)
+        for i in range(MAX_REPAIRS):
+            lines = [first_error_line(diagnostics)]
+            if lines[0] is None or time.time() - start > REPAIR_TIME_BUDGET or doc.version != version:
                 break
-            repaired = repair_source(text, line)
-            if repaired is None:
+            if i == 1 and result.get("could_be_others"):
+                all_diagnostics = self.show_all_errors(doc, original_text, version, settings, config_diagnostics)
+                if all_diagnostics is not None:
+                    lines += [d["range"]["start"]["line"] for d in all_diagnostics if d.get("severity") == SEVERITY_ERROR]
+            repaired = text
+            for line in lines:
+                repaired = repair_source(repaired, line) or repaired
+            if repaired == text:
                 break
             try:
-                result = self.compile_text(doc, repaired, settings)
+                result_of_repair = self.compile_text(doc, repaired, repair_settings)
             except CompileCancelled:
                 raise
             except Exception:
                 break
-            text, diagnostics = repaired, result.get("diagnostics", [])
-            if result.get("compiled") is not None:
-                return text, result["compiled"]
-        return None, None
+            text, diagnostics = repaired, result_of_repair.get("diagnostics", [])
+            if result_of_repair.get("compiled") is not None:
+                return text, result_of_repair["compiled"], all_diagnostics
+        return None, None, all_diagnostics
 
     def send_status(self):
         info = dict(self.info or {})
