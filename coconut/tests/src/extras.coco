@@ -15386,6 +15386,16 @@ def test_formatter() -> bool:
         ),
         # (unions are formatted like the classes and data types in them)
         ("union Tree[ T ]:\n  data Leaf(x:T)\n  class Empty\n  with:\n   def f(self)=1\nz=1\n", "union Tree[T]:\n    data Leaf(x: T)\n    class Empty\n    with:\n        def f(self) = 1\n\n\nz = 1\n"),
+        # (parentheses around the whole body of an assignment function start on the line with the =)
+        ("def f(xs) =\n    xs |> map$(g) |> list  # a\n", "def f(xs) = (\n    xs\n    |> map$(g)\n    |> list\n)  # a\n"),
+        ("def f(x) =\n\n    (\n    # a\n    x)\n", "def f(x) =\n    (\n        # a\n        x)\n"),
+        ("def f(x) =\n    (\n        x\n        # a\n    ) where:\n        y = 1\n\n        z = 2\n", "def f(x) = (\n    x\n    # a\n) where:\n    y = 1\n\n    z = 2\n"),
+        (
+            "case def f:\n    case(0) =\n        0 |> g |> h\n    case(x) =\n        \"\"\"a\"\"\"\n        x |> g |> h\n",
+            "case def f:\n    case(0) = (\n        0\n        |> g\n        |> h\n    )\n    case(x) =\n        \"\"\"a\"\"\"\n        (\n            x\n            |> g\n            |> h\n        )\n",
+        ),
+        ("def f(x) =\n    (\n        1\n    )\n    # a\n", "def f(x) =\n    (\n        1\n    )\n    # a\n"),
+        ("def f(x) =\n    # fmt: skip\n    (\n        1\n    )\n", "def f(x) =\n    # fmt: skip\n    (\n        1\n    )\n"),
     ):
         assert format_code(code) == formatted, (code, format_code(code), formatted)
         assert format_code(formatted) == formatted, (formatted, format_code(formatted))
@@ -15407,7 +15417,7 @@ def test_formatter() -> bool:
         ("if first_cond and second_cond or third_c:\n    pass\n", "if (\n    first_cond\n    and second_cond\n    or third_c\n):\n    pass\n"),
         ("total = first_value + second_value * third\n", "total = (\n    first_value + second_value * third\n)\n"),
         #  (as is an expression on its own, like the last one in an assignment function)
-        ("def f(x) =\n    first_value + second_value + [x] + third\n", "def f(x) =\n    (\n        first_value\n        + second_value\n        + [x]\n        + third\n    )\n"),
+        ("def f(x) =\n    first_value + second_value + [x] + third\n", "def f(x) = (\n    first_value\n    + second_value\n    + [x]\n    + third\n)\n"),
         ("not first_condition and not second_condition\n", "(\n    not first_condition\n    and not second_condition\n)\n"),
         ("some_function(first_argument) + other_func(x)\n", "(\n    some_function(first_argument)\n    + other_func(x)\n)\n"),
         ("some_function(first_argument, second_arg_)\n", "some_function(\n    first_argument, second_arg_\n)\n"),
@@ -15553,6 +15563,8 @@ def test_formatter() -> bool:
         ("match first_argument + second_argument * x:\n    case 1:\n        pass\n", "match (\n    first_argument\n    + second_argument * x\n):\n    case 1:\n        pass\n"),
         ("def f(x) = match some_function(first, second):\n    case 1 = 2\n", "def f(x) = match some_function(\n    first, second\n):\n    case 1 = 2\n"),
         ("try:\n    pass\nexcept IndexError as e if is_handled(e, 1):\n    pass\n", "try:\n    pass\nexcept IndexError as e if is_handled(\n    e, 1\n):\n    pass\n"),
+        ("if some_condition then f(some_value) else g(some_value)\n", "(\n    if some_condition\n    then f(some_value)\n    else g(some_value)\n)\n"),
+        ("def f(x, y) =\n    some_function(x, y) + other_function(x)\n", "def f(x, y) = (\n    some_function(x, y)\n    + other_function(x)\n)\n"),
         # (lines with nothing to split them at and the parameters of lambdas aren't split)
         ("some_long_name_that_wont_fit_anywhere_at_all\n", "some_long_name_that_wont_fit_anywhere_at_all\n"),
         # (the body of a statement goes on its own line, if it was on the same line as the rest of the statement)

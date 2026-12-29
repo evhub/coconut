@@ -2545,6 +2545,8 @@ class LineWrapper(object):
                 return 1, len(tokens)
             if first.text in ("if", "elif", "while") and ends_block:
                 return 1, len(tokens) - 1
+            if first.text == "if" and cls.top_level_indices(tokens, lambda tok: tok.text == "then"):
+                return 0, len(tokens)
             if cls.for_index(tokens) is not None and ends_block:
                 ins = cls.top_level_indices(tokens, lambda tok: tok.text == "in")
                 if ins:
@@ -2773,6 +2775,69 @@ class LineWrapper(object):
 # -----------------------------------------------------------------------------------------------------------------------
 # DEPRECATED AND DISCOURAGED SYNTAX:
 # -----------------------------------------------------------------------------------------------------------------------
+
+
+class ParenthesisHoister(object):
+    """Puts the parentheses around the only thing in the body of an assignment function (or of a case like case x = ...),
+    if they're on lines of their own, on the line that the function starts on instead, as in
+
+        def f(xs) = (
+            xs
+            |> map$(g)
+            |> list
+        )
+
+    rather than starting the parentheses on the line after it. If they have a where block, that moves with them."""
+
+    def __init__(self, code, line_length=default_line_length):
+        self.text_lines = code.split("\n")
+        self.code = code
+        formatter = Formatter(code)
+        formatter.find_statements()
+        lines = [line for line in formatter.lines if line.tokens]
+        # (line number of the first line, line number of the opening parenthesis, line number of the end of the body, how much
+        #  to dedent the body by), counting from 0
+        self.candidates = []
+        for i, (header, opening) in enumerate(zip(lines, lines[1:])):
+            if not (
+                header.starts_statement and opening.starts_statement
+                and header.tokens[-1].text == "=" and header.tokens[-1].kind == OP
+                and [tok.text for tok in opening.tokens] == ["("]
+                and opening.lineno == header.lineno + 1
+                and opening.indent.startswith(header.indent) and opening.indent != header.indent
+                and indent_width(header.indent) + len(render_tokens(header.tokens) + " (") < line_length
+            ):
+                continue
+            end = i + 2
+            while end < len(lines) and not lines[end].starts_statement:
+                end += 1
+            closing = lines[end - 1]
+            closing_text = "".join(tok.text for tok in closing.tokens if tok.kind != COMMENT)
+            if closing_text == ")where:":
+                while end < len(lines) and not (lines[end].starts_statement and indent_width(lines[end].indent) <= indent_width(opening.indent)):
+                    end += 1
+            body = lines[i + 1:end]
+            if (
+                closing_text in (")", ")where:")
+                and closing.indent == opening.indent
+                and (end == len(lines) or indent_width(lines[end].indent) <= indent_width(header.indent))
+                and not any(line.verbatim or not line.indent.startswith(opening.indent) for line in body)
+                and not any("\n" in tok.text or tok.kind in (BACKSLASH, PASSTHROUGH, LINE_PASSTHROUGH) for line in body for tok in line.tokens)
+            ):
+                self.candidates.append((header.lineno - 1, opening.lineno - 1, body[-1].lineno - 1, len(opening.indent) - len(header.indent)))
+
+    def render(self, which=None):
+        """Render the code with the parentheses of the candidates at the given indices (all if None) moved."""
+        text_lines = self.text_lines[:]
+        for k, (header, opening, end, extra) in enumerate(self.candidates):
+            if which is None or k in which:
+                text_lines[header] += " ("
+                text_lines[opening] = None
+                # (an inner candidate might have already moved some of these lines)
+                for j in range(opening + 1, end + 1):
+                    if text_lines[j]:
+                        text_lines[j] = text_lines[j][extra:]
+        return "\n".join(text for text in text_lines if text is not None)
 
 
 def logical_lines(tokens):
@@ -3898,6 +3963,10 @@ def format_code(code, verify=True, line_length=None, line_ranges=None):
                         formatted = wrapped
         if wrapper is not None and wrapper.candidates:
             formatted = apply_verified(code, wrapper)
+    if runs is None:
+        hoister = ParenthesisHoister(formatted, line_length)
+        if hoister.candidates:
+            formatted = apply_verified(formatted, hoister) if verify else hoister.render()
     if formatted != unsplit:
         # (there are more blank lines around definitions that have been split)
         formatted = normalize_blank_lines(formatted)
