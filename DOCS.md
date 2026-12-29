@@ -1312,7 +1312,7 @@ The server also applies each file's [project configuration](#project-configurati
 - `strict`: enable [`--strict`](#strict-mode) checks,
 - `pure`: enable [`--pure`](#pure-mode) checks,
 - `lint`: pyflakes linting, on by default,
-- `pyright`: type checking with [Pyright](#pyright-integration) on open and save, off by default (requires `pyright`, and is recommended over `mypy`; `"auto"` turns it on only if Pyright is installed),
+- `pyright`: type checking with [Pyright](#pyright-integration) on open and save, off by default (requires `pyright`, and is recommended over `mypy`; `"auto"` turns it on only if Pyright is installed; so that later checks take less time, Pyright keeps running, usually taking up to about 1 GB of memory for each of up to two workspace folders, until it hasn't been needed for 10 minutes),
 - `mypy`: the same with [MyPy](#mypy-integration) (requires `mypy`),
 - `python`: the Python environment your code uses, as described below,
 - `compileTimeout`: in seconds, default `60`, and
