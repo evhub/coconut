@@ -1581,6 +1581,8 @@ auto_compilation_site_dir = os.path.join(base_dir, "command", "auto_compilation_
 spawned_main_script = os.path.join(base_dir, "command", "spawned_main.py")
 
 interpreter_compiler_var = "__coconut_compiler__"
+# what the headers that aren't in a file are compiled under
+header_code_filename = "<Coconut header>"
 # the names the bytecode of the headers that the interpreter runs its code under and that coconut.__coconut__ runs
 #  are cached under (in coconut/__pycache__; see coconut.util.compile_string_cached)
 interpreter_header_cache_name = "_coconut_interpreter_header.py"

@@ -53,6 +53,7 @@ else:
 from coconut.root import _get_target_info
 from coconut.constants import (
     fixpath,
+    header_code_filename,
     default_encoding,
     icoconut_custom_kernel_dir,
     icoconut_custom_kernel_install_loc,
@@ -824,7 +825,7 @@ def compile_cached(source, filename, cache_path, dont_inherit=False):
 
 
 def compile_string_cached(code, cache_name):
-    """Compile the given code as compile(code, "<string>", "exec") (or exec(code)) would in any of Coconut's own modules
+    """Compile the given code as compile(code, header_code_filename, "exec") would in any of Coconut's own modules
     (which all have the same __future__ imports as this one), but on Python 3.7+ caching its bytecode in Coconut's
     __pycache__ under cache_name (see compile_cached), for big pieces of code that are run over and over, like the
     headers the interpreter and coconut.__coconut__ run (which take about as long to compile as everything else that
@@ -837,8 +838,8 @@ def compile_string_cached(code, cache_name):
             from coconut.terminal import logger  # hide to remove circular deps
             logger.log_exc()
             cache_path = None
-        return compile_cached(code, "<string>", cache_path)
-    return compile(code, "<string>", "exec")
+        return compile_cached(code, header_code_filename, cache_path)
+    return compile(code, header_code_filename, "exec")
 
 
 def split_trailing_whitespace(inputstr):

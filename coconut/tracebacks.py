@@ -43,6 +43,7 @@ import threading
 import warnings
 
 from coconut.util import get_source_encoding
+from coconut.constants import header_code_filename
 
 # -----------------------------------------------------------------------------------------------------------------------
 # CONSTANTS:
@@ -57,6 +58,7 @@ compiled_from_source_regex = re.compile(r"^# This file was compiled from (.+?) b
 # the comment at the end of a line of compiled code giving the line of the Coconut source it came from,
 #  which comes after any other comments on the line, and with --keep-lines also gives that line itself
 line_number_comment_regex = re.compile(r"#(\d+) \(line in Coconut source\)\s*$")
+shown_line_number_comment_regex = re.compile(r"\s*" + line_number_comment_regex.pattern)
 keep_lines_comment_regex = re.compile(r"\s#(\d+): (.*?)\s*$")
 
 # the comment that starts the compiled code (after the header) in compiled Coconut files
@@ -397,13 +399,49 @@ def compile_coconut_source(source_code):
 original_functions = None
 
 
+def with_source_line_number(frame_str, filename, lineno):
+    """Get the given frame of a traceback with the number of the line that it came from in the Coconut source instead of in the compiled
+    code, if that's all that there is to show about where it came from, or else None. That's when nobody can look at either in a file
+    (as for input to the interpreter) and both lines have the same code (other than spaces)."""
+    try:
+        filename = to_text(filename)
+        if filename not in unwritten_sources:
+            return None
+        source_info = get_coconut_source_line(filename, lineno)
+        if source_info is None:
+            return None
+        source_name, source_ln, source_line = source_info
+        compiled_line, has_comment = line_number_comment_regex.subn("", getline(filename, lineno))
+        if source_name != filename or not has_comment or source_line is None or "".join(compiled_line.split()) != "".join(source_line.split()):
+            return None
+        frame_lines = to_text(frame_str).split("\n")
+        old_location, new_location = (', line {n}'.format(n=n) for n in (lineno, source_ln))
+        location, sep, name = frame_lines[0].rpartition(", in ")
+        if not sep or not location.endswith(old_location):
+            return None
+        frame_lines[0] = location[:-len(old_location)] + new_location + sep + name
+        return to_native("\n".join(shown_line_number_comment_regex.sub("", line) for line in frame_lines))
+    except Exception:
+        # (showing a traceback should never fail because of this)
+        return None
+
+
+def show_coconut_source(frame_str, filename, lineno):
+    """Get the given frame formatted by the traceback module with where in the Coconut source it came from (or "" for one in the header
+    that the interpreter runs, which isn't in any file, and so has nothing to show)."""
+    if filename == header_code_filename:
+        return ""
+    simplified = with_source_line_number(frame_str, filename, lineno)
+    return frame_str + coconut_source_lines_for(filename, lineno) if simplified is None else simplified
+
+
 def add_coconut_source_lines(formatted_frames):
     """Add where in the Coconut source each of the given frames formatted by the traceback module came from."""
     out = []
     for frame_str in formatted_frames:
         match = frame_line_regex.match(frame_str)
         if match is not None:
-            frame_str += coconut_source_lines_for(match.group(1), int(match.group(2)))
+            frame_str = show_coconut_source(frame_str, match.group(1), int(match.group(2)))
         out.append(frame_str)
     return out
 
@@ -412,7 +450,8 @@ def format_frame_summary(self, frame_summary, *args, **kwargs):
     """StackSummary.format_frame_summary that also shows where in the Coconut source the frame came from."""
     out = original_functions["format_frame_summary"](self, frame_summary, *args, **kwargs)
     if out is not None and frame_summary.lineno is not None:
-        out += coconut_source_lines_for(frame_summary.filename, frame_summary.lineno)
+        # (Python leaves out frames that are None)
+        out = show_coconut_source(out, frame_summary.filename, frame_summary.lineno) or None
     return out
 
 
