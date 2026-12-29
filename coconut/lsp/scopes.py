@@ -261,8 +261,8 @@ class Reader(object):
             return False
         moved_comments, moved = len(self.comments) - comments, len(self.top.children) - index
         self.starts += [
-            (len(self.text) - len(last.text) + pos, line, count + moved_comments, index + moved)
-            for pos, line, count, index in last.starts[i + 1 if self.unclosed else i:]
+            (len(self.text) - len(last.text) + start_pos, start_line, start_comments + moved_comments, start_index + moved)
+            for start_pos, start_line, start_comments, start_index in last.starts[i + 1 if self.unclosed else i:]
         ]
         self.comments += last.comments[comments:]
         self.top.children += last.top.children[index:]
