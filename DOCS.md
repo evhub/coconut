@@ -351,6 +351,23 @@ On Python 3.4+, `coconut-run` will use a `__coconut_cache__` directory to cache 
 
 Tracebacks from code that Coconut runs without writing it to a file still show each line of the compiled Python that raised, as they would if the compiled Python had been written to a file. That includes a source file run with `--run --no-write`, code passed with `-c` or piped in, and code entered at the interpreter, whose lines are shown under the filenames `<compiled from <source>>`, `<coconut -c>`, `<stdin>`, and `<coconut-input-N>`, respectively. Unless `--no-line-numbers` is passed, each of those lines ends in a `#N (line in Coconut source)` comment giving the line in the Coconut source that it came from, and, as for all [compiled Coconut code](#tracebacks), that line of the Coconut source is shown under it. For code passed with `-c`, piped in, or entered at the interpreter, if the two lines are the same (other than spaces), or the compiled one only raises a `MatchError`, only the line and its number in the Coconut source are shown, as Python would. As with `python -c`, an uncaught exception in code passed with `-c` or piped in also makes Coconut's exit status 1 (after running the interpreter, if `--interact` is passed).
 
+#### Syntax Errors
+
+If a file has several syntax errors, Coconut shows all of the ones that it can find (up to 20) at once, in the order that they come in, so that they can all be fixed together:
+```
+CoconutParseError: expected an expression after '+' (line 1 in 'shapes.coco')
+  def double(x) = x +
+                    ~^
+CoconutParseError: expected ':' (line 4 in 'shapes.coco')
+  if side > 0
+            ^
+CoconutSyntaxError: unclosed open '(' (line 10 in 'shapes.coco')
+  print(area(3)
+       ^
+```
+
+Since one error can change what the code around it means, Coconut only shows an error if it's still there without the ones before it. Thus, there can be more errors once the ones that it did show are fixed. In particular, it only looks for one error in each statement, for none that come after a triple-quoted string that isn't closed, and for none in what uses a [custom operator](#custom-operators) that a statement with an error might have declared.
+
 #### Tracebacks
 
 Whenever [`coconut.api`](#coconut-api) has been imported, which includes running code with the `coconut` command or `coconut-run`, using [automatic compilation](#automatic-compilation), and anything run after `coconut --site-install`, tracebacks show where in the Coconut source each line of compiled Coconut code in them came from, and that line of the Coconut source, under the usual file, line number, and line of the compiled Python. For example:
@@ -702,7 +719,7 @@ The style issues which will cause `--strict` to throw an error are:
 
 Note that many of the above style issues will still show a warning if `--strict` is not present, and that [`coconut --format`](#formatting) fixes many of them for you, wherever the fix is clear and can't change what the code does.
 
-Coconut shows all of the `--strict` errors in a file at once, so that they can all be fixed together. If the file also has a syntax error, that error is shown along with the `--strict` errors that come before it.
+Coconut shows all of the `--strict` errors in a file at once, so that they can all be fixed together. If the file also has [syntax errors](#syntax-errors), those are shown along with the `--strict` errors that come before the first one that Coconut finds.
 
 To hide particular warnings without adding `# NOQA` comments, pass `--silence-warnings <regex>` (which can be passed multiple times). It hides any warning whose first line matches the regex (via `re.search`). That line holds the warning type, message, and location, as in `CoconutSyntaxWarning: <message> (line <n> in '<file>')`, so you can silence warnings either by message or by file. `--silence-warnings` only affects warnings: in `--strict` mode, style issues are still errors.
 
@@ -1273,7 +1290,7 @@ The [language server](#language-server) formats Coconut files with the same form
 #### Language Server
 
 Coconut includes a [language server](https://microsoft.github.io/language-server-protocol/) that provides editor support for Coconut code, including:
-- live error and warning diagnostics as you type (using the actual Coconut compiler), plus linting of the compiled code with [`pyflakes`](https://github.com/PyCQA/pyflakes) (undefined names, unused imports and variables, ...) and type checking with [Pyright](#pyright-integration) (or [MyPy](#mypy-integration)), all mapped back to the Coconut source;
+- live error and warning diagnostics as you type (using the actual Coconut compiler, with [all of the syntax errors](#syntax-errors) that it can find in a file), plus linting of the compiled code with [`pyflakes`](https://github.com/PyCQA/pyflakes) (undefined names, unused imports and variables, ...) and type checking with [Pyright](#pyright-integration) (or [MyPy](#mypy-integration)), all mapped back to the Coconut source;
 - hover information (types, signatures, and docstrings, plus Coconut's own documentation for built-ins, keywords, and operators like `fmap`, `match`, and `|>`);
 - completions (including while the line being typed doesn't compile yet) and signature help;
 - go to definition, declaration, type definition, and implementations (the classes that inherit from a class, such as the variants of a [`union`](#union), or the methods that override a method), find references, highlighting of other uses of the name under the cursor, and rename, in all of the Coconut (and Python) files in the workspace, including ones that haven't been compiled or that are compiled into another directory;
@@ -7655,7 +7672,7 @@ Errors in the code being compiled raise a `CoconutSyntaxError` (a subclass of `C
 - `end_line`, `end_col`: the 0-based line and column of the end of the error,
 - `location`: all four of the above, as a tuple `(line, col, end_line, end_col)`,
 - `bare_message`: the error message, without the line number and source snippet that `str(err)` includes,
-- `other_errors`: a tuple of the rest of the [`--strict`](#strict-mode) errors in the code, since only one error is raised, which is the first one that Coconut finds, or, if there is one, a syntax error (tracebacks also show them on Python 3.11+), and
+- `other_errors`: a tuple of the rest of the [syntax errors](#syntax-errors) and [`--strict`](#strict-mode) errors in the code, in the order that they come in, since only one error is raised, which is the first one that Coconut finds, or, if there is one, the first syntax error that it finds (tracebacks also show them on Python 3.11+), and
 - `suggestion`: if the error suggests replacing something, as in `use 'elif' instead of 'elsif'`, the replacement as a tuple `(old, new)` of the text `old` at or near the error (as a whole word or operator) and the text `new` to replace it with (e.g. `("elsif", "elif")`), or else `None`.
 
 The location attributes are `None` if the location is unknown. Warnings (`CoconutSyntaxWarning`, a subclass of `CoconutSyntaxError`, as collected by [`collect_warnings`](#collect_warnings)) have the same attributes.
