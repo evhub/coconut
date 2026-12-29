@@ -112,6 +112,27 @@ def is_any(cov):
 NOTHING = ("or", ())
 
 
+def not_coverage(cov):
+    """Coverage of everything that a pattern with the given coverage can't match."""
+    if is_any(cov):
+        return NOTHING
+    covs = cov[1] if cov[0] == "or" else (cov,)
+    if not covs or not all(map(is_upper_bound, covs)) or len(covs) > 1 and any(sub_cov[0] == "class" and (sub_cov[3] or sub_cov[4]) for sub_cov in covs):
+        raise Unanalyzable()
+    return ("not", tuple(covs))
+
+
+def is_upper_bound(cov):
+    """Whether a pattern with the given coverage can't match anything that it doesn't cover."""
+    if cov[0] == "or":
+        return bool(cov[1]) and all(map(is_upper_bound, cov[1]))
+    if cov[0] == "class":
+        # (what type checkers see a class with some number of fields as could be a class that nothing is an instance of)
+        _, cls_name, num_pos, pos_covs, kwd_covs = cov
+        return (num_pos is None or cls_name == "Expected") and all(is_upper_bound(sub_cov) for sub_cov in pos_covs + tuple(sub_cov for _, sub_cov in kwd_covs))
+    return cov[0] in ("any", "literal")
+
+
 def class_coverage(cls_name, num_pos=None, pos_covs=(), kwd_covs=()):
     """Coverage of instances of cls_name whose positional fields match pos_covs and named fields match kwd_covs, where num_pos
     is how many fields cls_name has to have if it's a data type, or None if any number will do (or if it's known not to be one)."""
@@ -121,7 +142,7 @@ def class_coverage(cls_name, num_pos=None, pos_covs=(), kwd_covs=()):
 def expand_unions(cov, union_variants):
     """Get the given coverage with one of the variants, going by {name: [variant, ...]}, instead of each of those unions, which has
     to be checked for that way if it has type parameters, since type checkers don't accept those as classes."""
-    if cov[0] in ("or", "tuple"):
+    if cov[0] in ("or", "tuple", "not"):
         return (cov[0], tuple(expand_unions(sub_cov, union_variants) for sub_cov in cov[1]))
     elif cov[0] == "class":
         _, cls_name, num_pos, pos_covs, kwd_covs = cov
@@ -206,6 +227,9 @@ def pattern_coverage(tokens, data_type_fields):
         return pattern_coverage(match, data_type_fields)
     if "as" in tokens:
         return pattern_coverage(tokens[0], data_type_fields)
+    if "not" in tokens:
+        _, match, _ = tokens
+        return not_coverage(pattern_coverage(match, data_type_fields))
     if "and" in tokens:
         covs = [pattern_coverage(match, data_type_fields) for match in tokens]
         non_any = [cov for cov in covs if not is_any(cov)]
@@ -292,6 +316,14 @@ def pattern_coverage(tokens, data_type_fields):
     raise Unanalyzable()
 
 
+def always_matches(tokens, data_type_fields):
+    """Whether the given pattern is known to match everything (if none of the names in it are bound before it)."""
+    try:
+        return is_any(pattern_coverage(tokens, data_type_fields))
+    except Unanalyzable:
+        return False
+
+
 def combine_names(name_lists):
     """Combine the lists of names bound by patterns that all match, or return None if one is None or they share a name."""
     names = []
@@ -308,7 +340,8 @@ def combine_names(name_lists):
 def pattern_names(tokens):
     """Get the names that the given pattern tokens bind, or None if they bind some name more than once, which makes the
     pattern check that the values it binds to that name are equal, as a guard would. Only looks inside the patterns that
-    pattern_coverage understands (the names bound by any others don't matter, since their coverage can't be analyzed)."""
+    pattern_coverage understands (the names bound by any others don't matter, since their coverage can't be analyzed, nor do those
+    in a not pattern, which binding twice only makes match more)."""
     if "var" in tokens:
         setvar, = tokens
         return [] if setvar == wildcard else [setvar]
@@ -351,6 +384,24 @@ def constructor_key(cov):
     if cov[0] == "tuple":
         return ("tuple", len(cov[1]))
     raise Unanalyzable()
+
+
+def excluded_keys(cov):
+    """The constructors that the given ("not", ...) coverage excludes some or all of what they match from."""
+    return [constructor_key(alt) for sub_cov in cov[1] for alt in (sub_cov[1] if sub_cov[0] == "or" else (sub_cov,))]
+
+
+def is_disjoint(key, other_key, data_type_fields):
+    """Whether we know that nothing is matched by the constructors with both of the given keys (see may_overlap)."""
+    if key[0] == other_key[0] == "literal":
+        if key[1] == other_key[1] == " is ":
+            return key != other_key and all(value in ("None", "True", "False") for _, _, value in (key, other_key))
+        if "None" in (key[2], other_key[2]):
+            return all(value == "None" or is_literal(value) for _, _, value in (key, other_key))
+        if any(value.startswith(strwrapper) or not is_literal(value) for _, _, value in (key, other_key)):
+            return False
+        return float(key[2]) != float(other_key[2])
+    return "tuple" not in (key[0], other_key[0]) and not may_overlap(key, other_key, data_type_fields)
 
 
 def may_overlap(key, other_key, data_type_fields):
@@ -474,7 +525,21 @@ class TreeBuilder(object):
         new_rows = []
         for row in rows:
             fields = {}
-            if not is_any(row[col]):
+            if row[col][0] == "not":
+                keys = excluded_keys(row[col])
+                if key in keys:
+                    # (what's left is whatever has any field that doesn't match, which there can only be if there's just one key)
+                    sub_cov = row[col][1][0]
+                    if key[0] == "class" and sub_cov[0] == "class":
+                        pos_covs, kwd_covs = sub_cov[3:]
+                        fields = dict(((0, i), cov) for i, cov in enumerate(pos_covs) if not is_any(cov))
+                        fields.update(((1, name), cov) for name, cov in kwd_covs)
+                        num_pos_and_fields.append((len(pos_covs), fields))
+                        new_rows += [({field: not_coverage(cov)}, row) for field, cov in sorted(fields.items())]
+                    continue
+                if not all(is_disjoint(key, other_key, self.data_type_fields) for other_key in keys):
+                    raise Unanalyzable()
+            elif not is_any(row[col]):
                 if constructor_key(row[col]) != key:
                     continue
                 if key[0] != "literal":
@@ -528,9 +593,9 @@ class TreeBuilder(object):
         keys = []
         for row in rows:
             if not is_any(row[col]):
-                key = constructor_key(row[col])
-                if key not in keys:
-                    keys.append(key)
+                for key in excluded_keys(row[col]) if row[col][0] == "not" else [constructor_key(row[col])]:
+                    if key not in keys:
+                        keys.append(key)
 
         # a tuple can be an instance of a class (data types are tuples), which each branch would then have to consider
         if len(set(key[0] for key in keys if key[0] != "literal")) > 1:
@@ -540,10 +605,16 @@ class TreeBuilder(object):
         handled_keys = []
         partial_keys = []
         partial_bodies = []
+        excluded_only_keys = []
         for key in keys:
             new_exprs, new_rows, field_defs = self.specialize(exprs, rows, col, key)
             if any(all(is_any(cov) for cov in row) for row in new_rows):
                 handled_keys.append(key)
+            elif not new_rows:
+                # (no row but a not pattern looks at what it matches)
+                excluded_only_keys.append(key)
+                partial_keys.append(key)
+                partial_bodies.append(self.check(expr))
             else:
                 partial_keys.append(key)
                 partial_bodies.append(field_defs + self.build(new_exprs, new_rows))
@@ -554,14 +625,17 @@ class TreeBuilder(object):
         #  most pairs of classes (namely an instance of a subclass of both), and wouldn't know the types of its fields
         handled_conds = self.handled_conds(expr, handled_keys)
         for i, key in enumerate(partial_keys):
-            overlapping_conds = [self.cond(expr, other_key) for other_key in partial_keys[i + 1:] if may_overlap(key, other_key, self.data_type_fields)]
+            overlapping_conds = [self.cond(expr, other_key) for other_key in partial_keys[i + 1:] if (
+                may_overlap(key, other_key, self.data_type_fields)
+                and not (key in excluded_only_keys and other_key in excluded_only_keys)
+            )]
             if overlapping_conds:
                 handled_conds.append(self.cond(expr, key) + " and " + (
                     "(" + " or ".join(overlapping_conds) + ")" if len(overlapping_conds) > 1 else overlapping_conds[0]
                 ))
 
         # everything else in this column
-        default_rows = [row[:col] + row[col + 1:] for row in rows if is_any(row[col])]
+        default_rows = [row[:col] + row[col + 1:] for row in rows if is_any(row[col]) or row[col][0] == "not"]
         default_exprs = exprs[:col] + exprs[col + 1:]
         if default_rows:
             if default_exprs:
@@ -647,7 +721,8 @@ not_none_pattern_kinds = (
 )
 
 # (what a pattern can check about what it matches, as far as narrowing goes, is a (kind, value) pair: ("class", <class>) for
-#  being an instance of a class, ("is", <value>) and ("==", <value>) for being a value, and ("not None", None))
+#  being an instance of a class, ("not class", "<class>, ...") for not being one of any (or None, if that's one of them), ("is", <value>) and ("==", <value>) for being a value,
+#  and ("not None", None))
 
 
 class MatchNarrowing(object):
@@ -697,6 +772,10 @@ def implied_checks(tokens):
             if checks is not None and (best is None or any(kind in ("not None", "==") for kind, _ in best)):
                 best = checks
         return best
+    if "not" in tokens:
+        _, match, _ = tokens
+        # (a name in it could be bound by what comes before the not pattern, in which case it doesn't match every None)
+        return [("not None", None)] if pattern_names(match) == [] and ("is", "None") in handled_checks(match, ()) else None
     if "isinstance_is" in tokens or "infix" in tokens:
         if "infix" in tokens:
             cls_names = [infix_tok[1] for infix_tok in tokens[1:] if len(infix_tok) == 2 and infix_tok[0] in ("isinstance", "_coconut.isinstance")]
@@ -735,6 +814,13 @@ def handled_checks(tokens, data_type_fields):
         return checks
     if "is" in tokens:
         return implied_checks(tokens) or []
+    if "not" in tokens:
+        _, match, _ = tokens
+        implied = implied_checks(match) or []
+        if implied == [("is", "None")]:
+            return [("not None", None)]
+        is_known = implied and all(value == "None" if kind == "is" else kind == "class" and dotted_name_regex.match(value) for kind, value in implied)
+        return [("not class", ", ".join(value for _, value in implied))] if is_known else []
     try:
         cov = pattern_coverage(tokens, data_type_fields)
         if "and" in tokens:
@@ -749,11 +835,49 @@ def handled_checks(tokens, data_type_fields):
     return [("class", handled_class(cov[1], cov[2]))]
 
 
+def excluded_checks(tokens, data_type_fields, outer_names=None):
+    """Get the checks such that nothing that the given pattern matches passes any of them, which is only known if it has any not
+    patterns in it, where outer_names are the names that anything else in the pattern that that's in binds."""
+    if outer_names is None:
+        outer_names = bound_names(tokens)
+    if "not" in tokens:
+        _, match, _ = tokens
+        # (what's inside only matches what's equal to a name that's bound before it, or doesn't match more than its checks say)
+        return handled_checks(match, data_type_fields) if outer_names.isdisjoint(pattern_names(match) or ()) else []
+    if "paren" in tokens or "as" in tokens or "isinstance_is" in tokens or "infix" in tokens:
+        return excluded_checks(tokens[0], data_type_fields, outer_names)
+    if "or" in tokens or "and" in tokens:
+        all_checks = [excluded_checks(match, data_type_fields, outer_names) for match in tokens]
+        checks = []
+        for other_checks in all_checks:
+            checks += [
+                check for check in other_checks
+                if check not in checks and ("and" in tokens or all(check in alt_checks for alt_checks in all_checks))
+            ]
+        return checks
+    return []
+
+
+def bound_names(tokens):
+    """Get the set of all the names that the given pattern binds outside of any not patterns in it."""
+    names = set()
+    if "not" in tokens:
+        return names
+    if "var" in tokens:
+        names.add(tokens[0])
+    elif "as" in tokens or "dict" in tokens:
+        names.update(tokens[1:])
+    for toks in tokens:
+        if not isinstance(toks, str):
+            names |= bound_names(toks)
+    return names
+
+
 def adds_to_checks(tokens, excluded):
     """Whether knowing that something can't pass any of the excluded checks says anything about it that type checkers don't
     already know once the given pattern has checked it, which there's no need to say if it checks what class it is."""
     implied = implied_checks(tokens)
-    return bool(excluded) and (implied is None or ("not None", None) in implied and any(kind == "class" for kind, _ in excluded))
+    return bool(excluded) and (implied is None or ("not None", None) in implied and any(kind in ("class", "not class") for kind, _ in excluded))
 
 
 def usable_checks(checks, bound_names):
@@ -768,6 +892,12 @@ def class_cond(expr, checks, pattern_data_types=None):
     if not cls_names:
         return None
     return "_coconut.isinstance(" + expr + ", " + (cls_names[0] if len(cls_names) == 1 else "(" + ", ".join(cls_names) + ")") + ")"
+
+
+def not_class_cond(expr, cls_names, pattern_data_types=None):
+    """The condition for expr to not pass a "not class" check for the given classes (or None): that it's an instance of one of them."""
+    cond = class_cond(expr, [("class", name) for name in cls_names if name != "None"], pattern_data_types)
+    return "(" + cond + " or " + expr + " is None)" if "None" in cls_names else cond
 
 
 def implied_cond(expr, checks, data_type_fields):
@@ -797,6 +927,8 @@ def excluded_cond(expr, checks, pattern_data_types=None):
     values = [value for kind, value in checks if kind == "=="]
     return " and ".join(
         ([] if cls_cond is None else ["not " + cls_cond])
+        + [not_class_cond(expr, value.split(", "), pattern_data_types) for kind, value in checks if kind == "not class"]
+        + [expr + " is None" for kind, _ in checks if kind == "not None"]
         + [expr + " is not " + value for kind, value in checks if kind == "is"]
         # (rather than comparing it to each one, which some type checkers don't allow for one that it's known not to be)
         + ([expr + " not in (" + ", ".join(values) + ("," if len(values) == 1 else "") + ")"] if values else [])

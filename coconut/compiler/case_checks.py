@@ -80,6 +80,9 @@ from coconut.compiler.exhaustiveness import (
     fields_func,
     fields_tuple_func,
     implied_checks,
+    handled_checks,
+    excluded_checks,
+    excluded_cond,
     is_literal,
     pattern_coverage,
     pattern_names,
@@ -1170,6 +1173,17 @@ class CaseChecks(object):
                 self.add_match(match, key_pos)
                 if has_others:
                     self.unseen[key_pos] = True
+        elif "not" in tokens:
+            # (of which there's only one if it's what the pattern exactly checks for)
+            implied = implied_checks(tokens[1])
+            check = None
+            if implied is not None and len(implied) == 1 and handled_checks(tokens[1], self.comp.data_type_fields) == implied:
+                (kind, value), = implied
+                check = none_check if value == "None" else (kind, value) if kind == "class" else None
+            if check is not None:
+                self.add_check(pos, "not", check)
+            else:
+                self.add_check(pos, "other", str(tokens), is_seen=False)
         elif "view" in tokens:
             self.add_check(pos, "view", str(tokens), is_seen=False)
         elif "string_sequence" in tokens:
@@ -1940,6 +1954,7 @@ def add_python_match(code, matcher, match, item, old_names, new_names, hidden_na
     if len(cases) == 1:
         (pattern, _, _, _), = cases
         bound = bound[len(old_names):]
+        shadow = "".join("assert " + cond + "\n" for cond in matcher.case_name_checks[0])
     else:
         # (all of the alternatives have to be in one pattern, which can't bind anything, so another match does)
         class_vars = {}
@@ -2072,6 +2087,13 @@ class ConditionMaker(object):
             self.match_sequence(tokens, item)
         else:
             self.exact = False
+            if "not" in tokens:
+                checks = [
+                    (kind, value) for kind, value in excluded_checks(tokens, self.data_type_fields, set(self.matcher.get_whole_pattern_names()))
+                    if (kind, value) == ("is", "None") or kind == "class" and self.class_is_usable(value)
+                ]
+                if checks:
+                    self.check(item, excluded_cond(item, checks))
 
     def match_or(self, tokens, item):
         """Translate a pattern with alternatives, whose names are left out."""

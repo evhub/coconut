@@ -695,6 +695,8 @@ The style issues which will cause `--strict` to throw an error are:
 - [implicit partials](#implicit-partial-application) that `not`, `and`, `or`, `matches`, or a comparison uses as they are, as in `filter$(.x and .y)`, which checks the function `(.x)` rather than what it returns (use an [implicit lambda](#implicit-lambdas), as in `filter$(=> _.x and _.y)`)
 - piping into the methods `.sort()` and `.reverse()`, which return `None` (use `sorted` or `reversed`)
 - piping into a [chain](#iterator-chaining), as in `xs |> f :: ys`, which is `xs |> (f :: ys)` and raises a `TypeError` (use `(xs |> f) :: ys`)
+- names that don't start with `_` bound by the pattern of a [`matches`](#matches) test or inside of a [`not` pattern](#match), as in `x matches [a, b]` or `case not [a, b]:`, since they can't be used outside of it (use `[_, _]`, or, for a name that the same pattern uses again, one like `_a`)
+- [`not` patterns](#match) that never match, since what's after the `not` always does, as in `case not x:` (use `case not ==x:` or `case not x():`)
 - alternatives of an or pattern after one that matches anything, as in `case x | [1]:`, and data patterns that can never match, since they [leave out a field that has no default](#match), as in `Const()` for `data Const(x)`
 - a [`data`](#data) type that defines `__eq__` but not `__hash__`, or some, but not all, of the [ordering comparisons or sequence methods](#data), and a `functools.cached_property` in one, which [has nowhere to store its result](#data)
 - defaults in the `type(...)` signatures of a [`case def`](#case-functions), as in `type(x: int = 5) -> int`, which only type checkers see (use `= ...` there, and put the default in the `case`)
@@ -2205,7 +2207,9 @@ pattern ::= and_pattern ("or" and_pattern)*  # match any
 
 and_pattern ::= as_pattern ("and" as_pattern)*  # match all
 
-as_pattern ::= infix_pattern ("as" name)*  # explicit binding
+as_pattern ::= not_pattern ("as" name)*  # explicit binding
+
+not_pattern ::= "not"* infix_pattern  # match if the pattern doesn't
 
 infix_pattern ::= bar_or_pattern ("`" EXPR "`" [EXPR])*  # infix check
 
@@ -2293,6 +2297,7 @@ Anything that's a pattern, a key, or (in a sequence, iterable, or string split) 
     * If the variable name `_` is used, nothing will be bound and everything will always match to it (`_` is Coconut's "wildcard").
   - Explicit Bindings (`<pattern> as <var>`): will bind `<var>` to `<pattern>`. Since `as` binds more tightly than `or`, `A() or B() as x` only binds `x` if `B()` is what matches; to bind it either way, use `(A() or B()) as x`.
   - Or patterns (`<pattern> or <pattern>` and `<pattern> | <pattern>`) only bind the variables of the alternative that matches, so every alternative should bind any variables that are used afterwards. Coconut warns about guards and bodies that always use a variable that some alternatives don't bind (or, with `--strict`, raises an error), unless it could already have a value from before the match (see [`--strict`](#strict-mode)).
+  - `not` patterns don't bind anything outside of themselves (see below).
   - Expressions in patterns (such as in equality checks, infix checks, and view patterns) can use any variables that the pattern has already bound. For example, `(x, ==x)` will match any two equal items, and `(x, y, ==(x + y))` will match any two items followed by their sum. As in Python, however, class names and dotted names that aren't in an expression (e.g. `x.y` rather than `==x.y`) refer to what they did before the match. So does any name that the pattern only binds later: in `match def f(==n, n)`, for example, `==n` checks for the `n` from outside of the function.
 - Basic Checks:
   - Constants, Numbers, and Strings: will only match to the same constant, number, or string in the same position in the arguments.
@@ -2301,6 +2306,11 @@ Anything that's a pattern, a key, or (in a sequence, iterable, or string split) 
 - Arbitrary Function Patterns:
   - Infix Checks (`` <pattern> `<op>` <expr> ``): will check that the operator `<op>$(?, <expr>)` returns a truthy value when called on whatever is in that position, then matches `<pattern>`. For example, `` x `isinstance` int `` will check that whatever is in that position `isinstance$(?, int)` and bind it to `x`. If `<expr>` is not given, will simply check `<op>` directly rather than `<op>$(<expr>)`, where `<op>` can be an [operator function or section](#operator-functions), which doesn't need parentheses in the backticks, as in `` n `>` 0 `` or `` n `. > 0` ``. If `<pattern>` is not given, only the check is done, as in `` `. > 0` ``, `` `>` 0 ``, or `` `isinstance` int ``. Unlike a guard, an infix check is part of the pattern, so a search split looks for something that it's true for: `` [*_, x `. > 2`, *_] `` matches any sequence with an item greater than `2`, and binds `x` to the first one. Additionally, `` `<op>` `` can instead be a [custom operator](#custom-operators) (in that case, no backticks should be used).
   - View Patterns (`(<expression>) -> <pattern>`): calls `<expression>` on the item being matched and matches the result to `<pattern>`. The match fails if a [`MatchError`](#matcherror) is raised. `<expression>` may be unparenthesized only when it is a single atom.
+- Not Patterns (`not <pattern>`): will match whatever `<pattern>` doesn't match, as in `case not None:`, `[_, not 0, *_]`, or `Config(port=not None as port)`.
+  - The precedence is the same as in expressions, so `not A() | B()` is `not (A() | B())`, `not A() or B()` is `(not A()) or B()`, and `not A() as x` is `(not A()) as x`, which binds `x` to whatever isn't an `A`.
+  - What `<pattern>` binds can be used inside of it, but not outside of it, since there's nothing to bind when a `not` pattern matches. So, as in the pattern of a [`matches`](#matches) test, the names that it binds have to start with `_`: `not [_, _]` matches anything but a pair, and `not [_a, ==_a]` matches anything but a pair of equal items. Coconut warns about any other names (or, with [`--strict`](#strict-mode), raises an error). A name that the rest of the pattern has already bound isn't bound by the `not` pattern, so it can have any name: `(n, not n)` matches any two items that aren't equal, the opposite of `(n, n)`.
+  - Since a bare name matches anything, `not x` and `not _` never match, which Coconut warns about too (use `not ==x` to check that something isn't equal to `x`, or `not x()` to check that it isn't an instance of it).
+  - Where the `not` is makes a big difference in a search split: `[*_, not 0, *_]` matches any sequence with an item that isn't `0`, while `not [*_, 0, *_]` matches anything that isn't a sequence with a `0` in it (so also anything that isn't a sequence at all).
 - Class and Data Type Matching:
   - Classes or Data Types (`<name>(<args>)`): will match as a data type if given [a Coconut `data` type](#data) (or a tuple of Coconut data types) and a class otherwise. Since a data type pattern matches the data type's fields, an empty pattern like `Const()` never matches a `Const` data type with required fields; Coconut warns about that (or, with `--strict`, raises an error), since `class Const()` or `Const(*_)` is what checks only the type. Likewise, since the fields that a data pattern leaves out have to have their defaults (see `data <name>(<args>)` below), Coconut warns about a pattern like `Pair(a=x)` that leaves out a required field of `data Pair(a, b)`, which never matches; `class Pair(a=x)` (which, as below, only looks at the fields it names), `Pair(a=x, **_)`, and `Pair(a=x, b=_)` match any value of `b`. If all of the fields have defaults, as in `data State(a=1)`, `State()` does match, but only a `State` with the defaults, so Coconut warns about that too: use `class State()` or `State(*_)` to check only the type, or `data State()` to match only the defaults without the warning. Coconut can only tell these for data types defined in the same file, but [type checkers](#type-checking) also report patterns with only positional or only keyword arguments (or none) that never match data types from other files.
   - Data Types (`data <name>(<args>)`): will check that whatever is in that position is of data type `<name>` and will match the attributes to `<args>`. Generally, `data <name>(<args>)` will match any data type that could have been constructed with `makedata(<name>, <args>)`. Includes support for positional arguments, named arguments, default arguments, starred arguments, and double-starred arguments (e.g. `data MyData(x=<some_pattern>, **rest)`, which matches `rest` against a `dict` of all the remaining attributes not matched by the other arguments, allowing those attributes to have any value). Also supports strict attributes by prepending a dot to the attribute name that raises `AttributeError` if the attribute is not present rather than failing the match (e.g. `data MyData(.my_attr=<some_pattern>)`).
@@ -2463,6 +2473,19 @@ split_at_first_over(2, [1, 2, 5, 3]) |> print
 ```
 _Showcases the use of search patterns with multiple separators to split up strings, of search patterns with a repeated name to find an item that's in two lists, and of a search pattern with an infix check to find the first item that something is true for._
 
+```coconut
+has_nonzero = (. matches [*_, not 0, *_])
+has_no_zeros = (. matches not [*_, 0, *_])
+
+[[0, 0], [0, 5], [3, 4], []] |> map$(has_nonzero) |> list |> print   # [False, True, True, False]
+[[0, 0], [0, 5], [3, 4], []] |> map$(has_no_zeros) |> list |> print  # [False, False, True, True]
+
+def first_nonzero([*_, not 0 as n, *_]) = n
+
+first_nonzero([0, 5, 3]) |> print
+```
+_Showcases the difference between `[*_, not 0, *_]`, which matches a sequence with some item that isn't `0`, and `not [*_, 0, *_]`, which matches anything without a `0` in it._
+
 **Python:**
 _Can't be done without a long series of checks for each `match` statement. See the compiled code for the Python syntax._
 
@@ -2506,6 +2529,7 @@ A case only counts as handling a value when its pattern is guaranteed to match i
 - cases with an `if <cond>` guard don't count as handling anything, since the guard might fail;
 - data patterns that leave out some of a `data` type's fields (such as `case Rect(w):` for `data Rect(w, h=1)`) don't count as handling that type, since they only match when the fields they leave out have their defaults, unless they end with `*_` or `**_` (for a `data` type defined in another file, this only applies to patterns with nothing but positional arguments, and at most five of them);
 - cases that bind the same name more than once (such as `case Node(x, x):`, which only matches when the two values are equal) don't count as handling anything either, for the same reason;
+- a `not` pattern handles everything that the pattern after the `not` never matches, so `case not None:` and `case None:` together handle everything, but `case not Point(0, _):` doesn't count as handling any `Point`;
 - capture patterns (e.g. `x` or `_`), class and data patterns (including through `|` and `as`), `isinstance` checks, and `None`, `True`, `False`, string, number, and dotted-name constants (e.g. enum members) are all understood, including nested inside of class and data patterns (e.g. `Node(Leaf(_), r)`), wherever the classes are defined;
 - patterns nested inside of a class or data pattern are only checked against the types of its class's fields if it's a `data` type without a starred field, while the fields of anything else (e.g. other classes, `NamedTuple`s, dataclasses, or tuples of classes) are seen as `Any`, so no value of theirs counts as unhandled;
 - if several class or data patterns each only handle some instances of their class (e.g. `Animal(name="Rex")` and `Dog(age=5)`), then anything that's an instance of more than one of those classes is assumed to be handled (unless they're `data` types defined in the same file, which are assumed not to be base classes of each other), since Coconut can't tell whether those from other files can be;
@@ -2537,7 +2561,7 @@ def describe(shape: Circle | Rect | None) -> str:
 The same goes for [`match` expressions](#match-expressions), for `match <pattern> in <value>:` and `match <pattern> not in <value>:`, and for destructuring assignments (`shape` is a `Circle` after `Circle(r) = shape`). None of this evaluates the value again, or does anything at all at runtime. In detail:
 
 - **What can be narrowed** is whatever type checkers can narrow: names, attributes (`match self.shape:`), and constant indexes (`match pair[0]:`), except for names that one of the match's patterns binds a new value to.
-- **What the patterns narrow it to.** Class, [`data`](#data), `is`, `None`, `True`, `False`, and dotted name (e.g. enum member) patterns narrow the value to exactly what they match, while a literal, sequence, or mapping pattern only tells type checkers that the value isn't `None` (though a literal that an earlier case handled is ruled out in the cases after it).
+- **What the patterns narrow it to.** Class, [`data`](#data), `is`, `None`, `True`, `False`, and dotted name (e.g. enum member) patterns narrow the value to exactly what they match, while a literal, sequence, or mapping pattern only tells type checkers that the value isn't `None` (though a literal that an earlier case handled is ruled out in the cases after it). A `not` pattern rules out what the pattern after the `not` always matches, so in the body of `case not None as x:`, neither `x` nor the value being matched can be `None`.
 - **Captured names.** Whatever is being matched, even if it's not something that type checkers can narrow (as in `match get_shape():`), what the earlier cases handle is also ruled out for the names that a later case captures, so after a `case None:`, the `other` of a `case other:` is known not to be `None`.
 - **Assigned names.** A name that's assigned by every case that the code after the match can be reached from is known to have been assigned there.
 - **Very long matches.** In matches with more than about 20 cases that don't return, type checkers may not know what later cases narrow the value to or which names every case assigns.
@@ -2777,11 +2801,11 @@ To make a function that tests a pattern, leave out the value: `(. matches <patte
 
 Unlike with other operator sections, whose operand is only evaluated once, when the section is, any expressions in the pattern are evaluated each time that the function is called, as they are for the lambda (but the variables of any comprehension around the section are what they were when it was made). There has to be a space after the `.`, since `.matches` is an attribute access, and the pattern can't be what's left out (`(. matches)` is the same attribute access as `(.matches)`, so Coconut warns about it; with [`--strict`](#strict-mode), that's an error).
 
-`matches` only tests the pattern: any names the pattern binds stay inside the test, so they can't be used afterwards (and don't overwrite variables with the same names). To use the values a pattern binds, use a [`match` statement](#match), [`case` statement](#case), or [`match` expression](#match-expressions) instead (Coconut warns about a use of a name that nothing but a `matches` pattern binds, as in `a if x matches P(a) else b`; with [`--strict`](#strict-mode), that's an error). A pattern can still use any variables in scope, e.g. in `==<expr>` checks, including the parameters of enclosing lambdas and the variables of enclosing comprehensions.
+`matches` only tests the pattern: any names the pattern binds stay inside the test, so they can't be used afterwards (and don't overwrite variables with the same names). Thus, as in a [`not` pattern](#match), the names that it binds have to start with `_`: use just `_` for something that can be anything, as in `x matches [_, _]`, and a name that starts with `_` for something that the rest of the pattern uses, as in `x matches [_a, ==_a]` (Coconut warns about any other names; with [`--strict`](#strict-mode), that's an error). To use the values a pattern binds, use a [`match` statement](#match), [`case` statement](#case), or [`match` expression](#match-expressions) instead (Coconut warns about a use of a name that nothing but a `matches` pattern binds, as in `a if x matches P(a) else b`; with [`--strict`](#strict-mode), that's an error). A pattern can still use any variables in scope, e.g. in `==<expr>` checks, including the parameters of enclosing lambdas and the variables of enclosing comprehensions.
 
 `matches` has the same precedence as `in`: everything to its left is the value, and the test as a whole goes inside `not`, `and`, `or`, and conditional expressions. Thus, `x matches A() and y` means `(x matches A()) and y`, so patterns using `and`, `or`, or `as` need parentheses, as in `x matches (A() as a)` (including after the `->` of a view pattern). Unlike `in`, `matches` doesn't chain with other comparisons, so `x matches 1 == y` is a syntax error, and anything that binds more tightly needs parentheses around the test, as in `(x matches 1) |> print`. `matches` is a [soft keyword](#handling-keywordvariable-name-overlap), so it can still be used as a variable name everywhere except right after a value (where `\matches` gives the variable).
 
-Since a bare name in a pattern matches anything (and assigns to it), Coconut warns about (or, with [`--strict`](#strict-mode), disallows) a `matches` test whose pattern always matches, such as `x matches Point` when `x matches Point()` was meant.
+Since a bare name in a pattern matches anything (and assigns to it), Coconut warns about (or, with [`--strict`](#strict-mode), disallows) a `matches` test whose pattern always matches, such as `x matches Point` when `x matches Point()` was meant. `x matches not <pattern>` is the same as `x not matches <pattern>`.
 
 `matches` compiles to a call to a function, defined right before the statement, that does the match. That means the pattern is only evaluated when the test is, that it can't use `yield` or `await`, and that the test can be used anywhere an expression can. Note that, like lambdas and comprehensions, a `matches` pattern in a class body can't see variables defined in the class body.
 
@@ -2796,8 +2820,8 @@ union Shape:
     data Rect(w: float, h: float)
 
 shapes = [Circle(1), Rect(2, 3), Rect(4, 4)]
-squares = [s for s in shapes if s matches Rect(w, w)]
-assert squares == [Rect(4, 4)] == shapes |> filter$(. matches Rect(w, w)) |> list
+squares = [s for s in shapes if s matches Rect(_w, _w)]
+assert squares == [Rect(4, 4)] == shapes |> filter$(. matches Rect(_w, _w)) |> list
 
 def is_command(words: list[str]) -> bool = words matches ["say", *_] | ["quit"]
 assert is_command(["say", "hi"]) and not is_command(["hello"])

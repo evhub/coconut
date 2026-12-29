@@ -636,10 +636,12 @@ duplicate data field 'x' (line 1)
         ("f(x, return)", "'return' starts a statement, so it can't go inside an expression"),
         ("f = x => return x", "lambdas return the value of their body, so they don't need 'return' (as in 'x => x + 1')"),
         ("def f(x) { return x }", "blocks start with ':' and are indented, rather than being in '{...}'"),
-        ("data A(x, y) {}", "blocks start with ':' and are indented, rather than being in '{...}'"),
+        ("data A(x, y) {}", "leave off the '{}', since 'data A(x, y)' is already a complete data type"),
+        ("data A(x: int, *xs) from B {\n}", "leave off the '{}', since 'data A(x: int, *xs) from B' is already a complete data type"),
+        ("data A(x) { y }", "blocks start with ':' and are indented, rather than being in '{...}'"),
         ("y = x ? () : (x,)", "use 'a if cond else b' instead of 'cond ? a : b'"),
         ("f = xs |> map$(x => x is None ? [] : [x])", "use 'a if cond else b' instead of 'cond ? a : b'"),
-        ("async def f(xs):\n    for await x in xs: print(x)", "use 'async for' instead of 'for await' (line 2)"),
+        ("async def f(xs):\n    for await x in xs: print(x)", "use 'async for' instead of 'for await' (or, to await each item of an ordinary iterable, 'for x in xs:' with 'await x' in its body) (line 2)"),
         ("x = where: y = 1; y", "what's after '= where:' goes in an indented block on the lines after it, which ends with the value to assign (line 1)"),
         ("y = x then 1 else 2", "expected 'if' before the condition (a conditional expression looks like 'if cond then a else b' or 'a if cond else b')"),
         ("def f(x, y) =\n    (1, y(x) then 1 else 2)", "expected 'if' before the condition"),
@@ -2267,7 +2269,7 @@ duplicate data field 'x' (line 1)
         "for x in range(3):\n    def g():\n        final y = x\n        return y\n    print(g())",
         "for x in range(3):\n    class C:\n        final y = 1\n    print(C)",
         "for x in range(3):\n    print([y for final y in range(x)])",
-        "for x in range(3):\n    print([x] matches [final y, *_], [y for [final y] in [[x]]])",
+        "for x in range(3):\n    print([x] matches [final _y, *_], [y for [final y] in [[x]]])",
         "for x in range(3):\n    pass\nelse:\n    final y = 1",
         "for final i in range(3):  # NOQA\n    print(i)",
     ):
@@ -2444,6 +2446,8 @@ def test_other_language_errors() -> bool:
         ("operator >>=", "cannot redefine existing operator '>>=' (use one that Coconut and Python don't already use, or, to change what a Python operator does for a class, define its method, as in '__add__' for '+') (line 1)", None),
         ("match x:\n    case x > 5: pass", "a pattern can't have a comparison in it (use a guard, as in 'case x if x > 5') (line 2)", None),
         ("match x:\n    case > 5: pass", "a pattern can't have a comparison in it (use a guard, as in 'case n if n > 5') (line 2)", None),
+        ("match x:\n    case n != 0: pass", "a pattern uses 'not' instead of '!=' (as in 'not 0 as n') (line 2)", None),
+        ("match x:\n    case [_, != y]: pass", "a pattern uses 'not' instead of '!=' (as in 'not ==y') (line 2)", None),
         ("match x:\n    case n == 0: pass", "a pattern can't have a comparison in it (use a guard, as in 'case n if n == 0') (line 2)", None),
         ("match x:\n    case [n > 5, m]: pass", "a pattern can't have a comparison in it (use an infix check, as in 'n `. > 5`') (line 2)", None),
         ("match x:\n    case [*_, > 2, *_]: pass", "a pattern can't have a comparison in it (use an infix check, as in '`. > 2`') (line 2)", None),
@@ -2451,8 +2455,18 @@ def test_other_language_errors() -> bool:
         ("match x:\n    case Some(n > f(1)): pass", "a pattern can't have a comparison in it (use an infix check, as in 'n `. > ...`') (line 2)", None),
         ("match x:\n    case [n `> 2`]: pass", "an operator section needs a '.' for its argument (as in '`. > 2`') (line 2)", ("`> 2`", "`. > 2`")),
         ("match x:\n    case `. > 2 and . < 6`: pass", "an operator section can only use its argument once (use a function, as in '`x => x > 2 and x < 6`') (line 2)", None),
-        ("match x:\n    case !(1 | 2): pass", "a pattern can't have a '!' in it (use a guard, as in 'case x if x is not None') (line 2)", None),
-        ("match x:\n    case not None: pass", "a pattern can't have a 'not' in it (use a guard, as in 'case x if x is not None') (line 2)", None),
+        ("match x:\n    case !(1 | 2): pass", "a pattern uses 'not' instead of '!' (as in 'not None') (line 2)", ("!(", "not (")),
+        ("match x:\n    case [0, !None]: pass", "a pattern uses 'not' instead of '!' (as in 'not None') (line 2)", ("!None", "not None")),
+        ("match x:\n    case A(y=!0): pass", "a pattern uses 'not' instead of '!' (as in 'not None') (line 2)", ("!0", "not 0")),
+        ("y = x matches !None", "a pattern uses 'not' instead of '!' (as in 'not None') (line 1)", ("!None", "not None")),
+        ("match x:\n    case not: pass", "expected a pattern after 'not' (line 2)", None),
+        ("match x:\n    case [1, not]: pass", "expected a pattern after 'not' (line 2)", None),
+        ("y = x matches not", "expected a pattern after 'not' (line 1)", None),
+        ("match x:\n    case 1 if not: pass", "expected an expression after 'not' (line 2)", None),
+        ("match x:\n    case is not None: pass", "a pattern uses 'not' instead of 'is not' (as in 'not None') (line 2)", ("is not None", "not None")),
+        ("match x:\n    case [is not y, 1]: pass", "a pattern uses 'not' instead of 'is not' (as in 'not is y') (line 2)", ("is not y", "not is y")),
+        ("match x:\n    case int() | not 0: pass", "a 'not' in a pattern can't come right after a '|' (use 'or' instead, as in 'None or not int()') (line 2)", None),
+        ("match x:\n    case xs + not [0]: pass", "a 'not' in a pattern can't come right after a '+' (line 2)", None),
         ("match x:\n    case x in [1, 2]: pass", "a pattern can't have a comparison in it (use a guard, as in 'case x if x in ...') (line 2)", None),
         ("match x:\n    case Some(x) and x > 1: pass", "a pattern can't have a comparison in it (use a guard, as in 'case <pattern> if x > 1') (line 2)", None),
         ("def f(x > 1) = x", "a pattern can't have a comparison in it (use a guard, as in 'def f(x if x > 1)') (line 1)", None),
@@ -3063,8 +3077,6 @@ def test_mistake_errors() -> bool:
         ("yield from for x in y: x", "expected an expression after 'yield from'", (0, 11), None),
         ("f = (. match int())", "an operator section that tests a pattern uses 'matches', not 'match' (as in '(. matches <pattern>)')", (0, 7), ("match", "matches")),
         ("if x matches 1, 2: pass", "a tuple pattern after 'matches' needs parentheses around it (as in 'x matches (1, 2)')", (0, 14), None),
-        ("f = (. matches not int())", "use 'not matches' instead of 'matches not' (as in 'x not matches <pattern>')", (0, 7), ("matches not", "not matches")),
-        ("x = y matches not int()", "use 'not matches' instead of 'matches not' (as in 'x not matches <pattern>')", (0, 6), ("matches not", "not matches")),
         ("f = (. not matches)", "expected a pattern after 'matches' (an operator section of 'matches' can only leave out the value, as in '(. matches <pattern>)')", (0, 18), None),
         ("x[1] `f`= 3", "a backtick call has no in-place version (use 'x[1] = x[1] `f` ...')", (0, 8), None),
         ("x.y `f` = 3", "a backtick call has no in-place version (use 'x.y = x.y `f` ...')", (0, 8), None),
@@ -3279,13 +3291,58 @@ line 6''')
     assert_raises(=> parse_with_state("x matches Foo"), CoconutStyleError, err_has="use 'matches ==Foo'")
     assert_raises(=> parse_with_state("x not matches _"), CoconutStyleError, err_has="always False")
     assert parse_with_state("x matches Foo  # NOQA")
+    # as is a not pattern whose pattern always matches
+    assert_raises(=> parse_with_state("match not y in x: pass"), CoconutStyleError, err_has="'not y' never matches, since a bare name in a pattern matches anything")
+    assert_raises(=> parse_with_state("match [a, not (b and _)] in x: pass"), CoconutStyleError, err_has="always matches")
+    assert parse_with_state("match not y in x: pass  # NOQA") and parse_with_state("match (y, not y) in x: pass")
+    # what the pattern of a matches test or a not pattern binds can't be used outside of it, so those names have to start with _
+    for name_kind, name_template in (("matches", "x matches {}"), ("matches", "(. not matches {})"), ("not", "match not {} in x: pass")):
+        for bad_names, names_msg, fixed in (
+            ("[a, b]", "'a' and 'b' have", "[_, _]"),
+            ("[a, a]", "'a' has", "[_a, _a]"),
+            ("[a, ==a]", "'a' has", "[_a, ==_a]"),
+            ("[a, _b, ==(a + _b)]", "'a' has", "[_a, _b, ==(_a + _b)]"),
+            ("[int(a), *rest]", "'a' and 'rest' have", "[int(_), *_]"),
+            ("[int() as n, 0]", "'n' has", "[int(), 0]"),
+            ("[((+)$(a)) -> a, `isinstance` a]", "'a' has", None),
+            ("P(p=)", "'p' has", "P(p=_)"),
+            ("{'a': a, **rest}", "'a' and 'rest' have", "{'a': _, **_}"),
+            ("[a, f'{a}']", "'a' has", None),
+            ("[a, _a, ==a]", "'a' has", None),
+            ("[y.z, *y]", "'y' has", None),
+            ("[==y, y]", "'y' has", "[==y, _y]"),
+        ):
+            bad_code = "from m import P, x\ny = 1\n" + name_template.format(bad_names)
+            assert_raises(=> parse_with_state(bad_code), CoconutStyleError, err_has=(
+                names_msg + " to start with '_', since names bound in a '" + name_kind + "' pattern can't be used outside of it"
+                + (" (use '" + fixed + "')" if fixed is not None else "")
+            ))
+            assert parse_with_state(bad_code + "  # NOQA"), bad_code
+            if fixed is not None:
+                assert parse_with_state("from m import P, x\ny = 1\n" + name_template.format(fixed)), fixed
+    #  (which is a warning without --strict, where the names still stay inside of it)
+    setup(line_numbers=False, target="sys")
+    with collect_warnings() as collected:
+        parse("a, x = 'outer', [1, 2]\nmatch not [a, ==a] in x:\n    b = a\n", "lenient")
+    assert len(collected) == 1 and "'a' has to start with '_'" in collected[0].bare_message, collected
+    with collect_warnings() as collected:
+        parse("match not [_c, ==_c] in [1, 2]:\n    print(_c)\n", "lenient")
+    assert len(collected) == 1 and "a 'not' pattern matches when what's in it doesn't, so the names that it binds, like this '_c', stay inside of it" in collected[0].bare_message, collected
+    setup(line_numbers=False, strict=True)
+    #  (and what the rest of the pattern binds isn't bound by it)
+    for good_names in ("(n, not n)", "(n, not [_, ==n])", "not (_n, ==_n) as n", "(n, not (_, n))", "{'a': n, 'b': not ==n}", "[*_, n, not n, *_]"):
+        assert parse_with_state("match " + good_names + " in [1, 2]: pass"), good_names
+    # not patterns compile to simple checks where they can
+    for not_pattern, not_check in (("not None", "if _coconut_match_to_0 is not None:"), ("not 0", "if not _coconut_match_to_0 == 0:"), ("not int()", "if not ((_coconut.isinstance(_coconut_match_to_0, int)")):
+        not_compiled = parse_with_state("match " + not_pattern + " in x: pass", "block")
+        assert not_check in re.sub(r"_[0-9]+\b", "_0", not_compiled) and not_compiled.count("\n") <= 6, not_compiled
     # and, or, and as patterns need parentheses after matches (even after the -> of a view pattern)
     assert "(x()) and y" in parse_with_state("x() matches A() and y")
     assert "(x) and y" in parse_with_state("x matches f -> 1 and y")
     assert "(x()) or y" in parse_with_state("x() matches 1 | 2 or y")
     # (type checkers get told what a true test says about x without it being checked again at runtime)
     assert "(x) and (not TYPE_CHECKING or _coconut.isinstance(x, A) or _coconut.match_already_handled())) and y" in parse_with_state("x matches A() and y")
-    assert parse_with_state("x matches (A() and B()) and x matches (1 or 2) and x matches (A() as y)")
+    assert parse_with_state("x matches (A() and B()) and x matches (1 or 2) and x matches (A() as _y)")
     assert_raises(=> parse_with_state("x matches A() as y"), CoconutParseError)
     assert_raises(=> parse_with_state("x matches"), CoconutParseError)
     assert_raises(=> parse_with_state("x matches A() == True"), CoconutParseError)
@@ -3306,7 +3363,7 @@ line 6''')
         "match {x.y: x} in 1: pass",
         "match s{x.y, *_} as x in 1: pass",
         "match (z, x.y) | (z, 0 as x) in 1: pass",
-        "1 matches [x.y, *x]",
+        "1 matches [_x.y, *_x]",
         "match def f(z, x.y, *x) = z",
         "[z match for (z, (x, x.y)) in []]",
     ):
@@ -4538,9 +4595,9 @@ found undefined name 'न\u094dx' (use explicit '\\न\u094dx' syntax to bypass)
         "def f(x):\n    match x:\n        case ((a, 1) | (1, a), a):\n            return a\n",
         "def f(x):\n    match x:\n        case (a, _) and (_, a):\n            return a\n",
         "match [x, (x, [x])] in [1, (1, [1])]:\n    print(x)\n",
-        "data Rect(w, h)\nb = Rect(Rect(1, 2), Rect(1, 3)) matches Rect(Rect(w, _), Rect(w, _))\nprint(b)\n",
-        "data Rect(w, h)\ndef f(s) = s matches Rect(w, w)\nprint(f)\n",
-        "b = [1, 1] matches ([x, x] or (x, _))\nprint(b)\n",
+        "data Rect(w, h)\nb = Rect(Rect(1, 2), Rect(1, 3)) matches Rect(Rect(_w, _), Rect(_w, _))\nprint(b)\n",
+        "data Rect(w, h)\ndef f(s) = s matches Rect(_w, _w)\nprint(f)\n",
+        "b = [1, 1] matches ([_x, _x] or (_x, _))\nprint(b)\n",
         "def f(s) = match s:\n    case [x, x] = x\n    case _ = 0\nprint(f)\n",
         ":match [x, x] = [1, 1]\nprint(x)\n",
         "xs = [x for [x, x] in [[1, 1]]]\nprint(xs)\n",
@@ -4567,13 +4624,13 @@ found undefined name 'न\u094dx' (use explicit '\\न\u094dx' syntax to bypass)
     assert collected[0].args[1][:collected[0].args[2]].endswith("match ["), collected[0].args
     # the names that the pattern of a matches test or of a comprehension binds stay inside of it, so they don't rebind anything
     for inner_pattern_code in (
-        "a = 1\nprint(a matches [a, *b], a)\nb = 2\nprint(b)\n",
-        "a = 1\nprint(a matches [a, _], a matches (_, a), a matches ((x => [a for [a] in [x]]) -> a))\n",
-        "def f(a):\n    b = a matches {'k': a, **b}\n    return b if a matches [b] else a\nprint(f)\n",
-        "def f(x):\n    match [y] in x:\n        return y if x matches [_, y] else 0\n    return x\nprint(f)\n",
-        "for i in range(3):  # NOQA\n    print(i matches [i, j])\n",
-        "class A:\n    a = 1\n    b = 1 matches [a]\nprint(A)\n",
-        "a = 1\nprint([a for [a, b] in [[1, 2]]], [b for (a, b) in [[1, 2]] if b matches [a, b]], a)\nb = 1\nprint(b)\n",
+        "_a = 1\nprint(_a matches [_a, *_b], _a)\n_b = 2\nprint(_b)\n",
+        "_a = 1\nprint(_a matches [_a, _], _a matches (_, _a), _a matches ((x => [_a for [_a] in [x]]) -> _a))\n",
+        "def f(_a):\n    _b = _a matches {'k': _a, **_b}\n    return _b if _a matches [_b] else _a\nprint(f)\n",
+        "def f(x):\n    match [_y] in x:\n        return _y if x matches [_, _y] else 0\n    return x\nprint(f)\n",
+        "for _i in range(3):  # NOQA\n    print(_i matches [_i, _j])\n",
+        "class A:\n    _a = 1\n    _b = 1 matches [_a]\nprint(A)\n",
+        "_a = 1\nprint([_a for [_a, _b] in [[1, 2]]], [_b for (_a, _b) in [[1, 2]] if _b matches [_a, _b]], _a)\n_b = 1\nprint(_b)\n",
     ):
         assert parse(inner_pattern_code), inner_pattern_code
     # but everything else that binds a name again is still a reassignment
@@ -8835,26 +8892,26 @@ def f[T](x):
         ], (matches_code, collected)
     for matches_code in (
         # (what's in the pattern can use them)
-        "print(x matches (a, ==a))",
-        "print(x matches (a, (=> a) -> b, ==b), x matches (a, (def => a) -> _))",
-        "print(x matches (a, ==f'{a}{(=> a)()}'), f'{x matches (a, ==a)}')",
-        "print(x matches (a, [y for y in xs if y == a] -> _), [y => y matches (a, ==a) for x in xs])  # NOQA",
-        "print(x matches (a, (y => y matches P(==a)) -> True), x matches ((y => y matches (a, ==a)) -> True))",
-        "f = x => x matches (\n    a,\n    (=> a) -> _,  # c\n)\nprint(f)",
+        "print(x matches (_a, ==_a))",
+        "print(x matches (_a, (=> _a) -> _b, ==_b), x matches (_a, (def => _a) -> _))",
+        "print(x matches (_a, ==f'{_a}{(=> _a)()}'), f'{x matches (_a, ==_a)}')",
+        "print(x matches (_a, [y for y in xs if y == _a] -> _), [y => y matches (_a, ==_a) for x in xs])  # NOQA",
+        "print(x matches (_a, (y => y matches P(==_a)) -> True), x matches ((y => y matches (_a, ==_a)) -> True))",
+        "f = x => x matches (\n    _a,\n    (=> _a) -> _,  # c\n)\nprint(f)",
         # (and something else defines the name)
-        "a = 1\nprint(a if x matches P(a) else 0)",
-        "def f(x) = a if x matches P(a) else 0\na = 1\nprint(f)",
-        "def f(a) = a if x matches P(a) else 0\nprint(f)",
-        "print(x matches P(a))\nmatch P(a) in x: print(a)",
-        "print(x matches P(a))\ndef a() = 1\nprint(a)",
-        "print(x matches P(a))\ntype a = int\nprint(a)",
-        "print(x matches P(a))\nimport a\nprint(a)",
-        "for a in xs: print(a, x matches P(a))",
-        "print([a for a in xs if x matches P(a)], (a => a if x matches P(a) else 0), (def a => a if x matches P(a) else 0))",
-        "def f(x):\n    global a\n    a = x\nprint(f, a if x matches P(a) else 0)",
-        "case def f:\n    case(y if y matches P(a)) = 1\n    case(a) = a\nprint(f)",
+        "_a = 1\nprint(_a if x matches P(_a) else 0)",
+        "def f(x) = _a if x matches P(_a) else 0\n_a = 1\nprint(f)",
+        "def f(_a) = _a if x matches P(_a) else 0\nprint(f)",
+        "print(x matches P(_a))\nmatch P(_a) in x: print(_a)",
+        "print(x matches P(_a))\ndef _a() = 1\nprint(_a)",
+        "print(x matches P(_a))\ntype _a = int\nprint(_a)",
+        "print(x matches P(_a))\nimport _a\nprint(_a)",
+        "for _a in xs: print(_a, x matches P(_a))",
+        "print([_a for _a in xs if x matches P(_a)], (_a => _a if x matches P(_a) else 0), (def _a => _a if x matches P(_a) else 0))",
+        "def f(x):\n    global _a\n    _a = x\nprint(f, _a if x matches P(_a) else 0)",
+        "case def f:\n    case(y if y matches P(_a)) = 1\n    case(_a) = _a\nprint(f)",
         "print(a if x matches P(a) else 0)  # NOQA",
-        "print(\\a if x matches P(a) else 0)",
+        "print(\\_a if x matches P(_a) else 0)",
     ):
         with collect_warnings() as collected:
             parse(matches_setup + matches_code + "\n")
@@ -11703,7 +11760,7 @@ def test_interpreter_warnings() -> bool:
         (["data Pair(a, b)", "f = x => x matches Pair()"], "'Pair' data types always have fields"),
         (["data Item(x)", "Items = Item[]"], "use a type expression, 'type Item[]'"),
         (["f = => list[]"], "use a type expression, 'type list[]'"),
-        (["[1] matches [x]", "f = => x"], "a 'matches' pattern only tests a value"),
+        (["[1] matches [_x]", "f = => _x"], "a 'matches' pattern only tests a value"),
         (["def f():\n    match [a, b] = [1, 2]"], "use ':match [...] = ...'"),
         (["f = => recursive"], "found undefined name 'recursive'"),
         (["f = => of"], "found deprecated Coconut built-in 'of' (use 'call' instead)"),
@@ -11736,7 +11793,7 @@ def test_interpreter_warnings() -> bool:
         ["import collections", "Counter = collections.Counter", "Counter(a=1) matches Counter()"],
         ["data Item(x)", "Item = [1]", "item = Item[]"],
         ["def IO(f) = f()", "[IO(=> x) for x in range(3)]"],
-        ["[1] matches [x]", "x = 1", "x"],
+        ["[1] matches [_x]", "_x = 1", "_x"],
     ):
         warnings = get_warnings(session)
         assert not any(warnings), (session, warnings)

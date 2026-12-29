@@ -633,6 +633,16 @@ def is_matches_section(items, i):
     return bool(spaced) and items[i - 1].is_op(".") and (i < 2 or items[i - 2].kind == OP and not is_value_end(items[i - 2]))
 
 
+def flatten(items):
+    """All of the items in some items, including those in brackets."""
+    found = []
+    for item in items:
+        found.append(item)
+        if item.items:
+            found += flatten(item.items)
+    return found
+
+
 def header_end(items, start, texts=(":",)):
     """Find where the header of a compound statement ends, skipping lambdas."""
     lambdas = 0
@@ -659,6 +669,7 @@ class FileScopes(object):
         self.all_strings = []  # the strings in __all__
         self.custom_ops = set()
         self.is_checking = False  # whether what's being gone through is a pattern that checks attributes rather than assigning to them
+        self.pattern_start = None  # where the pattern that's being gone through starts
         if reader is None:
             reader = Reader(text)
         self.custom_ops = reader.custom_ops
@@ -1635,8 +1646,15 @@ class FileScopes(object):
     def pattern(self, items, bind, scope, guard=False, kind=VARIABLE, visible=True):
         """Go through a pattern (or the target of an assignment), returning the Bindings of the names it binds that are what's
         matched, or the item of it that their index says."""
+        outer_start = self.pattern_start
+        if outer_start is None and items:
+            self.pattern_start = (items[0].line, items[0].col)
+        found = self.pattern_parts(split_at(items, ","), bind, scope, guard, kind, visible)
+        self.pattern_start = outer_start
+        return found
+
+    def pattern_parts(self, parts, bind, scope, guard, kind, visible):
         whole = []
-        parts = split_at(items, ",")
         starred = False
         for i, part in enumerate(parts):
             guard_items = []
@@ -1727,6 +1745,13 @@ class FileScopes(object):
                             whole.append(binding)
                     i += 1
                     continue
+                if item.text == "not":
+                    end = i + 1
+                    while end < size and not items[end].is_name("and", "or", "as", "if"):
+                        end += 1
+                    self.not_pattern(items[i + 1:end], bind, scope)
+                    i = end
+                    continue
                 if item.text == "is":
                     end = i + 1
                     while end < size and not items[end].is_name("and", "or", "as", "if"):
@@ -1803,6 +1828,15 @@ class FileScopes(object):
         if viewed is not None:
             del whole[viewed:]
         return whole
+
+    def not_pattern(self, items, bind, scope):
+        """Go through what comes after the not in a not pattern, whose names stay inside of it."""
+        inner = Scope("function", scope, self.suite)
+        for item in flatten(items):
+            # (other than the ones that the pattern that it's in has already bound)
+            if item.kind == NAME and any(binding.position() >= self.pattern_start for binding in bind.bindings.get(item.text, ())):
+                inner.outer_names[item.text] = bind
+        self.pattern_part(items, inner, inner, VARIABLE, True)
 
     def is_owner(self, name, scope):
         """Whether name is a class, or the self of a method."""

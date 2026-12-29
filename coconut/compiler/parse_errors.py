@@ -421,6 +421,8 @@ brace_block_re = lazy_regex(
     + r"[ \t]*\{[ \t]*(?:\x0c|\Z)",
     re.U,
 )
+# a data type with an empty block in '{}', as in 'data A(x) {}'
+empty_data_block_re = lazy_regex(r"((?:\w+[ \t]+)*data[ \t]+\w+[ \t]*\([^\n\x0c{}]*[\w)])([ \t]*\{[ \t\x0c]*\})[ \t]*\Z", re.U)
 brace_block_message = "blocks start with ':' and are indented, rather than being in '{...}'"
 # a block in '{...}' on one line, as in 'def f(x) { return x }' or 'else { y }' (but not a set or dict, as in
 #  'for x in {1, 2}')
@@ -2465,10 +2467,6 @@ def after_matches_test_message(original, endpoint):
     section_match = re.compile(r"\.[ \t]+(match)[ \t]+(?=[\w(\[{" + strwrapper + "])", re.U).search(original, code_start, line_bounds(original, endpoint)[1])
     if section_match and section_match.start() <= endpoint and not re.search(r"[\w)\]}" + unwrapper + r"][ \t\x0c]*\Z", original[code_start:section_match.start()], re.U):
         return ("an operator section that tests a pattern uses 'matches', not 'match' (as in '(. matches <pattern>)')", section_match.start(1), ("match", "matches"))
-    #  (or a 'not' that goes before 'matches')
-    not_match = re.compile(r"[\w)\]}." + unwrapper + r"][ \t\x0c]+(matches[ \t]+not)[ \t]+(?=[\w(\[{" + strwrapper + "])", re.U).search(original, code_start, line_bounds(original, endpoint)[1])
-    if not_match and not_match.start(1) <= endpoint <= not_match.end():
-        return ("use 'not matches' instead of 'matches not' (as in 'x not matches <pattern>')", not_match.start(1), (not_match.group(1), "not matches"))
     #  (or a tuple pattern without parentheses in a condition, as in 'if x matches 1, 2:')
     if original.startswith(",", endpoint) and open_index is None and re.match(r"(?:if|elif|while)\b.*(?<![\w.])matches[ \t]+[^:]*\Z", original[code_start:endpoint], re.U):
         return ("a tuple pattern after 'matches' needs parentheses around it (as in 'x matches (1, 2)')", endpoint, None)
@@ -3120,8 +3118,8 @@ def quoted_section(section):
     return "as in '(.+1)'"
 
 
-def missing_operand_message(text):
-    """If text ends with an operator or keyword that needs an expression after it, say so."""
+def missing_operand_message(text, original=None):
+    """If text (which original starts with, if it's given) ends with an operator or keyword that needs an expression after it, say so."""
     for op in operand_ops:
         # (| starts a lazy list, so it isn't the | operator)
         if text.endswith(op) and not (op == "|" and text.endswith("(|")):
@@ -3140,6 +3138,8 @@ def missing_operand_message(text):
             return "expected a module after 'from'"
         if kwd == "as":
             return "expected a name after 'as'"
+        if kwd == "not" and original is not None and (re.search(r"(?<![\w.])matches[ \t]+not\Z", text) or in_pattern(original, len(text))):
+            return "expected a pattern after 'not'"
         return "expected an expression after '" + kwd + "'"
     return None
 
@@ -4370,13 +4370,16 @@ joined_equality_re = lazy_regex(
 rest_pattern_re = lazy_regex(r"(?:\A|[(\[,])[ \t\x0c]*(\.\.\.?[ \t]*([^\W\d]\w*)?)[ \t\x0c]*(?=[)\],]|\Z)", re.U)
 # a range, as in '1..5' or Rust's '1..=5'
 range_pattern_re = lazy_regex(r"(-?\d\w*|" + strwrapper + r"\d+" + unwrapper + r")[ \t]*\.\.\.?=?[ \t]*(-?\d\w*|" + strwrapper + r"\d+" + unwrapper + r")")
-# a comparison, or a negation (where nothing comes before the 'not')
+# a comparison
 comparison_re = lazy_regex(r"(?<![-+*/%@&|^~<>=!.:$?])(?:<=|>=|!=|==|<|>)(?![-+*/%@&|^~<>=!.:$?])|(?<![\w.])(?:not[ \t]+)?in(?!\w)", re.U)
 math_pattern_re = lazy_regex(
     r"(?:\A|[(\[{,|=]|(?<!:):|(?<![\w.])(?:and|or))[ \t\x0c]*([\w.]+)[ \t]*(\+|-|\*\*?|//?|%)[ \t]*([\w.]+)[ \t\x0c]*(?=[)\]},|]|(?:and|or)\b|\Z)",
     re.U,
 )
-negated_pattern_re = lazy_regex(r"(?:\A|[(\[,|]|(?<![\w.])(?:and|or))[ \t\x0c]*(not\b|!(?!=))", re.U)
+# a check that something isn't something else that starts with 'is not', as in 'case is not None:'
+is_not_pattern_re = lazy_regex(r"(?:\A|[(\[{,|:]|(?<![=<>!])=|(?<![\w.])(?:and|or|not))[ \t\x0c]*(is[ \t]+not[ \t]+(\w[\w.]*))", re.U)
+# a negation with a '!', or one with a 'not' that comes after what binds more tightly than it does
+negated_pattern_re = lazy_regex(r"(?:\A|[(\[{,|:+]|(?<![=<>!])=|(?<![\w.])(?:and|or|not))[ \t\x0c]*(!)(?!=)|([|+])[ \t\x0c]*not\b", re.U)
 # Haskell's 'x:xs' (as opposed to 'n: int')
 cons_pattern_re = lazy_regex(r"([^\W\d]\w*):((?:[^\W\d]\w*:)*(?:[^\W\d]\w*s|rest|tail|tl|t|_))\Z", re.U)
 # a name with a ':' and something after it in parentheses or square brackets, as in the 'n: int' of '(n: int, m)'
@@ -4391,6 +4394,12 @@ brace_names_pattern_re = lazy_regex(r"(?<!\w)\{[ \t]*((?:[^\W\d]\w*[ \t]*,[ \t]*
 unparenthesized_class_pattern_re = lazy_regex(r"([^\W\d][\w.]*)((?:[ \t]+[^\W\d]\w*)+)\Z", re.U)
 # words that aren't likely to be the names of classes or variables in a pattern
 pattern_soft_keywords = ("data", "match", "case", "type", "addpattern", "copyclosure", "recursive", "operator", "where", "when", "async", "is", "as", "in")
+
+
+def exclamation_pattern_message(pattern, loc):
+    """The message for a pattern that starts with a '!' at the given location."""
+    m = re.match(r"!([ \t]*)(\w+|[(\[{])", pattern, re.U)
+    return ("a pattern uses 'not' instead of '!' (as in 'not None')", loc, (m.group(0), "not " + m.group(2)) if m else None)
 
 
 def is_class_name(name):
@@ -4612,6 +4621,11 @@ def foreign_pattern_message(original, endpoint):
         if message is not None and message[1] <= endpoint:
             return message
 
+    # (an 'is' pattern can't have a 'not' in it)
+    is_not_match = find(is_not_pattern_re, 1)
+    if is_not_match:
+        fixed = "not " + ("" if is_not_match.group(2) == "None" else "is ") + is_not_match.group(2)
+        return ("a pattern uses 'not' instead of 'is not' (as in '" + fixed + "')", start + is_not_match.start(1), (is_not_match.group(1), fixed))
     # (which can have an expression, comprehension, or guard in it, if this isn't really a case or function)
     if expression_in_pattern_re.search(text) or re.search(r"(?<![\w.])(?:if|for)\b", text):
         return None
@@ -4699,6 +4713,13 @@ def foreign_pattern_message(original, endpoint):
         #   change where a search pattern, as in '[*_, n > 5, *_]', finds its match)
         in_bracket = unclosed_bracket(text, comparison_match.start()) is not None
         item_value = re.match(r"[ \t]*(-?[\w.]+)[ \t]*(?=([,|)\]}])|\Z)", text[comparison_match.end():], re.U)
+        if op == "!=":
+            value = item_value.group(1) if item_value else "0"
+            is_const = value in ("None", "True", "False") or re.match(r"-?\d|\w+\.", value, re.U)
+            return (
+                "a pattern uses 'not' instead of '!=' (as in 'not " + ("" if is_const else "==") + value + (" as " + name if name_before else "") + "')",
+                op_loc,
+            )
         if in_bracket and (not whole or item_value and item_value.group(2) == ","):
             check = "`. " + op + " " + (item_value.group(1) if item_value else "...") + "`"
             return (
@@ -4709,9 +4730,16 @@ def foreign_pattern_message(original, endpoint):
             "a pattern can't have a comparison in it (use a guard, as in '" + header + (name if whole else "<pattern>") + guard + close + "')",
             op_loc,
         )
-    not_match = find(negated_pattern_re, 1) if has_guard else None
+    not_match = find(negated_pattern_re, 0)
+    if not_match and not_match.group(1):
+        return exclamation_pattern_message(text[not_match.start(1):], start + not_match.start(1))
     if not_match:
-        return ("a pattern can't have a '" + not_match.group(1) + "' in it (use a guard, as in '" + header + "x if x is not None" + close + "')", start + not_match.start(1))
+        op = not_match.group(2)
+        return (
+            "a 'not' in a pattern can't come right after a '" + op + "'"
+            + (" (use 'or' instead, as in 'None or not int()')" if op == "|" else ""),
+            start + not_match.start(2),
+        )
 
     message = cons_pattern_message(stripped.strip("()[]"))
     if message is not None:
@@ -6093,6 +6121,8 @@ def foreign_expression_message(original, endpoint):
                 after_loc,
             )
 
+    if re.match(r"!(?!=)", stripped_after) and re.search(r"(?<![\w.])matches\Z", stripped_before):
+        return exclamation_pattern_message(stripped_after, after_loc)
     if re.match(r"!(?!=)", stripped_after) and re.search(r"[\w)\]]\Z", stripped_before, re.U):
         return ("a '!' can't come after a value", after_loc, ("!", ""))
 
@@ -7766,7 +7796,7 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
                 return ("expected a type annotation after ':'", False)
             if open_index is not None and original[open_index] == "{":
                 return ("expected an expression after ':'", False)
-        message = missing_operand_message(stripped_before)
+        message = missing_operand_message(stripped_before, original)
         # (including at the end of a chained assignment, as in 'x = 1 =')
         if message is None and no_operand_re.match(stripped_after[1:]):
             message = "expected an expression after '='"
@@ -8207,9 +8237,21 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
                     return ("expected ',' between imported names", line_code_start + import_match.end() + names.start() + word.end())
     for_await_match = re.match(r"for[ \t]+await\b", line_code)
     if for_await_match:
-        return ("use 'async for' instead of 'for await'", False, (for_await_match.group(0), "async for"))
+        # (JavaScript's 'for await' does both)
+        return (
+            "use 'async for' instead of 'for await' (or, to await each item of an ordinary iterable, 'for x in xs:' with 'await x' in its body)",
+            False,
+            (for_await_match.group(0), "async for"),
+        )
     if c_for_re.match(line_code):
         return ("use 'for i in range(start, stop):' instead of a C-style 'for (...; ...; ...)' loop", False)
+    empty_data_match = empty_data_block_re.match(line_code)
+    if empty_data_match:
+        return (
+            "leave off the '{}', since '" + empty_data_match.group(1) + "' is already a complete data type",
+            False,
+            None if "\x0c" in empty_data_match.group(2) else (empty_data_match.group(2), ""),
+        )
     if brace_block_re.match(line_code):
         return (brace_block_message, False)
     brace_match = one_line_brace_block_re.match(line_code)
@@ -8360,7 +8402,7 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
         #  expression's 'else'
         if strip_comment(strip_line(full_line)).rstrip(" \t") == "else" and line_loc_of(original, endpoint) is not None:
             return missing_end_colon_message("else", line_loc_of(original, endpoint) + len("else"))
-        message = missing_operand_message(stripped_before)
+        message = missing_operand_message(stripped_before, original)
         if message is not None:
             next_line_match = continued_on_next_line_re.match(after)
             if next_line_match and stripped_before.endswith(("=>", "->")) and is_block_of_stmts(original[endpoint + next_line_match.end():]):
@@ -8405,7 +8447,8 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
                 return ("expected an expression after '" + op + "'", False)
         kwd_match = operand_keyword_before_colon_re.search(pre_colon)
         if kwd_match:
-            return ("expected an expression after '" + kwd_match.group(1) + "'", False)
+            what = "a pattern" if kwd_match.group(1) == "not" and in_pattern(original, len(pre_colon)) else "an expression"
+            return ("expected " + what + " after '" + kwd_match.group(1) + "'", False)
 
     # the end of a line that needs something more
     if re.match(r"[ \t]*(?:#\d+" + unwrapper + r")?[ \t]*(?:\n|\Z)", after):

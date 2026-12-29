@@ -522,6 +522,30 @@ def both(left: Literal["a", "b"], right: bool):
 """, "Add the missing case Rect(width2, height)", """        case Rect(width2, height):
             raise NotImplementedError
 """),
+    # not patterns
+    ("""def area(shape: Shape):
+    match shape:
+        case not (Circle(_) | Poly(*_)) as other:
+            return other
+        case Circle(_):
+            return shape
+¦""", "Add the missing case Poly(*points)", """        case Poly(*points):
+            raise NotImplementedError
+"""),
+    ("""def area(shape: Shape?):
+    match shape:
+        case not None as shape:
+            return shape
+¦""", "Add the missing case None", """        case None:
+            raise NotImplementedError
+"""),
+    ("""def area(shape: Shape?):
+    match shape:
+        case not Circle(0):
+            return shape
+        case Circle(_):
+            return 0
+""", None, None),
     # nothing is missing, or it can't be known
     ("""def area(shape: Shape):
     match shape:

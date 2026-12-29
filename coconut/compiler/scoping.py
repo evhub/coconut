@@ -424,6 +424,14 @@ class Renamer(object):
         at params_ind in the tokens of the given CodeWalker."""
 
 
+def rename_in_expr(comp, code, new_names):
+    """Rename what the given compiled expression uses each of the names in new_names for from outside of the expression."""
+    renamer = Renamer(comp, new_names)
+    toks = renamer.go_through(code, Scope("root"))
+    renamer.rename_uses(renamer.is_root_var, new_names)
+    return join_toks(toks)
+
+
 class WhereRenamer(Renamer):
     """Renames the variables of a where statement, where names are the names that could be variables of its block (the ones
     that anything in it binds), and in_module and in_class are whether the where statement is directly at the top level of a

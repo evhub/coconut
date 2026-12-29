@@ -1178,7 +1178,7 @@ def typedef_op_item_handle(loc, tokens):
 
 def match_before(many_match, match, star, comma, start, end):
     """Make the grammar for a many_match that comes before end, where what end starts with, start, can also be the start of a
-    pattern ('in <container>' and the deprecated '=<value>'), and so can only be one after a comma if there's another end after
+    pattern ('in <container>', with or without a 'not', and the deprecated '=<value>'), and so can only be one after a comma if there's another end after
     it, since otherwise, as in 'x, in xs', the comma is a trailing comma."""
     other_elem = ~start + match
     elem_after_comma = other_elem | match + FollowedBy(ZeroOrMore(comma + other_elem) + Optional(comma) + end)
@@ -1237,6 +1237,11 @@ def make_with_item_list(with_item, lparen, comma, rparen, colon):
         lparen.suppress() + tokenlist(with_item, comma) + rparen.suppress() + FollowedBy(colon)
         | maybeparens(lparen, tokenlist(with_item, comma), rparen)
     )
+
+
+def make_not_pattern(not_kwd, pattern):
+    """Make the grammar for a not pattern of the given pattern (which can be another one), with where that starts and ends."""
+    return not_kwd.suppress() + stores_loc_item + pattern + stores_loc_item
 
 
 def make_matches_pattern(base_match_no_view, view_pattern, isinstance_item, bar):
@@ -1868,7 +1873,7 @@ class Grammar(object):
         # what starts an operator section for matches (since matches can also be a name, the space after the '.' is what makes
         #  it different from .matches, and there has to be something after it that a pattern can start with)
         matches_section_start = FollowedBy(regex_item(
-            r"\.(?:\s*:?\s*not\s+|\s+|(?=\s*:)):?\s*matches(?:\s+(?!(?:and|or|not|if|else|for)\b)[\w\\.\-+" + strwrapper + r"]|\s*(?:[(\[{`]|==))"
+            r"\.(?:\s*:?\s*not\s+|\s+|(?=\s*:)):?\s*matches(?:\s+(?!(?:and|or|not\s+in|if|else|for)\b)[\w\\.\-+" + strwrapper + r"]|\s*(?:[(\[{`]|==))"
         ))
         partial_op_item_in_backticks = Forward()
         partial_op_item_in_backticks_ref = (
@@ -1941,6 +1946,9 @@ class Grammar(object):
         many_match_before_in = Forward()
         matches_pattern = Forward()
         matches_pattern_in_backticks = Forward()
+        not_match = Forward()
+        not_matches_pattern = Forward()
+        not_matches_pattern_in_backticks = Forward()
 
         args_list = (
             ~just_op
@@ -3297,19 +3305,29 @@ class Grammar(object):
         matches_pattern <<= (
             labeled_group(matches_bar_or_match + OneOrMore(infix_check), "infix")
             | matches_bar_or_match
+            | labeled_group(not_matches_pattern, "not")
         )
+        not_matches_pattern_ref = make_not_pattern(keyword("not"), matches_pattern)
         # (directly in backticks, the next backtick is always the one that closes them)
-        matches_pattern_in_backticks <<= ~unsafe_backtick + make_matches_pattern(
-            base_match_no_view,
-            negable_atom_item + arrow.suppress() + matches_pattern_in_backticks,
-            matches_isinstance_item,
-            bar,
+        matches_pattern_in_backticks <<= ~unsafe_backtick + (
+            make_matches_pattern(
+                base_match_no_view,
+                negable_atom_item + arrow.suppress() + matches_pattern_in_backticks,
+                matches_isinstance_item,
+                bar,
+            )
+            | labeled_group(not_matches_pattern_in_backticks, "not")
         )
+        not_matches_pattern_in_backticks_ref = make_not_pattern(keyword("not"), matches_pattern_in_backticks)
 
-        matchlist_as = infix_match + OneOrMore(keyword("as").suppress() + setname)
+        # (as in an expression, 'not A | B' is 'not (A | B)', and 'not A and B' is '(not A) and B')
+        infix_or_not_match = infix_match | labeled_group(not_match, "not")
+        not_match_ref = make_not_pattern(keyword("not"), infix_or_not_match)
+
+        matchlist_as = infix_or_not_match + OneOrMore(keyword("as").suppress() + setname)
         as_match = (
             labeled_group(matchlist_as, "as")
-            | infix_match
+            | infix_or_not_match
         )
 
         matchlist_and = as_match + OneOrMore(keyword("and").suppress() + as_match)
@@ -3338,7 +3356,8 @@ class Grammar(object):
             | labeled_group(matchlist_tuple_items, "implicit_tuple")
             | match
         )
-        many_match_before_in <<= match_before(many_match, match, star, comma, keyword("in"), FollowedBy(Optional(keyword("not")) + keyword("in")))
+        in_or_not_in = Optional(keyword("not")) + keyword("in")
+        many_match_before_in <<= match_before(many_match, match, star, comma, in_or_not_in, FollowedBy(in_or_not_in))
         many_match_before_equals = match_before(many_match, match, star, comma, equals, FollowedBy(equals))
         # the pattern of one case in a block of cases, where only one of the cases' patterns ends up binding its names
         #  (the block of cases has to be marked with alternatives)
