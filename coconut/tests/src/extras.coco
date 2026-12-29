@@ -14078,6 +14078,9 @@ xs = [_coconut.Annotated['t', _coconut_type_expr_0, t] for t in (int, str)]
             assert warnings_of(not_warned)[0] == [], not_warned
     for not_warned in ("x = type (int)", "x = type (int)[0]", "x = type (1 + 2)", "x = type (.real)", "x = type (is not)", "x: type (int)[] = []"):
         assert warnings_of(not_warned)[0] == [], not_warned
+    #  (including for names that end with what a comparison can start with)
+    for not_warned in ("type Redis.Reply[]", "type Main", "[type basis, x]"):
+        assert warnings_of("x = Redis = Main = basis = int\ny = " + not_warned)[0] == [], not_warned
     # comparisons of type expressions, which are never equal to anything
     for shown, name, comparison in (("type x", "x", "== int"), ("type x.y", "x.y", "is not int"), ("type x", "x", "in (int, str)"), ("type x", "x", "!=int")):
         comparison_code = "x = 1\ny = " + shown + " " + comparison

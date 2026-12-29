@@ -454,7 +454,6 @@ internal_var_regex = re.compile(r"\s*_coconut\w* = ")
 #  Coconut puts on the definitions of methods (see Compiler.annotate_union_self, Compiler.ignore_data_op_errs, and
 #  Compiler.ignore_untyped_def)
 internal_ignore_note_regex = re.compile(r'not\s+covered\s+by\s+"type:\s+ignore\[(?:misc|(?:override|no-untyped-def),\s+unused-ignore)\]"\s+comment')
-# (which are the only lines that it puts them on, unlike comments in the Coconut code)
 # type checkers' messages about a function that can end without returning anything, which are about its def, or, if it's tail
 #  recursive, about the return None that Coconut puts at its end (Pyright's come first)
 missing_return_regex = re.compile(r'Function with declared return type "[^\n]*" must return value on all code paths|Missing return statement(?=\s|$)')
@@ -465,7 +464,7 @@ case_check_var_regex = re.compile(r"_coconut_case_match_check_\d+$")
 func_def_nodes = (ast.FunctionDef,) + ((ast.AsyncFunctionDef,) if hasattr(ast, "AsyncFunctionDef") else ())
 match_fall_through_hint = " (when the match on line {ln} fails, the function ends without returning anything, so it needs an 'else:')"
 case_fall_through_hint = " (when no case of the match on line {ln} matches, the function ends without returning anything, so it needs more cases or an 'else:')"
-
+# (which are the only lines that it puts them on, unlike comments in the Coconut code)
 method_def_regex = re.compile(r"\s*(?:@|(?:async\s+)?def\s)")
 
 # matches MyPy's error for a variable that it can't work out all of the type of, for one of the variables that a nested call gets

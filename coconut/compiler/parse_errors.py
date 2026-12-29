@@ -3339,16 +3339,16 @@ unquotable_chars = indent_chars + strwrapper + unwrapper + "\x0c\n"
 
 # a guard, as in 'if n > 0', with the words that other languages use for them
 guard_start_re = lazy_regex(r"(?:if|when|where)\b[ \t]*")
-# what ends patterns or a guard: the '=', ':', or '=>' before the body
 # the 'def' of a statement lambda, what can start or come after the first of its parameters when they're missing their
 #  parentheses, as in '[x, y] => x', 'x or y => x', or 'int() as x => x', and what only comes after a function's parameters
 lambda_def_re = lazy_regex(r"(?<![\w.])def[ \t]+(?=[^\s(])")
 bare_lambda_params_re = lazy_regex(
     r"(?:[\[{" + strwrapper + r"]|\d|==|\*{1,2}[^\W\d]"
-    + r"|[^\W\d][\w.]*(?:\([ \t\x0c]*\))?[ \t]*(?:(?:or|and|as|if)\b|::(?!=)|\+[ \t]|,|:[ \t]*[^\W\d][\w.]*(?:\[[ \t\x0c]*\])?[ \t]*\Z))",
+    + r"|[^\W\d][\w.]*(?![\w.])(?:\([ \t\x0c]*\))?[ \t]*(?:(?:or|and|as|if)\b|::(?!=)|\+[ \t]|,|:[ \t]*[^\W\d][\w.]*(?:\[[ \t\x0c]*\])?[ \t]*\Z))",
     re.U,
 )
 lambda_params_end_re = lazy_regex(r"(?<![=!<>:])=(?!=)|->|;|(?<![\w.])(?:def|lambda)\b|(?<!:):(?![:=])[^:]*(?<!:):(?![:=])")
+# what ends patterns or a guard: the '=', ':', or '=>' before the body
 guard_end_re = lazy_regex(r"(?<![=!<>:])(?:=(?!=)|:(?![:=]))")
 
 

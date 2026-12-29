@@ -21413,7 +21413,7 @@ else:
     slice_start_regex = lazy_compile_regex(r"\[(?:[^()\]{}]*,)?\s*:\Z")
 
     # matches a type expression that's just a name and gets compared to something, as in 'type x == int'
-    type_expr_comparison_regex = lazy_compile_regex(r"(?P<shown>type[ \t]+(?P<name>[^\W\d][\w.]*))[ \t]*(?:==|!=|(?:is|(?:not[ \t]+)?in)\b)", re.U)
+    type_expr_comparison_regex = lazy_compile_regex(r"(?P<shown>type[ \t]+(?P<name>[^\W\d][\w.]*)(?![\w.]))[ \t]*(?:==|!=|(?:is|(?:not[ \t]+)?in)\b)", re.U)
 
     def type_expr_handle(self, original, loc, tokens):
         """Process type expressions (type <type>).
