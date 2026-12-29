@@ -636,10 +636,12 @@ duplicate data field 'x' (line 1)
         ("f(x, return)", "'return' starts a statement, so it can't go inside an expression"),
         ("f = x => return x", "lambdas return the value of their body, so they don't need 'return' (as in 'x => x + 1')"),
         ("def f(x) { return x }", "blocks start with ':' and are indented, rather than being in '{...}'"),
-        ("data A(x, y) {}", "blocks start with ':' and are indented, rather than being in '{...}'"),
+        ("data A(x, y) {}", "leave off the '{}', since 'data A(x, y)' is already a complete data type"),
+        ("data A(x: int, *xs) from B {\n}", "leave off the '{}', since 'data A(x: int, *xs) from B' is already a complete data type"),
+        ("data A(x) { y }", "blocks start with ':' and are indented, rather than being in '{...}'"),
         ("y = x ? () : (x,)", "use 'a if cond else b' instead of 'cond ? a : b'"),
         ("f = xs |> map$(x => x is None ? [] : [x])", "use 'a if cond else b' instead of 'cond ? a : b'"),
-        ("async def f(xs):\n    for await x in xs: print(x)", "use 'async for' instead of 'for await' (line 2)"),
+        ("async def f(xs):\n    for await x in xs: print(x)", "use 'async for' instead of 'for await' (or, to await each item of an ordinary iterable, 'for x in xs:' with 'await x' in its body) (line 2)"),
         ("x = where: y = 1; y", "what's after '= where:' goes in an indented block on the lines after it, which ends with the value to assign (line 1)"),
         ("y = x then 1 else 2", "expected 'if' before the condition (a conditional expression looks like 'if cond then a else b' or 'a if cond else b')"),
         ("def f(x, y) =\n    (1, y(x) then 1 else 2)", "expected 'if' before the condition"),
@@ -2267,7 +2269,7 @@ duplicate data field 'x' (line 1)
         "for x in range(3):\n    def g():\n        final y = x\n        return y\n    print(g())",
         "for x in range(3):\n    class C:\n        final y = 1\n    print(C)",
         "for x in range(3):\n    print([y for final y in range(x)])",
-        "for x in range(3):\n    print([x] matches [final y, *_], [y for [final y] in [[x]]])",
+        "for x in range(3):\n    print([x] matches [final _y, *_], [y for [final y] in [[x]]])",
         "for x in range(3):\n    pass\nelse:\n    final y = 1",
         "for final i in range(3):  # NOQA\n    print(i)",
     ):
@@ -2444,6 +2446,8 @@ def test_other_language_errors() -> bool:
         ("operator >>=", "cannot redefine existing operator '>>=' (use one that Coconut and Python don't already use, or, to change what a Python operator does for a class, define its method, as in '__add__' for '+') (line 1)", None),
         ("match x:\n    case x > 5: pass", "a pattern can't have a comparison in it (use a guard, as in 'case x if x > 5') (line 2)", None),
         ("match x:\n    case > 5: pass", "a pattern can't have a comparison in it (use a guard, as in 'case n if n > 5') (line 2)", None),
+        ("match x:\n    case n != 0: pass", "a pattern uses 'not' instead of '!=' (as in 'not 0 as n') (line 2)", None),
+        ("match x:\n    case [_, != y]: pass", "a pattern uses 'not' instead of '!=' (as in 'not ==y') (line 2)", None),
         ("match x:\n    case n == 0: pass", "a pattern can't have a comparison in it (use a guard, as in 'case n if n == 0') (line 2)", None),
         ("match x:\n    case [n > 5, m]: pass", "a pattern can't have a comparison in it (use an infix check, as in 'n `. > 5`') (line 2)", None),
         ("match x:\n    case [*_, > 2, *_]: pass", "a pattern can't have a comparison in it (use an infix check, as in '`. > 2`') (line 2)", None),
@@ -2451,8 +2455,12 @@ def test_other_language_errors() -> bool:
         ("match x:\n    case Some(n > f(1)): pass", "a pattern can't have a comparison in it (use an infix check, as in 'n `. > ...`') (line 2)", None),
         ("match x:\n    case [n `> 2`]: pass", "an operator section needs a '.' for its argument (as in '`. > 2`') (line 2)", ("`> 2`", "`. > 2`")),
         ("match x:\n    case `. > 2 and . < 6`: pass", "an operator section can only use its argument once (use a function, as in '`x => x > 2 and x < 6`') (line 2)", None),
-        ("match x:\n    case !(1 | 2): pass", "a pattern can't have a '!' in it (use a guard, as in 'case x if x is not None') (line 2)", None),
-        ("match x:\n    case not None: pass", "a pattern can't have a 'not' in it (use a guard, as in 'case x if x is not None') (line 2)", None),
+        ("match x:\n    case !(1 | 2): pass", "a pattern uses 'not' instead of '!' (as in 'not None') (line 2)", ("!(", "not (")),
+        ("match x:\n    case [0, !None]: pass", "a pattern uses 'not' instead of '!' (as in 'not None') (line 2)", ("!None", "not None")),
+        ("match x:\n    case A(y=!0): pass", "a pattern uses 'not' instead of '!' (as in 'not None') (line 2)", ("!0", "not 0")),
+        ("y = x matches !None", "a pattern uses 'not' instead of '!' (as in 'not None') (line 1)", ("!None", "not None")),
+        ("match x:\n    case int() | not 0: pass", "a 'not' in a pattern can't come right after a '|' (use 'or' instead, as in 'None or not int()') (line 2)", None),
+        ("match x:\n    case xs + not [0]: pass", "a 'not' in a pattern can't come right after a '+' (line 2)", None),
         ("match x:\n    case x in [1, 2]: pass", "a pattern can't have a comparison in it (use a guard, as in 'case x if x in ...') (line 2)", None),
         ("match x:\n    case Some(x) and x > 1: pass", "a pattern can't have a comparison in it (use a guard, as in 'case <pattern> if x > 1') (line 2)", None),
         ("def f(x > 1) = x", "a pattern can't have a comparison in it (use a guard, as in 'def f(x if x > 1)') (line 1)", None),
@@ -3063,8 +3071,6 @@ def test_mistake_errors() -> bool:
         ("yield from for x in y: x", "expected an expression after 'yield from'", (0, 11), None),
         ("f = (. match int())", "an operator section that tests a pattern uses 'matches', not 'match' (as in '(. matches <pattern>)')", (0, 7), ("match", "matches")),
         ("if x matches 1, 2: pass", "a tuple pattern after 'matches' needs parentheses around it (as in 'x matches (1, 2)')", (0, 14), None),
-        ("f = (. matches not int())", "use 'not matches' instead of 'matches not' (as in 'x not matches <pattern>')", (0, 7), ("matches not", "not matches")),
-        ("x = y matches not int()", "use 'not matches' instead of 'matches not' (as in 'x not matches <pattern>')", (0, 6), ("matches not", "not matches")),
         ("f = (. not matches)", "expected a pattern after 'matches' (an operator section of 'matches' can only leave out the value, as in '(. matches <pattern>)')", (0, 18), None),
         ("x[1] `f`= 3", "a backtick call has no in-place version (use 'x[1] = x[1] `f` ...')", (0, 8), None),
         ("x.y `f` = 3", "a backtick call has no in-place version (use 'x.y = x.y `f` ...')", (0, 8), None),
@@ -3285,7 +3291,7 @@ line 6''')
     assert "(x()) or y" in parse_with_state("x() matches 1 | 2 or y")
     # (type checkers get told what a true test says about x without it being checked again at runtime)
     assert "(x) and (not TYPE_CHECKING or _coconut.isinstance(x, A) or _coconut.match_already_handled())) and y" in parse_with_state("x matches A() and y")
-    assert parse_with_state("x matches (A() and B()) and x matches (1 or 2) and x matches (A() as y)")
+    assert parse_with_state("x matches (A() and B()) and x matches (1 or 2) and x matches (A() as _y)")
     assert_raises(=> parse_with_state("x matches A() as y"), CoconutParseError)
     assert_raises(=> parse_with_state("x matches"), CoconutParseError)
     assert_raises(=> parse_with_state("x matches A() == True"), CoconutParseError)
@@ -11656,7 +11662,7 @@ def test_interpreter_warnings() -> bool:
         (["data Pair(a, b)", "f = x => x matches Pair()"], "'Pair' data types always have fields"),
         (["data Item(x)", "Items = Item[]"], "use a type expression, 'type Item[]'"),
         (["f = => list[]"], "use a type expression, 'type list[]'"),
-        (["[1] matches [x]", "f = => x"], "a 'matches' pattern only tests a value"),
+        (["[1] matches [_x]", "f = => _x"], "a 'matches' pattern only tests a value"),
         (["def f():\n    match [a, b] = [1, 2]"], "use ':match [...] = ...'"),
         (["f = => recursive"], "found undefined name 'recursive'"),
         (["f = => of"], "found deprecated Coconut built-in 'of' (use 'call' instead)"),

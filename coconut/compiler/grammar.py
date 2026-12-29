@@ -1178,7 +1178,7 @@ def typedef_op_item_handle(loc, tokens):
 
 def match_before(many_match, match, star, comma, start, end):
     """Make the grammar for a many_match that comes before end, where what end starts with, start, can also be the start of a
-    pattern ('in <container>' and the deprecated '=<value>'), and so can only be one after a comma if there's another end after
+    pattern ('in <container>', with or without a 'not', and the deprecated '=<value>'), and so can only be one after a comma if there's another end after
     it, since otherwise, as in 'x, in xs', the comma is a trailing comma."""
     other_elem = ~start + match
     elem_after_comma = other_elem | match + FollowedBy(ZeroOrMore(comma + other_elem) + Optional(comma) + end)
@@ -3356,7 +3356,8 @@ class Grammar(object):
             | labeled_group(matchlist_tuple_items, "implicit_tuple")
             | match
         )
-        many_match_before_in <<= match_before(many_match, match, star, comma, keyword("in"), FollowedBy(Optional(keyword("not")) + keyword("in")))
+        in_or_not_in = Optional(keyword("not")) + keyword("in")
+        many_match_before_in <<= match_before(many_match, match, star, comma, in_or_not_in, FollowedBy(in_or_not_in))
         many_match_before_equals = match_before(many_match, match, star, comma, equals, FollowedBy(equals))
         # the pattern of one case in a block of cases, where only one of the cases' patterns ends up binding its names
         #  (the block of cases has to be marked with alternatives)

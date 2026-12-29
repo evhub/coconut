@@ -605,11 +605,14 @@ class TreeBuilder(object):
         handled_keys = []
         partial_keys = []
         partial_bodies = []
+        excluded_only_keys = []
         for key in keys:
             new_exprs, new_rows, field_defs = self.specialize(exprs, rows, col, key)
             if any(all(is_any(cov) for cov in row) for row in new_rows):
                 handled_keys.append(key)
             elif not new_rows:
+                # (no row but a not pattern looks at what it matches)
+                excluded_only_keys.append(key)
                 partial_keys.append(key)
                 partial_bodies.append(self.check(expr))
             else:
@@ -622,7 +625,10 @@ class TreeBuilder(object):
         #  most pairs of classes (namely an instance of a subclass of both), and wouldn't know the types of its fields
         handled_conds = self.handled_conds(expr, handled_keys)
         for i, key in enumerate(partial_keys):
-            overlapping_conds = [self.cond(expr, other_key) for other_key in partial_keys[i + 1:] if may_overlap(key, other_key, self.data_type_fields)]
+            overlapping_conds = [self.cond(expr, other_key) for other_key in partial_keys[i + 1:] if (
+                may_overlap(key, other_key, self.data_type_fields)
+                and not (key in excluded_only_keys and other_key in excluded_only_keys)
+            )]
             if overlapping_conds:
                 handled_conds.append(self.cond(expr, key) + " and " + (
                     "(" + " or ".join(overlapping_conds) + ")" if len(overlapping_conds) > 1 else overlapping_conds[0]

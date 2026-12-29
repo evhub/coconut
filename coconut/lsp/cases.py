@@ -61,6 +61,7 @@ from coconut.lsp.scopes import (
     enclosing_class,
     find_name,
     find_op,
+    flatten,
     header_end,
     last_line,
     offset_tokens,
@@ -234,6 +235,7 @@ def is_assert_never(statement, separator_index):
 ANYTHING = ("anything",)
 NOTHING = ("nothing",)  # (or, at least, there's nothing that it's known to handle all of)
 # ("or", [pattern, ...])
+# ("not", [pattern, ...]), for whatever none of the patterns (which are just what's in an or) are for
 # ("literal", text)
 # ("member", Found, name) for a member of an enum
 # ("none",)
@@ -372,9 +374,7 @@ class CaseFinder(object):
             return ANYTHING
         if find_op(items, (",",)) is not None:
             return self.sequence(comma_parts(items))
-        parts = split_at(items, "|")
-        if len(parts) == 1:
-            parts = split_at_names(items, "or")
+        parts = split_at_names(items, "or")
         if len(parts) > 1:
             return ("or", [self.pattern(part) for part in parts])
         parts = split_at_names(items, "and")
@@ -389,6 +389,11 @@ class CaseFinder(object):
         if items[0].is_name("as") and len(items) == 2:
             return ANYTHING
         first = items[0]
+        if first.is_name("not") and len(items) > 1:
+            return self.not_pattern(items[1:])
+        parts = split_at(items, "|")
+        if len(parts) > 1:
+            return ("or", [self.pattern(part) for part in parts])
         if first.is_name("is") and len(items) == 2:
             return self.constant(items[1:]) or NOTHING
         if first.is_op("==", "\u2261"):
@@ -413,6 +418,18 @@ class CaseFinder(object):
             if first.is_group("("):
                 return self.pattern(first.items)
         return ANYTHING
+
+    def not_pattern(self, items):
+        """What a not pattern handles, given what's after the not, as ("not", <patterns>): anything that none of the patterns are for."""
+        if len(items) == 1 and items[0].kind == NAME and (items[0].escaped or items[0].text not in KEYWORDS):
+            return NOTHING
+        patterns = expand_or([self.pattern(items)])
+        if [ANYTHING] in patterns:
+            # (what it's for isn't known)
+            return ANYTHING
+        if any(pattern == NOTHING or pattern[0] == "not" for pattern, in patterns):
+            return patterns[0][0][1][0] if len(patterns) == 1 and patterns[0][0][0] == "not" and len(patterns[0][0][1]) == 1 else NOTHING
+        return ("not", [pattern for pattern, in patterns])
 
     def constant(self, items):
         """What a pattern that's a literal or a dotted name handles (or None if it isn't one)."""
@@ -661,7 +678,7 @@ class CaseFinder(object):
             return [] if rows else [[]]
         rows = [expanded for row in rows for expanded in expand_or(row)]
         rows = [row for row in rows if row[0] != NOTHING]
-        heads = [row[0] for row in rows if row[0] != ANYTHING]
+        heads = [head for row in rows if row[0] != ANYTHING for head in (row[0][1] if row[0][0] == "not" else [row[0]])]
         alternatives = types[0] if isinstance(types[0], Alternatives) else self.alternatives(types[0])
         found = list(alternatives.found)
         envs = alternatives.envs
@@ -747,6 +764,8 @@ class CaseFinder(object):
 
     def handles(self, pattern, alternative):
         """Whether a pattern is for things like the given alternative (whatever's in their fields)."""
+        if pattern[0] == "not":
+            return not any(self.handles(part, alternative) or self.handles(alternative, part) for part in pattern[1])
         if same_head(pattern, alternative):
             return True
         kinds = pattern[0], alternative[0]
@@ -978,15 +997,6 @@ def earlier_checks(block):
         if statement.items[0].is_name("if", "elif", "while", "assert", "match") or match_index(statement.items) is not None and statement is not outer[:1]:
             yield statement
         todo += statement.children
-
-
-def flatten(items):
-    found = []
-    for item in items:
-        found.append(item)
-        if item.items:
-            found += flatten(item.items)
-    return found
 
 
 def split_at_names(items, *texts):

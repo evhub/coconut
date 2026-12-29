@@ -286,8 +286,6 @@ def find_not_patterns(match, bound_names, not_patterns):
         bound_names = bound_names[:]
     elif "var" in match:
         bound_names.append(match[0])
-    elif "as" in match:
-        bound_names.extend(match[1:])
     if "or" in match:
         all_names = []
         for alternative in match:
@@ -298,7 +296,7 @@ def find_not_patterns(match, bound_names, not_patterns):
     else:
         for toks in match:
             find_not_patterns(toks, bound_names, not_patterns)
-    if "dict" in match:
+    if "as" in match or "dict" in match:
         bound_names.extend(match[1:])
 
 
@@ -1884,16 +1882,14 @@ if not TYPE_CHECKING and {assign_to} is _coconut_sentinel:
                 return None
             position = max(position, len(self.checkdefs) - 1)
         used_names = self.comp.names_used_by(code) if self.names or self.child_groups or self.parent is not None else ()
-        used_names = [name for name in used_names if name not in self.names_being_bound]
+        used_names = [name for name in used_names if self.get_bound_name(name) not in self.names_being_bound]
 
         assign_at = {}
         for name in used_names:
             var = self.get_bound_name(name)
             if var != name or self.not_names is not None and only_names and (name in self.names or name in self.parent_names):
                 # (a name that's only bound inside of a not pattern never gets assigned, nor does it have to be to just compare to a name)
-                if var in self.names_being_bound:
-                    pass
-                elif var in self.names or var in self.parent_names:
+                if var in self.names or var in self.parent_names:
                     self.substituted_names[name] = self.get_set_name_var(var), self.names.get(var, 1)
                 elif any(var in child.all_names() for child in self.iter_children()):
                     return None

@@ -311,20 +311,20 @@ def colliding_names_test() -> bool:
     else:
         assert False
     # the variables of a case def's cases, when a 'matches' in one uses a name that another one binds
-    seen = 8
+    _seen = 8
     case def with_matches:
-        case(==0, _) = (_ => seen)(1 if [1] matches [seen] else 0)
-        case(_, seen) = seen
+        case(==0, _) = (_ => _seen)(1 if [1] matches [_seen] else 0)
+        case(_, _seen) = _seen
     assert with_matches(0, 1) == 8 and with_matches(1, 2) == 2
     case def with_matches_default:
-        case(==0, x=1 if [1] matches [seen] else 0) = (x, seen)
-        case(_, seen) = seen
+        case(==0, x=1 if [1] matches [_seen] else 0) = (x, _seen)
+        case(_, _seen) = _seen
     assert with_matches_default(0) == (1, 8) and with_matches_default(1, 2) == 2
     case def with_match_comp:
-        case(==0, seen=1) = seen
-        case(_) = (seen, [seen for {"k": seen} in [{"k": 1}]])
+        case(==0, _seen=1) = _seen
+        case(_) = (_seen, [_seen for {"k": _seen} in [{"k": 1}]])
     assert with_match_comp(0) == 1 and with_match_comp(1) == (8, [1])
-    assert [x for x in [1, 2] if [x] matches [later] for later in [3]] == [1, 2]
+    assert [x for x in [1, 2] if [x] matches [_later] for _later in [3]] == [1, 2]
     assert ((x, later=2 if [1] matches [(later => later + 1) -> 2] else 0) => (x, later))(1) == (1, 2)
     # cls as the name of something outside of a data type that its patterns use
     cls = 5
@@ -464,7 +464,7 @@ def match_corner_cases_test() -> bool:
             assert (a, mid, c) == (1, (2,), 3)
         else:
             assert False
-        assert seq matches _ + [2] + xs + [3]
+        assert seq matches _ + [2] + _ + [3]
         assert seq not matches _ + [4]
 
     # set patterns whose constants are equal to each other
@@ -1343,11 +1343,11 @@ def search_split_test() -> bool:
     assert ["0", "101", "1020102"] |> map$(halves) |> list == ["", "1", "102"]
     assert_raises(=> halves("10102"), MatchError)
     # (including the occurrences that overlap each other)
-    assert [s matches x + "aa" + x for s in ("aa", "aaa", "aaaa", "baaab", "aaaaaa")] == [True, False, True, False, True]
-    assert [xs matches [*x, 0, *x] for xs in ([1, 0, 2, 0, 1, 0, 2], [0], [0, 0, 0], [0, 0])] == [True, True, True, False]
-    assert [xs matches x + [0] + x for xs in ([1, 0, 2, 0, 1, 0, 2], [0], [0, 0, 0], [0, 0])] == [True, True, True, False]
-    assert [xs matches (| *x, 0, *x |) for xs in ([1, 0, 2, 0, 1, 0, 2], [0], [0, 0, 0], [0, 0])] == [True, True, True, False]
-    assert [iter(xs) matches x :: [0] :: x for xs in ([1, 0, 2, 0, 1, 0, 2], [0], [0, 0, 0], [0, 0])] == [True, True, True, False]
+    assert [s matches _x + "aa" + _x for s in ("aa", "aaa", "aaaa", "baaab", "aaaaaa")] == [True, False, True, False, True]
+    assert [xs matches [*_x, 0, *_x] for xs in ([1, 0, 2, 0, 1, 0, 2], [0], [0, 0, 0], [0, 0])] == [True, True, True, False]
+    assert [xs matches _x + [0] + _x for xs in ([1, 0, 2, 0, 1, 0, 2], [0], [0, 0, 0], [0, 0])] == [True, True, True, False]
+    assert [xs matches (| *_x, 0, *_x |) for xs in ([1, 0, 2, 0, 1, 0, 2], [0], [0, 0, 0], [0, 0])] == [True, True, True, False]
+    assert [iter(xs) matches _x :: [0] :: _x for xs in ([1, 0, 2, 0, 1, 0, 2], [0], [0, 0, 0], [0, 0])] == [True, True, True, False]
     match (key1 + "=" + value1, value1) in ("a=b=c", "c"):
         assert (key1, value1) == ("a=b", "c")
     else:
@@ -1362,21 +1362,21 @@ def search_split_test() -> bool:
     def same_twice([*_, x, *_], [*_, x, *_]) = x
     assert same_twice([1, 2, 3, 4], [5, 4, 3]) == 3
     assert_raises(=> same_twice([1, 2], [3, 4]), MatchError)
-    assert [vs matches (_ :: [x] :: _, _ :: [x] :: _) for vs in ((iter([1, 2]), iter([3, 2])), (iter([1, 2]), iter([3, 4])))] == [True, False]
-    assert [vs matches ([*_, x, *_], (1 as x) | (2 as x)) for vs in (([0, 2], 2), ([0, 3], 3), ([0, 2], 1))] == [True, False, False]
-    assert [vs matches ((x, _) | (_, x), x) for vs in (((1, 2), 1), ((1, 2), 2), ((1, 2), 3))] == [True, True, False]
-    assert [vs matches ((x, _) | (_, x), (y, _) | (_, y), [x, y] | [y, 0, x]) for vs in (((1, 2), (3, 4), [2, 4]), ((1, 2), (3, 4), [4, 0, 1]), ((1, 2), (3, 4), [4, 1]))] == [True, True, False]
+    assert [vs matches (_ :: [_x] :: _, _ :: [_x] :: _) for vs in ((iter([1, 2]), iter([3, 2])), (iter([1, 2]), iter([3, 4])))] == [True, False]
+    assert [vs matches ([*_, _x, *_], (1 as _x) | (2 as _x)) for vs in (([0, 2], 2), ([0, 3], 3), ([0, 2], 1))] == [True, False, False]
+    assert [vs matches ((_x, _) | (_, _x), _x) for vs in (((1, 2), 1), ((1, 2), 2), ((1, 2), 3))] == [True, True, False]
+    assert [vs matches ((_x, _) | (_, _x), (_y, _) | (_, _y), [_x, _y] | [_y, 0, _x]) for vs in (((1, 2), (3, 4), [2, 4]), ((1, 2), (3, 4), [4, 0, 1]), ((1, 2), (3, 4), [4, 1]))] == [True, True, False]
     match ([*_, [*_, x, *_], *_], [x, *_]) in ([[1, 2], [3, 4]], [4, 5]):
         assert x == 4
     else:
         assert False
 
     # a search pattern only binds anything if all of it matches
-    unbound_x, unbound_y = [-1], -1
-    assert not ([1, 0, 5, 2] matches [*unbound_x, 0, *_, int(unbound_y), *_, 3, *_])
-    match [*unbound_x, int(unbound_y), 0, *([1])] in [1, 0, 5, 0, 2]:
+    _unbound_x, _unbound_y = [-1], -1
+    assert not ([1, 0, 5, 2] matches [*_unbound_x, 0, *_, int(_unbound_y), *_, 3, *_])
+    match [*_unbound_x, int(_unbound_y), 0, *([1])] in [1, 0, 5, 0, 2]:
         assert False
-    assert (unbound_x, unbound_y) == ([-1], -1)
+    assert (_unbound_x, _unbound_y) == ([-1], -1)
 
     # search patterns work wherever patterns do
     case def parse_field:

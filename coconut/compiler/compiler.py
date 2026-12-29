@@ -17829,28 +17829,59 @@ def {builder_name}({params}):
         uses = matcher.get_pattern_name_uses([pattern])
         source = original[start:end].strip()
         fixed = source
+        is_fixable = non_syntactic_newline not in source
         for name in bad_names:
-            fixed = self.underscore_pattern_name(fixed, name, "_" + name if uses.get(name, 0) > 1 else wildcard)
+            num_uses = uses.get(name, 0)
+            fixed, num_replaced = self.underscore_pattern_name(fixed, name, "_" + name if num_uses > 1 else wildcard)
+            # (other uses could be in f-strings)
+            is_fixable = is_fixable and num_replaced >= max(num_uses, 1)
         shown_names = ["'" + name + "'" for name in bad_names]
-        self.strict_err_or_warn(
-            "names that are bound inside of a '{kind}' pattern can't be used outside of it, so they have to start with '_', unlike {names} here{fix}".format(
-                kind=kind,
-                names=shown_names[0] if len(shown_names) == 1 else ", ".join(shown_names[:-1]) + " and " + shown_names[-1],
-                fix="" if fixed == source or non_syntactic_newline in source else " (use '" + self.reformat(fixed, ignore_errors=True, for_display=True) + "')",
-            ),
+        msg = "{names} {have} to start with '_', since names bound in a '{kind}' pattern can't be used outside of it{fix}".format(
+            names=shown_names[0] if len(shown_names) == 1 else ", ".join(shown_names[:-1]) + " and " + shown_names[-1],
+            have="has" if len(shown_names) == 1 else "have",
+            kind=kind,
+            fix=" (use '" + self.reformat(fixed, ignore_errors=True, for_display=True) + "')" if is_fixable else "",
+        )
+        callbacks = self.root_scope(self.current_parsing_context("scope"))["callbacks"]
+        callbacks.append(partial(
+            self.warn_inner_pattern_names,
+            callbacks,
+            (inner_text_key(original), start, end, kind),
+            msg,
             original,
             start,
+            ln=self.outer_ln,
             noqa_able=True,
             endpoint=start + len(source),
-            suggestion=None if fixed == source or non_syntactic_newline in source else tuple(self.reformat(text, ignore_errors=True) for text in (source, fixed)),
-        )
+            suggestion=tuple(self.reformat(text, ignore_errors=True) for text in (source, fixed)) if is_fixable else None,
+        ))
+
+    def warn_inner_pattern_names(self, callbacks, span, msg, *args, **kwargs):
+        """Give the warning from check_inner_pattern_names for the pattern with the given span (see matches_pattern_spans) after everything
+        in callbacks, unless one of those warned about something that uses one of the names outside of the pattern."""
+        if callbacks is not None:
+            callbacks.append(partial(self.warn_inner_pattern_names, None, span, msg, *args, **kwargs))
+        elif span not in self.explained_mistakes:
+            self.strict_err_or_warn(msg, *args, **kwargs)
+
+    # what comes before a value that a pattern checks for
+    checked_value_regex = lazy_compile_regex(r"(?:==|(?<![\w.])(?:is|in)\b)[\s(\[]*\Z")
 
     def underscore_pattern_name(self, source, name, new_name):
-        """Get the given source of a pattern with the given name that it binds replaced by the given one, which starts with an underscore,
-        without what binds it if that doesn't do anything else."""
+        """Get (the given source of a pattern with the given name that it binds replaced by the given one, which starts with an underscore,
+        without what binds it if that doesn't do anything else, how many uses of the name that replaced)."""
         name_regex = re.compile(r"(?<![\w.])\\?" + re.escape(name) + r"\b", re.U)
         if new_name == wildcard:
-            source = re.sub(r"\s+as\s+" + name_regex.pattern, "", source, flags=re.U)
+            source, num_removed = re.subn(r"\s+as\s+" + name_regex.pattern, "", source, flags=re.U)
+            # (along with any parentheses that only it needed)
+            if num_removed and re.match(r"\([\w.]+(?:\([^()]*\))?\)\Z", source, re.U):
+                source = source[1:-1]
+            source = re.sub(r"\bfinal\s+(?=" + name_regex.pattern + ")", "", source, flags=re.U)
+        else:
+            num_removed = 0
+        # (until it's bound, it's what it is outside of the pattern)
+        first_match = next((name_match for name_match in name_regex.finditer(source) if not self.checked_value_regex.search(source[:name_match.start()])), None)
+        bound_at = len(source) if first_match is None else first_match.start()
 
         def replace(name_match):
             """Get what to replace a use of the name with."""
@@ -17858,9 +17889,9 @@ def {builder_name}({params}):
             # (the name of a field, which stays what it is, as in P(x=) for P(x=x))
             if after.startswith("=") and not after.startswith("=="):
                 return name_match.group() if after[1:].lstrip()[:1] not in ("", ",", ")") else name_match.group() + "\0"
-            return new_name
-        fixed = name_regex.sub(replace, source)
-        return re.sub(r"\0(\s*=)", lambda eq_match: eq_match.group(1) + new_name, fixed)
+            return new_name if name_match.start() >= bound_at else name_match.group()
+        fixed, num_replaced = name_regex.subn(replace, source)
+        return re.sub(r"\0(\s*=)", lambda eq_match: eq_match.group(1) + new_name, fixed), num_replaced + num_removed
 
     def check_not_pattern(self, matcher, original, tokens, names):
         """Check the given not pattern, which binds the given names in addition to those that what comes before it does."""
@@ -17870,7 +17901,7 @@ def {builder_name}({params}):
             inner = strip_match_parens(pattern)
             if "var" in inner and inner[0] != wildcard:
                 msg = (
-                    "'not {name}' never matches, since a bare name in a pattern matches anything (and assigns to it);"
+                    "'not {name}' never matches, since a bare name in a pattern matches anything;"
                     " to check that the value isn't equal to {name}, use 'not =={name}', or to check that it isn't an instance of {name}, use 'not {name}()'"
                 ).format(name=inner[0])
             else:

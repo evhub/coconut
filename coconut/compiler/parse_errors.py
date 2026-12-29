@@ -421,6 +421,8 @@ brace_block_re = lazy_regex(
     + r"[ \t]*\{[ \t]*(?:\x0c|\Z)",
     re.U,
 )
+# a data type with an empty block in '{}', as in 'data A(x) {}'
+empty_data_block_re = lazy_regex(r"((?:\w+[ \t]+)*data[ \t]+\w+[ \t]*\([^\n\x0c{}]*[\w)])([ \t]*\{[ \t\x0c]*\})[ \t]*\Z", re.U)
 brace_block_message = "blocks start with ':' and are indented, rather than being in '{...}'"
 # a block in '{...}' on one line, as in 'def f(x) { return x }' or 'else { y }' (but not a set or dict, as in
 #  'for x in {1, 2}')
@@ -4390,6 +4392,12 @@ unparenthesized_class_pattern_re = lazy_regex(r"([^\W\d][\w.]*)((?:[ \t]+[^\W\d]
 pattern_soft_keywords = ("data", "match", "case", "type", "addpattern", "copyclosure", "recursive", "operator", "where", "when", "async", "is", "as", "in")
 
 
+def exclamation_pattern_message(pattern, loc):
+    """The message for a pattern that starts with a '!' at the given location."""
+    m = re.match(r"!([ \t]*)(\w+|[(\[{])", pattern, re.U)
+    return ("a pattern uses 'not' instead of '!' (as in 'not None')", loc, (m.group(0), "not " + m.group(2)) if m else None)
+
+
 def is_class_name(name):
     """Whether name (possibly dotted) is likely to be that of a class: a built-in one or one that's capitalized."""
     return name in builtin_type_names or name.split(".")[-1][:1].isupper()
@@ -4696,6 +4704,13 @@ def foreign_pattern_message(original, endpoint):
         #   change where a search pattern, as in '[*_, n > 5, *_]', finds its match)
         in_bracket = unclosed_bracket(text, comparison_match.start()) is not None
         item_value = re.match(r"[ \t]*(-?[\w.]+)[ \t]*(?=([,|)\]}])|\Z)", text[comparison_match.end():], re.U)
+        if op == "!=":
+            value = item_value.group(1) if item_value else "0"
+            is_const = value in ("None", "True", "False") or re.match(r"-?\d|\w+\.", value, re.U)
+            return (
+                "a pattern uses 'not' instead of '!=' (as in 'not " + ("" if is_const else "==") + value + (" as " + name if name_before else "") + "')",
+                op_loc,
+            )
         if in_bracket and (not whole or item_value and item_value.group(2) == ","):
             check = "`. " + op + " " + (item_value.group(1) if item_value else "...") + "`"
             return (
@@ -4708,7 +4723,7 @@ def foreign_pattern_message(original, endpoint):
         )
     not_match = find(negated_pattern_re, 0)
     if not_match and not_match.group(1):
-        return ("a pattern uses 'not' instead of '!' (as in 'not None')", start + not_match.start(1), ("!", "not "))
+        return exclamation_pattern_message(text[not_match.start(1):], start + not_match.start(1))
     if not_match:
         op = not_match.group(2)
         return (
@@ -6098,7 +6113,7 @@ def foreign_expression_message(original, endpoint):
             )
 
     if re.match(r"!(?!=)", stripped_after) and re.search(r"(?<![\w.])matches\Z", stripped_before):
-        return ("a pattern uses 'not' instead of '!' (as in 'not None')", after_loc, ("!", "not "))
+        return exclamation_pattern_message(stripped_after, after_loc)
     if re.match(r"!(?!=)", stripped_after) and re.search(r"[\w)\]]\Z", stripped_before, re.U):
         return ("a '!' can't come after a value", after_loc, ("!", ""))
 
@@ -8213,9 +8228,21 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
                     return ("expected ',' between imported names", line_code_start + import_match.end() + names.start() + word.end())
     for_await_match = re.match(r"for[ \t]+await\b", line_code)
     if for_await_match:
-        return ("use 'async for' instead of 'for await'", False, (for_await_match.group(0), "async for"))
+        # (JavaScript's 'for await' does both)
+        return (
+            "use 'async for' instead of 'for await' (or, to await each item of an ordinary iterable, 'for x in xs:' with 'await x' in its body)",
+            False,
+            (for_await_match.group(0), "async for"),
+        )
     if c_for_re.match(line_code):
         return ("use 'for i in range(start, stop):' instead of a C-style 'for (...; ...; ...)' loop", False)
+    empty_data_match = empty_data_block_re.match(line_code)
+    if empty_data_match:
+        return (
+            "leave off the '{}', since '" + empty_data_match.group(1) + "' is already a complete data type",
+            False,
+            None if "\x0c" in empty_data_match.group(2) else (empty_data_match.group(2), ""),
+        )
     if brace_block_re.match(line_code):
         return (brace_block_message, False)
     brace_match = one_line_brace_block_re.match(line_code)

@@ -26,8 +26,8 @@ def plus_one(x: int | str) -> int:
 
 is_point = (. matches Point(_, _))
 isnt_point = (. not matches Point(_, _))
-twice_n = 1
-same_as_twice_n = (. matches (==twice_n, twice_n))
+_twice_n = 1
+same_as_twice_n = (. matches (==_twice_n, _twice_n))
 
 
 class ClassLevel:
@@ -60,7 +60,7 @@ def matches_test() -> bool:
     assert Circle(1) matches Circle(_) and Square(1) not matches Circle(_)
     assert p matches Point(x=1, y=0) and p not matches Point(x=2, y=0)
     # (not `isinstance` object, since object in Coconut code on Python 2 is Coconut's subclass of it)
-    assert 5 matches (int() as n) and 5 matches (int() and _ `isinstance` (int, float))
+    assert 5 matches (int() as _n) and 5 matches (int() and _ `isinstance` (int, float))
     assert 5 matches (1 or 5) and 6 not matches (1 or 5)
     assert None matches None and 0 not matches None
     assert [1] matches (| 1 |) and 1 matches _ `isinstance` int
@@ -72,9 +72,9 @@ def matches_test() -> bool:
     assert 3 matches `isinstance` int and "a" not matches `isinstance` int and "a" matches `.isalpha()`
     assert [1, 5, 2] matches [*_, `. > 2`, *_] and [1, 2] not matches [*_, `. > 2`, *_]
     assert [n matches `. < 0` | `. > 2` for n in (-1, 0, 3)] == [True, False, True] == [n matches (`. < 0` or `. > 2`) for n in (-1, 0, 3)]
-    assert 4 matches `. > 2` `. < 5` and 6 not matches `. > 2` `. < 5` and 4 matches (`. > 2` as n) and 4 matches `. in (4, 5)`
+    assert 4 matches `. > 2` `. < 5` and 6 not matches `. > 2` `. < 5` and 4 matches (`. > 2` as _n) and 4 matches `. in (4, 5)`
     assert {"a": 5} matches {"a": `. > 2`} and p matches Point(`. > 0`, y=`. == 0`) and [5] matches (| `. > 2` |)
-    assert (2, 5) matches (n, `. > n`) and (5, 2) not matches (n, `. > n`)
+    assert (2, 5) matches (_n, `. > _n`) and (5, 2) not matches (_n, `. > _n`)
 
     # backticks work as the parentheses that operator functions and sections need, in patterns and outside of them
     assert 5 `. + 1` == 6 and 5 `2 - .` == -3 and [5 `.+1`] == [6]
@@ -89,13 +89,13 @@ def matches_test() -> bool:
     assert over_2 == 5
 
     # repeated names have to be equal
-    assert (1, 1) matches (a, a) and (1, 2) not matches (a, a)
+    assert (1, 1) matches (_a, _a) and (1, 2) not matches (_a, _a)
 
     # names bound by the pattern stay inside it
-    assert [1, 2] matches [bound_in_pattern, _]
-    assert "bound_in_pattern" not in locals() and "bound_in_pattern" not in globals()
-    a = "outer"
-    assert (1, 1) matches (a, a) and a == "outer"
+    assert [1, 2] matches [_bound_in_pattern, _]
+    assert "_bound_in_pattern" not in locals() and "_bound_in_pattern" not in globals()
+    _a = "outer"
+    assert (1, 1) matches (_a, _a) and _a == "outer"
 
     # precedence is the same as in, so these all group as (x matches <pattern>) <op> <rest>
     x = 5
@@ -157,25 +157,25 @@ def matches_test() -> bool:
     assert (. matches 1)(1) is True and (. matches 1)(2) is False and (. not matches 1)(1) is False and (. not matches 1)(2) is True
     assert 1 |> (. matches int()) and ((.x) ..> (. matches 1 | 2))(p) and not (. matches (int() and 2))(1)
     assert (. matches {"a": 1})({"a": 1}) and (. matches "a" + _)("ab") and (. matches [1])([1]) and (. matches -1)(-1) and (. matches (1))(1)
-    assert (. matches [x, ==x])([2, 2]) and (. matches (.+1) -> 4)(3) and (. matches `. > 2`)(3) and not (. matches int() `. > 2`)(2)
+    assert (. matches [_x, ==_x])([2, 2]) and (. matches (.+1) -> 4)(3) and (. matches `. > 2`)(3) and not (. matches int() `. > 2`)(2)
     # (names that the pattern binds stay in it, and what it uses is looked up when it's called, but in comprehensions when it's made)
-    one = 1
-    is_one = (. matches ==one)
-    starts_twice = (. matches (==one, one))
-    assert is_one(1) and starts_twice((1, 5)) and one == 1
-    one = 2
+    _one = 1
+    is_one = (. matches ==_one)
+    starts_twice = (. matches (==_one, _one))
+    assert is_one(1) and starts_twice((1, 5)) and _one == 1
+    _one = 2
     assert is_one(2) and not is_one(1) and starts_twice((2, 5)) and not starts_twice((1, 5))
-    assert [f(1) for f in [(. matches ==k) for k in range(3)]] == [False, True, False] == [f((1, 5)) for f in [(. matches (==k, k)) for k in range(3)]]
+    assert [f(1) for f in [(. matches ==k) for k in range(3)]] == [False, True, False] == [f((1, 5)) for f in [(. matches (==_k, _k)) for _k in range(3)]]
     assert (want => (. matches Point(==want, _)))(1)(p) and [q for want in [2] for q in pts |> filter$(. matches Point(==want, _))] == [Point(2, 1)]
     # (from __dict__ since Python 2 only lets functions be called through their class on instances of it)
     class_is_one = ClassLevel.__dict__["is_one"]
     assert class_is_one(1) and not class_is_one(2) and [f(1) for f in ClassLevel.are_ns] == [False, True, False]
     # (they can be pickled and hashed)
     assert loads(dumps(is_point))(p) and hash(is_point) == hash(is_point) and loads(dumps(isnt_point))(1)
-    assert loads(dumps(same_as_twice_n))((1, 5)) and not same_as_twice_n((2, 5)) and twice_n == 1
+    assert loads(dumps(same_as_twice_n))((1, 5)) and not same_as_twice_n((2, 5)) and _twice_n == 1
     # (in backticks, they don't need their parentheses, so they can be infix checks)
     assert 1 `. matches int()` and 1 `. not matches str()` and not 1 `. matches str() | "a"` and 3 `(. matches int() `. > 2`)`
-    assert points matches [*_, `. matches Square(_)`, *_] and [1, 2] not matches [*_, `. matches str()`, *_] and (1, (1, 2)) matches (n, `. matches (==n, _)`)
+    assert points matches [*_, `. matches Square(_)`, *_] and [1, 2] not matches [*_, `. matches str()`, *_] and (1, (1, 2)) matches (_n, `. matches (==_n, _)`)
     assert 3 `. matches (.+1) -> 4`
     # (.matches is still an attribute)
     class HasMatches:
@@ -192,16 +192,16 @@ def matches_test() -> bool:
     assert_raises(=> raises_if_checked(1), ValueError)
 
     # patterns can use names for what they are outside of the test before binding them
-    n = 1
-    assert (1, 5) matches (==n, n) and (2, 5) not matches (==n, n)
-    assert (1, 5, 5) matches (==n, n, ==n) and (1, 5, 1) not matches (==n, n, ==n)
-    assert ([1, 5], 5) matches ([==n, n] | [n, ==n], ==n) and ([5, 4], 4) not matches ([==n, n] | [n, ==n], ==n)
-    assert [(1, 5) matches (==n, n) for n in range(3)] == [False, True, False]
-    assert ((n) => (1, 5) matches (==n, n))(1)
+    _n = 1
+    assert (1, 5) matches (==_n, _n) and (2, 5) not matches (==_n, _n)
+    assert (1, 5, 5) matches (==_n, _n, ==_n) and (1, 5, 1) not matches (==_n, _n, ==_n)
+    assert ([1, 5], 5) matches ([==_n, _n] | [_n, ==_n], ==_n) and ([5, 4], 4) not matches ([==_n, _n] | [_n, ==_n], ==_n)
+    assert [(1, 5) matches (==_n, _n) for _n in range(3)] == [False, True, False]
+    assert ((_n) => (1, 5) matches (==_n, _n))(1)
     class OuterNames:
-        n = 1
-        tests = [(1, 5) matches (==n, n), (2, 5) matches (==n, n)]
-        def test(self, n) = (1, 5) matches (==n, n)
+        _n = 1
+        tests = [(1, 5) matches (==_n, _n), (2, 5) matches (==_n, _n)]
+        def test(self, _n) = (1, 5) matches (==_n, _n)
     assert OuterNames.tests == [True, False] and OuterNames().test(1) and not OuterNames().test(2)
 
     # matches is still a normal name everywhere else
