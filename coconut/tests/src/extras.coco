@@ -8722,6 +8722,8 @@ def f[T](x):
         ("f = {1: def (x) => x, 2: 3}\n", "def (x) =>"),
         ("f = {'a': print ..> def (x) => x, 'b': def (y) => y}\n", "def (x) =>"),
         ("f = {1: def (x) => x, **{}}\n", "def (x) =>"),
+        ("xs = [1]\nxs |> reduce$(def (acc, x) => acc + x, ?, 0)\n", "def (acc, x) =>"),
+        ("xs = [1]\nxs |> reduce$(def (acc, x) => acc + x, ?)\n", "def (acc, x) =>"),
     ):
         after_lambda = "item" if "{1:" in lambda_arg_code or "{'a':" in lambda_arg_code else "argument"
         assert_raises(=> parse(lambda_arg_code), CoconutParseError, err_has=f"statement lambdas include any commas after them, so one that is followed by another {after_lambda} has to be wrapped in parentheses (as in '({lambda_start} ...), ...')")

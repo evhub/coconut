@@ -2714,6 +2714,9 @@ def stmt_lambda_arg_message(original, endpoint):
         brackets = "{"
     elif re.match(r"=(?![=>])", after):
         brackets = "("
+    elif re.match(r"\?[ \t\x0c]*[,)]", after) and before.endswith(","):
+        # (a placeholder in partial application, as in 'reduce$(def (acc, x) => acc + x, ?, 0)')
+        brackets = "("
     elif stmt_lambda_arg_re.match(original, endpoint):
         missing_comma = True
         brackets = "(["
