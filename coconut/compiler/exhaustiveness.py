@@ -721,7 +721,7 @@ not_none_pattern_kinds = (
 )
 
 # (what a pattern can check about what it matches, as far as narrowing goes, is a (kind, value) pair: ("class", <class>) for
-#  being an instance of a class, ("not class", <class>) for not being one, ("is", <value>) and ("==", <value>) for being a value,
+#  being an instance of a class, ("not class", "<class>, ...") for not being one of any (or None, if that's one of them), ("is", <value>) and ("==", <value>) for being a value,
 #  and ("not None", None))
 
 
@@ -817,10 +817,10 @@ def handled_checks(tokens, data_type_fields):
     if "not" in tokens:
         _, match, _ = tokens
         implied = implied_checks(match) or []
-        return [
-            ("not None", None) if (kind, value) == ("is", "None") else ("not class", value)
-            for kind, value in implied if kind == "class" or (kind, value) == ("is", "None")
-        ] if len(implied) == 1 else []
+        if implied == [("is", "None")]:
+            return [("not None", None)]
+        is_known = implied and all(value == "None" if kind == "is" else kind == "class" and dotted_name_regex.match(value) for kind, value in implied)
+        return [("not class", ", ".join(value for _, value in implied))] if is_known else []
     try:
         cov = pattern_coverage(tokens, data_type_fields)
         if "and" in tokens:
@@ -894,6 +894,12 @@ def class_cond(expr, checks, pattern_data_types=None):
     return "_coconut.isinstance(" + expr + ", " + (cls_names[0] if len(cls_names) == 1 else "(" + ", ".join(cls_names) + ")") + ")"
 
 
+def not_class_cond(expr, cls_names, pattern_data_types=None):
+    """The condition for expr to not pass a "not class" check for the given classes (or None): that it's an instance of one of them."""
+    cond = class_cond(expr, [("class", name) for name in cls_names if name != "None"], pattern_data_types)
+    return "(" + cond + " or " + expr + " is None)" if "None" in cls_names else cond
+
+
 def implied_cond(expr, checks, data_type_fields):
     """Get the condition for expr to pass any of the given checks, or, if some of them are for literals (or are for something
     that type checkers can't see), just the condition for it to not be None, if passing them implies that. Type checkers think
@@ -921,7 +927,7 @@ def excluded_cond(expr, checks, pattern_data_types=None):
     values = [value for kind, value in checks if kind == "=="]
     return " and ".join(
         ([] if cls_cond is None else ["not " + cls_cond])
-        + [class_cond(expr, [("class", value)], pattern_data_types) for kind, value in checks if kind == "not class"]
+        + [not_class_cond(expr, value.split(", "), pattern_data_types) for kind, value in checks if kind == "not class"]
         + [expr + " is None" for kind, _ in checks if kind == "not None"]
         + [expr + " is not " + value for kind, value in checks if kind == "is"]
         # (rather than comparing it to each one, which some type checkers don't allow for one that it's known not to be)

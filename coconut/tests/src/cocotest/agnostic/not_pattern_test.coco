@@ -1,0 +1,209 @@
+"""Tests for not patterns, which match whatever the pattern after the not doesn't."""
+
+from .util import assert_raises
+
+
+data Point(x, y)
+data Config(host=None, port=None)
+
+union Shape:
+    data Circle(r)
+    data Square(side)
+
+
+limit = 5
+
+
+def kind(value):
+    match value:
+        case not None as found if found == 7: return "7"
+        case [_, not 0, *_]: return "second isn't 0"
+        case not (int() | None | list()): return "something else"
+        case [*_, not 0, *_]: return "not all 0"
+        case []: return "empty"
+        case list(): return "all 0"
+        case None: return None
+        case _: return "int"
+
+
+# type checkers know that these are what's left
+def half(value: int | str | None) -> int:
+    match value:
+        case not (str() | None) as n:
+            return n // 2
+        case not None as s:
+            return len(s) // 2
+        case None:
+            return 0
+
+
+def side_of(shape: Shape) -> int:
+    match shape:
+        case not Circle(_):
+            return shape.side
+        case Circle(r):
+            return r
+
+
+def port_of(config: Config) -> object = match config:
+    case Config(port=int() and not 0 as port) = port
+    case Config(port=not None) = "bad"
+    case _ = "none"
+
+
+match def not_none(not None as x) = x
+
+
+case def quotient:
+    case(_, 0) = None
+    case(not (int() or float()), _) = None
+    case(n, m) = n / m
+
+
+def describe(not "" as name, not None as other="b") = name, other
+addpattern def describe("", _="b") = "empty"  # type: ignore
+
+
+class InClass:
+    a = 1
+    match not [_a, ==_a] in (1, 2):
+        distinct = True
+
+
+def not_pattern_test() -> bool:
+    # what each one matches
+    assert [kind(value) for value in (7, [1, 2], [0, 0, 1], [1, 0], [], "a", None, 3, [0, 0])] == [
+        "7", "second isn't 0", "not all 0", "not all 0", "empty", "something else", None, "int", "all 0",
+    ]
+    assert [half(7), half("abcd"), half(None)] == [3, 2, 0]
+    assert [side_of(Circle(2)), side_of(Square(3))] == [2, 3]
+    assert [port_of(Config(port=port)) for port in (80, 0, "80", None)] == [80, "bad", "bad", "none"]
+
+    # anywhere that a pattern can be
+    assert not_none(0) == 0
+    assert_raises(=> not_none(None), MatchError)
+    assert [quotient(4, 2), quotient(4, 0), quotient("a", 1)] == [2, None, None]
+    assert [describe("a"), describe("a", 1), describe("")] == [("a", "b"), ("a", 1), "empty"]
+    assert_raises(=> describe("a", None), MatchError)
+    not 0 as nonzero = 5
+    assert nonzero == 5
+    [first, not 0] = [1, 2]
+    assert first == 1
+    try:
+        [first, not 0] = [3, 0]
+    except MatchError as err:
+        assert "not 0" in str(err)
+    else:
+        assert False
+    assert first == 1
+    assert (def (not 0 as n) => 1 / n)(2) == 0.5
+    match for [not None as a, b] in [[1, 2], [3, 4]]:
+        assert b == a + 1
+    assert [a for [not None as a, _] in [[1, 2], [3, None]]] == [1, 3]
+    match not (int() or str()) as found in []:
+        assert found == []
+    else:
+        assert False
+    match not 0 not in 0:
+        pass
+    else:
+        assert False
+    match (1, not in [1, 2]) in (1, 3):
+        pass
+    else:
+        assert False
+    #  (but a not in after a pattern is the statement's own)
+    match 1, not in [1]:
+        assert False
+    match 1, not in [1, 2]:
+        pass
+    else:
+        assert False
+    assert {"a": 1, "b": 2} matches {"a": not 2, "b": not 1} and {"a": 2} not matches {"a": not 2}
+    assert {"a": 1} matches not {"b": _} and {"b": 1} not matches not {"b": _}
+    assert Point(1, 2) matches Point(not 0, y=not 0) and Point(1, 0) not matches Point(not 0, y=not 0)
+    assert Point(1, 2) matches not Point(0, _) and Point(0, 2) not matches not Point(0, _) and 0 matches not Point(0, _)
+    assert (1, 2) matches (1, not 1) and iter((1, 2)) matches (| 1, not 1 |) and iter((1, 2)) matches [not 2] :: _
+    assert "a-b" matches not ("b" + _) and "b-a" not matches not ("b" + _)
+
+    # x matches not <pattern> is x not matches <pattern>
+    for value in (0, 1, None, "a", [0]):
+        assert (value matches not 0) is (value not matches 0) is (not (value matches 0))
+        assert (value matches not not 0) is (value matches 0) is (value not matches not 0)
+        assert (. matches not 0)(value) is (. not matches 0)(value)
+
+    # precedence is the same as in expressions
+    assert [value for value in (0, 1, "a") if value matches not int() | str()] == []
+    assert [value for value in (0, 1, "a") if value matches (not int() or 0)] == [0, "a"]
+    assert [value for value in (0, 1, "a") if value matches (not 0 and not "a")] == [1]
+    assert [value for value in (0, 1, 7) if value matches not `. > 5`] == [0, 1]
+    assert [value for value in (0, 5, 7) if value matches not ==limit] == [0, 7]
+    assert [value for value in (0, 5, 7) if value matches not in [0, 5]] == [7]
+    assert [value for value in (0, None) if value matches not is None] == [0]
+    assert [value for value in (0, 5, 7) if value matches not (.+1) -> 6] == [0, 7]
+    match not [_, _] as whole in [1, 2, 3]:
+        assert whole == [1, 2, 3]
+    else:
+        assert False
+
+    # what a search has to find
+    rows = [[0, 0], [0, 5], [3, 4], []]
+    assert rows |> map$(. matches [*_, not 0, *_]) |> list == [False, True, True, False]
+    assert rows |> map$(. matches not [*_, 0, *_]) |> list == [False, False, True, True]
+    assert 5 not matches [*_, not 0, *_] and 5 matches not [*_, 0, *_]
+    assert ([1, 2, 3], 3) not matches ([*_, _x, *_], ==_x and not 3)
+    assert ([1, 2, 3], [1, 2]) matches ([*_, _x, *_], not [*_, ==_x, *_])
+    assert ([1, 2], [1, 2]) not matches ([*_, _x, *_], not [*_, ==_x, *_])
+    assert [1, 1, 2] matches [*_, _x, not ==_x, *_] and [1, 1, 1] not matches [*_, _x, not ==_x, *_]
+    assert [1, 2, 2] not matches not [*_, _x, ==_x, *_] and [1, 2, 1] matches not [*_, _x, ==_x, *_]
+    assert [1, [2]] matches [_x, not ([==_x] or ==_x)] and [1, [1]] not matches [_x, not ([==_x] or ==_x)]
+    match [*before, not 0 as x, *after] in [0, 0, 3, 4]:
+        assert (before, x, after) == ([0, 0], 3, [4])
+    else:
+        assert False
+
+    # names inside of it
+    assert (1, 2) matches (_n, not _n) and (1, 1) not matches (_n, not _n)
+    match (n, not n) in (1, 2):
+        assert n == 1
+    else:
+        assert False
+    match (n, not ==n) in (1, 1):
+        assert False
+    assert [1, 2] matches not [_a, ==_a] and [1, 1] not matches not [_a, ==_a]
+    _a = "outer"
+    match not [_a, ==_a] in [1, 2]:
+        assert _a == "outer"
+    else:
+        assert False
+    match not [_a, ==_a] in [1, 1]:
+        assert False
+    assert _a == "outer"
+    match (not [_x, ==_x]) as _x in [1, 2]:
+        assert _x == [1, 2]
+    else:
+        assert False
+    match not [_only_inside, 0] in [1, 2]:
+        assert "_only_inside" not in locals()
+    assert InClass.distinct and InClass.a == 1 and not hasattr(InClass, "_a")
+
+    # no items of an iterator are lost
+    match (not (| 0, *_ |), [x] :: rest) in (iter([1, 2, 3]), iter([4, 5])):
+        assert x == 4 and list(rest) == [5]
+    else:
+        assert False
+    match iter([1, 2, 3]):
+        case not ([_, _] :: _): assert False
+        case not (| 1, 2, 3 |): assert False
+        case (| *xs |): assert list(xs) == [1, 2, 3]
+        case _: assert False
+    match iter([1, 2, 3]):
+        case not ([2] :: _) as xs: assert list(xs) == [1, 2, 3]
+        case _: assert False
+
+    # code in it only runs if it's needed, and only once
+    ran = []
+    def note(x) = x if ran.append(x) is None else None
+    assert (0, 1) not matches (not 0, not (note -> 1)) and ran == []
+    assert (1, 1) not matches (not 0, not (note -> 1)) and ran == [1]
+    return True

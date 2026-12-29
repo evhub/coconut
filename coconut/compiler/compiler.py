@@ -17829,12 +17829,18 @@ def {builder_name}({params}):
         uses = matcher.get_pattern_name_uses([pattern])
         source = original[start:end].strip()
         fixed = source
+        source_names = re.findall(r"[^\W\d]\w*", source, re.U)
+        bad_names.sort(key=lambda name: source_names.index(name) if name in source_names else len(source_names))
         is_fixable = non_syntactic_newline not in source
         for name in bad_names:
             num_uses = uses.get(name, 0)
-            fixed, num_replaced = self.underscore_pattern_name(fixed, name, "_" + name if num_uses > 1 else wildcard)
+            new_name = "_" + name if num_uses > 1 else wildcard
+            fixed, num_replaced = self.underscore_pattern_name(fixed, name, new_name)
             # (other uses could be in f-strings)
-            is_fixable = is_fixable and num_replaced >= max(num_uses, 1)
+            is_fixable = is_fixable and num_replaced >= max(num_uses, 1) and (new_name == wildcard or new_name not in source_names)
+            # (and a class or a dotted name is what it was before the pattern bound anything)
+            if num_replaced > num_uses and re.search(r"(?<![\w.])" + name + r"\s*[.(]", source, re.U):
+                is_fixable = False
         shown_names = ["'" + name + "'" for name in bad_names]
         msg = "{names} {have} to start with '_', since names bound in a '{kind}' pattern can't be used outside of it{fix}".format(
             names=shown_names[0] if len(shown_names) == 1 else ", ".join(shown_names[:-1]) + " and " + shown_names[-1],
@@ -23709,12 +23715,15 @@ else:
         return False
 
     def matches_pattern_before(self, original, loc, name):
-        """Get (what the last not pattern or pattern of a matches test before loc that binds the given name is, if any, or else just
-        the name, "matches" or "not")."""
+        """Get (what the last not pattern or pattern of a matches test before loc (or else the first one after it) that binds the given
+        name is, if any, or else just the name, "matches" or "not")."""
         text_key = inner_text_key(original)
-        spans = [span for span in self.matches_pattern_spans[name] if span[0] == text_key and span[2] <= loc]
-        last_span = max(spans, key=lambda span: span[2]) if spans else None
-        return (name, "matches") if last_span is None else (last_span, last_span[-1])
+        spans = [span for span in self.matches_pattern_spans[name] if span[0] == text_key]
+        if not spans:
+            return name, "matches"
+        # (as in 'a if x matches P(a) else b')
+        span = max(spans, key=lambda span: (span[2] <= loc, -abs(span[2] - loc)))
+        return span, span[-1]
 
     def check_undefined_name(self, original, loc, name, scope, expr_setnames_context, outer_ln, handled_early=False):
         """Run a deferred check for name being undefined in the scope chain, where handled_early is whether it's in a statement
@@ -23959,6 +23968,9 @@ else:
             return
         if mistake is not None and not self.has_noqa_comment(original, loc):
             self.explained_mistakes.add(mistake)
+            # (if it's not known which pattern binds it, as in f'{x matches P(a)}{a}', it could be any of them)
+            if mistake == name and name in self.matches_pattern_spans:
+                self.explained_mistakes.update(self.matches_pattern_spans[name])
         self.strict_err_or_warn(
             message,
             original,

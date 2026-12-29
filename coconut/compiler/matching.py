@@ -1688,9 +1688,10 @@ if not TYPE_CHECKING and {assign_to} is _coconut_sentinel:
         for tokens, _ in not_patterns:
             self.comp.check_not_pattern(self, self.original, tokens, self.get_own_not_names(tokens))
         if self.comp.strict:
+            all_names = self.get_whole_pattern_names().union(*[get_all_match_names(tokens[1]) for tokens, _ in not_patterns])
             for token in iter_strings(matches):
                 # (if the pattern binds x, ==x.y might not mean the same thing as x.y; see get_used_code)
-                if isinstance(token, LocatedToken) and token.split(".", 1)[0] not in self.get_whole_pattern_names():
+                if isinstance(token, LocatedToken) and token.split(".", 1)[0] not in all_names:
                     self.comp.match_dotted_name_const_check(self.original, token)
 
     def get_definite_match_names(self, match, or_matches):

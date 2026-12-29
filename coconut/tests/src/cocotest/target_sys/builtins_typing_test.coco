@@ -603,6 +603,71 @@ def matched_sizes(fig: Fig, sizes: Dict[str, int]?, nums: List[int] | int | None
         boxed.item if boxed matches Box() else 2,
     ] + [ks[0] for ks in [None, [4], None] if ks matches [_]]
 
+# (and with not patterns, which rule out whatever the pattern after the not matches all of)
+data MaybeNum(num: int?)
+
+def not_pattern_nums(fig: Fig, num: int | str | None, maybe: MaybeNum, pair: (int?; str | int)) -> List[int]:
+    match num:
+        case not (str() | None) as n:
+            if TYPE_CHECKING:
+                assert_type(n, int)
+                assert_type(num, int)
+            total = n
+        case not None as text:
+            if TYPE_CHECKING:
+                assert_type(text, str)
+            total = len(text)
+        case other:
+            if TYPE_CHECKING:
+                assert_type(other, None)
+            total = 0
+    match fig:
+        # (which doesn't match every Circ, so it doesn't rule any out)
+        case not Circ(0) as other_fig if other_fig matches Dot():
+            if TYPE_CHECKING:
+                assert_type(fig, Circ | Rect | Dot)
+            size = 1
+        case not Circ(_):
+            if TYPE_CHECKING:
+                assert_type(fig, Rect | Dot)
+            size = 2
+        case Circ(r):
+            size = r
+    match maybe:
+        case MaybeNum(not None as found):
+            pass
+        case MaybeNum(None):
+            found = -1
+    match pair:
+        case (not None as x, not str() as y):
+            if TYPE_CHECKING:
+                assert_type(y, int)
+            pair_sum = x + y
+        case _:
+            pair_sum = 0
+    if num matches not None:
+        if TYPE_CHECKING:
+            assert_type(num, int | str)
+        total += 10
+    not None as still_there = num
+    if TYPE_CHECKING:
+        assert_type(still_there, int | str)
+    return [total, size, found, pair_sum]
+
+# (including for exhaustiveness, so these don't need to return anything else)
+def not_circ(fig: Fig) -> str:
+    match fig:
+        case not Circ(0):
+            return "not empty"
+        case Circ(0):
+            return "empty"
+
+case def add_nums:
+    type(x: int?, y: int | str) -> int
+    case(not None as x, not str() as y) = x + y
+    case(None, not int() as y) = len(y)
+    case(_, _) = 0
+
 # a pattern that takes everything in a dictionary gives its type
 def copy_dict(obj: Dict[str, int]) -> Dict[str, int]:
     match {**rest} in obj:
@@ -1708,6 +1773,11 @@ def match_narrowing_test() -> bool:
     assert total_width([Circ(2), None, Rect(3, 1), Dot()]) == 108
     assert [is_wide(fig) for fig in (Rect(2, 1), Rect(1, 2), Circ(1))] == [True, False, False]
     assert matched_sizes(Circ(1), {"a": 1}, [2, 3], FigHolder(Rect(5, 6)), Box(7)) == [1, 1, 1, 2, 5, 7, 4]
+    assert not_pattern_nums(Rect(1, 2), 7, MaybeNum(3), (1, 2)) == [17, 2, 3, 3]
+    assert not_pattern_nums(Dot(), "ab", MaybeNum(None), (None, "a")) == [12, 1, -1, 0]
+    assert not_pattern_nums(Circ(4), 1, MaybeNum(None), (1, "a")) == [11, 4, -1, 0]
+    assert [not_circ(fig) for fig in (Circ(0), Circ(1), Dot())] == ["empty", "not empty", "not empty"]
+    assert [add_nums(1, 2), add_nums(None, "abc"), add_nums(None, 1)] == [3, 3, 0]
     assert matched_sizes(Rect(8, 9), {"b": 1}, 2, FigHolder(None), 7) == [0, 8, 0, 2, 1, 2, 4] and matched_sizes(Dot(), None, None, FigHolder(None), 7) == []
     assert [beside_circ(pair) for pair in ((Circ(1), Dot()), (Dot(), Circ(2)), (Circ(3), Circ(4)), (Dot(), Dot()))] == [(1, Dot()), (2, Dot()), (3, Circ(4)), None]
     assert [first_cells(row) for row in (ShownRow("wide", 1, 2, 3), ShownRow("a", 1), ShownRow("b"))] == [("WIDE", 3, (3,)), ("A", 2, []), ("", 0, [])]
