@@ -1880,13 +1880,13 @@ duplicate data field 'x' (line 1)
     for larger_code, larger_ln in (
         ("x = 1 + match y:\n    case 1 = 2", 1),
         ("x = 1\nf(match y:\n    case 1 = 2\n)", 2),
-        ("x = (match y:\n    case 1 = 2\n)", 1),
+        ("x = (match y:\n    case 1 = 2\n) + 1", 1),
+        ("x = f(match y:\n    case 1 = 2\n)", 1),
         ("x = [z, match y:  # comment\n\n    case 1 = 2]", 1),
         ("def f(y) = 1 + match y:\n    case 1 = 2", 1),
         ("x = f(a={1: 2}, b=match y:\n    case 1 = 2\n)", 1),
         ("x += match y:\n    case 1 = 2", 1),
         ("x: int = 1 + match y:\n    case 1 = 2", 1),
-        ("x: int = (match y:\n    case 1 = 2)", 1),
         ("x: match y:\n    case 1 = 2", 1),
         ("x = z = match y:\n    case 1 = 2", 1),
         ("def f(y):\n    if y:\n        yield match y:\n            case 1 = 2", 3),
@@ -1900,6 +1900,11 @@ duplicate data field 'x' (line 1)
             assert larger_err.args[1][larger_err.args[2]:].startswith("match y:"), larger_err.args
         else:
             assert False, larger_code
+    for parens_code in (
+        "x = (match y:\n    case 1 = 2\n)", "x: int = (match y:\n    case 1 = 2)  # comment\nz = 1", "def f(y) -> int = (\n    match y:\n        case 1 = 2\n)",
+        "def f(y):\n    return (match y:\n        case 1 = 2\n    )",
+    ):
+        assert_raises(=> parse_with_state(parens_code), CoconutParseError, err_has="a match expression can't go in parentheses, so leave them off (as in 'x = match ...:')")
     for lambda_code in ("f = y => match y:\n    case 1 = 2", "x = f(def (y) => match y:\n    case 1 = 2)", "xs |> map$(\n    def (y: int) -> int => match y:\n        case 1 = 2\n)"):
         assert_raises(=> parse_with_state(lambda_code), CoconutParseError, err_has="a match expression can't be the body of a lambda, so define a function for it")
     # (which isn't what to say about one that's in the right place when something else is wrong)
