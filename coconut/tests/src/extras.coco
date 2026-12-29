@@ -3397,6 +3397,54 @@ def test_mistake_errors() -> bool:
     return True
 
 
+def test_data_pattern_fields() -> bool:
+    """Test the warnings for data patterns with more patterns than their data type has fields, or a name that isn't a field."""
+    setup(line_numbers=False, strict=True, target="sys")
+    for bad_code, expected in (
+        ("data Atom(value)\nmatch Atom(1, 2) in input(): pass", ["data pattern 'Atom(...)' never matches, since it has 2 positional patterns, but 'Atom' only has 1 field ('value')", "(line 2)", "\n        ^~~~~~~~~~/"]),
+        ("data Pair(a, b)\nmatch input():\n    case Pair(1, 2): pass\n    case Pair(1, 2, _): pass", ["since it has 3 positional patterns, but 'Pair' only has 2 fields ('a', 'b')", "(line 4)"]),
+        ("data Atom(value=1)\nmatch Atom(valeu=1) in input(): pass", "data pattern 'Atom(...)' never matches, since 'Atom' doesn't have a field 'valeu', only 'value'"),
+        ("data Atom(value=1)\nmatch Atom(valeu=1, **_) in input(): pass", "since 'Atom' doesn't have a field 'valeu'"),
+        ("data Atom(value)\nmatch Atom(valeu=1) in input(): pass", "leaves out the required field 'value' of 'Atom', which doesn't have a field 'valeu'"),
+        # (including one that comes before its data type, or that's in something else)
+        ("def f(x) = x matches Atom(1, 2)\ndata Atom(value)", "never matches"),
+        ("data Atom(value)\ncase def f:\n    case([Atom(a, b), *_]) = 1", "never matches"),
+        ("union Tree:\n    data Leaf(n)\n    data Node(l, r)\nmatch Leaf(_, _) in input(): pass", "never matches"),
+    ):
+        assert_raises(=> parse(bad_code), CoconutStyleError, err_has=expected)
+        noqa_code = "\n".join(line + "  # NOQA" for line in bad_code.split("\n"))
+        assert parse(noqa_code), noqa_code
+    for good_code in (
+        "data Atom(value)\nmatch Atom(1) in input(): pass",
+        "data Atom(value)\nmatch class Atom(value=1) in input(): pass",
+        "data Atom(*values)\nmatch Atom(1, 2) in input(): pass",
+        "data Atom(a, *values)\nmatch Atom(1, 2, 3) in input(): pass",
+        "data Atom(value)\nmatch Atom(1, *_) in input(): pass",
+        "data Atom(value)\nmatch Atom(1, .other=_) in input(): pass",
+        # (attributes that aren't fields)
+        "data Atom(value):\n    other = 1\nmatch Atom(1, other=1) in input(): pass",
+        "data Atom(value):\n    @property\n    def other(self) = 1\nmatch Atom(1, other=1) in input(): pass",
+        "data Atom(value)\nAtom.other = 1\nmatch Atom(1, other=1) in input(): pass",
+        "data Atom(value)\ndef f(a):\n    a.other = 1\nmatch Atom(1, other=1) in input(): pass",
+        "data Atom(value)\nmatch Atom(1, count=f) in input(): pass",
+        # (what could have instances with other fields)
+        "data Atom(value)\nclass Sub(Atom):\n    other = 1\nmatch Atom(1, other=1) in input(): pass",
+        "data Atom(value)\ndata Sub(a, b) from Atom\nmatch Atom(1, 2) in input(): pass",
+        "data Atom(value)\ndef f(base):\n    class Sub(base):\n        pass\nmatch Atom(1, 2) in input(): pass",
+        "data Atom(value):\n    def __new__(cls, *args) = makedata(cls, *args)\nmatch Atom(1, 2) in input(): pass",
+        "data Atom(value)\nsetattr(Atom, 'other', 1)\nmatch Atom(1, other=1) in input(): pass",
+        # (what might not be the data type)
+        "data Atom(value)\ndef f(x, Atom) = x matches Atom(1, 2)",
+        "data Atom(value)\nf = Atom => (x => x matches Atom(1, 2))",
+        "@ident\ndata Atom(value)\nmatch Atom(1, 2) in input(): pass",
+        "if input():\n    data Atom(value)\nelse:\n    data Atom(a, b)\nmatch Atom(1, 2) in input(): pass",
+        "from q import Atom\nmatch Atom(1, 2) in input(): pass",
+    ):
+        assert parse(good_code), good_code
+    setup(line_numbers=False)
+    return True
+
+
 def test_api() -> bool:
     import threading
     assert not logger.enable_colors(sys.stdout)
@@ -15814,6 +15862,7 @@ def test_extras() -> bool:
         assert test_all_syntax_errors() is True
         assert test_other_language_errors() is True
         assert test_mistake_errors() is True
+        assert test_data_pattern_fields() is True
         assert test_newer_syntax_targets() is True
         assert test_same_on_every_target() is True
         assert test_except_star() is True

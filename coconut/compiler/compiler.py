@@ -239,6 +239,8 @@ from coconut.compiler.nested_calls import (
 )
 from coconut.compiler.matching import (
     Matcher,
+    dotted_name_regex,
+    find_data_pattern,
     case_prefilters,
     type_checking_declarations,
     match_funcdef_setup_code,
@@ -1321,6 +1323,13 @@ class Compiler(Grammar, CompilerSettings):
         # numbers of fields of the data types defined so far that are plain tuples of them (or None for the base classes that
         #  they can have), for read_known_data_fields
         self.plain_data_types = dict.fromkeys(("object", "_coconut.union_base", "_coconut.union_variant", "_coconut.typing.Generic"))
+        # the code of the bodies of those data types, the base classes that anything has so far (with None for any that aren't
+        #  known), and the data patterns so far, as (original, loc, data type, number of positional patterns, names of the others,
+        #  which of those have to exist), to warn about those with more patterns than there are fields, or with a name that isn't
+        #  one, once everything is defined
+        self.plain_data_bodies = {}
+        self.used_base_classes = set()
+        self.data_patterns = []
         # names of the required fields of the data types defined so far, which pattern-matching uses
         #  to warn about data patterns that can never match
         self.data_type_required_fields = {}
@@ -4129,6 +4138,7 @@ class Compiler(Grammar, CompilerSettings):
                         call_loc, call_endpoint, call_source = loc, False, self.reformat(call, ignore_errors=True)
                     self.warn_pipe_into_call(original, call_loc, name, call_source, composed, endpoint=call_endpoint)
         self.pipe_into_calls = []
+        self.check_data_pattern_fields(original)
 
     def check_other_language_operators(self, original):
         """Warn on operators from other languages that are valid Coconut with a different meaning: a '.' with spaces
@@ -13774,6 +13784,7 @@ def __hash__(self) -> _coconut.int: ...
         """Keep track of whether the instances of the class with the given name, base classes, and body are known not to have
         a __dict__, which is only if its __slots__ is empty (has_slots is whether it has any) and all of its base classes
         are known not to have one."""
+        self.used_base_classes.update([None] if bases is None else [base.split("[")[0].strip() for base in bases])
         if has_slots and all(self.is_no_dict_class(base.split("[")[0].strip()) for base in bases) and not self.other_slots_regex.search(body_code):
             self.no_dict_class_names.add(name)
         else:
@@ -13788,6 +13799,103 @@ def __hash__(self) -> _coconut.int: ...
             and not any(defined_before_use(body_code, method, ignore_uses=True) for method in ("__getitem__", "__len__", "__match_args__"))
         ):
             self.plain_data_types[name] = num_fields
+
+    # what could make an instance of a data type with a different number of fields, or with other attributes, than it says
+    makes_other_data_regex = lazy_compile_regex(r"\b(?:__new__|__bases__|__getattribute__|__getattr__|setattr|type[ \t]*\([^()\n]*,)")
+    # what could define any name in a class body
+    defines_any_name_regex = lazy_compile_regex(r"\b(?:locals|vars|exec)\b")
+
+    def is_known_plain_data(self, original, name, bound_names):
+        """Whether, once everything has been parsed, all of the instances of what name is in patterns are known to have just the
+        fields that the data type that this module defines by that name says, where bound_names are the names that lambdas and
+        comprehensions bind anywhere (though other modules can still define subclasses of it)."""
+        if (
+            name not in self.plain_data_types
+            or name not in self.plain_data_bodies
+            or not self.data_type_fields.get(name)
+            or name in bound_names
+            or not self.is_known_class(partial(self.known_import_targets, original, 0, None, False), name)
+        ):
+            return False
+        for base in self.used_base_classes:
+            if base is None or has_name(name, base):
+                return False
+            if base.startswith("_coconut."):
+                continue
+            # (a variable could have the data type in it)
+            if not dotted_name_regex.match(base):
+                return False
+            info = self.name_info.get(base.split(".")[0])
+            if info is not None and not all(
+                self.class_before_name_regex.search(original[original.rfind("\n", 0, assign_loc) + 1:assign_loc])
+                for assign_loc in info["assigned"] - info["referenced"] - self.get_import_name_locs(original, base.split(".")[0])
+            ):
+                return False
+        return True
+
+    def could_have_attr(self, original, name, attr):
+        """Whether instances of the given data type, for which is_known_plain_data is true, could have the given attribute."""
+        body_code = self.plain_data_bodies[name]
+        return (
+            attr in self.data_type_fields[name]
+            or attr.startswith("_")
+            or hasattr(tuple, attr)
+            or has_name(attr, body_code)
+            or self.defines_any_name_regex.search(body_code) is not None
+            or compile_regex(
+                # (other than in a pattern, as in 'Atom(.attr=x)')
+                r"[\w)\]]\." + re.escape(attr) + r"[ \t]*(?::[^\n=]*)?=(?!=)|\b" + re.escape(name) + r"\." + re.escape(attr) + r"(?!\w)",
+                re.U,
+            ).search(original) is not None
+        )
+
+    def check_data_pattern_fields(self, original):
+        """Warn about data patterns that never match since they have more positional patterns than their data type has fields, or
+        a name that isn't one of them, once everything has been parsed."""
+        data_patterns = self.data_patterns
+        self.data_patterns = []
+        # (first, since most code doesn't have any of these)
+        data_patterns = [
+            data_pattern for data_pattern in OrderedDict.fromkeys(data_patterns)
+            if self.data_type_fields.get(data_pattern[2]) and (
+                data_pattern[3] > len(self.data_type_fields[data_pattern[2]])
+                or any(name not in self.data_type_fields[data_pattern[2]] for name in data_pattern[5])
+            )
+        ]
+        if not data_patterns or self.makes_other_data_regex.search(original):
+            return
+        bound_names = expr_bound_names(original)
+        for pattern_original, loc, cls_name, num_pos, all_names, names in data_patterns:
+            if not self.is_known_plain_data(original, cls_name, bound_names):
+                continue
+            fields = self.data_type_fields[cls_name]
+            unknown_names = [name for name in names if not self.could_have_attr(original, cls_name, name)]
+            shown_name = self.reformat(cls_name, ignore_errors=True)
+            shown_fields = " (" + ", ".join("'" + self.reformat(field, ignore_errors=True) + "'" for field in fields) + ")"
+            if num_pos > len(fields):
+                message = "it has {num_pos} positional patterns, but '{name}' only has {num_fields} field{s}{fields}".format(
+                    num_pos=num_pos,
+                    name=shown_name,
+                    num_fields=len(fields),
+                    s="" if len(fields) == 1 else "s",
+                    fields=shown_fields,
+                )
+            elif unknown_names:
+                message = "'{name}' doesn't have {fields}, only {known_fields}".format(
+                    name=shown_name,
+                    fields=join_words(["a field '" + self.reformat(name, ignore_errors=True) + "'" for name in unknown_names], "or"),
+                    known_fields=shown_fields.strip()[1:-1],
+                )
+            else:
+                continue
+            pattern_loc, endpoint = find_data_pattern(pattern_original, loc, cls_name, all_names, num_pos)
+            self.strict_err_or_warn(
+                "data pattern '" + shown_name + "(...)' never matches, since " + message,
+                pattern_original,
+                pattern_loc,
+                noqa_able=True,
+                endpoint=endpoint,
+            )
 
     # (not one that read_known_data_fields has already gotten to, in the code of a function in the one that it's in)
     match_data_fields_regex = lazy_compile_regex(r"(?<! else )_coconut_match_data_fields\((\w+), (\w+), [^,()]+, ([0-9]+)\)")
@@ -14089,6 +14197,7 @@ def __hash__(self) -> _coconut.int: ...
         self.note_if_no_dict(data_name, bases, body_code)
         if not match_args_differ:
             self.note_if_plain_data(data_name, bases, body_code, decorators, len(field_names))
+            self.plain_data_bodies[data_name] = body_code + shared_code
         self.note_if_class(data_name, bases, decorators)
         if data_name in self.no_dict_class_names:
             self.warn_no_dict_cached_property(
