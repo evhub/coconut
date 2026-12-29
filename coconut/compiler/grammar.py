@@ -163,6 +163,8 @@ from coconut.compiler.parse_errors import (
     match_expr_stmt_message,
     assign_def_return_message,
     case_block_missing_def,
+    case_def_header_message,
+    enclosing_header,
     strip_line,
     line_bounds,
 )
@@ -1279,6 +1281,11 @@ def match_stmt_equals_case_handle(original, loc, tokens):
             msg, def_loc, suggestion = missing_def
             # (pointing at the 'case' that the 'def' goes after)
             raise CoconutDeferredSyntaxError(msg, def_loc - len("case"), r"case\b", suggestion)
+        # (or for what's wrong with the header of the 'case def' it's in, as in 'case def f -> int:')
+        header = enclosing_header(original, loc)
+        header_error = None if header is None else case_def_header_message(original, header[0] + len(header[1]))
+        if header_error is not None:
+            raise CoconutDeferredSyntaxError(header_error[0], header_error[1], suggestion=(header_error[2:] or (None,))[0])
     else_loc = misplaced_match_expr_else(original, loc)
     if else_loc is not None:
         raise CoconutDeferredSyntaxError(match_expr_else_message, else_loc, r"else\b")
