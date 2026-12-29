@@ -25,6 +25,7 @@ from coconut.root import *  # NOQA
 import os
 import re
 import json
+import signal
 import subprocess
 import sys
 
@@ -51,17 +52,44 @@ from coconut.lsp.environment import find_environment, environment_python
 from coconut.lsp.sourcemap import CompiledDocument
 
 MYPY_LINE_RE = re.compile(r"^(?P<path>.+?):(?P<line>\d+):(?:(?P<col>\d+):)? (?P<sev>error|note|warning): (?P<msg>.*?)(?:  \[(?P<code>[\w-]+)\])?$")
-_running = set()
+_running = {}  # each process that's running -> whether it's in a process group of its own
 _stubs_dir = []
+
+
+def start_checker(args, own_group=False, **kwargs):
+    """Start a type checker process. If own_group, kill_tree also kills the processes that it starts, but what's typed in a terminal
+    doesn't reach it."""
+    if own_group and os.name != "nt":
+        kwargs["start_new_session"] = True
+    proc = subprocess.Popen(args, **kwargs)
+    _running[proc] = own_group
+    return proc
+
+
+def stop_tracking(proc):
+    """Note that a type checker process is done."""
+    _running.pop(proc, None)
+
+
+def kill_tree(proc):
+    """Kill a type checker process, along with the ones that it started if it's in a process group of its own
+    (which the pyright package runs Node in)."""
+    try:
+        if _running.get(proc) and os.name == "nt":
+            subprocess.call(["taskkill", "/F", "/T", "/PID", str(proc.pid)], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        elif _running.get(proc):
+            # (its number can't be anyone else's before it's been waited for)
+            if proc.returncode is None:
+                os.killpg(proc.pid, signal.SIGKILL)
+        proc.kill()
+    except Exception:
+        pass
 
 
 def kill_running():
     """Kill any type checker processes still running (e.g. when the server exits)."""
     for proc in list(_running):
-        try:
-            proc.kill()
-        except Exception:
-            pass
+        kill_tree(proc)
 
 
 CONFIG_FILES = ("mypy.ini", ".mypy.ini", "pyproject.toml", "setup.cfg")
@@ -148,22 +176,21 @@ def checker_failed(name, out, err, returncode):
     return CheckerFailed("couldn't type check this file, since {name} failed with exit code {c}: {r}".format(name=name, c=returncode, r=reason))
 
 
-def run_checker(name, args, cwd, timeout, env=None):
-    """Run a type checker process; returns (stdout, stderr, return code), or raises a CheckerFailed if it timed out."""
+def run_checker(name, args, cwd, timeout, env=None, own_group=False):
+    """Run a type checker process; returns (stdout, stderr, return code), or raises a CheckerFailed if it timed out. own_group is as for start_checker."""
     # stdin must not be inherited: in the language server it's the LSP pipe from the editor
-    proc = subprocess.Popen(
-        args, cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+    proc = start_checker(
+        args, cwd=cwd, env=env, own_group=own_group, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
         universal_newlines=True,
     )
-    _running.add(proc)
     try:
         out, err = proc.communicate(timeout=timeout)
     except subprocess.TimeoutExpired:
-        proc.kill()
+        kill_tree(proc)
         proc.communicate()
         raise CheckerFailed("couldn't type check this file, since {name} timed out after {t} seconds".format(name=name, t=timeout))
     finally:
-        _running.discard(proc)
+        stop_tracking(proc)
     return out, err, proc.returncode
 
 
@@ -210,10 +237,11 @@ def pyright_config(extra_paths):
     return config
 
 
-def run_pyright(doc_path, source, compiled, overlay, roots, timeout=300, python=None):
+def run_pyright(doc_path, source, compiled, overlay, roots, timeout=300, python=None, servers=None, is_outdated=lambda: False):
     """Type-check compiled code with Pyright; returns a list of LSP diagnostics for the Coconut source.
 
-    python is the interpreter or environment whose packages the code uses, if not found automatically."""
+    python is the interpreter or environment whose packages the code uses, if not found automatically. servers is the
+    PyrightServers to use when possible, rather than starting Pyright just for this, and is_outdated is as for its check."""
     root, mirror_root, target = write_compiled(doc_path, source, compiled, overlay, roots)
     # (the mirror has compiled versions of the Coconut modules the document imports)
     config_path = os.path.join(mirror_root, "pyrightconfig.json")
@@ -225,20 +253,29 @@ def run_pyright(doc_path, source, compiled, overlay, roots, timeout=300, python=
         config["venvPath"], config["venv"] = os.path.split(env)
     with open(config_path, "w", encoding="utf-8") as f:
         json.dump(config, f)
-    result = run_checker(
+    data = None
+    if servers is not None:
+        data = servers.check(config_path, config, env, target, compiled, timeout, is_outdated)
+    if data is None:
+        data = run_pyright_command(config_path, target, timeout, own_group=servers is not None)
+    return parse_pyright_output(data, target, source, compiled)
+
+
+def run_pyright_command(config_path, target, timeout, own_group=False):
+    """Run Pyright on a file with the given configuration file, and get what it outputs."""
+    out, err, returncode = run_checker(
         "pyright",
         # (not with -m, since the mirror, which has copies of the workspace's files, is the working directory)
         python_module_argv(sys.executable, "pyright") + ["--outputjson", "--project", config_path, "--pythonpath", sys.executable, target],
-        cwd=mirror_root,
+        cwd=os.path.dirname(config_path),
         timeout=timeout,
+        own_group=own_group,
     )
-    out, err, returncode = result
     try:
-        data = json.loads(out)
+        return json.loads(out)
     except ValueError:
         # pyright itself failed (bad config, couldn't install, ...): say why rather than silently reporting nothing
         raise checker_failed("pyright", out, err, returncode)
-    return parse_pyright_output(data, target, source, compiled)
 
 
 def unneeded_ignore_reports_to_skip(doc, reports):

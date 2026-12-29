@@ -2416,6 +2416,341 @@ def test_pyright_type_checking(project, setting):
         client.close()
 
 
+def test_pyright_server_notices_changes(tmp_path, monkeypatch):
+    # Pyright keeps running between checks, but finds what it would if it had just been started
+    pytest.importorskip("pyright")
+    from coconut.lsp import typecheck
+    from coconut.lsp.pyright_server import CheckDropped, PyrightServers
+    # (in directories whose names start with a dot, as the ones that caches are in do)
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / ".cache"))
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / ".cache"))
+    monkeypatch.delenv("VIRTUAL_ENV", raising=False)
+    monkeypatch.setattr(typecheck, "pyright_config_file", str(tmp_path / "home" / "config.json"))
+    root = tmp_path / "proj"
+    package = root / "package"
+    package.mkdir(parents=True)
+    (package / "__init__.py").write_text("")
+    (package / "helper.coco").write_text("def f(x: int) -> int = x\n")
+    (root / "plain.py").write_text("def g() -> int:\n    return 1\n")
+    main = package / "main.coco"
+    other = root / "other.coco"
+    engine = Engine({}, [str(root)])
+    servers = PyrightServers()
+
+    def check(path, text, servers=servers):
+        path.write_text(text)
+        _, good = engine.compile(str(path))
+        return typecheck.run_pyright(str(path), text, good.compiled, engine.overlay, [str(root)], servers=servers)
+
+    def errors(path, text):
+        return [(diag["range"]["start"]["line"] + 1, diag.get("code")) for diag in check(path, text)]
+
+    def running():
+        return [server for _, server in servers.servers.values()]
+
+    text = "from .helper import f\nfrom plain import g\nx: str = f(1)\ny: int = g()\n"
+    try:
+        assert errors(main, text) == [(3, "reportAssignmentType")]
+        first, = running()
+        assert check(main, text) == check(main, text, None)
+        assert errors(main, text + "\nz: str = g()\n") == [(3, "reportAssignmentType"), (6, "reportAssignmentType")]
+        # changes to Coconut and Python files that it imports
+        (package / "helper.coco").write_text("def f(x: int) -> str = str(x)\n")
+        assert errors(main, text) == []
+        (root / "plain.py").write_text("def g() -> list[int]:\n    return [1]\n")
+        assert errors(main, text) == [(4, "reportAssignmentType")]
+        # files that didn't exist before or don't anymore, including ones that another file imports
+        text = "from .helper import f\nfrom .new import h\nx: str = h(f(1))\n"
+        assert errors(main, text) == [(2, "reportMissingImports")]
+        (package / "new.coco").write_text("from indirect import value\ndef h(x: str) = value\n")
+        (root / "indirect.pyi").write_text("value: str\n")
+        assert errors(main, text) == []
+        (root / "indirect.pyi").write_text("value: int\n")
+        assert errors(main, text) == [(3, "reportAssignmentType")]
+        (root / "indirect.pyi").write_text("value: str\n")
+        assert errors(main, text) == []
+        # another file, which imports the one that was just checked
+        assert errors(other, "from package.main import x\ny: int = x\n") == [(2, "reportAssignmentType")]
+        assert errors(main, "x: int = 1\n") == []
+        assert errors(other, "from package.main import x\ny: int = x\n") == []
+        assert running() == [first] and not servers.failures
+        # Pyright's configuration
+        assert errors(main, "import os\n") == []
+        (tmp_path / "home").mkdir()
+        (tmp_path / "home" / "config.json").write_text(json.dumps({"reportUnusedImport": "error"}))
+        assert errors(main, "import os\n") == [(1, "reportUnusedImport")]
+        second, = running()
+        assert second is not first and first.proc.returncode is not None
+        # packages installed in the project's environment
+        text = "from installed import x\ny: str = x\n"
+        assert errors(main, text) == [(1, "reportMissingImports")]
+        site_dir = make_venv(root / ".venv", {"installed": "x: int = 1\n"})
+        assert errors(main, text) == [(2, "reportAssignmentType")]
+        make_venv(root / ".venv", {"another": "x: str = ''\n"})
+        assert os.path.isdir(str(site_dir))
+        assert errors(main, "from another import x\ny: str = x\n") == []
+        # it's started again if it dies
+        third, = running()
+        typecheck.kill_tree(third.proc)
+        third.proc.wait()
+        assert errors(main, "x: str = 1\n") == [(1, "reportAssignmentType")]
+        fourth, = running()
+        assert fourth is not third
+    finally:
+        servers.close()
+    assert fourth.proc.returncode is not None and not typecheck._running
+    with pytest.raises(CheckDropped):
+        check(main, "x = 1\n")
+
+
+# imitates the pyright package's language server, except that what it does depends on what's in the text
+FAKE_PYRIGHT_SERVER = r"""
+import json
+import os
+import socket
+import subprocess
+import sys
+
+def read():
+    length = None
+    while True:
+        line = sys.stdin.buffer.readline()
+        if not line:
+            sys.exit()
+        if line.lower().startswith(b"content-length:"):
+            length = int(line.split(b":")[1])
+        elif not line.strip():
+            return json.loads(sys.stdin.buffer.read(length).decode("utf-8"))
+
+def write(message):
+    body = json.dumps(dict(message, jsonrpc="2.0")).encode("utf-8")
+    sys.stdout.buffer.write(b"Content-Length: " + str(len(body)).encode("ascii") + b"\r\n\r\n" + body)
+    sys.stdout.buffer.flush()
+
+def diagnostic(line, severity, message):
+    return {"range": {"start": {"line": line, "character": 0}, "end": {"line": line, "character": 1}}, "severity": severity, "message": message}
+
+if __name__ == "__main__":
+    print("installing Node...", flush=True)
+    text = None
+    while True:
+        message = read()
+        method, params = message.get("method"), message.get("params")
+        if method == "textDocument/didOpen":
+            text = params["textDocument"]["text"]
+        elif method == "textDocument/didChange":
+            text = params["contentChanges"][0]["text"]
+        if method != "textDocument/diagnostic":
+            if "id" in message:
+                write({"id": message["id"], "result": {}})
+        elif "dies" in text:
+            os._exit(1)
+        elif "hangs" in text:
+            subprocess.call([sys.executable, "-c", "import socket, sys, time; s = socket.create_connection(('127.0.0.1', int(sys.argv[1]))); time.sleep(600)", os.environ["TEST_PORT"]])
+        elif "unsupported" in text:
+            write({"id": message["id"], "error": {"code": -32601, "message": "unknown method"}})
+        elif "nothing" in text:
+            write({"id": message["id"], "result": {"kind": "full", "items": []}})
+        else:
+            line = next(i for i, line in enumerate(text.splitlines()) if "good" in line)
+            write({"id": message["id"], "result": {"kind": "full", "resultId": "1", "items": [
+                diagnostic(line, 1, "problem"), diagnostic(line, 4, "hint"),
+            ]}})
+"""
+
+
+@pytest.fixture
+def fake_pyright(tmp_path, monkeypatch):
+    """Use FAKE_PYRIGHT_SERVER, and get a function that waits for something that hangs to start, returning one that waits for it to be gone."""
+    import socket
+    package = tmp_path / "fake" / "pyright"
+    package.mkdir(parents=True)
+    (package / "__init__.py").write_text("")
+    (package / "__main__.py").write_text("print('no command')")
+    (package / "langserver.py").write_text(FAKE_PYRIGHT_SERVER)
+    monkeypatch.syspath_prepend(str(package.parent))
+    monkeypatch.setenv("PYTHONPATH", os.pathsep.join(path for path in (str(package.parent), os.environ.get("PYTHONPATH")) if path))
+    monkeypatch.delitem(sys.modules, "pyright", raising=False)
+    listener = socket.socket()
+    listener.bind(("127.0.0.1", 0))
+    listener.listen(5)
+    listener.settimeout(120)
+    monkeypatch.setenv("TEST_PORT", str(listener.getsockname()[1]))
+
+    def wait_for_start():
+        connection = listener.accept()[0]
+        connection.settimeout(120)
+
+        def wait_until_gone():
+            try:
+                assert connection.recv(1) == b""
+            except ConnectionResetError:
+                pass
+            connection.close()
+        return wait_until_gone
+
+    yield wait_for_start
+    listener.close()
+
+
+def test_pyright_server_failures(tmp_path, monkeypatch, fake_pyright):
+    # whenever anything goes wrong with a Pyright that keeps running, the pyright command is used, and nothing is left running
+    from coconut.lsp import pyright_server, typecheck
+    from coconut.lsp.pyright_server import MAX_FAILURES, MAX_SERVERS, CheckDropped, PyrightServers
+    monkeypatch.setattr(pyright_server, "OUTDATED_TIME", 0)
+    servers = PyrightServers()
+
+    def check(text, name="a", timeout=120, config={"extraPaths": []}, **kwargs):
+        directory = tmp_path / name
+        directory.mkdir(exist_ok=True)
+        return servers.check(str(directory / "pyrightconfig.json"), config, None, str(directory / "main.py"), text, timeout, **kwargs)
+
+    def running():
+        return [server for _, server in servers.servers.values()]
+
+    try:
+        found, = check("x = 1\ngood = 1\n")["generalDiagnostics"]
+        assert found == {
+            "file": str(tmp_path / "a" / "main.py"), "severity": "error", "message": "problem", "rule": None,
+            "range": {"start": {"line": 1, "character": 0}, "end": {"line": 1, "character": 1}},
+        }
+        first, = running()
+        assert check("good")["generalDiagnostics"][0]["range"]["start"]["line"] == 0
+        assert running() == [first]
+        # (what this depends on isn't kept track of)
+        assert check("good", config={"extraPaths": [], "extends": "other.json"}) is None
+        assert running() == [first]
+
+        assert check("nothing") is None
+        assert servers.failures == 1 and not running() and first.proc.returncode is not None
+        assert check("good") and not servers.failures
+        assert check("dies") is None
+        assert servers.failures == 1 and not running()
+        servers = PyrightServers()
+        assert check("good")
+
+        # a check that isn't needed anymore, which isn't a failure
+        with pytest.raises(CheckDropped):
+            gone = []
+            check("hangs", is_outdated=lambda: bool(gone or gone.append(fake_pyright())))
+        gone[0]()
+        assert not servers.failures and not running()
+        # (it's only dropped if it doesn't finish first)
+        assert check("good")
+
+        with pytest.raises(typecheck.CheckerFailed) as raised:
+            # (which can also be over before it hangs)
+            check("hangs", timeout=1)
+        assert "pyright timed out after 1 seconds" in str(raised.value)
+        assert servers.failures == MAX_FAILURES and not running()
+        assert check("good") is None and not running()
+        servers = PyrightServers()
+
+        # only so many are kept, and not forever
+        for i in range(MAX_SERVERS + 1):
+            assert check("good", name="many" + str(i))
+            if not i:
+                first, = running()
+        assert len(running()) == MAX_SERVERS and first not in running() and first.proc.returncode is not None
+        servers.close_unused()
+        assert len(running()) == MAX_SERVERS
+        servers.close_unused(0)
+        assert not running() and not typecheck._running
+
+        # older versions can't do this
+        assert check("unsupported") is None
+        assert servers.failures == MAX_FAILURES
+        assert check("good") is None and not running()
+
+        servers = PyrightServers()
+        for _ in range(MAX_FAILURES):
+            assert check("dies") is None
+        assert check("good") is None and not running()
+
+        # (only for the file that it keeps failing for)
+        servers = PyrightServers()
+        for _ in range(MAX_FAILURES):
+            assert check("good", name="b")
+            assert check("dies") is None
+        assert check("good") is None
+        assert check("good", name="b")
+    finally:
+        servers.close()
+    assert not typecheck._running
+    with pytest.raises(CheckDropped):
+        check("good")
+    assert not typecheck._running
+
+
+def test_pyright_check_dropped(tmp_path, fake_pyright):
+    # saving a file again while it's being checked checks what's in it now, and nothing is left running when the server exits
+    cmd = [sys.executable, "-c", "from coconut.lsp import pyright_server, server; pyright_server.OUTDATED_TIME = 0; server.main()"]
+    client = LspClient(str(tmp_path), init_options={"pyright": True}, cmd=cmd)
+    try:
+        uri = client.open(str(tmp_path / "main.coco"), "hangs = 1\n")
+        wait_until_gone = fake_pyright()
+        client.change(uri, "\ngood = 1\n", 2)
+        client.notify("textDocument/didSave", {"textDocument": {"uri": uri}})
+        wait_until_gone()
+        diags = client.wait_notification(
+            "textDocument/publishDiagnostics",
+            lambda p: p["uri"] == uri and any(d.get("source") == "pyright" for d in p["diagnostics"]),
+            timeout=120,
+        )["diagnostics"]
+        assert [(d["range"]["start"]["line"], d["message"]) for d in diags] == [(1, "problem")]
+        client.change(uri, "hangs = 1\n", 3)
+        client.notify("textDocument/didSave", {"textDocument": {"uri": uri}})
+        wait_until_gone = fake_pyright()
+    finally:
+        client.close()
+    wait_until_gone()
+
+
+def test_pyright_server_finds_imports(tmp_path):
+    from coconut.lsp.pyright_server import ImportedFiles, find_imports
+    assert find_imports(textwrap.dedent("""
+        import a, b.c as d  # , no
+        if True: import e
+        x = 1; from . import (  # (no)
+            f as g,
+            h,
+        )
+        from ..i.j import k, \\
+            l
+        from.m import *
+        # import no
+        import /no, "no"
+    """)) == set(["a", "b.c", "e", ".", ".f", ".h", "..i.j", "..i.j.k", "..i.j.l", ".m", ".m.*"])
+
+    mirror, root = tmp_path / "mirror", tmp_path / "root"
+    for directory in (mirror / "package", root / "package"):
+        directory.mkdir(parents=True)
+        (directory / "__init__.py").write_text("from .a import *\n")
+        (directory / "a.py").write_text("import package.b, top\n")
+        (directory / "b.pyi").write_text("import missing, package.main\n")
+    (root / "top.py").write_text("")
+    target = str(mirror / "package" / "main.py")
+    files = ImportedFiles([str(mirror), str(root)])
+    # (what's in the second directory doesn't matter for the modules that the first one has)
+    found = files.find_all(target, "from . import a")
+    assert sorted(found) == sorted([str(mirror / "package" / "__init__.py"), str(mirror / "package" / "a.py"), str(mirror / "package" / "b.pyi"), str(root / "top.py")])
+
+    text = "import package.a"
+    files.find_changes(target, text)
+    assert files.find_changes(target, text) == ([], False)
+    (root / "package" / "a.py").write_text("changed = True")
+    assert files.find_changes(target, text) == ([], False)
+    (mirror / "package" / "a.py").write_text("import top, missing")
+    assert files.find_changes(target, text) == ([str(mirror / "package" / "a.py")], False)
+    assert files.find_changes(target, text) == ([], False)
+    (mirror / "missing.py").write_text("")
+    assert files.find_changes(target, text) == ([], True)
+    assert files.find_changes(target, text) == ([], False)
+    os.remove(str(root / "top.py"))
+    assert files.find_changes(target, "")[1]
+    assert files.find_changes(target, text) == ([], False)
+
+
 def test_fall_through_hints():
     # errors for functions that can end without returning anything say which match that's after, if it's certain
     from coconut.lsp.typecheck import parse_pyright_output, parse_mypy_output
