@@ -947,6 +947,14 @@ class iterate(_t.Iterable[_T]):
         seed: _T,
         times: _t.Optional[_SupportsIndex] = None,
     ) -> iterate[_T]: ...
+    # (for MyPy, which only goes by the type of seed, as in iterate((. |?> f), seed))
+    @_t.overload
+    def __new__(
+        cls,
+        func: _t.Callable[[_t.Optional[_T]], _t.Optional[_T]],
+        seed: _T,
+        times: _t.Optional[_SupportsIndex] = None,
+    ) -> iterate[_t.Optional[_T]]: ...
     @_t.overload
     def __new__(
         cls,
@@ -1160,6 +1168,10 @@ class cartesian_product(_t.Iterable[_Tco]):
     def __new__(cls, iter1: _t.Iterable[_T1], iter2: _t.Iterable[_T2], iter3: _t.Iterable[_T3], /) -> cartesian_product[_t.Tuple[_T1, _T2, _T3]]: ...
     @_t.overload
     def __new__(cls, iter1: _t.Iterable[_T1], iter2: _t.Iterable[_T2], iter3: _t.Iterable[_T3], iter4: _t.Iterable[_T4], /) -> cartesian_product[_t.Tuple[_T1, _T2, _T3, _T4]]: ...
+    @_t.overload
+    def __new__(cls, iter1: _t.Iterable[_T1], /, *, repeat: _t.Literal[2]) -> cartesian_product[_t.Tuple[_T1, _T1]]: ...
+    @_t.overload
+    def __new__(cls, iter1: _t.Iterable[_T1], /, *, repeat: _t.Literal[3]) -> cartesian_product[_t.Tuple[_T1, _T1, _T1]]: ...
     @_t.overload
     def __new__(cls, *iterables: _t.Iterable[_T1], repeat: _SupportsIndex = 1) -> cartesian_product[_t.Tuple[_T1, ...]]: ...
     def __iter__(self) -> _t.Iterator[_Tco]: ...
@@ -1510,7 +1522,7 @@ def safe_call(_func: _t.Callable[[], _T], /) -> Expected[_T]:
 # (and Pyright can't use any of those when _func is an operator section, which is overloaded)
 if not MYPY:
     @_t.overload
-    def safe_call(_func: _coconut_section, _x: _t.Any, /) -> Expected[_t.Any]:
+    def safe_call(_func: _t.Union[__coconut.operator._coconut_right_section[_t.Any], __coconut.operator._coconut_left_section[_t.Any]], _x: _t.Any, /) -> Expected[_t.Any]:
         ...
 
 
@@ -2687,21 +2699,28 @@ def _coconut_raise(
     ...
 
 
-@_t.overload
-def _coconut_bool_and(a: _t.Literal[True], b: _T) -> _T: ...
-@_t.overload
-def _coconut_bool_and(a: _T, b: _U) -> _t.Union[_T, _U]:
-    """Boolean and operator (and). Equivalent to (a, b) -> a and b."""
-    ...
+# (a class, so that lift can tell type checkers what lifting it gives, since they can't work that out from overloads)
+class _coconut_bool_and_or:
+    """The type of _coconut_bool_and and _coconut_bool_or."""
+    def __call__(self, a: _T, b: _U) -> _t.Union[_T, _U]: ...
 
-@_t.overload
-def _coconut_bool_or(a: None, b: _T) -> _T: ...
-@_t.overload
-def _coconut_bool_or(a: _t.Literal[False], b: _T) -> _T: ...
-@_t.overload
-def _coconut_bool_or(a: _T, b: _U) -> _t.Union[_T, _U]:
+class _coconut_bool_and_func(_coconut_bool_and_or):
+    """Boolean and operator (and). Equivalent to (a, b) -> a and b."""
+    @_t.overload
+    def __call__(self, a: _t.Literal[True], b: _T) -> _T: ...
+    @_t.overload
+    def __call__(self, a: _T, b: _U) -> _t.Union[_T, _U]: ...
+_coconut_bool_and: _coconut_bool_and_func
+
+class _coconut_bool_or_func(_coconut_bool_and_or):
     """Boolean or operator (or). Equivalent to (a, b) -> a or b."""
-    ...
+    @_t.overload
+    def __call__(self, a: None, b: _T) -> _T: ...
+    @_t.overload
+    def __call__(self, a: _t.Literal[False], b: _T) -> _T: ...
+    @_t.overload
+    def __call__(self, a: _T, b: _U) -> _t.Union[_T, _U]: ...
+_coconut_bool_or: _coconut_bool_or_func
 
 
 def _coconut_in(a: object, b: _t.Union[_t.Container[_t.Any], _t.Iterable[_t.Any]]) -> bool:
@@ -2754,6 +2773,9 @@ def _coconut_comma_op(*args: _t.Any) -> _Tuple:
     ...
 
 
+@_t.overload
+def _coconut_chain_op(iter1: _t.Iterable[_T], iter2: _t.Iterable[_U], /) -> flatten[_t.Union[_T, _U]]: ...
+@_t.overload
 def _coconut_chain_op(*iterables: _t.Iterable[_T]) -> flatten[_T]:
     """Iterator chaining operator (::). Equivalent to (*iterables) => flatten(iterables).
 
@@ -2994,7 +3016,7 @@ if not MYPY:
     #  is, so for the operator sections, which are overloaded, it gets something that then doesn't match obj; this one and the
     #  ones below are for that, and only match when the overloads before them for the same obj don't)
     @_t.overload
-    def fmap(func: _coconut_section, obj: multiset[_t.Any]) -> multiset[_t.Any]: ...
+    def fmap(func: _t.Union[__coconut.operator._coconut_right_section[_t.Any], __coconut.operator._coconut_left_section[_t.Any]], obj: multiset[_t.Any]) -> multiset[_t.Any]: ...
 @_t.overload
 def fmap(func: _t.Callable[[str], str], obj: str) -> str: ...
 @_t.overload
@@ -3021,15 +3043,15 @@ def fmap(func: _t.Callable[[_T], _U], obj: _t.MutableSequence[_T]) -> _t.Mutable
 def fmap(func: _t.Callable[[_t.Tuple[_K, _V]], _U], obj: _t.ItemsView[_K, _V]) -> map[_U]: ...
 if not MYPY:
     @_t.overload
-    def fmap(func: _coconut_section, obj: _t.List[_t.Any]) -> _t.List[_t.Any]: ...
+    def fmap(func: _t.Union[__coconut.operator._coconut_right_section[_t.Any], __coconut.operator._coconut_left_section[_t.Any]], obj: _t.List[_t.Any]) -> _t.List[_t.Any]: ...
     @_t.overload
-    def fmap(func: _coconut_section, obj: _t.Tuple[_t.Any, ...]) -> _t.Tuple[_t.Any, ...]: ...
+    def fmap(func: _t.Union[__coconut.operator._coconut_right_section[_t.Any], __coconut.operator._coconut_left_section[_t.Any]], obj: _t.Tuple[_t.Any, ...]) -> _t.Tuple[_t.Any, ...]: ...
     @_t.overload
-    def fmap(func: _coconut_section, obj: _t.Set[_t.Any]) -> _t.Set[_t.Any]: ...
+    def fmap(func: _t.Union[__coconut.operator._coconut_right_section[_t.Any], __coconut.operator._coconut_left_section[_t.Any]], obj: _t.Set[_t.Any]) -> _t.Set[_t.Any]: ...
     @_t.overload
-    def fmap(func: _coconut_section, obj: _t.FrozenSet[_t.Any]) -> _t.FrozenSet[_t.Any]: ...
+    def fmap(func: _t.Union[__coconut.operator._coconut_right_section[_t.Any], __coconut.operator._coconut_left_section[_t.Any]], obj: _t.FrozenSet[_t.Any]) -> _t.FrozenSet[_t.Any]: ...
     @_t.overload
-    def fmap(func: _coconut_section, obj: _t.Union[_t.Iterator[_t.Any], _t.KeysView[_t.Any], _t.ValuesView[_t.Any], range]) -> map[_t.Any]: ...
+    def fmap(func: _t.Union[__coconut.operator._coconut_right_section[_t.Any], __coconut.operator._coconut_left_section[_t.Any]], obj: _t.Union[_t.Iterator[_t.Any], _t.KeysView[_t.Any], _t.ValuesView[_t.Any], range]) -> map[_t.Any]: ...
 @_t.overload
 def fmap(func: _t.Callable[..., _t.Any], obj: _coconut_array) -> _t.Any: ...
 @_t.overload
@@ -3412,6 +3434,12 @@ class const(_t.Generic[_Tco]):
     def __call__(self, *args: _t.Any, **kwargs: _t.Any) -> _Tco: ...
 
 
+if MYPY:
+    _coconut_mypy_section = _t.Union[__coconut.operator._coconut_right_section[_t.Any], __coconut.operator._coconut_left_section[_t.Any]]
+else:
+    class _coconut_mypy_section:
+        """Any operator section, but only to MyPy."""
+
 class lift(_t.Generic[_Tfunc_co]):
     """Lift a function up so that all of its arguments are functions that all take the same arguments.
 
@@ -3441,6 +3469,15 @@ class lift(_t.Generic[_Tfunc_co]):
     def __new__(cls, func: _t.Callable[[_T, _U, _V, _X, _Y], _W], _g: _t.Callable[_P, _T], _h: _t.Callable[_P, _U], _i: _t.Callable[_P, _V], _j: _t.Callable[_P, _X], _k: _t.Callable[_P, _Y], /) -> _t.Callable[_P, _W]: ...  # type: ignore[misc]
     @_t.overload
     def __new__(cls, func: _t.Callable[..., _W], *func_args: _Callable, **func_kwargs: _Callable) -> _t.Callable[..., _W]: ...  # type: ignore[misc]
+    # (MyPy can't work out what a function lifted over operator sections, whose __call__s are overloaded, takes)
+    @_t.overload
+    def __call__(self, _g: _coconut_mypy_section, _h: _coconut_mypy_section, /) -> _t.Callable[[_t.Any], _t.Any]: ...  # type: ignore[overload-overlap]
+    @_t.overload
+    def __call__(self, _g: _coconut_mypy_section, _h: _t.Callable[_P, _t.Any], /) -> _t.Callable[_P, _t.Any]: ...
+    @_t.overload
+    def __call__(self, _g: _t.Callable[_P, _t.Any], _h: _coconut_mypy_section, /) -> _t.Callable[_P, _t.Any]: ...
+    @_t.overload
+    def __call__(self: lift[_coconut_bool_and_or], _g: _t.Callable[_P, _T], _h: _t.Callable[_P, _U], /) -> _t.Callable[_P, _t.Union[_T, _U]]: ...
     @_t.overload
     def __call__(self: lift[_t.Callable[[_T], _W]], _g: _t.Callable[_P, _T], /) -> _t.Callable[_P, _W]: ...
     @_t.overload

@@ -18049,6 +18049,10 @@ def {name}({params}):{type_comment}
             #  TYPE_CHECKING to be false here, and Pyright doesn't take _coconut.at_runtime to be)
             at_runtime = ("_coconut.at_runtime and " if self.use_mypy_types else "") + "not TYPE_CHECKING"
             test = "(" + test + " and (" + at_runtime + " or " + implied + " or " + handled_func + "()))"
+        elif not negate and return_type != "_coconut.bool" and re.match(r"[^\W\d]\w*$", item, re.U) is None:
+            # (Pyright takes a function that returns what a type guard does to be one of its own argument, so without this, it would
+            #  think that xs |> filter$(x => x.attr matches A()) only has As in it)
+            test = "not not " + test
         return ("not " if negate else "") + test
 
     def matches_section_handle(self, original, loc, tokens):

@@ -52,6 +52,8 @@ op_func_symbols = {
     "eq": "==",
     "ne": "!=",
     "is_not": "is not",
+    "bool_and": "and",
+    "bool_or": "or",
 }
 
 # Coconut's stubs give these built-ins (and these exceptions, warnings, and protocols) the name _coconut_<name>
