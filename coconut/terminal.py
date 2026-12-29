@@ -117,7 +117,7 @@ def format_error(err_value, err_type=None, err_trace=None):
         # (a SyntaxError starts with where it is instead of its name)
         if "\n" not in err_name:
             err_name = err_name.split(".")[-1]
-        formatted = err_name + ": " + err_msg
+        formatted = err_name + ": " + err_msg if err_msg else err_name
     else:
         formatted = "".join(traceback.format_exception(err_type, err_value, err_trace)).strip()
     # (the traceback module shows an error's notes itself on Python 3.11+, as well as below that once exceptiongroup, which
@@ -210,6 +210,11 @@ class LoggingStringIO(StringIO):
                 sys.stdout = old_stdout
 
 
+def is_dumb_terminal():
+    """Whether the terminal says that all it can do is show text, one line after another."""
+    return os.getenv("TERM", "").lower() in ("dumb", "unknown")
+
+
 def should_use_color(file=None):
     """Determine if colors should be used for the given file object."""
     use_color = get_bool_env_var(use_color_env_var, default=None)
@@ -221,7 +226,7 @@ def should_use_color(file=None):
         return False
     if get_bool_env_var("FORCE_COLOR") or get_bool_env_var("CLICOLOR_FORCE"):
         return True
-    return file is not None and isatty(file)
+    return file is not None and not is_dumb_terminal() and isatty(file)
 
 
 # -----------------------------------------------------------------------------------------------------------------------

@@ -11555,22 +11555,64 @@ def test_reused_iterators() -> bool:
 
 def test_interpreter_input() -> bool:
     from coconut.command import Command
+    from coconut.command.util import clean_pasted_code
     command = Command()
     command.setup(target="sys")
-    # brackets and comment characters in strings shouldn't count
-    assert not command.should_indent('x = "("')
-    assert not command.should_indent("f('a', '#(')")
-    assert command.should_indent('x = "(" + (')
-    assert command.should_indent("if x:  # (")
-    assert command.should_indent('x = """a')
-    assert command.should_indent("def f(x) =")
-    # multi-line statements that don't open blocks don't need a blank line to end them
-    assert command.may_be_complete('y = """a\nb"""')
-    assert command.may_be_complete("z = (1,\n    2)")
-    assert not command.may_be_complete("z = (1,\n    2,")
-    assert not command.may_be_complete("if x:\n    y")
-    assert not command.may_be_complete("def f(x) =\n    x")
-    assert not command.may_be_complete("x = y where:\n    y = 1")
+    for code in (
+        # brackets and comment characters in strings shouldn't count
+        'x = "("', "f('a', '#(')", "x = 1  # =",
+        # multi-line statements that don't open blocks don't need a blank line to end them
+        'y = """a\nb"""', "z = (1,\n    2)", "f(1, x=\n    2)", "f(def (x) =>\n    x)",
+        # but everything else other than strings and brackets that haven't been closed ends with one
+        "if x:\n    y\n", "def f(x) =\n    x\n    ", "x = y where:\n    y = 1\n", "if x:\n    y\n\n    z\n", "if x:\n", "x \\\n",
+        # or with a statement that couldn't be part of the block
+        "def f(x):\n    return x\nf(1)", "if x:\n    y\nz = {'a':\n    1}\ny",
+        # mistakes that nothing after them could fix
+        "x =", "f(x) =", "x = 'a", "z := 5", "", "  ",
+    ):
+        assert not command.needs_more_input(code), code
+        assert not command.needs_more_input(code, pasted=True), code
+    for code in (
+        'x = "(" + (', "if x:  # (", 'x = """a', "def f(x) =", "z = (1,\n    2,", "@f", "x \\", "if x:\n    y\n@f", "if x:\n    y\nelse:",
+        # blank lines don't end strings and brackets
+        "x = '''a\n\n", "x = [1,\n\n", "x = [\n    1,\n    ",
+    ):
+        assert command.needs_more_input(code), code
+        assert command.needs_more_input(code, pasted=True), code
+    for code in ("if x:\n    y", "if x:\n    y\nelse: z", "def f(x) =\n    x", "x = y where:\n    y = 1", "class A:\n    x = 1\n\n    y = 2"):
+        # (what's pasted is all there is)
+        assert command.needs_more_input(code), code
+        assert not command.needs_more_input(code, pasted=True), code
+    # the next line is indented like the line before it, more inside of a block or brackets, and less after them
+    for code, indent in (
+        ("x = 1", 0),
+        ("if x:  # (", 4),
+        ("def f(x) =", 4),
+        ("if x:\n    y = ':'", 4),
+        ("if x:\n    if y:", 8),
+        ("if x:\n    y\n    ", 4),
+        ("def f(x):\n    if x:\n        return x", 4),
+        ("def f(x):\n    returned = x", 4),
+        ("x = f(", 4),
+        ("    x = f(1,\n             2)", 4),
+        ("if x:\n    f(\n        [1,\n         2],", 8),
+        ("return [\n    1,", 4),
+        ("if x:\n    return f(\n        1,\n    )", 0),
+        ("x = '''\n  a", 2),
+        ("x = '''\n  a:\n'''", 0),
+    ):
+        assert command.get_next_indent(code) == " " * indent, (code, command.get_next_indent(code))
+    # pasted code can be indented and have the prompts of an interpreter
+    for code, indent, cleaned in (
+        ("x = 1\n\nif x:\n    y\n", "", "x = 1\n\nif x:\n    y\n"),
+        ("    x = 1\n\n    if x:\n        y", "", "x = 1\n\nif x:\n    y"),
+        ("  x = 1\n  if x:\n\n      y", "    ", "x = 1\n    if x:\n\n        y"),
+        ("x >>> y", "", "x >>> y"),
+        (">>> x = 1\n>>> if x:\n...     x\n... \n1\n>>>\n>>> [\n...  1]\n[1]\n", "", "x = 1\nif x:\n    x\n\n\n[\n 1]"),
+        ("    >>> x\n    1\n    >>> y\n    2\n", "", "x\ny"),
+        (">>> def f(x):\n        y = x\n    \n        return y\n\n>>> f(1)\n1", "", "def f(x):\n    y = x\n\n    return y\n\nf(1)"),
+    ):
+        assert clean_pasted_code(code, indent) == cleaned, (code, clean_pasted_code(code, indent))
     # a mistake is reported right away, unless something on a later line could fix it
     for bad_code in (
         "z := 5", "x = = 1", "x = 1 +", "5 |> print |>", "x = 'abc", "x = (1]", "x = 1)", "x = f(1) y z)", "return = 5",
@@ -11602,11 +11644,16 @@ def test_interpreter_input() -> bool:
             (["def f(x):", "    y = = 1", "    return y", "", "y = 2"], 4, False),
             (["@ident", "def f(x) = x", "y = 2"], 2, True),
             (["try: f()", "except NameError: 1", "y = 2"], 2, True),
+            (["x = '''a", "", "b'''", "y = 2"], 3, True),
+            (["def f(x):", "    return x", "", "y = 2"], 3, True),
+            (["def f(x):", "    return x", "f(1)", "y = 2"], 3, True),
+            (["if x:\n    y\n\n    z", "y = 2"], 1, True),
         ):
             entered.remaining = list(lines)
             compiled = entered.handle_input(entered.get_input())
             assert (len(lines) - len(entered.remaining), compiled is not None) == (num_used, compiles), (lines, entered.remaining, compiled)
             assert len(shown) == (0 if compiles else 1), (lines, shown)
+            assert entered.whole_input == "\n".join(lines[:num_used]), entered.whole_input
             del shown[:]
     finally:
         delattr(logger, "printerr")

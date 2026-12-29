@@ -6416,7 +6416,8 @@ for i in range(20):
         traceback_snip = "def f(x) =\n    1 / x\nf(0)"
         #  along with the Coconut source that each line came from
         # (an error in -c code should also make the exit code 1, as with python -c)
-        for expected in ('File "<coconut -c>"', "return 1 / x", 'compiled from "<coconut -c>", line 2:', "      1 / x"):
+        #  (or just that, if it's the same)
+        for expected in ('File "<coconut -c>"', "return 1 / x", 'compiled from "<coconut -c>", line 2:', "      1 / x", 'File "<coconut -c>", line 3, in <module>\n    f(0)\n'):
             call(
                 ["coconut", "-c", traceback_snip],
                 check_errors=False,
@@ -8587,6 +8588,121 @@ assert not imported, imported
         assert complete("", more=True) == ["    "]
         assert complete("      ", more=True) == ["  "]
         assert complete("    xs.app", more=True)[0] == "append"
+        assert complete("if xs:\n") == ["    "]
+        assert complete("if xs:\n      ") == ["  "]
+        # other names in the same input
+        assert complete("def f(some_param):\n    some_p")[0] == "some_param"
+        assert not complete("some_p")
+        # modules, and what's in them if they've already been imported (since importing them can run anything)
+        for line, name in [
+            ("import collecti", "collections"),
+            ("from collecti", "collections"),
+            ("import os, collecti", "collections"),
+            ("import os.pat", "path"),
+            ("from coconut.comma", "command"),
+            ("from coconut.command import uti", "util"),
+            ("from os import paths", "pathsep"),
+            ("from os import (sep, paths", "pathsep"),
+            ("from os.path import joi", "join"),
+        ]:
+            assert complete(line)[0] == name, (line, complete(line))
+        for line in ("import nonexistent_module.", "from nonexistent_module import a", "from .a", "import some_n"):
+            assert not complete(line), (line, complete(line))
+
+    def test_prompt_editing(self):
+        from coconut.command import Command
+        command = Command()
+        command.setup(target="sys")
+        command.prompt.set_input_checkers(command.needs_more_input, command.get_next_indent)
+        if not command.prompt.load() or not hasattr(command.prompt.history, "append_string"):
+            # (without prompt_toolkit 2, input is prompted for one line at a time instead)
+            assert not command.prompt.edits_multiline
+            return
+        from prompt_toolkit.buffer import Buffer
+        from prompt_toolkit.keys import Keys
+        from coconut.command.editing import get_key_bindings
+
+        class FakeEvent(object):
+            """What the key bindings use of prompt_toolkit's own events."""
+            key_processor = None
+
+            def __init__(self, buffer, data="", typed_after=()):
+                self.current_buffer = buffer
+                self.data = data
+                self.key_processor = self
+                self.input_queue = typed_after
+
+        class FakeKeyPress(object):
+            key = data = "x"
+
+        handlers = dict((binding.keys, binding.handler) for binding in get_key_bindings(command.needs_more_input, command.get_next_indent).bindings)
+        submitted = []
+
+        def accept(buffer):
+            submitted.append(buffer.text)
+            return False
+
+        def enter(buffer, **kwargs):
+            handlers[(Keys.Enter,)](FakeEvent(buffer, **kwargs))
+
+        def paste(buffer, code):
+            handlers[(Keys.BracketedPaste,)](FakeEvent(buffer, data=code))
+
+        def type_lines(*lines):
+            """Type each of the given lines, followed by enter, and get what was submitted, or else what's been entered so far."""
+            del submitted[:]
+            buffer = Buffer(accept_handler=accept)
+            for line in lines:
+                assert not submitted, (lines, submitted)
+                # ("<" is backspace)
+                for char in line:
+                    if char == "<":
+                        handlers[(Keys.Backspace,)](FakeEvent(buffer))
+                    else:
+                        buffer.insert_text(char)
+                enter(buffer)
+            return submitted[0] if submitted else [buffer.text]
+
+        for lines, code in [
+            (["x = 1"], "x = 1"),
+            # (a blank line's indentation is left out, but not the line, so that enter runs the block again)
+            (["def f(x):", "return x", ""], "def f(x):\n    return x\n"),
+            (["if x:", "y", ""], "if x:\n    y\n"),
+            (["for x in y:", "if x:", "continue", "<z"], "for x in y:\n    if x:\n        continue\nz"),
+            (["for x in y:", "if x:", "continue", "z"], ["for x in y:\n    if x:\n        continue\n    z\n    "]),
+            (["if x:", "y", "<else:", "z"], ["if x:\n    y\nelse:\n    z\n    "]),
+            (["f(", "x,", "<)"], "f(\n    x,\n)"),
+            (["x = [", "", "1"], ["x = [\n    \n    1\n    "]),
+            (["x = '''a", "", "b'''"], "x = '''a\n\nb'''"),
+            (["x ="], "x ="),
+        ]:
+            entered = type_lines(*lines)
+            assert entered == code, (lines, entered)
+        # in the middle of the input, enter always starts a new line
+        buffer = Buffer(accept_handler=accept)
+        buffer.insert_text("f(1)\ng(2)")
+        buffer.cursor_position = 4
+        del submitted[:]
+        enter(buffer)
+        assert not submitted
+        assert buffer.text == "f(1)\n\ng(2)"
+        # code that's pasted without the terminal saying so comes with its own indentation
+        buffer = Buffer(accept_handler=accept)
+        buffer.insert_text("if x:")
+        enter(buffer, typed_after=[FakeKeyPress()])
+        assert buffer.text == "if x:\n"
+        # one enter runs what's pasted
+        for pasted, code in [
+            ("def f(x):\r\n    y = x\r\n\r\n    return y", "def f(x):\n    y = x\n\n    return y"),
+            ("    if x:\n        y\n\n    z\n", "if x:\n    y\n\nz\n"),
+            (">>> if x:\n...     y\n...\n1\n>>> z\n2", "if x:\n    y\n\nz"),
+        ]:
+            buffer = Buffer(accept_handler=accept)
+            del submitted[:]
+            paste(buffer, pasted)
+            assert not submitted
+            enter(buffer)
+            assert submitted == [code], (pasted, submitted, buffer.text)
 
     def test_interpreter_values(self):
         from coconut.command.util import Runner
@@ -8848,6 +8964,60 @@ assert not imported, imported
                     assert interpreter_exit_status(p) == 0
                 finally:
                     shutil.rmtree(temp_dir)
+
+        def test_interpreter_session(self):
+            from coconut.command.util import Prompt
+            prompt = Prompt()
+            uses_prompt_toolkit = prompt.load() and prompt.style is not None
+            temp_dir = tempfile.mkdtemp()
+            try:
+                p, go = spawn_interpreter(temp_dir)
+                pexpect(p, ">>>")
+                p.sendline("print(42 * 101)")
+                pexpect(p, "4242")
+                pexpect(p, ">>>")
+                # (whether or not the prompt has already indented the next line)
+                p.sendline("def f(x):")
+                p.sendline("    return x / 0")
+                p.sendline("")
+                p.sendline("print(42 * 102)")
+                pexpect(p, "4284")
+                pexpect(p, ">>>")
+                # tracebacks show each line of the input once, with its own number, and nothing from the header
+                p.sendline("[1] |> fmap$(f) |> print")
+                pexpect(p, "Traceback")
+                pexpect(p, "ZeroDivisionError")
+                traceback = re.sub(r"\x1b\[\d*m", "", p.before).replace("\r\n", "\n")
+                assert 'File "<coconut-input-2>", line 2, in f\n    ' in traceback, traceback
+                assert traceback.count("return x / 0") == 1, traceback
+                assert "header" not in traceback and "<string>" not in traceback, traceback
+                pexpect(p, ">>>")
+                if sys.version_info >= (3, 8):
+                    # (without a --target)
+                    p.sendline("import asyncio; await asyncio.sleep(0, 42 * 103)")
+                    pexpect(p, "4326")
+                    pexpect(p, ">>>")
+                if uses_prompt_toolkit:
+                    p.send("\x1b[200~def g(x):\r    y = x * 104\r\r    return y\r\rprint(g(42))\x1b[201~\r")
+                    pexpect(p, "4368")
+                    pexpect(p, ">>>")
+                # exit can be redefined, but otherwise doesn't need parentheses
+                p.sendline("exit = 42 * 105")
+                p.sendline("exit")
+                pexpect(p, "4410")
+                pexpect(p, ">>>")
+                p.sendline("del exit")
+                p.sendline("exit")
+                assert interpreter_exit_status(p) == 0
+                if uses_prompt_toolkit:
+                    # everything that was entered at once is one entry in the history
+                    with univ_open(os.path.join(temp_dir, ".coconut_history"), "r") as opened:
+                        history = opened.read()
+                    assert "\n+def g(x):\n+    y = x * 104\n+\n+    return y\n+\n+print(g(42))\n" in history, history
+                    block = history[history.index("+def f(x):"):]
+                    assert "return x / 0" in block[:block.index("\n\n")], history
+            finally:
+                shutil.rmtree(temp_dir)
 
         def test_interpreter_setup_errors(self):
             from coconut.command.util import Prompt

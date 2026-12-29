@@ -27,6 +27,7 @@ import types
 import os
 import subprocess
 import shutil
+import textwrap
 import filecmp
 import threading
 import json
@@ -50,6 +51,8 @@ from coconut.terminal import (
     complain,
     internal_assert,
     isatty,
+    is_dumb_terminal,
+    should_use_color,
 )
 from coconut.exceptions import (
     CoconutException,
@@ -85,6 +88,7 @@ from coconut.constants import (
     base_dir,
     main_prompt,
     more_prompt,
+    python_more_prompt,
     default_style,
     prompt_histfile,
     prompt_multiline,
@@ -154,7 +158,7 @@ prompt_toolkit_loaded = False
 
 def load_prompt_toolkit():
     """Import prompt_toolkit and pygments, if not already imported, and return whether they're available."""
-    global prompt_toolkit, prompt_toolkit_loaded, PygmentsLexer, style_from_pygments_cls, CoconutCompleter, AutoSuggestFromHistory, pygments, CoconutLexer
+    global prompt_toolkit, prompt_toolkit_loaded, PygmentsLexer, style_from_pygments_cls, CoconutCompleter, AutoSuggestFromHistory, pygments, CoconutLexer, editing
     if prompt_toolkit_loaded:
         return prompt_toolkit is not None
     prompt_toolkit_loaded = True
@@ -165,8 +169,10 @@ def load_prompt_toolkit():
             from prompt_toolkit.lexers.pygments import PygmentsLexer
             from prompt_toolkit.styles.pygments import style_from_pygments_cls
             from prompt_toolkit.auto_suggest import AutoSuggestFromHistory
+            from coconut.command import editing
         except ImportError:
             # prompt_toolkit v1
+            editing = None
             from prompt_toolkit.layout.lexers import PygmentsLexer
             from prompt_toolkit.styles import style_from_pygments as style_from_pygments_cls
             from prompt_toolkit.auto_suggest import AutoSuggestFromHistory
@@ -360,6 +366,29 @@ def register_code(code, filename):
     return filename
 
 
+def clean_pasted_code(code, indent=""):
+    """Clean up code that's being pasted at the start of a line of input that starts with the given indentation: if it was copied
+    from an interpreter, only keep the code that was entered there, and replace any indentation that all of it has with indent."""
+    lines = textwrap.dedent(code).split("\n")
+    first_line = next((line for line in lines if line.strip()), "")
+    if first_line.startswith(main_prompt):
+        code_lines = []
+        in_code = False
+        for line in lines:
+            for prompt in (main_prompt, python_more_prompt):
+                if line.startswith(prompt) or line == prompt.rstrip():
+                    code_lines.append(line[len(prompt):])
+                    in_code = True
+                    break
+            else:
+                # (Coconut's own prompt for more lines is only spaces, so what comes after code and starts with them is more of it)
+                in_code = in_code and (not line or line.startswith(more_prompt))
+                if in_code:
+                    code_lines.append(line[len(more_prompt):])
+        lines = code_lines
+    return "\n".join(indent + line if i and line.strip() else line for i, line in enumerate(lines))
+
+
 def display_value(value):
     """Display the value of an expression in the interpreter, as Python's interpreter does."""
     if not PY2:
@@ -410,10 +439,13 @@ class TopLevelAwaiter(object):
         # (waiting for the task and then getting its result keeps asyncio's own code out of the tracebacks of any errors)
         try:
             self.loop.run_until_complete(asyncio.wait([task]))
-        except BaseException:
+        except BaseException as err:
             if not task.done():
                 task.cancel()
                 self.loop.run_until_complete(asyncio.wait([task]))
+                # (where a KeyboardInterrupt stopped the event loop from waiting is only in asyncio's own code)
+                if isinstance(err, KeyboardInterrupt):
+                    raise err.with_traceback(None)
             # (mark what's being raised as seen, so that asyncio doesn't also say that nothing ever looked at it)
             elif not task.cancelled():
                 task.exception()
@@ -1166,6 +1198,9 @@ class Prompt(object):
     runner = None
     lexer = None
     suggester = True if prompt_use_suggester else None
+    needs_more_input = None
+    get_next_indent = None
+    editing_options = None
 
     def __init__(self, setup_now=False):
         """Set up the prompt (which only loads prompt_toolkit once it's used, unless setup_now)."""
@@ -1202,7 +1237,7 @@ class Prompt(object):
         We do this lazily since it's expensive."""
         if not self.load():
             return
-        if self.lexer is None:
+        if self.lexer is None and should_use_color(sys.stdout):
             self.lexer = PygmentsLexer(CoconutLexer)
         if self.suggester is True:
             self.suggester = AutoSuggestFromHistory()
@@ -1230,9 +1265,44 @@ class Prompt(object):
         else:
             self.history = prompt_toolkit.history.InMemoryHistory()
 
+    def clear_screen(self):
+        """Clear the terminal, and return whether that's possible."""
+        if not self.uses_prompt_toolkit() or is_dumb_terminal():
+            return False
+        from prompt_toolkit.shortcuts import clear
+        clear()
+        return True
+
+    def add_to_history(self, code):
+        """Add the given input to the history, if there is one."""
+        if self.uses_prompt_toolkit():
+            # prompt_toolkit v2
+            if hasattr(self.history, "append_string"):
+                self.history.append_string(code)
+            # prompt_toolkit v1
+            else:
+                self.history.append(code)
+
     def set_runner(self, runner):
         """Specify the runner from which to extract completions."""
         self.runner = runner
+
+    def set_input_checkers(self, needs_more_input, get_next_indent):
+        """Specify the functions that input with several lines uses (see coconut.command.editing.get_key_bindings)."""
+        self.needs_more_input = needs_more_input
+        self.get_next_indent = get_next_indent
+
+    @property
+    def edits_multiline(self):
+        """Whether input with several lines is edited as a whole, with Enter only submitting it once it's complete, rather than
+        prompted for one line at a time (as it always is without prompt_toolkit 2 or on terminals that can't move the cursor)."""
+        return (
+            bool(self.multiline)
+            and self.needs_more_input is not None
+            and self.uses_prompt_toolkit()
+            and editing is not None
+            and not is_dumb_terminal()
+        )
 
     def get_completer(self, more=False):
         """Get the autocompleter to use."""
@@ -1293,9 +1363,13 @@ class Prompt(object):
         """Get input using prompt_toolkit."""
         self.setup()
         prompt = self.get_prompt_func()
+        kwargs = {}
+        if self.edits_multiline:
+            if self.editing_options is None:
+                self.editing_options = editing.get_editing_options(self.needs_more_input, self.get_next_indent)
+            kwargs = self.editing_options
         return prompt(
             msg,
-            multiline=self.multiline,
             vi_mode=self.vi_mode,
             wrap_lines=self.wrap_lines,
             enable_history_search=self.history_search,
@@ -1305,6 +1379,7 @@ class Prompt(object):
             ),
             completer=self.get_completer(more),
             auto_suggest=self.suggester,
+            **kwargs
         )
 
 
@@ -1334,6 +1409,11 @@ class Runner(object):
         """The variables code is run in, with the header run in them."""
         self.run_header()
         return self.main_module.__dict__
+
+    @property
+    def has_run_header(self):
+        """Whether the header has been run in our vars."""
+        return self.header_comp is None
 
     def run_header(self):
         """Run the header in our vars, if it hasn't been run yet."""
@@ -1486,7 +1566,7 @@ class Runner(object):
         with self.handling_errors(all_errors_exit):
             with setting_running_path(path):
                 module_vars = run_file(path)
-            if self.header_comp is None:
+            if self.has_run_header:
                 self.vars.update(module_vars)
             else:
                 self.file_vars.update(module_vars)

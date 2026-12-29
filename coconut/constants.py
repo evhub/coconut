@@ -1406,6 +1406,7 @@ main_sig = "Coconut: "
 
 main_prompt = ">>> "
 more_prompt = "    "
+python_more_prompt = "... "  # (only for code copied from Python's own interpreter)
 
 default_use_cache_dir = get_bool_env_var("COCONUT_USE_CACHE_DIR", PY34)
 coconut_cache_dir = "__coconut_cache__"
@@ -1437,7 +1438,7 @@ prompt_histfile = get_path_env_var(
     "COCONUT_HISTORY_FILE",
     os.path.join(coconut_home, ".coconut_history"),
 )
-prompt_multiline = False
+prompt_multiline = True
 prompt_vi_mode = get_bool_env_var(vi_mode_env_var, False)
 prompt_wrap_lines = True
 prompt_history_search = True
@@ -1489,6 +1490,11 @@ coconut_guide_comment = "# For a guide to writing Coconut, see " + ai_docs_url +
 
 new_issue_url = "https://github.com/evhub/coconut/issues/new"
 report_this_text = "(you should report this at " + new_issue_url + ")"
+
+# names that also do something in the interpreter without being called, as in Python 3.13+, unless they've been redefined
+interpreter_exit_names = ("exit", "quit")
+interpreter_help_name = "help"
+interpreter_clear_name = "clear"
 
 exit_chars = (
     "\x04",  # Ctrl-D
