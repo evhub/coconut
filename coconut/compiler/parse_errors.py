@@ -3118,8 +3118,8 @@ def quoted_section(section):
     return "as in '(.+1)'"
 
 
-def missing_operand_message(text):
-    """If text ends with an operator or keyword that needs an expression after it, say so."""
+def missing_operand_message(text, original=None):
+    """If text (which original starts with, if it's given) ends with an operator or keyword that needs an expression after it, say so."""
     for op in operand_ops:
         # (| starts a lazy list, so it isn't the | operator)
         if text.endswith(op) and not (op == "|" and text.endswith("(|")):
@@ -3138,6 +3138,8 @@ def missing_operand_message(text):
             return "expected a module after 'from'"
         if kwd == "as":
             return "expected a name after 'as'"
+        if kwd == "not" and original is not None and (re.search(r"(?<![\w.])matches[ \t]+not\Z", text) or in_pattern(original, len(text))):
+            return "expected a pattern after 'not'"
         return "expected an expression after '" + kwd + "'"
     return None
 
@@ -4374,6 +4376,8 @@ math_pattern_re = lazy_regex(
     r"(?:\A|[(\[{,|=]|(?<!:):|(?<![\w.])(?:and|or))[ \t\x0c]*([\w.]+)[ \t]*(\+|-|\*\*?|//?|%)[ \t]*([\w.]+)[ \t\x0c]*(?=[)\]},|]|(?:and|or)\b|\Z)",
     re.U,
 )
+# a check that something isn't something else that starts with 'is not', as in 'case is not None:'
+is_not_pattern_re = lazy_regex(r"(?:\A|[(\[{,|:]|(?<![=<>!])=|(?<![\w.])(?:and|or|not))[ \t\x0c]*(is[ \t]+not[ \t]+(\w[\w.]*))", re.U)
 # a negation with a '!', or one with a 'not' that comes after what binds more tightly than it does
 negated_pattern_re = lazy_regex(r"(?:\A|[(\[{,|:+]|(?<![=<>!])=|(?<![\w.])(?:and|or|not))[ \t\x0c]*(!)(?!=)|([|+])[ \t\x0c]*not\b", re.U)
 # Haskell's 'x:xs' (as opposed to 'n: int')
@@ -4617,6 +4621,11 @@ def foreign_pattern_message(original, endpoint):
         if message is not None and message[1] <= endpoint:
             return message
 
+    # (an 'is' pattern can't have a 'not' in it)
+    is_not_match = find(is_not_pattern_re, 1)
+    if is_not_match:
+        fixed = "not " + ("" if is_not_match.group(2) == "None" else "is ") + is_not_match.group(2)
+        return ("a pattern uses 'not' instead of 'is not' (as in '" + fixed + "')", start + is_not_match.start(1), (is_not_match.group(1), fixed))
     # (which can have an expression, comprehension, or guard in it, if this isn't really a case or function)
     if expression_in_pattern_re.search(text) or re.search(r"(?<![\w.])(?:if|for)\b", text):
         return None
@@ -7787,7 +7796,7 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
                 return ("expected a type annotation after ':'", False)
             if open_index is not None and original[open_index] == "{":
                 return ("expected an expression after ':'", False)
-        message = missing_operand_message(stripped_before)
+        message = missing_operand_message(stripped_before, original)
         # (including at the end of a chained assignment, as in 'x = 1 =')
         if message is None and no_operand_re.match(stripped_after[1:]):
             message = "expected an expression after '='"
@@ -8393,7 +8402,7 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
         #  expression's 'else'
         if strip_comment(strip_line(full_line)).rstrip(" \t") == "else" and line_loc_of(original, endpoint) is not None:
             return missing_end_colon_message("else", line_loc_of(original, endpoint) + len("else"))
-        message = missing_operand_message(stripped_before)
+        message = missing_operand_message(stripped_before, original)
         if message is not None:
             next_line_match = continued_on_next_line_re.match(after)
             if next_line_match and stripped_before.endswith(("=>", "->")) and is_block_of_stmts(original[endpoint + next_line_match.end():]):
@@ -8438,7 +8447,8 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
                 return ("expected an expression after '" + op + "'", False)
         kwd_match = operand_keyword_before_colon_re.search(pre_colon)
         if kwd_match:
-            return ("expected an expression after '" + kwd_match.group(1) + "'", False)
+            what = "a pattern" if kwd_match.group(1) == "not" and in_pattern(original, len(pre_colon)) else "an expression"
+            return ("expected " + what + " after '" + kwd_match.group(1) + "'", False)
 
     # the end of a line that needs something more
     if re.match(r"[ \t]*(?:#\d+" + unwrapper + r")?[ \t]*(?:\n|\Z)", after):

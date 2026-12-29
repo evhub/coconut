@@ -179,6 +179,17 @@ def non_strict_test() -> bool:
     assert python_values(old, {"x": new, "y": {"old": 1}}) == ("key", new)
     assert python_values(old, {"x": new, "y": {"new": 1}}) == ("key check", new)
     assert python_values(old, (Named(new), "other")) == ("none", old)
+    # (names that a not pattern binds have to start with an underscore with --strict, but either way, they stay inside of it)
+    inside = "outside"
+    match not [inside, ==inside] in [1, 2]:
+        assert inside == "outside"
+    else:
+        assert False
+    match not [inside, ==inside] in [1, 1]:
+        assert False
+    assert inside == "outside" and [1, 1] matches [inside, ==inside] and inside == "outside"
+    match not never in 1:
+        assert False
     # (a default in a case def's type(...) signature, which only type checkers see, warns, and doesn't change what the
     #  code does: the function still has no default)
     case def type_sig_default:

@@ -2459,6 +2459,12 @@ def test_other_language_errors() -> bool:
         ("match x:\n    case [0, !None]: pass", "a pattern uses 'not' instead of '!' (as in 'not None') (line 2)", ("!None", "not None")),
         ("match x:\n    case A(y=!0): pass", "a pattern uses 'not' instead of '!' (as in 'not None') (line 2)", ("!0", "not 0")),
         ("y = x matches !None", "a pattern uses 'not' instead of '!' (as in 'not None') (line 1)", ("!None", "not None")),
+        ("match x:\n    case not: pass", "expected a pattern after 'not' (line 2)", None),
+        ("match x:\n    case [1, not]: pass", "expected a pattern after 'not' (line 2)", None),
+        ("y = x matches not", "expected a pattern after 'not' (line 1)", None),
+        ("match x:\n    case 1 if not: pass", "expected an expression after 'not' (line 2)", None),
+        ("match x:\n    case is not None: pass", "a pattern uses 'not' instead of 'is not' (as in 'not None') (line 2)", ("is not None", "not None")),
+        ("match x:\n    case [is not y, 1]: pass", "a pattern uses 'not' instead of 'is not' (as in 'not is y') (line 2)", ("is not y", "not is y")),
         ("match x:\n    case int() | not 0: pass", "a 'not' in a pattern can't come right after a '|' (use 'or' instead, as in 'None or not int()') (line 2)", None),
         ("match x:\n    case xs + not [0]: pass", "a 'not' in a pattern can't come right after a '+' (line 2)", None),
         ("match x:\n    case x in [1, 2]: pass", "a pattern can't have a comparison in it (use a guard, as in 'case x if x in ...') (line 2)", None),
@@ -3317,9 +3323,8 @@ line 6''')
     #  (which is a warning without --strict, where the names still stay inside of it)
     setup(line_numbers=False, target="sys")
     with collect_warnings() as collected:
-        not_names_ns = {}
-        exec(parse("a, x = 'outer', [1, 2]\nmatch not [a, ==a] in x:\n    b = a\n", "exec"), not_names_ns)
-    assert not_names_ns["b"] == "outer" and len(collected) == 1 and "'a' has to start with '_'" in collected[0].bare_message, collected
+        parse("a, x = 'outer', [1, 2]\nmatch not [a, ==a] in x:\n    b = a\n", "lenient")
+    assert len(collected) == 1 and "'a' has to start with '_'" in collected[0].bare_message, collected
     with collect_warnings() as collected:
         parse("match not [_c, ==_c] in [1, 2]:\n    print(_c)\n", "lenient")
     assert len(collected) == 1 and "a 'not' pattern matches when what's in it doesn't, so the names that it binds, like this '_c', stay inside of it" in collected[0].bare_message, collected
