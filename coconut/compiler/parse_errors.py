@@ -3982,7 +3982,7 @@ def unsupported_implicit_partial_message(original, endpoint):
         if not supported:
             if steps[0][0] != "call":
                 continue
-            return ("expected an attribute name after '.' (an implicit partial looks like '.attr' or '.method(args)')", line_start + end)
+            return (implicit_partial_call_message, line_start + end)
         lambda_body = "_" + (chain if implicit_partial_name_re.match(chain) else chain[1:])
         in_parens = line[:dot].rstrip(" \t").endswith("(") and line[chain_end:].lstrip(" \t").startswith(")")
         implicit_lambda = "=> " + lambda_body if in_parens else "(=> " + lambda_body + ")"
@@ -4182,6 +4182,89 @@ def misused_section_dot_message(original, endpoint):
         dot_loc,
         (original[open_loc:close_loc + 1], implicit_lambda),
     )
+
+
+# (for a call of nothing, as in '.(x)')
+implicit_partial_call_message = (
+    "expected an attribute name after '.' (an implicit partial looks like '.attr' or '.method(args)'; to call what it's given, use a lambda, as in 'f => f(x)')"
+)
+
+
+# where what comes before an operator section's '.' without its own parentheses starts, and what can come after it
+left_section_start_re = lazy_regex(
+    r"^|[,;]|(?<!:):(?!:)|=>|->|(?<![=!<>])=(?![=>])|" + pipe_or_compose_re.pattern
+    + r"|(?:^|[^\w.])(?:return|yield|from|if|then|else|assert|await|lambda|for|while|elif|case|match)(?!\w)",
+    re.U,
+)
+after_left_section_re = lazy_regex(
+    r"\Z|[\n\x0c,;)\]}:#]|" + pipe_or_compose_re.pattern + r"|(?:if|else|then|for|async|where)\b", re.U,
+)
+# the end of what comes before that '.', which has to be an operator with an operand before it
+section_dot_operand_re = lazy_regex(
+    r"[\w)\]}" + unwrapper + r"][ \t\x0c]*(?:"
+    + "|".join(re.escape(op) for op in section_ops if op not in ("?", "=")) + r"|`[^`]*`|(?<![\w.])(?:not[ \t]+in|is[ \t]+not|and|or|in|is))\Z",
+    re.U,
+)
+
+
+def unparenthesized_left_section_message(original, endpoint):
+    """Get the message for parsing stopping at the '.' of an operator section with its '.' on the right and without its own
+    parentheses, as in 'f(1 + ., x)' or 'g = 1 + .', or at one used as part of a slice, as in 'xs[:.]', or None."""
+    before = original[:endpoint].rstrip(" \t\x0c")
+    if not before.endswith(".") or not after_left_section_re.match(original[endpoint:].lstrip(" \t")):
+        return None
+    dot_loc = len(before) - 1
+    open_loc = unclosed_bracket(original, dot_loc)
+    start = line_loc_of(original, endpoint) if open_loc is None else open_loc + 1
+    if start is None:
+        return None
+    contents = original[start:dot_loc]
+    top_contents = top_level_text(contents)
+    if (
+        open_loc is not None
+        and original[open_loc] == "["
+        and re.search(r"[\w)\]}$" + unwrapper + r"]\Z", original[:open_loc], re.U)
+        and re.search(r"(?:^|[^:]):[ \t\x0c]*\Z|^[ \t\x0c]*\Z", top_contents)
+    ):
+        if not top_contents.strip():
+            return ("an index can't be left out with a '.' (use 'xs[]', or a lambda, as in 'i => xs[i]')", dot_loc)
+        return ("part of a slice can't be left out with a '.' (use a lambda, as in 'i => xs[:i]')", dot_loc)
+    operand_start = [match.end() for match in left_section_start_re.finditer(top_contents)][-1]
+    operand = contents[operand_start:]
+    if not section_dot_operand_re.search(operand.rstrip(" \t\x0c")):
+        return None
+    # (it's fine as the only thing in its parentheses, as in '(1+.)' or 'map$(1+.)')
+    if open_loc is not None and original[open_loc] == "(" and not operand_start and original[endpoint:].lstrip(" \t\x0c").startswith(")"):
+        return None
+    return ("an operator implicit partial needs its own parentheses (" + quoted_section(operand + ".") + ")", dot_loc)
+
+
+# an operator (that has an operator function) that's all of an item in some brackets, up to where it ends
+lone_operator_re = lazy_regex(
+    r"[\[({,:][ \t\x0c]*(" + "|".join(re.escape(op) for op in section_ops if op != "?")
+    + r"|(?:not[ \t]+in|is[ \t]+not|and|or|in|is|not)(?!\w))[ \t\x0c]*(?=[,)\]}])",
+    re.U,
+)
+
+
+def lone_operator_message(original, endpoint):
+    """Get the message for parsing stopping at an operator that's one of several arguments or items all by itself, as in
+    'reduce(+, xs)', where an operator function needs its own parentheses, or None."""
+    line_start, line_end = line_bounds(original, endpoint)
+    open_index = unclosed_bracket(original, endpoint)
+    header_start = line_start if open_index is None else line_bounds(original, open_index)[0]
+    # (where a function's parameters or a pattern are, '*' and '/' mean something else)
+    if re.search(r"(?<![\w.])(?:def|lambda|data|case|match|matches)\b|=>", original[header_start:line_end]):
+        return None
+    for match in lone_operator_re.finditer(original, line_start, line_end):
+        if match.start(1) <= endpoint <= match.end():
+            # (an operator function doesn't make sense as an index, so there, as in 'xs[-]', it's more likely missing an operand)
+            item_open = unclosed_bracket(original, match.start(1))
+            if item_open is not None and original[item_open] == "[" and re.search(r"[\w)\]}$" + unwrapper + r"]\Z", original[:item_open], re.U):
+                return None
+            op = re.sub(r"[ \t]+", " ", match.group(1))
+            return ("an operator function needs its own parentheses ('(" + op + ")')", match.start(1))
+    return None
 
 
 # an operator section of an operator that only has one operand, as in '(. not ready)'
@@ -5479,11 +5562,14 @@ def foreign_block_message(original, endpoint):
         kwd, word = colon_match.group(1) or colon_match.group(3), colon_match.group(2) or colon_match.group(4)
         word_start = colon_match.start(2) if colon_match.group(2) else colon_match.start(4)
         top_level = top_level_text(code)
+        after_word = code[word_start + len(word):] if open_index is not None else top_level[word_start + len(word):]
         if (
             stopped_at >= word_start
             and top_level.startswith(word, word_start)
             and not re.search(r"(?<!:):(?!:)|(?<![\w.])(?:if|then|do)\b", top_level[len(kwd):word_start], re.U)
-            and not re.search(r"(?<![\w.])(?:if|then|else)\b", code[word_start + len(word):], re.U)
+            # (if it has its 'else', then it's a whole conditional expression)
+            and (open_index is None or not re.search(r"(?<![\w.])(?:if|then|else)\b", after_word, re.U))
+            and len(re.findall(r"(?<![\w.])else\b", after_word, re.U)) <= len(re.findall(r"(?<![\w.])if\b", after_word, re.U))
         ):
             message = "use ':' instead of '" + word + "' after " + (
                 "a case's pattern" if kwd == "case" else "the header of a '" + kwd + "' loop" if kwd in ("while", "for") else "the condition of an '" + kwd + "' statement"
@@ -6975,6 +7061,11 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
     if assign_def_message is not None:
         return assign_def_message
 
+    # an operator function without its own parentheses, as in 'reduce(+, xs)' or 'f(x, and)'
+    lone_op_message = lone_operator_message(original, endpoint)
+    if lone_op_message is not None:
+        return lone_op_message
+
     # binary operators with nothing before them, as in 'x = |> f' or 'f(and x)'
     #  (where the parser stops either before the operator or, if it starts an operator function like '(|>)', after it)
     #  (including at the start of something meant to be an operator section, as in '(|> f)' for '(. |> f)')
@@ -7020,6 +7111,7 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
     section_dot_message = (
         unary_op_section_message(original, endpoint)
         or misused_section_dot_message(original, endpoint)
+        or unparenthesized_left_section_message(original, endpoint)
         or unparenthesized_infix_in_section_message(original, endpoint)
     )
     if section_dot_message is not None:
@@ -7179,6 +7271,18 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
         or re.match(r"(?:(?:async|addpattern|copyclosure|recursive|match|yield)[ \t]+)*def[ \t]*[\[:]", stripped_line)
         or re.match(r"case[ \t]+def[ \t]*:", stripped_line)
     ):
+        # (type parameters on the left of an infix or operator function definition, as in 'def [T](x: T) <+> (y: T) = x')
+        infix_name_match = re.match(
+            r"[^\[]*def[ \t]*\[[^\]]*\][ \t]*\((?:[^()]|\([^()]*\))*\)[ \t]*(`[ \t]*[^\W\d]\w*[ \t]*`|[^\w\s()\[\]{},:;'\"`#\\=]+)[ \t]*(?:\(|[^\W\d])",
+            stripped_line,
+            re.U,
+        )
+        if infix_name_match and infix_name_match.group(1) != "->":
+            name = infix_name_match.group(1)
+            name = name.strip("` \t") if name.startswith("`") else name
+            if name.startswith(custom_op_var) or not re.match(r"\w", name, re.U):
+                name = "(" + name + ")"
+            return ("type parameters go after a function's name, so its parameters all have to as well (as in 'def " + name + "[T](x: T, y: T)')", False)
         return ("expected a function name after 'def'", False)
     if re.match(r"case[ \t]+data[ \t]*[:\[]", stripped_line):
         return ("expected a name after 'data'", False)
@@ -7339,7 +7443,11 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
 
     # an implicit partial without an attribute, as in 'x |> .(args)' or 'x |> . |> f'
     if re.search(r"(?:\|[*?]{0,3}>|<[*?]{0,3}\|)[ \t\x0c]*\.\Z", stripped_before) and re.match(r"[(|<)\],]|\Z", stripped_after):
-        return ("expected an attribute name after '.' (an implicit partial looks like '.attr' or '.method(args)')", len(stripped_before))
+        return (
+            implicit_partial_call_message if stripped_after.startswith("(")
+            else "expected an attribute name after '.' (an implicit partial looks like '.attr' or '.method(args)')",
+            len(stripped_before),
+        )
 
     # parentheses that aren't a call around '**' or a mix of named and unnamed items, as in '(*args, **kwargs)' or
     #  '(x=1, 2)' (where the parser stops after them)

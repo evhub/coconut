@@ -479,12 +479,13 @@ duplicate data field 'x' (line 1)
     assert_raises(=> parse_with_state("$"), CoconutParseError)
     assert_raises(=> parse_with_state("@"), CoconutParseError)
     assert_raises(=> parse_with_state("range(1,10) |> reduce$(*, initializer = 1000) |> print"), CoconutParseError, err_has=(
-        "\n                       \\~~^",
-        "\n  \\~~~~~~~~~~~~~~~~~~~~~~~^",
+        "an operator function needs its own parentheses ('(*)') (line 1)\n  range(1,10) |> reduce$(*, initializer = 1000) |> print\n                         ^",
     ) + (
         ("\n  \\~~~~~~~~~~~~^",)
         if PYPY else ()
     ))
+    #  (but not where a function's parameters are)
+    assert_raises(=> parse_with_state("def f(\n    a,\n    *,\n): return a"), CoconutSyntaxError, err_has="star separator must come before keyword-only arguments")
     assert_raises(=> parse_with_state("a := b"), CoconutParseError, err_has=(
         "\n    ^",
         "\n  \\~^",
@@ -661,6 +662,34 @@ duplicate data field 'x' (line 1)
         ("match def f(0) => 1", "use '=' instead of '=>' in an assignment function ('def f(...) = ...')"),
         ("f = .+1", "an operator implicit partial needs its own parentheses ('(.+1)')"),
         ("xs |> map$(.*2, ?)", "an operator implicit partial needs its own parentheses ('(.*2)')"),
+        # (including ones with the '.' on the right)
+        ("f((0,) :: ., x)", "an operator implicit partial needs its own parentheses ('((0,) :: .)')"),
+        ("f(1, x == .)", "an operator implicit partial needs its own parentheses ('(x == .)')"),
+        ("f(k=1 + ., j=3)", "an operator implicit partial needs its own parentheses ('(1 + .)')"),
+        ("xs |> map$(2 * ., ?)", "an operator implicit partial needs its own parentheses ('(2 * .)')"),
+        ("g = a if b else f(x) + .", "an operator implicit partial needs its own parentheses ('(f(x) + .)')"),
+        ("g = 1 + . |> f", "an operator implicit partial needs its own parentheses ('(1 + .)')"),
+        ("[x not in ., 2]", "an operator implicit partial needs its own parentheses ('(x not in .)')"),
+        ("f(\n    x `op` .,\n    2,\n)", "an operator implicit partial needs its own parentheses ('(x `op` .)') (line 2)"),
+        # (or a '.' for part of an index or slice, or for a function to call)
+        ("terms[:.]", "part of a slice can't be left out with a '.' (use a lambda, as in 'i => xs[:i]')"),
+        ("x$[1:.]", "part of a slice can't be left out with a '.' (use a lambda, as in 'i => xs[:i]')"),
+        ("f(xs[.], 1)", "an index can't be left out with a '.' (use 'xs[]', or a lambda, as in 'i => xs[i]')"),
+        ("g = .(3)", "to call what it's given, use a lambda, as in 'f => f(x)')"),
+        ("xs |> map$(.(3))", "to call what it's given, use a lambda, as in 'f => f(x)')"),
+        # (and operator functions without their own parentheses)
+        ("reduce$(+, xs)", "an operator function needs its own parentheses ('(+)')"),
+        ("f(x, or)", "an operator function needs its own parentheses ('(or)')"),
+        ("f(is  not, x)", "an operator function needs its own parentheses ('(is not)')"),
+        ("ops = {\"+\": +, \"-\": -}", "an operator function needs its own parentheses ('(+)')"),
+        ("x = xs[-]", "expected an expression after '-'"),
+        ("x = [<, 1]", "an operator function needs its own parentheses ('(<)')"),
+        ("def [T](a: T) `f` (b: T) = a", "type parameters go after a function's name, so its parameters all have to as well (as in 'def f[T](x: T, y: T)')"),
+        ("def [T](a: T) + (b: T) = a", "type parameters go after a function's name, so its parameters all have to as well (as in 'def (+)[T](x: T, y: T)')"),
+        ("operator <%+>\ndef [T](a: T) <%+> (b: T) = a", "type parameters go after a function's name, so its parameters all have to as well (as in 'def (<%+>)[T](x: T, y: T)')"),
+        ("def [T](a) = a", "expected a function name after 'def'"),
+        ("def f(x) =\n    if x then g(1 if y else 2)\n    else 3", "use ':' instead of 'then' after the condition of an 'if' statement (or, for a conditional expression, put parentheses around all of it, since it continues on the next line)"),
+        ("def f(x) =\n    if x then 1 if y else 2\n    else 3", "use ':' instead of 'then' after the condition of an 'if' statement (or, for a conditional expression, put parentheses around all of it, since it continues on the next line)"),
         ("f(a, .+g(x))", "an operator implicit partial needs its own parentheses ('(.+g(x))')"),
         ("f = (.+.)", "an operator function with both operands left out is written '(+)', not '(.+.)'"),
         ("x = reduce((. * .), xs)", "an operator function with both operands left out is written '(*)', not '(. * .)'"),
@@ -1529,7 +1558,7 @@ duplicate data field 'x' (line 1)
         "ys = xs |> .(x) |> g",
         "x = {\n    1: .(2),\n}",
     ):
-        assert_raises(=> parse_with_state(bad_code), CoconutParseError, err_has="expected an attribute name after '.' (an implicit partial looks like '.attr' or '.method(args)')")
+        assert_raises(=> parse_with_state(bad_code), CoconutParseError, err_has="expected an attribute name after '.' (an implicit partial looks like '.attr' or '.method(args)'; to call what it's given, use a lambda, as in 'f => f(x)')")
     # (other errors in and around implicit partials and method chains keep their own explanations)
     for bad_code in (
         "f = .a[0 1].b",
@@ -13506,6 +13535,7 @@ def test_typecheck_messages() -> bool:
         ('Type "(_coconut_obj: Unknown) -> Unknown"', 'Type "(obj: Unknown) -> Unknown"'),
         ('"_coconut_itemgetter_0" and "_coconut_itemgetter_neg_1" and "_coconut_itemgetter[str]"', '"(.[0])" and "(.[-1])" and "itemgetter[str]"'),
         ('Type "_coconut_mul_func" and "_coconut.operator._coconut_minus_func"', 'Type "(*)" and "(-)"'),
+        ('"lift[_coconut_bool_and_func]" and "_coconut_bool_or_func"', '"lift[(and)]" and "(or)"'),
         ('Type "_coconut_is_not_none" and "_coconut.operator._coconut_is_not_func"', 'Type "(. is not None)" and "(is not)"'),
         ('"Overload[(_x: _T@_coconut_comma_op) -> Tuple[_T@_coconut_comma_op]]"', '"Overload[(_x: _T) -> Tuple[_T]]"'),
         ('"_coconut_anon_namedtuple_1a_4b_c2[int, list[str]]" and "_coconut_anon_namedtuple_1x"', '"(a: int, b_c2: list[str])" and "(x)"'),
