@@ -13151,6 +13151,12 @@ z = f(x) + (
             (4, "class A:\n    match def (*)(\n        self,\n        int(y),\n    ) = y\nA() * '2'"),
             (3, "match data A(\n    int(x),\n    int(y),\n)\nA(1, '2')"),
             (4, "match data A(\n    int(x),\n    int(y)\n    if x < y\n) from object: pass\nA(2, 1)"),
+            # (patterns in expressions, each of which is matched in a function of its own)
+            (3, "x = [\n    y\n    for (y, 1)\n    in [(1, 2)]\n]"),
+            (5, "x = [\n    y\n    for z in [1]\n    for y in [1]\n    if y matches ==z.w\n]"),
+            (5, "x = [\n    y\n    for z in [1]\n    for y in [1]\n    for (_, y,\n         ==z) in [(1, 2, 3)]\n]"),
+            (4, "x = (\n    [1]\n    |> map$(str)\n    |> filter$(. matches ==x.y)\n    |> list\n)"),
+            (4, "class A:\n    x = [\n        1,\n        2 matches ==z.w,\n    ]"),
         ) + (
             # (below 3.10, attributes are on the line that what they're of starts on)
             (3, "(\n    '1'\n    |> .a\n    |> print\n)"),

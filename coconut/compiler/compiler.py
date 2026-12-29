@@ -17701,6 +17701,8 @@ if TYPE_CHECKING:
             bound_tuple = "None"
             unpack = self.get_temp_var("match_comp_dummy", loc_in_context)
 
+        ln_marker = self.get_pattern_ln_marker(original, loc, loc, comp_target_end(original, loc))
+
         def get_func_code(returned):
             """Get the definition of the match function, which returns the given code."""
             funcdef = handle_indentation(
@@ -17730,11 +17732,11 @@ def {func_name}({params}):
                 returned=returned,
             )
 
-            return self.decoratable_funcdef_stmt_handle(original, loc, [funcdef], is_stmt_lambda=True)
+            return self.decoratable_funcdef_stmt_handle(original, loc, [self.mark_lines(funcdef, ln_marker) if ln_marker else funcdef], is_stmt_lambda=True)
 
         # the match function only needs to evaluate the pattern (the result expression and any other clauses stay in the
         #  comprehension), and what it has to close over is only known once those are parsed (see close_over_comp_names)
-        define_func = self.match_func_definer("match_comp", func_name, loc)
+        define_func = self.match_func_definer("match_comp", func_name, loc, ln_marker)
         define_func(get_func_code(bound_tuple))
         unsure_names = [name for name in bound_names if name not in matcher.definite_names()]
         item_clause = for_kwd + item_var + " in "
@@ -17750,9 +17752,17 @@ def {func_name}({params}):
         """Whether what's being parsed is directly in a class body, or in a lambda or comprehension there."""
         return self.current_parsing_context("class") is not None and not self.in_method
 
-    def match_func_definer(self, kind, func_name, loc):
+    def get_pattern_ln_marker(self, original, loc, pattern_loc, endpoint):
+        """Get the line number marker that says which of the lines of the statement that the expression at loc is in the pattern
+        between pattern_loc and endpoint in it is on, or an empty string if everything up to it is on one line."""
+        # (what's in an f-string has locs in just that)
+        if outer_text(original, loc)[0] is not original:
+            return ""
+        return self.get_with_item_ln_marker(original, loc, pattern_loc, endpoint)
+
+    def match_func_definer(self, kind, func_name, loc, ln_marker):
         """Get a function that has the definition of the function with the given name, which matches a pattern in an expression at
-        loc, go before the statement that the expression is in.
+        loc, go before the statement that the expression is in, with the given line number marker (see get_pattern_ln_marker).
 
         If it's also given parameters, and the arguments for them, the function is instead built by a function with those
         parameters, which is called with those arguments wherever func_name is used. That's how the function can use the
@@ -17785,6 +17795,9 @@ def {builder_name}({params}):
                 # (type checkers would see the function as one of the class's methods, and so as a member of a Protocol, which
                 #  everything checked against the Protocol would then need)
                 code = "if not TYPE_CHECKING:\n" + openindent + code + closeindent
+            if ln_marker:
+                # (the function itself is already marked)
+                code = self.mark_lines(code, ln_marker)
             self.match_func_names.update((func_name, ref))
             if params:
                 ref += "(" + ", ".join(args) + ")"
@@ -17863,6 +17876,8 @@ def {builder_name}({params}):
         # (names that the pattern both uses for what they were before the match and binds)
         early_names = matcher.names_used_before_bound()
 
+        ln_marker = self.get_pattern_ln_marker(original, loc, int(pattern_start), int(pattern_end))
+
         def get_func_code(name, params, body, returned):
             """Get the code of a function that takes the value to match and the given other parameters."""
             funcdef = handle_indentation(
@@ -17878,7 +17893,7 @@ def {name}({params}):{type_comment}
                 body=body,
                 returned=returned,
             )
-            return self.decoratable_funcdef_stmt_handle(original, loc, [funcdef], is_stmt_lambda=True)
+            return self.decoratable_funcdef_stmt_handle(original, loc, [self.mark_lines(funcdef, ln_marker) if ln_marker else funcdef], is_stmt_lambda=True)
 
         returned = ("not " if is_section and negate else "") + check_var
         if is_section and early_names:
@@ -17891,7 +17906,7 @@ def {name}({params}):{type_comment}
         else:
             func_code = get_func_code(func_name, early_names, match_code + "\n", returned)
 
-        define_func = self.match_func_definer("matches", func_name, loc)
+        define_func = self.match_func_definer("matches", func_name, loc, ln_marker)
         define_func(func_code)
 
         # if the pattern uses names bound by any enclosing lambdas or comprehensions, the match function
