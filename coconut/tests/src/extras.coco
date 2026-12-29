@@ -14760,7 +14760,7 @@ def test_lambda_arrows() -> bool:
     with collect_warnings() as collected:
         tuple_return = parse("f = def (x: int) -> list[(int; ...)] => [(x,)]", "sys")
     assert not collected, collected
-    tuple_return_vars = {}
+    tuple_return_vars: dict = {}
     exec(tuple_return, tuple_return_vars)
     assert tuple_return_vars["f"](1) == [(1,)]
     # what isn't a lambda keeps its ->, including where it's first parsed as one
