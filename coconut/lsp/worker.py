@@ -32,6 +32,7 @@ import re
 import subprocess
 import sys
 import threading
+import time
 import traceback
 
 from coconut.util import python_module_argv
@@ -45,7 +46,18 @@ def release_memory():
     clear_caches = getattr(sys, "_clear_internal_caches", None) or getattr(sys, "_clear_type_cache", None)  # (which it replaced in Python 3.13)
     if clear_caches is not None:
         clear_caches()
+    collect_garbage()
+
+
+def collect_garbage(freeze=False):
+    """Look for garbage in everything there is, and then, if freeze, have what's left (which takes up to a second to go through, while nothing
+    else can happen) left out of the collections that Python does by itself, until the next time that this is called."""
+    can_freeze = hasattr(gc, "freeze")  # (which PyPy doesn't have)
+    if can_freeze:
+        gc.unfreeze()
     gc.collect()
+    if can_freeze and freeze:
+        gc.freeze()
 
 
 def prepare_to_exit():
@@ -133,6 +145,10 @@ class CompileTimeout(Exception):
     pass
 
 
+class CompileCancelled(Exception):
+    """Raised when what was being compiled isn't needed anymore."""
+
+
 class WorkerClient(object):
     """Runs compile requests in a worker process, restarting it if it hangs or dies."""
 
@@ -142,6 +158,9 @@ class WorkerClient(object):
         self.proc = None
         self.lock = threading.Lock()
         self.next_id = 0
+        self.job_lock = threading.Lock()
+        self.job = None  # what the worker's current request is for, if anything (see call)
+        self.job_started = 0.0
 
     def _start(self):
         self.proc = subprocess.Popen(
@@ -165,8 +184,23 @@ class WorkerClient(object):
                 pass
             self.proc = None
 
-    def call(self, method, params=None, timeout=None):
-        """Synchronously run a request in the worker. Raises CompileTimeout or RuntimeError."""
+    def time_spent(self, job):
+        """How long the worker has been working on what was given to call as job (in seconds), or None if it isn't."""
+        with self.job_lock:
+            return time.time() - self.job_started if job is not None and self.job is job else None
+
+    def cancel(self, job):
+        """Stop the worker if it's working on what was given to call as job."""
+        # (which only takes about as long to start again as compiling a few hundred lines of code, and there's no other way of
+        #  stopping a compile that couldn't change what later ones do)
+        with self.job_lock:
+            if job is not None and self.job is job:
+                self.job = None
+                self.proc.kill()
+
+    def call(self, method, params=None, timeout=None, job=None):
+        """Synchronously run a request in the worker. Raises CompileTimeout or RuntimeError, or CompileCancelled if cancel is called
+        with job (which can be any object) before it's done."""
         timeout = self.timeout if timeout is None else timeout
         with self.lock:
             if self.proc is None or self.proc.poll() is not None:
@@ -180,6 +214,9 @@ class WorkerClient(object):
             except (OSError, ValueError):
                 self._kill()
                 raise RuntimeError("compile worker died")
+            with self.job_lock:
+                self.job = job
+                self.job_started = time.time()
             result = {}
 
             def read():
@@ -199,6 +236,12 @@ class WorkerClient(object):
             reader.daemon = True
             reader.start()
             reader.join(timeout)
+            with self.job_lock:
+                is_cancelled = self.job is not job
+                self.job = None
+            if is_cancelled:
+                self._kill()
+                raise CompileCancelled("not needed anymore")
             if reader.is_alive():
                 self._kill()
                 raise CompileTimeout("compilation took longer than {t:g} seconds".format(t=timeout))
@@ -228,7 +271,7 @@ class WorkerClient(object):
 class InProcessCompiler(object):
     """Same interface as WorkerClient, but compiles in the current process (used by the CLI)."""
 
-    def call(self, method, params=None, timeout=None):
+    def call(self, method, params=None, timeout=None, job=None):
         from coconut.lsp.compiler import compile_coconut, coconut_info, format_document
         params = params or {}
         if method == "compile":
@@ -240,6 +283,12 @@ class InProcessCompiler(object):
         if method in ("release_memory", "warm_up"):
             return True
         raise RuntimeError("unknown method " + repr(method))
+
+    def time_spent(self, job):
+        return None
+
+    def cancel(self, job):
+        pass
 
     def close(self):
         pass

@@ -99,6 +99,8 @@ _name_rest_regex = re.compile(r"\w*", re.U)
 # declarations of custom operators
 _custom_op_line_regex = re.compile(r":?operator[ \t]|from[ \t]+[.\w]+[ \t]+import[ \t]+(?:\([^)]*)?[^)\n]*\boperator[ \t]", re.U)
 _custom_op_regex = re.compile(r"(?:^|\bimport\s*\(?\s*|,\s*):?operator[ \t]+([^\s,;:#()\[\]{}'\"`]+)", re.U)
+# (what there has to be somewhere if there are any)
+_maybe_custom_op_regex = re.compile(r"operator[ \t]")
 
 _not_custom_ops = frozenset(("as", "import", "=", "==", "!=", "<=", ">=", "+=", "-=", "in", "is", "and", "or", "not", "if", "else", "for"))
 
@@ -166,9 +168,10 @@ class Statement(object):
 
 
 class Reader(object):
-    """Splits source code into Statements made of Tokens, without ever failing."""
+    """Splits source code into Statements made of Tokens, without ever failing. If last is the Reader of an earlier version of the code,
+    the statements before and after what's changed since aren't read again."""
 
-    def __init__(self, text):
+    def __init__(self, text, last=None):
         self.text = text
         self.pos = 0
         self.line = 0
@@ -180,6 +183,10 @@ class Reader(object):
         self.custom_regex = None
         self.top = None  # the Statement with everything that's been read in it
         self.comments = []  # the (line, column, text) of each comment
+        self.last = last
+        # the (position, line, number of comments before it, index) of each top-level Statement without indentation that would still start
+        #  there whatever came after what's before it
+        self.starts = []
 
     def newlines(self, start, end):
         """Keep track of the line number when moving from start to end."""
@@ -195,17 +202,71 @@ class Reader(object):
         self.top = top = Statement(-1, [])
         stack = [top]
         size = len(self.text)
+        same = self.reuse_start()
         while self.pos < size:
+            if size - self.pos in same and self.reuse_end(same[size - self.pos]):
+                break
+            start = (self.pos, self.line, len(self.comments), len(top.children)) if not self.unclosed else None
             self.unclosed = False
             items = self.read_line()
             if not items:
                 continue
+            if start is not None and not self.indent:
+                self.starts.append(start)
             statement = Statement(self.indent, items)
             while len(stack) > 1 and stack[-1].indent >= self.indent:
                 stack.pop()
             stack[-1].children.append(statement)
             stack.append(statement)
         return top.children
+
+    def reuse_start(self):
+        """Take the statements before what's changed from the last Reader, and get the starts that everything is the same after, as
+        how much there is after each -> (the last Reader, its index)."""
+        last, self.last = self.last, None
+        # (custom operators change how everything after the line that declares them is read)
+        if last is None or not last.starts or _maybe_custom_op_regex.search(last.text) or _maybe_custom_op_regex.search(self.text):
+            return {}
+        count = len(last.starts)
+        # (binary searches, for the last start that everything is the same before, and the first that everything is the same after)
+        low, high = 0, count
+        while low < high:
+            middle = (low + high) // 2
+            if self.text.startswith(last.text[:last.starts[middle][0]]):
+                low = middle + 1
+            else:
+                high = middle
+        # (the statement before what's changed can have something else under it now)
+        if low > 1:
+            self.starts = last.starts[:low - 2]
+            self.pos, self.line, comments, index = last.starts[low - 2]
+            self.line_start = self.pos
+            self.comments = last.comments[:comments]
+            self.top.children = last.top.children[:index]
+        low, high = max(low - 2, 0), count
+        while low < high:
+            middle = (low + high) // 2
+            if self.text.endswith(last.text[last.starts[middle][0]:]):
+                high = middle
+            else:
+                low = middle + 1
+        size = len(last.text)
+        return dict((size - last.starts[i][0], (last, i)) for i in range(low, count))
+
+    def reuse_end(self, start):
+        """Take the rest of the statements from the given start of the last Reader, if they're still on the same lines."""
+        last, i = start
+        _, line, comments, index = last.starts[i]
+        if line != self.line:
+            return False
+        moved_comments, moved = len(self.comments) - comments, len(self.top.children) - index
+        self.starts += [
+            (len(self.text) - len(last.text) + start_pos, start_line, start_comments + moved_comments, start_index + moved)
+            for start_pos, start_line, start_comments, start_index in last.starts[i + 1 if self.unclosed else i:]
+        ]
+        self.comments += last.comments[comments:]
+        self.top.children += last.top.children[index:]
+        return True
 
     def read_line(self):
         """Read a logical line."""

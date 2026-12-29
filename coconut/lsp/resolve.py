@@ -367,7 +367,7 @@ class Files(object):
         """A Reader of the text of an open document."""
         with self.lock:
             if self.last_read is None or self.last_read.text != text:
-                self.last_read = Reader(text)
+                self.last_read = Reader(text, self.last_read)
             return self.last_read
 
     def statements(self, path):
