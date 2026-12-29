@@ -3541,6 +3541,110 @@ def test_data_pattern_fields() -> bool:
     return True
 
 
+def test_same_named_data_types() -> bool:
+    """Test that patterns go by the data type that its name means in their scope when others have the same name."""
+    setup(line_numbers=False, strict=True, target="sys")
+    leaves_out = "never matches, since it leaves out the required field"
+    for good_code in (
+        "data Atom(value)\nclass Foo:\n    data Atom(x, y)\n    def f(self, a) = a matches Atom(1)\nmatch Atom(_) in input(): pass",
+        "data Atom(value)\ndef f(a):\n    data Atom(x, y, z)\n    return a\nmatch Atom(_) in input(): pass",
+        "data Atom(x, y)\ndef f(a):\n    data Atom(value)\n    return a matches Atom(1)\nmatch Atom(_, _) in input(): pass",
+        "class Foo:\n    data Atom(x, y)\n    def f(self, a) = a matches Atom(1)\ndata Atom(value)",
+        "data State(a=1)\ndef f(a):\n    data State()\n    return a matches State()",
+        "data State()\ndef f(a):\n    data State(a, b=1)\n    return a matches State(1)\nmatch State() in input(): pass",
+        "union Shape:\n    data Atom(value)\n    data Pair(a, b)\ndef f(a):\n    data Pair(value)\n    return a matches Pair(1)",
+        # (what isn't certain)
+        "if input():\n    data Atom(value)\nelse:\n    data Atom(a, b)\nmatch Atom(1) in input(): pass",
+        "data Atom(a, b)\ndef f(x, Atom) = x matches Atom(1)",
+        "data Atom(a, b)\nf = Atom => (x => x matches Atom())",
+        "data Atom(a, b)\nxs = [1 for Atom in (int, str) if input() matches Atom()]",
+        "data Atom(a, b)\ndef f(x):\n    def g() = x matches Atom(1)\n    data Atom(value)\n    return g()",
+        "data Atom(a, b)\ndef f(x):\n    from q import Atom\n    return x matches Atom(1)",
+    ):
+        assert parse(good_code), good_code
+    for bad_code, expected in (
+        ("data Atom(x, y)\nmatch Atom(1) in input(): pass", leaves_out),
+        ("data Atom(x, y)\nmatch data Atom(1) in input(): pass", leaves_out),
+        ("data Atom(x, y)\ndef is_atom(x: Atom) = isinstance(x, Atom)\ndef f(x) = x matches Atom(1)\ng = def (x: Atom) => x", leaves_out),
+        ("data Atom(x, y)\nmatch Atom() in input(): pass", "always have fields"),
+        ("data State(a=1)\nmatch State() in input(): pass", "only matches if all of the fields"),
+        ("def f(a):\n    data Atom(x, y)\n    def g() = a matches Atom(1)\n    return g", leaves_out),
+        ("class Foo:\n    data Atom(x, y)\n    is_atom = input() matches Atom(1)", leaves_out),
+        ("union Shape:\n    data Atom(value)\n    data Pair(a, b)\nmatch Pair(1) in input(): pass", leaves_out),
+        ("class Foo:\n    data Atom(value)\ndata Pair(a, b)\nmatch Pair(1) in input(): pass", leaves_out),
+        # (where the pattern makes the name something else)
+        ("data Atom(value)\ndef f(x):\n    match x:\n        case Atom: return 1", "to match an instance of 'Atom', use 'Atom(value)'"),
+    ):
+        assert_raises(=> parse(bad_code), CoconutStyleError, err_has=expected)
+
+    # what type checkers see is the same as if all of the names were different
+    code_template = """
+data Atom(value: int)
+union Shape:
+    data Circle(r: int)
+    data Square(s: int, name: str)
+def in_func(shape: Shape) -> None:
+    data {Pair}(x: int, y: str, *rest: int)
+    def f(v: {Pair} | Atom):
+        match v:
+            case {Pair}(x, y, *_): print(x, y)
+            case Atom(value): print(value)
+class InClass:
+    data {Atom}(x: int, y: str)
+    data {Circle}(d: float, *rest: int)
+    data {Pair}(a: str)
+    def f(self, v: Atom):
+        match Atom(value) in v:
+            print(value)
+    case def g:
+        type(self, shape: Shape) -> object
+        case(self, Circle(r)) = r
+        case(self, Square(s=side, name=_)) = side
+def after(v: Atom | Shape):
+    match v:
+        case Atom(value): print(value)
+        case Circle(r): print(r)
+        case Square(s, name): print(s, name)
+    if v matches Atom(_) or v matches (Square(_, name=_)): print(v)
+    data {Atom}()
+    print({Atom}())
+"""
+    names = ["Atom", "Pair", "Circle"]
+    same_code = code_template.format(**{name: name for name in names})
+    # (which are the same length, for the same line breaks)
+    other_code = code_template.format(**{name: "Q" + name[1:] for name in names})
+    for use_mypy_types, target in ((False, "sys"), (True, "sys"), (True, "3")):
+        setup(line_numbers=False, target=target, use_mypy_types=use_mypy_types)
+        other_out = parse(other_code, "block")
+        for name in names:
+            other_out = other_out.replace("Q" + name[1:], name)
+        def without_direct_reads(code):
+            """Leave out the code that's only for names that nothing else has, which doesn't change what the code does."""
+            return re.sub(r"\w+ if _coconut_type\(\w+\) is \w+ and _coconut\.len\(\w+\) == \d+ else ", "", code)
+        assert without_direct_reads(parse(same_code, "block")) == without_direct_reads(other_out), (use_mypy_types, target)
+
+    # redefining a union
+    setup(line_numbers=False, target="sys")
+    out: dict = {}
+    exec(parse("""
+def f():
+    union Shape:
+        data Dot(x)
+    return Dot
+union Shape:
+    data Pair(a, b)
+    with:
+        def __getitem__(self, i) = "item"  # NOQA
+def fields(x):
+    match Pair(a, b) in x:
+        return a, b
+result = fields(Pair(1, 2))
+"""), out)
+    assert out["result"] == (1, 2)
+    setup(line_numbers=False)
+    return True
+
+
 def test_api() -> bool:
     import threading
     assert not logger.enable_colors(sys.stdout)
@@ -12164,6 +12268,7 @@ def test_interpreter_warnings() -> bool:
         (["def fact(0) = 1", "def f():\n    fact(n) = 1"], "'fact' is a function (to add a pattern to it, use 'addpattern def fact(...) = ...'"),
         (["data Pair(a, b)", "f = x => x matches Pair(1)"], "leaves out the required field 'b' of 'Pair'"),
         (["data Pair(a, b)", "f = x => x matches Pair()"], "'Pair' data types always have fields"),
+        (["data Pair(a)", "data Pair(a, b)", "f = x => x matches Pair(1)"], "leaves out the required field 'b' of 'Pair'"),
         (["data Item(x)", "Items = Item[]"], "use a type expression, 'type Item[]'"),
         (["f = => list[]"], "use a type expression, 'type list[]'"),
         (["[1] matches [_x]", "f = => _x"], "a 'matches' pattern only tests a value"),
@@ -12196,6 +12301,8 @@ def test_interpreter_warnings() -> bool:
         ["def fact(0) = 1", "fact(0)", "def fact(n) = n * fact(n - 1)"],
         ["def same(f) = f", "@same\ndef f(0) = 1", "def f(1) = 1"],
         ["data Pair(a, b=2, *c)", "Pair(1) matches Pair(1)", "data Pair(a)", "Pair(1) matches Pair(1)", "Pair = [1]", "Pair[]"],
+        ["data Pair(a)", "class Pairs:\n    data Pair(a, b)", "Pair(1) matches Pair(1)"],
+        ["data Pair(a, b)", "def f(x):\n    data Pair(a)\n    return x matches Pair(1)", "f(1)"],
         ["import collections", "Counter = collections.Counter", "Counter(a=1) matches Counter()"],
         ["data Item(x)", "Item = [1]", "item = Item[]"],
         ["def IO(f) = f()", "[IO(=> x) for x in range(3)]"],
@@ -15960,6 +16067,7 @@ def test_extras() -> bool:
         assert test_mistake_errors() is True
         assert test_deferred_mistake_errors() is True
         assert test_data_pattern_fields() is True
+        assert test_same_named_data_types() is True
         assert test_newer_syntax_targets() is True
         assert test_same_on_every_target() is True
         assert test_except_star() is True

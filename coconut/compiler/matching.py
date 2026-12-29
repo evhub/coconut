@@ -2087,6 +2087,8 @@ if not TYPE_CHECKING and {assign_to} is _coconut_sentinel:
         """Matches a pattern-matching function. If its parameters are on several lines, ln_markers says which of them each is on."""
         self.names_are_new = self.is_def = True
         self.set_whole_pattern(list(pos_only_match_args) + list(match_args) + [star_arg] + list(kwd_only_match_args) + [dubstar_arg])
+        # (the data types in the pattern are what their names mean outside of the function; see get_code_to_run)
+        self.comp.current_parsing_context("scope")["param_names"] = self.get_whole_pattern_names()
 
         num_pos = len(pos_only_match_args) + len(match_args)
         num_star = int(star_arg is not None)
@@ -3480,7 +3482,11 @@ if not TYPE_CHECKING and {assign_to} is _coconut_sentinel:
                 self.warn_only_matches_defaults(cls_name, required_fields, pos_matches, name_matches)
             self.comp.data_patterns.append(data_pattern)
             return
-        if not pos_matches and not name_matches:
+        missing_fields = [field for field in required_fields[len(pos_matches):] if field not in name_matches]
+        # (it's fine not to warn if we can't be sure which data type this is)
+        if not missing_fields or self.comp.might_redefine_type(self.original, self.loc, cls_name):
+            self.comp.data_patterns.append(data_pattern)
+        elif not pos_matches and not name_matches:
             loc, endpoint = find_data_pattern(self.original, self.loc, cls_name, name_matches)
             self.comp.strict_err_or_warn(
                 "data pattern " + repr(cls_name + "()") + " never matches, since " + repr(cls_name) + " data types always have fields"
@@ -3490,9 +3496,7 @@ if not TYPE_CHECKING and {assign_to} is _coconut_sentinel:
                 noqa_able=True,
                 endpoint=endpoint,
             )
-            return
-        missing_fields = [field for field in required_fields[len(pos_matches):] if field not in name_matches]
-        if missing_fields:
+        else:
             loc, endpoint = find_data_pattern(self.original, self.loc, cls_name, name_matches)
             self.comp.strict_err_or_warn(
                 "data pattern " + repr(cls_name + "(...)") + " never matches, since it leaves out the required field"
@@ -3508,8 +3512,6 @@ if not TYPE_CHECKING and {assign_to} is _coconut_sentinel:
                 noqa_able=True,
                 endpoint=endpoint,
             )
-        else:
-            self.comp.data_patterns.append(data_pattern)
 
     def warn_only_matches_defaults(self, cls_name, required_fields, pos_matches, name_matches):
         """Warn about a data pattern that looks like it only checks the type, or that an Expected has a result, but only matches
@@ -3519,7 +3521,10 @@ if not TYPE_CHECKING and {assign_to} is _coconut_sentinel:
         if required_fields is not None:
             fields = self.comp.get_data_type_fields(cls_name)
             # (an empty pattern is the clearest one for a data type that can be empty)
-            if name_matches or not fields or any(field.startswith("*") for field in fields):
+            if (
+                name_matches or not fields or any(field.startswith("*") for field in fields)
+                or self.comp.might_redefine_type(self.original, self.loc, cls_name)
+            ):
                 return
             message = (
                 "data pattern " + repr(cls_name + "()") + " only matches if all of the fields of " + repr(cls_name) + " have their defaults"

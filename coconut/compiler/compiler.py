@@ -1059,6 +1059,47 @@ class CompilerMethodCaller(object):
 
 
 # end: UTILITIES
+class TypeTable(object):
+    """What the compiler knows about something for each of the data types, unions, and type aliases defined so far, by name, where
+    the names mean what they do in the scope that's being compiled (see Compiler.find_type_info), since different scopes can
+    define different ones by the same name. It's used as a dictionary, or as a set of names."""
+
+    def __init__(self, comp, key, types_only=False):
+        self.comp = comp
+        # what this is in the {key: value} that each name has
+        self.key = key
+        # whether to ignore anything else that a name is bound to, rather than it then not meaning a type
+        self.types_only = types_only
+
+    def get_info(self, name):
+        """Get everything that's known about what the given name means here."""
+        info, _ = self.comp.find_type_info(name, self.types_only)
+        return info
+
+    def __contains__(self, name):
+        return self.key in self.get_info(name)
+
+    def __getitem__(self, name):
+        return self.get_info(name)[self.key]
+
+    def get(self, name, default=None):
+        """Get what's known about what the given name means here."""
+        return self.get_info(name).get(self.key, default)
+
+    def __setitem__(self, name, value):
+        for info in self.comp.get_own_type_infos(name):
+            info[self.key] = value
+
+    def add(self, name):
+        """Add the name of what's being defined to the set."""
+        self[name] = True
+
+    def discard(self, name):
+        """Remove the name of what's being defined from the set."""
+        for info in self.comp.get_own_type_infos(name):
+            info.pop(self.key, None)
+
+
 # -----------------------------------------------------------------------------------------------------------------------
 # COMPILER:
 # -----------------------------------------------------------------------------------------------------------------------
@@ -1163,6 +1204,10 @@ class Compiler(Grammar, CompilerSettings):
             "matches_vars": set(),
             # ({each name bound in this scope: {where it's bound: the outermost loop there that's in this scope}}; see record_binding)
             "bindings": {},
+            # ({the name of each data type, union, and type alias defined in this scope: what each TypeTable has for it})
+            "type_infos": {},
+            # (the names that the parameters bind, once the ones of the pattern-matching function that this is for are being matched)
+            "param_names": (),
             # (what the type aliases defined in this scope are aliases for; see note_protocol_alias)
             "protocol_aliases": {},
             "parent": parent,
@@ -1296,28 +1341,32 @@ class Compiler(Grammar, CompilerSettings):
         #  'Optional[int]', to check for the forms of typing that Coconut has its own type syntax for (with --strict)
         self.import_targets = defaultdict(set)
         self.annotation_subscript_locs = set()
+        # what each TypeTable below has for what's defined at module level (what's defined in other scopes is in those; see find_type_info)
+        self.module_type_infos = {}
         # names of all the fields of the data types defined so far, by data type name, with a * before a starred one (or None if
         #  we don't know them), which pattern-matching uses to tell type checkers how the data types will be matched
-        self.data_type_fields = {}
+        self.data_type_fields = TypeTable(self, "fields")
+        # (the same, but for a name that's being bound, going by what it was before)
+        self.outer_data_type_fields = TypeTable(self, "fields", types_only=True)
         # the same, but with their types (in the form that get_type_text gives), and the names of the variants of the unions (and
         #  of only those that have type parameters), and the types that the type aliases are for, defined so far, which say what
         #  the cases of a typed case def handle
-        self.data_type_field_types = {}
-        self.union_variant_names = {}
-        self.generic_unions = {}
-        self.type_alias_types = {}
+        self.data_type_field_types = TypeTable(self, "field_types")
+        self.union_variant_names = TypeTable(self, "variants")
+        self.generic_unions = TypeTable(self, "generic_variants")
+        self.type_alias_types = TypeTable(self, "alias_type")
         # (and what the type parameters of any of those that have them are called in their types)
-        self.generic_type_params = {}
+        self.generic_type_params = TypeTable(self, "type_params")
         # what the return types of functions compile to, as in " -> int:", and those types, for method_return_types
         self.return_typedefs = {}
         # names of the data types defined so far with a starred field, whose data patterns type checkers can't follow
-        self.starred_data_type_names = set()
+        self.starred_data_type_names = TypeTable(self, "is_starred")
         # names of the data types defined so far that MyPy sees patterns match as their data_pattern (see make_mypy_pattern_data), and of
         #  those that it might turn out to see that way
-        self.mypy_pattern_data_types = set()
-        self.maybe_mypy_pattern_data_types = set()
+        self.mypy_pattern_data_types = TypeTable(self, "has_mypy_pattern")
+        self.maybe_mypy_pattern_data_types = TypeTable(self, "might_have_mypy_pattern")
         # whether type checkers see each of the data types defined so far as the tuple of its fields (see data_item_type)
-        self.is_field_tuple = {}
+        self.is_field_tuple = TypeTable(self, "is_field_tuple")
         # names of the classes defined so far (including data types and the base classes of unions) whose instances are known
         #  not to have a __dict__, to warn about data types that use functools.cached_property, which needs one
         self.no_dict_class_names = {"object", "_coconut.union_base", "_coconut.union_variant", "_coconut.typing.Generic"}
@@ -1333,7 +1382,7 @@ class Compiler(Grammar, CompilerSettings):
         self.data_patterns = []
         # names of the required fields of the data types defined so far, which pattern-matching uses
         #  to warn about data patterns that can never match
-        self.data_type_required_fields = {}
+        self.data_type_required_fields = TypeTable(self, "required_fields")
         # locations of addpattern defs by function name, so that the functions they redefine can be marked as such
         self.addpattern_def_locs = defaultdict(set)
         # locations of the names of definitions reported for redefining a name that --pure mode or 'final' keeps from
@@ -10208,6 +10257,77 @@ if TYPE_CHECKING:
             scope = scope["parent"]
         return isinstance(self.get_interpreter_value(expr), ModuleType)
 
+    def find_type_info(self, name, types_only=False):
+        """Find what the given name means in the scope that's being compiled, going by what's been compiled so far.
+
+        Returns ({the key of each TypeTable: what it has for it} if that's a data type, union, or type alias, else {}, where the name
+        is bound in the scope that it's from). If types_only, any scope where it's something else is ignored."""
+        # (names are also recorded as bound where the parser tried them as, e.g., that of the data type that a 'match data Atom(x)'
+        #  that turns out to be 'match data Atom(x) in y:' would define)
+        referenced = self.name_info[name]["referenced"] if name in self.name_info else ()
+        scope = self.current_parsing_context("scope")
+        in_scope = True
+        while scope is not None:
+            outer_scope = scope["parent"]
+            if outer_scope is None:
+                outer_scope = scope.get("assigns_to")
+            if outer_scope is None:
+                break
+            # (the names of a class around the scope aren't visible in it)
+            if in_scope or not scope.get("is_class"):
+                bindings = set(scope["bindings"].get(name, ())).difference(referenced)
+                if name in scope["type_infos"] or bindings and not types_only and name not in scope["param_names"]:
+                    # (without any type_infos, it's something else, such as a parameter or an ordinary class)
+                    return scope["type_infos"].get(name, {}), bindings
+            # (what's in an f-string, in the base classes of a class, or in the pattern of a matches test can see the same names
+            #  as what's around it)
+            in_scope = in_scope and (scope.get("assigns_to") is not None or "inner_pattern" in scope)
+            scope = outer_scope
+        return self.module_type_infos.get(name, {}), set(scope["bindings"].get(name, ()) if scope is not None else ()).difference(referenced)
+
+    # a statement that binds the given name (though not every way to), including one in the block of a line that starts with
+    #  something else
+    binds_type_name_regex_template = (
+        r"(?:^[^\w\n]*|:[ \t]+)(?:"
+        + r"(?:class|data|union|type|def|global)[ \t]+\\?{name}(?!\w)"
+        # (rather than 'match data Atom(x) in y:' or 'match data Atom(x) = y')
+        + r"|match[ \t]+data[ \t]+\\?{name}(?!\w)(?![^\n]*(?:[ \t]in[ \t]|\)[ \t]*=))"
+        + r"|(?:from[ \t]+\S+[ \t]+)?import\b[^\n]*(?<![\w.]){name}(?!\w)"
+        + r"|(?:\w+[ \t]*[,=][ \t]*)*\\?{name}[ \t]*(?:,[^\n=()]*)?(?::[^\n=]*)?=(?![=>])"
+        + r")"
+    )
+    def_params_regex = lazy_compile_regex(r"\bdef\b[^\n(]*(" + nested_brackets_pattern("(", ")") + r")", re.U)
+
+    def might_redefine_type(self, original, loc, name):
+        """Whether the name of a data type in the pattern at loc might turn out to mean something other than what find_type_info says
+        that it does, since something else binds it too. This is only good enough for warnings."""
+        _, bindings = self.find_type_info(name)
+        if len(bindings) > 1 or name in self.global_names:
+            return True
+        original, loc = outer_text(original, loc)
+        binds_regex = compile_regex(self.binds_type_name_regex_template.format(name=re.escape(name)), re.U | re.M)
+        if binds_regex.search(original, original.rfind("\n", 0, loc) + 1):
+            return True
+        # (the parameters of functions, lambdas, and comprehensions aren't in the bindings of their scopes yet)
+        param_regex = compile_regex(r"[(,*][ \t]*\\?" + re.escape(name) + r"[ \t]*(?:[,)=]|:(?!=))", re.U)
+        if any(param_regex.search(params_match.group(1)) for params_match in self.def_params_regex.finditer(original)):
+            return True
+        # (what's in the type of a parameter isn't one)
+        in_type_regex = compile_regex(r"[:|\[][ \t]*" + re.escape(name) + r"(?!\w)", re.U)
+        return name in expr_bound_names(in_type_regex.sub(":", original))
+
+    def get_own_type_infos(self, name):
+        """Get the dictionaries for what's known about the data type, union, or type alias of the given name whose definition, which
+        has a scope of its own, is being compiled."""
+        scope = self.current_parsing_context("scope")
+        scope = scope["parent"] if scope is not None else None
+        infos = []
+        if scope is not None and scope["parent"] is not None:
+            infos.append(scope["type_infos"].setdefault(name, {}))
+        if not infos or name in self.global_names:
+            infos.append(self.module_type_infos.setdefault(name, {}))
+        return infos
+
     def is_shadowed_in_bases(self, name):
         """Determine whether something that's been compiled so far, other than a parameter (since those are only known after what
         they're in), makes the given name of a built-in mean something else in the base classes of the class being compiled."""
@@ -11438,7 +11558,7 @@ else:
         """Get the parts of the pattern-matching data type at loc that its patterns (match_tokens) make: (the definitions that go
         before it for its defaults, the definition of its __new__, which checks them, the definition of its _replace, which checks
         them again, the class of its fields, its fields, their types, which are None for those that don't have one)."""
-        self.data_type_fields[name] = None
+        self.note_data_type(name)
         self.is_field_tuple[name] = self.will_be_field_tuple(original, loc)
 
         if len(match_tokens) == 1:
@@ -11665,12 +11785,22 @@ if not TYPE_CHECKING:
         self.is_field_tuple[name] = self.will_be_field_tuple(original, loc)
         return (decorators, name, paramdefs, args, inherit, stmts)
 
+    def forget_type(self, name):
+        """Forget what was known about anything that was defined by the same name as the data type, union, or type alias whose
+        definition is being compiled."""
+        for info in self.get_own_type_infos(name):
+            info.clear()
+
+    def note_data_type(self, name):
+        """Keep track of the given name being that of a data type, about which nothing else is known yet."""
+        self.forget_type(name)
+        self.data_type_fields[name] = None
+
     def note_data_fields(self, name, args):
         """Keep track of the names of the fields of the data type with the given name and arguments (see datadef_handle)."""
         fields = tuple(("*" if "star" in arg or "type star" in arg else "") + arg[0] for arg in args)
+        self.note_data_type(name)
         self.data_type_fields[name] = fields
-        self.mypy_pattern_data_types.discard(name)
-        self.maybe_mypy_pattern_data_types.discard(name)
         self.data_type_field_types[name] = tuple(self.get_type_text(arg[1]) if len(arg) > 1 and ("type" in arg or "type default" in arg) else None for arg in args)
         self.data_type_required_fields[name] = tuple(
             field for field, arg in zip(fields, args)
@@ -11859,7 +11989,9 @@ if not TYPE_CHECKING:
         # (which are before the union's docstring, or, if it doesn't have one, its first variant)
         start_comments = self.block_start_comments(original, data_loc)
         out = []
-        self.union_variant_names[name] = tuple(self.union_leaf_variant_names(info))
+        self.forget_type(name)
+        variant_names = tuple(self.union_leaf_variant_names(info))
+        self.union_variant_names[name] = variant_names
 
         # since the base class has to come before the variants, statements get reordered,
         #  so make sure the first line of each piece has the right line number
@@ -11897,7 +12029,7 @@ if not TYPE_CHECKING:
             outer_shared_code = outer["shared_code"]
         params_subscript = params["subscript"]
         if params["args"]:
-            self.generic_unions[name] = self.union_variant_names[name]
+            self.generic_unions[name] = variant_names
             self.generic_type_params[name] = params["args"]
 
         # (inside a class body, the union and its variants, as forward references, have to be qualified by the classes they're in)
@@ -12400,7 +12532,7 @@ if not TYPE_CHECKING:
             decorators, name, paramdefs, original_args, inherit, stmts = tokens
         else:
             raise CoconutInternalException("invalid datadef tokens", tokens)
-        self.data_type_fields[name] = None
+        self.note_data_type(name)
         # (the line that the generated code goes with; see assemble_data)
         data_ln = lineno(self.get_data_loc(original, loc, decorators), original)
 
@@ -13828,6 +13960,9 @@ def __hash__(self) -> _coconut.int: ...
             and not any(defined_before_use(body_code, method, ignore_uses=True) for method in ("__getitem__", "__len__", "__match_args__"))
         ):
             self.plain_data_types[name] = num_fields
+        else:
+            # (as something else by the same name could have been)
+            self.plain_data_types.pop(name, None)
 
     # what could make an instance of a data type with a different number of fields, or with other attributes, than it says
     makes_other_data_regex = lazy_compile_regex(r"\b(?:__new__|__bases__|__getattribute__|__getattr__|setattr|type[ \t]*\([^()\n]*,)")
@@ -19185,7 +19320,7 @@ if not TYPE_CHECKING:
                 if pattern_endpoints is not None:
                     pattern_endpoint = pattern_endpoints[i]
                 # (that one gets a warning about the name, as in 'case int:')
-                if misread_type_message(original, pattern_loc, original[pattern_loc:pattern_endpoint].strip(), self.data_type_fields) is not None:
+                if misread_type_message(original, pattern_loc, original[pattern_loc:pattern_endpoint].strip(), self.outer_data_type_fields) is not None:
                     break
                 self.strict_err_or_warn(
                     "irrefutable pattern makes the remaining {what} unreachable (Python makes this a syntax error)".format(
@@ -21762,6 +21897,7 @@ else:
         if not paramdefs:
             self.note_protocol_alias(name, typedef)
         typedef = self.place_protocols(typedef)
+        self.forget_type(name)
         self.type_alias_types[name] = self.get_type_text(typedef)
         self.generic_type_params[name] = self.get_type_param_args(paramdefs)
 
@@ -23138,7 +23274,7 @@ else:
             and not self.in_del_target(original, loc)
         ):
             # (importing TYPE_CHECKING from typing, or setting it to False, as is usual in Python, is fine)
-            misread_type = misread_type_message(original, loc, name, self.data_type_fields)
+            misread_type = misread_type_message(original, loc, name, self.outer_data_type_fields)
             shadows_builtin = False
             # (in a matches or not pattern, check_inner_pattern_names already says to call it something else, other than for the names
             #  bound by expressions in it, which are handled greedily, so parses that don't get used mustn't add a callback)
