@@ -4376,7 +4376,7 @@ math_pattern_re = lazy_regex(
     r"(?:\A|[(\[{,|=]|(?<!:):|(?<![\w.])(?:and|or))[ \t\x0c]*([\w.]+)[ \t]*(\+|-|\*\*?|//?|%)[ \t]*([\w.]+)[ \t\x0c]*(?=[)\]},|]|(?:and|or)\b|\Z)",
     re.U,
 )
-negated_pattern_re = lazy_regex(r"(?:\A|[(\[,|]|(?<![\w.])(?:and|or))[ \t\x0c]*(not)\b", re.U)
+negated_pattern_re = lazy_regex(r"(?:\A|[(\[,|]|(?<![\w.])(?:and|or))[ \t\x0c]*(not\b|!(?!=))", re.U)
 # Haskell's 'x:xs' (as opposed to 'n: int')
 cons_pattern_re = lazy_regex(r"([^\W\d]\w*):((?:[^\W\d]\w*:)*(?:[^\W\d]\w*s|rest|tail|tl|t|_))\Z", re.U)
 # a name with a ':' and something after it in parentheses or square brackets, as in the 'n: int' of '(n: int, m)'
@@ -4711,7 +4711,7 @@ def foreign_pattern_message(original, endpoint):
         )
     not_match = find(negated_pattern_re, 1) if has_guard else None
     if not_match:
-        return ("a pattern can't have a 'not' in it (use a guard, as in '" + header + "x if x is not None" + close + "')", start + not_match.start(1))
+        return ("a pattern can't have a '" + not_match.group(1) + "' in it (use a guard, as in '" + header + "x if x is not None" + close + "')", start + not_match.start(1))
 
     message = cons_pattern_message(stripped.strip("()[]"))
     if message is not None:
@@ -7063,6 +7063,12 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
                 + " ends with the result too)",
                 len(stripped_before) - len(code[code.rfind("="):].lstrip("= \t")),
             )
+        # (one with its block on the same line)
+        if where_match.group(1) == "=" and re.match(r"[^\s#]", stripped_after) and re.search(r"(?<![=!<>:+\-*/%@&|^~.?])=[ \t]*where[ \t]*:\Z", strip_comment(code)):
+            return (
+                "what's after '= where:' goes in an indented block on the lines after it, which ends with the value to assign",
+                line_loc_of(original, endpoint),
+            )
         message = missing_operand_message(stripped_before[:where_match.end(1)])
         if message is not None:
             return (message, where_match.end(1) - 1)
@@ -8199,6 +8205,9 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
                 # (what comes after 'operator' could be an operator that's already been declared)
                 if "as" not in (word.group(0), next_word.group(0)) and not next_word.group(0).startswith(custom_op_var):
                     return ("expected ',' between imported names", line_code_start + import_match.end() + names.start() + word.end())
+    for_await_match = re.match(r"for[ \t]+await\b", line_code)
+    if for_await_match:
+        return ("use 'async for' instead of 'for await'", False, (for_await_match.group(0), "async for"))
     if c_for_re.match(line_code):
         return ("use 'for i in range(start, stop):' instead of a C-style 'for (...; ...; ...)' loop", False)
     if brace_block_re.match(line_code):
