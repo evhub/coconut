@@ -9160,6 +9160,13 @@ if TYPE_CHECKING:
             else:
                 raise CoconutInternalException("invalid function call argument", arg)
 
+        # (Python also finds these, but not in what a ** argument with more after it compiles to on targets that don't allow that)
+        kwd_names = [arg.split("=", 1)[0] for arg in kwd_args + dubstar_args if not arg.startswith("**")]
+        for i, kwd_name in enumerate(kwd_names):
+            if kwd_name in kwd_names[:i]:
+                kwd_loc, kwd_regex = self.find_repeated_kwd_arg(original, loc, kwd_names, i)
+                raise CoconutDeferredSyntaxError("keyword argument repeated: " + self.restore_name_chars(kwd_name), kwd_loc, kwd_regex)
+
         if not self.target.startswith("3") and any(arg.startswith("exec=") for arg in kwd_args + dubstar_args):
             raise self.make_exec_err("keyword argument named", original, loc)
         # (a call could only have 255 arguments before Python 3.7)
@@ -9175,6 +9182,25 @@ if TYPE_CHECKING:
             kwd_args,
             self.universalize_dubstar_args(dubstar_args),
         )
+
+    call_kwd_arg_regex = lazy_compile_regex(r"\s*(?:\.\.\.\s*=\s*([^\W\d]\w*)\s*\Z|([^\W\d]\w*)\s*=(?!=))", re.U)
+
+    def find_repeated_kwd_arg(self, original, loc, kwd_names, i):
+        """Get the (loc, span_regex) that a CoconutDeferredSyntaxError about keyword argument i should have, for the first call
+        from loc on (or, if loc is where one's arguments start, that call) whose keyword arguments have the given names."""
+        for arg_loc in chain([loc], (open_paren.end() for open_paren in re.compile(r"\(").finditer(original, loc))):
+            args, _ = split_at_top_level(original, ",", start=arg_loc, stop_at=")")
+            kwd_locs = []
+            found_names = []
+            for arg in args:
+                kwd_match = self.call_kwd_arg_regex.match(arg)
+                if kwd_match:
+                    kwd_locs.append((arg_loc + len(arg) - len(arg.lstrip()), re.escape(arg.strip().split("\n")[0].rstrip())))
+                    found_names.append(kwd_match.group(1) or kwd_match.group(2))
+                arg_loc += len(arg) + 1
+            if found_names == kwd_names:
+                return kwd_locs[i]
+        return loc, None
 
     def universalize_star_args(self, star_args, later_args=()):
         """Combine the given * arguments of a call into one if the target doesn't allow several."""
