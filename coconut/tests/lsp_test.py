@@ -2416,6 +2416,31 @@ def test_pyright_type_checking(project, setting):
         client.close()
 
 
+def test_fall_through_hints():
+    # errors for functions that can end without returning anything say which match that's after, if it's certain
+    from coconut.lsp.typecheck import parse_pyright_output, parse_mypy_output
+    from coconut.lsp.worker import InProcessCompiler
+    target = os.path.abspath("typed.py")
+    pyright_message = 'Function with declared return type "int" must return value on all code paths\n  "None" is not assignable to "int"'
+    source = "x = 1\ndef f(x: int | str) -> int:\n    {before}match x:\n        case int(): return 1\n{after}"
+    case_hint = " (when no case of the match on line {ln} matches, the function ends without returning anything, so it needs more cases or an 'else:')"
+    for before, after, hint in (
+        ("", "", case_hint.format(ln=3)),
+        ("y = x\n    ", "", case_hint.format(ln=4)),
+        ("", "    print(x)\n", ""),
+    ):
+        code = source.format(before=before, after=after)
+        compiled = InProcessCompiler().call("compile", {"code": code})["compiled"]
+        line, = [i for i, compiled_line in enumerate(compiled.splitlines()) if compiled_line.startswith("def f(")]
+        data = {"generalDiagnostics": [{
+            "file": target, "range": {"start": {"line": line, "character": 4}}, "message": pyright_message, "severity": "error", "rule": "reportReturnType",
+        }]}
+        diag, = parse_pyright_output(data, target, code, compiled)
+        assert diag["message"] == pyright_message.replace("paths", "paths" + hint) and diag["range"]["start"]["line"] == 1, diag
+        diag, = parse_mypy_output(target + ":" + str(line + 1) + ":1: error: Missing return statement  [return]", target, code, compiled)
+        assert diag["message"] == "Missing return statement" + hint and diag["code"] == "return", diag
+
+
 def test_unneeded_ignore_reports():
     # Coconut's generated code (including the header) has type: ignore and pyright: ignore comments of its own,
     #  which aren't always needed, so only reports of comments in the Coconut code are shown, and then only if
