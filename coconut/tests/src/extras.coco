@@ -32,7 +32,7 @@ from coconut._pyparsing import (
     USE_COMPUTATION_GRAPH,
     SUPPORTS_INCREMENTAL,
 )
-from coconut.terminal import logger
+from coconut.terminal import logger, format_error
 from coconut.exceptions import (
     CoconutSyntaxError,
     CoconutStyleError,
@@ -2382,6 +2382,239 @@ bb = 6\x20
     comp.parse_block("a = 1", keep_state=True)
     assert vars(comp)["earlier_names"]["assigned"] == {"a"}
     assert_raises(=> comp.parse_block("b = lambda: 1\nany = lambda: 2", keep_state=True), CoconutStyleError)
+    assert vars(comp)["earlier_names"]["assigned"] == {"a"}
+
+    setup(line_numbers=False)
+    return True
+
+
+def test_all_syntax_errors() -> bool:
+    """Test that all of the syntax errors in the code are found at once, but never ones that are only there because of another one."""
+    if not USE_COMPUTATION_GRAPH:
+        return True
+
+    def get_error(code, **kwargs):
+        try:
+            parse(code, "file", **kwargs)
+        except CoconutSyntaxError as err:
+            return err
+        assert False, code
+
+    def summarize(err) = (err.line + 1, err.bare_message.split(" (")[0])
+
+    def check_errors(code, expected, first=0):
+        """Check that these are the errors in code, and that the one that gets raised is the one at the given index in them, and is
+        the same as if it were the only one that's looked for."""
+        err = get_error(code)
+        found = err.other_errors |> map$(summarize) |> list
+        found[first:first] = [summarize(err)]
+        assert found == expected, (code, found)
+        comp = Compiler(target="3.14", line_numbers=False)
+        comp.finds_other_errs = False
+        try:
+            comp.parse_file(code)
+        except CoconutSyntaxError as only_err:
+            assert only_err.other_errors == () and str(only_err) == str(err) and type(only_err) is type(err), (code, only_err, err)
+        else:
+            assert False, code
+
+    # (one that has everything in the code, since needing a newer target is another error)
+    setup(line_numbers=False, target="3.14")
+    # brackets and strings are looked at before anything else, so an error in them is what's raised
+    check_errors("""import math
+from os import path as
+def f(x:
+    return x + 1
+
+def g(x) = x +
+
+@decorator(
+def h(x):
+    if x == 1
+        return 2
+
+class A
+    def m(self):
+        return self.x ++
+s = "unclosed
+print f(2)
+""", [
+        (2, "expected a name after 'as'"),
+        (3, "unclosed open '('"),
+        (6, "expected an expression after '+'"),
+        (8, "unclosed open '('"),
+        (13, "expected ':'"),
+        (15, "use 'x += 1' instead of 'x++'"),
+        (16, "unclosed string"),
+        (17, "expected '(' after 'print'"),
+    ], first=6)
+
+    # what's in a block with a header that has an error in it still gets looked at, as do the other blocks of the same statement
+    check_errors("""def f(x, y) -> :
+    if x = 1:
+        return 1 +
+    elif x == 2:
+        return 5 5
+    else
+        return x ? 1
+    for i in range(3)
+        while x = 1:
+            x +* 1
+    try:
+        pass
+    except ValueError
+        pass
+    return x +
+""", [
+        (1, "expected an expression after '->'"),
+        (2, "use '==' to check for equality in a condition"),
+        (3, "expected an expression after '+'"),
+        (5, "expected ',' or an operator between '5' and '5'"),
+        (6, "expected ':'"),
+        (7, "None-coalescing '?' must have something after it"),
+        (8, "expected ':'"),
+        (9, "use '==' to check for equality in a condition"),
+        (10, "unknown operator '+*'"),
+        (13, "expected ':'"),
+        (15, "expected an expression after '+'"),
+    ])
+
+    # there's only one error for each statement
+    check_errors("x = [1 +, 5 5, z!]\ny = 1\nz = 5 5\n", [
+        (1, "expected an expression after '+'"),
+        (3, "expected ',' or an operator between '5' and '5'"),
+    ])
+
+    one_error_codes = [
+        # what goes with a block whose first line has an error in it
+        "if x = 1:\n    pass\nelif y:\n    pass\nelse:\n    pass\n",
+        "if x\n    pass\nelse:\n    pass\n",
+        "if x:\n    pass\nelse if y:\n    pass\nelse:\n    pass\n",
+        "if x:\n    pass\nelsif y:\n    pass\nelse:\n    pass\n",
+        "try\n    pass\nexcept ValueError:\n    pass\nelse:\n    pass\nfinally:\n    pass\n",
+        "try:\n    x = 1 +\nexcept ValueError:\n    pass\n",
+        "try:\n    pass\nexpect ValueError:\n    pass\nfinally:\n    pass\n",
+        "for x in\n    pass\nelse:\n    pass\n",
+        "def f(x:\n    return x\n    yield x\n",
+        "async def f(x) -> :\n    await x\n    async for y in x:\n        pass\n",
+        "class A(:\n    def f(self): return super().f()\n    x = 1\n",
+        # decorators
+        "@f(\ndef g(): pass\n",
+        "@f +\n@g\nclass A: pass\n",
+        "@f\ndef g(x = 1 +): pass\n",
+        # what can only contain some things
+        "match x:\n    case [a, b:\n        pass\n    case _:\n        pass\n",
+        "match x = :\n    case 1:\n        pass\n    case _:\n        pass\n",
+        "def f(x) = match x:\n    case 1 = 2 +\n    case _ = 3\n",
+        "def f(x) = match x:\n    case 1 = 2\n    case _ = y\n    wh)ere:\n        y = 3\n",
+        "def f(x) = match x:\n    case(1 = 2\n    case _ = y where:\n        y = 3\n",
+        "case def f:\n    type(x: int -> int\n    case(0) = 1\n    case(n) = n\n",
+        "case def f:\n    case(0) = 1 +\n    case(n) =\n        m = n\n        m\n",
+        "case def f(x):\n    case(0) = 1\n    case(n) = n\n",
+        "union T:\n    data A(x\n    data B(y)\n",
+        "union T(A:\n    data A(x)\n    data B(y)\n",
+        "data A(x, y:\n    def f(self) = self.x\n",
+        "x = y + where:\n    y = 1\n    z = 2\n",
+        "x = y where:\n    y = 1 +\nz = 3\n",
+        # custom operators that aren't declared because of the error
+        "from m import a b, operator <+>\nx = 1 <+> 2\ny = 3 <+> 4\n",
+        "operator <+> x\nx = 1 <+> 2\n(x) <+> (y) = x\n",
+        "x = 1 <+> 2\ny = 3 <+> 4\n",
+        "fron m import operator <+>\nx = 1 <+> 2\n",
+        # code that isn't Coconut, and what only looks like a custom operator
+        "\\\\cdef f(\ndef x:\n)\nx = 1 +\n",
+        "x = 1 +\n\\(\ndef f(x):\n    return x\n)\n",
+        'def f():\n    """Doc."""\n    # all operator sections\n    """All operator sections."""\n    return 1 +\n',
+        # indentation
+        "def f():\n    x = 1\n      y = 2\n      z = 3\n    return x\n",
+        "def f():\n        x = 1\n    y = 2\n    return x\n",
+        "def f():\nreturn 1\n",
+        "  x = 1\ny = 2\n",
+        "class A:\n    def f(self):\n    return 1\n    def g(self):\n        return 2\n",
+        "def f():\n    if x:\n        y = 1\n      else:\n        y = 2\n    return y\n",
+        "def f():\n    try:\n        x\n  except A:\n        pass\n    else:\n        pass\n",
+        "def f() =\n    import os\n  os\ny = 1\n",
+        "def f() =\n    def g() =\n        x = 1\n    y = 2\n        z = 3\n        g(x)\n    g()\n",
+        "union T:\n    \"\"\"Doc.\"\"\"\ndata A()\n    data B()\n",
+        # brackets that are closed too early, too late, or by the wrong one
+        "x = [\n    1,\n    2)\n]\ny = 1\n",
+        "x = f(1, 2))\ny = 1\n",
+        "x = [\n    (1, 2,\n    (3, 4),\n]\ny = [1]\n",
+        "x = {\n    'a': 1\n    'b': 2,\n    'c': 3,\n}\n",
+        "from m import (\n    a,\n    b\nimport os\nx = os\n",
+        "def f(\n    a,\n    b:\n    return a\ny = f(1, 2)\n",
+        "f(\n    1,\n)(\n(+)(1, 2)\nx + 1\ny = g(3))\nz = 4\n",
+        "def f(x:\n    if x:\n        return g(x))\n    return 1\n",
+        # strings
+        '''def f():
+    """A docstring that isn't closed
+    return 1
+
+def g():
+    """Another docstring."""
+    return "x"
+''',
+        '''def f():
+    """A docstring with a quote too few.""
+    return 1
+
+def g():
+    """Another docstring."""
+    return "it's"
+''',
+        "x = 'it's'\ny = 'fine'\n",
+        "x = f\"{1 +}\"\ny = f\"{1}\"\n",
+        "x = 5 5\nx = f\"\"\"{\"\"\"\n\"\"\"}\"\"\"\ny = 1\n",
+        # names that only what has an error in it defines
+        "x = 1 +\nprint(x)\ndel x\n",
+        "import os.\nprint(os)\n",
+        "def f(x) = x +\naddpattern def f(0) = 1\nf(1)\n",
+        # what's only valid inside of something else
+        "def f(x:\n    for y in x:\n        if y: break\n        continue\n    return\n",
+        "while x = 1:\n    break\n",
+    ]
+    for code in one_error_codes:
+        assert get_error(code).other_errors == (), (code, get_error(code).other_errors |> map$(summarize) |> list)
+        # and what comes after it still gets looked at, unless it might be in a string
+        if '"""' not in code and "<+>" not in code:
+            err = get_error(code + "aa = 1\nbb = 5 5\n")
+            assert err.other_errors[-1:] |> map$(summarize) |> list == [(code.count("\n") + 2, "expected ',' or an operator between '5' and '5'")], (code, err, err.other_errors)
+
+    # what comes before a string that isn't closed can't be in it
+    err = get_error("x = 5 5\ndef f():\n    \"\"\"A docstring\n    return 1\ny = 6 6\n")
+    assert summarize(err) == (3, "unclosed string") and err.other_errors |> map$(summarize) |> list == [(1, "expected ',' or an operator between '5' and '5'")]
+
+    # the rest of the errors are in what's shown (as they are in tracebacks), in the order that they come in
+    err = get_error("x = 5 5\ny = (1\nz = 6 6\n")
+    assert err.line == 1 and [other.line for other in err.other_errors] == [0, 2]
+    assert [other.location[1:] for other in err.other_errors] == [(4, 0, 7), (4, 2, 7)], err.other_errors
+    assert "line 1" in err.__notes__[0] and "line 3" in err.__notes__[1] and len(err.__notes__) == 2
+    shown = format_error(err)
+    assert -1 < shown.find("(line 1)") < shown.find("(line 2)") < shown.find("(line 3)"), shown
+    unpickled = pickle.loads(pickle.dumps(err))
+    assert unpickled.other_errors |> map$(summarize) |> list == err.other_errors |> map$(summarize) |> list
+
+    # there's a limit to how many there are
+    assert len(get_error("x = 5 5\n" * 100).other_errors) == 19
+
+    # only one error says which target is needed, since using that takes care of the rest
+    setup(line_numbers=False, target="3.4")
+    err = get_error("(a := b)\nx = 1 +\n(c := d)\n")
+    assert [other.line for other in err.other_errors] == [1] and err `isinstance` CoconutTargetError, (err, err.other_errors)
+
+    # errors of --strict are only there for what comes before the first syntax error
+    setup(line_numbers=False, strict=True, target="sys")
+    err = get_error("import os\nx = lambda: 1\ny = 5 5\nz = lambda: 1\nw = 6 6\n")
+    assert [summarize(err), *err.other_errors |> map$(summarize)] == [
+        (3, "expected ',' or an operator between '5' and '5'"),
+        (2, "found Python-style lambda"),
+        (5, "expected ',' or an operator between '6' and '6'"),
+    ], err.other_errors
+
+    # the interpreter doesn't remember anything from input that didn't compile
+    comp = Compiler(target="sys")
+    comp.parse_block("a = 1", keep_state=True)
+    assert_raises(=> comp.parse_block("b = 5 5\nc = 6 6\nd = 7\n", keep_state=True), CoconutSyntaxError)
     assert vars(comp)["earlier_names"]["assigned"] == {"a"}
 
     setup(line_numbers=False)
@@ -15490,6 +15723,7 @@ def test_extras() -> bool:
     if not SKIP_API_TESTS:
         assert test_api() is True  # ....
         assert test_all_strict_errors() is True
+        assert test_all_syntax_errors() is True
         assert test_other_language_errors() is True
         assert test_mistake_errors() is True
         assert test_newer_syntax_targets() is True

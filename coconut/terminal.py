@@ -70,6 +70,7 @@ from coconut.exceptions import (
     CoconutWarning,
     CoconutSyntaxWarning,
     CoconutException,
+    CoconutSyntaxError,
     CoconutStyleError,
     CoconutInternalException,
 )
@@ -112,6 +113,8 @@ def format_error(err_value, err_type=None, err_trace=None):
     """Properly formats the specified error."""
     if err_type is None:
         err_type = err_value.__class__
+    if err_trace is None and isinstance(err_value, CoconutSyntaxError) and err_value.other_errors:
+        return err_value.format_all()
     if err_trace is None:
         err_name, _, err_msg = "".join(traceback.format_exception_only(err_type, err_value)).rstrip().partition(": ")
         # (a SyntaxError starts with where it is instead of its name)

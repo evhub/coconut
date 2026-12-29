@@ -57,6 +57,7 @@ from coconut.util import (
     get_ai_docs,
     ver_str_to_tuple,
 )
+from coconut._pyparsing import USE_COMPUTATION_GRAPH
 from coconut.terminal import (
     logger,
     LoggingStringIO,
@@ -6673,6 +6674,23 @@ for i in range(20):
                     assert output.count(message) == 2, (extra_args, output)
         finally:
             shutil.rmtree(strict_dir)
+
+    if USE_COMPUTATION_GRAPH:
+        def test_all_syntax_errors(self):
+            with using_temp_files({
+                "first.coco": "x = 1 +\ny = (1\nz = 5 5\n",
+                "second.coco": "a = 1\nb = 2 *\n",
+            }) as errs_dir:
+                # (the errors come from other processes with --jobs 2)
+                for extra_args in ([], ["--jobs", "0"], ["--jobs", "2"]):
+                    stdout, stderr, retcode = call_output(["coconut", errs_dir] + extra_args, color=False)
+                    output = "".join(stdout + stderr)
+                    assert retcode == 1, output
+                    assert "Traceback" not in output, (extra_args, output)
+                    # (in the order that they're in, rather than the order that they're found in)
+                    found = [output.find("(line " + str(ln) + " in 'first.coco')") for ln in (1, 2, 3)]
+                    assert -1 < found[0] < found[1] < found[2], (extra_args, output)
+                    assert output.count("(line ") == 4 and "(line 2 in 'second.coco')" in output, (extra_args, output)
 
     if PY38 and not WINDOWS:
         def test_kill_children(self):
