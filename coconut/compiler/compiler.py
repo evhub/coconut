@@ -637,6 +637,8 @@ ellipsis_default_regex = lazy_regex(r"=\.\.\.(?=\s*[,)])")
 enum_class_regex = lazy_regex(r"(?:Enum|Flag)\b")
 # (finds everything that might be a name, including in strings, so it can find too many but never too few)
 name_regex = lazy_regex(r"[^\W\d]\w*", re.U)
+# the start of a statement that nothing after it in the same block can run after
+ends_block_regex = lazy_regex(r"\s*(return|raise|pass|break|continue)\b")
 # where names starting with reserved_prefix, like the temporary variables (see get_temp_var), might be: from reserved_prefix
 #  to the end of the name it's in, wherever it is, since a temporary variable can also be the start of a longer name (as in
 #  '__coconut_none_coalesce_0__') or come right after an escape in a string of code (as in '\n_coconut_match_temp_0 = 1')
@@ -24733,23 +24735,52 @@ else:
         which is only for code that will be run like a whole module, as by the interpreter)."""
         return self.parse(inputstring, self.file_parser, {}, {"header": "none", "initial": "none", "python_check": python_check}, **kwargs)
 
-    def needs_more_lines(self, inputstring):
+    def needs_more_lines(self, inputstring, after_blank_line=False):
         """Whether the given input ends in the middle of something that needs more lines: a string or brackets that haven't
-        been closed, or a line ending in a ':', '=', or backslash."""
+        been closed, or, unless there was a blank line after it, a line ending in a ':', '=', or backslash."""
         try:
             with self.inner_environment():
                 no_strs_code = self.str_proc(inputstring, check_markers=False)
         except CoconutSyntaxError as err:
             return err.at_end
-        return should_indent(no_strs_code) or paren_change(no_strs_code) < 0
+        return not after_blank_line and should_indent(no_strs_code) or paren_change(no_strs_code) < 0
 
     def opens_block(self, inputstring):
         """Whether any line of the given input opens a block, which, in the interpreter, only a blank line ends."""
         no_strs_code = self.remove_strs(inputstring)
-        return no_strs_code is None or any(
-            rem_comment(line).rstrip().endswith((":", "="))
-            for line in no_strs_code.splitlines()
-        )
+        if no_strs_code is None:
+            return True
+        paren_level = 0
+        for line in no_strs_code.splitlines():
+            line = rem_comment(line).rstrip()
+            paren_level += paren_change(line)
+            # (nothing in brackets opens a block)
+            if paren_level >= 0 and line.endswith((":", "=")):
+                return True
+        return False
+
+    def get_next_indent(self, inputstring):
+        """Get the indentation to start the line after the given input with, if nothing's known about what will be on it."""
+        no_strs_code = self.remove_strs(inputstring)
+        line = inputstring.split("\n")[-1]
+        # (without no_strs_code, there's a string that hasn't been closed)
+        if no_strs_code is None or not line.strip():
+            return line[:len(line) - len(line.lstrip())]
+        # (which ends in a newline whether or not inputstring does)
+        lines = [rem_comment(line).rstrip() for line in no_strs_code.split("\n")[:-1]]
+        last_line = lines[-1]
+        # find the line that the last line's statement, or the brackets that it's in, started on
+        paren_level = 0
+        for line in reversed(lines):
+            paren_level += paren_change(line)
+            if paren_level <= 0:
+                break
+        indent = line[:len(line) - len(line.lstrip())]
+        if last_line.endswith((":", "=")) or paren_change(last_line) < 0:
+            return indent + " " * tabideal
+        if ends_block_regex.match(line) and paren_change(no_strs_code) == 0:
+            return indent[:-tabideal]
+        return indent
 
     def check_complete(self, inputstring, after_blank_line=False):
         """Check (without showing any errors or warnings) whether the given input is "complete", "invalid" whatever comes in the

@@ -79,6 +79,9 @@ from coconut.constants import (
     icoconut_custom_kernel_dir,
     icoconut_old_kernel_names,
     exit_chars,
+    interpreter_exit_names,
+    interpreter_help_name,
+    interpreter_clear_name,
     verbose_mypy_args,
     default_mypy_args,
     report_this_text,
@@ -131,6 +134,7 @@ from coconut.util import (
     native_filename,
 )
 from coconut.command.util import (
+    clean_pasted_code,
     showpath,
     is_notebook_path,
     rem_encoding,
@@ -221,6 +225,10 @@ class Command(object):
     comp_warm_up_kwargs = None  # how to warm up the compiler once it's created (see warm_up)
     is_main_program = False  # whether this was started from the command line, rather than by code using coconut.api
     runner = None  # the current Runner
+    unfinished_input = ""  # the lines before the ones that the interpreter is prompting for, if they're part of the same input
+    whole_input = ""  # all of the lines of the interpreter's last input
+    finished_input = None  # the last input that needs_more_input found to be complete
+    default_interpreter_target = None  # what to compile the interpreter's input for, if not the same as everything else
     background_setup = None  # the BackgroundCall setting up the compiler and the Runner, while the interpreter's prompt comes up (see start_running)
     executor = None  # runs --jobs
     unfinished_jobs = ()  # the paths that executor hasn't finished compiling, in the order that it compiles them in
@@ -547,6 +555,7 @@ class Command(object):
             self.force = args.force
             self.profile = args.profile
             self.display = args.display
+            self.default_interpreter_target = "sys" if args.target is None and not args.display and not type_checking_arg else None
             self.prompt.vi_mode = args.vi_mode
             if args.style is not None:
                 self.prompt.set_style(args.style)
@@ -1596,7 +1605,8 @@ class Command(object):
         try:
             received = self.prompt.input(more)
         except KeyboardInterrupt:
-            logger.printerr("\nKeyboardInterrupt")
+            # (prompt_toolkit already goes to the next line)
+            logger.printerr("KeyboardInterrupt" if self.prompt.uses_prompt_toolkit() else "\nKeyboardInterrupt")
         except EOFError:
             logger.print()
             self.exit_runner()
@@ -1658,10 +1668,20 @@ class Command(object):
                 header_exc_info = sys.exc_info()
         return runner, header_exc_info
 
-    def get_background_runner(self):
-        """The Runner being set up in the background (see start_running), if it's ready, or else None (without waiting for it)."""
+    def background_setup_succeeded(self):
+        """Whether finish_background_setup has nothing to wait for or report."""
         background_setup = self.background_setup
-        result = None if background_setup is None else background_setup.result_if_finished()
+        if background_setup is None:
+            return True
+        result = background_setup.result_if_finished()
+        return result is not None and result[1] is None and not background_setup.held_output
+
+    def get_background_runner(self):
+        """The Runner that was set up in the background (see start_running), if it's ready, or else None (without waiting for it)."""
+        background_setup = self.background_setup
+        if background_setup is None:
+            return self.runner
+        result = background_setup.result_if_finished()
         return None if result is None else result[0]
 
     def finish_background_setup(self):
@@ -1690,6 +1710,8 @@ class Command(object):
             ),
         )
         logger.show("(enter 'exit()' or press Ctrl-D to end)")
+        self.use_interpreter_target()
+        self.prompt.set_input_checkers(self.needs_more_input, self.get_next_indent)
         self.start_running()
         num_inputs = 0
         while self.running:
@@ -1698,58 +1720,104 @@ class Command(object):
                 if code:
                     # (the compiler and the Runner may still be being set up in the background)
                     self.finish_background_setup()
+                    if self.run_interpreter_command(code.strip()):
+                        continue
+                    # (in case handle_input has been replaced)
+                    self.whole_input = code
                     compiled = self.handle_input(code)
                     if compiled:
                         num_inputs += 1
-                        self.execute(compiled, use_eval=None, filename="<coconut-input-{n}>".format(n=num_inputs), source=code)
+                        self.execute(compiled, use_eval=None, filename="<coconut-input-{n}>".format(n=num_inputs), source=self.whole_input)
             except KeyboardInterrupt:
                 logger.printerr("\nKeyboardInterrupt")
         # (an error setting up the compiler and the Runner in the background is still reported, but exiting doesn't wait for them)
         if self.background_setup is not None and self.background_setup.is_finished():
             self.finish_background_setup()
 
+    def run_interpreter_command(self, name):
+        """If the given input is just the name of a function that can also be used in the interpreter without calling it, as in
+        Python 3.13+, and that name hasn't been redefined, do what calling it would, and return whether that was done."""
+        if name not in interpreter_exit_names + (interpreter_help_name, interpreter_clear_name) or name in self.runner.vars:
+            return False
+        if name in interpreter_exit_names:
+            self.exit_runner()
+            return True
+        if name == interpreter_help_name:
+            help()
+            return True
+        return self.prompt.clear_screen()
+
+    def use_interpreter_target(self):
+        """Without a --target, have the interpreter compile its input for the Python it's running on, since nothing else will
+        run it (unless --display shows what it's compiled to, or earlier code has already been run in the same variables)."""
+        if self.default_interpreter_target is not None and (self.runner is None or not self.runner.has_run_header):
+            _, args = self.settings.__reduce__()
+            self.setup(self.default_interpreter_target, *args[1:])
+
     def exit_runner(self, exit_code=0):
         """Exit the interpreter."""
         self.register_exit_code(exit_code)
         self.running = False
 
-    def should_indent(self, code):
-        """Determine whether the given interpreter input needs more lines."""
-        return self.comp.needs_more_lines(code)
+    def needs_more_input(self, code, pasted=False):
+        """Determine whether the interpreter should wait for more lines after the given input. As in Python's interpreter, a
+        blank line ends anything other than unclosed strings and brackets, and input that opens a block only ends there, unless
+        there's another statement after the block or, if pasted, all of it was pasted at once."""
+        # (while the compiler isn't ready, or if it couldn't be set up, handle_input prompts for any more lines instead)
+        if not code.strip() or not self.background_setup_succeeded():
+            return False
+        if self.unfinished_input:
+            code = self.unfinished_input + "\n" + code
+        lines = code.split("\n")
+        if len(lines) > 1 and not lines[-1].strip():
+            needs_more = self.comp.needs_more_lines(code, after_blank_line=True)
+        elif self.comp.needs_more_lines(code):
+            # (as in 'x =', which isn't the start of anything, unlike 'def f(x) =')
+            needs_more = not (
+                len(lines) == 1
+                and code.rstrip().endswith("=")
+                and self.comp.check_complete(code + "\n    pass", after_blank_line=True) == "invalid"
+            )
+        elif pasted:
+            # (parsing all of a long paste here would take a while in which Ctrl-C can't stop it, so only look for what only needs more
+            #  lines because of its last one, like a decorator, which isn't one that's just the end of a string or brackets)
+            last_line = lines[-1].strip()
+            needs_more = not self.comp.needs_more_lines(last_line) and self.comp.check_complete(last_line, after_blank_line=True) == "incomplete"
+        elif self.comp.remove_strs(code) is not None and self.comp.opens_block(code):
+            needs_more = lines[-1][:1].isspace() or self.comp.opens_block(lines[-1]) or self.comp.check_complete(lines[-1]) != "complete"
+        else:
+            needs_more = self.comp.check_complete(code) == "incomplete"
+        if not needs_more:
+            self.finished_input = code
+        return needs_more
 
-    def may_be_complete(self, code):
-        """Determine whether the given multi-line interpreter input might be a complete
-        statement that, as in Python's interpreter, doesn't need a blank line to end it
-        (i.e. it doesn't need more lines and doesn't open a block)."""
-        return not self.comp.needs_more_lines(code) and not self.comp.opens_block(code)
+    def get_next_indent(self, code):
+        """Get the indentation that the prompt should start the line after the given input with."""
+        return self.comp.get_next_indent(self.unfinished_input + "\n" + code if self.unfinished_input else code)
 
     def handle_input(self, code):
-        """Compile Coconut interpreter input, asking for more lines while more of them might be needed (see
-        Compiler.check_complete), or, for input that opens a block, until there's a blank line."""
-        if not self.prompt.multiline:
-            if not self.should_indent(code):
-                try:
-                    return self.parse_block(code)
-                except CoconutException as err:
-                    if self.comp.check_complete(code) != "incomplete":
-                        logger.print_exc(err)
-                        return None
-            while True:
-                line = self.get_input(more=True)
-                if line is None:
-                    return None
-                elif line:
-                    code += "\n" + line
-                    # e.g. a line that closes a string or parenthesis can complete a statement
-                    if self.may_be_complete(code):
-                        try:
-                            return self.parse_block(code)
-                        except CoconutException as err:
-                            if self.comp.check_complete(code) != "incomplete":
-                                logger.print_exc(err)
-                                return None
-                else:
-                    break
+        """Compile Coconut interpreter input, asking for more lines while more of them are needed (see needs_more_input),
+        which the prompt already has if it edits input with several lines, unless the compiler wasn't ready yet."""
+        # (code with several lines that the prompt didn't check was all pasted at once)
+        pasted = code != self.finished_input and "\n" in code
+        prompted = False
+        if pasted:
+            code = clean_pasted_code(code)
+        while code != self.finished_input and self.needs_more_input(code, pasted):
+            pasted, prompted = False, True
+            self.unfinished_input = code
+            try:
+                more_code = self.get_input(more=True)
+            finally:
+                self.unfinished_input = ""
+            if more_code is None:
+                return None
+            code += "\n" + more_code
+        if prompted:
+            # (so that all of it can be recalled at once, rather than only each of its lines)
+            self.prompt.add_to_history(code)
+        self.finished_input = None
+        self.whole_input = code
         try:
             return self.parse_block(code)
         except CoconutException:

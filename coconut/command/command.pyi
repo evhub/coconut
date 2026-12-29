@@ -25,9 +25,11 @@ class Command:
     setup: Callable
     parse_block: Callable[[str], str]
     handle_input: Callable[[str], Any]
-    should_indent: Callable[[str], bool]
-    may_be_complete: Callable[[str], bool]
+    whole_input: str
+    get_next_indent: Callable[[str], str]
     execute: Callable[..., None]
     check_runner: Callable[..., None]
     comp: Any
     runner: Any
+
+    def needs_more_input(self, code: str, pasted: bool = False) -> bool: ...
