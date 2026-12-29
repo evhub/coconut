@@ -3099,6 +3099,9 @@ class PythonNameAhead(ScannedToken):
     incomplete_item_regex = lazy_regex(r"\b(?:if|for)\b(?!.*\belse\b)", re.U)
     # (what's right before the opening bracket of a set that has to be a set, which isn't valid Python)
     set_letter_regex = lazy_regex(r"(?<!\w)(?:s|m|fs)\Z", re.U)
+    innermost_brackets_regex = lazy_regex(r"[(\[{][^()\[\]{}]*[)\]}]")
+    single_colon_regex = lazy_regex(r"(?<!:):(?![:=])")
+    lambda_regex = lazy_regex(r"\blambda\b|(?<!\w)\u03bb[ \t\f]+(?!(?:and|or|if|else|in|is|not|for|async)\b)[\w*]", re.U)
     block_regex = lazy_regex(r"[^\w]*(?:if|elif|while|for|with|case|async|class|except|else|try|finally|def|match)\b", re.U)
 
     def __init__(self, regex, after_colon=False):
@@ -3121,6 +3124,33 @@ class PythonNameAhead(ScannedToken):
                 depth -= 1
         return -1
 
+    def is_name_before_colon(self, before, open_char, is_python_braces, has_prefix):
+        """Whether the colon after a name is Python's, given what's before the name in the innermost brackets (or line) that it's in,
+        and whether there's a colon right before it that says that it's a keyword."""
+        removed = 1
+        while removed:
+            before, removed = self.innermost_brackets_regex.subn(" ", before)
+        # (the colon after a lambda's parameters also ends the default of the last one, as in 'lambda x=\u03bb: 1')
+        lambda_match = None
+        for lambda_match in self.lambda_regex.finditer(before):
+            pass
+        if lambda_match is not None and not self.single_colon_regex.search(before, lambda_match.end()):
+            return True
+        if is_python_braces:
+            # (a dict's colon can only be the one after its key, rather than one after a lambda in a value, as in '{x: \u03bb:1}')
+            key = before.rsplit(",", 1)[-1]
+            return not key.strip() or not has_prefix and not self.single_colon_regex.search(key)
+        if open_char != "\n" or has_prefix:
+            return False
+        # (outside of any brackets, it can be the colon of an annotation, as in '\u03bb: int = 1', or the one that ends the header
+        #  of a block, as in 'if x == \u03bb: y = 1', but not one after either the header or an '=')
+        stmt = before.rsplit(";", 1)[-1].strip(default_whitespace_chars + openindent + closeindent)
+        return not stmt or (
+            self.block_regex.match(stmt) is not None
+            and find_top_level_assign(stmt) == -1
+            and not self.single_colon_regex.search(stmt[:-1] if stmt.endswith(":") else stmt)
+        )
+
     def find_end(self, instring, loc):
         """Get (loc if there is such a name there else None, how far in instring that depended on)."""
         name_match = self.name_regex.match(instring, loc)
@@ -3132,9 +3162,9 @@ class PythonNameAhead(ScannedToken):
         in_subscript = open_char == "[" and self.subscripted_regex.search(instring[:open_loc]) is not None
         is_python_braces = open_char == "{" and not self.set_letter_regex.search(instring[:open_loc])
         if not self.after_colon:
-            # (a dict's colon can only be the one after a name that's a key by itself, rather than a lambda in a value, as in '{x: \u03bb:1}')
-            is_key = is_python_braces and not split_at_top_level(instring[open_loc + 1:loc], ",")[0][-1].strip()
-            return (loc if in_subscript or is_key else None), furthest_loc
+            has_prefix = name_match.group().lstrip().startswith(":")
+            is_name = in_subscript or self.is_name_before_colon(instring[open_loc + 1:loc], open_char, is_python_braces, has_prefix)
+            return (loc if is_name else None), furthest_loc
         if (
             self.pattern_start_regex.match(instring, name_match.end())
             or open_char in "([" and not in_subscript

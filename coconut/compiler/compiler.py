@@ -8710,10 +8710,27 @@ if TYPE_CHECKING:
         target_vers = get_vers_for_target(self.target)
         return sys.version_info[:2] in target_vers or on_new_python and target_vers[-1] == supported_py3_vers[-1]
 
+    # the errors of Python's own compiler that code gets on every version if it does on any (all of which it only finds once it has
+    #  parsed all of the code), leaving out the names of characters, which newer versions have more of, yield in comprehensions and
+    #  annotations, which older versions allow (and which await is compiled to for Python 2), and await at the top level, which
+    #  can be fine (see python_check_proc)
+    any_version_python_err_regex = lazy_compile_regex(
+        r"'(?:return|yield|yield from)' outside function|'[\w ]+' outside async(?:hronous)? function|'break' outside loop|'continue' not properly in loop"
+        + r"|import \* only allowed at module level|duplicate (?:argument|parameter|type parameter) |keyword argument repeated|cannot (?:assign to|delete) __debug__"
+        + r"|name '\w+' is (?:parameter and|nonlocal and global|used prior to|assigned to before)|annotated name '\w+' can't be"
+        + r"|no binding for nonlocal|nonlocal (?:declaration|binding) not allowed|assignment expression (?:cannot rebind|within a comprehension)"
+        + r"|(?:named|yield|await) expression cannot be used within (?!an annotation)|non-default type parameter '\w+' follows"
+        + r"|\((?:unicode|value) error\).*(?:truncated|illegal Unicode|invalid \\x)|bytes can only contain ASCII",
+        re.U,
+    )
+
     def python_check_proc(self, inputstring, header="file", python_check=None, **kwargs):
         """Compile the compiled code of a whole module (or, if python_check, of a block of code without a header,
         as for the interpreter) with Python's own compiler, so that the errors only it finds (e.g. 'return' outside
-        a function) point at the Coconut source when compiling, rather than at the compiled code when it's run."""
+        a function) point at the Coconut source when compiling, rather than at the compiled code when it's run.
+
+        If the target is one that this Python can't run, this only finds the errors that don't depend on the version, and only if
+        this Python can parse the code."""
         if python_check is None:
             python_check = header != "none"
         if (
@@ -8721,9 +8738,9 @@ if TYPE_CHECKING:
             or self.outer_ln is not None
             # (passthroughs can be code for something other than Python, like Cython)
             or self.user_passthrough
-            or not self.compiled_code_runs_here()
         ):
             return inputstring
+        runs_here = self.compiled_code_runs_here()
         # (the header is left out, since compiling it takes longer than compiling most code, except for
         #  its __future__ imports, which can change what Python accepts)
         future_imports = get_future_imports(self.target, self.no_wrap)
@@ -8742,12 +8759,13 @@ if TYPE_CHECKING:
                     dont_inherit=True,
                 )
         except SyntaxError as err:
-            raise self.make_python_syntax_err(err, code)
+            if runs_here or self.any_version_python_err_regex.match(err.msg or ""):
+                raise self.make_python_syntax_err(err, code)
         # (anything else, e.g. code nested too deeply for Python's compiler, is left for Python to report when the code is run)
         except Exception:
             logger.log_exc()
         else:
-            for warning in python_warnings:
+            for warning in python_warnings if runs_here else ():
                 self.warn_python_warning(warning, code)
         return inputstring
 
@@ -8864,6 +8882,11 @@ if TYPE_CHECKING:
                 endpoint=point + len(text) if point >= 0 else len(code_part),
                 filename=self.filename,
             )
+        # (await is compiled to yield or yield from on targets that don't have it)
+        source_line = self.original_lines[ln - 1]
+        if re.match(r"'yield( from)?' outside function", message) and re.search(r"\bawait\b", source_line) and "yield" not in source_line:
+            message = "'await' outside function"
+            text = "await"
         original, loc, endpoint, ln = self.python_err_source_loc(ln, text, code_lines)
         return self.make_err(CoconutSyntaxError, message, original, loc, ln=ln, reformat=False, endpoint=endpoint)
 
@@ -14654,8 +14677,14 @@ if TYPE_CHECKING:
         the arguments that _coconut_unpack needs after what's assigned to it, or None if it doesn't need to be called.
 
         allow_star is whether the target is known to be a list or tuple even if there's only one item in it."""
-        if self.target.startswith("3") or not self.starred_target_regex.search(target):
+        if not self.starred_target_regex.search(target):
             return target, None
+        # (on every target, this raises errors for what isn't valid Python, which Python might only find when the code is imported)
+        unstarred = self.get_unstarred_target(original, loc, target, allow_star)
+        return (target, None) if self.target.startswith("3") else unstarred
+
+    def get_unstarred_target(self, original, loc, target, allow_star):
+        """Get what unstar_target does for a target that needs it."""
         items, _ = split_at_top_level(target, ",")
         star_ind = None
         nested_args = []
@@ -14663,15 +14692,25 @@ if TYPE_CHECKING:
             base_item = item.strip()
             if base_item.startswith("*"):
                 if star_ind is not None:
-                    raise self.make_err(CoconutSyntaxError, "multiple starred expressions in assignment", original, loc)
+                    raise self.make_err(
+                        CoconutSyntaxError,
+                        "multiple starred expressions in assignment"
+                        + (
+                            " (a pattern can have more than one, if there's something to look for between them, as in "
+                            + ("'match for [*a, x, *b] in xs'" if original.startswith("for", loc) else "':match [*a, x, *b] = xs'") + ")"
+                            if i > star_ind + 1 else ""
+                        ),
+                        original,
+                        loc,
+                    )
                 if len(items) == 1 and not allow_star:
-                    raise self.make_err(CoconutSyntaxError, "starred assignment target must be in a list or tuple", original, loc)
+                    raise self.make_err(CoconutSyntaxError, "starred assignment target must be in a list or tuple (as in '[*a] = xs')", original, loc)
                 star_ind = i
                 item = item.replace("*", "", 1)
                 base_item = item.strip()
             # (a target that only starts with a bracket is that of an attribute or an index)
             if base_item[:1] in ("(", "[") and split_at_top_level(base_item, (), start=1, stop_at=")]")[1] == len(base_item) - 1:
-                inner_target, inner_args = self.unstar_target(original, loc, base_item[1:-1], allow_star=base_item.startswith("["))
+                inner_target, inner_args = self.get_unstarred_target(original, loc, base_item[1:-1], allow_star=base_item.startswith("["))
                 item = item.replace(base_item, base_item[0] + inner_target + base_item[-1])
                 if inner_args is not None:
                     # (parentheses around just one item without a comma after it don't mean anything)
@@ -15005,7 +15044,16 @@ if TYPE_CHECKING:
         #  would give the values of {k: 0 for k in ks} the type Literal[0], rather than int)
         if self.target_info >= (3, 9):
             return "{" + key + ": " + val + " " + comp + "}"
-        elif async_or_await_regex.search(self.with_f_str_exprs(key + " " + val + " " + comp)):
+        comp_code = self.with_f_str_exprs(key + " " + val + " " + comp)
+        if self.depends_on_func_scope(comp_code):
+            # since Python 3.12, only generator expressions are in a scope of their own, so super() and locals(), for example,
+            #  only mean the same thing in one as in a dict comprehension before then
+            #  (below Python 3, where list comprehensions leak their variables, this has to be a real dict comprehension, which
+            #  doesn't remember what order its items were in below Python 3.6)
+            if self.target.startswith("3") and not async_or_await_regex.search(comp_code):
+                return "_coconut_mk_dict(_coconut.iter([((" + key + "), (" + val + ")) " + comp + "]))"
+            return "_coconut_mk_dict({" + key + ": " + val + " " + comp + "})"
+        elif async_or_await_regex.search(comp_code):
             # an asynchronous comprehension written as a generator expression would be an asynchronous
             #  generator, which dict can't iterate over, so we have to convert a real dict comprehension
             return "_coconut_mk_dict({" + key + ": " + val + " " + comp + "})"
@@ -16983,6 +17031,9 @@ if TYPE_CHECKING:
             items = contents[0]
             internal_assert(items.startswith("[") and items.endswith("]"), "invalid starred set literal items", items)
             return "{" + items[1:-1] + "}"
+        elif "comp" in contents and self.target_info < (3, 8) and self.depends_on_func_scope(self.with_f_str_exprs(contents[0])):
+            # (see normal_dict_comp_handle)
+            return "{" + contents[0] + "}"
         elif self.target_info < (2, 7) or "testlist_star_expr" in contents:
             return "_coconut.set(" + set_to_iterable(contents) + ")"
         elif "comp" in contents and (3, 8) <= self.target_info < (3, 10) and self.starts_with_namedexpr_regex.match(contents[0]):
@@ -18378,6 +18429,16 @@ if not TYPE_CHECKING:
                     ''',
                 ).format(
                     name=name,
+                    annotation=self.wrap_typedef(typedef, for_py_typedef=False, duplicate=True, for_runtime=True, evaluated=True),
+                )
+            elif self.no_wrap and not stores_annotation and self.annotation_scope_kind() != "function":
+                # (Python evaluates the annotations of attributes and items, after assigning them, but doesn't store them)
+                out += "\n" + handle_indentation(
+                    """
+if not TYPE_CHECKING:
+    {annotation}
+                    """,
+                ).format(
                     annotation=self.wrap_typedef(typedef, for_py_typedef=False, duplicate=True, for_runtime=True, evaluated=True),
                 )
 
@@ -21351,6 +21412,9 @@ else:
     # a subscript up to a colon that's at its start or that of one of its items
     slice_start_regex = lazy_compile_regex(r"\[(?:[^()\]{}]*,)?\s*:\Z")
 
+    # matches a type expression that's just a name and gets compared to something, as in 'type x == int'
+    type_expr_comparison_regex = lazy_compile_regex(r"(?P<shown>type[ \t]+(?P<name>[^\W\d][\w.]*))[ \t]*(?:==|!=|(?:is|(?:not[ \t]+)?in)\b)", re.U)
+
     def type_expr_handle(self, original, loc, tokens):
         """Process type expressions (type <type>).
 
@@ -21379,6 +21443,18 @@ else:
                 loc,
             )
         disallow_yield_and_await(self.with_f_str_exprs(typedef), loc, "a type expression", "what's in it is only evaluated once it's needed")
+        comparison_match = self.type_expr_comparison_regex.match(original, loc)
+        if comparison_match is not None:
+            self.strict_err_or_warn(
+                "'{shown}' is a type expression, which is never equal to anything else (to compare what type a value has, use 'type({name})')".format(
+                    shown=comparison_match.group("shown"),
+                    name=comparison_match.group("name"),
+                ),
+                original,
+                loc,
+                noqa_able=True,
+                suggestion=(comparison_match.group("shown"), "type(" + comparison_match.group("name") + ")"),
+            )
         typedef = self.place_protocols(typedef)
 
         loc_in_context = self.loc_in_context(loc)

@@ -2207,6 +2207,26 @@ def early_super_test() -> bool:
     assert SubNamed().cls_name() == "Named"
     assert SubNamed().is_cls(Named) and not SubNamed().is_cls(SubNamed)
     assert SubNamed().in_lambda() == "base"
+
+    # (only since CPython 3.12 are comprehensions, including those of dicts and sets, in the same scope as what's around them)
+    if sys.version_info >= (3, 12) and platform.python_implementation() == "CPython":
+        class InComps(HasLabel):
+            def in_dict(self) = {i: super().label() for i in range(2)}
+            def in_nested(self) = {**{i: {super().label(): i} for i in range(1)}, 5: {}}
+            def in_f_str(self) = {f"{super().label()}": i for i in range(1)}
+            def in_unpacking(self) = {**{super().label(): i} for i in range(1)}
+            def in_set(self) = s{super().label() for _ in range(2)}
+            def in_unpacked_set(self) = {*[super().label(), i] for i in range(1)}
+        in_comps = InComps()
+        assert in_comps.in_dict() == {0: "base", 1: "base"}
+        assert in_comps.in_nested() == {0: {"base": 0}, 5: {}}
+        assert in_comps.in_f_str() == {"base": 0} == in_comps.in_unpacking()
+        assert in_comps.in_set() == {"base"}
+        assert in_comps.in_unpacked_set() == {"base", 0}
+        def locals_in_comps(x: int) =
+            y = x
+            {i: (locals()["y"], "x" in vars()) for i in range(1)}, {len(locals()) for i in range(1)}
+        assert locals_in_comps(7) == ({0: (7, True)}, {3})
     return True
 
 data FromMaybeObject(x: int) from MaybeObject

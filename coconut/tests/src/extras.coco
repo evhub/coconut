@@ -345,6 +345,9 @@ case def f[T]:
         "x = xs[\u03bb:n]",
         "x = xs[0:\u03bb:2, \u03bb:n]",
         "x = xs[:\u03bb:2]",
+        "if \u03bb:x = 1",
+        "while x and \u03bb:x = 1",
+        "for x in \u03bb:y = 1",
     ):
         assert parse(code, "block").replace("\n    ", "").strip() == code, code
     for code, compiled in (
@@ -358,6 +361,18 @@ case def f[T]:
         ("{x: y, \u03bb :1}", "((x, y), (\u03bb, 1))"),
         ("{\u03bb:1 for \u03bb in x}", "((\u03bb), (1)) for \u03bb in x"),
         ("{x: \u03bb:1}", "((x, lambda : 1),)"),
+        # (and, with a space after the colon, where a name can't come before one)
+        ("(\u03bb: 1)", "(lambda : 1)"),
+        ("x = \u03bb : 1", "x = lambda : 1"),
+        ("f(\u03bb: 1, x=\u03bb: 2)", "f(lambda : 1, x=lambda : 2)"),
+        ("[\u03bb: 1]", "[lambda : 1"),
+        ("{x: \u03bb: 1}", "((x, lambda : 1),)"),
+        ("{\u03bb: 1}", "((\u03bb, 1),)"),
+        ("if x: y = \u03bb: 1", "y = lambda : 1"),
+        ("if \u03bb: y = 1", "if \u03bb:\n    y = 1"),
+        ("while x or \u03bb: y = 1", "while x or \u03bb:\n    y = 1"),
+        ("xs[\u03bb: 3]", "xs[\u03bb:3]"),
+        ("lambda y=\u03bb: 3", "lambda y=\u03bb: 3"),
         ("s{\u03bb:1}", "lambda : 1"),
     ):
         assert compiled in parse(code, "block"), code
@@ -2652,6 +2667,26 @@ def test_other_language_errors() -> bool:
         ("y = match x:\n    case Cons x xs = x", "a class pattern's arguments go in parentheses (as in 'Cons(x, xs)') (line 2)", ("Cons x xs", "Cons(x, xs)")),
         ("match x:\n    case 1 && y: pass", "use 'and' instead of '&&' (line 2)", ("&&", "and")),
         ("f = \\x y -> x + y", "a lambda with more than one parameter needs parentheses and commas (as in '(x, y) => ...') (line 1)", None),
+        ("f = def x or y => x", "a statement lambda needs parentheses around its parameters (as in 'def (x or y) => ...') (line 1)", ("def x or y", "def (x or y)")),
+        ("def [x, y] => x", "a statement lambda needs parentheses around its parameters (as in 'def ([x, y]) => ...') (line 1)", ("def [x, y]", "def ([x, y])")),
+        ("f = def x as y => x", "a statement lambda needs parentheses around its parameters (as in 'def (x as y) => ...') (line 1)", ("def x as y", "def (x as y)")),
+        ("f = def x, *y => x", "a statement lambda with more than one parameter needs parentheses around them (as in 'def (x, *y) => ...') (line 1)", ("def x, *y", "def (x, *y)")),
+        ("def (x) or (y) => x", "expected '=>' after the statement lambda's parameters (which all go in the same parentheses, as in 'def (<pattern> or <pattern>) => ...') (line 1)", None),
+        ("f = def (x) or y => x", "expected '=>' after the statement lambda's parameters (which all go in the same parentheses, as in 'def (<pattern> or <pattern>) => ...') (line 1)", None),
+        ("with open(p) as f if g(x) else h: pass", "in a 'with', a conditional expression goes before the 'as' (as in 'with a if cond else b as f:') (line 1)", None),
+        ("y = f(x= =y)", "a keyword argument has just one '=' (as in 'x=y'; only a pattern can have an equality check after the '=') (line 1)", None),
+        ("f(=x)", "a keyword argument needs a name before its '=' (to pass a variable as the argument with the same name, put the '=' after it, as in 'f(x=)') (line 1)", None),
+        ("match with [x] = xs:\n    pass", "in a 'match with', the pattern goes after 'as' (as in 'match with xs as [x]:') (line 1)", None),
+        ("y = x match int()", "to check whether a value matches a pattern, use '<value> matches <pattern>' (line 1)", ("match", "matches")),
+        ("y = [x is matches int() for x in xs]", "to check whether a value matches a pattern, use '<value> matches <pattern>' (line 1)", ("is matches", "matches")),
+        ("case x of Some(y): y", "use 'match x:' with indented 'case <pattern>:' blocks instead of 'case ... of' (line 1)", None),
+        ("def f(x) -> Expected[int; str]: pass", "use ',' instead of ';' between what's in the brackets after a value (as in '[int, str]') (line 1)", None),
+        ("type IntList: list[int]", "expected '=' rather than ':' in a 'type' statement (as in 'type IntList = int') (line 1)", None),
+        ("try:\n    pass\nexcept A as e when e.x:\n    pass", "use 'if' instead of 'when' for the guard of an 'except' clause (as in 'except <type> as <name> if <guard>:') (line 3)", ("when", "if")),
+        ("try:\n    pass\nexcept A as e and e.x:\n    pass", "use 'if' instead of 'and' for the guard of an 'except' clause (as in 'except <type> as <name> if <guard>:') (line 3)", ("and", "if")),
+        ("try:\n    pass\nexcept (A as e) if e.x:\n    pass", "an 'except' clause can't have parentheses around its type and name together (as in 'except <type> as <name>:') (line 3)", None),
+        ("try:\n    pass\nexcept A as (x, y):\n    pass", "an 'except' clause can only give the exception a name after its 'as' (to match it against a pattern, use a guard, as in 'except <type> as <name> if <name> matches <pattern>:') (line 3)", None),
+        ("try:\n    pass\nexcept match A(x):\n    pass", "an 'except' clause needs the type of exception to catch (to match it against a pattern, use a guard, as in 'except <type> as <name> if <name> matches <pattern>:') (line 3)", None),
         ("f = def x, y => x + y", "a statement lambda with more than one parameter needs parentheses around them (as in 'def (x, y) => ...') (line 1)", ("def x, y", "def (x, y)")),
         ("f = async (x) => await x", "an async lambda is written with 'async def' (as in 'async def (x) => ...') (line 1)", ("async (x)", "async def (x)")),
         ("x: (a: int) -> int = f", function_type_err + " (line 1)", None),
@@ -2789,6 +2824,15 @@ def test_other_language_errors() -> bool:
         ("x = list(a) + (y where: y = 2)", 1, 17),
         ("def f(x) =\n    y = 1\n\n\nz = 2", 2, 9),
         ("match x:\n    case n when n > 0: pass", 2, 11),
+        ("f = def x or y => x", 1, 8),
+        ("with open(p) as f if g(x) else h: pass", 1, 18),
+        ("y = f(x= =y)", 1, 9),
+        ("f(=x)", 1, 2),
+        ("match with [x] = xs:\n    pass", 1, 11),
+        ("y = x match int()", 1, 6),
+        ("try:\n    pass\nexcept A as e when e.x:\n    pass", 3, 14),
+        ("try:\n    pass\nexcept (A as e) if e.x:\n    pass", 3, 7),
+        ("def f(x) -> Expected[int; str]: pass", 1, 24),
     ):
         try:
             parse_block(bad_code)
@@ -5043,6 +5087,18 @@ found undefined name 'न\u094dx' (use explicit '\\न\u094dx' syntax to bypass)
         assert_raises(=> parse(bad_target + " = d"), CoconutSyntaxError, err_has=err_has)
         assert_raises(=> parse("for " + bad_target + " in d: pass"), CoconutSyntaxError, err_has=err_has)
         assert_raises(=> parse("[1 for " + bad_target + " in d]"), CoconutSyntaxError, err_has=err_has)
+    # (on every target, with a pattern that does what was meant, if there is one)
+    for bad_target_ver in ("", "2.7", "3", "sys", "3.15"):
+        setup(line_numbers=False, target=bad_target_ver)
+        for bad_code, pattern_code in (
+            ("[*a, x, *b] = xs", ":match [*a, x, *b] = xs"),
+            ("for [*a, x, *b] in xs: pass", "match for [*a, x, *b] in xs"),
+        ):
+            starred_err = "multiple starred expressions in assignment (a pattern can have more than one, if there's something to look for between them, as in '" + pattern_code + "')"
+            assert_raises(=> parse(bad_code), CoconutSyntaxError, err_has=starred_err)
+            assert parse(pattern_code + (": pass" if " for " in pattern_code else ""))
+        assert_raises(=> parse("a, *b, *c = xs"), CoconutSyntaxError, err_has="multiple starred expressions in assignment (line 1)")
+    setup(line_numbers=False)
     # (the name of a custom operator's function is the same plain string literal on every target)
     assert '__all__ = ["plus", "_coconut_op_U3c_U2b_U3e"]' in parse('operator <+>\n__all__ = ["plus", (<+>).__name__]\n', "block")
 
@@ -6310,6 +6366,15 @@ found undefined name 'न\u094dx' (use explicit '\\न\u094dx' syntax to bypass)
     # (with --no-wrap-types, they're just their value, annotated with TypeAlias, in a type comment below 3.6 and for globals)
     setup(line_numbers=False, target="", no_wrap=True)
     assert "X = int  # type: _coconut.typing.TypeAlias" in parse("type X = int")
+    # (and the annotations of attributes and items are evaluated right after them, though not stored, as in Python)
+    assert parse("a.b: f(1) = 2", "lenient") == "a.b = 2  # type: f(1)\nif not TYPE_CHECKING:\n    f(1)"
+    assert parse("a[0]: int? = 2", "lenient").endswith("\nif not TYPE_CHECKING:\n    _coconut.typing.Optional[int]")
+    assert "\nif not TYPE_CHECKING:\n    f(1)" in parse("a.b: f(1)", "lenient")
+    assert "TYPE_CHECKING" not in parse("def f(a):\n    a.b: g(1) = 2", "lenient")
+    setup(line_numbers=False, target="")
+    assert parse("a.b: f(1) = 2", "lenient") == "a.b = 2  # type: f(1)"
+    setup(line_numbers=False, target="3.6", no_wrap=True)
+    assert parse("a.b: f(1) = 2", "lenient") == "a.b: f(1) = 2"
     setup(line_numbers=False, target="3.8", no_wrap=True)
     assert "X: _coconut.typing.TypeAlias = int" in parse("type X = int")
     assert "X = int  # type: _coconut.typing.TypeAlias" in parse("def f():\n    global X\n    type X = int")
@@ -8852,6 +8917,14 @@ def f[T](x):
     assert "(line 2)" in str(error_of("y = 2\ndef f(x) =\n")), str(error_of("y = 2\ndef f(x) =\n"))
     assert CoconutSyntaxError("derp").location is None
     assert CoconutSyntaxError("derp").line is None
+    # very long lines are only shown around what's wrong with them
+    long_items = ", ".join(f"item_{i}" for i in range(1000))
+    long_err_lines = str(error_of("xs = [" + long_items + ", 1 +, " + long_items + "]\n")).splitlines()
+    assert len(long_err_lines) == 3, long_err_lines
+    assert long_err_lines[1].startswith("  ...") and long_err_lines[1].endswith("...") and len(long_err_lines[1]) < 320, long_err_lines
+    assert long_err_lines[1][:long_err_lines[2].index("^")].rstrip().endswith("1 +"), long_err_lines
+    short_err_line = "xs = [" + ", ".join(f"item_{i}" for i in range(25)) + ", 1 +, 2]"
+    assert "  " + short_err_line + "\n" in str(error_of(short_err_line + "\n"))
     # errors that only Python's own compiler finds point at the Coconut source when compiling
     return_err = error_of("x = 1\nreturn x\n")
     assert "outside function" in return_err.bare_message, return_err.bare_message
@@ -8864,6 +8937,20 @@ def f[T](x):
     assert "pattern-matching" not in duplicate_err.bare_message, duplicate_err.bare_message
     assert_raises(=> parse("f = (_, _) => 1", "sys"), CoconutSyntaxError, err_has="(only pattern-matching functions can have several parameters called '_', as in 'match def (_, _) => ...')")
     assert parse("f = match def (_, _) => 1", "sys")
+    #  (even for targets that this Python can't run, if it's an error whatever the version)
+    if PY38 and CPYTHON:
+        for any_target in ("", "2.7", "3", "3.4", "sys", "3.15"):
+            setup(line_numbers=False, target=any_target)
+            for wrong_code, err_has in (
+                ("return 1", "'return' outside function"),
+                ("for x in y: pass\nbreak", "'break' outside loop"),
+                ("def f():\n    for x in y: pass\n    continue", "'continue' not properly in loop"),
+                ("def f(x, x): pass", " 'x' in function definition"),
+                ("def f():\n    x = 1\n    global x", "name 'x' is assigned to before global declaration"),
+            ):
+                assert_raises(=> parse(wrong_code), CoconutSyntaxError, err_has=err_has)
+            assert parse("def f():\n    for x in y:\n        if x: continue\n        break\n    return 1")
+        setup(line_numbers=False)
     #  (with or without line numbers, as long as it's clear which source line the error is on)
     setup(line_numbers=True)
     assert error_of("s = '''\nmulti\nline\n'''\nreturn s\n").line == 4
@@ -10499,6 +10586,8 @@ def test_newer_syntax_targets() -> bool:
             list_comp_code = "async def f(a): return " + list_comp
             if works:
                 assert parse(list_comp_code)
+                # (even with Python's own check for errors, which only applies to the version that it's done with)
+                assert parse(list_comp_code, "file")
             else:
                 assert_raises(=> parse(list_comp_code), CoconutTargetError)
     setup(line_numbers=False, target="2.7")
@@ -13211,7 +13300,7 @@ def test_line_numbers() -> bool:
 
 
 def test_typecheck_messages() -> bool:
-    from coconut.typecheck_messages import CopiedErrors, clean_message, is_internal_note, mentions_internals
+    from coconut.typecheck_messages import CopiedErrors, add_fall_through_hint, clean_message, find_fall_through, is_internal_note, mentions_internals
     def no_match_args(cls) = (
         f' (positional arguments in a class pattern match the attributes that the class lists in "__match_args__", and "{cls}" doesn\'t list any,'
         + f' so match its attributes by name instead, as in "{cls}(attr=pattern)")'
@@ -13580,6 +13669,48 @@ def test_typecheck_messages() -> bool:
         )
     ] == [False, True, False, True]
     assert not copied_errors.is_copy(union_method_err("__iter__"), "other.coco", variant_lines, 0)
+    # (which match a function falls off the end of, if that's certain, though not on Python 2, which can't parse the compiled code, and which no type checker runs on)
+    if not PY2:
+        setup(line_numbers=True, target="sys")
+        case_hint = " (when no case of the match on line 2 matches, the function ends without returning anything, so it needs more cases or an 'else:')"
+        match_hint = " (when the match on line 2 fails, the function ends without returning anything, so it needs an 'else:')"
+        pyright_missing = 'Function with declared return type "int" must return value on all code paths'
+        for body, hint in (
+            ("match x:\n        case int(): return 1", case_hint),
+            ("match x:\n        case int(): return 1\n        case str():\n            raise ValueError()", case_hint),
+            ("match x:\n        case int():\n            if x: return 1\n            else: return 2", case_hint),
+            ("match int() in x:\n        return 1", match_hint),
+            ("match int() in x if x > 1:\n        return 1", match_hint),
+            # (where something else can be why it does)
+            ("match x:\n        case int(): return 1\n        case str(): print(x)", None),
+            ("match x:\n        case int(): return 1\n    else: print(x)", None),
+            ("match x:\n        case int():\n            if x: return 1", None),
+            ("match int() in x:\n        return 1\n    else: x = 5", None),
+            ("match int() in x:\n        print(x)", None),
+            ("match int() in x:\n        return 1\n    print(x)", None),
+            ("if x: return 1", None),
+            ("for y in x:\n        match int() in x:\n            return 1", None),
+        ):
+            compiled_lines = parse("def f(x):\n    " + body + "\n").splitlines()
+            def_ind, = [i for i, line in enumerate(compiled_lines) if line.startswith("def f(")]
+            for missing_return, after in ((pyright_missing, '\n  "None" is not assignable to "int"'), ("Missing return statement", "  [return]")):
+                fall_through = find_fall_through(missing_return + after, compiled_lines, def_ind)
+                if hint is None:
+                    assert fall_through is None, body
+                else:
+                    match_ind, has_cases = fall_through
+                    assert "#2 " in compiled_lines[match_ind], (body, compiled_lines[match_ind])
+                    assert add_fall_through_hint(missing_return + after, 2, has_cases) == missing_return + hint + after, body
+            assert find_fall_through('"x" is not defined', compiled_lines, def_ind) is None
+        #  (which, if it's tail recursive, is at a return None of Coconut's own)
+        compiled_lines = parse("def f(x):\n    match x:\n        case int(): return f(1)\n").splitlines()
+        none_ind, = [i for i, line in enumerate(compiled_lines) if line.strip().startswith("return None")]
+        for returns_none in ('Type "None" is not assignable to return type "int"', 'Incompatible return value type (got "None", expected "int")'):
+            match_ind, has_cases = find_fall_through(returns_none, compiled_lines, none_ind)
+            assert "#2 " in compiled_lines[match_ind] and has_cases
+            assert add_fall_through_hint(returns_none, 2, has_cases) == returns_none + case_hint
+            assert find_fall_through(returns_none, compiled_lines, none_ind - 1) is None
+        setup(line_numbers=False)
     # (MyPy's notes about annotations that it doesn't check are only for those in the Coconut code)
     unchecked_note = "By default the bodies of untyped functions are not checked, consider\nusing --check-untyped-defs  [annotation-unchecked]"
     compiled_lines = ["    _coconut_case_match_check_0 = False  # type: _coconut.bool  #1", "    y = 1  # type: int  #2"]
@@ -13946,6 +14077,16 @@ xs = [_coconut.Annotated['t', _coconut_type_expr_0, t] for t in (int, str)]
         for not_warned in ("x = type" + called, "x = :type " + called, "x = type " + called + "  # NOQA", "x = (\\type) " + called):
             assert warnings_of(not_warned)[0] == [], not_warned
     for not_warned in ("x = type (int)", "x = type (int)[0]", "x = type (1 + 2)", "x = type (.real)", "x = type (is not)", "x: type (int)[] = []"):
+        assert warnings_of(not_warned)[0] == [], not_warned
+    # comparisons of type expressions, which are never equal to anything
+    for shown, name, comparison in (("type x", "x", "== int"), ("type x.y", "x.y", "is not int"), ("type x", "x", "in (int, str)"), ("type x", "x", "!=int")):
+        comparison_code = "x = 1\ny = " + shown + " " + comparison
+        assert warnings_of(comparison_code)[0] == [
+            "'" + shown + "' is a type expression, which is never equal to anything else (to compare what type a value has, use 'type(" + name + ")') (add '# NOQA' to suppress)",
+        ], comparison_code
+        assert warnings_of(comparison_code + "  # NOQA")[0] == []
+        assert warnings_of("x = 1\ny = type(" + name + ") " + comparison)[0] == []
+    for not_warned in ("x = type int if type(5) == int else type str", "x = [type t for t in (int, str)]", "x = type int |> print"):
         assert warnings_of(not_warned)[0] == [], not_warned
     # type statements that are missing their value
     for no_value in ("type int", "type int?", "type list[int]", "(type int)", "def f():\n    type int"):
@@ -14992,6 +15133,17 @@ def test_formatter() -> bool:
         ("try:\n    pass\nexcept IndexError as e if is_handled(e, 1):\n    pass\n", "try:\n    pass\nexcept IndexError as e if is_handled(\n    e, 1\n):\n    pass\n"),
         # (lines with nothing to split them at and the parameters of lambdas aren't split)
         ("some_long_name_that_wont_fit_anywhere_at_all\n", "some_long_name_that_wont_fit_anywhere_at_all\n"),
+        # (the body of a statement goes on its own line, if it was on the same line as the rest of the statement)
+        (
+            "match x:\n    case [y, z] if y > 1: return some_function(y)\n    case _: return 0\n".replace("return", "x ="),
+            "match x:\n    case [y, z] if y > 1:\n        x = some_function(y)\n    case _: x = 0\n",
+        ),
+        ("match [y, z] in x: print(some_function(y))\n", "match [y, z] in x:\n    print(some_function(y))\n"),
+        ("if some_condition: some_name = {1: some_value}  # a\nelse: x = 1\n", "if some_condition:\n    some_name = {1: some_value}  # a\nelse: x = 1\n"),
+        ("for x in xs: some_function(first, second, third_one)\n", "for x in xs:\n    some_function(\n        first, second, third_one\n    )\n"),
+        ("def f(x, y): return some_function(x, y, x)\n", "def f(x, y):\n    return some_function(x, y, x)\n"),
+        ("if x: pass\nelse: some_function(first, second, third)\n", "if x: pass\nelse:\n    some_function(first, second, third)\n"),
+        ("f = (x) => lambda: {1: some_function(x, x)}\n".replace("lambda:", "() =>"), "f = (x) => () => {\n    1: some_function(x, x)\n}\n"),
         ("g = def (int(first), second) => first + second\n", "g = def (int(first), second) => first + second\n"),
         ("ys = map((def ([x, y]) => x + y), xs_and_more)\n", "ys = map(\n    (def ([x, y]) => x + y),\n    xs_and_more,\n)\n"),
         ("y = (first_argument, second_arg) => first_argument\n", "y = (first_argument, second_arg) => first_argument\n"),

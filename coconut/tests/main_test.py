@@ -2749,6 +2749,14 @@ case def area:
 a: int = (.+1)
 b: int = (a=1, b="x")
 c: int = add$(?, 1)
+def sign(x: int | str) -> int:
+    match x:
+        case int(): return x
+def fact(n: int, acc: int) -> int:
+    match 0 in n:
+        return acc
+    match int() in n if n > 0:
+        return fact(n - 1, acc * n)
 '''
 
 # (type checkers should report the sequence patterns that only match strings under Coconut's old rules, but no others)
@@ -7590,6 +7598,8 @@ print('{"generalDiagnostics": ["no threads"]}')
                         "(a: int, b: str)",
                         "partial[int]",
                         "    a: int = (.+1)",
+                        " (when no case of the match on line 14 matches, the function ends without returning anything, so it needs more cases or an 'else:')",
+                        " (when the match on line 19 fails, the function ends without returning anything, so it needs an 'else:')",
                     ):
                         assert expected in output, (type_checking_args, expected, output)
                     assert "_coconut" not in output, (type_checking_args, output)

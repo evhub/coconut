@@ -33,6 +33,7 @@ from coconut.constants import (
     report_this_text,
     min_squiggles_in_err_msg,
     default_max_err_msg_lines,
+    max_err_msg_line_len,
 )
 from coconut.util import (
     pickleable_obj,
@@ -80,6 +81,28 @@ if PY2:
     _SyntaxError = CoconutPy2SyntaxError
 else:
     _SyntaxError = SyntaxError
+
+
+def shorten_line(line, point, endpoint, show_endpoint=False):
+    """Get (line, point, endpoint) with only the part of line around point (or endpoint, if show_endpoint) if it's too long to
+    show all of in an error message."""
+    if len(line) <= max_err_msg_line_len:
+        return line, point, endpoint
+    # (starting at least a third of what's shown before the error, and showing all of the error if possible)
+    context_len = max_err_msg_line_len // 3
+    if show_endpoint:
+        start = max(point - context_len, endpoint - 2 * context_len)
+    else:
+        start = point - context_len
+    start = clip(start, 0, len(line) - max_err_msg_line_len)
+    end = start + max_err_msg_line_len
+    before = "..." if start > 0 else ""
+    after = "..." if end < len(line) else ""
+    point, endpoint = (
+        len(before) + ind - start if start <= ind <= end else 0 if ind < start else len(before) + max_err_msg_line_len
+        for ind in (point, endpoint)
+    )
+    return before + line[start:end] + after, point, endpoint
 
 
 class BaseCoconutException(BaseException, pickleable_obj):
@@ -231,7 +254,8 @@ class CoconutSyntaxError(CoconutException):
         if source:
             if point is None:
                 for line in source.splitlines():
-                    message_parts += ["\n", " " * taberrfmt, clean(line)]
+                    line, _, _ = shorten_line(clean(line), 0, 0)
+                    message_parts += ["\n", " " * taberrfmt, line]
             else:
                 source = normalize_newlines(source)
                 point = clip(point, 0, len(source))
@@ -278,6 +302,7 @@ class CoconutSyntaxError(CoconutException):
                     # adjust only cols that are too large based on clean/rstrip
                     point_ind = clip(point_ind, 0, len(part))
                     endpoint_ind = clip(endpoint_ind, point_ind, len(part))
+                    part, point_ind, endpoint_ind = shorten_line(part, point_ind, endpoint_ind, show_endpoint=self.point_to_endpoint)
 
                     # add code to message, highlighting part only at end so as not to change len(part)
                     message_parts += ["\n", " " * taberrfmt, highlight(part)]
@@ -307,6 +332,9 @@ class CoconutSyntaxError(CoconutException):
 
                     point_ind = clip(point_ind, 0, len(lines[0]))
                     endpoint_ind = clip(endpoint_ind, 0, len(lines[-1]))
+                    lines[0], point_ind, _ = shorten_line(lines[0], point_ind, point_ind)
+                    lines[-1], _, endpoint_ind = shorten_line(lines[-1], endpoint_ind, endpoint_ind)
+                    lines[1:-1] = [shorten_line(line, 0, 0)[0] for line in lines[1:-1]]
 
                     max_line_len = max(len(line) for line in lines)
 

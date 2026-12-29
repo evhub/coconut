@@ -2402,6 +2402,17 @@ class Command(object):
                 compiled_lines_cache[key] = []
         return compiled_lines_cache[key]
 
+    def explain_fall_through(self, message, compiled_path, line_ind, compiled_lines_cache):
+        """If the message about the given compiled location says that a function can end without returning anything, add which match
+        that's after, if that's certain."""
+        from coconut.typecheck_messages import add_fall_through_hint, find_fall_through
+        fall_through = find_fall_through(message, compiled_lines_cache.get(compiled_path, ()), line_ind)
+        if fall_through is None:
+            return message
+        match_line_ind, has_cases = fall_through
+        _, match_ln = self.coconut_location_for(compiled_path, match_line_ind, compiled_lines_cache)
+        return message if match_ln is None else add_fall_through_hint(message, match_ln, has_cases)
+
     def map_mypy_line(self, line, compiled_lines_cache):
         """Rewrite a MyPy output line to point to the Coconut source if possible, and to not refer to Coconut's internals."""
         # MyPy messages can span multiple lines (with --pretty, the message is wrapped
@@ -2415,6 +2426,13 @@ class Command(object):
         source_path, coconut_ln = self.coconut_location_for(compiled_path, ln - 1, compiled_lines_cache)
         if coconut_ln is None:
             return "\n".join(msg_lines)
+        start_match = mypy_message_start_regex.search(msg_lines[0])
+        if start_match:
+            msg = self.get_mypy_message("\n".join(msg_lines))
+            explained_msg = self.explain_fall_through(msg, compiled_path, ln - 1, compiled_lines_cache)
+            if explained_msg != msg:
+                msg_lines[:self.mypy_message_end(msg_lines) + 1] = [msg_lines[0][:start_match.end()] + explained_msg]
+                match = mypy_location_regex.match(msg_lines[0])
         msg_lines[0] = "{source}:{coconut_ln}{rest}".format(
             source=showpath(source_path),
             coconut_ln=coconut_ln,
@@ -2438,12 +2456,14 @@ class Command(object):
         line_ind = start.get("line", 0)
         col_ind = start.get("character", 0)
         severity = diagnostic.get("severity", "error")
+        source_path, coconut_ln = self.coconut_location_for(compiled_path, line_ind, compiled_lines_cache)
         message = clean_message(diagnostic.get("message", "").rstrip())
+        if coconut_ln is not None:
+            message = self.explain_fall_through(message, compiled_path, line_ind, compiled_lines_cache)
         rule = diagnostic.get("rule")
         if rule:
             message += " [" + rule + "]"
 
-        source_path, coconut_ln = self.coconut_location_for(compiled_path, line_ind, compiled_lines_cache)
         if coconut_ln is None:
             return "{path}:{ln}:{col}: {severity}: {message}".format(
                 path=showpath(compiled_path),
