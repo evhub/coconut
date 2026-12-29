@@ -145,7 +145,7 @@ and then set up your editor to use it:
 
 ### When Something Goes Wrong
 
-If there's a syntax error in your code, Coconut won't compile it, and will show you where the problem is:
+If there's a syntax error in your code, Coconut won't compile it, and will show you where the problem is (or where all of them are, if there are several):
 ```
 CoconutParseError: expected an expression after '+' (line 1 in 'average.coco')
   def average(xs) = sum(xs) +

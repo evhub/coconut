@@ -301,6 +301,36 @@ def test_syntax_error_diagnostic(client, project):
     assert [d for d in client.diagnostics(uri, version=2) if d["severity"] == 1] == []
 
 
+def test_all_syntax_errors(client, project):
+    text = "x = 1 +\ndef f(y):\n    return y\nz = 5 5\na = (1\nb = f(z)\nc = 2 *\n"
+    uri = client.open(os.path.join(project, "all_broken.coco"), text)
+
+    def error_lines(diags):
+        return [d["range"]["start"]["line"] for d in diags if d["severity"] == 1]
+
+    def wait_for_errors(version, lines):
+        """Wait for the errors to be on exactly these lines, returning the lines of the ones that were shown before that."""
+        shown = []
+        while True:
+            shown.append(error_lines(client.diagnostics(uri, version=version)))
+            if shown[-1] == lines:
+                return shown[:-1]
+
+    # the first one that's found is shown without waiting for the rest
+    assert wait_for_errors(1, [0, 3, 4, 6]) == [[4]]
+    # the rest stay while they're being looked for again
+    text = "# comment\n" + text.replace("5 5", "5")
+    client.change(uri, text, 2)
+    assert wait_for_errors(2, [1, 5, 7]) == [[5, 1, 7]]
+    # and go away once they're all fixed
+    text = text.replace("1 +", "1").replace("(1", "1").replace("2 *", "2")
+    client.change(uri, text, 3)
+    assert wait_for_errors(3, []) == []
+    # nothing but the first one is looked for if there's only one
+    client.change(uri, text + "d = 5 5\n", 4)
+    assert wait_for_errors(4, [8]) == []
+
+
 def test_lint_diagnostics(client, project):
     text = "import sys\ndef f(x) = x + undefined_name\ndef g():\n    unused_local = 3\n    return 1\n"
     uri = client.open(os.path.join(project, "lint.coco"), text)
@@ -4055,6 +4085,9 @@ def test_mcp_check(mcp, coco_file):
     assert "0 errors" in text and "'sys'" in text
     text, err = tool(mcp, "coconut_check", code="x = (1 +\n")
     assert "1 error" in text and ":1:5: error: unclosed" in text
+    text, err = tool(mcp, "coconut_check", code="x = 1 +\ny = (1\nz = 5 5\n")
+    assert text.startswith("Checked 1 file: 3 errors, 0 warnings."), text
+    assert [line.split(":")[1] for line in text.splitlines()[1:]] == ["1", "2", "3"], text
 
 
 def test_mcp_notebook(mcp, tmp_path):
@@ -4388,6 +4421,9 @@ def test_cli_errors(tmp_path):
     path.write_text("x = 1\ny = = 2\n")
     code, out, err = run_cli("compile", str(path))
     assert (code, out) == (1, "") and "bad.coco:2:5: error: expected an expression" in err, (out, err)
+    path.write_text("x = 1 +\ny = (1\nz = 5 5\n")
+    code, out, err = run_cli("check", str(path))
+    assert code == 1 and [line.split("bad.coco:")[1][:2] for line in out.splitlines()] == ["1:", "2:", "3:"], (out, err)
     code, out, err = run_cli("symbols", str(tmp_path / "missing.coco"))
     assert code == 2 and "missing.coco" in err and "Traceback" not in err, err
 

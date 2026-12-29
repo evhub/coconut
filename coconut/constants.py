@@ -523,6 +523,12 @@ max_err_msg_line_len = 300
 # how many warnings about the same thing (if they're ones that get limited) to show for each file
 max_repeated_warnings = 3
 
+# how many syntax errors to show for each file, and how many lines to parse again to find them (as many as the file has, times the first,
+#  plus the second)
+max_syntax_errs = 20
+max_reparsed_lines_factor = 3
+min_reparsed_lines = 1000
+
 # for pattern-matching
 default_matcher_style = "python warn"
 wildcard = "_"
