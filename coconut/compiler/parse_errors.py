@@ -1188,13 +1188,13 @@ def match_expr_missing_colon_message(original, loc):
 only_in_pattern_re = lazy_regex(r"match\b|.*(?:[^\w\s.,*()\[\]]|(?<![\w.])(?:\d|(?:and|or|as|is|in)\b)|\w[ \t]*\([^()]*\)[ \t]*(?:,|\Z))", re.U)
 
 
-def in_whole_value_parens(original, line_start, loc):
-    """Whether loc is right after a parenthesis that's right after the = or return in the line that starts at line_start, and that
+def in_whole_value_parens(original, loc):
+    """Whether loc is right after a parenthesis (or on the line after it) that's right after the = or return in its line, and that
     isn't closed until the end of a line."""
     paren_index = unclosed_bracket(original, loc)
-    if paren_index is None or paren_index < line_start or original[paren_index] != "(" or strip_line(original[paren_index + 1:loc]) or unclosed_bracket(original, paren_index) is not None:
+    if paren_index is None or original[paren_index] != "(" or strip_line(original[paren_index + 1:loc]).strip() or unclosed_bracket(original, paren_index) is not None:
         return False
-    before = strip_line(original[line_start:paren_index]).rstrip(" \t\x0c")
+    before = strip_line(original[line_bounds(original, paren_index)[0]:paren_index]).rstrip(" \t\x0c")
     if before != "return" and not plain_assign_eq_re.search(before + " ", len(before) - 1):
         return False
     close_ind = split_at_top_level(original, (), start=paren_index + 1, stop_at=")")[1]
@@ -1232,7 +1232,7 @@ def misplaced_match_expr_message(original, loc):
                 "a match expression can't be the body of a lambda, so define a function for it, as in 'def f(x) = match x:', and use that",
                 match_start,
             )
-        if in_whole_value_parens(original, line_start, match_start):
+        if in_whole_value_parens(original, match_start):
             return ("a match expression can't go in parentheses, so leave them off (as in 'x = match ...:')", match_start)
         return (
             "a match expression has to be the whole value of an assignment (as in 'x = match ...:'), 'return', assignment"
