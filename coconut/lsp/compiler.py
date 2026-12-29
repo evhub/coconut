@@ -504,7 +504,8 @@ def compile_coconut(code, settings=None):
                 could_be_others = not comp.finds_other_errs
             compiled = parse(code, "sys")
         except CoconutException as err:
-            diagnostics += [_err_to_diagnostic(err, source_lines, SEVERITY_ERROR) for err in (err,) + tuple(getattr(err, "other_errors", ()))]
+            errs = (err,) + tuple(getattr(err, "other_errors", ()))
+            diagnostics += [_err_to_diagnostic(one_err, source_lines, SEVERITY_ERROR) for one_err in errs]
             diagnostics.sort(key=lambda diag: (diag["range"]["start"]["line"], diag["range"]["start"]["character"]))
         except RecursionError:
             diagnostics.append({
