@@ -421,6 +421,37 @@ def match_class(cls: _T_cls, cls_again: _t.Callable[_P_cls, object]) -> _T_cls: 
 @_t.overload
 def match_class(cls: object, cls_again: object) -> _t.Any: ...
 def _same_instance(item: _T_instance) -> _T_instance: ...
+# what type checkers see (. matches <pattern>) as, given the function that it compiles to, going by what that says about what matches,
+#  if anything (which can't be an overload of one function, since to MyPy, a function that takes an Any could match any of them),
+#  since MyPy sees what a function that takes an Any narrows the items of an iterable to as an Any, and doesn't allow
+#  functions that narrow to different types in the same list
+_T_section_co = _t.TypeVar("_T_section_co", covariant=True)
+class BaseMatchesSection:
+    """What (. matches <pattern>) is to type checkers."""
+    def __call__(self, item: _t.Any, /) -> bool: ...
+class MatchesSection(BaseMatchesSection, _t.Generic[_T_section_co]):
+    """What (. matches <pattern>) is to type checkers if everything that matches is one of the given type."""
+    def __call__(self, item: _t.Any, /) -> TypeGuard[_T_section_co]: ...
+class ExactMatchesSection(MatchesSection[_T_section_co]):
+    """What (. matches <pattern>) is to type checkers if what matches is exactly everything that is one of the given type."""
+    def __call__(self, item: _t.Any, /) -> TypeIs[_T_section_co]: ...  # type: ignore
+def matches_test_section(func: _t.Callable[[_t.Any], bool]) -> BaseMatchesSection: ...
+def matches_section(func: _t.Callable[[_t.Any], TypeGuard[_T_instance]]) -> MatchesSection[_T_instance]: ...
+def exact_matches_section(func: _t.Callable[[_t.Any], TypeIs[_T_instance]]) -> ExactMatchesSection[_T_instance]: ...
+# matches_data_section(cls, ...) is the same for (. matches cls(...) | ...) where the compiler doesn't know what cls is, such as when it's
+#  imported, which says what matches if every cls is a data type (other classes could be a base class of the type of what gets
+#  matched, which only knowing that it's an instance of the base class would then lose)
+_T_data1 = _t.TypeVar("_T_data1", bound=_DataType)
+_T_data2 = _t.TypeVar("_T_data2", bound=_DataType)
+_T_data3 = _t.TypeVar("_T_data3", bound=_DataType)
+@_t.overload
+def matches_data_section(cls1: _t.Type[_T_data1]) -> MatchesSection[_T_data1]: ...
+@_t.overload
+def matches_data_section(cls1: _t.Type[_T_data1], cls2: _t.Type[_T_data2]) -> MatchesSection[_t.Union[_T_data1, _T_data2]]: ...
+@_t.overload
+def matches_data_section(cls1: _t.Type[_T_data1], cls2: _t.Type[_T_data2], cls3: _t.Type[_T_data3]) -> MatchesSection[_t.Union[_T_data1, _T_data2, _T_data3]]: ...
+@_t.overload
+def matches_data_section(*classes: object) -> BaseMatchesSection: ...
 # pattern_class(cls) is what MyPy sees patterns that match cls as matching instead (see data_pattern), if there's something
 if MYPY:
     @_t.overload

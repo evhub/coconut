@@ -252,6 +252,7 @@ from coconut.compiler.matching import (
 )
 from coconut.compiler.grammar import (
     Grammar,
+    matches_section_regex,
     make_lazy_list,
     make_lazy_comp,
     make_lambda,
@@ -9807,6 +9808,10 @@ if TYPE_CHECKING:
 
                 if name == "expr":
                     func, = split_item
+                    # (a (. matches <pattern>) section that's called directly can just be its function)
+                    matches_section = matches_section_regex.match(func)
+                    if matches_section:
+                        func = matches_section.group(1)
                     self.check_pipe_into_call(loc, func)
                     if func.startswith("_coconut_flatten("):
                         self.warn_pipe_into_chain(original, loc)
@@ -17898,7 +17903,16 @@ def {name}({params}):{type_comment}
         self.when_expr_setnames_known(func_name, self.expr_setnames_contexts_out_to(None), close_over_names)
 
         if is_section:
-            return func_name
+            # (MyPy can't use what a function's return type says about what it's given here (see matches_section in the stubs), and what
+            #  the return type can't say, since what the pattern uses as a class could be anything that isinstance takes, is instead
+            #  worked out by type checkers from what it is; negated, all that's known is that something doesn't match)
+            if in_class_body:
+                return func_name
+            for_type_checkers = None if negate or return_type != "_coconut.bool" else self.get_matches_data_section(pattern)
+            if for_type_checkers is None:
+                section_func = {"TypeIs": "exact_matches_section", "TypeGuard": "matches_section"}.get(return_type.split("[")[0].split(".")[-1], "matches_test_section")
+                for_type_checkers = "_coconut." + section_func + "(" + func_name + ")"
+            return "(" + for_type_checkers + " if TYPE_CHECKING else " + func_name + ")"
         test = func_name + "(" + ", ".join([item] + early_names) + ")"
         if implied is not None:
             # (if the implied condition is false, then so was the test, rather than, e.g., an Any being None; MyPy doesn't take not
@@ -17933,6 +17947,14 @@ def {name}({params}):{type_comment}
             # (Pyright would otherwise take text_check as possibly being true without what implied checks being so)
             implied = text_check(expr) + " and False or " + implied
         return "_coconut.bool", implied
+
+    def get_matches_data_section(self, pattern):
+        """Get what type checkers should see (. matches <pattern>) as if everything the given pattern matches is an instance of
+        something that isn't known to be a class (see get_match_class), such as an imported data type, or None."""
+        checks = implied_checks(pattern)
+        if checks is None or len(checks) > 3 or not all(kind == "class" for kind, _ in checks) or usable_checks(checks, self.names_bound_by_patterns([pattern])) != checks:
+            return None
+        return "_coconut.matches_data_section(" + ", ".join(cls_name for _, cls_name in checks) + ")"
 
     def match_func_signature(self, loc, matches):
         """Get the parameters of a function with the signature that a pattern-matching function's patterns give it, for

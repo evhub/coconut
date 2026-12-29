@@ -1085,6 +1085,29 @@ def enhanced_builtins_typing_test() -> bool:
         assert_type(matching_points |> map$(.x) |> list, List[int])
         matching_points_list: List[Vec2] = takewhile((. matches Vec2(_, _)), points) |> list
         other_points: List[Vec2] = points |> dropwhile$(. matches Vec2(_, _)) |> list  # type: ignore[arg-type]
+    # a matches section narrows what it's given to what its pattern matches, including where the compiler doesn't know that what the
+    #  pattern uses is a data type, as when it's imported, in which case it could also be, e.g., a tuple of types
+    also_vec, also_str, vec_or_int = Vec2, str, (Vec2, int)
+    mixed: List[Vec2 | int | str | None] = [Vec2(1, 2), 3, "a", None]
+    if TYPE_CHECKING:
+        assert_type(mixed |> filter$(. matches Vec2(_, _)) |> list, List[Vec2])
+        assert_type(mixed |> filter$(. matches int()) |> list, List[int])
+        assert_type(mixed |> filter$(. matches Vec2(_, 2)) |> list, List[Vec2])
+        assert_type(mixed |> filter$(. matches also_vec(_, _)) |> list, List[Vec2])
+        assert_type(mixed |> filter$(. matches class also_vec()) |> map$(.x) |> list, List[int])
+        assert_type(mixed |> filter$(. matches Vec2(_, _) | also_vec(_, 1)) |> list, List[Vec2])
+        assert_type(mixed |> filter$(. not matches also_vec(_, _)) |> list, List[Vec2 | int | str | None])
+        assert_type(mixed |> filter$(. matches vec_or_int()) |> list, List[Vec2 | int | str | None])
+        assert_type(mixed |> filter$(. matches also_str()) |> list, List[Vec2 | int | str | None])
+        assert_type(mixed |> takewhile$(. matches also_vec(_, _)) |> list, List[Vec2])
+    assert mixed |> filter$(. matches also_vec(_, _)) |> map$(.x) |> list == [1]
+    assert mixed |> filter$(. matches vec_or_int()) |> list |> len == 2
+    # (and several of them can go together)
+    sections = {
+        "vec": (. matches Vec2(_, _)), "also": (. matches also_vec(_, _)), "int": (. matches int()),
+        "not_none": (. not matches None), "not_vec": (. not matches also_vec(_, _)), "str": (. matches also_str()),
+    }
+    assert [name for name, section in sections.items() if section(3)] == ["int", "not_none", "not_vec"]
     assert [1, None, 2] |> takewhile$(. is not None) |> list == [1]
     assert [1, "a", 2] |> takewhile$(. matches int(_)) |> list == [1]
     assert [1, "a", 2] |> dropwhile$(. matches int(_)) |> list == ["a", 2]
