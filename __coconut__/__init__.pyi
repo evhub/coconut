@@ -2778,7 +2778,8 @@ def _coconut_chain_op(
     iter1: _t.Iterable[_T],
     iter2: _t.Iterable[_U],
     /,
-) -> flatten[_t.Union[_T, _U]]: ...
+) -> flatten[_t.Union[_T, _U]]:
+    ...
 @_t.overload
 def _coconut_chain_op(*iterables: _t.Iterable[_T]) -> flatten[_T]:
     """Iterator chaining operator (::). Equivalent to (*iterables) => flatten(iterables).
