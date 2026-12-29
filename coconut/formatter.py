@@ -1500,6 +1500,9 @@ class Formatter(object):
         by it to warn about them (see Compiler.check_other_language_operators), and the space that makes '(. matches x)' an
         operator section."""
         for line in self.lines:
+            # (an operator section can also be at the start of a line in brackets)
+            if len(line.tokens) > 1 and line.tokens[0].kind == DOT and line.tokens[1].ws and line.tokens[1].text == "matches":
+                line.tokens[1].sep = " "
             for k in range(1, len(line.tokens) - 1):
                 prev, tok, nxt = line.tokens[k - 1:k + 2]
                 if tok.kind == DOT and nxt.ws and nxt.text == "matches" and prev.kind not in (NAME, CLOSE):

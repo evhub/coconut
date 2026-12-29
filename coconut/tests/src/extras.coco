@@ -15106,6 +15106,7 @@ def test_formatter() -> bool:
         ("(.%2==0)\n", "(. % 2 == 0)\n"),
         ("x = f . g\ny = xs ++ ys\nz = x <- y\nw = a.b . c\nv = (. matches 1)\n", "x = f . g\ny = xs ++ ys\nz = x <- y\nw = a.b.c\nv = (. matches 1)\n"),
         #  (nor in the '.' of an operator section of 'matches')
+        ("f = filter$(\n    .  matches int()\n)\n", "f = filter$(\n    . matches int()\n)\n"),
         ("f = (.  matches   ==x)\ng = (.not matches Ok( _ ))\nh = x not matches ==y\n", "f = (. matches ==x)\ng = (. not matches Ok(_))\nh = x not matches ==y\n"),
         ("x = f $ y\nx = f(1) $ 2\nx = f $ (y)\nx <- 5\ny = x <- 5\n", "x = f $ y\nx = f(1) $ 2\nx = f$(y)\nx <- 5\ny = x < -5\n"),
         #  (nor in an assignment with a backtick call right before its '=', which looks like it's in-place)
