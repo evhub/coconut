@@ -991,6 +991,8 @@ def in_try_for_name_error(original, loc):
 
 # a 'where:' on a line of its own (rather than after the statement whose names its block defines)
 where_line_re = lazy_regex(r"where[ \t]*:\Z")
+# the same, but possibly missing its ':' or with its block after it, as in 'where' or 'where y = 1'
+where_line_start_re = lazy_regex(r"where[ \t]*(?::|$|\n|#\d|[^\W\d]\w*(?:[ \t]*[(,][^=\n]*)?[ \t]*=(?!=))", re.U)
 # a 'where:' at the end of a line, whether on its own or after its statement
 ends_with_where_re = lazy_regex(r"(?<![\w.])where[ \t]*:\Z")
 
@@ -1047,7 +1049,7 @@ def is_last_in_block(original, header):
     for i, (_, line) in enumerate(lines_after_block(original, header)):
         if indentation_of(line) < header_indent:
             return True
-        if i == 0 and not where_line_re.match(strip_comment(strip_line(line))) or i > 0 and indentation_of(line) == header_indent:
+        if i == 0 and not where_line_start_re.match(strip_line(line)) or i > 0 and indentation_of(line) == header_indent:
             return False
     return True
 
@@ -1178,12 +1180,19 @@ def misplaced_where_message(original, loc):
         elif prev is not None and loc <= where_start and where_line_re.match(strip_comment(strip_line(prev[1]))):
             return ("expected an indented block after 'where:'", prev[0] + len(prev[1]) - len(strip_line(prev[1])))
         if is_haskell_where:
+            # (after a match expression, only the ':' is missing)
+            where_line_start = line_bounds(original, where_start)[0]
+            where_indent = indentation_of(original[where_line_start:line_bounds(original, where_start)[1]])
+            header = next(((start, prev_line) for start, prev_line in previous_lines(original, where_line_start) if indentation_of(prev_line) <= where_indent), None)
+            if header is not None and indentation_of(header[1]) == where_indent and in_match_expr(original, next(previous_lines(original, where_line_start))[0]):
+                return (missing_where_colon_message, where_start)
             return ("'where' goes at the end of the line with the statement it's for, with a ':' and an indented block after it (as in 'x = y + 1 where:' followed by 'y = 1')", where_start)
         return None
     if not continued_on_next_line_re.match(original[line_start + len(strip_comment(line)):]):
         return ("expected an indented block after 'where:'", where_start)
     # one that's lined up with the cases of a match expression, or with an assignment function whose block ends with one
     for_match = in_match_expr(original, loc)
+    where_match_is = ""
     if not for_match:
         indent = indentation_of(line)
         # the statement before it, and the last one in that statement's block, if any
@@ -1191,16 +1200,21 @@ def misplaced_where_message(original, loc):
         for prev in previous_lines(original, loc):
             prev_indent = indentation_of(prev[1])
             if prev_indent <= indent:
+                if prev_indent == indent and block_keyword_of(prev[1]) in ("elif", "else", "except", "finally"):
+                    continue
                 break
             if last_in_prev is None or prev_indent < indentation_of(last_in_prev[1]):
                 last_in_prev = prev
+            # (or a match expression inside of the block of the statement before it)
+            if match_expr_header_re.search(strip_comment(strip_line(prev[1]))):
+                where_match_is = ", which is further in than this"
         for_match = (
             last_in_prev is not None and is_match_header(last_in_prev[1])
             and indentation_of(prev[1]) == indent and assign_def_header_re.match(strip_comment(strip_line(prev[1])))
         )
     return (
-        match_expr_msg
-        if for_match else
+        match_expr_msg.replace(" (and", where_match_is + " (and", 1)
+        if for_match or where_match_is else
         "'where:' goes at the end of the line with the statement it's for, as in 'x = y where:' (only that of a match expression"
         + " goes on a line of its own, right after its 'match' block)",
         where_start,
@@ -1366,6 +1380,17 @@ starred_split_re = lazy_regex(
     r"(?:^match[ \t]+|^|(?<=[(\[,])|(?<=[(\[,][ \t]))(?<!\w[(\[])[ \t]*(" + split_part_re + r")([ \t]*(::|\+)[ \t]*)(" + split_part_re + r")(?![\w.(\[{])",
     re.U,
 )
+# a split pattern with only names and other patterns in parentheses in it, as in '("a" | "b") + rest'
+in_parens_re = r"\((?:[^()]|\((?:[^()]|\([^()]*\))*\))*\)"
+parens_split_re = lazy_regex(
+    r"(?:^match[ \t]+|^|(?<=[(\[,|])|(?<=[(\[,|][ \t]))[ \t]*(?:(" + in_parens_re + r")|[^\W\d]\w*)[ \t]*(::|\+)[ \t]*"
+    r"(?:(" + in_parens_re + r")|[^\W\d]\w*)(?![\w.(\[{])(?![ \t]*(?:::|\+))",
+    re.U,
+)
+# a class pattern without parentheses next to a string or sequence pattern, as in '"a" + str(rest)'
+class_after_literal_re = lazy_regex(r"[\])" + unwrapper + r"][ \t]*(::|\+)[ \t]*(" + class_pattern_re + r")", re.U)
+# a split pattern whose first part ends with an 'as', as in '"a" as x + rest'
+as_split_re = lazy_regex(r"(?<![\w.])as[ \t]+[^\W\d]\w*[ \t]*(::|\+)", re.U)
 starred_part_re = lazy_regex(r"[\[(](?:.*,)?[ \t]*\*[ \t]*([^\W\d]\w*)[ \t]*(?:,.*)?[\])]\Z", re.U)
 
 
@@ -1451,6 +1476,49 @@ def bare_split_message(text, start, end, loc):
             start + split_match.start(1),
             (old, new) if new is not None else None,
         )
+    # (what says where one part ends has to be a string or sequence pattern itself, rather than another pattern of them)
+    for split_match in parens_split_re.finditer(text[start:end]):
+        first, op, second = split_match.groups()
+        if start + split_match.start(2) > loc:
+            continue
+        for part, part_start in ((first, split_match.start(1)), (second, split_match.start(3))):
+            while part is not None and re.match(r"\(" + in_parens_re + r"\)\Z", part):
+                part, part_start = part[1:-1], part_start + 1
+            inside = None if part is None else top_level_text(part[1:-1])
+            if inside is None or "," in inside:
+                continue
+            literal = "[x]" if op == "::" or "[" in inside else '"a"'
+            needs_literal = "one side of '" + op + "' in a pattern has to be a string or a sequence in brackets" if op == "+" else "one side of '::' in a pattern has to be a sequence in brackets"
+            if re.search(r"\bas[ \t]+[^\W\d]\w*[ \t]*\Z", inside, re.U):
+                return (
+                    needs_literal + ", without an 'as' (to give a name to the whole pattern, put the 'as' at the end, as in '"
+                    + literal + " " + op + " rest as whole')",
+                    start + part_start,
+                )
+            if re.search(r"\||\bor\b", inside):
+                other_literal = "[_, x]" if literal == "[x]" else '"b"'
+                return (
+                    needs_literal + ", rather than several alternatives in parentheses (give each alternative its own '" + op + "', as in '"
+                    + literal + " " + op + " rest | " + other_literal + " " + op + " rest')",
+                    start + part_start,
+                )
+    for split_match in class_after_literal_re.finditer(text[start:end]):
+        op, cls = split_match.groups()
+        if start + split_match.start(1) <= loc and is_class_name(cls.split("(")[0]):
+            can_quote = not any(c in cls for c in unquotable_chars)
+            return (
+                "only names, strings, and sequences in brackets can be next to a '" + op + "' in a pattern without parentheses around them (use '"
+                + op + " (" + (cls if can_quote else cls.split("(")[0] + "(...)") + ")')",
+                start + split_match.start(2),
+                (cls, "(" + cls + ")") if can_quote else None,
+            )
+    for split_match in as_split_re.finditer(top_level_text(text[start:end])):
+        op = split_match.group(1)
+        if start + split_match.end() <= loc + 1:
+            return (
+                "an 'as' in a pattern can't have a '" + op + "' after it (to give a name to the whole pattern, put the 'as' at the end, as in '[x] " + op + " rest as whole')",
+                start + split_match.start(),
+            )
     return None
 
 
@@ -2136,6 +2204,9 @@ def closest_op(run):
 why_no_colon_in_op = ", which always separates what's before and after it, as in 'xs[i:j]'"
 
 
+star_import_from_re = lazy_regex(r"(?:^|\n)[ \t" + indent_chars + r"]*from[ \t]+([^\W\d.][\w.]*|\.+[\w.]*)[ \t]+import[ \t]*\*", re.U)
+
+
 def unknown_op_message(original, endpoint):
     """If the parser stopped in or right before a run of operator characters that isn't an operator, say so,
     as (message, where the run starts, (run, the operator it's likely a typo of) or None), or return None."""
@@ -2192,7 +2263,12 @@ def unknown_op_message(original, endpoint):
             if run[:i] in operand_ops and run[:i] != "~" and run[i:] in binary_only_ops:
                 return ("expected an expression between '" + run[:i] + "' and '" + run[i:] + "'", run_start + i, None)
     if op is not None:
-        return ("unknown operator '" + run + "' (did you mean '" + op + "'?)", run_start, (run, op))
+        message = "unknown operator '" + run + "' (did you mean '" + op + "'?"
+        # (star imports don't import custom operators, since the compiler can't know about those)
+        star_import_match = None if ":" in run or in_op_def else star_import_from_re.search(original)
+        if star_import_match:
+            message += " if it's a custom operator, import it with 'from " + star_import_match.group(1) + " import operator " + run + "', as 'import *' doesn't"
+        return (message + ")", run_start, (run, op))
     if ":" in run:
         return ("unknown operator '" + run + "' (which can't be a custom operator, as those can't contain ':'" + why_no_colon_in_op + ")", run_start, None)
     return ("unknown operator '" + run + "' (to use it as a custom operator, declare it first with 'operator " + run + "', or import it with 'from <module> import operator " + run + "')", run_start, None)
@@ -4260,6 +4336,20 @@ rest_of_assign_op_re = lazy_regex(r"[ \t\x0c]*[-+|&*/%<>@^?.:]*" + assign_eq)
 start_of_assign_op_re = lazy_regex(r"[ \t\x0c]*[-+|&*/%<>@^?.:]*[ \t\x0c]*\Z")
 
 
+# an update section with the wrong operator, as in '(.x := 1)' or '(.x: 1)'
+update_colon_re = lazy_regex(r"\([ \t\x0c]*\.(?:[^\W\d]\w*|\[[^\[\]\n]*\])(?:\.[^\W\d]\w*|\[[^\[\]\n]*\])*[ \t\x0c]*(:=?)(?!:)", re.U)
+
+
+def update_colon_message(original, endpoint):
+    """Get (message, where it points, suggestion) if the parser stopped in an update section that has a ':=' or ':' instead of an '=', as
+    in 'p |> (.x := 1)', or None."""
+    line_start, line_end = line_bounds(original, endpoint)
+    for match in update_colon_re.finditer(original, line_start, line_end):
+        if match.start() <= endpoint <= match.end():
+            return ("an update section uses '=', not '" + match.group(1) + "' (as in '(.x = 1)')", match.start(1), (match.group(1), "=") if match.group(1) == ":=" else None)
+    return None
+
+
 def update_path_message(original, endpoint):
     """Explain an assignment to an implicit partial, as in '.a.m(x).b = 1' or '.a$[0] = 1' (the path of an update section
     can only be attributes and indexes) or 'obj |> .a[0].b = 1' (an update section needs its own parentheses), if the
@@ -4497,7 +4587,9 @@ def lone_operator_message(original, endpoint):
     if re.search(r"(?<![\w.])(?:def|lambda|data|case|match|matches)\b|=>", original[header_start:line_end]):
         return None
     for match in lone_operator_re.finditer(original, line_start, line_end):
-        if match.start(1) <= endpoint <= match.end():
+        # (the parser stops before the bracket, or the '$' before it, for a '|', since '(|' starts a lazy list)
+        start = match.start() - original.startswith("$", match.start() - 1) if match.group().startswith("(|") else match.start(1)
+        if start <= endpoint <= match.end():
             # (an operator function doesn't make sense as an index, so there, as in 'xs[-]', it's more likely missing an operand)
             item_open = unclosed_bracket(original, match.start(1))
             if item_open is not None and original[item_open] == "[" and re.search(r"[\w)\]}$" + unwrapper + r"]\Z", original[:item_open], re.U):
@@ -7551,7 +7643,7 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
 
     # any other assignment to an implicit partial, as in 'obj |> .x = 1' (an update section without its parentheses)
     #  or '(.m().x = 1)' (an update section with a method call in its path)
-    message = update_path_message(original, endpoint)
+    message = update_path_message(original, endpoint) or update_colon_message(original, endpoint)
     if message is not None:
         return message
 

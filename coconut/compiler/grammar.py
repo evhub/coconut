@@ -161,6 +161,7 @@ from coconut.compiler.util import (
 from coconut.compiler.parse_errors import (
     misplaced_match_expr_else,
     match_expr_else_message,
+    match_expr_where_without_colon,
     match_expr_stmt_message,
     assign_def_return_message,
     case_block_missing_def,
@@ -1293,6 +1294,9 @@ def match_stmt_equals_case_handle(original, loc, tokens):
     else_loc = misplaced_match_expr_else(original, loc)
     if else_loc is not None:
         raise CoconutDeferredSyntaxError(match_expr_else_message, else_loc, r"else\b")
+    where_error = match_expr_where_without_colon(original, loc)
+    if where_error is not None:
+        raise CoconutDeferredSyntaxError(where_error[0], where_error[1], r"where\b")
     raise CoconutDeferredSyntaxError(
         "'case <pattern> = <result>' is only for match expressions, where the match's value is used (as in"
         + " 'x = match ...:', 'return match ...:', or 'def f(...) = match ...:', or at the end of an assignment"

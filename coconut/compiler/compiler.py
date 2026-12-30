@@ -10411,6 +10411,8 @@ if TYPE_CHECKING:
             or self.coconut_augassign_regex.search(prev_stmt) is not None
         )
 
+    case_equals_regex = lazy_compile_regex(r"case\b[^\n]*[^=!<>:]=[ \t]*\Z")
+
     def check_expr_stmt(self, original, loc, stmt):
         """Check for a statement at loc that's just an expression, with the given compiled code, whose value is thrown away even
         though it can't do anything else, or even though the next line looks like it was meant to be part of the expression or
@@ -10418,6 +10420,9 @@ if TYPE_CHECKING:
         None."""
         # (xonsh runs some of these as commands)
         if self.parsing_xonsh:
+            return None
+        # (the result of a case written as a match expression's, which gets an error of its own if it isn't in one)
+        if self.case_equals_regex.match(strip_line(original[line_bounds(original, loc)[0]:loc])):
             return None
         end = original.find("\n", loc)
         continued = self.continued_line_regex.match(original, end) if end != -1 else None
