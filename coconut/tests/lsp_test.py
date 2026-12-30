@@ -2625,6 +2625,16 @@ def test_overlay_file_in_use(tmp_path, monkeypatch):
     assert prepare() == "# compiled\nx = 22\n"
 
 
+def test_overlay_windows_file_names(tmp_path, monkeypatch):
+    # what the MCP server calls code that isn't in a file can't be the name of a file on Windows
+    from coconut.lsp import overlay as overlay_module
+    monkeypatch.setattr(overlay_module, "WINDOWS", True)
+    overlay = overlay_module.Overlay(lambda code: "# compiled\n" + code, str(tmp_path / "mirror"))
+    path = str(tmp_path / "<code>.coco")
+    mirrored = Path(overlay.mirror_path(path, [str(tmp_path)]))
+    assert mirrored.name == "_code_.py" and mirrored.parent.parent == tmp_path / "mirror"
+
+
 def test_module_completion(tmp_path):
     write_files(tmp_path, {
         "shapes/__init__.coco": "from .round import Circle as Round\nfrom .flat import *\nimport os\nunit = 1\n",

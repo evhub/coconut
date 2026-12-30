@@ -40,6 +40,7 @@ import tempfile
 import threading
 import time
 
+from coconut.constants import WINDOWS
 from coconut.lsp.compiler import compile_options
 from coconut.lsp.symbols import COCONUT_EXTENSIONS
 from coconut.lsp.uris import source_encoding
@@ -200,6 +201,9 @@ class Overlay(object):
         base, ext = os.path.splitext(rel)
         if ext in COCONUT_EXTENSIONS:
             rel = base + ".py"
+        if WINDOWS:
+            # (code that isn't in any file, such as <code>.coco, still needs a name that a file can have)
+            rel = re.sub(r'[<>:"|?*]', "_", rel)
         return os.path.join(self.mirror_root(root), rel)
 
     def script_path(self, doc_path, roots):
