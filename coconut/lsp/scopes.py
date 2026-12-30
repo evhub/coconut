@@ -1255,16 +1255,18 @@ class FileScopes(object):
 
     # ------------------------------------------------------------------ definitions
 
-    def function_index(self, items):
+    @classmethod
+    def function_index(cls, items):
         """Where the def of the function definition that a statement is is in its items, or None if it isn't one."""
         def_index = 0
         while def_index < len(items) and items[def_index].is_name(*DEF_MODIFIERS):
             def_index += 1
-        if def_index < len(items) and items[def_index].is_name("def") and self.is_function(items, def_index):
+        if def_index < len(items) and items[def_index].is_name("def") and cls.is_function(items, def_index):
             return def_index
         return None
 
-    def is_function(self, items, def_index):
+    @staticmethod
+    def is_function(items, def_index):
         """Whether what's at def_index starts a function definition rather than a statement lambda."""
         if def_index + 1 >= len(items):
             return False

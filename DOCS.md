@@ -1302,6 +1302,7 @@ Coconut includes a [language server](https://microsoft.github.io/language-server
 - inlay hints that show the types of names and functions that don't have type annotations, where the source says what they are;
 - quick fixes for undefined names that import them, from the standard library or from other files in the workspace;
 - adding the cases that a [`match`](#match) block or [`case def`](#case-functions) is missing, as a quick fix for [exhaustiveness errors](#exhaustiveness-checking), or, even without type checking, as a refactoring wherever there are any;
+- refactorings, such as rewriting nested calls as a pipeline (and back), extracting a variable or function, and inlining a variable (see below);
 - quick fixes for removing unused imports and unnecessary `from __future__` imports, suppressing warnings with `# NOQA`, and making the changes that Coconut's errors and warnings suggest (e.g. `map(f)` to `map$(f)` in `xs |> map(f)`, `elsif` to `elif`, `"\d"` to `"\\d"`, or removing the `(object)` in `class A(object):`), which can also all be made at once (e.g. on save in VS Code, with `"editor.codeActionsOnSave": {"source.fixAll": "explicit"}`); and
 - [formatting](#formatting).
 
@@ -1354,6 +1355,16 @@ How the server finds what it shows:
 - **Go to definition, find references, rename, and the features like them** work by analyzing the source of the Coconut and Python files in the workspace, so they work in files that have errors in them or have never been compiled. Only what's defined outside of the workspace, such as in Python packages, is found with `jedi`. If there's no way to tell what something is an attribute of (such as a parameter without a type annotation), go to definition shows everything in the workspace with an attribute of that name, as long as there are only a few.
 - **Renaming doesn't guess:** if there's a use that may or may not be of what's being renamed, the server says where it is instead of only changing the others. (It can't know about names in strings, such as in `getattr(x, "name")`, except for the ones in `__all__`, which it does change.)
 - **Adding the missing cases** also works from the source, and is only offered if there's definitely something that the cases don't handle: a variant of a [`union`](#union), a member of an enum, a value of a `Literal` type, `True`, `False`, or `None`. The server has to be able to tell what's being matched, either from its type or from the other cases, and never offers anything for a match that has a case for everything else. The bodies of the new cases are placeholders for you to replace: `raise NotImplementedError`, or [`(raise)(NotImplementedError())`](#operator-functions) in cases that use `=`.
+- **Refactorings** never change what the code does, so they're only offered where the server can tell that from the source. For example, nothing's extracted from the middle of an expression if that would call something earlier than what comes before it, or if it might not be evaluated at all, as on the right of an `and`. These are offered for what's selected or, for those other than extracting, what the cursor is on:
+    - **Rewrite as a pipeline** turns nested calls into a [pipeline](#pipes), as in `sum(map((.*2), xs))` to `xs |> map$((.*2)) |> sum`, and **Rewrite as nested calls** does the reverse.
+    - **Extract variable** assigns the selected expression to a variable just before the statement that it's in.
+    - **Extract function** moves the selected expression or statements to a new function, which gets the variables that they use as its parameters and returns the ones they assign to that are used afterwards. For an expression, it's an [assignment function](#assignment-functions), as in `def new_function(xs) = max(xs) + 1`.
+    - **Inline variable** replaces a local variable that's only assigned to once with its value.
+    - **Rewrite as an operator section or partial** turns lambdas like `x => x + 1`, `x => f(1, x)`, and `x => x.name` into `(. + 1)`, `f$(1)`, and `.name`, and **Rewrite as a lambda** turns [ones like `(. + 1)` and `.name`](#implicit-partial-application) back into lambdas.
+    - **Rewrite as a comprehension** turns a `for` loop that only appends to a new list into a list comprehension.
+    - **Rewrite as an assignment function** turns `def f(x): return x + 1` into `def f(x) = x + 1`, and an `if` and `else` that both return something into a conditional expression.
+
+    New variables and functions get names that aren't used anywhere in the file (like `new_function`), for you to rename.
 - **Inlay hints** only show types that are written in the source: those of the [`data`](#data) fields and tuple items that patterns match, and of what functions that say what they return give. They never run a type checker, and show nothing where they can't tell.
 - **While a file has an error in it,** highlighting, folding, and inlay hints stay as they were on the lines that haven't changed since it last compiled.
 - **Hover, completions, and the other code intelligence features** work by analyzing the compiled Python with `jedi` and mapping the results back to the Coconut source. Compilation happens in a background process that reuses parsing work between edits, and when the current version of a file doesn't compile, the server analyzes it with the broken lines neutralized, so the rest of the file stays analyzable.
@@ -1363,7 +1374,7 @@ The language server also supports [Jupyter notebooks](#ipythonjupyter-support), 
 - An error in one cell is only shown in that cell, and everything keeps working in the others.
 - `%magics`, `!commands`, and `obj?` aren't errors, and neither is what's only normal in notebooks: `await` outside of a function, imports that aren't used yet, names that IPython defines (such as `display` and `Out`), and defining a name again in another cell. An undefined name is only shown as one if no cell defines it, since cells can be run in any order.
 - If a magic or shell command, a Python cell, or a cell with an error in it could be using a name, the server doesn't rename it, and says why.
-- Quick fixes put imports in the cell that needs them, and formatting formats one cell at a time.
+- Quick fixes put imports in the cell that needs them, refactorings only change the cell that they're used in, and formatting formats one cell at a time.
 - As in the [Coconut kernel](#kernel), the [project configuration](#project-configuration) of a notebook's folder isn't used, except for `line-length`.
 - In Python notebooks, that's only for cells that start with `%%coconut`, if their language has been set to Coconut in the editor.
 
