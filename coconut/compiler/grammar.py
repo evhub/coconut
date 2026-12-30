@@ -2001,7 +2001,11 @@ class Grammar(object):
         match_arg_default = Group(
             # (constants are evaluated directly, but only when they're the whole default, as opposed to
             #  e.g. the 1 in x=1 + 2)
-            const_atom("const") + FollowedBy(comma | rparen)
+            const_atom("const") + FollowedBy(
+                comma | rparen
+                # (a guard, rather than the condition of a conditional expression)
+                | keyword("if") + namedexpr_test + rparen
+            )
             | test("expr")
         )
         # (all of the parameters of a pattern-matching function are matched together, as one whole pattern)

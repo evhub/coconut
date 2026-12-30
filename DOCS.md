@@ -470,6 +470,8 @@ The issues which will cause `--strict` to throw an error are below. Coconut also
 - missing new line at end of file
 - trailing whitespace at end of lines
 - use of the Python-style `lambda` statement (use [Coconut's lambda syntax](#lambdas) instead)
+- [lambdas](#lambdas) that could be an [implicit partial or operator section](#implicit-partial-application) that's faster, such as `sorted(xs, key=x => x[1])` (use `key=.[1]`), `map$(x => x.name)` (use `map$(.name)`), and `map$(x => x + 1)` (use `map$(. + 1)`). This is only for lambdas that are arguments or are piped into, have a single parameter, use it once, and otherwise only have literals in them, as in `x => x.attr`, `x => x.method(1)`, `x => x[0]`, and `x => 2 * x`. Since sections with their operand on the right, like `(. + 1)`, are only faster than a lambda when `map` is what calls them (or they're piped into), it doesn't suggest them for anything else, nor an implicit partial with more than one method call or index
+- calls of `str.format` that could be an `f`-string that's shorter and faster, such as `"{} is {:>5}".format(name, x.value)` (use `f"{name} is {x.value:>5}"`). This is only for a string literal whose fields use each argument once, in the order that they're given, where the arguments are just names, attributes, indices, or a single call (and none of them could change what an earlier one shows), so not for `"{0} {0}".format(x)`, `"{x}".format(**kwargs)`, or `template.format(x)`, nor if the `f`-string wouldn't fit on one line
 - use of backslash continuation (use [parenthetical continuation](#enhanced-parenthetical-continuation) instead)
 - Python-3.10/PEP-634-style dotted names in pattern-matching (Coconut style is to preface these with `==`), except for ones like `x.y` in a pattern that also binds `x`, where [`==x.y` can mean something else](#match)
 - use of `:` instead of `<:` to specify upper bounds in [Coconut's type parameter syntax](#type-parameter-syntax)
@@ -866,7 +868,7 @@ Coconut's iterator slicing is very similar to Python's `itertools.islice`, but u
 
 **Coconut:**
 ```coconut
-map(x => x*2, range(10**100))$[-1] |> print
+map((. * 2), range(10**100))$[-1] |> print
 ```
 
 **Python:**
@@ -5081,7 +5083,7 @@ def ident(x, *, side_effect=None):
 **Coconut:**
 ```coconut
 dbg = ident$(side_effect=print)
-total = [1, 2, 3] |> map$(x => x * 2) |> list |> dbg |> sum  # prints [2, 4, 6]
+total = [1, 2, 3] |> map$(. * 2) |> list |> dbg |> sum  # prints [2, 4, 6]
 labeled = range(3) |> map$(ident$(side_effect=print$("item:"))) |> list  # prints item: 0, item: 1, item: 2
 ```
 
@@ -5437,7 +5439,7 @@ _Can't be done without defining a custom `map` type. The full definition of `map
 ```coconut
 range(0, 12, 2)[4]  # 8
 
-map((i => i*2), range(10))[2]  # 4
+map((. * 2), range(10))[2]  # 4
 ```
 
 **Python:**
@@ -6163,7 +6165,7 @@ In the process of lazily applying operations to iterators, eventually a point is
 
 **Coconut:**
 ```coconut
-range(10) |> map$((x) => x**2) |> map$(print) |> consume
+range(10) |> map$(. ** 2) |> map$(print) |> consume
 ```
 
 **Python:**
@@ -6725,7 +6727,7 @@ repos:
     -   id: coconut-format
 ```
 
-Other than replacing deprecated and discouraged syntax and writing nested calls and lambdas more simply (see below), the formatter only changes whitespace (and adds parentheses and trailing commas when it splits lines), following [Black](https://black.readthedocs.io/)'s conventions wherever they apply:
+Other than replacing deprecated and discouraged syntax and writing nested calls as pipelines (see below), the formatter only changes whitespace (and adds parentheses and trailing commas when it splits lines), following [Black](https://black.readthedocs.io/)'s conventions wherever they apply:
 - indentation is four spaces per level, and inside a bracket that ends its line, the contents are indented one more level than that line (or two, as in [PEP 8](https://peps.python.org/pep-0008/#indentation), in a line that opens a block, like a `def`'s parameters, unless the closing bracket is on a line of its own), with a closing bracket that starts a line back at that line's indentation (other lines that continue a statement, like ones lined up with what comes after a bracket, stay lined up);
 - spaces go around binary operators (including Coconut's, like `|>` and `=>`) and after commas and colons, but not inside brackets (other than those of [lazy lists](#lazy-lists), as in `(| x, y |)`), with the same exceptions as in Black for keyword arguments (`f(x=1)`), simple powers (`x**2`), and slices (`xs[1:2]`, but `xs[i + 1 :]`), while Coconut-specific syntax like [operator functions](#operator-functions) and sections (`(+)`, `(.+1)`), [partial application](#partial-application) (`f$(x)`), and equality patterns (`case ==x:`) keeps its usual spacing, [custom operators](#custom-operators) (which are single operators from the line after the one that declares or imports them, as they are to the compiler) get a space on each side when they're between two operands (`x <op> y`, and likewise `x <op>= y`) and otherwise keep the spacing they have (`<op> x`, `x <op>`), and comments get two spaces before them (when they follow code) and a space after the `#` (except for comments like `#!` and `#:`);
 - trailing whitespace is removed, as are blank lines at the start of the file and right after a block opener or decorator, and runs of blank lines are capped at two at the top level and one inside blocks;
@@ -6743,9 +6745,17 @@ Other than replacing deprecated and discouraged syntax and writing nested calls 
 - lines that are 90 characters or longer (or as long as the [configured](#formatting) line length, not counting a comment at the end) are split the way Black splits them:
   - The body of a compound statement that's on the same line as the statement, as in `case <pattern>: return <value>`, goes on a line of its own, if the line is too long.
   - What's inside a pair of brackets goes on its own lines: all on one line if it fits (unless it's the items of a list, dict, set, or tuple), or else with each item on its own line and a trailing comma (except after a [statement lambda](#statement-lambdas), which would have the comma in it).
-  - The parameters of a function definition, a `case` or `type` line of a [`case def`](#case-functions), or a [`data`](#data) type, unlike in Black, always each go on their own line (unless the value after them is longer), with a trailing comma unless they end with a guard or a statement lambda. The items of a tuple type like `(int; str)`, or the rows of an [array](#multidimensional-array-literalconcatenation-syntax) with semicolons, always each go on their own line too.
+  - The parameters of a function definition, a `case` or `type` line of a [`case def`](#case-functions), or a [`data`](#data) type, unlike in Black, always each go on their own line (unless the value after them is longer), with a trailing comma unless the last one ends with a statement lambda. A guard after them, as in `case(x, y if x > y) = ...`, goes on its own line too, after that comma. The items of a tuple type like `(int; str)`, or the rows of an [array](#multidimensional-array-literalconcatenation-syntax) with semicolons, always each go on their own line too.
   - The items in the brackets of a pattern (in a `case`, a `match` statement, a [destructuring assignment](#destructuring-assignment), or after the `for` or `as` of a loop, comprehension, or `with` statement) also each go on their own line, and a pattern made of others with an operator, as in `case <pattern> or <pattern>:`, gets parentheses around it, with each of them on its own line.
   - The value of an assignment, `return`, `yield`, or `assert`, an expression on its own (like the last one in an [assignment function](#assignment-functions)), the condition of an `if`, `elif`, `while`, or `for`, what a `match` matches, the guard of a `case` or `except`, and what a comprehension loops over get parentheses around them if that's needed to split them (each split at its loosest operators if it doesn't fit on one line).
+  - A line with [lambdas](#lambdas) inside of lambdas inside of lambdas is split in the same way even if it's shorter than that, until each line has at most two levels of them (where curried lambdas, like `x => y => z`, only count as one), as in:
+    ```coconut
+    with_connection(
+        conn => rows(conn) |> map$(
+            row => updates |> filter$(update => update.id == row.id)
+        )
+    )
+    ```
   - Parentheses around all of the body of an [assignment function](#assignment-functions) (or of a case like `case(x) = ...`) that are on lines of their own start on the line that ends with the `=` instead, as in `def f(x) = (`.
 
   For example:
@@ -6790,18 +6800,14 @@ Likewise, where Coconut gives a warning (or an [error with `--strict`](#strict-m
 - `from __future__` imports are removed (except for `annotations`, which keeps [annotations](#enhanced-type-annotation) as strings, and ones with comments that could be about them), as are the `(object)` of a class that only inherits from `object`, the `u` of strings like `u"abc"`, and semicolons at the ends of lines (except at the very end of the code, where a semicolon hides the value of a notebook's cell);
 - dotted names in patterns get the `==` that shows that they aren't bound, as in `case ==a.b:` for `case a.b:`;
 - strings with invalid escape sequences and no valid ones become raw strings, as in `r"\d+"` for `"\d+"`;
-- a message that's split at spaces or newlines into several strings on lines of their own gets a `+` between them, if it's a keyword argument, a value in a dictionary, or the only string among the items in its brackets (otherwise, there could be a missing comma between the strings); and
+- a message that's split at spaces or newlines into several strings on lines of their own gets a `+` between them, if it's a keyword argument, a value in a dictionary, or the only string among the items in its brackets (otherwise, there could be a missing comma between the strings), and none of the strings are `f`-strings (which Python would only add together once the code runs); and
 - the old names of built-ins that have been renamed become their current ones, as in `call` for `of`.
 
-It leaves all other warnings, such as the one for `(.%2==0)`, for you to look at, and any code with a `# NOQA` comment that turns off the warning as it is.
+It leaves all other warnings for you to look at, such as the one for `(.%2==0)`, which is probably a mistake, and the ones for lambdas and calls of `str.format` that [could be faster](#strict-mode), since the formatter never changes what code compiles to in any way that matters when it runs. It also leaves any code with a `# NOQA` comment that turns off the warning as it is.
 
-The formatter also makes two of the [language server's refactorings](#language-server), but only in the cases where the result is clearer nearly every time:
-- nested calls that put some items through [`map`](#enhanced-built-ins), `filter`, `filterfalse`, `takewhile`, `dropwhile`, `starmap`, `reduce`, [`scan`](#scan), [`thread_map`, or `process_map`](#process_map-and-thread_map) and at least two other functions (or one, if the innermost call is on several lines, such as because it's too long for one) become a [pipeline](#pipes), if they're all of a statement or its value, as in `xs |> map$(f) |> set |> sorted` for `sorted(set(map(f, xs)))`, with each step on its own line as above; and
-- lambdas that are given to a built-in like `map`, `filter`, or `sorted` (as its `key`) or are a step of a pipeline become an [operator section, implicit partial](#implicit-partial-application), or just the function that they call, if that's all that they are, as in `(.+1)` for `x => x + 1`, `.name` for `x => x.name`, and `f` for `x => f(x)`. Since a lambda looks up the names in it each time it's called, while an operator section only does so once, the formatter leaves lambdas alone that use anything that could change in between (or, in notebooks, anything from another cell).
+The formatter also makes one of the [language server's refactorings](#language-server), but only in the cases where the result is clearer nearly every time: nested calls that put some items through [`map`](#enhanced-built-ins), `filter`, `filterfalse`, `takewhile`, `dropwhile`, `starmap`, `reduce`, [`scan`](#scan), [`thread_map`, or `process_map`](#process_map-and-thread_map) and at least two other functions (or one, if the innermost call is on several lines, such as because it's too long for one) become a [pipeline](#pipes), if they're all of a statement or its value, as in `xs |> map$(f) |> set |> sorted` for `sorted(set(map(f, xs)))`, with each step on its own line as above. It leaves lines with comments for other tools on them (such as `# NOQA` or `# type: ignore`) alone here as well, and only does this when it runs on Python 3.
 
-It leaves lines with comments for other tools on them (such as `# NOQA` or `# type: ignore`) alone here as well, and only does this when it runs on Python 3.
-
-The formatter only makes each of these replacements if the result does the same thing as before: it has to compile to the same Python, apart from messages that show the changed line and the names, `object`s, `+`s, and lambdas above.
+The formatter only makes each of these replacements if the result does exactly the same thing as before. Pipelines have to compile to the same Python as the calls that they replace, and so does everything else, apart from what isn't any different once the code runs: classes that no longer say that they inherit from `object`, the new names of renamed built-ins, string literals with a `+` between them (which Python adds together when it compiles them), and messages that show the changed line.
 
 To leave code exactly as you wrote it (a hand-aligned table, say), put it between a `# fmt: off` comment and a `# fmt: on` comment, each on a line of its own (without a `# fmt: on`, the rest of the file is left alone), or end a line with `# fmt: skip` (after any other comment, as in `# NOQA  # fmt: skip`) to leave the whole statement that line is part of alone, as in Black. The formatter then changes nothing in those lines, including deprecated syntax, except that a statement moves along with the block it's in when that block's indentation changes, so that the code still lines up:
 ```coconut

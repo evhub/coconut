@@ -12,9 +12,8 @@ Description: The Coconut code formatter (coconut --format, python -m coconut.for
 
 The formatter only changes layout (and deprecated syntax that has a direct replacement, along with
 syntax that Coconut warns about where a clearer way to write it can't be anything other than what was
-meant: see fix_deprecated_syntax, and nested calls and lambdas that are clearer as pipelines and operator
-sections: see make_clearer): it re-indents blocks with four spaces (and the contents of brackets
-that end their lines), normalizes the spacing around operators (including custom operators, which it
+meant: see fix_deprecated_syntax, and nested calls that are clearer as pipelines: see make_clearer): it
+re-indents blocks with four spaces (and the contents of brackets that end their lines), normalizes the spacing around operators (including custom operators, which it
 finds the same way the compiler does), commas, brackets, and comments, removes trailing whitespace, and
 normalizes blank lines (as in PEP 8 and Black). It splits pipelines with two or more pipes so that
 each step is on its own line, in parentheses, and splits lines that are 90 characters or longer (or
@@ -55,7 +54,6 @@ from coconut.constants import (
     specific_targets,
     default_format_line_length,
     byte_order_mark,
-    all_builtins,
     delimiter_symbols,
     comment_chars,
     new_operators,
@@ -744,6 +742,19 @@ class Frame(object):
         self.items = []
         # whether the tokens since the bracket or the last comma are a lambda's parameters
         self.in_lambda_params = False
+
+
+class LambdaFrame(object):
+    """The lambdas that what's inside a pair of brackets (or a statement) is in (see LineWrapper.lambda_levels)."""
+    __slots__ = ("item_level", "level", "open_index", "params_start", "def_start")
+
+    def __init__(self, level, open_index=None):
+        # how many lambdas what's after the last token is in, and how many it's in after a comma
+        self.level = self.item_level = level
+        self.open_index = open_index
+        # where the lambda whose parameters the last token is in starts, if it's in any
+        self.params_start = None
+        self.def_start = None
 
 
 class PhysicalLine(object):
@@ -1891,6 +1902,9 @@ for _ops, _priority in (
         op_priorities[_op] = _priority
 
 augmented_assign_ops = frozenset(op + "=" for op in _augmentable)
+lambda_arrows = ("=>", "⇒")
+# the most lambdas that can be inside of each other on a line before it gets split like one that's too long
+max_lambda_levels = 2
 # the tokens that can come right before the brackets of lambda parameters and callable types, which can't get a trailing comma
 no_trailing_comma_after = frozenset(("=>", "⇒", "->", "→"))
 # the keywords that an expression can start with
@@ -1965,13 +1979,17 @@ class LineWrapper(object):
             can_have_comma = not self.ends_without_comma([
                 tok for i in statement[params_start + 1:params_end] for tok in self.lines[i].tokens if tok.kind != COMMENT
             ])
+            guards = self.param_guards(statement)
             depth = 0
             # (the last token before the line, other than comments)
             prev = None
             for k, i in enumerate(statement):
                 line = self.lines[i]
                 tokens = [tok for tok in line.tokens if tok.kind != COMMENT]
-                if params_start < k < params_end and tokens:
+                guard = guards.get(k) if tokens else None
+                if guard is not None and not (guard is tokens[0] or tokens[-1].kind == COMMA):
+                    self.add_guard_candidate(i, tokens, guard)
+                elif params_start < k < params_end and tokens:
                     # (whether the line has the last parameter)
                     is_last = all(tok.kind == COMMENT for i2 in statement[k + 1:params_end] for tok in self.lines[i2].tokens)
                     needs_comma = is_last and tokens[-1].kind != COMMA and can_have_comma
@@ -2011,6 +2029,55 @@ class LineWrapper(object):
                     return line_nums[start], line_nums[end]
                 break
         return -1, -1
+
+    def param_guards(self, statement):
+        """Get the if of each guard after the parameters of a definition or statement lambda in the statement whose lines are at the given
+        indices, by the index in it of the line that the last parameter ends on, if they're split so that it can get a comma after
+        it and the guard its own line."""
+        tokens, line_nums = [], []
+        for k, i in enumerate(statement):
+            for tok in self.lines[i].tokens:
+                if tok.kind != COMMENT:
+                    tokens.append(tok)
+                    line_nums.append(k)
+        guards = {}
+        if not any(tok.text == "if" for tok in tokens):
+            return guards
+        top_level_pairs = self.bracket_pairs(tokens)
+        for start, end in Formatter.matching_closes(tokens).items():
+            if not (line_nums[start] < line_nums[start + 1] and line_nums[end - 1] < line_nums[end]):
+                continue
+            is_lambda = end + 1 < len(tokens) and tokens[end + 1].text in lambda_arrows and start and tokens[start - 1].text == "def"
+            if not is_lambda and not ((start, end) in top_level_pairs and self.splits_params(tokens, start, end)):
+                continue
+            guard = self.param_guard_start(tokens[start + 1:end])
+            if not guard:
+                continue
+            params, guard = tokens[start + 1:start + 1 + guard], start + 1 + guard
+            commas = self.top_level_indices(params, lambda tok: tok.kind == COMMA)
+            # (a statement lambda's parameters can be on one line of their own)
+            if is_lambda and any(line_nums[start + 1 + i] == line_nums[start + 2 + i] for i in commas if i + 1 < len(params)):
+                continue
+            # (the comma would be part of a statement lambda that's the default of the last parameter)
+            if not self.top_level_indices(params, lambda tok: tok.text == "def"):
+                guards[line_nums[guard - 1]] = tokens[guard]
+        return guards
+
+    def add_guard_candidate(self, i, tokens, guard):
+        """Add a candidate to put a comma at the end of the line at index i, which has the given tokens, for the parameters on it that have
+        the given guard after them, and if that's on it too, to put it on its own line."""
+        def wrap(tokens, indent):
+            start = next((k for k, tok in enumerate(tokens) if tok is guard), len(tokens))
+            params, guard_tokens = tokens[:start], tokens[start:]
+            if self.is_balanced(params):
+                new_lines = self.comma_item_lines(params, indent, trailing_comma=True)
+            else:
+                new_lines = [indent + render_tokens(params) + ("" if params[-1].kind == COMMA else ",")]
+            if guard_tokens:
+                new_lines += self.body_lines(guard_tokens, indent) if self.is_balanced(guard_tokens) else [indent + render_tokens(guard_tokens)]
+            return new_lines
+
+        self.add_candidate(i, wrap)
 
     def add_params_candidate(self, i, tokens, starts_param, needs_comma):
         """Add a candidate to put each of the parameters on the line at index i, which has the given tokens, on its own
@@ -2200,16 +2267,72 @@ class LineWrapper(object):
             return None
         return isolated_verifier.same(original, wrapped, added_parens=True)
 
-    def fits(self, indent, text):
-        """Whether text fits on a line with the given indentation (in fewer than line_length characters)."""
-        return indent_width(indent) + len(text) < self.line_length
+    def fits(self, indent, tokens, end=""):
+        """Whether tokens, followed by the text in end, fit on a line with the given indentation: in fewer than line_length characters,
+        and without too many lambdas inside of each other to read."""
+        return indent_width(indent) + len(render_tokens(tokens)) + len(end) < self.line_length and self.lambda_levels(tokens) <= max_lambda_levels
 
     def too_long(self, line):
-        """Whether a line is as long as the line length or longer, not counting a comment at its end."""
+        """Whether what's on a line, other than a comment at its end, doesn't fit on it."""
         tokens = line.tokens
         if tokens[-1].kind == COMMENT:
             tokens = tokens[:-1]
-        return bool(tokens) and not self.fits(line.indent, render_tokens(tokens))
+        return bool(tokens) and not self.fits(line.indent, tokens)
+
+    @staticmethod
+    def lambda_levels(tokens):
+        """Get the most lambdas that are inside of each other anywhere in tokens, counting ones like x => y => z or x => (y => z), which
+        are just functions that take their arguments one at a time, as one."""
+        if sum(1 for tok in tokens if tok.text in lambda_arrows or tok.text in lambda_keywords) <= max_lambda_levels:
+            return 0
+        frames = [LambdaFrame(0)]
+        most = 0
+        # where the bodies of lambdas start, including any parentheses around them
+        body_starts = set()
+        last_open = None
+        for i, tok in enumerate(tokens):
+            frame = frames[-1]
+            start = None
+            is_def = False
+            if tok.kind == OPEN:
+                if tok.text == "(" and i in body_starts:
+                    body_starts.add(i + 1)
+                frames.append(LambdaFrame(frame.level, i))
+            elif tok.kind == CLOSE:
+                last_open = frame.open_index
+                if len(frames) > 1:
+                    frames.pop()
+            elif tok.kind in (COMMA, SEMI) or tok.kind == KEYWORD and tok.text == "for":
+                if frame.params_start is None:
+                    frame.level = frame.item_level
+            elif tok.text in lambda_keywords:
+                frame.params_start = i
+            elif tok.kind == COLON and frame.params_start is not None:
+                start, frame.params_start = frame.params_start, None
+            elif tok.kind == KEYWORD and tok.text == "def":
+                frame.def_start = i
+                while frame.def_start and tokens[frame.def_start - 1].text in def_modifiers:
+                    frame.def_start -= 1
+            elif tok.kind == OP and tok.text == "=":
+                # (that was the start of an assignment function)
+                frame.def_start = None
+            elif tok.text in lambda_arrows:
+                is_def = frame.def_start is not None
+                if is_def:
+                    start, frame.def_start = frame.def_start, None
+                elif i and tokens[i - 1].kind == CLOSE:
+                    start = last_open
+                else:
+                    start = i - 1 if i and tokens[i - 1].kind == NAME else i
+            if start is not None:
+                if start not in body_starts:
+                    frame.level += 1
+                    most = max(most, frame.level)
+                # (the body of a statement lambda includes any commas and semicolons after it)
+                if is_def:
+                    frame.item_level = frame.level
+                body_starts.add(i + 1)
+        return most
 
     @staticmethod
     def is_balanced(tokens):
@@ -2287,16 +2410,24 @@ class LineWrapper(object):
         )
 
     @classmethod
-    def has_guard(cls, tokens):
-        """Whether the parameters in tokens end with a guard, as in case(x, xs if cond), which can't have a comma after it."""
-        keywords = [tokens[i].text for i in cls.top_level_indices(tokens, lambda tok: tok.kind == KEYWORD and tok.text in ("if", "else", "for"))]
-        return keywords[-1:] == ["if"] and "for" not in keywords
+    def param_guard_start(cls, tokens):
+        """Get the index of the if of the guard that the parameters in tokens end with, as in case(x, xs if cond), or None. A guard can't
+        have a comma after it, but it can have one before it."""
+        starts = []
+        for i in cls.top_level_indices(tokens, lambda tok: tok.kind == KEYWORD and tok.text in ("if", "else", "for")):
+            if tokens[i].text == "if":
+                starts.append(i)
+            elif tokens[i].text == "for" or not starts:
+                return None
+            else:
+                starts.pop()
+        return starts[0] if starts else None
 
     @classmethod
     def ends_without_comma(cls, tokens):
         """Whether the items in tokens end with something that can't have a comma after it: a guard, or a statement lambda, which would
         take the comma as part of its value."""
-        return cls.has_guard(tokens) or bool(cls.top_level_indices(tokens, lambda tok: tok.text == "def"))
+        return cls.param_guard_start(tokens) is not None or bool(cls.top_level_indices(tokens, lambda tok: tok.text == "def"))
 
     def can_have_trailing_comma(self, tokens, start, end):
         """Whether there can be a comma right before the closing bracket at tokens[end], which tokens[start] opens."""
@@ -2409,7 +2540,7 @@ class LineWrapper(object):
         new_lines = []
         for part, part_indent in ((header, indent), (body, indent + indent_unit)):
             text = render_tokens(part)
-            part_lines = None if self.fits(part_indent, text) else self.statement_lines(part, part_indent)
+            part_lines = None if self.fits(part_indent, part) else self.statement_lines(part, part_indent)
             new_lines += [part_indent + text] if part_lines is None else part_lines
         return new_lines
 
@@ -2430,7 +2561,7 @@ class LineWrapper(object):
             assign = self.top_level_indices(tokens, lambda tok: tok.kind == OP and tok.text == "=")
             # (assignment functions, like def f(x) = ..., split their value instead, if the rest fits and the value is
             #  longer than the parameters)
-            if assign and self.fits(indent, render_tokens(tokens[:assign[0] + 1]) + " (") and (
+            if assign and self.fits(indent, tokens[:assign[0] + 1], " (") and (
                 not pairs or pairs[0][0] > assign[0]
                 or len(render_tokens(tokens[assign[0] + 1:])) >= len(render_tokens(tokens[pairs[0][0] + 1:pairs[0][1]]))
             ):
@@ -2464,17 +2595,17 @@ class LineWrapper(object):
             if (
                 rest is None
                 or len(render_tokens(tokens[rest[0]:rest[1]])) < len(render_tokens(tokens[pattern[0]:pattern[1]]))
-                or not self.fits(indent, render_tokens(tokens[:rest[0]]) + " (")
+                or not self.fits(indent, tokens[:rest[0]], " (")
             ):
                 new_lines = self.pattern_lines(tokens, pattern[0], pattern[1], indent)
                 if new_lines is not None:
                     return new_lines
         # the guard of a case, unless there's a longer value after it that can be split instead
         guard = self.guard_range(tokens)
-        if guard is not None and self.fits(indent, render_tokens(tokens[:guard[0]]) + " (") and (
+        if guard is not None and self.fits(indent, tokens[:guard[0]], " (") and (
             value is None
             or len(render_tokens(tokens[value[0]:value[1]])) < len(render_tokens(tokens[guard[0]:guard[1]]))
-            or not self.fits(indent, render_tokens(tokens[:value[0]]) + " (")
+            or not self.fits(indent, tokens[:value[0]], " (")
         ):
             value = guard
         if value is not None:
@@ -2495,7 +2626,7 @@ class LineWrapper(object):
             return None
         open_index, close_index = max(pairs, key=lambda pair: len(render_tokens(pattern[pair[0]:pair[1]])))
         open_index, close_index = start + open_index, start + close_index
-        if not self.fits(indent, render_tokens(tokens[:open_index + 1])):
+        if not self.fits(indent, tokens[:open_index + 1]):
             return None
         return self.bracket_lines(tokens, open_index, close_index, indent)
 
@@ -2587,8 +2718,8 @@ class LineWrapper(object):
             # (if what comes before the value is what's too long, then that gets split instead)
             if (
                 new_lines is None
-                and self.fits(indent + indent_unit, render_tokens(value))
-                and self.fits(indent, render_tokens(tokens[:start]) + " (")
+                and self.fits(indent + indent_unit, value)
+                and self.fits(indent, tokens[:start], " (")
             ):
                 new_lines = self.parenthesized_lines(tokens, start, end, indent)
             return new_lines
@@ -2599,7 +2730,7 @@ class LineWrapper(object):
         if count == 1 and max_priority != comma_priority:
             if pairs and pairs[-1][1] == len(value) - 1:
                 bracket_start, bracket_end = start + pairs[-1][0], start + pairs[-1][1]
-                if self.fits(indent, render_tokens(tokens[:bracket_start + 1])) and self.fits(indent, render_tokens(tokens[bracket_end:])):
+                if self.fits(indent, tokens[:bracket_start + 1]) and self.fits(indent, tokens[bracket_end:]):
                     return self.bracket_lines(tokens, bracket_start, bracket_end, indent)
             # (as are any brackets that fit, for a single method call after a call, as in x = f(a).g(b))
             if max_priority == dot_priority:
@@ -2627,7 +2758,7 @@ class LineWrapper(object):
             if start >= min_start and (end + 1 >= len(tokens) or tokens[end + 1].text not in no_trailing_comma_after)
         ]
         for start, end in reversed(pairs):
-            if self.fits(indent, render_tokens(tokens[:start + 1])) and self.fits(indent, render_tokens(tokens[end:])):
+            if self.fits(indent, tokens[:start + 1]) and self.fits(indent, tokens[end:]):
                 return self.bracket_lines(tokens, start, end, indent)
         if require_fit or not pairs:
             return None
@@ -2662,7 +2793,13 @@ class LineWrapper(object):
 
     def comma_item_lines(self, tokens, indent, trailing_comma):
         """Get the lines to put each of the comma-separated items in tokens on its own line, with a comma after the last
-        one if trailing_comma."""
+        one if trailing_comma. If they're parameters with a guard, as in case(x, xs if cond), it goes on its own line after that comma."""
+        guard_start = self.param_guard_start(tokens)
+        if guard_start is not None:
+            # (the comma before a guard would be part of a statement lambda that's the default of the last parameter)
+            can_have_comma = not self.top_level_indices(tokens[:guard_start], lambda tok: tok.text == "def")
+            params_lines = self.comma_item_lines(tokens[:guard_start], indent, trailing_comma=can_have_comma) if guard_start else []
+            return params_lines + self.body_lines(tokens[guard_start:], indent)
         if trailing_comma and tokens[-1].kind != COMMA:
             comma = Token(COMMA, ",")
             comma.sep = ""
@@ -2683,17 +2820,12 @@ class LineWrapper(object):
         return self.comma_item_lines(tokens, indent, trailing_comma=False)
 
     def item_lines(self, tokens, indent):
-        """Get the lines to put tokens on, split at their brackets if they don't fit on one (or, for a pattern with a
-        guard, as in the last parameter of case(x, xs if cond), before the guard)."""
+        """Get the lines to put tokens on, split at their brackets if they don't fit on one."""
         text = render_tokens(tokens)
-        if not self.fits(indent, text):
+        if not self.fits(indent, tokens):
             new_lines = self.clause_lines(tokens, indent)
             if new_lines is not None:
                 return new_lines
-            # (an if with no else is a guard, unless it's part of a comprehension)
-            guards = self.top_level_indices(tokens, lambda tok: tok.kind == KEYWORD and tok.text in ("if", "else", "for"))
-            if guards and guards[0] > 0 and [tokens[i].text for i in guards] == ["if"]:
-                return self.item_lines(tokens[:guards[0]], indent) + self.body_lines(tokens[guards[0]:], indent)
             new_lines = self.right_hand_lines(tokens, indent)
             if new_lines is not None:
                 return new_lines
@@ -2733,7 +2865,7 @@ class LineWrapper(object):
         comma), or else split at their loosest delimiters (with a trailing comma, if splitting at commas and
         trailing_comma)."""
         text = render_tokens(tokens)
-        if tokens[-1].kind != COMMA and self.fits(indent, text):
+        if tokens[-1].kind != COMMA and self.fits(indent, tokens):
             return [indent + text]
         # (the items of a tuple type or the rows of an array, which each go on their own line, split at their commas if
         #  they don't fit on it)
@@ -2744,8 +2876,10 @@ class LineWrapper(object):
             for a, b in zip(starts, starts[1:] + [len(tokens)]):
                 if b > a:
                     row = render_tokens(tokens[a:b])
-                    new_lines.extend([indent + row] if self.fits(indent, row) else self.comma_item_lines(tokens[a:b], indent, trailing_comma=False))
+                    new_lines.extend([indent + row] if self.fits(indent, tokens[a:b]) else self.comma_item_lines(tokens[a:b], indent, trailing_comma=False))
             return new_lines
+        if self.param_guard_start(tokens):
+            return self.comma_item_lines(tokens, indent, trailing_comma)
         delimiters = self.delimiters(tokens)
         if not delimiters or self.clause_value_start(tokens) is not None:
             return self.item_lines(tokens, indent)
@@ -3484,7 +3618,8 @@ def string_concat_fixes(tokens):
     """Find the implicit concatenation of strings in tokens that's of the parts of a message that's too long for one line, and
     put a + between them: strings on lines of their own that are all of an item in brackets, that are split at a space or
     newline, and that can't be missing a comma instead (since they're the value of a keyword argument or in a dictionary,
-    or since nothing else in the brackets is just a string)."""
+    or since nothing else in the brackets is just a string). Leaves out any with f-strings in them, since Python only adds
+    literals together when it compiles them."""
     fixes = []
     meaningful = [i for i, tok in enumerate(tokens) if tok.kind not in (NEWLINE, COMMENT)]
     # for each pair of brackets that's open: [the number of items in it that start with a string, the fixes in it that are only
@@ -3514,6 +3649,8 @@ def string_concat_fixes(tokens):
             or not (is_item or prev.kind == COLON or prev.kind == OP and prev.text == "=")
         ):
             continue
+        if any(re.match(r"\w*[fFtT]", tokens[i].text) for i in meaningful[start:n]):
+            continue
         first, last = meaningful[start], meaningful[n - 1]
         if any(other.kind == COMMENT and noqa_regex.search(other.text) for other in tokens[first:line_end(tokens, last) + 1]):
             continue
@@ -3531,13 +3668,12 @@ def string_concat_fixes(tokens):
 
 
 def find_clear_rewrites(code, line_length):
-    """Find the nested calls in code that are clearer as a pipeline, and the lambdas in it that are clearer as an operator section, an
-    implicit partial, or just the function that they call (see Refactorer.clear_rewrites)."""
+    """Find the nested calls in code that are clearer as a pipeline (see Refactorer.clear_rewrites)."""
     # (the language server uses the same code for its refactorings, but this part of it doesn't need any of the server's dependencies)
     from coconut.lsp.refactor import Refactorer
     from coconut.lsp.scopes import FileScopes, Reader
     reader = Reader(code)
-    return Refactorer(reader, lambda: FileScopes(code, reader)).clear_rewrites(line_length, frozenset(all_builtins))
+    return Refactorer(reader, lambda: FileScopes(code, reader)).clear_rewrites(line_length)
 
 
 def clarity_fixes(formatter, rewrites):
@@ -3563,7 +3699,8 @@ def clarity_fixes(formatter, rewrites):
 
 
 def make_clearer(code, line_length=default_line_length):
-    """Rewrite nested calls and lambdas in code to be clearer where that can't change what it does (see find_clear_rewrites)."""
+    """Rewrite the nested calls in code that are clearer as a pipeline (see find_clear_rewrites), wherever that compiles to exactly the
+    same Python."""
     # (the parts of the language server that this uses need Python 3)
     if PY2:
         return code
@@ -3572,7 +3709,7 @@ def make_clearer(code, line_length=default_line_length):
         if not rewrites:
             break
         formatter = Formatter(code)
-        fixed = apply_found_fixes(formatter, clarity_fixes(formatter, rewrites), reordered=True, equivalent=ClearerCode)
+        fixed = apply_found_fixes(formatter, clarity_fixes(formatter, rewrites), reordered=True, exact=True)
         if fixed == code:
             break
         code = fixed
@@ -3644,9 +3781,9 @@ def apply_fixes(formatter, find_fixes, reordered=False, repeat=False):
     return formatter
 
 
-def apply_found_fixes(formatter, fixes, reordered=False, equivalent=None):
-    """Get the code of formatter with the given fixes that don't change what it does applied (see apply_fixes). Any differences that
-    equivalent (by default, EquivalentCode) takes out are fine."""
+def apply_found_fixes(formatter, fixes, reordered=False, exact=False):
+    """Get the code of formatter with the given fixes that don't change what it does applied (see apply_fixes and
+    Verifier.same_fixed)."""
     code, tokens = formatter.code, formatter.tokens
     if fixes:
         # (leaving the lines in # fmt: off regions and statements with # fmt: skip as they are)
@@ -3656,7 +3793,7 @@ def apply_found_fixes(formatter, fixes, reordered=False, equivalent=None):
 
     def works(candidate_fixes):
         fixed, changed_lines = render_fixes(tokens, candidate_fixes)
-        return verifier.same_fixed(code, fixed, changed_lines, reordered, equivalent or EquivalentCode)
+        return verifier.same_fixed(code, fixed, changed_lines, reordered, exact)
 
     kept = keep_working(fixes, works)
     return render_fixes(tokens, kept)[0] if kept else code
@@ -3668,9 +3805,10 @@ def apply_found_fixes(formatter, fixes, reordered=False, equivalent=None):
 
 
 class EquivalentCode(ast.NodeTransformer):
-    """Puts Python code that's different but does the same thing into the same form, for the replacements in
-    fix_deprecated_syntax that change the Python that code compiles to: classes that inherit from object, strings added
-    together, and built-ins that have been renamed."""
+    """Puts Python code that's written differently but is the same once it's running into the same form, for the only replacements in
+    fix_deprecated_syntax that change the Python that code compiles to: classes that inherit from object (as every class does), string
+    literals added together (which Python does when it compiles them), and the old names of built-ins (which are just other names for
+    the same functions)."""
 
     def __init__(self, tree):
         # every name that's given a value anywhere in the code (these are only what they look like if they never are)
@@ -3708,224 +3846,20 @@ class EquivalentCode(ast.NodeTransformer):
         return self.generic_visit(node)
 
     def visit_BinOp(self, node):
-        """"a" + f"b{c}" -> f"ab{c}\""""
+        """"a" + "b" -> "ab\""""
         self.generic_visit(node)
         if isinstance(node.op, ast.Add):
-            left, right = self.string_parts(node.left), self.string_parts(node.right)
-            if left is not None and right is not None:
-                return self.join_parts(left + right) or node
+            left, right = self.literal_value(node.left), self.literal_value(node.right)
+            if left is not None and type(left) is type(right):
+                return ast.parse(repr(left + right), mode="eval").body
         return node
 
-    def visit_JoinedStr(self, node):
-        """f"a" -> "a\""""
-        self.generic_visit(node)
-        return self.join_parts(self.string_parts(node)) or node
-
-    @classmethod
-    def string_parts(cls, node):
-        """Get the parts of a string (each its value, or, for the expressions in an f-string, an AST node), or None if node isn't
-        a string."""
-        if hasattr(ast, "JoinedStr") and isinstance(node, ast.JoinedStr):
-            return [part for value in node.values for part in (cls.string_parts(value) or [value])]
+    @staticmethod
+    def literal_value(node):
+        """Get the value of a string literal (other than an f-string), or None if node isn't one."""
         if sys.version_info >= (3, 8):
-            return [node.value] if isinstance(node, ast.Constant) and isinstance(node.value, (str, bytes)) else None
-        return [node.s] if isinstance(node, (ast.Str, getattr(ast, "Bytes", ast.Str))) else None
-
-    @staticmethod
-    def join_parts(parts):
-        """Get the AST node for the string with the given parts (see string_parts), or None if there isn't one."""
-        joined = []
-        for part in parts:
-            if joined and not isinstance(part, ast.AST) and not isinstance(joined[-1], ast.AST):
-                if type(part) is not type(joined[-1]):
-                    return None
-                joined[-1] += part
-            else:
-                joined.append(part)
-        joined = joined or [""]
-        nodes = [part if isinstance(part, ast.AST) else ast.parse(repr(part), mode="eval").body for part in joined]
-        return ast.JoinedStr(values=nodes) if any(isinstance(part, ast.AST) for part in joined) else nodes[0]
-
-
-class ClearerCode(EquivalentCode):
-    """Also puts what the replacements in make_clearer change into the same form: operator sections and implicit partials become
-    lambdas, and lambdas that only call a function become that function."""
-    param = "_coconut_param"
-    binary_ops = {
-        "add": ast.Add, "sub": ast.Sub, "_coconut_minus": ast.Sub, "mul": ast.Mult, "truediv": ast.Div, "floordiv": ast.FloorDiv,
-        "mod": ast.Mod, "pow": ast.Pow, "lshift": ast.LShift, "rshift": ast.RShift, "and_": ast.BitAnd, "xor": ast.BitXor,
-        "_coconut_matmul": getattr(ast, "MatMult", None),
-    }
-    comparisons = {
-        "eq": ast.Eq, "ne": ast.NotEq, "lt": ast.Lt, "le": ast.LtE, "gt": ast.Gt, "ge": ast.GtE, "is_": ast.Is, "is_not": ast.IsNot,
-        "_coconut_in": ast.In, "_coconut_not_in": ast.NotIn,
-    }
-
-    def visit_Name(self, node):
-        """(partials have different names for type checkers depending on what's in them)"""
-        node = super(ClearerCode, self).visit_Name(node)
-        if node.id in ("_coconut_builtin_partial", "_coconut_lambda_partial"):
-            node.id = "_coconut_partial"
-        return node
-
-    def visit_FunctionDef(self, node):
-        """(whether a call is optimized as a tail call can depend on whether it's a pipeline)"""
-        self.generic_visit(node)
-        node.decorator_list = [dec for dec in node.decorator_list if not self.is_name(dec, "_coconut_tco")]
-        return node
-
-    def visit_IfExp(self, node):
-        """<lambda> if TYPE_CHECKING else <implicit partial> -> <lambda>"""
-        self.generic_visit(node)
-        if self.is_name(node.test, "TYPE_CHECKING") and isinstance(node.body, ast.Lambda):
-            return node.body
-        return node
-
-    def visit_Lambda(self, node):
-        """lambda x: x + 1 -> lambda _coconut_param: _coconut_param + 1, and lambda x: f(x) -> f"""
-        self.generic_visit(node)
-        args = node.args.args
-        if len(args) != 1 or ast.dump(node.args) != ast.dump(self.make_lambda(args[0].arg, node.body).args):
-            return node
-        return self.make_function(node.body, args[0].arg)
-
-    def visit_Call(self, node):
-        self.generic_visit(node)
-        if isinstance(node.func, ast.Call) and self.is_name(node.func.func, "_coconut_tail_call_of") and len(node.func.args) == 1:
-            node.func, = node.func.args
-        name, args = self.function_name(node.func), node.args
-        if isinstance(node.func, ast.Lambda) and len(args) == 1 and not node.keywords and len(self.uses_of_param(node.func.body)) == 1:
-            # (what's piped into an operator section or implicit partial is put straight into it)
-            return self.replace_param(node.func.body, args[0])
-        elif name in ("attrgetter", "methodcaller", "itemgetter", "_coconut_attritemgetter", "_coconut_partial", "_coconut_forward_compose"):
-            body = self.implicit_partial(node, name)
-            if body is not None:
-                return self.make_function(body)
-        if node.keywords or any(isinstance(arg, ast.Starred) for arg in args):
-            pass
-        elif len(args) == 2 and (name in self.binary_ops or name in self.comparisons):
-            func = self.operation(node.func, *args)
-            return func.body if func is not None else node
-        elif name in ("_coconut_left_section", "_coconut_partial") and len(args) == 2:
-            return self.operation(args[0], args[1], self.name(self.param)) or node
-        elif name == "_coconut_complex_partial" and len(args) == 4 and isinstance(args[1], ast.Dict) and len(args[1].values) == 1:
-            if ast.dump(args[1].keys[0]) == ast.dump(ast.parse("1", mode="eval").body):
-                return self.operation(args[0], self.name(self.param), args[1].values[0]) or node
-        return node
-
-    def implicit_partial(self, node, name):
-        """Get what a call to one of the functions that implicit partials compile to returns when it's called (or None if it's not that)."""
-        body = self.name(self.param)
-        if name == "_coconut_forward_compose":
-            for func in node.args:
-                if not isinstance(func, ast.Lambda) or len(self.uses_of_param(func.body)) != 1:
-                    return None
-                body = self.replace_param(func.body, body)
-            return body
-        if name == "_coconut_partial":
-            # (.$[0])
-            if len(node.args) == 1 and self.is_name(node.args[0], "_coconut_iter_getitem") and [keyword.arg for keyword in node.keywords] == ["index"]:
-                return self.call(node.args[0], body, node.keywords[0].value)
-            return None
-        if not node.args or name != "methodcaller" and node.keywords:
-            return None
-        if name == "itemgetter":
-            return ast.Subscript(value=body, slice=node.args[0], ctx=ast.Load()) if len(node.args) == 1 else None
-        attrs = self.string_parts(node.args[0])
-        if attrs is None and name != "_coconut_attritemgetter" or attrs is not None and not isinstance(attrs[0], str):
-            return None
-        for attr in attrs[0].split(".") if attrs is not None else ():
-            body = ast.Attribute(value=body, attr=attr, ctx=ast.Load())
-        if name == "methodcaller":
-            node.func, node.args = body, node.args[1:]
-            return node
-        for arg in node.args[1:]:
-            # (each is (whether it's a $[...], index))
-            if not isinstance(arg, ast.Tuple) or len(arg.elts) != 2:
-                return None
-            if ast.dump(arg.elts[0]) == ast.dump(ast.parse("True", mode="eval").body):
-                body = self.call(self.name("_coconut_iter_getitem"), body, arg.elts[1])
-            else:
-                body = ast.Subscript(value=body, slice=arg.elts[1], ctx=ast.Load())
-        return body
-
-    def visit_Subscript(self, node):
-        self.generic_visit(node)
-        # (Python 3.8 and below)
-        if type(node.slice).__name__ == "Index":
-            node.slice = node.slice.value
-        return node
-
-    def visit_Slice(self, node):
-        """x[1:2] -> x[_coconut.slice(1, 2)]"""
-        self.generic_visit(node)
-        ends = [end or ast.parse("None", mode="eval").body for end in (node.lower, node.upper, node.step)]
-        return self.call(ast.parse("_coconut.slice", mode="eval").body, *ends[:3 if node.step else 2])
-
-    @staticmethod
-    def call(func, *args):
-        call = ast.parse("f()", mode="eval").body
-        call.func, call.args = func, list(args)
-        return call
-
-    @staticmethod
-    def is_name(node, name):
-        return isinstance(node, ast.Name) and node.id == name
-
-    @staticmethod
-    def name(name):
-        return ast.Name(id=name, ctx=ast.Load())
-
-    @staticmethod
-    def function_name(node):
-        """Get the name of a function from the header, or of one in _coconut.operator."""
-        if isinstance(node, ast.Name):
-            return node.id
-        if isinstance(node, ast.Attribute) and ast.dump(node.value) == ast.dump(ast.parse("_coconut.operator", mode="eval").body):
-            return node.attr
-        return None
-
-    @staticmethod
-    def make_lambda(param, body):
-        func = ast.parse("lambda " + param + ": None", mode="eval").body
-        func.body = body
-        return func
-
-    def make_function(self, body, param=None):
-        """Get the function that takes the given parameter (or self.param) and returns body."""
-        if param is not None:
-            if any(isinstance(node, (ast.Lambda, ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)) for node in ast.walk(body)):
-                return self.make_lambda(param, body)
-            for node in self.uses_of_param(body, param):
-                node.id = self.param
-        if isinstance(body, ast.Call) and isinstance(body.func, ast.Name) and len(body.args) == 1 and not body.keywords:
-            if self.is_name(body.args[0], self.param) and body.func.id != self.param:
-                return body.func
-        return self.make_lambda(self.param, body)
-
-    def uses_of_param(self, body, param=None):
-        return [node for node in ast.walk(body) if self.is_name(node, param or self.param)]
-
-    def replace_param(self, body, value):
-        """Get body with its parameter replaced with value."""
-        if self.is_name(body, self.param):
-            return value
-        for node in ast.walk(body):
-            for field, child in ast.iter_fields(node):
-                if isinstance(child, ast.AST) and self.is_name(child, self.param):
-                    setattr(node, field, value)
-                elif isinstance(child, list):
-                    child[:] = [value if isinstance(item, ast.AST) and self.is_name(item, self.param) else item for item in child]
-        return body
-
-    def operation(self, func, left, right):
-        """Get the function that returns the result of the operator that func is on left and right (or None if it isn't one)."""
-        name = self.function_name(func)
-        if self.binary_ops.get(name) is not None:
-            return self.make_function(ast.BinOp(left=left, op=self.binary_ops[name](), right=right))
-        if name in self.comparisons:
-            return self.make_function(ast.Compare(left=left, ops=[self.comparisons[name]()], comparators=[right]))
-        return None
+            return node.value if isinstance(node, ast.Constant) and isinstance(node.value, (str, bytes)) else None
+        return node.s if isinstance(node, (ast.Str, getattr(ast, "Bytes", ast.Str))) else None
 
 
 class Verifier(object):
@@ -3945,6 +3879,7 @@ class Verifier(object):
             from coconut.compiler import Compiler
             # (with --strict, for the fixes that its errors suggest, which don't stop it from compiling: see compile_for)
             comp = Compiler(target=target, line_numbers=False, strict=True)
+            comp.hide_covered_warnings = False
 
             # (--pure only adds errors, and so does --strict)
             def get_file_directives(inputstring, codepath=None):
@@ -3956,11 +3891,11 @@ class Verifier(object):
             self.comps[target] = comp
         return comp
 
-    def summarize(self, code, masked=frozenset(), equate=None, mask_shown=False):
+    def summarize(self, code, masked=frozenset(), equate=False, mask_shown=False):
         """Get a summary of what code does: the strings and comments in it and the Python it compiles to
         (ignoring whitespace in the strings that compiled code uses to show Coconut code in error messages,
         and leaving out the strings in the compiled code that contain any of masked, and, if equate, without the
-        differences that it (EquivalentCode, or a subclass) takes out, and, if mask_shown, without the code that MatchErrors show)."""
+        differences that EquivalentCode takes out, and, if mask_shown, without the code that MatchErrors show)."""
         key = (code, masked, equate, mask_shown)
         with self.lock:
             if key in self.cache:
@@ -4026,10 +3961,10 @@ class Verifier(object):
         return (target, strings, comments, compiled, errs)
 
     @staticmethod
-    def summarize_compiled(compiled, masked=frozenset(), equate=None, mask_shown=False):
+    def summarize_compiled(compiled, masked=frozenset(), equate=False, mask_shown=False):
         """Get a summary of what compiled code does that doesn't depend on its layout
         (with strings in it that contain any of masked, ignoring whitespace, left out, and, if equate, without the
-        differences that it (EquivalentCode, or a subclass) takes out, and, if mask_shown, without the code that MatchErrors show)."""
+        differences that EquivalentCode takes out, and, if mask_shown, without the code that MatchErrors show)."""
         try:
             with warnings.catch_warnings():
                 # (e.g. invalid escape sequences in strings, which the compiler already warns about)
@@ -4050,7 +3985,7 @@ class Verifier(object):
                 return compiled
 
         if equate:
-            tree = equate(tree).visit(tree)
+            tree = EquivalentCode(tree).visit(tree)
 
         def summarize_str(value):
             # (on Python 2, a string without a prefix is bytes here, in UTF-8 if it's not from a bytes literal)
@@ -4092,16 +4027,16 @@ class Verifier(object):
         except CoconutSyntaxError:
             return False
 
-    def same_fixed(self, original, fixed, changed_lines, reordered=False, equivalent=EquivalentCode):
-        """Whether fixed (original with deprecated or discouraged syntax replaced) does the same thing as the original code (other
-        than what equivalent takes out), without any warnings that the original doesn't have, ignoring the strings that compiled code uses
-        to show the given changed lines in messages (and, if reordered, the order of the strings and comments in the code,
-        but not in the Python it compiles to)."""
+    def same_fixed(self, original, fixed, changed_lines, reordered=False, exact=False):
+        """Whether fixed (original with deprecated or discouraged syntax replaced) does the same thing as the original code, without
+        any warnings that the original doesn't have: it has to compile to the same Python, other than (unless exact) what EquivalentCode
+        takes out and the strings that compiled code uses to show the given changed lines in messages. If reordered, the
+        strings and comments in the code can be in any order (but not in the Python that it compiles to)."""
         # (lines that are just punctuation, like a closing parenthesis, could be in any string)
-        masked = frozenset(any_whitespace_regex.sub("", line) for line in changed_lines if word_char_regex.search(line))
+        masked = frozenset(any_whitespace_regex.sub("", line) for line in changed_lines if not exact and word_char_regex.search(line))
         try:
-            fixed_summary = self.summarize(fixed, masked, equate=equivalent)
-            original_summary = self.summarize(original, masked, equate=equivalent)
+            fixed_summary = self.summarize(fixed, masked, equate=not exact)
+            original_summary = self.summarize(original, masked, equate=not exact)
             if self.warning_counts(fixed) - self.warning_counts(original):
                 return False
         except CoconutSyntaxError:

@@ -97,7 +97,7 @@ Read it left to right: take `range(10)`, filter it down to the even numbers, sum
 <summary>Show solution</summary>
 
 ```coconut
-range(1, 6) |> map$(x => x**2) |> list |> print  # [1, 4, 9, 16, 25]
+range(1, 6) |> map$(x => x * x) |> list |> print  # [1, 4, 9, 16, 25]
 ```
 
 </details>
@@ -168,8 +168,8 @@ If your code raises an error while it's running, `coconut-run` shows you a norma
 
 Here are two mistakes that almost everyone makes at first:
 
-- **Leaving out the `$`.** `[1, 2, 3] |> map(x => x + 1)` calls `map(x => x + 1)` right away, without the list, which gives you `TypeError: map() must have at least two arguments`. What you want is `map$(x => x + 1)`.
-- **Leaving out the `list`.** If you enter `[1, 2, 3] |> map$(x => x + 1)`, you get something like `map(<function <lambda>>, [1, 2, 3])` instead of `[2, 3, 4]`. As in Python, `map` and `filter` are lazy: they don't compute anything until something asks for the results. Add `|> list` to the end of a pipeline to get a list.
+- **Leaving out the `$`.** `[1, 2, 3] |> map(x => x * x)` calls `map(x => x * x)` right away, without the list, which gives you `TypeError: map() must have at least two arguments`. What you want is `map$(x => x * x)`.
+- **Leaving out the `list`.** If you enter `[1, 2, 3] |> map$(x => x * x)`, you get something like `map(<function <lambda>>, [1, 2, 3])` instead of `[1, 4, 9]`. As in Python, `map` and `filter` are lazy: they don't compute anything until something asks for the results. Add `|> list` to the end of a pipeline to get a list.
 
 ### Using Coconut in a Project
 

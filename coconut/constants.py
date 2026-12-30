@@ -351,7 +351,6 @@ reserved_prefix = "_coconut"
 none_coalesce_var = reserved_prefix + "_x"
 func_var = reserved_prefix + "_func"
 lazy_item_var = reserved_prefix + "_lazy_item"
-format_var = reserved_prefix + "_format"
 is_data_var = reserved_prefix + "_is_data"
 starred_data_var = reserved_prefix + "_data_starred"
 # (the base class of a union, which type checkers see as the Union of its variants, has this before its name)
