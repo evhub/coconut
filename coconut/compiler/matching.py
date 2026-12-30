@@ -4868,10 +4868,13 @@ if {check_var} and not ({guards}):
         # have type checkers report sequence patterns for strings, right before the checks if type checkers already get shown something
         #  there, and otherwise in place of the check for the old sequence matching rules, so that it never makes matching slower
         #  (what a function's parameters match only has a type in a typed case def, which make_case_code checks)
+        check_text_first = bool(self.type_checking_setup or self.all_names())
         text_checks = []
         if not self.is_child and not self.hidden_from_all_type_checkers and self.could_match_text and raise_stmt is None and body is None:
-            text_checks = [text_check(item) for tokens, item in self.top_level_matches if matches_as_sequence(tokens) and shadow_subject_regex.match(item)]
-        check_text_first = bool(self.type_checking_setup or self.all_names())
+            text_checks = [
+                text_check(item, in_expr=not check_text_first)
+                for tokens, item in self.top_level_matches if matches_as_sequence(tokens) and shadow_subject_regex.match(item)
+            ]
         nested_text_checks = ""
         if check_text_first and not self.is_child and not self.hidden_from_all_type_checkers and self.could_match_text and raise_stmt is None and body is None:
             nested_text_checks = "".join(self.nested_text_checks(tokens, item) for tokens, item in self.top_level_matches if shadow_subject_regex.match(item))
